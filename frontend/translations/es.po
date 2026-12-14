@@ -12924,20 +12924,37 @@ msgstr "Comentarios en esta capa (%s)"
 msgid "workspace.compare.layer.tasks"
 msgstr "Tareas en esta capa (%s)"
 
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.changes"
 msgstr "Cambios de la comparación"
 
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.decisions"
 msgstr "Conflictos por resolver"
 
-msgid "workspace.compare.navigator.in-main"
-msgstr "%s en main"
-
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.mark-viewed"
 msgstr "Marcar como visto"
 
-msgid "workspace.compare.navigator.next-pending"
-msgstr "Siguiente pendiente"
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.next-key"
+msgstr "siguiente"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.review-first"
+msgstr "Revisar el primer cambio"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.review-first-conflict"
+msgstr "Revisar el primer conflicto"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.verdict.keep-branch"
+msgstr "Mantener rama"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.verdict.keep-main"
+msgstr "Mantener main"
 
 msgid "workspace.compare.popover.attr"
 msgstr "Main y la rama lo cambiaron. Elige cuál conservar."
@@ -12980,9 +12997,6 @@ msgstr "Vista previa - el resultado de tus elecciones"
 
 msgid "workspace.compare.canvas.update"
 msgstr "Vista previa - %s tras la actualización"
-
-msgid "workspace.compare.navigator.peek"
-msgstr "%s - mantén M para ver main"
 
 #: src/app/main/ui/workspace/compare/overlays.cljs
 msgid "workspace.compare.popover.applies-branch"

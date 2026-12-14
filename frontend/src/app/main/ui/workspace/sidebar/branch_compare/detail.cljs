@@ -22,6 +22,7 @@
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.ds.product.branch-pill :refer [branch-pill*]]
    [app.main.ui.ds.product.tag :refer [tag*]]
+   [app.main.ui.shortcuts :refer [shortcuts-keys*]]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.sidebar.branch-compare.facts :as brf]
    [app.main.ui.workspace.sidebar.branch-compare.layout :as brl]
@@ -45,10 +46,11 @@
 
 (mf/defc detail-head*
   "The name of the entry with its tags (`children`) and, under them, where
-  it is and what happened to it."
+  it is and what happened to it. A `navigator` goes over them all."
   {::mf/private true}
-  [{:keys [title place summary children]}]
+  [{:keys [title place summary navigator children]}]
   [:div {:class (stl/css :head)}
+   navigator
    [:div {:class (stl/css :head-row)}
     [:> heading* {:level 3 :typography t/body-large :class (stl/css :title)} title]
     children]
@@ -70,8 +72,12 @@
 (mf/defc change-detail*
   "What the change `item` did. `on-edit` leaves the comparison to edit its
   layer and `on-toggle` leaves the change out of the merge or takes it
-  back in; each button shows only with its handler."
-  [{:keys [item items inner copies data open-side incoming excluded on-edit on-toggle on-resolve]}]
+  back in; each button shows only with its handler, and the one of
+  `on-toggle` shows its key (`toggle-key`) when it has one. The caller
+  may put a `navigator` over the head and a `verdict` before the
+  buttons."
+  [{:keys [item items inner copies data open-side incoming excluded navigator verdict
+           toggle-key on-edit on-toggle on-resolve]}]
   (let [visible   (brc/visible-attrs (:changed-attrs item))
         conflict? (brc/conflict? item)
         copies-of (mf/with-memo [copies item data]
@@ -80,7 +86,8 @@
     [:div {:class (stl/css :detail)}
      [:> detail-head* {:title (:label item)
                        :place (place item data)
-                       :summary (when-not (bm/settled? item) (brc/change-summary item))}
+                       :summary (when-not (bm/settled? item) (brc/change-summary item))
+                       :navigator navigator}
       [:> status-tag* {:status (:status item)}]
       (when excluded
         [:> tag* {:tone "info"} (tr "workspace.branches.compare.row.left-out")])]
@@ -128,18 +135,26 @@
 
          nil))
 
-     (when (or on-edit on-toggle on-resolve)
+     (when (or verdict on-edit on-toggle on-resolve)
        [:div {:class (stl/css :section :stacked-actions)}
+        verdict
         (when on-edit
           [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-edit}
            (tr "workspace.compare.action.edit-layer")])
         (when on-toggle
-          [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-toggle}
+          [:> button* {:variant "secondary"
+                       :class (stl/css :wide-action)
+                       :aria-keyshortcuts (some-> toggle-key str/upper)
+                       :on-click on-toggle}
            (cond
              (and excluded incoming) (tr "workspace.compare.action.include-update")
              excluded                (tr "workspace.compare.action.include-merge")
              incoming                (tr "workspace.compare.action.leave-out-update")
-             :else                   (tr "workspace.compare.action.leave-out-merge"))])
+             :else                   (tr "workspace.compare.action.leave-out-merge"))
+           ;; `aria-keyshortcuts` names the key for assistive technology
+           (when toggle-key
+             [:span {:aria-hidden true}
+              [:> shortcuts-keys* {:content toggle-key :command :compare-toggle-excluded}]])])
         (when on-resolve
           [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-resolve}
            (tr "workspace.branches.compare.row.choose")])])]))
@@ -262,49 +277,52 @@
 (mf/defc attr-table*
   "Each property of a conflict with the value of main and of the branch,
   and where its result comes from: a conflict, the user's choice, or the
-  only side that changed it."
+  only side that changed it. A `verdict` follows the property in turn
+  (`selected`)."
   {::mf/private true}
-  [{:keys [rows res branch-name selected on-pick on-select]}]
+  [{:keys [rows res branch-name selected verdict on-pick on-select]}]
   [:div {:class (stl/css :attrs)}
    (for [{:keys [attr source branch origin]} rows
          :let [choice       (brc/attr-choice res attr)
                conflicting? (= origin :conflict)]]
-     [:div {:class (stl/css-case :attr true
-                                 :is-conflicting (and conflicting? (nil? choice))
-                                 :is-selected (= attr selected))
-            :key (str attr)
-            :data-attr (name attr)
-            :on-click (when conflicting? on-select)}
-      [:div {:class (stl/css :attr-head)}
-       [:> text* {:as "span" :typography t/body-small :class (stl/css :attr-name)}
-        (brc/attr-label attr)]
-       (cond
-         ;; a decided conflict is done (green); an independent edit names
-         ;; the side it comes from
-         (and conflicting? choice)
-         [:> tag* {:tone "success"} (tr "workspace.branches.resolve.tag.your-choice")]
-         conflicting?
-         [:> tag* {:tone "warning"} (tr "workspace.branches.resolve.tag.conflict")]
-         (= origin :source)
-         [:> tag* {:tone "purple"}
-          (tr "workspace.branches.resolve.tag.from" (tr "workspace.branches.compare.main"))]
-         :else
-         [:> tag* {:tone "accent"}
-          (tr "workspace.branches.resolve.tag.from"
-              (or branch-name (tr "workspace.branches.compare.branch")))])]
-      [:div {:class (stl/css :attr-values)}
-       [:> pick-button* {:attr attr
-                         :side :source
-                         :value source
-                         :choice (or choice (when-not conflicting? origin))
-                         :is-conflicting conflicting?
-                         :on-pick on-pick}]
-       [:> pick-button* {:attr attr
-                         :side :branch
-                         :value branch
-                         :choice (or choice (when-not conflicting? origin))
-                         :is-conflicting conflicting?
-                         :on-pick on-pick}]]])])
+     [:* {:key (str attr)}
+      [:div {:class (stl/css-case :attr true
+                                  :is-conflicting (and conflicting? (nil? choice))
+                                  :is-selected (= attr selected))
+             :data-attr (name attr)
+             :on-click (when conflicting? on-select)}
+       [:div {:class (stl/css :attr-head)}
+        [:> text* {:as "span" :typography t/body-small :class (stl/css :attr-name)}
+         (brc/attr-label attr)]
+        (cond
+          ;; a decided conflict is done (green); an independent edit names
+          ;; the side it comes from
+          (and conflicting? choice)
+          [:> tag* {:tone "success"} (tr "workspace.branches.resolve.tag.your-choice")]
+          conflicting?
+          [:> tag* {:tone "warning"} (tr "workspace.branches.resolve.tag.conflict")]
+          (= origin :source)
+          [:> tag* {:tone "purple"}
+           (tr "workspace.branches.resolve.tag.from" (tr "workspace.branches.compare.main"))]
+          :else
+          [:> tag* {:tone "accent"}
+           (tr "workspace.branches.resolve.tag.from"
+               (or branch-name (tr "workspace.branches.compare.branch")))])]
+       [:div {:class (stl/css :attr-values)}
+        [:> pick-button* {:attr attr
+                          :side :source
+                          :value source
+                          :choice (or choice (when-not conflicting? origin))
+                          :is-conflicting conflicting?
+                          :on-pick on-pick}]
+        [:> pick-button* {:attr attr
+                          :side :branch
+                          :value branch
+                          :choice (or choice (when-not conflicting? origin))
+                          :is-conflicting conflicting?
+                          :on-pick on-pick}]]]
+      (when (= attr selected)
+        verdict)])])
 
 (mf/defc outcome*
   "Once decided, what the merge or update leaves behind, with the way
@@ -342,8 +360,9 @@
   "The conflict `conflict` under resolution `res`. `attr` is the property
   in turn; `on-pick` keeps a side for a property, `on-choose` for the
   whole entity, `on-clear` forgets the choice and `on-attr` takes another
-  property in turn."
-  [{:keys [conflict res attr branch-name is-review copies data
+  property in turn. The caller may put a `navigator` over the head and a
+  `verdict` after the property in turn."
+  [{:keys [conflict res attr branch-name is-review copies data navigator verdict
            on-pick on-choose on-clear on-attr]}]
   (let [rows       (brc/conflict-attr-rows conflict)
         copies-of  (mf/with-memo [copies conflict data]
@@ -378,7 +397,8 @@
                           (when (pos? indep-n)
                             (dm/str ", " (tr "workspace.branches.resolve.tag.independent"
                                              (i18n/c indep-n)))))
-                  (brc/conflict-reason-label (:reason conflict)))}
+                  (brc/conflict-reason-label (:reason conflict)))
+       :navigator navigator}
       (if resolved?
         [:> tag* {:tone "success"} (tr "workspace.branches.resolve.decided")]
         [:> tag* {:tone "warning"} (tr "workspace.branches.status.conflict")])]
@@ -412,6 +432,7 @@
                         :res res
                         :branch-name branch-name
                         :selected attr
+                        :verdict verdict
                         :on-pick on-pick
                         :on-select on-select}])
 

@@ -5,20 +5,26 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.main.ui.workspace.compare.detail
-  "The right sidebar of the compare mode: the change or the conflict
-  chosen in the list, and under it the comments and the tasks on its
-  layer."
+  "The right sidebar of the compare mode: the navigator that goes
+  through the list, the change or the conflict chosen in it with the
+  verdict on it, and under it the comments and the tasks on its layer."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.common.files.branch-merge :as bm]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
    [app.main.store :as st]
+   [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
+   [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
+   [app.main.ui.ds.product.progress-bar :refer [progress-bar*]]
+   [app.main.ui.shortcuts :refer [shortcuts-keys*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.review.panel :refer [thread-card*]]
    [app.main.ui.workspace.review.tasks :refer [task-list*]]
@@ -34,6 +40,92 @@
 (defn- on-attr
   [attr]
   (st/emit! (dwcp/set-attr attr)))
+
+(mf/defc navigator*
+  "Goes through the rows of the list one at a time: the arrows with the
+  place of the row chosen between them, the keys that do the same (and,
+  while resolving, the key that goes to the next thing to decide) and,
+  under them, how far the review or the decisions are."
+  {::mf/private true}
+  [{:keys [comparison]}]
+  (let [{:keys [rows selected phase model viewed conflicts]} comparison
+        resolving?  (= phase :resolve)
+        index       (or (cc/row-position rows selected) 0)
+        total       (count rows)
+        counted     (:counted model)
+        done        (if resolving?
+                      (count (:decided conflicts))
+                      (count (filter #(contains? viewed (dwcp/item-key %)) counted)))
+        goal        (if resolving? (count (:conflicts conflicts)) (count counted))
+        on-previous (mf/use-fn (mf/deps comparison) #(cc/select-step comparison -1))
+        on-next     (mf/use-fn (mf/deps comparison) #(cc/select-step comparison 1))]
+    [:div {:class (stl/css :navigator)
+           :role "region"
+           :aria-label (if resolving?
+                         (tr "workspace.compare.navigator.decisions")
+                         (tr "workspace.compare.navigator.changes"))}
+     [:div {:class (stl/css :navigator-row)}
+      ;; the arrows hold the place in the list between them
+      [:div {:class (stl/css :navigator-steps)}
+       [:> icon-button* {:variant "ghost"
+                         :icon i/arrow-left
+                         :aria-label (tr "workspace.review.changes.previous")
+                         :aria-keyshortcuts "K"
+                         :disabled (zero? total)
+                         :on-click on-previous}]
+       [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-count)}
+        (tr "workspace.review.changes.position" (inc index) total)]
+       [:> icon-button* {:variant "ghost"
+                         :icon i/arrow-right
+                         :aria-label (tr "workspace.review.changes.next")
+                         :aria-keyshortcuts "J"
+                         :disabled (zero? total)
+                         :on-click on-next}]]
+      ;; the buttons name their keys for assistive technology
+      [:div {:class (stl/css :navigator-keys) :aria-hidden true}
+       [:> shortcuts-keys* {:content "k j" :command :compare-step}]
+       (when resolving?
+         [:*
+          [:> shortcuts-keys* {:content "n" :command :compare-next-pending}]
+          [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-key-label)}
+           (tr "workspace.compare.navigator.next-key")]])]]
+     [:> progress-bar* {:value done
+                        :total goal
+                        :class (stl/css :navigator-progress)
+                        :aria-label (if resolving?
+                                      (tr "workspace.compare.bar.decided" (str done) (str goal))
+                                      (tr "workspace.branches.compare.footer.viewed"
+                                          (str done) (str goal)))}]]))
+
+(mf/defc viewed-verdict*
+  "Marks the change chosen as viewed and goes to the next one not viewed
+  yet. The button shows its key."
+  {::mf/private true}
+  [{:keys [comparison]}]
+  (let [{:keys [item]} comparison
+        on-mark (mf/use-fn (mf/deps comparison) #(cc/mark-viewed comparison))]
+    [:> button* {:variant "primary"
+                 :class (stl/css :wide-action)
+                 :aria-keyshortcuts "R"
+                 :disabled (nil? item)
+                 :on-click on-mark}
+     (tr "workspace.compare.navigator.mark-viewed")
+     ;; `aria-keyshortcuts` names the key for assistive technology
+     [:span {:aria-hidden true}
+      [:> shortcuts-keys* {:content "r" :command :compare-mark-viewed}]]]))
+
+(mf/defc keep-verdict*
+  "Keeps main or the branch for the property in turn of the conflict
+  chosen, and goes to the next thing to decide."
+  {::mf/private true}
+  [{:keys [comparison]}]
+  (let [on-keep-main   (mf/use-fn (mf/deps comparison) #(cc/keep-side comparison :source))
+        on-keep-branch (mf/use-fn (mf/deps comparison) #(cc/keep-side comparison :branch))]
+    [:div {:class (stl/css :keep-choices)}
+     [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-keep-main}
+      (tr "workspace.compare.verdict.keep-main")]
+     [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-keep-branch}
+      (tr "workspace.compare.verdict.keep-branch")]]))
 
 (mf/defc change*
   "The change chosen while comparing, with what can be done about it."
@@ -55,8 +147,11 @@
                             :open-side :branch
                             :incoming incoming
                             :excluded (and selectable? (contains? excluded (:key item)))
+                            :navigator (mf/html [:> navigator* {:comparison comparison}])
+                            :verdict (mf/html [:> viewed-verdict* {:comparison comparison}])
                             :on-edit (when editable? on-edit)
                             :on-toggle (when selectable? on-toggle)
+                            :toggle-key "x"
                             :on-resolve (when (brc/conflict? item) on-resolve)}]))
 
 (mf/defc conflict*
@@ -64,6 +159,9 @@
   {::mf/private true}
   [{:keys [comparison is-review]}]
   (let [{:keys [item res attr branch data copies]} comparison
+        ;; the buttons decide the property in turn; once every property
+        ;; has a choice, the outcome offers the way back instead
+        keep?     (and (brc/per-attr? item) (not (bm/conflict-resolved? item res)))
         on-pick   (mf/use-fn (mf/deps comparison) #(cc/pick-attr comparison %1 %2))
         on-choose (mf/use-fn (mf/deps comparison) #(cc/choose-side comparison %))
         on-clear  (mf/use-fn (mf/deps comparison) #(cc/clear-choice comparison))]
@@ -74,6 +172,9 @@
                               :is-review is-review
                               :copies copies
                               :data data
+                              :navigator (mf/html [:> navigator* {:comparison comparison}])
+                              :verdict (when keep?
+                                         (mf/html [:> keep-verdict* {:comparison comparison}]))
                               :on-pick on-pick
                               :on-choose on-choose
                               :on-clear on-clear
@@ -141,13 +242,22 @@
   (let [comparison (cc/use-comparison)
         preview    (mf/deref refs/branch-review-preview)
         review?    (some? preview)
-        {:keys [item phase status]} comparison]
+        {:keys [item phase status rows]} comparison
+        resolving? (= phase :resolve)
+        first-key  (some-> (first rows) dwcp/item-key)
+        on-first   (mf/use-fn (mf/deps first-key) #(st/emit! (dwcp/select first-key)))]
     (cond
       (nil? item)
       [:div {:class (stl/css :empty)}
-       (when (or (= status :loaded) (= phase :resolve))
-         [:> empty-state* {:icon i/git-compare-arrows
-                           :text (tr "workspace.branches.compare.select-hint")}])]
+       (when (or (= status :loaded) resolving?)
+         [:*
+          [:> empty-state* {:icon i/git-compare-arrows
+                            :text (tr "workspace.branches.compare.select-hint")}]
+          (when (some? first-key)
+            [:> button* {:variant "secondary" :class (stl/css :first-action) :on-click on-first}
+             (if resolving?
+               (tr "workspace.compare.navigator.review-first-conflict")
+               (tr "workspace.compare.navigator.review-first"))])])]
 
       (= phase :resolve)
       [:div {:class (stl/css :compare-detail)}

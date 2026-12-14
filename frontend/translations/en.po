@@ -12773,20 +12773,37 @@ msgstr "Comments on this layer (%s)"
 msgid "workspace.compare.layer.tasks"
 msgstr "Tasks on this layer (%s)"
 
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.changes"
 msgstr "Changes of the comparison"
 
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.decisions"
 msgstr "Conflicts to resolve"
 
-msgid "workspace.compare.navigator.in-main"
-msgstr "%s in main"
-
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.mark-viewed"
 msgstr "Mark as viewed"
 
-msgid "workspace.compare.navigator.next-pending"
-msgstr "Next pending"
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.next-key"
+msgstr "next"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.review-first"
+msgstr "Review first change"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.review-first-conflict"
+msgstr "Review first conflict"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.verdict.keep-branch"
+msgstr "Keep branch"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.verdict.keep-main"
+msgstr "Keep main"
 
 msgid "workspace.compare.popover.attr"
 msgstr "Both sides changed it. Pick the one to keep."
@@ -12829,9 +12846,6 @@ msgstr "Preview - the result of your choices"
 
 msgid "workspace.compare.canvas.update"
 msgstr "Preview - %s after the update"
-
-msgid "workspace.compare.navigator.peek"
-msgstr "%s - hold M to see main"
 
 #: src/app/main/ui/workspace/compare/overlays.cljs
 msgid "workspace.compare.popover.applies-branch"

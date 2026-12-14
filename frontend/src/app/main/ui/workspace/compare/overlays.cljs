@@ -6,9 +6,9 @@
 
 (ns app.main.ui.workspace.compare.overlays
   "What the compare mode draws over the canvas: a mark on every changed
-  layer of the page, the bar that goes through the changes and, while
-  resolving, the popover that asks for a choice beside the layer in
-  conflict."
+  layer of the page and, while resolving, the popover that asks for a
+  choice beside the layer in conflict. The navigator that goes through
+  the changes lives in the right sidebar (`compare.detail`)."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
@@ -20,7 +20,6 @@
    [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
-   [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
@@ -144,78 +143,6 @@
         can-preview (tr "workspace.compare.popover.hover")
         :else       (tr "workspace.compare.popover.applies-branch"))]]))
 
-;; --- The bar that goes through the list
-
-(mf/defc compare-navigator*
-  {::mf/private true}
-  [{:keys [comparison can-peek is-review]}]
-  (let [{:keys [rows selected item phase res attr incoming resolutions]} comparison
-        resolving? (= phase :resolve)
-        index      (or (first (keep-indexed (fn [idx row]
-                                              (when (= selected (dwcp/item-key row)) idx))
-                                            rows))
-                       0)
-        resolved?  (and resolving? (some? item) (bm/conflict-resolved? item res))
-        all-done?  (and resolving?
-                        (every? #(bm/conflict-resolved? % (get resolutions (:id %))) rows))
-        cur-attr   (when (and resolving? (some? item)) (brc/pending-attr item res attr))
-
-        on-previous (mf/use-fn (mf/deps comparison) #(cc/select-step comparison -1))
-        on-next     (mf/use-fn (mf/deps comparison) #(cc/select-step comparison 1))
-        on-mark     (mf/use-fn (mf/deps comparison) #(cc/mark-viewed comparison))
-        on-pending  (mf/use-fn (mf/deps comparison) #(cc/next-pending comparison))
-        on-clear    (mf/use-fn (mf/deps comparison) #(cc/clear-choice comparison))
-
-        ;; the bar of the branch folds down to a strip, and this one
-        ;; goes down with it
-        bottom-bar  (mf/deref refs/bottom-bar)
-        folded?     (and (some? bottom-bar) (not= :branch bottom-bar))]
-    [:> rvo/navigator* {:class (stl/css :navigator)
-                        :index index
-                        :is-lowered folded?
-                        :total (count rows)
-                        ;; blue inside a review alone
-                        :tone (cond
-                                (and resolving? (not all-done?)) "warning"
-                                (not is-review) "neutral")
-                        :aria-label (if resolving?
-                                      (tr "workspace.compare.navigator.decisions")
-                                      (tr "workspace.compare.navigator.changes"))
-                        :on-previous on-previous
-                        :on-next on-next}
-     [:> rvo/navigator-text*
-      {:name (:label item)
-       :detail (when (some? item)
-                 (cond
-                   (and (not resolving?) incoming)
-                   (tr "workspace.compare.navigator.in-main" (brc/change-summary item))
-
-                   (and (not resolving?) can-peek)
-                   (tr "workspace.compare.navigator.peek" (brc/change-summary item))
-
-                   (not resolving?)
-                   (brc/change-summary item)
-
-                   (some? cur-attr)
-                   (tr "workspace.branches.resolve.row.both-changed" (brc/attr-label cur-attr))
-
-                   :else
-                   (brc/conflict-reason-label (:reason item))))}]
-     [:> rvo/navigator-separator* {}]
-     (cond
-       (not resolving?)
-       [:> button* {:variant "ghost" :class (stl/css :navigator-action)
-                    :disabled (nil? item) :on-click on-mark}
-        (tr "workspace.compare.navigator.mark-viewed")]
-
-       (and resolved? all-done?)
-       [:> button* {:variant "ghost" :class (stl/css :navigator-action) :on-click on-clear}
-        (tr "workspace.branches.resolve.change-choice")]
-
-       :else
-       [:> button* {:variant "ghost" :class (stl/css :navigator-action) :on-click on-pending}
-        (tr "workspace.compare.navigator.next-pending")])]))
-
 ;; --- The mode on the canvas
 
 (def ^:private next-key? (kbd/is-key-ignore-case? "j"))
@@ -224,6 +151,7 @@
 (def ^:private exclude-key? (kbd/is-key-ignore-case? "x"))
 (def ^:private peek-key? (kbd/is-key-ignore-case? "m"))
 (def ^:private align-key? (kbd/is-key-ignore-case? "a"))
+(def ^:private pending-key? (kbd/is-key-ignore-case? "n"))
 
 (defn- fit-key?
   "The key 2, whatever character it types with shift held."
@@ -241,8 +169,9 @@
   "The keys of the compare mode: Escape leaves it (or goes back from the
   conflicts to the changes), J and K go to the next and the previous
   row, R marks the change as viewed, X leaves it out or takes it back
-  in, M shows main for as long as it is held, and A lines main up with
-  the change chosen, or links it again, while it is beside the branch.
+  in, M shows main for as long as it is held, N goes to the next thing
+  to decide while resolving, and A lines main up with the change chosen,
+  or links it again, while it is beside the branch.
   A dialog, a field or a tool in use keeps its own keys."
   [comparison]
   (let [comparison* (mf/use-ref comparison)]
@@ -278,6 +207,9 @@
 
                     (and (exclude-key? event) (not resolving?))
                     (cc/toggle-excluded comparison)
+
+                    (and (pending-key? event) resolving?)
+                    (cc/next-pending comparison)
 
                     (and (peek-key? event) (not resolving?) (not (.-repeat ^js event)))
                     (st/emit! (dwcp/set-peek true))
@@ -484,10 +416,4 @@
                (str (mth/round (:y offset))))
 
            :else
-           (tr "workspace.compare.side.aligned-none"))])]
-     ;; the bar goes through the list from the entry chosen: with none
-     ;; chosen the canvas marks them all and the bar has nothing to say
-     (when (some? item)
-       [:> compare-navigator* {:comparison comparison
-                               :can-peek wasm?
-                               :is-review review?}])]))
+           (tr "workspace.compare.side.aligned-none"))])]]))

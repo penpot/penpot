@@ -19,7 +19,7 @@
   display: block;
   block-size: 100%;
 
-  // a caller may round the end of the fill
+  // a caller may round the end of the fill and change its colour
   border-radius: var(--progress-bar-fill-radius, 0);
-  background-color: var(--color-accent-info);
+  background-color: var(--progress-bar-fill-color, var(--color-accent-info));
 }

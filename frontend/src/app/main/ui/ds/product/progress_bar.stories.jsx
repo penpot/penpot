@@ -28,3 +28,17 @@ export default {
 };
 
 export const Default = {};
+
+export const OtherColor = {
+  render: ({ ...args }) => (
+    <div
+      style={{
+        inlineSize: "286px",
+        "--progress-bar-fill-color": "var(--color-accent-primary)",
+        "--progress-bar-fill-radius": "4px",
+      }}
+    >
+      <ProgressBar {...args} />
+    </div>
+  ),
+};

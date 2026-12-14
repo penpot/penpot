@@ -4,6 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+@use "ds/_borders.scss" as *;
 @use "ds/mixins.scss" as *;
 
 // its blocks over the whole width undo this padding
@@ -46,5 +47,75 @@
 }
 
 .empty {
+  display: flex;
+  flex-direction: column;
   padding: var(--sp-xxl) var(--sp-m);
+}
+
+.first-action {
+  align-self: center;
+  margin-block-start: var(--sp-l);
+}
+
+// --- Navigator
+
+.navigator {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  margin-block-end: var(--sp-s);
+  padding: var(--sp-s);
+  border-radius: $br-8;
+  background-color: var(--color-background-secondary);
+}
+
+.navigator-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-s);
+}
+
+// the arrows and the place in the list between them
+.navigator-steps {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+
+.navigator-count {
+  color: var(--color-foreground-secondary);
+  white-space: nowrap;
+}
+
+.navigator-keys {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+}
+
+.navigator-key-label {
+  color: var(--color-foreground-secondary);
+  white-space: nowrap;
+}
+
+.navigator-progress {
+  --progress-bar-fill-color: var(--color-accent-primary);
+  --progress-bar-fill-radius: #{$br-4};
+}
+
+// --- Verdict
+
+.keep-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-s);
+}
+
+// a full-width DS button does not center its label on its own
+.wide-action {
+  inline-size: 100%;
+  justify-content: center;
 }

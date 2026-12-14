@@ -216,21 +216,36 @@
 
 ;; --- Moving through the list
 
+(defn row-position
+  "The place of the row `item-key` in `rows`, from zero; nil when no row
+  has it."
+  [rows item-key]
+  (first (keep-indexed (fn [idx row]
+                         (when (= item-key (dwcp/item-key row)) idx))
+                       rows)))
+
 (defn select-step
   "Choose the row `offset` rows away from the one chosen."
   [{:keys [rows selected]} offset]
   (when-let [item-key (brc/step rows selected offset)]
     (st/emit! (dwcp/select item-key))))
 
+(defn next-unviewed
+  "The key of the change that marking the one chosen as viewed goes to:
+  the next one, going round, that is neither viewed nor settled by the
+  copy rule. Nil when there is none."
+  [{:keys [rows selected viewed]}]
+  (brc/next-pending rows selected
+                    #(or (bm/settled? %)
+                         (contains? viewed (dwcp/item-key %)))))
+
 (defn mark-viewed
   "Mark the change chosen as viewed and go to the next one not viewed
   yet."
-  [{:keys [rows selected item viewed]}]
+  [{:keys [selected item] :as comparison}]
   (when (some? item)
     (st/emit! (dwb/toggle-diff-viewed selected true)))
-  (when-let [item-key (brc/next-pending rows selected
-                                        #(or (bm/settled? %)
-                                             (contains? viewed (dwcp/item-key %))))]
+  (when-let [item-key (next-unviewed comparison)]
     (st/emit! (dwcp/select item-key))))
 
 (defn toggle-excluded
@@ -288,9 +303,11 @@
                    (map (fn [conflict] [(:id conflict) (brc/choose-side conflict side)]))
                    (:conflicts conflicts)))))
 
-(defn next-pending
-  "Go to the next thing to decide: the next property without a choice of
-  the conflict chosen, or the next conflict that waits for one."
+(defn pending-target
+  "The next thing to decide after the property in turn of the conflict
+  chosen: `{:attr attr}` for another property of it without a choice,
+  `{:key item-key}` for the next conflict that waits for one, or nil
+  when nothing else waits."
   [{:keys [rows selected item res attr resolutions]}]
   (let [current (when (some? item) (brc/pending-attr item res attr))
         another (when (some? item)
@@ -298,10 +315,34 @@
                        (remove #{current})
                        (some #(when (nil? (brc/attr-choice res %)) %))))]
     (if (and (some? another) (brc/per-attr? item))
-      (st/emit! (dwcp/set-attr another))
+      {:attr another}
       (when-let [item-key (brc/next-pending rows selected
                                             #(bm/conflict-resolved? % (get resolutions (:id %))))]
-        (st/emit! (dwcp/select item-key))))))
+        {:key item-key}))))
+
+(defn- go-to-target
+  [{:keys [attr] :as target}]
+  (cond
+    (some? attr)   (st/emit! (dwcp/set-attr attr))
+    (some? target) (st/emit! (dwcp/select (:key target)))))
+
+(defn next-pending
+  "Go to the next thing to decide: the next property without a choice of
+  the conflict chosen, or the next conflict that waits for one."
+  [comparison]
+  (go-to-target (pending-target comparison)))
+
+(defn keep-side
+  "Keep `side` for the property in turn of the conflict chosen, or for
+  the whole conflict when it does not split by property, and go to the
+  next thing to decide."
+  [{:keys [item res attr] :as comparison} side]
+  (when (some? item)
+    (let [target (pending-target comparison)]
+      (if-let [attr (brc/pending-attr item res attr)]
+        (pick-attr comparison attr side)
+        (choose-side comparison side))
+      (go-to-target target))))
 
 ;; --- The bar at the bottom of the canvas
 
