@@ -72,3 +72,10 @@
                          (update work (reader attr) (fnil conj #{}) id))
                        work attrs))
              {:schema (set (keys modified))} modified))
+
+(defn bounded?
+  [changes]
+  (and (<= 1 (count changes) 1024)
+       (every? #(or (not= :mod-obj (:type %))
+                    (<= 1 (count (:operations %)) 32))
+               changes)))

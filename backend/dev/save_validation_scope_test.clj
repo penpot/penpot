@@ -63,3 +63,9 @@
     (t/is (= {:schema #{leaf}} rules))
     (t/is (= #{leaf} (:touched (scope/obligations {leaf #{:opacity :touched}}))))
     (t/is (= #{leaf} (:unknown (scope/obligations {leaf #{:future}}))))))
+
+(t/deftest admission-bounds-operations-and-changes
+  (let [change {:type :mod-obj :operations (vec (repeat 32 {:type :set}))}]
+    (t/is (scope/bounded? (vec (repeat 1024 change))))
+    (t/is (not (scope/bounded? (vec (repeat 1025 change)))))
+    (t/is (not (scope/bounded? [(update change :operations conj {:type :set})])))))

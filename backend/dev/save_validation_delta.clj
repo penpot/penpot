@@ -93,9 +93,11 @@
     (not= (class a) (class b)) false
     (or (pmap/pointer-map? a) (omap/objects-map? a)) false
     (map? a) (and (= (count a) (count b))
-                  (every? (fn [[k v]] (same-value? v (get b k absent))) a))
+                  (every? (fn [[k v]] (and (not (coll? k)) (same-value? v (get b k absent)))) a))
     (vector? a) (and (= (count a) (count b))
                      (every? true? (map same-value? a b)))
+    (set? a) (and (every? keyword? a) (= a b))
+    (coll? a) false
     :else (= a b)))
 
 (defn- changed-attrs
@@ -184,3 +186,72 @@
       (compare-objects (cp/datafy (:objects left)) (cp/datafy (:objects right))
                        max-entries max-candidates)
       {:mode :full :reason :scope})))
+
+(defn- replaced
+  "Do not descend into file, page or component fields. A fresh value is
+  a candidate even if it might be equal."
+  [left right]
+  (into #{} (remove #(identical? (get left % absent) (get right % absent)))
+        (concat (keys left) (keys right))))
+
+(defn- component-delta
+  [owner left right]
+  (if (identical? left right)
+    {:components {} :records 0}
+    (when-let [[a b] (get-branch owner left right)]
+      (when (and (plain-map? a) (plain-map? b) (= (count a) (count b)))
+        (reduce-kv
+         (fn [result id old]
+           (let [new (get b id absent)]
+             (cond
+               (identical? old new) result
+               (and (uuid? id) (map? old) (map? new) (= id (:id old) (:id new)))
+               (assoc-in result [:components id] (replaced old new))
+               :else (reduced nil))))
+         {:components {} :records (count a)} a)))))
+
+(defn- page-delta
+  [owner id left right entries candidates]
+  (let [[a b] (get-branch owner left right)]
+    (if (and (uuid? id) (= id (:id a) (:id b))
+             (plain-map? a) (plain-map? b)
+             (omap/objects-map? (:objects a)) (omap/objects-map? (:objects b)))
+      (let [diff (compare-objects (cp/datafy (:objects a)) (cp/datafy (:objects b)) entries candidates)]
+        (cond-> diff
+          (= :delta (:mode diff)) (assoc :fields (disj (replaced a b) :objects))))
+      {:mode :full :reason :page})))
+
+(defn detect-batch
+  "Compare the whole attempt, including writes outside the declared scope.
+  Page and component lifecycle changes still require the ordinary validators."
+  [before after & [{:keys [max-entries max-candidates]
+                    :or {max-entries 100000 max-candidates 1024}}]]
+  (let [owner (:id before)
+        left  (:pages-index before)
+        right (:pages-index after)
+        scope {:mode :full :reason :scope}]
+    (if-let [records (and (plain-map? before) (plain-map? after)
+                          (uuid? owner) (= owner (:id after))
+                          (plain-map? left) (plain-map? right) (= (count left) (count right))
+                          (= (contains? before :components) (contains? after :components))
+                          (component-delta owner (:components before) (:components after)))]
+      (reduce-kv
+       (fn [result id old]
+         (let [new (get right id absent)]
+           (cond
+             (identical? new absent) (reduced scope)
+             (identical? old new) result
+             :else
+             (let [diff (page-delta owner id old new
+                                    (- max-entries (:inspected result))
+                                    (- max-candidates (:candidates result)))]
+               (if (= :full (:mode diff))
+                 (reduced diff)
+                 (-> result
+                     (assoc-in [:pages id] diff)
+                     (update :inspected + (:inspected diff))
+                     (update :candidates + (:candidates diff))))))))
+       (assoc records :mode :delta :pages {} :inspected 0 :candidates 0
+              :file (disj (replaced before after) :pages-index :components))
+       left)
+      scope)))

@@ -301,3 +301,59 @@
         edited (rename base "After")]
     (t/is (= 32 (count (materialize (get-in edited path)))))
     (t/is (zero? (count-decodes base edited 32)))))
+
+(defn- two-pages
+  [n]
+  (let [a (make-data n)
+        b (make-data n)]
+    (-> a
+        (assoc :components {leaf {:id leaf :name "Main"}})
+        (assoc-in [:pages-index other] (assoc (get-in b [:pages-index page]) :id other)))))
+
+(defn- edit-both
+  [data]
+  (-> data
+      (rename "Edited")
+      (assoc-in [:pages-index other :name] "Renamed")
+      (assoc-in [:pages-index other :objects leaf :opacity] 0.7)
+      (assoc-in [:components leaf :name] "Changed")
+      (assoc :options {:base-font-size "16"})))
+
+(t/deftest batch-keeps-equal-shape-ids-in-different-containers
+  (let [a      (two-pages 2)
+        result (delta/detect-batch a (edit-both a))
+        before (two-pages 2)
+        after  (edit-both before)
+        oracle (fn [id]
+                 (let [path [:pages-index id :objects]]
+                   (reference (get-in before path) (get-in after path))))]
+    (t/is (= :delta (:mode result)))
+    (t/is (= #{:options} (:file result)))
+    (t/is (= #{:name} (get-in result [:pages other :fields])))
+    (t/is (= {leaf #{:name}} (:components result)))
+    (t/is (= 1 (:records result)))
+    (t/is (= (oracle page) (select-keys (get-in result [:pages page]) [:added :removed :modified])))
+    (t/is (= (oracle other) (select-keys (get-in result [:pages other]) [:added :removed :modified])))))
+
+(t/deftest batch-limits-are-shared-and-never-return-a-prefix
+  (let [a (two-pages 2)
+        b (edit-both a)]
+    (t/is (= :delta (:mode (delta/detect-batch a b {:max-entries 8 :max-candidates 2}))))
+    (t/is (= {:mode :full :reason :entry-limit} (delta/detect-batch a b {:max-entries 7})))
+    (t/is (= {:mode :full :reason :candidate-limit} (delta/detect-batch a b {:max-candidates 1})))
+    (t/is (= :full (:mode (delta/detect-batch a (update b :pages-index dissoc other)))))))
+
+(t/deftest a-set-may-hide-a-nested-representation-change
+  (let [a (assoc-in (make-data 1) (conj path leaf :future) #{[1]})
+        b (assoc-in a (conj path leaf :future) #{'(1)})]
+    (t/is (= #{:future} (get-in (delta/detect a b page) [:modified leaf])))))
+
+(t/deftest batch-does-not-force-intact-pointers
+  (let [a      (make-data 2)
+        b      (-> (rename a "Before") (update-in path dissoc sibling)
+                   (assoc-in (conj path other) (rect other)))
+        result (delta/detect-batch a b)]
+    (t/is (= {:removed #{sibling} :added #{other} :unchanged #{leaf}}
+             (select-keys (get-in result [:pages page]) [:removed :added :unchanged])))
+    (t/is (not (pmap/loaded? (:components a))))
+    (t/is (not (pmap/loaded? (get-in a [:pages-index other]))))))
