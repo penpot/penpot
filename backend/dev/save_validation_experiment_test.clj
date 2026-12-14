@@ -205,5 +205,6 @@
                       'save-validation-incremental-test
                       'save-validation-relations-test
                       'save-validation-extended-test
+                      'save-validation-scope-test
                       'save-validation-delta-test
                       'save-validation-equivalence]))))

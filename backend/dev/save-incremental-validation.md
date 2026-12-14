@@ -538,3 +538,9 @@ The `main-sync` verification on v10 matched the independent result and both redo
 ### Migration controls
 
 Two isolated tests reopen `0031-migrate-stroke-width-token-attr` on a fixture after acquisition. The migration rewrites a legacy stroke token on another page. A normal `app.binfile.common/get-file` persists that change without incrementing `revn` or replacing the certified page pointer. The next `update-file-v2` sees `:stale`, runs both validators and acquires new evidence. If the save itself runs the migration, `::file-migrated` keeps the ordinary checks and no evidence is issued. These controls cover a changed fragment, not a change to migration or validator code without a change to the file.
+
+## Dependency selector
+
+`save-validation-scope/selection` asks the two affected validators for their separate scopes. An empty schema set still checks non-page data; nil selects all pages. `visit-order` follows the actual map traversal, not request order. `obligations` groups the effective attributes per container by reader, irrespective of the operations that produced them. Schema applies to the whole final shape. `:tree` includes old and new membership, orphan, frame and inherited role dependencies; `:context` can invalidate incoming references and variant checks. Normal touched groups and swap slots have different readers. Unknown attributes or readers without an executor require the ordinary path.
+
+`findings` checks the inventory against the control, including the full-file-only token rule. Codes alone cannot detect a new read in `check-shape`, its role dispatch, variant state, media collection or library resolution. Revisit the matrix and invalidate old evidence when those inputs or the UUID-to-shape schema change.
