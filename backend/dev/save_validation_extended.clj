@@ -16,6 +16,7 @@
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
    [app.rpc.commands.files-update :as save]
+   [app.util.pointer-map :as pmap]
    [clojure.core.protocols :as cp]
    [save-validation-d :as d]
    [save-validation-delta :as delta]
@@ -41,7 +42,7 @@
 (defn- get-stamp
   [cfg file page-id]
   (when-let [stamp (d/get-evidence cfg file page-id false)]
-    (assoc stamp :rules :incremental-v9)))
+    (assoc stamp :rules :incremental-v10)))
 
 (defn- get-base-stamp
   [cfg file page-id]
@@ -49,6 +50,30 @@
     (let [stamp (get-stamp cfg file page-id)]
       (when (= digest (:main stamp))
         stamp))))
+
+(defn- get-pointers
+  [file]
+  (let [{:keys [root pages]} (fdata/original-pointers (:data file))]
+    (concat (vals root) (vals pages))))
+
+(defn- get-initial-stamp
+  "Start the observation window before the first fragment load."
+  [cfg file page-id]
+  (when-not (some pmap/loaded? (get-pointers file))
+    (get-base-stamp cfg file page-id)))
+
+(defn- consistent-dependencies?
+  "Only newly written pointers may introduce new row versions. Do not
+  certify an intervening write under an existing fragment ID."
+  [initial final file]
+  (let [prior (:dependencies initial)]
+    (every? (fn [pointer]
+              (let [id (pmap/get-id pointer)]
+                (and (contains? (:dependencies final) id)
+                     (if (pmap/modified? pointer)
+                       (not (contains? prior id))
+                       (= (get prior id) (get-in final [:dependencies id]))))))
+            (get-pointers file))))
 
 (def ^:private group-geometry
   #{:x :y :width :height :selrect :points :rotation :transform :transform-inverse
@@ -272,7 +297,7 @@
                 (delta/component-touch? before after page-id (:id main) (:component-id main)))))))
 
 (defn- decide
-  [proof cfg before after libs changes]
+  [proof initial cfg before after libs changes]
   (fdata/with-untracked
     (let [page-id (:page-id (first changes))
           reg     (when (registration? (peek changes)) (peek changes))
@@ -286,9 +311,9 @@
                                       (#{:add-obj :del-obj :mov-objects} (:type (first changes)))))
                        (not-any? #(contains? % :component-id) changes)
                        (empty? (:media-refs @cpc/*state*)))
-          stamp   (when scope (get-base-stamp cfg before page-id))]
+          stamp   (when (and scope initial) (get-base-stamp cfg before page-id))]
       (cond
-        (nil? stamp) :ineligible
+        (or (nil? stamp) (not= initial stamp)) :ineligible
         (nil? proof) :new
         (not= stamp (dissoc proof :tree)) :stale
         (not (true? (:tree proof))) :ineligible
@@ -319,29 +344,33 @@
   (let [process (get bindings #'save/update-file-data! @#'save/update-file-data!)
         preload (get bindings #'save/decode-objects @#'save/decode-objects)
         pending (volatile! nil)
+        initial (volatile! nil)
         admit   (fn [cfg file changes commits]
                   (let [page-id (:page-id (first changes))]
-                    (and (true? (:tree proof))
-                         (same-page? page-id changes)
-                         (or (setters-only? changes)
-                             (and (= 2 (count commits))
-                                  (= 1 (count (:redo-changes (first commits))))
-                                  (registration? (peek changes))
-                                  (setters-only? (pop changes))
-                                  (main-sync? (pop changes))))
-                         (= (dissoc proof :tree) (get-base-stamp cfg file page-id)))))
+                    (vreset! initial (when (same-page? page-id changes)
+                                       (get-initial-stamp cfg file page-id)))
+                    (or (= 1 (count commits))
+                        (and (true? (:tree proof))
+                             (= (dissoc proof :tree) @initial)
+                             (or (setters-only? changes)
+                                 (and (= 2 (count commits))
+                                      (= 1 (count (:redo-changes (first commits))))
+                                      (registration? (peek changes))
+                                      (setters-only? (pop changes))
+                                      (main-sync? (pop changes))))))))
         resume  (fn []
                   (when-let [args @pending]
                     (vreset! pending nil)
                     (apply preload args)))
         select  (fn [cfg before after libs changes]
-                  (let [reason (decide proof cfg before after libs changes)]
+                  (let [reason (decide proof @initial cfg before after libs changes)]
                     (if (= :both reason) (vreset! pending nil) (resume))
                     reason))
         renew   (fn [cfg file page-id result]
                   (when (:written result)
                     (when-let [stamp (get-stamp cfg file page-id)]
-                      (assoc stamp :tree (or (= :both @path) (certified-tree? file page-id))))))
+                      (when (consistent-dependencies? @initial stamp file)
+                        (assoc stamp :tree (or (= :both @path) (certified-tree? file page-id)))))))
         hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit)
         recover (get hooks #'save/repair-or-reject)]
     (assoc hooks

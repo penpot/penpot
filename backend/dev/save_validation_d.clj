@@ -116,9 +116,9 @@
              (vreset! path (cond
                              (not (strict-context? cfg skip)) :unsupported
                              (not (and (<= 1 (count changes) max-changes)
-                                       (or (= 1 (count commits))
-                                           (and admit-batch? (next commits)
-                                                (admit-batch? cfg file changes commits))))) :batch
+                                       (if admit-batch?
+                                         (and (seq commits) (admit-batch? cfg file changes commits))
+                                         (= 1 (count commits))))) :batch
                              :else nil))
              (when-not @path (vreset! base [file changes]))
              (try

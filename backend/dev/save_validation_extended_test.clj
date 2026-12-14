@@ -24,6 +24,7 @@
    [app.common.uuid :as uuid]
    [app.rpc.commands.files-update :as save]
    [app.util.blob :as blob]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.edn :as edn]
    [clojure.string :as str]
@@ -637,4 +638,92 @@
                          #(attempt params proof batches))]
     (t/is (= [:preload :ref] (take 2 (filter #{:preload :ref :schema} (:events result)))))
     (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest restoring-a-snapshot-invalidates-evidence-even-with-the-original-page-fragment
+  (let [[params proof] (setup)
+        id             (:id params)
+        request        {:app.rpc/profile-id (:app.rpc/profile-id params) :file-id id}
+        snapshot       (th/command! (assoc request ::th/type :create-file-snapshot :label "Before edit"))
+        change         (#'eq/set-attr page leaf :opacity 0.25)
+        edit           (attempt params proof [[change]])
+        restore        (th/command! (assoc request ::th/type :restore-file-snapshot :id (get-in snapshot [:result :id])))
+        file           (bfc/get-file th/*system* id :read-only? true)
+        current        (merge params (select-keys file [:revn :vern]))
+        result         (attempt current proof [[change]])]
+    (t/is (th/success? snapshot))
+    (t/is (= :both (:path edit)))
+    (t/is (th/success? restore))
+    (t/is (= 3 (:revn file)))
+    (t/is (= (:fragment proof) (pmap/get-id (get-in file [:data :pages-index page]))))
+    (t/is (= :stale (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (= 4 (get-in result [:proof :revn])))))
+
+(t/deftest a-fragment-loaded-before-the-first-stamp-cannot-supply-evidence
+  (let [[params proof] (setup)
+        process        @#'save/update-file-data!
+        early-load     (fn [cfg file update-fn & args]
+                         (apply process cfg file
+                                (fn [cfg file & args]
+                                  (t/is (= page (get-in file [:data :pages-index page :id])))
+                                  (apply update-fn cfg file args))
+                                args))
+        result         (with-redefs-fn {#'save/update-file-data! early-load}
+                         #(attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]]))]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (= 2 (get-in result [:result :saved-revn])))
+    (t/is (nil? (:proof result)))))
+
+(defn- change-retained-fragment
+  [proof]
+  (let [file    (bfc/get-file th/*system* (:id proof) :read-only? true)
+        id      (pmap/get-id (get-in file [:data :components]))
+        key     {:file-id (:id proof) :id id :type "fragment"}
+        row     (th/db-get :file-data key)
+        data    (blob/decode (:data row))]
+    (t/is (contains? (:dependencies proof) id))
+    ;; Fault injection: a second connection violates fragment immutability.
+    (fn []
+      (th/db-update! :file-data {:data (blob/encode (assoc-in data [(thi/id :component) :name] 42))} key))))
+
+(defn- persist-then-change
+  [proof]
+  (let [persist save/persist-file!
+        change  (change-retained-fragment proof)]
+    (fn [cfg file]
+      (let [result (persist cfg file)]
+        (change)
+        result))))
+
+(t/deftest an-interposed-writer-cannot-refresh-a-fragment-already-loaded-by-the-save
+  (let [[params proof] (setup #'rt/with-copy)
+        change         (change-retained-fragment proof)
+        apply-redo     @#'save/apply-redo-changes
+        interpose      (fn [cfg file changes]
+                         (t/is (string? (get-in file [:data :components (thi/id :component) :name])))
+                         (change)
+                         (apply-redo cfg file changes))
+        result         (with-redefs-fn {#'save/apply-redo-changes interpose}
+                         #(attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]]))]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (= 2 (get-in result [:result :saved-revn])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest renewal-cannot-certify-a-retained-fragment-changed-after-validation
+  (let [[params proof] (setup #'rt/with-copy)
+        change         (#'eq/set-attr page leaf :opacity 0.25)
+        result         (with-redefs [save/persist-file! (persist-then-change proof)]
+                         (attempt params proof [[change]]))]
+    (t/is (= :both (:path result)))
+    (t/is (= 2 (get-in result [:result :saved-revn])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest acquisition-cannot-certify-a-retained-fragment-changed-after-validation
+  (let [[params proof] (setup #'rt/with-copy)
+        change         (#'eq/set-attr page leaf :opacity 0.25)
+        result         (with-redefs [save/persist-file! (persist-then-change proof)]
+                         (attempt params nil [[change]]))]
+    (t/is (= :new (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
     (t/is (nil? (:proof result)))))
