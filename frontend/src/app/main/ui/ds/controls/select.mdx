@@ -111,6 +111,13 @@ list is open, as the History panel does to leave Escape to the list.
              :on-open-change on-open-change}]
 ```
 
+### Portal
+
+With `:has-portal true` the list renders outside the select, opens upwards
+when there is no room below, and is as wide as the select. To make it wider,
+set `--dropdown-width` on the select or on a parent: the list reads it from
+there.
+
 ## Usage guidelines (design)
 
 ### Where to use
