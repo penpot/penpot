@@ -281,7 +281,7 @@ a separate PR instead.
    ```bash
    gh pr create --repo penpot/penpot --draft --base develop --head <branch> \
      --title "<commit subject>" --body-file <body> \
-     --label "WG adoption" --label "no issue required" \
+     --label "DS" --label "no issue required" \
      --milestone <group issue milestone> --project Main
    gh pr edit <n> --repo penpot/penpot --remove-label "needs triage"
    ```
