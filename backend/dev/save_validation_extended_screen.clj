@@ -306,8 +306,12 @@
                      (not-any? @stats [:referential :schema :preload :retry])))
       (throw (ex-info "Unexpected save route" {:path @path :variant variant :stats @stats})))
     (if (and scoped (= :verify variant))
-      (assoc @work :variant (if (= :both @path) :verify :delegated) :path @path
-             :decodes (reduce + (vals (:by-stage @work))))
+      (let [reads (:library-reads @issued)]
+        (cond-> (assoc @work :variant (if (= :both @path) :verify :delegated) :path @path
+                       :decodes (reduce + (vals (:by-stage @work))))
+          (and (= :both @path) (seq reads))
+          (assoc :library-mains (count (remove second reads))
+                 :library-fragments (count (filter second reads)))))
       (cond-> {:variant variant :rpc-ms elapsed :stages @stats}
         (= :verify variant) (assoc :decodes (reduce + (vals (:by-stage @work))))))))
 

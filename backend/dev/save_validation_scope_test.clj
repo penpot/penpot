@@ -7,6 +7,7 @@
 (ns save-validation-scope-test
   (:require
    [app.binfile.common :as bfc]
+   [app.binfile.v3 :as v3]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.changes-merge :as mch]
@@ -30,9 +31,12 @@
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
    [app.rpc.commands.files-update :as save]
+   [app.storage.tmp :as tmp]
    [app.util.blob :as blob]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.edn :as edn]
+   [clojure.java.io :as io]
    [clojure.test :as t]
    [save-validation-d-test :as dt]
    [save-validation-delta :as delta]
@@ -42,6 +46,7 @@
    [save-validation-extended-screen :as screen]
    [save-validation-extended-test :as et]
    [save-validation-incremental-test :as it]
+   [save-validation-linked-screen :as linked-screen]
    [save-validation-relations-test :as rt]
    [save-validation-scope :as scope]))
 
@@ -534,6 +539,41 @@
       (#'dt/replace-data id #(:data (thc/instantiate-component (as-file (with-other %) target)
                                                                :component :external :library source))))
     [(#'dt/request profile id 0 "Local") link]))
+
+(t/deftest linked-import-fragments-consumer-and-library-before-the-first-save
+  (let [[params link] (linked page)
+        output        (tmp/tempfile :suffix ".penpot")]
+    (#'dt/replace-data (:id params) #(:data (tho/add-frame (as-file % page) :ordinary)))
+    (th/db-insert! :file-library-rel link)
+    (v3/export-files! (bfc/export-cfg th/*system* {:file-ids #{(:id params)}
+                                                   :export-type :include-libraries
+                                                   :output (io/output-stream output)}))
+    (let [profile  (#'eq/create-profile)
+          ids      (linked-screen/import-bundle profile output)
+          links    (bfc/get-files-rels th/*system* ids)
+          consumer (:file-id (first links))]
+      (t/is (= 2 (count ids)))
+      (t/is (= 1 (count links)))
+      (t/is (= 3 (reduce + (map #(count (:pages (linked-screen/inspect-file %))) ids))))
+      (fdata/with-pointers th/*system*
+        (doseq [id ids]
+          (let [data (:data (bfc/get-file th/*system* id :migrate? false))]
+            (t/is (every? pmap/pointer-map? (vals (:pages-index data))))
+            (t/is (every? #(omap/objects-map? (:objects %)) (vals (:pages-index data))))
+            (when (:components data)
+              (t/is (pmap/pointer-map? (:components data))))))
+        (let [file    (bfc/get-file th/*system* consumer :migrate? false)
+              head    (assoc (select-keys file [:id :revn :vern]) :profile-id (:id profile))
+              target  (first (filter #(some :component-file (vals (:objects %)))
+                                     (vals (get-in file [:data :pages-index]))))
+              edit    (linked-screen/get-edit (:id target) (:objects target))
+              writer  (java.io.StringWriter.)]
+          (#'screen/run-case writer head (:id target) {:page :linked :scope "scope-verify" :new true}
+                             [:opacity edit])
+          (let [row (edn/read-string (str writer))]
+            (t/is (= :both (:path row)))
+            (t/is (= 1 (:library-mains row)))
+            (t/is (pos? (:library-fragments row)))))))))
 
 (t/deftest unselected-external-copy-never-loads-the-library
   (let [[params link] (linked other)

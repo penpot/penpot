@@ -617,3 +617,27 @@ This is a single-writer experiment, not a snapshot across files. Matching the ob
 On the second private import, select the unique page with 18,476 objects, three available libraries and two referenced foreign files, both resolved. Take the first ordinary frame, rectangle, text or circle in root traversal without media or the target opacity, and generate the complete opacity edit to `0.376` with `get-edit`. Use `run-case` in `scope` mode as a new case. The selected shape was a frame. Verification matched the ordinary persisted result, with 36,952 serialized entries inspected, one candidate and two individual shape decodes. Both whole-RPC pairs passed: 1,640 → 989 ms (39.7%, candidate first) and 1,676 → 921 ms (45.0%, control first). No other linked case was timed.
 
 The whole-RPC clock included library reads but the first run did not record a separate `:libraries` stage. After fixing the stage binding, untimed verification observed the same two library mains (3,539,294 and 1,421,599 bytes), no external fragments and no load of the third library. Tests cover separate fragment changes, same-revision edits, link changes, a removed component, failed reads and the stage binding. All 32 original cases still matched through `:both` without further timing.
+
+### Scope v3 with fragmented libraries
+
+The preceding linked run called `v3/import-files!` without the destination team's import features. The consumer had fragmented pages by measurement time, but both libraries were still inline. Do not use those timings to estimate saves with fragmented libraries. `save-validation-linked-screen` resolves the team and calls `bfc/import-cfg` with both `:feature-fdata-pointer-map` and `:feature-fdata-objects-map` enabled for the import. Only this known package gets the 540 MiB text limit. The other experiments retain their original import conditions.
+
+```sh
+set -eu
+umask 077
+mkdir -p .ci-logs
+out=$(mktemp -d "$PWD/.ci-logs/linked-maps-XXXXXX")
+./scripts/run-isolated run --version 18 -- clojure -M:dev -m save-validation-linked-screen \
+  "$HOME/workdir/bigfiles/indra.penpot" "$out/run" scope > "$out/log" 2>&1
+```
+
+Use `scope-verify` instead of `scope` for verification only. Before any save, read every file without migration. Require the two features, correctly owned page and component pointers, and `ObjectsMap` on every page. The private import passed for 7 files, 20 links, 55 pages and 7 component maps. The independent reads for setup do not supply the RPC with any warmed maps. The test suite also exports and imports a small consumer and library and checks both before saving.
+
+On the same 18,476-object page, the first eligible ordinary frame received the same opacity change. Verification matched the persisted control, including revision data. The candidate confirmed two library mains and four library fragments, inspected 36,952 serialized entries and decoded two individual shapes during application. Neither control nor candidate had to convert the libraries on first use.
+
+| First RPC | Ordinary | Incremental | Gain | Library check inside incremental RPC |
+| --- | ---: | ---: | ---: | ---: |
+| Incremental | 1,169 ms | 485 ms | 58.5% | 166 ms |
+| Ordinary | 1,116 ms | 434 ms | 61.1% | 151 ms |
+
+Both pairs passed the whole-RPC threshold. Import, inspection, acquisition and reset are outside the pairs. Only compare the two arms within each pair: the earlier inline run was a separate experiment, not a controlled estimate of the gain from fragmentation alone.
