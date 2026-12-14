@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-10 20:51+0000\n"
+"PO-Revision-Date: 2026-12-15 10:51+0000\n"
 "Last-Translator: Ingrid Pigueron "
 "<ingridpuxd@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
@@ -10,7 +10,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n!=1);\n"
-"X-Generator: Weblate 2026.12.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -948,9 +948,8 @@ msgid "dashboard.num-of-members"
 msgstr "%s membres"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
-#, fuzzy
 msgid "dashboard.open-in-new-tab"
-msgstr "Ouvrir le fichier dans un nouvel onglet"
+msgstr "Ouvrir dans un nouvel onglet"
 
 #: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
