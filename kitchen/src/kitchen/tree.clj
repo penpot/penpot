@@ -105,10 +105,13 @@
                             0
                             files)
         ;; Runs after the writes, so a folder that became a link is
-        ;; already one and its old files are left alone.
+        ;; already one and its old files are left alone. The weaver
+        ;; wrote files and links only: a stale path that is a folder now
+        ;; holds something else, a build's output for one, and stays.
         deleted  (->> stale
                       (map #(.resolve root ^String %))
                       (filter #(inside-root? root %))
+                      (remove #(Files/isDirectory % no-follow))
                       (filter #(Files/deleteIfExists %))
                       (count))]
     (spit (io/file out-dir state-file) (pr-str (vec (sort (keys files)))))

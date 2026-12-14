@@ -1,0 +1,208 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+// Kitchen release build: weaves core and the registry's experiments
+// into a release tree and builds the frontend bundle from it. Run it
+// inside the devenv:
+//
+//   node kitchen/scripts/build.mjs [--registry FILE] [--out DIR] [--version develop]
+//
+// The bundle lands in <out>/frontend/target/dist, as core's
+// `frontend/scripts/build` leaves it. A registry with no experiments
+// gives core's own bundle, which the checks use as their baseline.
+//
+// It runs the frontend steps of core's `scripts/build` and nothing that
+// installs: the release tree links core's node_modules, so `pnpm`
+// there would change core's packages. v0 weaves no Rust, so the
+// renderer comes from core's last `render-wasm/build frontend`, the
+// design system's styles from core's last `packages/ui` build, and
+// plugins from core's last plugin build, when there is one.
+// `manage.sh build-frontend-bundle --kitchen REGISTRY` runs core's
+// build first, which installs and builds all of them.
+//
+// The release compile is the heaviest step: its JVM heap is capped at
+// --max-heap (3g by default). Stop the frontend watch first when
+// memory is short.
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+
+const { values: options } = parseArgs({
+  options: {
+    registry: { type: "string", default: "tmp/kitchen/registry.yaml" },
+    out: { type: "string", default: "tmp/kitchen/release" },
+    version: { type: "string", default: "develop" },
+    "max-heap": { type: "string", default: "3g" },
+  },
+});
+
+const repoDir = path.resolve(import.meta.dirname, "../..");
+const kitchenDir = path.join(repoDir, "kitchen");
+const coreFrontendDir = path.join(repoDir, "frontend");
+const outDir = path.resolve(repoDir, options.out);
+const frontendDir = path.join(outDir, "frontend");
+const publicDir = path.join(frontendDir, "resources/public");
+const distDir = path.join(frontendDir, "target/dist");
+
+function log(line) {
+  console.log(`[kitchen build] ${line}`);
+}
+
+function run(command, args, { cwd, env } = {}) {
+  log(`${command} ${args.join(" ")}`);
+  const result = spawnSync(command, args, {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    log(`failed: ${command} ${args.join(" ")} (exit ${result.status})`);
+    process.exit(result.status ?? 1);
+  }
+}
+
+// Removes a folder of the release tree, refusing anything that is a
+// link or lies outside it: those could be core's.
+function removeOwnFolder(dir) {
+  if (!dir.startsWith(outDir + path.sep)) {
+    throw new Error(`refusing to remove ${dir}: outside ${outDir}`);
+  }
+  if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) {
+    throw new Error(`refusing to remove ${dir}: it is a link`);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function copyIfPresent(from, to) {
+  if (fs.existsSync(from)) {
+    fs.cpSync(from, to, { recursive: true });
+    return true;
+  }
+  log(`skipped, not built in core: ${path.relative(repoDir, from)}`);
+  return false;
+}
+
+// ---- Weave
+
+run(
+  "clojure",
+  [
+    "-J-Xmx1g",
+    "-M",
+    "-m",
+    "kitchen.main",
+    "weave",
+    "--registry",
+    path.resolve(repoDir, options.registry),
+    "--out",
+    outDir,
+    "--own-public",
+  ],
+  { cwd: kitchenDir },
+);
+
+// ---- Build, as frontend/scripts/build does
+
+const buildTs = Math.floor(Date.now() / 1000);
+const versionTag = `${options.version}-${buildTs}`;
+const mainOutputDir = `resources/public/js/${versionTag}`;
+const env = {
+  BUILD_DATE: new Date().toUTCString(),
+  BUILD_TS: String(buildTs),
+  VERSION: options.version,
+  VERSION_TAG: versionTag,
+  PENPOT_VERSIONED_ASSETS: "true",
+  PENPOT_MAIN_OUTPUT_DIR: mainOutputDir,
+  PENPOT_WORKER_OUTPUT_DIR: `${mainOutputDir}/worker`,
+  PENPOT_WORKER_ASSET_PATH: `/js/${versionTag}/worker`,
+  NODE_ENV: "production",
+  JAVA_TOOL_OPTIONS: `-Xmx${options["max-heap"]}`,
+};
+
+const { validateBuildId } = await import(
+  path.join(frontendDir, "scripts/asset-paths.js")
+);
+validateBuildId(versionTag);
+
+removeOwnFolder(distDir);
+removeOwnFolder(publicDir);
+fs.mkdirSync(path.join(publicDir, "css"), { recursive: true });
+fs.mkdirSync(distDir, { recursive: true });
+
+// The renderer, from the output of core's last
+// `render-wasm/build frontend`, placed as that build's
+// `copy_artifacts` (render-wasm/_build_env) places it for a versioned
+// release: the module, its wasm, and the bundle the worker imports.
+const renderInfoFile = path.join(
+  repoDir,
+  "render-wasm/target/frontend/build-info.json",
+);
+if (!fs.existsSync(renderInfoFile)) {
+  log("no renderer in core: run render-wasm/build frontend first");
+  process.exit(1);
+}
+const renderDir = JSON.parse(
+  fs.readFileSync(renderInfoFile, "utf8"),
+).artifact_dir;
+const rendererDir = path.join(publicDir, "js", versionTag);
+fs.mkdirSync(path.join(rendererDir, "worker"), { recursive: true });
+fs.writeFileSync(
+  path.join(rendererDir, "render-wasm.js"),
+  fs
+    .readFileSync(path.join(renderDir, "render_wasm.js"), "utf8")
+    .replaceAll("render_wasm.wasm", "render-wasm.wasm"),
+);
+fs.copyFileSync(
+  path.join(renderDir, "render_wasm.wasm"),
+  path.join(rendererDir, "render-wasm.wasm"),
+);
+run(
+  "node_modules/.bin/esbuild",
+  [
+    path.join(renderDir, "render_wasm.js"),
+    "--log-level=error",
+    `--outfile=${path.join(rendererDir, "worker/render.js")}`,
+    "--platform=neutral",
+    "--format=iife",
+    "--global-name=WasmModule",
+  ],
+  { cwd: path.join(repoDir, "render-wasm") },
+);
+log(`renderer from ${path.relative(repoDir, renderDir)}`);
+
+// The design system's styles, which the `packages/ui` build copies
+// into the public folder.
+if (
+  !copyIfPresent(
+    path.join(coreFrontendDir, "packages/ui/dist/ui.css"),
+    path.join(publicDir, "css/ui.css"),
+  )
+) {
+  log("run pnpm run build in core's frontend/packages/ui first");
+  process.exit(1);
+}
+
+run("node", ["scripts/release-shadow.js", "main", "worker"], {
+  cwd: frontendDir,
+  env,
+});
+run("node", ["scripts/build-libs.js"], { cwd: frontendDir, env });
+run("node", ["scripts/build-app-assets.js"], { cwd: frontendDir, env });
+
+fs.cpSync(publicDir, distDir, { recursive: true });
+copyIfPresent(
+  path.join(repoDir, "plugins/dist/apps"),
+  path.join(distDir, "plugins"),
+);
+copyIfPresent(
+  path.join(repoDir, "mcp/packages/plugin/dist"),
+  path.join(distDir, "plugins/mcp"),
+);
+
+log(`bundle ${versionTag} in ${path.relative(repoDir, distDir)}`);

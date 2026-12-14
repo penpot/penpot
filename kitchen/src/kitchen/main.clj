@@ -41,6 +41,7 @@
     :default "../tmp/kitchen/registry.yaml"]
    [nil "--out DIR" "Folder of the woven tree"
     :default "../tmp/kitchen/woven"]
+   [nil "--own-public" "Give the woven frontend its own resources/public instead of linking core's (release builds)"]
    ["-h" "--help"]])
 
 (defn- read-experiment
@@ -52,15 +53,18 @@
 
 (def ^:private linked-folders
   "Folders of the woven tree that link to core's: the packages, so the
-  woven tree builds without installing them again, and the frontend's
-  public folder, so the woven build writes where the devenv's nginx
-  serves from."
+  woven tree builds without installing them again."
   ["frontend/node_modules"
-   "common/node_modules"
-   "frontend/resources/public"])
+   "common/node_modules"])
+
+(def ^:private public-folder
+  "The frontend's public folder. By default it links to core's, so the
+  development build writes where the devenv's nginx serves from; a
+  release build needs its own."
+  "frontend/resources/public")
 
 (defn- get-links
-  [core out]
+  [core out own-public?]
   (let [core-root (.toPath (.getCanonicalFile (io/file core)))
         out-root  (.toPath (.getCanonicalFile (io/file out)))]
     (into {}
@@ -68,7 +72,8 @@
                  (let [target (.resolve core-root ^String folder)
                        from   (.getParent (.resolve out-root ^String folder))]
                    [folder {:link (str (.relativize from target))}])))
-          linked-folders)))
+          (cond-> linked-folders
+            (not own-public?) (conj public-folder)))))
 
 (def ^:private render-wasm-outputs
   "Files `render-wasm/build frontend` writes into core's sources. Git
@@ -102,21 +107,24 @@
                    (:written counts) (:deleted counts) (:unchanged counts))))
 
 (defn- weave-tree
-  [core core-commit registry out hashes]
+  [{:keys [core core-commit registry out own-public]} hashes]
   (let [entries     (registry/get-entries registry)
-        core-files  (source/get-files core core-commit weaver/core-paths)
+        ;; The woven tree links these folders or builds into them, so
+        ;; core's content there, a link included, never comes along.
+        core-files  (-> (source/get-files core core-commit weaver/core-paths)
+                        (source/remove-folders (conj linked-folders public-folder)))
         experiments (mapv read-experiment entries)
         result      (weaver/weave core-files experiments {:hashes hashes})
         counts      (tree/sync-tree out (merge (:files result)
                                                (get-render-wasm-outputs core)
-                                               (get-links core out)))]
+                                               (get-links core out own-public)))]
     (print-report result counts)))
 
 (defn- run-weave
   ([options]
    (run-weave options :strict))
-  ([{:keys [core core-commit registry out]} hashes]
-   (weave-tree core core-commit registry out hashes)))
+  ([options hashes]
+   (weave-tree options hashes)))
 
 (defn- get-stamps
   "Returns what the watch compares to notice a change: modification

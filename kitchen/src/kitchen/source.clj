@@ -64,6 +64,16 @@
                [relative (read-entry (.toPath (io/file dir relative)))]))
         (list-working-tree dir paths)))
 
+(defn remove-folders
+  "Returns `files`, a map from repository-relative path, without the
+  paths that are one of `folders` or lie inside one."
+  [files folders]
+  (into (empty files)
+        (remove (fn [[path _]]
+                  (some #(or (= path %) (str/starts-with? path (str % "/")))
+                        folders)))
+        files))
+
 (defn get-stamps
   "Returns a map from path to `[modified-time size]` with the working
   tree files under `paths`, to notice changes without reading them."

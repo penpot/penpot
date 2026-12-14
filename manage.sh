@@ -1505,17 +1505,52 @@ Copyright (c) KALEIDOS SUBSIDIARY SL
 EOF
 }
 
+# Weaves core and the experiments of a Penpot Kitchen registry into
+# tmp/kitchen/release and builds the frontend bundle from that tree.
+# It reuses core's packages, renderer and plugins, so it runs after
+# core's own frontend build.
+function build-kitchen {
+    local registry=$1;
+    local version=$(print-current-version);
+
+    echo ">> build start: kitchen ($registry)"
+    docker run -t --rm \
+           --mount source=${PENPOT_USER_DATA_VOLUME},type=volume,target=/home/penpot/ \
+           --mount source=`pwd`,type=bind,target=/home/penpot/penpot \
+           -e EXTERNAL_UID=$CURRENT_USER_ID \
+           -e JAVA_OPTS="$JAVA_OPTS" \
+           -w /home/penpot/penpot \
+           $DEVENV_IMGNAME:$DEVENV_TAG sudo -EH -u penpot \
+           node kitchen/scripts/build.mjs --registry "$registry" --version "$version"
+    echo ">> build end: kitchen"
+}
+
 function build-frontend-bundle {
     echo ">> bundle frontend start";
+
+    local kitchen_registry="";
+    if [ "$1" == "--kitchen" ]; then
+        if [ -z "$2" ]; then
+            echo "ERROR: --kitchen needs a registry file, relative to the repository" >&2;
+            exit 1;
+        fi
+        kitchen_registry=$2;
+    fi
 
     mkdir -p ./bundles
     local version=$(print-current-version);
     local bundle_dir="./bundles/frontend";
+    local dist_dir="./frontend/target/dist";
 
     build "frontend";
 
+    if [ -n "$kitchen_registry" ]; then
+        build-kitchen "$kitchen_registry";
+        dist_dir="./tmp/kitchen/release/frontend/target/dist";
+    fi
+
     rm -rf $bundle_dir;
-    mv ./frontend/target/dist $bundle_dir;
+    mv $dist_dir $bundle_dir;
     echo $version > $bundle_dir/version.txt;
     put-license-file $bundle_dir;
     echo ">> bundle frontend end";
@@ -1755,7 +1790,9 @@ function usage {
     echo "                                   .devenv/README.md for per-client setup and override paths."
     echo ""
     echo "- build-bundle                     Build all bundles (frontend, backend, exporter, storybook and mcp)."
-    echo "- build-frontend-bundle            Build frontend bundle"
+    echo "- build-frontend-bundle [--kitchen REGISTRY]"
+    echo "                                   Build frontend bundle. With --kitchen, build it from core woven"
+    echo "                                   with the experiments of a Penpot Kitchen registry file."
     echo "- build-backend-bundle             Build backend bundle."
     echo "- build-exporter-bundle            Build exporter bundle."
     echo "- build-mcp-bundle                 Build mcp bundle."
@@ -1834,7 +1871,7 @@ case $1 in
         ;;
 
     build-frontend-bundle)
-        build-frontend-bundle;
+        build-frontend-bundle "${@:2}";
         ;;
 
     build-mcp-bundle)

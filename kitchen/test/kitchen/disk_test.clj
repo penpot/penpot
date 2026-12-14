@@ -111,3 +111,21 @@
                                              (merge {"public" {:link "../core-public"}}
                                                     (h/text-files {"public/js/main.js" "woven"}))))))
     (t/is (= "core" (slurp (io/file core "js/main.js"))))))
+
+(t/deftest sync-tree-leaves-a-stale-path-that-became-a-folder
+  ;; The weaver wrote a link at `public`; a build then made it a folder.
+  (let [out (io/file *dir* "out")]
+    (tree/sync-tree out {"public" {:link "../core-public"}})
+    (.delete (io/file out "public"))
+    (h/write-files out {"public/js/main.js" "built"})
+    (t/is (= 0 (:deleted (tree/sync-tree out (h/text-files {"a.txt" "a"})))))
+    (t/is (= "built" (slurp (io/file out "public/js/main.js"))))))
+
+(t/deftest remove-folders-drops-the-folders-and-what-they-hold
+  (t/is (= {"frontend/resources/public-api.md" "kept"
+            "frontend/src/app/main.cljs"        "kept"}
+           (source/remove-folders {"frontend/resources/public"             "link"
+                                   "frontend/resources/public/js/main.js"  "built"
+                                   "frontend/resources/public-api.md"      "kept"
+                                   "frontend/src/app/main.cljs"            "kept"}
+                                  ["frontend/resources/public"]))))
