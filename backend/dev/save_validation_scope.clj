@@ -210,19 +210,32 @@
                   (<= (vswap! budget + 3 (count children) (count source)) 1024)
                   (flat? objects children) (flat? objects source)))))))
 
+(defn- preserves-order?
+  "After tree? proves ordinary paths and reciprocal edges, only leaves
+  may enter or leave a parent. All retained branches keep their order,
+  so the same variant boards encounter the same per-pass state."
+  [old objects nodes]
+  (let [changed (into #{} (filter #(not= (:parent-id (get old %))
+                                         (:parent-id (get objects %)))) nodes)
+        retained (fn [index id] (remove changed (:shapes (get index id))))]
+    (and (every? #(and (empty? (:shapes (get old %))) (empty? (:shapes (get objects %)))) changed)
+         (every? #(= (retained old %) (retained objects %)) nodes))))
+
 (defn- check-structure
-  [file page libs old nodes {:keys [modified removed]} budget]
+  [file page libs old nodes {:keys [modified removed]} tree budget]
   (let [objects (:objects page)
         seen    (volatile! #{})]
     (cond
       (empty? nodes) true
+      (nil? tree) false
       (tree? old objects nodes seen)
-      (when (<= (vswap! budget + (count @seen)) 1024)
+      (when (and (<= (vswap! budget + (count @seen)) 1024)
+                 (or (= :ordinary tree) (preserves-order? old objects nodes)))
         (doseq [id (remove (set removed) nodes)]
           (#'val/check-frame (get objects id) file page))
         true)
 
-      (copy-order? file page old nodes modified budget)
+      (and (= :ordinary tree) (copy-order? file page old nodes modified budget))
       (do (#'val/check-shape (first nodes) file page libs) true))))
 
 (defn- valid-page?
@@ -245,8 +258,7 @@
              (#'val/check-valid-touched (get objects id) file page))
            (doseq [id (into (set added) (:geometry work))]
              (#'val/check-geometry (get objects id) file page))
-           (and (or tree (empty? nodes))
-                (check-structure file page libs old nodes diff budget)
+           (and (check-structure file page libs old nodes diff tree budget)
                 (empty? @errors))))))
 
 (defn- timestamps?
@@ -257,7 +269,7 @@
           components))
 
 (defn- covered?
-  [before after libs {:keys [pages schema] :as scope} variants]
+  [before after libs {:keys [pages schema components] :as scope} variants]
   (let [effect (delta/detect-batch (:data before) (:data after))
         budget (volatile! 0)]
     (and (= :delta (:mode effect))
@@ -270,7 +282,11 @@
              (conforms? ctf/check-file-data (update (:data after) :pages-index select-keys #{})))
          (with-bindings {#'val/*checked-variant-component-ids* (volatile! #{})}
            (every? (fn [[id diff]]
-                     (and (schema id) (valid-page? before after libs id diff (and (pages id) (not variants)) budget)))
+                     ;; A selected record may consult page membership for
+                     ;; a board held only in deleted component objects.
+                     (let [tree (when (and (pages id) (empty? components))
+                                  (if variants :ordered :ordinary))]
+                       (and (schema id) (valid-page? before after libs id diff tree budget))))
                    (:pages effect))))))
 
 (defn- get-stamp

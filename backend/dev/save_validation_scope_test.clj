@@ -444,10 +444,58 @@
     (t/is (some #{:ref} (:events result)))
     (t/is (some #(= :duplicate-slot (:code %)) (get-in result [:result :rejected :error :details])))))
 
+(defn- with-variants
+  [data]
+  (:data (thv/add-variant (as-file data page) :board :c1 :m1 :c2 :m2)))
+
 (t/deftest variant-member-name-still-needs-the-board
-  (let [[params proof] (#'et/setup #(:data (thv/add-variant (as-file % page) :board :c1 :m1 :c2 :m2)))
+  (let [[params proof] (#'et/setup with-variants)
         result         (#'et/attempt params proof [[(#'eq/set-attr page (thi/id :m1) :name "Other")]])]
     (t/is (some #{:ref} (:events result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest unrelated-leaf-edges-preserve-variant-visits
+  (let [base  (#'et/setup #(with-variants (#'rt/prepare % 1 0)))
+        add   (th/add-rect-change page other)
+        move  {:type :mov-objects :page-id page :parent-id @#'rt/frame :shapes [other]}
+        del   {:type :del-obj :page-id page :id other}]
+    (t/is (true? (get-in base [1 :variants])))
+    (-> base
+        (#'et/check-hit [[add]])
+        (#'et/check-hit [[move]])
+        (#'et/check-hit [[del]]))))
+
+(t/deftest reordering-retained-branches-is-not-an-ordinary-leaf-insertion
+  (let [[params proof :as state] (#'et/setup with-variants)
+        ids                      (get-in (get-data state) [:pages-index page :objects uuid/zero :shapes])
+        reorder                  {:type :reorder-children :page-id page :parent-id uuid/zero
+                                  :shapes (conj (vec (reverse ids)) other)}
+        result                   (#'et/attempt params proof [[(th/add-rect-change page other) reorder]])]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest moving-an-ancestor-may-reorder-whole-variant-boards
+  (let [prepare        (fn [data]
+                         (-> (with-variants (#'rt/prepare data 1 0))
+                             (cpc/process-changes [{:type :mov-objects :page-id page :parent-id @#'rt/source
+                                                    :shapes [(thi/id :board)]}])))
+        [params proof] (#'et/setup prepare)
+        result         (#'et/attempt params proof [[(assoc @#'rt/move :shapes [@#'rt/source])]])]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest structural-changes-with-selected-component-records-stay-ordinary
+  (let [state          (#'et/setup with-variants)
+        id             (thi/id :c1)
+        record         (assoc (select-keys (get-in (get-data state) [:components id])
+                                           [:id :variant-id :variant-properties])
+                              :type :mod-component)
+        [params proof] (advance state [[(opacity leaf) record]] :stale)
+        result         (#'et/attempt params proof [[(th/add-rect-change page other) record]])]
+    (t/is (= [id] (get-in proof [:order :components])))
+    (t/is (= :effect (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (= 3 (get-in result [:result :saved-revn])))
     (t/is (nil? (:proof result)))))
 
 (t/deftest a-deleted-main-is-not-a-live-subtree
