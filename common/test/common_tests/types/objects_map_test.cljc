@@ -132,6 +132,143 @@
             (omap/objects-map? (:objects res)))))
    {:num 100}))
 
+#?(:clj
+   (do
+     (defn- unchanged-state?
+       [snapshot objects]
+       (let [current (datafy objects)]
+         (every? #(identical? (get snapshot %) (get current %)) [:data :cache :modified :hash])))
+
+     (defn- compare-entries
+       [before after]
+       (let [left   (datafy before)
+             right  (datafy after)
+             result (omap/get-entry-candidates before after (+ (count before) (count after)) 32)]
+         (t/is (unchanged-state? left before))
+         (t/is (unchanged-state? right after))
+         (t/is (= (+ (count before) (count after)) (:inspected result)))
+         (:candidates result)))
+
+     (t/deftest missed-lookup-is-not-a-pending-write
+       (let [base (omap/create)]
+         (t/is (nil? (get base uuid/zero)))
+         (t/is (contains? (:cache (datafy base)) uuid/zero))
+         (t/is (= {uuid/zero {:after 1}} (compare-entries base (assoc base uuid/zero 1))))))
+
+     (t/deftest pending-entries-have-independent-values
+       (let [base (assoc (omap/create) uuid/zero 1)]
+         (t/is (= {uuid/zero {:before 1 :after 2}} (compare-entries base (assoc base uuid/zero 2))))))
+
+     (t/deftest equal-counts-can-hide-a-replaced-key
+       (let [id     (uuid/custom 1)
+             base   (omap/from-data {uuid/zero (transit/encode-str 1)})
+             edited (-> base (dissoc uuid/zero) (assoc id 2))]
+         (get edited uuid/zero)
+         (t/is (= {uuid/zero {:before 1} id {:after 2}} (compare-entries base edited)))))
+
+     (t/deftest a-present-nil-is-not-an-absent-key
+       (let [base (omap/create)]
+         (t/is (= {uuid/zero {:after nil}} (compare-entries base (assoc base uuid/zero nil))))))
+
+     (t/deftest derived-read-and-untouched-entries-need-no-decodes
+       (let [id    (uuid/custom 1)
+             raw   (transit/encode-str {:x 1})
+             base  (omap/from-data {uuid/zero raw id raw})
+             other (omap/create base)]
+         (t/is (= {:x 1} (get other id)))
+         (t/is (contains? (:cache (datafy other)) id))
+         (with-redefs [transit/decode-str (fn [& _] (throw (ex-info "Unexpected decode" {})))]
+           (t/is (= {} (compare-entries base other))))))
+
+     (t/deftest restored-write-still-counts-after-compaction
+       (let [raw    (transit/encode-str {:x 1})
+             base   (omap/from-data {uuid/zero raw})
+             edited (-> base (assoc uuid/zero {:x 2}) (assoc uuid/zero {:x 1}) omap/compact)
+             saved  (get (:data (datafy edited)) uuid/zero)]
+         (t/is (= raw saved))
+         (t/is (not (identical? raw saved)))
+         (t/is (= {uuid/zero {:before {:x 1} :after {:x 1}}} (compare-entries base edited)))))
+
+     (t/deftest distinct-strings-with-equal-text-are-not-shared
+       (let [raw (transit/encode-str 1)]
+         (t/is (= {uuid/zero {:before 1 :after 1}}
+                  (compare-entries (omap/from-data {uuid/zero raw})
+                                   (omap/from-data {uuid/zero (String. ^String raw)}))))))
+
+     (t/deftest compacted-write-keeps-its-cached-type-despite-equal-text
+       (let [raw    (transit/encode-str 1)
+             base   (omap/from-data {uuid/zero raw})
+             edited (omap/compact (assoc base uuid/zero (int 1)))
+             entry  (get (compare-entries base edited) uuid/zero)]
+         (t/is (= raw (get (:data (datafy edited)) uuid/zero)))
+         (t/is (instance? Long (:before entry)))
+         (t/is (instance? Integer (:after entry)))))
+
+     (t/deftest dropping-a-cached-value-can-change-its-type
+       (let [base  (omap/wrap {uuid/zero (int 1)})
+             entry (get (compare-entries base (omap/create base)) uuid/zero)]
+         (t/is (instance? Integer (:before entry)))
+         (t/is (instance? Long (:after entry)))))
+
+     (t/deftest entry-and-candidate-limits-precede-decoding
+       (let [base   (omap/from-data {uuid/zero (transit/encode-str 1)})
+             edited (assoc base uuid/zero 2 (uuid/custom 1) 3)]
+         (with-redefs [transit/decode-str (fn [& _] (throw (ex-info "Unexpected decode" {})))]
+           (t/is (= {:reason :entry-limit} (omap/get-entry-candidates base edited 2 2)))
+           (t/is (= {:reason :candidate-limit} (omap/get-entry-candidates base edited 3 1))))
+         (t/is (= 2 (count (:candidates (omap/get-entry-candidates base edited 3 2)))))))
+
+     (t/deftest a-missing-pending-value-is-not-a-removal
+       (t/is (= {:reason :representation}
+                (omap/get-entry-candidates (omap/create) (omap/from-data {uuid/zero nil}) 1 1))))
+
+     (t/deftest malformed-shared-entry-is-not-proof-of-equality
+       (let [base (omap/from-data {uuid/zero 1})]
+         (t/is (= {:reason :representation} (omap/get-entry-candidates base base 2 0)))))
+
+     (t/deftest a-non-uuid-key-is-not-a-comparable-entry
+       (let [base (omap/from-data {:invalid (transit/encode-str 1)})]
+         (t/is (= {:reason :representation} (omap/get-entry-candidates base base 2 0)))))
+
+     (t/deftest an-unreadable-candidate-propagates-the-decode-failure
+       (let [base (omap/from-data {uuid/zero "not Transit"})]
+         (t/is (thrown? RuntimeException (omap/get-entry-candidates base (omap/create) 1 1)))
+         (t/is (empty? (:cache (datafy base))))))
+
+     (defn- apply-step
+       [objects [op n]]
+       (let [id (uuid/custom n)]
+         (case op
+           :read    (do (get objects id) objects)
+           :write   (assoc objects id {:x (inc n)})
+           :remove  (dissoc objects id)
+           :restore (assoc objects id {:x n})
+           :compact (omap/compact objects))))
+
+     (t/deftest candidates-cover-the-materialized-difference
+       (smt/check!
+        (smt/for [steps (sg/vector (sg/tuple (sg/elements [:read :write :remove :restore :compact])
+                                             (sg/elements (range 16))) 1 40)]
+          (let [base   (omap/from-data (into {} (map (fn [n] [(uuid/custom n) (transit/encode-str {:x n})]))
+                                             (range 12)))
+                edited (reduce apply-step base steps)
+                left   (datafy base)
+                right  (datafy edited)
+                result (omap/get-entry-candidates base edited 32 16)]
+            ;; Check state before the independent public reads warm the maps.
+            (and (unchanged-state? left base) (unchanged-state? right edited)
+                 (map? (:candidates result))
+                 (let [a (into {} base)
+                       b (into {} edited)]
+                   (every? (fn [id]
+                             (if-let [entry (get (:candidates result) id)]
+                               (= entry (cond-> {}
+                                          (contains? a id) (assoc :before (get a id))
+                                          (contains? b id) (assoc :after (get b id))))
+                               (= (find a id) (find b id))))
+                           (concat (keys a) (keys b)))))))
+        {:num 100 :seed 1201}))))
+
 #?(:cljs
    (t/deftest js-map-round-trip
      (smt/check!
