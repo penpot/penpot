@@ -1,0 +1,14 @@
+{:paths ["src"]
+ :deps
+ {org.clojure/clojure {:mvn/version "1.12.7"}
+  org.clojure/tools.cli {:mvn/version "1.4.256"}
+  clj-commons/clj-yaml {:mvn/version "1.0.29"}}
+
+ :aliases
+ {:dev
+  {:extra-paths ["test"]}
+
+  :test
+  {:extra-paths ["test"]
+   :main-opts ["-m" "kaocha.runner"]
+   :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}}}}}

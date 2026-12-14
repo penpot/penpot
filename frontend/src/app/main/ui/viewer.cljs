@@ -15,6 +15,7 @@
    [app.common.geom.shapes.bounds :as gsb]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.text :as txt]
+   [app.kitchen.registry.viewer]
    [app.main.data.comments :as dcm]
    [app.main.data.viewer :as dv]
    [app.main.data.viewer.shortcuts :as sc]

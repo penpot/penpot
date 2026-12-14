@@ -1,0 +1,98 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns kitchen.helpers
+  "Fixtures for the weaver tests: in-memory file maps, temporary folders
+  and git repositories."
+  (:require
+   [clojure.java.io :as io]
+   [clojure.java.shell :as shell]
+   [clojure.string :as str])
+  (:import
+   java.io.File
+   java.nio.file.attribute.FileAttribute
+   java.nio.file.Files))
+
+(defn to-bytes
+  [^String text]
+  (.getBytes text "UTF-8"))
+
+(defn to-text
+  [^bytes data]
+  (String. data "UTF-8"))
+
+(defn text-files
+  "Turns a map from path to text into a file map."
+  [files]
+  (into (sorted-map) (map (fn [[path text]] [path (to-bytes text)])) files))
+
+(defn read-dir
+  "Returns the files under `dir` as a file map with relative paths."
+  [dir]
+  (let [root (.toPath (io/file dir))]
+    (into (sorted-map)
+          (comp (filter #(.isFile ^File %))
+                (map (fn [^File file]
+                       [(str/replace (str (.relativize root (.toPath file))) File/separator "/")
+                        (Files/readAllBytes (.toPath file))])))
+          (file-seq (io/file dir)))))
+
+(def hello-kitchen-dir
+  "test/fixtures/experiments/hello-kitchen")
+
+(defn hello-kitchen
+  "The hello-kitchen fixture experiment, as the weaver receives it."
+  []
+  {:id "hello-kitchen" :files (read-dir hello-kitchen-dir)})
+
+(def core-files
+  "A minimal core: the Kitchen namespaces core ships empty, an English
+  catalog and an unrelated source file."
+  (text-files
+   {"frontend/src/app/kitchen/installed.cljs" "(ns app.kitchen.installed)\n\n(def experiments [])\n"
+    "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
+    "frontend/src/app/main.cljs" "(ns app.main)\n"
+    "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"
+    "common/src/app/common/data.cljc" "(ns app.common.data)\n"}))
+
+(defn temp-dir
+  []
+  (.toFile (Files/createTempDirectory "kitchen-test" (make-array FileAttribute 0))))
+
+(defn delete-dir
+  [^File dir]
+  (doseq [^File file (reverse (file-seq dir))]
+    (.delete file)))
+
+(defn write-files
+  "Writes a text file map under `dir`."
+  [dir files]
+  (doseq [[path text] files]
+    (let [file (io/file dir path)]
+      (io/make-parents file)
+      (spit file text))))
+
+(defn git
+  "Runs git in `dir` and returns its trimmed output; throws on failure."
+  [dir & args]
+  (let [{:keys [exit out err]} (apply shell/sh "git" "-C" (str dir)
+                                      "-c" "user.name=Kitchen Test"
+                                      "-c" "user.email=kitchen@example.invalid"
+                                      "-c" "commit.gpgsign=false"
+                                      args)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "git failed: " err) {:args args})))
+    (str/trim out)))
+
+(defn init-repo
+  "Creates a git repository in `dir` with `files` committed and returns
+  the commit id."
+  [dir files]
+  (write-files dir files)
+  (git dir "init" "-q")
+  (git dir "add" "-A")
+  (git dir "commit" "-q" "-m" "Initial commit")
+  (git dir "rev-parse" "HEAD"))

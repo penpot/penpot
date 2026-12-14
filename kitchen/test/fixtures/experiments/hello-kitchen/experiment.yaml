@@ -1,0 +1,13 @@
+id: hello-kitchen
+name: Hello Kitchen
+description: Fixture experiment that adds an empty contribution to the settings module.
+owner: kitchen
+hypothesis: The weaver can add an experiment to the build without changing core.
+variants:
+  - id: default
+    name: Default
+  - id: loud
+    name: Loud
+frontend:
+  entries:
+    settings: exp.hello-kitchen.settings

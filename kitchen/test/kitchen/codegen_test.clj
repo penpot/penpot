@@ -1,0 +1,56 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns kitchen.codegen-test
+  (:require
+   [clojure.edn :as edn]
+   [clojure.test :as t]
+   [kitchen.codegen :as codegen]))
+
+(def ^:private manifests
+  [{:id "zeta" :name "Zeta" :description "Last \"quoted\" one."
+    :variants [{:id "default" :name "Default"} {:id "loud" :name "Loud"}]
+    :entries {:viewer "exp.zeta.viewer"}}
+   {:id "alpha" :name "Alpha" :description "First."
+    :variants [{:id "default" :name "Default"}]
+    :entries {:viewer "exp.alpha.viewer" :settings "exp.alpha.settings"}}])
+
+(defn- read-forms
+  "Reads the top-level forms of a generated source."
+  [source]
+  (let [reader (java.io.PushbackReader. (java.io.StringReader. source))]
+    (->> (repeatedly #(edn/read {:eof ::eof} reader))
+         (take-while #(not= ::eof %))
+         (vec))))
+
+(t/deftest installed-lists-manifests-in-registry-order
+  (let [[ns-form def-form] (read-forms (codegen/generate-installed manifests))]
+    (t/is (= 'app.kitchen.installed (second ns-form)))
+    (t/is (= [{:id :zeta
+               :name "Zeta"
+               :description "Last \"quoted\" one."
+               :variants [{:id :default :name "Default"} {:id :loud :name "Loud"}]}
+              {:id :alpha
+               :name "Alpha"
+               :description "First."
+               :variants [{:id :default :name "Default"}]}]
+             (nth def-form 2)))))
+
+(t/deftest installed-is-empty-without-experiments
+  (let [[_ def-form] (read-forms (codegen/generate-installed []))]
+    (t/is (= '(def experiments []) def-form))))
+
+(t/deftest registry-requires-the-entries-of-its-area-in-order
+  (let [[ns-form def-form] (read-forms (codegen/generate-registry :viewer manifests))]
+    (t/is (= '(:require [exp.zeta.viewer] [exp.alpha.viewer]) (last ns-form)))
+    (t/is (= '[{:experiment :zeta :contribution exp.zeta.viewer/contribution}
+               {:experiment :alpha :contribution exp.alpha.viewer/contribution}]
+             (nth def-form 2)))))
+
+(t/deftest registry-without-entries-requires-nothing
+  (let [[ns-form def-form] (read-forms (codegen/generate-registry :workspace manifests))]
+    (t/is (= 3 (count ns-form)))
+    (t/is (= '(def contributions []) def-form))))

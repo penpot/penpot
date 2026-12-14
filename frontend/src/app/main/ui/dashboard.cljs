@@ -9,6 +9,7 @@
   (:require
    [app.common.data.macros :as dm]
    [app.config :as cf]
+   [app.kitchen.registry.dashboard]
    [app.main.data.dashboard :as dd]
    [app.main.data.dashboard.shortcuts :as sc]
    [app.main.data.event :as ev]
