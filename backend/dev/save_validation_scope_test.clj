@@ -13,8 +13,10 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.transit :as transit]
    [app.common.types.file :as ctf]
+   [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
+   [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
    [app.rpc.commands.files-update :as save]
    [app.util.blob :as blob]
@@ -262,3 +264,94 @@
     (t/is (not (#'scope/ordinary-path? tree uuid/zero (volatile! (set (take 1024 ids))))))
     (t/is (= 4096 (count (#'scope/child-ids {:shapes (pop ids)}))))
     (t/is (nil? (#'scope/child-ids {:shapes ids})))))
+
+(defn- with-other
+  [data]
+  (cpc/process-changes data [{:type :add-page :id other :name "Other"}
+                             (assoc (#'rt/add :text leaf uuid/zero) :page-id other)
+                             (#'eq/set-attr other leaf :position-data [])
+                             {:type :mod-obj :page-id other :id leaf
+                              :operations [{:type :set-token-values :values {:opacity 0.8}}]}]))
+
+(defn- advance
+  [[params proof] batches route]
+  (let [result (#'et/attempt params proof batches)]
+    (t/is (= route (:path result)))
+    (t/is (= (inc (:revn params)) (get-in result [:proof :revn]) (get-in result [:result :saved-revn])))
+    (if (= route :both)
+      (t/is (not-any? #{:ref :schema :index :preload :prefix} (:events result)))
+      (t/is (= [:ref :schema] (#'it/checks result))))
+    [(update params :revn inc) (:proof result)]))
+
+(t/deftest token-status-and-two-pages-share-one-certificate
+  (let [state   (#'et/setup with-other)
+        data    (get-data state)
+        status  (-> (pcb/empty-changes nil page)
+                    (pcb/with-library-data data)
+                    (pcb/set-tokens-status (ctos/make-tokens-status :active-set-ids #{leaf}))
+                    :redo-changes)
+        edits   [status [(opacity leaf) (#'eq/set-attr page leaf :applied-tokens {:opacity "alpha"})]
+                 [(assoc (opacity leaf) :page-id other)
+                  (#'eq/set-attr other leaf :applied-tokens {:opacity "alpha"})
+                  (#'eq/set-attr other leaf :position-data nil)]]
+        next    (advance state [[(#'eq/set-attr page leaf :name "A")]
+                                [(#'eq/set-attr other leaf :name "B")]] :stale)
+        result  (advance next edits :both)
+        saved   (get-data result)
+        text    (get-in saved [:pages-index other :objects leaf])]
+    (t/is (= #{"alpha"} (set (vals (:applied-tokens text)))))
+    (t/is (= {} (:token-values text)))
+    (t/is (nil? (:position-data text)))
+    (t/is (= #{leaf} (ctos/get-active-set-ids (:tokens-status saved))))
+    (advance result [[(opacity leaf) (#'eq/set-attr other leaf :opacity 0.4)]] :both)))
+
+(t/deftest schema-only-does-not-certify-the-other-tree
+  (let [plugin {:type :set-plugin-data :page-id other :object-type :shape :object-id leaf
+                :namespace "scope" :key "field" :value "v"}
+        state  (advance (#'et/setup with-other) [[(opacity leaf) plugin]] :stale)]
+    (t/is (= #{page} (get-in state [1 :scope :pages])))
+    (advance state [[(opacity leaf)] [(assoc (opacity leaf) :page-id other)]] :stale)))
+
+(t/deftest invalid-second-page-still-reaches-the-ordinary-schema
+  (let [edits          [[(opacity leaf) (assoc (opacity leaf) :page-id other)]]
+        [params proof] (advance (#'et/setup with-other) edits :stale)
+        process        @#'save/apply-redo-changes
+        damage         (fn [& args] (assoc-in (apply process args) [:data :pages-index other :name] 7))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(#'et/attempt params proof edits))]
+    (t/is (= [:ref :schema] (take 2 (#'it/checks result))))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest grid-reorder-checks-the-frame-and-child-layout
+  (let [state   (#'et/setup #(#'rt/prepare % 1 0))
+        objects (get-in (get-data state) [:pages-index page :objects])
+        frame   @#'rt/frame
+        ids     (:shapes (get objects frame))
+        cells   (into {} (map-indexed (fn [i id]
+                                        [id {:id id :row 1 :column (inc i) :row-span 1
+                                             :column-span 1 :shapes [id]}]) ids))
+        edits   (-> (pcb/empty-changes nil page)
+                    (pcb/with-objects objects)
+                    (pcb/update-shapes [frame] #(assoc % :layout :grid :layout-grid-dir :row
+                                                       :layout-grid-cells cells))
+                    (pcb/update-shapes ids #(assoc % :layout-item-h-sizing :fill))
+                    (pcb/reorder-grid-children [frame])
+                    :redo-changes)]
+    (t/is (= :reorder-children (:type (peek edits))))
+    (t/is (= (reverse ids) (:shapes (peek edits))))
+    (#'et/check-hit state [edits])))
+
+(t/deftest envelope-projection-cannot-hide-missing-objects-or-invalid-page-keys
+  (let [valid {:id page :name "Page" :objects (omap/wrap {})}]
+    (t/is (#'scope/valid-envelope? page valid))
+    (t/is (not (#'scope/valid-envelope? page (dissoc valid :objects))))
+    (t/is (not (#'scope/valid-envelope? "invalid" (assoc valid :id "invalid"))))
+    (t/is (not (#'scope/valid-envelope? page (assoc valid :name 42))))))
+
+(t/deftest changed-component-selection-requires-ordinary-validation
+  (let [state (#'et/setup #'rt/with-copy)
+        id    (thi/id :component)
+        edits [[(opacity leaf) {:type :mod-component :id id :name (get-in (get-data state) [:components id :name])}]]
+        next  (advance state edits :stale)]
+    (t/is (= [id] (get-in next [1 :order :components])))))

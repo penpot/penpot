@@ -342,7 +342,7 @@
 (defn guarded-hooks
   "Separate admission from optional preloading. Selector failures are
   experiment failures, never evidence of a bad client commit."
-  [bindings issued path admit defer? decide renew]
+  [bindings issued path admit defer? decide renew & [publication]]
   (let [process (get bindings #'save/update-file-data! @#'save/update-file-data!)
         preload (get bindings #'save/decode-objects @#'save/decode-objects)
         pending (volatile! nil)
@@ -359,7 +359,7 @@
                     (catch Throwable cause
                       (vreset! failure cause)
                       (throw cause))))
-        hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit)
+        hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit publication)
         recover (get hooks #'save/repair-or-reject)]
     (assoc hooks
            ;; Bind the proof to the actual bytes before decoding. Renewal

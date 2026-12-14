@@ -10,9 +10,14 @@
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
    [app.common.types.component :as ctk]
+   [app.common.types.file :as ctf]
+   [app.common.types.objects-map :as omap]
+   [app.common.types.page :as ctp]
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
+   [app.util.pointer-map :as pmap]
    [clojure.set :as set]
+   [save-validation-d :as d]
    [save-validation-delta :as delta]
    [save-validation-extended :as ext]
    [save-validation-incremental :as incv]))
@@ -55,14 +60,17 @@
                          (cond-> acc (and (ids id) (some? value)) (conj id)))
                        [] entries))]
     {:pages (selected (:pages-index data) pages)
-     :components (selected (:components data) components)}))
+     :components (if (seq components) (selected (:components data) components) [])}))
 
 (defn- reader
   [attr]
   (case attr
     (:opacity :fills :strokes :shadow :blend-mode :hidden :blocked
               :content :position-data :token-values :rotation :transform
-              :transform-inverse :flip-x :flip-y :svg-viewbox) :schema
+              :transform-inverse :flip-x :flip-y :svg-viewbox :applied-tokens
+              :layout :layout-grid-dir :layout-grid-cells :layout-grid-rows
+              :layout-grid-columns :layout-gap :layout-padding :layout-item-h-sizing
+              :layout-item-v-sizing :layout-item-margin :plugin-data) :schema
     (:x :y :width :height :selrect :points) :geometry
     :name :name
     :touched :touched
@@ -152,17 +160,33 @@
                        (every? nodes right)))))))
    nodes))
 
+(defn- conforms?
+  [check value]
+  (try
+    (check value)
+    true
+    (catch clojure.lang.ExceptionInfo cause
+      (if (= :data-validation (:code (ex-data cause))) false (throw cause)))))
+
+(defn- valid-envelope?
+  [id page]
+  (and (uuid? id) (= id (:id page)) (omap/objects-map? (:objects page))
+       (conforms? ctp/check-page (assoc (into {} page) :objects {}))))
+
 (defn- valid-page?
-  [before file page-id {:keys [modified added removed fields]}]
+  [before file page-id {:keys [modified added removed fields]} tree budget]
   (let [page    (get-in file [:data :pages-index page-id])
         objects (:objects page)
         work    (obligations modified)
         nodes   (into (into (set added) removed) (:tree work))
+        seen    (volatile! #{})
         errors  (volatile! [])]
-    (and (empty? fields)
+    (and (or (empty? fields) (valid-envelope? page-id page))
          (every? #{:schema :geometry :name :tree} (keys work))
          (or (empty? nodes)
-             (tree? (get-in before [:data :pages-index page-id :objects]) objects nodes (volatile! #{})))
+             (and tree
+                  (tree? (get-in before [:data :pages-index page-id :objects]) objects nodes seen)
+                  (<= (vswap! budget + (count @seen)) 1024)))
          (every? #(ordinary-name? (get objects %)) (:name work))
          (with-bindings {#'val/*errors* errors}
            (doseq [id (into (set added) (:geometry work))]
@@ -173,49 +197,70 @@
          (#'incv/valid-local-schema? objects (into (:schema work) added)))))
 
 (defn- covered?
-  [before after page-id]
-  (let [effect (delta/detect-batch (:data before) (:data after))]
+  [before after {:keys [pages schema] :as scope}]
+  (let [effect (delta/detect-batch (:data before) (:data after))
+        budget (volatile! 0)]
     (and (= :delta (:mode effect))
          (= (inc (:revn before)) (:revn after))
          (= (dissoc before :data :revn) (dissoc after :data :revn))
-         (empty? (:file effect)) (empty? (:components effect))
-         (every? #{page-id} (keys (:pages effect)))
-         (valid-page? before after page-id (get-in effect [:pages page-id])))))
+         (= (visit-order (:data before) scope) (visit-order (:data after) scope))
+         (empty? (:components effect))
+         (every? #{:options :tokens-lib :tokens-status :own-tokens-status :tokens-source} (:file effect))
+         (or (empty? (:file effect))
+             (conforms? ctf/check-file-data (update (:data after) :pages-index select-keys #{})))
+         (every? (fn [[id diff]]
+                   (and (schema id) (valid-page? before after id diff (pages id) budget)))
+                 (:pages effect)))))
 
 (defn- get-stamp
-  [read-stamp cfg file page-id]
-  (when-let [stamp (read-stamp cfg file page-id)]
-    (assoc stamp :rules :incremental-scope-v1)))
+  [cfg {:keys [id data features] :as file} {:keys [schema pages] :as scope}]
+  (let [index (:pages-index data)]
+    (when (and (= id (:id data)) (contains? features "components/v2")
+               (seq schema) (set/subset? pages schema)
+               (every? #(and (uuid? %) (pmap/pointer-map? (get index %))) schema))
+      (when-let [storage (#'d/get-storage cfg file)]
+        (merge (select-keys file [:id :revn :vern :version :features])
+               storage
+               {:scope scope :rules :incremental-scope-v1
+                :fragments (into {} (map (fn [k] [k (pmap/get-id (get index k))])) schema)
+                :order (visit-order data scope)})))))
+
+(defn- get-base
+  [cfg file scope]
+  (when-let [digest (::ext/input-digest cfg)]
+    (let [stamp (get-stamp cfg file scope)]
+      (when (= digest (:main stamp)) stamp))))
 
 (defn- decide
   [proof initial cfg before after libs]
   (fdata/with-untracked
-    (let [page-id (:page initial)]
+    (let [scope (:scope initial)]
       (cond
         (not (and initial (= 1 (count libs)) (identical? before (get libs (:id before)))
                   (empty? (:media-refs @cpc/*state*))
-                  (= initial (get-stamp #'ext/get-base-stamp cfg before page-id)))) :ineligible
+                  (= initial (get-base cfg before scope)))) :ineligible
         (nil? proof) :new
         (not= initial (dissoc proof :tree)) :stale
         (not (true? (:tree proof))) :ineligible
-        (covered? before after page-id) :both
+        (covered? before after scope) :both
         :else :effect))))
 
 (defn hooks
   [bindings proof issued path]
   (let [initial (volatile! nil)
         admit   (fn [cfg file changes _]
-                  (let [id (:page-id (first changes))]
-                    (when (and (bounded? changes) (uuid? id)
-                               (= {:pages #{id} :schema #{id} :components #{}} (selection changes))
-                               (every? #(= id (:page-id %)) changes))
-                      (vreset! initial (get-stamp #'ext/get-initial-stamp cfg file id)))))
+                  (when (and (bounded? changes) (not-any? pmap/loaded? (#'ext/get-pointers file)))
+                    (let [scope (selection changes)]
+                      (when (and (some? (:schema scope))
+                                 (every? (:schema scope) (keep :page-id changes)))
+                        (vreset! initial (get-base cfg file scope))))))
         defer?  #(and (true? (:tree proof)) (= @initial (dissoc proof :tree)))
         select  (fn [cfg before after libs _] (decide proof @initial cfg before after libs))
-        renew   (fn [cfg file id result]
+        renew   (fn [cfg file scope result]
                   (when (:written result)
-                    (when-let [stamp (get-stamp #'ext/get-stamp cfg file id)]
+                    (when-let [stamp (get-stamp cfg file scope)]
                       (when (and (#'ext/consistent-dependencies? @initial stamp file)
-                                 (or (= :both @path) (#'ext/certified-tree? file id)))
+                                 (or (= :both @path)
+                                     (every? #(#'ext/certified-tree? file %) (:pages scope))))
                         (assoc stamp :tree true)))))]
-    (ext/guarded-hooks bindings issued path admit defer? select renew)))
+    (ext/guarded-hooks bindings issued path admit defer? select renew selection)))
