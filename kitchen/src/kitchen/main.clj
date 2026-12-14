@@ -38,18 +38,19 @@
    [nil "--core-commit COMMIT" "Core commit to weave, or working-tree"
     :default source/working-tree]
    [nil "--registry FILE" "Registry file"
-    :default "../tmp/kitchen/registry.yaml"]
+    :default "../tmp/kitchen/penpot-kitchen-registry/registry.yaml"]
    [nil "--out DIR" "Folder of the woven tree"
     :default "../tmp/kitchen/woven"]
    [nil "--own-public" "Give the woven frontend its own resources/public instead of linking core's (release builds)"]
    ["-h" "--help"]])
 
 (defn- read-experiment
-  [{:keys [id dir commit]}]
+  [{:keys [id dir folder commit]}]
   (try
-    {:id id :files (source/get-files dir commit [])}
+    {:id id :files (source/get-folder-files dir commit folder)}
     (catch Exception cause
-      {:id id :files {} :problems [(str "can't read " dir " at " commit ": " (ex-message cause))]})))
+      {:id id :files {} :problems [(str "can't read " (cond-> (str dir) folder (str "/" folder))
+                                        " at " commit ": " (ex-message cause))]})))
 
 (def ^:private linked-folders
   "Folders of the woven tree that link to core's: the packages, so the
@@ -135,9 +136,9 @@
     {:registry    (.lastModified (io/file registry))
      :core        (source/get-stamps core weaver/core-paths)
      :experiments (into {}
-                        (keep (fn [{:keys [id dir commit]}]
+                        (keep (fn [{:keys [id dir folder commit]}]
                                 (when (= commit source/working-tree)
-                                  [id (source/get-stamps dir [])])))
+                                  [id (source/get-stamps dir (if folder [folder] []))])))
                         entries)}))
 
 (defn- get-settled-stamps

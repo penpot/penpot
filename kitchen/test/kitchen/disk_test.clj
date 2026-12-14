@@ -10,6 +10,7 @@
    [clojure.java.io :as io]
    [clojure.test :as t]
    [kitchen.helpers :as h]
+   [kitchen.registry :as registry]
    [kitchen.source :as source]
    [kitchen.tree :as tree]))
 
@@ -49,6 +50,46 @@
     (h/init-repo repo {"frontend/a.cljs" "a" "backend/b.clj" "b"})
     (t/is (= ["frontend/a.cljs"]
              (keys (source/get-files repo source/working-tree ["frontend"]))))))
+
+(t/deftest get-folder-files-reads-one-folder-at-the-commit
+  (let [repo   (io/file *dir* "repo")
+        commit (h/init-repo repo {"a/experiment.yaml" "id: a\n"
+                                  "a/frontend/src/exp/a/core.cljs" "(ns exp.a.core)\n"
+                                  "ab/experiment.yaml" "id: ab\n"
+                                  "README.md" "experiments\n"})]
+    (spit (io/file repo "a/experiment.yaml") "id: changed\n")
+    (t/is (= {"experiment.yaml" "id: a\n" "frontend/src/exp/a/core.cljs" "(ns exp.a.core)\n"}
+             (read-texts (source/get-folder-files repo commit "a"))))))
+
+(t/deftest get-folder-files-reads-one-folder-of-the-working-tree
+  (let [repo (io/file *dir* "repo")]
+    (h/init-repo repo {"a/experiment.yaml" "id: a\n" "b/experiment.yaml" "id: b\n"})
+    (spit (io/file repo "a/new.txt") "untracked\n")
+    (t/is (= {"experiment.yaml" "id: a\n" "new.txt" "untracked\n"}
+             (read-texts (source/get-folder-files repo source/working-tree "a"))))))
+
+(t/deftest get-folder-files-without-a-folder-reads-the-whole-repository
+  (let [repo   (io/file *dir* "repo")
+        commit (h/init-repo repo {"experiment.yaml" "id: a\n"})]
+    (t/is (= {"experiment.yaml" "id: a\n"}
+             (read-texts (source/get-folder-files repo commit nil))))))
+
+(t/deftest get-entries-reads-the-repository-and-the-folder
+  (let [file (io/file *dir* "registry" "registry.yaml")]
+    (io/make-parents file)
+    (spit file (str "experiments:\n"
+                    "  - id: a\n"
+                    "    path: ../experiments\n"
+                    "    folder: a/\n"
+                    "    commit: abc123\n"
+                    "  - id: b\n"
+                    "    path: ../b\n"
+                    "    commit: working-tree\n"))
+    (t/is (= [{:id "a" :folder "a" :commit "abc123"}
+              {:id "b" :folder nil :commit "working-tree"}]
+             (mapv #(dissoc % :dir) (registry/get-entries file))))
+    (t/is (= (.getCanonicalFile (io/file *dir* "experiments"))
+             (.getCanonicalFile ^java.io.File (:dir (first (registry/get-entries file))))))))
 
 (t/deftest sync-tree-writes-the-files
   (let [out (io/file *dir* "out")]

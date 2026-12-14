@@ -120,3 +120,17 @@
     (if (= commit working-tree)
       (get-working-tree-files dir paths)
       (get-commit-files dir commit paths))))
+
+(defn get-folder-files
+  "Returns a sorted map with the files of the repository at `dir` under
+  `folder`, read at `commit` or from the working tree, with paths
+  relative to `folder`. With a nil `folder`, every file."
+  [dir commit folder]
+  (if (nil? folder)
+    (get-files dir commit [])
+    (let [prefix (str folder "/")]
+      (into (sorted-map)
+            (keep (fn [[path data]]
+                    (when (str/starts-with? path prefix)
+                      [(subs path (count prefix)) data])))
+            (get-files dir commit [folder])))))

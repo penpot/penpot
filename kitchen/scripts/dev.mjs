@@ -30,7 +30,10 @@ import { parseArgs } from "node:util";
 
 const { values: options } = parseArgs({
   options: {
-    registry: { type: "string", default: "tmp/kitchen/registry.yaml" },
+    registry: {
+      type: "string",
+      default: "tmp/kitchen/penpot-kitchen-registry/registry.yaml",
+    },
   },
 });
 
