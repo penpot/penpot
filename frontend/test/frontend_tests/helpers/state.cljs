@@ -51,6 +51,11 @@
      store)))
 
 (defn run-store
+  "Run `events` through `store` until it terminates.
+
+  `done` is called once when the run finishes, on success or on a stream
+  error, so `t/async` tests can complete. `completed-cb` receives the final
+  state just before a successful completion."
   ([store done events completed-cb]
    (run-store store done events completed-cb nil))
   ([store done events completed-cb stopper]
@@ -79,15 +84,23 @@
      (ptk/emit! store :the/end))))
 
 (defn run-store-promise
-  "Like `run-store`, but resolves with the final state and rejects on stream errors.
-  Intended for `^:async` tests that await instead of using `done`."
+  "Like `run-store`, but resolves with the final state and rejects on stream
+  errors. Intended for `^:async` tests that await instead of using `done`."
   [store events]
   (js/Promise.
    (fn [resolve reject]
-     (run-store store
-                #(reject (js/Error. "Store stream error"))
-                events
-                resolve))))
+     ;; `run-store` calls `done` on success too, and calls `completed-cb`
+     ;; before it. Track the resolved state so only a real stream error
+     ;; rejects the promise.
+     (let [resolved? (volatile! false)]
+       (run-store store
+                  (fn []
+                    (when-not @resolved?
+                      (reject (js/Error. "Store stream error"))))
+                  events
+                  (fn [state]
+                    (vreset! resolved? true)
+                    (resolve state)))))))
 
 (defn get-file-from-state
   [state]
