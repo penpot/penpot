@@ -727,3 +727,36 @@
     (t/is (= :new (:path result)))
     (t/is (= [:ref :schema] (#'it/checks result)))
     (t/is (nil? (:proof result)))))
+
+(defn- pending-migration
+  []
+  (let [other          (uuid/next)
+        rect           (uuid/next)
+        changes        [{:type :add-page :id other :name "Other page"}
+                        (assoc-in (th/add-rect-change other rect) [:obj :applied-tokens] {:stroke-width "token"})]
+        [params proof] (setup #(cpc/process-changes % changes))]
+    ;; Reopen one migration in the disposable fixture after certification.
+    (th/db-delete! :file-migration {:file-id (:id params) :name "0031-migrate-stroke-width-token-attr"})
+    [params proof [:data :pages-index other :objects rect :applied-tokens]]))
+
+(t/deftest a-read-migration-on-another-page-invalidates-the-same-revision
+  (let [[params proof tokens] (pending-migration)
+        file                  (bfc/get-file th/*system* (:id params) :realize? true)
+        stored                (bfc/get-file th/*system* (:id params) :migrate? false)
+        result                (attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]])]
+    (t/is (= "token" (:stroke-width-top (get-in file tokens))))
+    (t/is (= (:revn proof) (:revn stored)))
+    (t/is (= (:fragment proof) (pmap/get-id (get-in stored [:data :pages-index page]))))
+    (t/is (= :stale (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (= 2 (get-in result [:proof :revn])))))
+
+(t/deftest a-save-that-migrates-another-page-cannot-renew-evidence
+  (let [[params proof tokens] (pending-migration)
+        result                (attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]])
+        stored                (:stored (#'eq/get-state (:id params)))]
+    (t/is (= :unsupported (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))
+    (t/is (= 2 (:revn stored)))
+    (t/is (= "token" (:stroke-width-top (get-in stored tokens))))))
