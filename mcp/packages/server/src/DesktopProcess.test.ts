@@ -30,7 +30,7 @@ test(
         ) => {
             // Electron's Windows URL guard exits before JS starts if a URL is followed
             // by another argument without this delimiter (exit -1 / 4294967295).
-            assert.deepEqual(args, [entry, "--", ...appArgs]);
+            assert.deepEqual(args, [entry, "--log-level=3", "--", ...appArgs]);
             assert.deepEqual(options.stdio, ["ignore", "inherit", "inherit"]);
             assert.equal(options.detached, true);
             return spawn(command, args, options);

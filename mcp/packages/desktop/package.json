@@ -7,7 +7,7 @@
   "main": "dist/main.cjs",
   "scripts": {
     "build:desktop": "node scripts/build.mjs",
-    "desktop:open": "electron .",
+    "desktop:open": "electron --log-level=3 .",
     "types:check": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
     "test:smoke": "node scripts/smoke.mjs"

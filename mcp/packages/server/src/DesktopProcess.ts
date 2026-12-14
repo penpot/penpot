@@ -34,7 +34,8 @@ export class DesktopProcess {
         await new Promise<void>((resolve, reject) => {
             // End Electron switch parsing before app URLs. On Windows, its URL guard
             // otherwise rejects subsequent arguments with exit -1 before app JS runs.
-            const child = spawn(executable, [entry, "--", ...args], {
+            // Chromium severity 3 is fatal-only; wrapper console logs remain unaffected.
+            const child = spawn(executable, [entry, "--log-level=3", "--", ...args], {
                 detached: true,
                 // Preserve app diagnostics in the server console; never log the secret launch arguments.
                 stdio: ["ignore", "inherit", "inherit"],

@@ -307,6 +307,7 @@
   - The installed Electron package can download synchronously when imported; never trigger that downloader inside an `desktop_open_tab` readiness timeout.
   - Server launches resolve an already prepared executable; missing runtime returns a bootstrap instruction.
 - Log native app events to the console only.
+  - Restrict Chromium diagnostics to fatal failures with `--log-level=3` in both launch paths and the main entry. Keep wrapper console logs and abnormal-exit reporting; do not filter inherited output or add a debugging mode.
   - Include startup, handoff, window/tab lifecycle, host API readiness, authentication/connection transitions, renderer/preload failures and callback failure/recovery.
   - Do not log credentials, URL parameters, page payloads or executed code.
   - Automatic launches inherit server stdout/stderr; direct `desktop:open` prints to its terminal.

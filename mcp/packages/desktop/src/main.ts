@@ -10,6 +10,9 @@ import { DesktopLogger, getLogUrl } from "./DesktopLogger";
 import { DesktopSettings } from "./DesktopSettings";
 import type { TabStripState } from "./TabStrip";
 
+// Fatal-only Chromium logging for direct bundle launches and inherited child switches.
+// DesktopLogger still reports wrapper events and errors through the Node console.
+app.commandLine.appendSwitch("log-level", "3");
 app.setName("Penpot MCP Desktop");
 if (process.platform === "win32") {
     // Give this app its own taskbar identity instead of grouping it with other Electron apps.

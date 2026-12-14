@@ -118,6 +118,7 @@ pnpm run bootstrap --desktop
 ## Diagnostics
 
 - The Electron app logs to the console only.
+  - Chromium logging is restricted to fatal failures (`--log-level=3`) for both server and direct launches. Routine browser/network diagnostics are suppressed; explicit wrapper logs and abnormal-exit reporting remain enabled.
   - Includes process startup, instance handoff, window visibility, tab navigation, host API readiness, authentication/connection transitions, renderer/preload failures and status callback failures.
   - Credentials, URL parameters, page payloads and executed code are excluded.
   - Automatic launches forward stdout/stderr to the MCP server console; `pnpm run desktop:open` prints directly to its terminal.
