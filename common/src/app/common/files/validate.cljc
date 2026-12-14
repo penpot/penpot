@@ -1304,3 +1304,90 @@
               :hint "error on validating file referential integrity"
               :file-id (:id file)
               :details errors)))
+
+#?(:clj
+   (do
+     ;; Review the obligation matrix and bump this version when a rule,
+     ;; indirect read, handler, schema or selection changes the proof.
+     ;; An unchanged error-code inventory alone does not imply compatibility.
+     (def affected-rules
+       "Every modified shape needs its whole schema. The reader names
+       the additional obligation, if any. Missing attributes are unknown,
+       never schema-only. A reader is not permission to skip its context."
+       {:version 1
+        :shape-readers
+        {:opacity :schema :fills :schema :strokes :schema :shadow :schema
+         :blend-mode :schema :hidden :schema :blocked :schema :content :schema
+         :position-data :schema :token-values :schema :rotation :schema
+         :transform :schema :transform-inverse :schema :flip-x :schema :flip-y :schema
+         :svg-viewbox :schema :applied-tokens :schema :layout :schema
+         :layout-grid-dir :schema :layout-grid-cells :schema :layout-grid-rows :schema
+         :layout-grid-columns :schema :layout-gap :schema :layout-padding :schema
+         :layout-item-h-sizing :schema :layout-item-v-sizing :schema
+         :layout-item-margin :schema :plugin-data :schema
+         :x :geometry :y :geometry :width :geometry :height :geometry
+         :selrect :geometry :points :geometry
+         :name :name :touched :touched
+         :shapes :tree :parent-id :tree :frame-id :tree
+         :id :context :type :context :component-id :context :component-file :context
+         :main-instance :context :component-root :context :shape-ref :context
+         :variant-id :context :variant-name :context :is-variant-container :context}})
+
+     (defn get-affected-scope
+       "Return the two independent selections, before looking up any data.
+       A nil :schema means every page; an empty set means no pages. Both
+       still require checking all non-page data."
+       [changes]
+       (let [{:keys [page-ids component-ids]} (extract-affected-ids changes)]
+         {:pages page-ids :components component-ids :schema (touched-page-ids changes)}))
+
+     (defn get-affected-order
+       "Referential visits in reduce-kv order, pages before components.
+       Call only with bounded, available indexes. An empty component
+       selection needs no lookup here, but validate-file-affected still
+       reads that index even when it checks no component."
+       [data {:keys [pages components]}]
+       (letfn [(selected [entries ids page?]
+                 (reduce-kv (fn [order id value]
+                              (if (and (contains? ids id) (or (not page?) (some? value)))
+                                (conj order id)
+                                order))
+                            [] entries))]
+         {:pages (selected (:pages-index data) pages true)
+          :components (if (seq components) (selected (:components data) components false) [])}))
+
+     (defn- valid-rule?
+       [file page libraries [rule ids]]
+       (let [check (case rule
+                     :geometry check-geometry
+                     :touched  check-valid-touched
+                     :frame    check-frame
+                     :subtree  (fn [shape file page]
+                                 (check-shape (:id shape) file page libraries))
+                     nil)]
+         (and (some? check)
+              (every? (fn [id]
+                        (let [shape (ctst/get-shape page id)]
+                          (when (and (uuid? id) (= id (:id shape)))
+                            (check shape file page)
+                            (empty? @*errors*))))
+                      ids))))
+
+     (defn- valid-page-checks?
+       [file libraries [page-id checks]]
+       (let [page (get-in file [:data :pages-index page-id])]
+         (and (some? page)
+              (binding [*ref-shape-cache* (volatile! {})
+                        *children-sets* nil]
+                (every? (partial valid-rule? file page libraries) checks)))))
+
+     (defn valid-local-checks?
+       "Run only the supplied obligations, not a validation of the file.
+       Work is an ordered sequence of [page-id {rule shape-ids}] pairs,
+       one per page. Only :subtree descends: the caller must first prove
+       its top-level context and bound all descendants and reference reads.
+       Never pass speculative errors to repair. Let read failures escape."
+       [file libraries work]
+       (binding [*errors* (volatile! [])
+                 *checked-variant-component-ids* (volatile! #{})]
+         (every? (partial valid-page-checks? file libraries) work)))))
