@@ -142,10 +142,12 @@
 
 (mf/defc next*
   "Inside a component replacement, renders the next version of the
-  component (another experiment's, or core's) with core's props."
-  []
+  component (another experiment's, or core's) with core's props. Props
+  given to `next*` take the place of core's props with the same name."
+  [props]
   (let [context (mf/use-ctx override-context)]
-    (react/createElement (.-next ^js context) (.-props ^js context))))
+    (react/createElement (.-next ^js context)
+                         (js/Object.assign #js {} (.-props ^js context) props))))
 
 (defn use-variant
   "Inside a component replacement, returns the variant the user chose

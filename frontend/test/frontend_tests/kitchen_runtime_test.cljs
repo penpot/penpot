@@ -90,10 +90,15 @@
   []
   [:span {:class "double"} (name (runtime/use-variant)) [:> runtime/next*]])
 
+(mf/defc board-label*
+  []
+  [:> runtime/next* {:text "board text"}])
+
 (def ^:private label*
   (runtime/override-component "label*"
                               [[:font-change font-label*]
-                               [:double-click-last-shape double-label*]]
+                               [:double-click-last-shape double-label*]
+                               [:viewer-board-link board-label*]]
                               label--core*))
 
 (defn- next-immediate
@@ -145,3 +150,7 @@
                 "<span class=\"core\">core text</span>"
                 "</span></span>")
            (await (render-label {:font-change {} :double-click-last-shape {}})))))
+
+(t/deftest ^:async override-component-passes-the-props-given-to-next
+  (t/is (= "<span class=\"core\">board text</span>"
+           (await (render-label {:viewer-board-link {}})))))
