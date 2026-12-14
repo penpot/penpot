@@ -2842,7 +2842,7 @@
                    (mapcat #(cfh/get-children-with-self objects %)))]
 
           (h/call wasm/internal-module "_init_shapes_pool" (count all-children))
-          (run! set-object all-children)
+          (run! #(set-object % objects) all-children)
 
           (-> (calculate-bool* bool-type ids)
               (path.impl/path-data)))

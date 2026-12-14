@@ -19,6 +19,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.main.render]
    [app.render-wasm.api :as wasm.api]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -148,3 +149,22 @@
         node     (svg-raw {:id node-id :parent-id text-id :content "Hello SVG"})]
     (t/is (str/includes? (wasm.api/get-static-markup text {text-id text node-id node})
                          ">Hello SVG</text>"))))
+
+(t/deftest calculate-bool-uploads-children-with-the-bool-objects
+  (let [child-id (uuid/custom 1 1)
+        bool-id  (uuid/custom 1 2)
+        child    (cts/setup-shape {:id child-id :type :rect :parent-id bool-id
+                                   :x 0 :y 0 :width 10 :height 10})
+        bool     (cts/setup-shape {:id bool-id :type :bool :bool-type :union :shapes [child-id]
+                                   :x 0 :y 0 :width 10 :height 10})
+        objects  {child-id child bool-id bool}
+        received (atom [])
+        noop     (fn [& _] nil)]
+    (with-redefs [wasm.api/initialized?    (constantly true)
+                  wasm/internal-module     #js {"_start_temp_objects" noop
+                                                "_init_shapes_pool"   noop
+                                                "_end_temp_objects"   noop}
+                  wasm.api/set-object      (fn [shape objs] (swap! received conj [(:id shape) objs]))
+                  wasm.api/calculate-bool* (constantly nil)]
+      (wasm.api/calculate-bool bool objects))
+    (t/is (= [[child-id objects]] @received))))
