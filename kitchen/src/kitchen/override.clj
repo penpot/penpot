@@ -1,0 +1,193 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns kitchen.override
+  "Overrides: an experiment replaces a whole top-level form of core.
+
+  In the woven copy of the core file, the form is renamed to
+  `<name>--core` and a dispatcher takes its name. The dispatcher calls
+  `app.kitchen.runtime`, which picks the version of the active
+  experiments, chained in registry order, or core's.
+
+      (declare header-options)
+
+      (mf/defc header-options--core ...)        ; core's form, renamed
+
+      (def ^:private header-options--overrides
+        [[:viewer-board-link exp.viewer-board-link.viewer/header-options]])
+
+      (def header-options
+        (app.kitchen.runtime/override-component
+         \"header-options\" header-options--overrides header-options--core))
+
+  Functions and events (`defn`, `defn-`) get a function dispatcher;
+  components (`mf/defc`) get a component one. A component name ending
+  in `*` keeps it at the end (`header--core*`), since rumext decides
+  the props style from it."
+  (:require
+   [clojure.string :as str]
+   [rewrite-clj.node :as n]
+   [rewrite-clj.parser :as p]
+   [rewrite-clj.zip :as z])
+  (:import
+   java.security.MessageDigest))
+
+(def ^:private kinds
+  "Top-level forms an override can replace, by kind."
+  {'defn    :function
+   'defn-   :function
+   'mf/defc :component})
+
+(def ^:private other-definitions
+  "Top-level definitions an override can't replace."
+  #{'def 'defonce 'defmulti 'defmacro 'mf/fnc})
+
+(defn- get-head
+  [zloc]
+  (when (= :list (z/tag zloc))
+    (when-let [head (z/down zloc)]
+      (when (= :token (z/tag head))
+        (let [value (z/sexpr head)]
+          (when (symbol? value)
+            value))))))
+
+(defn- get-name-loc
+  "Returns the location of the defined name in a definition form,
+  looking inside its metadata, as in `(defn ^:private name ...)`."
+  [zloc]
+  (let [name-loc (-> zloc z/down z/right)]
+    (if (= :meta (some-> name-loc z/tag))
+      (-> name-loc z/down z/rightmost)
+      name-loc)))
+
+(defn- defines?
+  [zloc var-name]
+  (let [head (get-head zloc)]
+    (and (or (contains? kinds head) (contains? other-definitions head))
+         (some-> (get-name-loc zloc) z/sexpr str (= var-name)))))
+
+(defn- find-form
+  [zloc var-name]
+  (->> (iterate z/right zloc)
+       (take-while some?)
+       (filter #(defines? % var-name))
+       (first)))
+
+(defn- sha-256
+  [^String text]
+  (let [digest (.digest (MessageDigest/getInstance "SHA-256") (.getBytes text "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) digest))))
+
+(defn inspect
+  "Returns `{:kind :hash}` for the top-level form that defines
+  `var-name` in `text`, or nil when there is none. `kind` is
+  `:function`, `:component`, or nil for a definition overrides can't
+  replace; `hash` is the SHA-256 of the form's source, as written."
+  [text var-name]
+  (when-let [zloc (find-form (z/of-string text) var-name)]
+    {:kind (get kinds (get-head zloc))
+     :hash (sha-256 (z/string zloc))}))
+
+(defn- get-base-name
+  [var-name]
+  (str/replace var-name #"\*$" ""))
+
+(defn get-core-name
+  "Returns the name core's form takes in the woven tree."
+  [var-name]
+  (str (get-base-name var-name) "--core" (when (str/ends-with? var-name "*") "*")))
+
+(defn- get-overrides-name
+  [var-name]
+  (str (get-base-name var-name) "--overrides"))
+
+(defn- generate-overrides
+  [var-name overrides]
+  (str "(def ^:private " (get-overrides-name var-name) "\n"
+       "  [" (str/join "\n   " (map (fn [[id replacement]]
+                                      (str "[" (keyword id) " " replacement "]"))
+                                    overrides))
+       "])"))
+
+(defn- generate-dispatcher
+  [var-name kind]
+  (case kind
+    :function
+    (str "(defn " var-name "\n"
+         "  [& args]\n"
+         "  (app.kitchen.runtime/call-override " (get-overrides-name var-name)
+         " " (get-core-name var-name) " args))")
+
+    :component
+    (str "(def " var-name "\n"
+         "  (app.kitchen.runtime/override-component " (pr-str var-name)
+         " " (get-overrides-name var-name) " " (get-core-name var-name) "))")))
+
+(defn- parse-form
+  [text]
+  (p/parse-string text))
+
+(defn- rewrite-form
+  [text {:keys [name kind overrides]}]
+  (let [zloc (find-form (z/of-string text) name)
+        zloc (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol (get-core-name name)))))
+        zloc (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
+    (-> zloc
+        (z/insert-left* (parse-form (str "(declare " name ")")))
+        (z/insert-left* (n/newlines 2))
+        (z/insert-right* (parse-form (generate-dispatcher name kind)))
+        (z/insert-right* (n/newlines 2))
+        (z/insert-right* (parse-form (generate-overrides name overrides)))
+        (z/insert-right* (n/newlines 2))
+        (z/root-string))))
+
+(defn- find-ns-form
+  [zloc]
+  (->> (iterate z/right zloc)
+       (take-while some?)
+       (filter #(= 'ns (get-head %)))
+       (first)))
+
+(defn- find-require
+  [ns-loc]
+  (->> (iterate z/right (z/down ns-loc))
+       (take-while some?)
+       (filter #(and (= :list (z/tag %))
+                     (= :require (some-> % z/down z/sexpr))))
+       (first)))
+
+(defn- add-requires
+  [text namespaces]
+  (let [ns-loc  (find-ns-form (z/of-string text))
+        req-loc (or (find-require ns-loc)
+                    (-> ns-loc
+                        (z/append-child* (n/newlines 1))
+                        (z/append-child* (n/spaces 2))
+                        (z/append-child* (n/list-node [(n/keyword-node :require)]))
+                        (z/down)
+                        (z/rightmost)))]
+    (z/root-string
+     (reduce (fn [loc ns-name]
+               (-> loc
+                   (z/append-child* (n/newlines 1))
+                   (z/append-child* (n/spaces 3))
+                   (z/append-child* (n/vector-node [(n/token-node (symbol ns-name))]))))
+             req-loc
+             namespaces))))
+
+(defn apply-overrides
+  "Rewrites the source `text` of a core namespace so each of `targets`
+  dispatches to its overrides, and requires the runtime and the
+  replacement namespaces. Each target is `{:name :kind :overrides}`,
+  with `overrides` as `[experiment-id replacement]` pairs in registry
+  order and `replacement` a qualified name."
+  [text targets]
+  (let [namespaces (->> targets
+                        (mapcat :overrides)
+                        (map (fn [[_ replacement]] (namespace (symbol replacement))))
+                        (distinct)
+                        (cons "app.kitchen.runtime"))]
+    (add-requires (reduce rewrite-form text targets) namespaces)))

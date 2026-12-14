@@ -7,11 +7,19 @@
 (ns kitchen.main
   "Command line of the Kitchen weaver.
 
-      clojure -M -m kitchen.main weave [options]"
+      clojure -M -m kitchen.main weave [options]
+      clojure -M -m kitchen.main hash [options] TARGET...
+
+  `hash` prints, for each core form named as a target (such as
+  app.main.ui.viewer.header/header-options), the override entry an
+  experiment's manifest needs, with the hash of core's current
+  working tree."
   (:require
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.tools.cli :as cli]
+   [kitchen.manifest :as manifest]
+   [kitchen.override :as override]
    [kitchen.registry :as registry]
    [kitchen.source :as source]
    [kitchen.tree :as tree]
@@ -88,6 +96,29 @@
                                                (get-links core out)))]
     (print-report result counts)))
 
+(defn- get-target-hash
+  [core target]
+  (when-let [{ns-name :ns var-name :name} (manifest/parse-qualified-name target)]
+    (let [file (io/file core "frontend/src" (first (manifest/get-namespace-paths ns-name)))]
+      (when (.isFile file)
+        (override/inspect (slurp file) var-name)))))
+
+(defn- run-hash
+  [{:keys [core]} targets]
+  (doseq [target targets]
+    (let [{:keys [kind hash]} (get-target-hash core target)]
+      (cond
+        (nil? hash)
+        (println "#" target "is not defined in core")
+
+        (nil? kind)
+        (println "#" target "is not a defn, defn- or mf/defc")
+
+        :else
+        (println (str "  - target: " target "\n"
+                      "    with: exp.<id>.<module>/" (:name (manifest/parse-qualified-name target)) "\n"
+                      "    hash: \"" hash "\""))))))
+
 (defn -main
   [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
@@ -97,10 +128,14 @@
       (do (run! println errors)
           (System/exit 2))
 
-      (or (:help options) (not= command "weave"))
-      (do (println "Usage: kitchen weave [options]")
-          (println summary))
+      (= command "weave")
+      (run-weave options)
+
+      (and (= command "hash") (seq (rest arguments)))
+      (run-hash options (rest arguments))
 
       :else
-      (run-weave options))
+      (do (println "Usage: kitchen weave [options]")
+          (println "       kitchen hash [options] TARGET...")
+          (println summary)))
     (shutdown-agents)))

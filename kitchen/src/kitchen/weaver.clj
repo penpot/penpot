@@ -6,8 +6,9 @@
 
 (ns kitchen.weaver
   "Builds the woven tree in memory: core's files plus every installed
-  experiment that passes its checks, the generated Kitchen namespaces
-  and the merged translations.
+  experiment that passes its checks, core's files rewritten for their
+  overrides, the generated Kitchen namespaces and the merged
+  translations.
 
   An experiment that fails a check is left out and reported; the
   others are woven as if it were not in the registry."
@@ -15,6 +16,7 @@
    [clojure.string :as str]
    [kitchen.codegen :as codegen]
    [kitchen.manifest :as manifest]
+   [kitchen.override :as override]
    [kitchen.po :as po]))
 
 (def core-paths
@@ -77,6 +79,37 @@
                         (manifest/get-namespace-paths ns-name))]
     (str "the " (name area) " entry namespace " ns-name " has no source file")))
 
+(defn- get-target-path
+  [target]
+  (let [{ns-name :ns} (manifest/parse-qualified-name target)]
+    (str "frontend/src/" (first (manifest/get-namespace-paths ns-name)))))
+
+(defn- get-override-problem
+  [files core-files {:keys [target with hash]}]
+  (let [path      (get-target-path target)
+        core-text (some-> (get core-files path) to-text)
+        found     (some-> core-text (override/inspect (:name (manifest/parse-qualified-name target))))
+        with-ns   (:ns (manifest/parse-qualified-name with))]
+    (cond
+      (nil? core-text)
+      (str "override target " target ": core has no " path)
+
+      (nil? found)
+      (str "override target " target " is not defined in core")
+
+      (nil? (:kind found))
+      (str "override target " target " is not a defn, defn- or mf/defc")
+
+      (not= hash (:hash found))
+      (str "override target " target " changed in core; its hash is now " (:hash found))
+
+      (not-any? #(contains? files (str "frontend/src/" %)) (manifest/get-namespace-paths with-ns))
+      (str "override of " target ": namespace " with-ns " has no source file"))))
+
+(defn- get-override-problems
+  [{:keys [overrides]} files core-files]
+  (keep #(get-override-problem files core-files %) overrides))
+
 (defn- parse-manifest
   [files]
   (when-let [data (get files manifest-path)]
@@ -105,7 +138,8 @@
                  manifest-problems
                  (vec (concat (get-file-problems id files core-files)
                               (get-translation-problems id files)
-                              (get-entry-problems parsed files)))))))))
+                              (get-entry-problems parsed files)
+                              (get-override-problems parsed files core-files)))))))))
 
 (defn- check-experiments
   [experiments core-files]
@@ -128,6 +162,33 @@
                             (reduce po/append-entries (to-text (get core-files path)))
                             (to-bytes))]))
           paths)))
+
+(defn- get-overridden
+  "Returns core's files rewritten for the overrides of the `included`
+  experiments, chained in registry order."
+  [core-files included]
+  (let [targets (reduce (fn [targets {:keys [id manifest]}]
+                          (reduce (fn [targets {:keys [target with]}]
+                                    (update-in targets
+                                               [(get-target-path target)
+                                                (:name (manifest/parse-qualified-name target))]
+                                               (fnil conj [])
+                                               [id with]))
+                                  targets
+                                  (:overrides manifest)))
+                        {}
+                        included)]
+    (into {}
+          (map (fn [[path by-name]]
+                 (let [text (to-text (get core-files path))]
+                   [path (->> (sort-by key by-name)
+                              (mapv (fn [[var-name overrides]]
+                                      {:name      var-name
+                                       :kind      (:kind (override/inspect text var-name))
+                                       :overrides overrides}))
+                              (override/apply-overrides text)
+                              (to-bytes))])))
+          targets)))
 
 (defn- get-generated
   [manifests]
@@ -156,7 +217,8 @@
                     [path data])]
     {:files    (-> (into (sorted-map) core-files)
                    (into sources)
-                   (merge (get-translations core-files included)
+                   (merge (get-overridden core-files included)
+                          (get-translations core-files included)
                           (get-generated (mapv :manifest included))))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)}))

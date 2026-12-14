@@ -2,7 +2,8 @@
  :deps
  {org.clojure/clojure {:mvn/version "1.12.7"}
   org.clojure/tools.cli {:mvn/version "1.4.256"}
-  clj-commons/clj-yaml {:mvn/version "1.0.29"}}
+  clj-commons/clj-yaml {:mvn/version "1.0.29"}
+  rewrite-clj/rewrite-clj {:mvn/version "1.2.50"}}
 
  :aliases
  {:dev

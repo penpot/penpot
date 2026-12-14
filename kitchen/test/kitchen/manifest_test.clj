@@ -15,7 +15,10 @@
    :name "Viewer board link"
    :description "Copy a link to the current board."
    :variants [{:id "default" :name "Default"}]
-   :entries {:viewer "exp.viewer-board-link.viewer"}})
+   :entries {:viewer "exp.viewer-board-link.viewer"}
+   :overrides [{:target "app.main.ui.viewer.header/header-options"
+                :with "exp.viewer-board-link.viewer/header-options"
+                :hash (apply str (repeat 64 "a"))}]})
 
 (defn- problems-mention?
   [manifest text]
@@ -31,7 +34,11 @@
                                 "    name: Default\n"
                                 "frontend:\n"
                                 "  entries:\n"
-                                "    viewer: exp.viewer-board-link.viewer\n")))))
+                                "    viewer: exp.viewer-board-link.viewer\n"
+                                "overrides:\n"
+                                "  - target: app.main.ui.viewer.header/header-options\n"
+                                "    with: exp.viewer-board-link.viewer/header-options\n"
+                                "    hash: \"" (apply str (repeat 64 "a")) "\"\n")))))
 
 (t/deftest valid-manifest-has-no-problems
   (t/is (empty? (manifest/get-problems valid "viewer-board-link"))))
@@ -66,3 +73,19 @@
 (t/deftest namespace-paths-cover-cljs-and-cljc
   (t/is (= ["exp/viewer_board_link/viewer.cljs" "exp/viewer_board_link/viewer.cljc"]
            (manifest/get-namespace-paths "exp.viewer-board-link.viewer"))))
+
+(t/deftest override-target-must-be-qualified
+  (t/is (problems-mention? (assoc-in valid [:overrides 0 :target] "header-options")
+                           "qualified name")))
+
+(t/deftest override-replacement-belongs-to-the-experiment
+  (t/is (problems-mention? (assoc-in valid [:overrides 0 :with] "app.main.ui.other/header-options")
+                           "with must start with exp.viewer-board-link.")))
+
+(t/deftest override-hash-is-a-sha-256
+  (t/is (problems-mention? (assoc-in valid [:overrides 0 :hash] "123")
+                           "64 hexadecimal digits")))
+
+(t/deftest a-form-is-overridden-once
+  (t/is (problems-mention? (update valid :overrides conj (first (:overrides valid)))
+                           "only once")))

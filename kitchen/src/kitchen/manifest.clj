@@ -8,8 +8,10 @@
   "Reads and checks an experiment's `experiment.yaml`.
 
   A manifest names the experiment, its variants in order (the first is
-  the default) and, for each lazy frontend module it adds code to, the
-  namespace that holds its contribution."
+  the default), for each lazy frontend module it adds code to the
+  namespace that holds its contribution, and the core forms it
+  overrides: each `target` (a qualified name in core), the `with` that
+  replaces it, and the SHA-256 `hash` of the target's source."
   (:require
    [clj-yaml.core :as yaml]
    [clojure.string :as str]))
@@ -49,6 +51,14 @@
   (let [base (-> ns-name (str/replace "-" "_") (str/replace "." "/"))]
     [(str base ".cljs") (str base ".cljc")]))
 
+(defn parse-qualified-name
+  "Returns `{:ns :name}` for a qualified name such as
+  `app.main.ui.viewer.header/header*`, or nil."
+  [value]
+  (when-let [[_ ns-name var-name] (and (string? value)
+                                       (re-matches #"([a-z][a-z0-9.-]*)/([^/\s]+)" value))]
+    {:ns ns-name :name var-name}))
+
 (defn parse
   "Parses the text of an `experiment.yaml` into a manifest map."
   [text]
@@ -63,18 +73,40 @@
      :entries     (into (sorted-map)
                         (map (fn [[area ns-name]]
                                [(keyword (name area)) (str ns-name)]))
-                        (get-in data [:frontend :entries]))}))
+                        (get-in data [:frontend :entries]))
+     :overrides   (mapv (fn [override]
+                          {:target (some-> (:target override) str)
+                           :with   (some-> (:with override) str)
+                           :hash   (some-> (:hash override) str)})
+                        (:overrides data))}))
 
 (defn- blank?
   [value]
   (or (not (string? value)) (str/blank? value)))
 
+(defn- get-override-problems
+  [id {:keys [target with hash]}]
+  (cond-> []
+    (nil? (parse-qualified-name target))
+    (conj (str "override target " (pr-str target) " must be a qualified name, like app.main.ui.viewer.header/header*"))
+
+    (nil? (parse-qualified-name with))
+    (conj (str "override of " target ": with " (pr-str with) " must be a qualified name"))
+
+    (and (some? (parse-qualified-name with))
+         (not (str/starts-with? with (get-namespace-prefix id))))
+    (conj (str "override of " target ": with must start with " (get-namespace-prefix id)))
+
+    (not (and (string? hash) (re-matches #"[0-9a-f]{64}" hash)))
+    (conj (str "override of " target ": hash must be 64 hexadecimal digits, quoted"))))
+
 (defn get-problems
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants entries]} expected-id]
-  (let [variant-ids (map :id variants)]
+  [{:keys [id name description variants entries overrides]} expected-id]
+  (let [variant-ids (map :id variants)
+        targets     (map :target overrides)]
     (cond-> []
       (not (valid-id? id))
       (conj (str "id " (pr-str id) " must be lowercase words separated by hyphens"))
@@ -106,4 +138,10 @@
 
       (and (valid-id? id)
            (some #(not (str/starts-with? % (get-namespace-prefix id))) (vals entries)))
-      (conj (str "entry namespaces must start with " (get-namespace-prefix id))))))
+      (conj (str "entry namespaces must start with " (get-namespace-prefix id)))
+
+      (not= (count targets) (count (distinct targets)))
+      (conj "each core form can be overridden only once")
+
+      (valid-id? id)
+      (into (mapcat #(get-override-problems id %)) overrides))))

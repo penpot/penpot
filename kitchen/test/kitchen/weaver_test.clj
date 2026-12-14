@@ -9,6 +9,7 @@
    [clojure.string :as str]
    [clojure.test :as t]
    [kitchen.helpers :as h]
+   [kitchen.override :as override]
    [kitchen.weaver :as weaver]))
 
 (defn- text-of
@@ -105,3 +106,79 @@
   (let [result (weaver/weave h/core-files [(h/hello-kitchen) (h/hello-kitchen)])]
     (t/is (= ["hello-kitchen"] (:included result)))
     (t/is (some #(str/includes? % "listed twice") (problems-of result "hello-kitchen")))))
+
+;; ---- Overrides
+
+(defn- header-hash
+  []
+  (:hash (override/inspect h/viewer-header "header*")))
+
+(defn- board-link
+  "An experiment that overrides the fake core `header*`."
+  ([id] (board-link id (header-hash)))
+  ([id hash]
+   {:id id
+    :files (h/text-files
+            {"experiment.yaml"
+             (str "id: " id "\n"
+                  "name: Board link\n"
+                  "description: Adds a link to the header.\n"
+                  "variants:\n"
+                  "  - id: default\n"
+                  "    name: Default\n"
+                  "overrides:\n"
+                  "  - target: app.main.ui.viewer.header/header*\n"
+                  "    with: exp." id ".viewer/header*\n"
+                  "    hash: \"" hash "\"\n")
+             (str "frontend/src/exp/" (str/replace id "-" "_") "/viewer.cljs")
+             (str "(ns exp." id ".viewer)\n")})}))
+
+(def ^:private header-path
+  "frontend/src/app/main/ui/viewer/header.cljs")
+
+(t/deftest an-override-rewrites-the-core-form
+  (let [result (weaver/weave h/core-files [(board-link "board-link")])
+        header (text-of result header-path)]
+    (t/is (= ["board-link"] (:included result)))
+    (t/is (str/includes? header "(mf/defc header--core*"))
+    (t/is (str/includes? header "[:board-link exp.board-link.viewer/header*]"))
+    (t/is (str/includes? header "[exp.board-link.viewer]"))))
+
+(t/deftest overrides-of-one-form-chain-in-registry-order
+  (let [header (text-of (weaver/weave h/core-files [(board-link "zeta") (board-link "alpha")])
+                        header-path)]
+    (t/is (str/includes? header (str "[[:zeta exp.zeta.viewer/header*]\n"
+                                     "   [:alpha exp.alpha.viewer/header*]]")))))
+
+(t/deftest an-override-with-a-stale-hash-is-left-out
+  (let [result (weaver/weave h/core-files [(board-link "board-link" (apply str (repeat 64 "0")))])]
+    (t/is (= [] (:included result)))
+    (t/is (some #(str/includes? % "changed in core") (problems-of result "board-link")))
+    (t/is (= h/viewer-header (text-of result header-path)))))
+
+(t/deftest a-stale-override-does-not-keep-the-others-out
+  (let [result (weaver/weave h/core-files [(board-link "stale" (apply str (repeat 64 "0")))
+                                           (board-link "board-link")])]
+    (t/is (= ["board-link"] (:included result)))
+    (t/is (not (str/includes? (text-of result header-path) "stale")))))
+
+(t/deftest an-override-of-a-missing-form-is-left-out
+  (let [experiment (update-in (board-link "board-link") [:files "experiment.yaml"]
+                              #(-> (h/to-text %)
+                                   (str/replace "header/header*" "header/footer*")
+                                   (h/to-bytes)))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (some #(str/includes? % "is not defined in core") (problems-of result "board-link")))))
+
+(t/deftest an-override-of-a-plain-def-is-left-out
+  (let [experiment (update-in (board-link "board-link") [:files "experiment.yaml"]
+                              #(-> (h/to-text %)
+                                   (str/replace "header/header*" "header/zoom-levels")
+                                   (h/to-bytes)))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (some #(str/includes? % "is not a defn, defn- or mf/defc") (problems-of result "board-link")))))
+
+(t/deftest an-override-without-its-namespace-is-left-out
+  (let [experiment (update (board-link "board-link") :files dissoc "frontend/src/exp/board_link/viewer.cljs")
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (some #(str/includes? % "has no source file") (problems-of result "board-link")))))

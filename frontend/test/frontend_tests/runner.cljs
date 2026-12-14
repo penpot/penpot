@@ -84,6 +84,7 @@
    [frontend-tests.helpers-shapes-test]
    [frontend-tests.helpers.async-test]
    [frontend-tests.kitchen-core-test]
+   [frontend-tests.kitchen-runtime-test]
    [frontend-tests.logic.bool-move-test]
    [frontend-tests.logic.comp-remove-swap-slots-test]
    [frontend-tests.logic.comp-watcher-test]
@@ -383,6 +384,7 @@
    'frontend-tests.helpers-shapes-test
    'frontend-tests.helpers.async-test
    'frontend-tests.kitchen-core-test
+   'frontend-tests.kitchen-runtime-test
    'frontend-tests.logic.bool-move-test
    'frontend-tests.logic.comp-remove-swap-slots-test
    'frontend-tests.logic.comp-watcher-test

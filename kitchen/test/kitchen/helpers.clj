@@ -48,14 +48,32 @@
   []
   {:id "hello-kitchen" :files (read-dir hello-kitchen-dir)})
 
+(def viewer-header
+  "A core namespace with a function and a component to override."
+  (str "(ns app.main.ui.viewer.header\n"
+       "  (:require\n"
+       "   [rumext.v2 :as mf]))\n"
+       "\n"
+       "(defn- get-title\n"
+       "  [page]\n"
+       "  (:name page))\n"
+       "\n"
+       "(mf/defc header*\n"
+       "  {::mf/private true}\n"
+       "  [{:keys [page]}]\n"
+       "  [:header (get-title page)])\n"
+       "\n"
+       "(def zoom-levels [1 2])\n"))
+
 (def core-files
   "A minimal core: the Kitchen namespaces core ships empty, an English
-  catalog and an unrelated source file."
+  catalog, a namespace to override and an unrelated source file."
   (text-files
    {"frontend/src/app/kitchen/installed.cljs" "(ns app.kitchen.installed)\n\n(def experiments [])\n"
     "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
     "frontend/src/app/main.cljs" "(ns app.main)\n"
     "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"
+    "frontend/src/app/main/ui/viewer/header.cljs" viewer-header
     "common/src/app/common/data.cljc" "(ns app.common.data)\n"}))
 
 (defn temp-dir
