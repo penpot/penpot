@@ -12,8 +12,7 @@
       clojure -M -m kitchen.main hash [options] TARGET...
 
   `watch` weaves, then weaves again each time core's working tree, the
-  registry, the checkouts file or an experiment read from its working
-  tree changes. It
+  registry or a local experiment changes. It
   keeps experiments whose override hashes are stale, with a warning,
   so editing core doesn't drop them while developing.
 
@@ -41,28 +40,28 @@
     :default source/working-tree]
    [nil "--registry FILE" "Registry file"
     :default "../tmp/kitchen/penpot-kitchen-registry/registry.yaml"]
-   [nil "--checkouts FILE" "Local checkouts of experiment repositories, by URL (optional)"
-    :default "../tmp/kitchen/checkouts.yaml"]
    [nil "--cache DIR" "Folder of the weaver's clones of experiment repositories"
     :default "../tmp/kitchen/repositories"]
    [nil "--out DIR" "Folder of the woven tree"
     :default "../tmp/kitchen/woven"]
    [nil "--own-public" "Give the woven frontend its own resources/public instead of linking core's (release builds)"]
+   [nil "--pinned-only" "Leave out local entries: weave only experiments pinned to a commit (release builds)"]
    ["-h" "--help"]])
 
-(defn- read-experiment
-  [sources {:keys [id repository path commit]}]
-  (try
-    (let [dir (repository/fetch-repository-dir sources repository commit)]
-      {:id id :files (source/get-folder-files dir commit path)})
-    (catch Exception cause
-      {:id id :files {} :problems [(str "can't read " repository (when path (str " " path))
-                                        " at " commit ": " (ex-message cause))]})))
+(defn- get-entry-source
+  "Returns where `entry` reads from, for reports."
+  [{:keys [repository path commit local]}]
+  (if (some? local)
+    (str local)
+    (str repository (when path (str " " path)) " at " commit)))
 
-(defn- get-sources
-  [{:keys [cache checkouts]}]
-  {:cache     (io/file cache)
-   :checkouts (repository/get-checkouts checkouts)})
+(defn- read-experiment
+  [cache pinned-only {:keys [id] :as entry}]
+  (try
+    {:id id :files (repository/fetch-entry-files cache entry pinned-only)}
+    (catch Exception cause
+      {:id id :files {} :problems [(str "can't read " (get-entry-source entry) ": "
+                                        (ex-message cause))]})))
 
 (def ^:private linked-folders
   "Folders of the woven tree that link to core's: the packages, so the
@@ -120,14 +119,13 @@
                    (:written counts) (:deleted counts) (:unchanged counts))))
 
 (defn- weave-tree
-  [{:keys [core core-commit registry out own-public] :as options} hashes]
+  [{:keys [core core-commit registry cache out own-public pinned-only]} hashes]
   (let [entries     (registry/get-entries registry)
-        sources     (get-sources options)
         ;; The woven tree links these folders or builds into them, so
         ;; core's content there, a link included, never comes along.
         core-files  (-> (source/get-files core core-commit weaver/core-paths)
                         (source/remove-folders (conj linked-folders public-folder)))
-        experiments (mapv #(read-experiment sources %) entries)
+        experiments (mapv #(read-experiment (io/file cache) pinned-only %) entries)
         result      (weaver/weave core-files experiments {:hashes hashes})
         counts      (tree/sync-tree out (merge (:files result)
                                                (get-render-wasm-outputs core)
@@ -142,19 +140,16 @@
 
 (defn- get-stamps
   "Returns what the watch compares to notice a change: modification
-  times and sizes of core's working tree, of the registry, of the
-  checkouts file, and of each experiment read from its working tree."
-  [{:keys [core registry checkouts]}]
-  (let [entries       (registry/get-entries registry)
-        checkout-dirs (repository/get-checkouts checkouts)]
+  times and sizes of core's working tree, of the registry, and of each
+  local experiment."
+  [{:keys [core registry]}]
+  (let [entries (registry/get-entries registry)]
     {:registry    (.lastModified (io/file registry))
-     :checkouts   (.lastModified (io/file checkouts))
      :core        (source/get-stamps core weaver/core-paths)
      :experiments (into {}
-                        (keep (fn [{:keys [id repository path commit]}]
-                                (when-let [dir (and (= commit source/working-tree)
-                                                    (get checkout-dirs repository))]
-                                  [id (source/get-stamps dir (if path [path] []))])))
+                        (keep (fn [{:keys [id local]}]
+                                (when (some? local)
+                                  [id (source/get-disk-stamps local)])))
                         entries)}))
 
 (defn- get-settled-stamps

@@ -83,10 +83,27 @@
                     "    commit: abc123\n"
                     "  - id: b\n"
                     "    repository: https://example.com/b.git\n"
-                    "    commit: working-tree\n"))
-    (t/is (= [{:id "a" :repository "https://example.com/experiments.git" :path "a" :commit "abc123"}
-              {:id "b" :repository "https://example.com/b.git" :path nil :commit "working-tree"}]
+                    "    commit: def456\n"))
+    (t/is (= [{:id "a" :repository "https://example.com/experiments.git" :path "a" :commit "abc123" :local nil}
+              {:id "b" :repository "https://example.com/b.git" :path nil :commit "def456" :local nil}]
              (registry/get-entries file)))))
+
+(t/deftest get-entries-resolves-a-local-folder-against-the-registry
+  (let [file (io/file *dir* "registry" "registry.yaml")]
+    (io/make-parents file)
+    (spit file "experiments:\n  - id: a\n    local: ../work/a\n")
+    (let [[entry] (registry/get-entries file)]
+      (t/is (= {:id "a" :repository nil :path nil :commit nil} (dissoc entry :local)))
+      (t/is (= (.getCanonicalFile (io/file *dir* "work" "a"))
+               (.getCanonicalFile ^java.io.File (:local entry)))))))
+
+(t/deftest get-disk-files-reads-a-folder-outside-git
+  (let [dir (io/file *dir* "work" "a")]
+    (h/write-files dir {"experiment.yaml" "id: a\n"
+                        "frontend/src/exp/a/core.cljs" "(ns exp.a.core)\n"
+                        ".git/HEAD" "ref: refs/heads/main\n"})
+    (t/is (= {"experiment.yaml" "id: a\n" "frontend/src/exp/a/core.cljs" "(ns exp.a.core)\n"}
+             (read-texts (source/get-disk-files dir))))))
 
 (t/deftest sync-tree-writes-the-files
   (let [out (io/file *dir* "out")]

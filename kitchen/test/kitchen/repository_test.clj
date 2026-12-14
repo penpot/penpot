@@ -5,8 +5,9 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns kitchen.repository-test
-  "Finding an experiment's repository by URL: the weaver's own clone,
-  fetched when a commit is missing, or a local checkout."
+  "Reading a registry entry's experiment: a local folder, or a folder of
+  a repository by URL, from the weaver's own clone, fetched when a
+  commit is missing."
   (:require
    [clojure.java.io :as io]
    [clojure.test :as t]
@@ -33,31 +34,29 @@
   [files]
   (into {} (map (fn [[path data]] [path (h/to-text data)])) files))
 
-(defn- get-sources
-  ([]
-   (get-sources {}))
-  ([checkouts]
-   {:cache (io/file *dir* "cache") :checkouts checkouts}))
+(defn- get-cache
+  []
+  (io/file *dir* "cache"))
 
 (t/deftest fetch-repository-dir-clones-the-repository-once
   (let [origin (io/file *dir* "origin")
         commit (h/init-repo origin {"a/experiment.yaml" "id: a\n" "b/experiment.yaml" "id: b\n"})
         url    (get-url origin)
-        dir    (repository/fetch-repository-dir (get-sources) url commit)]
+        dir    (repository/fetch-repository-dir (get-cache) url commit)]
     (t/is (= {"experiment.yaml" "id: a\n"}
              (read-texts (source/get-folder-files dir commit "a"))))
-    (t/is (= [dir] (vec (.listFiles (io/file *dir* "cache")))))
-    (t/is (= dir (repository/fetch-repository-dir (get-sources) url commit)))))
+    (t/is (= [dir] (vec (.listFiles (get-cache)))))
+    (t/is (= dir (repository/fetch-repository-dir (get-cache) url commit)))))
 
 (t/deftest fetch-repository-dir-fetches-a-commit-made-after-the-clone
   (let [origin (io/file *dir* "origin")
         first  (h/init-repo origin {"a/experiment.yaml" "id: a\n"})
         url    (get-url origin)
-        _      (repository/fetch-repository-dir (get-sources) url first)
+        _      (repository/fetch-repository-dir (get-cache) url first)
         _      (spit (io/file origin "a/experiment.yaml") "id: changed\n")
         _      (h/git origin "commit" "-q" "-am" "Change")
         second (h/git origin "rev-parse" "HEAD")
-        dir    (repository/fetch-repository-dir (get-sources) url second)]
+        dir    (repository/fetch-repository-dir (get-cache) url second)]
     (t/is (= {"experiment.yaml" "id: changed\n"}
              (read-texts (source/get-folder-files dir second "a"))))))
 
@@ -66,33 +65,37 @@
         _      (h/init-repo origin {"a/experiment.yaml" "id: a\n"})]
     (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"is not in"
                             (repository/fetch-repository-dir
-                             (get-sources) (get-url origin) "0123456789abcdef0123456789abcdef01234567")))))
+                             (get-cache) (get-url origin) "0123456789abcdef0123456789abcdef01234567")))))
 
-(t/deftest fetch-repository-dir-reads-a-pinned-commit-from-the-checkout
+(t/deftest fetch-entry-files-reads-a-local-folder-as-it-is
+  (let [dir (io/file *dir* "work" "a")]
+    (h/write-files dir {"experiment.yaml" "id: a\n"})
+    (t/is (= {"experiment.yaml" "id: a\n"}
+             (read-texts (repository/fetch-entry-files (get-cache) {:id "a" :local dir} false))))))
+
+(t/deftest fetch-entry-files-reads-a-repository-folder-at-the-commit
   (let [origin (io/file *dir* "origin")
         commit (h/init-repo origin {"a/experiment.yaml" "id: a\n"})
-        url    "https://example.invalid/experiments.git"]
-    (t/is (= origin (repository/fetch-repository-dir (get-sources {url origin}) url commit)))
-    (t/is (not (.exists (io/file *dir* "cache"))))))
+        entry  {:id "a" :repository (get-url origin) :path "a" :commit commit}]
+    (t/is (= {"experiment.yaml" "id: a\n"}
+             (read-texts (repository/fetch-entry-files (get-cache) entry true))))))
 
-(t/deftest fetch-repository-dir-reads-the-working-tree-from-the-checkout
-  (let [checkout (io/file *dir* "checkout")
-        url      "https://example.invalid/experiments.git"]
-    (h/init-repo checkout {"a/experiment.yaml" "id: a\n"})
-    (spit (io/file checkout "a/experiment.yaml") "id: edited\n")
-    (let [dir (repository/fetch-repository-dir (get-sources {url checkout}) url source/working-tree)]
-      (t/is (= {"experiment.yaml" "id: edited\n"}
-               (read-texts (source/get-folder-files dir source/working-tree "a")))))))
+(t/deftest fetch-entry-files-pinned-only-refuses-local-entries
+  (let [dir (io/file *dir* "work" "a")]
+    (h/write-files dir {"experiment.yaml" "id: a\n"})
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"local entries are for development"
+                            (repository/fetch-entry-files (get-cache) {:id "a" :local dir} true)))))
 
-(t/deftest fetch-repository-dir-needs-a-checkout-for-the-working-tree
-  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs a local checkout"
-                          (repository/fetch-repository-dir
-                           (get-sources) "https://example.invalid/experiments.git" source/working-tree))))
+(t/deftest fetch-entry-files-refuses-working-tree-as-a-commit
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"working-tree is not a commit"
+                          (repository/fetch-entry-files
+                           (get-cache)
+                           {:id "a" :repository "https://example.invalid/a.git" :commit source/working-tree}
+                           false))))
 
-(t/deftest get-checkouts-resolves-checkouts-against-the-file
-  (let [file (io/file *dir* "kitchen" "checkouts.yaml")]
-    (io/make-parents file)
-    (spit file "https://example.invalid/experiments.git: ../experiments\n")
-    (t/is (= {"https://example.invalid/experiments.git" (io/file *dir* "kitchen" "../experiments")}
-             (repository/get-checkouts file)))
-    (t/is (= {} (repository/get-checkouts (io/file *dir* "missing.yaml"))))))
+(t/deftest fetch-entry-files-refuses-an-entry-with-both-sources-or-none
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"not both"
+                          (repository/fetch-entry-files
+                           (get-cache) {:id "a" :local (io/file *dir*) :repository "https://example.invalid/a.git"} false)))
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs a repository or a local folder"
+                          (repository/fetch-entry-files (get-cache) {:id "a"} false))))

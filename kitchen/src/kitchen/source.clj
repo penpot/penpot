@@ -121,6 +121,44 @@
       (get-working-tree-files dir paths)
       (get-commit-files dir commit paths))))
 
+(defn- list-disk-files
+  "Returns the paths, relative to `dir`, of the files and links under
+  `dir`, leaving out `.git` folders."
+  [^File dir]
+  (let [root (.toPath dir)]
+    (into []
+          (comp (map #(.toPath ^File %))
+                (filter regular-or-link?)
+                (map #(str/replace (str (.relativize root ^Path %)) File/separator "/"))
+                (remove #(some #{".git"} (str/split % #"/"))))
+          (file-seq dir))))
+
+(defn get-disk-files
+  "Returns a sorted map with the files under `dir` as they are on disk,
+  `dir` being any folder, in a git repository or not. `.git` folders
+  are left out."
+  [dir]
+  (let [dir (io/file dir)]
+    (when-not (.isDirectory dir)
+      (throw (ex-info (str dir " is not a folder") {:dir (str dir)})))
+    (into (sorted-map)
+          (map (fn [relative]
+                 [relative (read-entry (.toPath (io/file dir relative)))]))
+          (list-disk-files dir))))
+
+(defn get-disk-stamps
+  "Returns a map from path to `[modified-time size]` with the files
+  under `dir`, to notice changes without reading them."
+  [dir]
+  (let [dir (io/file dir)]
+    (if (.isDirectory dir)
+      (into {}
+            (map (fn [relative]
+                   (let [file (io/file dir relative)]
+                     [relative [(.lastModified file) (.length file)]])))
+            (list-disk-files dir))
+      {})))
+
 (defn get-folder-files
   "Returns a sorted map with the files of the repository at `dir` under
   `folder`, read at `commit` or from the working tree, with paths

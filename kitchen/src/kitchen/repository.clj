@@ -5,36 +5,16 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns kitchen.repository
-  "Where the weaver reads an experiment's repository from, given its
-  URL: a local checkout the developer named for that URL, or a bare
-  clone the weaver keeps in its cache, fetched again when a pinned
-  commit isn't in it yet.
-
-  The checkouts file maps repository URLs to local checkouts, relative
-  to the file:
-
-      https://github.com/Alotor/penpot-experiments.git: penpot-experiments"
+  "Where the weaver reads a registry entry's experiment from: a local
+  folder as it is on disk, or its folder in a repository, at a pinned
+  commit, from a bare clone the weaver keeps in its cache and fetches
+  again when the commit isn't in it yet."
   (:require
-   [clj-yaml.core :as yaml]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [kitchen.source :as source])
   (:import
    java.io.File))
-
-(defn get-checkouts
-  "Returns a map from repository URL to local checkout, read from the
-  checkouts file at `path`, with each checkout resolved against the
-  file's folder. A missing file names no checkouts."
-  [path]
-  (let [file (io/file path)]
-    (if (.isFile file)
-      (let [base (.getParentFile (.getAbsoluteFile file))]
-        (into {}
-              (map (fn [[url dir]]
-                     [(str url) (io/file base (str dir))]))
-              (yaml/parse-string (slurp file) :keywords false)))
-      {})))
 
 (defn- get-cache-dir
   "Returns the folder of the clone of `url` in `cache`: the URL without
@@ -54,9 +34,10 @@
     (catch clojure.lang.ExceptionInfo _
       false)))
 
-(defn- fetch-clone
-  "Returns the clone of `url` in `cache` with `commit` in it: cloned
-  the first time, fetched again when the commit is missing."
+(defn fetch-repository-dir
+  "Returns the clone of the repository at `url` in `cache`, with
+  `commit` in it: cloned the first time, fetched again when the commit
+  is missing."
   [cache url commit]
   (let [dir (get-cache-dir cache url)]
     (when-not (.isDirectory dir)
@@ -69,22 +50,33 @@
                       {:url url :commit commit})))
     dir))
 
-(defn fetch-repository-dir
-  "Returns the local repository to read `commit` of the repository at
-  `url` from. The working tree comes from the checkout named for `url`
-  in `checkouts`; a pinned commit comes from that checkout when it has
-  the commit, and otherwise from the clone in `cache`."
-  [{:keys [cache checkouts]} url commit]
-  (let [checkout (get checkouts url)]
-    (cond
-      (= commit source/working-tree)
-      (or checkout
-          (throw (ex-info (str "working-tree needs a local checkout of " url
-                               " in the checkouts file")
-                          {:url url})))
+(defn fetch-entry-files
+  "Returns the files of the experiment of registry `entry`: the folder
+  of a local entry as it is on disk, or the experiment's folder in its
+  repository at the entry's commit, from the clone in `cache`. With
+  `pinned-only`, as release builds ask, local entries are refused."
+  [cache {:keys [repository path commit local]} pinned-only]
+  (cond
+    (and (some? local) (some? repository))
+    (throw (ex-info "an entry names either a local folder or a repository, not both" {}))
 
-      (and (some? checkout) (has-commit? checkout commit))
-      checkout
+    (some? local)
+    (if pinned-only
+      (throw (ex-info (str "local entries are for development; this build reads only "
+                           "experiments pinned to a commit of a repository")
+                      {:local (str local)}))
+      (source/get-disk-files local))
 
-      :else
-      (fetch-clone cache url commit))))
+    (nil? repository)
+    (throw (ex-info "an entry needs a repository or a local folder" {}))
+
+    (nil? commit)
+    (throw (ex-info "an entry with a repository needs a commit" {:url repository}))
+
+    (= commit source/working-tree)
+    (throw (ex-info (str "working-tree is not a commit; to work on an experiment, "
+                         "point its entry to a local folder")
+                    {:url repository}))
+
+    :else
+    (source/get-folder-files (fetch-repository-dir cache repository commit) commit path)))

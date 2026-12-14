@@ -13,6 +13,8 @@
 // The bundle lands in <out>/frontend/target/dist, as core's
 // `frontend/scripts/build` leaves it. A registry with no experiments
 // gives core's own bundle, which the checks use as their baseline.
+// Only experiments pinned to a commit of their repository are woven:
+// `local` entries are for development and are left out, with a report.
 //
 // It runs the frontend steps of core's `scripts/build` and nothing that
 // installs: the release tree links core's node_modules, so `pnpm`
@@ -106,6 +108,7 @@ run(
     "--out",
     outDir,
     "--own-public",
+    "--pinned-only",
   ],
   { cwd: kitchenDir },
 );
