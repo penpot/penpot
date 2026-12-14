@@ -2,7 +2,7 @@
 
 This is a development experiment, not a new save path. The control is the current strict save in `app.rpc.commands.files-update`, **not** full-file validation. The question is which checks could change their answer after applying the whole batch to a previously checked server state. An unchanged result is not proof of a healthy base.
 
-**[Short screen result](#results-2026-12-14):** with current evidence, ordinary leaf edits on the two large imported pages saved 72–78% of the complete RPC. No fallback cleared 10%. The next question is how much real save time qualifies, not whether another repetition can detect a smaller difference.
+**[Initial short screen](#results-2026-12-14):** with current evidence, ordinary leaf edits on the two large imported pages saved 72–78% of the complete RPC. No fallback cleared 10%. The [mixed-page extension](#mixed-page-extension) tests more edits on the same two pages, not the frequency of those edits in production.
 
 ## What must stay equivalent
 
@@ -10,7 +10,7 @@ This is a development experiment, not a new save path. The control is the curren
 - On the first complete attempt, require evidence for the exact prior scope of **both** checks, including rules, features, dependencies and absences. A previous schema check alone cannot establish referential validity. Neither a client revision nor a pointer ID proves this. The [D evidence](save-validation-experiment.md#evidence-and-failure-behavior) is short-lived and specific to the isolated system. It is not a concurrency or storage guarantee.
 - Require a complete account of the actual effects, including absent keys, other pages, page fields outside `:objects` and non-page data. A change to a target can invalidate readers that were not written. Check old and new dependencies. Unknown rules, representations, writers or effects require the ordinary path.
 - Only a proven success may replace a check. On doubt or a local violation, use the ordinary validators on the same result, referential first. Do not combine speculative errors with ordinary ones. Preserve error order, repetitions, `:shape` and `:args` for repair; the rejection response exposes fewer fields. Propagate infrastructure failures.
-- Keep `decode-objects` for multiple commits under schema validation, `preexisting-damage?`, `repair-before-edit`, `apply-prefix`, pointer tracking and media resets unchanged. After repairing the base, reapply the edit, check fixes plus edits and run the **full** schema check. Never reuse a first-attempt decision on a retry.
+- The control and v3 keep `decode-objects` for multiple commits under schema validation. Only the [mixed-page extension](#mixed-page-extension) defers this cache warmer on a proven base. Keep `preexisting-damage?`, `repair-before-edit`, `apply-prefix`, pointer tracking and media resets unchanged. After repairing the base, reapply the edit, check fixes plus edits and run the **full** schema check. Never reuse a first-attempt decision on a retry.
 
 ## Scope is part of the contract
 
@@ -380,3 +380,68 @@ For renames the mean thread CPU time fell from 1,144 to 255 ms on S1 and from 58
 - **Keep ordinary validation** for unknown or stale bases, copies, unsupported effects and multiple commits. None showed an obvious speedup. S1 stale lost 57 ms on average, mostly in the ordinary schema stage, versus a mean hit saving of 923 ms. One hit more than covers that observed loss. S2 saved 439 ms per hit and showed no consistent stale penalty. Initial acquisition showed no consistent penalty on either page.
 - **Measure coverage before integration.** As an illustration, mix only renames with current evidence and renames with stale evidence on the same page. For hit fraction `p`, mean saving is `p × hit saving + (1 − p) × stale saving`. Compare that with 10% of the same weighted control time. Using the two-pair means gives about 18% hits on S1 and 13% on S2 to save 10% overall in that narrow mix. These are not live hit rates or precise thresholds. Other edits, page sizes and access patterns can change both the costs and the mix.
 - **No production guarantee.** This experiment assumes sequential writers, immutable local fragments and no linked libraries. It does not prove that evidence survives other writers, migration, restoration, concurrent saves or unavailable dependencies. A product design would need stable dependency identities and invalidation across all writers, a portable alternative to private JVM map internals, and a way to keep the rule matrix in sync with both validators. No application path or deployment changed.
+
+## Mixed-page extension
+
+`save-validation-extended/hooks` uses a separate rule version, `:incremental-v4`. It tests strict `update-file-v2` in the isolated P7 development environment. The v3 conclusions above still describe that policy. The extension keeps the exact-base storage checks, one-page delta, strict flags, ordinary fallback and after-commit publication. There is no persisted index, change to the file format or shared cache of shapes. The experiment does not assume that every file or every editor action will qualify.
+
+### What the proof covers
+
+- **Acquisition.** A successful ordinary save must cover the selected page and all non-page schema fields. Require matching keys and internal IDs in the already populated `ObjectsMap` cache. With these IDs, the strict traversal proves reciprocal child links and no duplicates on the reachable tree. Require the traversal from the root to cover as many entries as the map contains, excluding disconnected cycles. Also require every live component pointing at this page to have a main at its declared ID. Otherwise `get-component-shape` could start a lookup inside an apparently ordinary subtree. Keep one boolean, `:tree`, with the stamp. No child or reverse-reference index survives acquisition.
+- **Leaf attributes.** Admit one or more `:mod-obj` changes made of `:set` operations, on rectangle or text leaves. Check the final value of the last setter for each attribute, including removal on nil. Require a net modification on every targeted ID and no other candidates. The only extra attributes allowed are reset `:token-values`, and on copies, normal `:touched` groups and removal of `:remote-synced`. Reject media, swap slots, role or link changes and changes to component records. Check the entire final shape schema, `check-geometry` and, for a copy, `check-valid-touched`. These edits cannot change a head, a variant board, child order, ancestry or resolution of a reference. A local failure delegates to both ordinary validators, not to repair with a partial list of errors.
+- **Structure.** Admit a single `:add-obj`, `:del-obj` or `:mov-objects` for one non-component leaf. Check the exact added and removed sets, the ordered insertion or deletion on each parent, affected shape schemas and the final backlink and frame. A transfer can change the effective frame but has no descendants. Check both paths through plain groups or frames up to the root, with the v3 depth and child-vector limits. The paths cannot enter a main, copy or variant. With certified main roots, `cfh/get-child` cannot reach the edited branch from any live component. Deleted components use their own unchanged object maps. A subtree edit, editing inside a component, changing another parent or an unexplained derived write still takes the ordinary path.
+- **Multiple commits.** Consider only setters on one page with exact prior evidence, at most 1,024 changes and 32 operations per change. Delay `decode-objects` before the first attempt. Apply the whole batch in order as usual, without merging commits. On an application failure, restore the preload before `repair-or-reject`; on a failed local proof, restore it before the ordinary validators. A hit needs no preload. Missing or stale evidence on a multi-commit request keeps the original preload. The tests check repeated edits to the same ID, an invalid suffix, and unexpected damage outside the requested IDs. This relies on the same immutable, locally readable bytes as the proof; it is not evidence that delaying arbitrary I/O failures is safe.
+
+### Short comparison
+
+Run `save-validation-experiment-test` as above before measuring. Use a fresh directory, keep raw logs private and discard interrupted runs. No other suites should run during measurement.
+
+```sh
+set -eu
+umask 077
+mkdir -p .ci-logs
+out="$(mktemp -d "$PWD/.ci-logs/ext-screen-XXXXXX")"
+./scripts/run-isolated run --version 18 -- clojure -M:dev -m save-validation-extended-screen \
+  "$HOME/workdir/penpot/bigfile.penpot" "$out/run" > "$out/log" 2>&1
+bb -e '(let [rows (mapv read-string (str/split-lines (slurp *in*)))
+             cases (group-by (juxt :page :scenario) rows)
+             gain (fn [x y] (* 100 (- 1 (/ (:rpc-ms y) (:rpc-ms x)))))]
+         (assert (= 20 (count cases)))
+         (doseq [[k [v b1 a1 a2 b2 :as samples]] (sort cases)]
+           (assert (= [:verify :both :original :original :both] (mapv :variant samples)))
+           (prn k (:decodes v) (gain a1 b1) (gain a2 b2))))' < "$out/run/samples.edn"
+```
+
+The runner checks the export digest, import population and original target signatures. It builds geometry with the common move, size and rotation helpers and generates setters with `changes-builder/update-shapes`. Style changes fill color, opacity and locking. Text replaces content and clears derived position data if present. The copy receives an opacity override. Four commits rename four different rectangles in one request. The structural cases use a new rectangle on the actual imported page, moving from its root into an existing ordinary frame. These are single-purpose backend changes, not recordings of complete UI gestures with layout, registration or sync.
+
+Each case first applies and resets the edit to stabilize derived attributes, including touched groups. The `:verify` save counts shape decodes and checks the persisted result and both redo formats against an independent application with both ordinary validators. It is not timed for comparison. The four measured saves follow in order `:both`, `:original`, `:original`, `:both`, with a strict reset after every save. Check the complete edited endpoints and reset by digest, including child order. Only a gain of at least 10% of `th/command!` in **each** pair counts. Acquisition and reset are outside these hit times. Evidence lookup and renewal are inside. The detector still scans both serialized maps; the claim is about limiting decoding and rule evaluation, not constant time for the entire save.
+
+### Mixed-page results (2026-12-14)
+
+The first attempt stopped before measurement because the first post-import write could not acquire evidence. The completed run uses an ordinary first write, then acquires evidence on a strict reset. It took 4 min 49 s including startup, import, verification and resets. All 20 independent comparisons matched. All 40 timed pairs cleared 10%. S1 has 22,879 objects and 21,557 shape references. S2 has 15,955 objects and 882 references. The structural cases can have one additional rectangle. These are selected **hits**, not an estimate of what fraction of saves will hit.
+
+Each cell shows whole RPC milliseconds (ordinary → incremental) and the saving against that pair's control. For the first pair the candidate ran first, for the second the control ran first. Percentages use unrounded times.
+
+| Edit | S1 pair 1 | S1 pair 2 | S2 pair 1 | S2 pair 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Position | 1,135 → 283 (75.0%) | 1,199 → 275 (77.0%) | 580 → 156 (73.1%) | 571 → 161 (71.8%) |
+| Size | 1,191 → 276 (76.8%) | 1,199 → 272 (77.4%) | 580 → 157 (72.9%) | 577 → 154 (73.3%) |
+| Rotation | 1,185 → 267 (77.4%) | 1,199 → 266 (77.8%) | 575 → 151 (73.8%) | 575 → 154 (73.2%) |
+| Style | 1,189 → 271 (77.2%) | 1,225 → 270 (78.0%) | 578 → 153 (73.5%) | 559 → 153 (72.6%) |
+| Text | 1,180 → 265 (77.5%) | 1,190 → 271 (77.2%) | 570 → 154 (72.9%) | 578 → 154 (73.3%) |
+| Copy opacity | 1,186 → 262 (77.9%) | 1,177 → 265 (77.5%) | 567 → 155 (72.6%) | 571 → 157 (72.5%) |
+| Four commits | 1,222 → 265 (78.3%) | 1,213 → 270 (77.8%) | 589 → 157 (73.3%) | 595 → 158 (73.5%) |
+| Add | 1,146 → 262 (77.1%) | 1,203 → 264 (78.0%) | 580 → 152 (73.7%) | 573 → 152 (73.5%) |
+| Transfer | 1,191 → 268 (77.5%) | 1,141 → 265 (76.8%) | 570 → 166 (70.9%) | 580 → 155 (73.3%) |
+| Delete | 1,188 → 268 (77.4%) | 1,218 → 265 (78.2%) | 573 → 156 (72.9%) | 573 → 155 (73.0%) |
+
+Across these ten equally represented cases, mean RPC time fell from 1,188.8 to 268.6 ms on S1 (77.4%) and from 575.7 to 155.6 ms on S2 (73.0%). The selector averaged 7.1 and 5.1 ms respectively, including 5.7 and 3.8 ms for the serialized scan. Applying changes took 77.7 and 44.5 ms on the candidate, persistence 174.4 and 97.5 ms. For four commits the ordinary preload alone averaged 445.0 and 277.0 ms. The candidate avoided it in both pairs. This comparison measures the combined benefit, not the separate effect of each optimization.
+
+The initial diagnostic wrapper counted both arities of `transit/decode-str` for a single decode. It was inactive during timing. After fixing it to call the two-argument arity directly, a separate `verify` run matched the ordinary result and both redo formats in all 20 cases. Append `verify` after the output directory in the command above to reproduce just that check in a fresh directory. It writes one row per case, not the five rows expected by the timing report. The table counts shapes decoded across the complete candidate RPC, not just the selector.
+
+| Page | Position | Size | Rotation | Style | Text | Copy | Four commits | Add | Transfer | Delete |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| S1 | 4 | 4 | 1 | 4 | 4 | 7 | 26 | 3 | 3 | 4 |
+| S2 | 7 | 7 | 1 | 7 | 3 | 5 | 23 | 3 | 3 | 4 |
+
+**Limits.** Do not extrapolate these results to structural edits inside copies, edits to main component records, subtrees, media, cross-page saves, or batches that also update parent geometry or include `:reg-objects`. The latter takes the ordinary path even when registration makes no net change. A first override can change touched groups; the timed copy already had its override group after setup. The small RPC tests cover the first override separately. The remaining engineering questions are whether full editor batches qualify and how to prove the exact base under other writers. Neither is answered by more repetitions of this screen.

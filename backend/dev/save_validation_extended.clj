@@ -1,0 +1,228 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns save-validation-extended
+  "Strict, single-writer experiment on mixed pages. Separate from the v3 screen."
+  (:require
+   [app.common.files.changes :as cpc]
+   [app.common.files.helpers :as cfh]
+   [app.common.files.validate :as val]
+   [app.common.types.component :as ctk]
+   [app.common.types.objects-map :as omap]
+   [app.common.uuid :as uuid]
+   [app.features.fdata :as fdata]
+   [app.rpc.commands.files-update :as save]
+   [clojure.core.protocols :as cp]
+   [save-validation-d :as d]
+   [save-validation-delta :as delta]
+   [save-validation-incremental :as incv]))
+
+(defn- certified-tree?
+  "After both ordinary checks. Rule out aliases and disconnected cycles.
+  A live component must not use an ordinary subtree as its lookup root."
+  [{:keys [data]} page-id]
+  (let [objects (get-in data [:pages-index page-id :objects])]
+    (when (omap/objects-map? objects)
+      (let [cache (:cache (cp/datafy objects))]
+        (and (every? #(= % (:id (get cache %))) (keys (:data (cp/datafy objects))))
+             ;; With matching keys, strict validation already proved unique
+             ;; children and reciprocal links on the root traversal.
+             (= (count objects) (count (cfh/get-children-ids-with-self cache uuid/zero)))
+             (every? (fn [{:keys [deleted main-instance-page main-instance-id]}]
+                       (or deleted (not= page-id main-instance-page)
+                           (true? (:main-instance (get cache main-instance-id)))))
+                     (vals (:components data))))))))
+
+(defn- get-stamp
+  [cfg file page-id]
+  (when-let [stamp (d/get-evidence cfg file page-id false)]
+    (assoc stamp :rules :incremental-v4)))
+
+(def ^:private setters
+  #{:x :y :width :height :selrect :points :rotation :transform :transform-inverse
+    :flip-x :flip-y :fills :strokes :opacity :blend-mode :hidden :blocked :name
+    :content :position-data})
+
+(defn- supported-setter?
+  [{:keys [type attr] :as op}]
+  (and (= :set type) (setters attr) (contains? op :val)
+       (every? #{:type :attr :val :ignore-touched :ignore-geometry} (keys op))
+       (every? boolean? (vals (select-keys op [:ignore-touched :ignore-geometry])))))
+
+(defn- setters-only?
+  [changes]
+  (every? (fn [{:keys [id type operations] :as change}]
+            (and (= :mod-obj type) (uuid? id) (not= id uuid/zero)
+                 (= #{:type :page-id :id :operations} (set (keys change)))
+                 (<= 1 (count operations) 32)
+                 (every? supported-setter? operations)))
+          changes))
+
+(defn- leaf?
+  [shape]
+  (and (#{:rect :text} (:type shape)) (empty? (:shapes shape))
+       (not-any? #(some? (get shape %))
+                 [:component-id :component-file :main-instance :component-root
+                  :variant-id :variant-name :is-variant-container])
+       (not-any? ctk/swap-slot? (:touched shape))
+       (empty? (cfh/collect-shape-media-refs shape))))
+
+(defn- valid-leaf?
+  "Use the actual predicates. Never return speculative findings to repair."
+  [file page shape]
+  (let [errors (volatile! [])]
+    (with-bindings {#'val/*errors* errors}
+      (#'val/check-geometry shape file page)
+      (when (:shape-ref shape)
+        (#'val/check-valid-touched shape file page)))
+    (empty? @errors)))
+
+(defn- setters-effect?
+  [file page old changes {:keys [added removed modified candidates]}]
+  (let [by-id (group-by :id changes)]
+    (and (empty? added) (empty? removed)
+         (= candidates (count by-id))
+         (= (set (keys by-id)) (set (keys modified)))
+         (every?
+          (fn [[id edits]]
+            (let [shape  (get (:objects page) id)
+                  attrs  (get modified id)
+                  values (into {} (map (juxt :attr :val)) (mapcat :operations edits))]
+              (and (leaf? (get old id)) (leaf? shape)
+                   (or (= :text (:type shape)) (not-any? #{:content :position-data} (keys values)))
+                   (every? (fn [[k v]] (if (nil? v) (not (contains? shape k)) (= v (get shape k)))) values)
+                   (every? (fn [k]
+                             (or (contains? values k)
+                                 (case k
+                                   :token-values (= {} (:token-values shape))
+                                   :remote-synced (and (:shape-ref shape) (not (contains? shape k)))
+                                   :touched (some? (:shape-ref shape))
+                                   false)))
+                           attrs)
+                   (valid-leaf? file page shape))))
+          by-id))))
+
+(defn- plain-path?
+  [objects parent]
+  (and (#'incv/ordinary-path? objects parent)
+       (#'save/ordinary-shape? objects parent)
+       (not-any? #(or (:variant-id %) (:variant-name %) (:is-variant-container %))
+                 (cfh/get-parents-with-self objects parent))))
+
+(defn- tree-effect?
+  "Exactly one leaf insertion, removal or transfer. Neither path can
+  enter a component, so no main subtree or copy child list changes."
+  [file page old {:keys [type id shapes parent-id index frame-id] :as change}
+   {:keys [modified removed added candidates]}]
+  (let [objects (:objects page)
+        add     (= :add-obj type)
+        del     (= :del-obj type)
+        move    (= :mov-objects type)
+        id      (if move (first shapes) id)
+        prior   (get old id)
+        shape   (get objects id)
+        source  (:parent-id prior)
+        from    (:shapes (get old source))
+        to      (:shapes (get old parent-id))
+        frame   (if (cfh/frame-shape? (get objects parent-id))
+                  parent-id
+                  (:frame-id (get objects parent-id)))]
+    (and (case type
+           :add-obj (and (every? #{:type :page-id :id :obj :parent-id :frame-id :index} (keys change))
+                         (= frame frame-id) (= id (:id (:obj change))))
+           :del-obj (= #{:type :page-id :id} (set (keys change)))
+           :mov-objects (and (every? #{:type :page-id :shapes :parent-id :index} (keys change))
+                             (= [id] shapes) (not= source parent-id))
+           false)
+         (uuid? id) (not= uuid/zero id) (or (nil? index) (nat-int? index))
+         (= candidates (if move 3 2))
+         (= added (if add #{id} #{})) (= removed (if del #{id} #{}))
+         (= modified (cond-> {}
+                       (not add) (assoc source #{:shapes})
+                       (not del) (assoc parent-id #{:shapes})
+                       move (assoc id (cond-> #{:parent-id}
+                                        (not= frame (:frame-id prior)) (conj :frame-id)))))
+         (or add
+             (and (leaf? prior) (nil? (:shape-ref prior))
+                  (plain-path? objects source)
+                  (#'incv/insertion? (:shapes (get objects source)) from id nil)))
+         (or del
+             (and (leaf? shape) (nil? (:shape-ref shape))
+                  (= parent-id (:parent-id shape)) (= frame (:frame-id shape))
+                  (plain-path? objects parent-id)
+                  (#'incv/insertion? to (:shapes (get objects parent-id)) id (or index (count to)))
+                  (valid-leaf? file page shape))))))
+
+(defn- same-page?
+  [page-id changes]
+  (and (uuid? page-id) (every? #(= page-id (:page-id %)) changes)))
+
+(defn- decide
+  [proof cfg before after changes]
+  (fdata/with-untracked
+    (let [page-id (:page-id (first changes))
+          edits   (setters-only? changes)
+          scope   (and (same-page? page-id changes)
+                       (or edits (and (= 1 (count changes))
+                                      (#{:add-obj :del-obj :mov-objects} (:type (first changes)))))
+                       (not-any? #(contains? % :component-id) changes)
+                       (empty? (:media-refs @cpc/*state*)))
+          stamp   (when scope (get-stamp cfg before page-id))]
+      (cond
+        (nil? stamp) :ineligible
+        (nil? proof) :new
+        (not= stamp (dissoc proof :tree)) :stale
+        (not (true? (:tree proof))) :ineligible
+        :else
+        (let [page   (get-in after [:data :pages-index page-id])
+              old    (get-in before [:data :pages-index page-id :objects])
+              result (delta/detect (:data before) (:data after) page-id)
+              ids    (into (:added result) (keys (:modified result)))]
+          (cond
+            (not (and (= :delta (:mode result))
+                      (= (inc (:revn before)) (:revn after))
+                      (= (dissoc before :data :revn) (dissoc after :data :revn)))) :effect
+            (not (#'incv/valid-local-schema? (:objects page) ids)) :schema
+            (if edits
+              (setters-effect? after page old changes result)
+              (tree-effect? after page old (first changes) result)) :both
+            :else :effect))))))
+
+(defn hooks
+  [bindings proof issued path]
+  (let [preload (get bindings #'save/decode-objects @#'save/decode-objects)
+        pending (volatile! nil)
+        admit   (fn [cfg file changes]
+                  (let [page-id (:page-id (first changes))]
+                    (and (true? (:tree proof))
+                         (same-page? page-id changes) (setters-only? changes)
+                         (= (dissoc proof :tree) (get-stamp cfg file page-id)))))
+        resume  (fn []
+                  (when-let [args @pending]
+                    (vreset! pending nil)
+                    (apply preload args)))
+        select  (fn [cfg before after changes]
+                  (let [reason (decide proof cfg before after changes)]
+                    (if (= :both reason) (vreset! pending nil) (resume))
+                    reason))
+        renew   (fn [cfg file page-id result]
+                  (when (:written result)
+                    (when-let [stamp (get-stamp cfg file page-id)]
+                      (assoc stamp :tree (or (= :both @path) (certified-tree? file page-id))))))
+        hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit)
+        recover (get hooks #'save/repair-or-reject)]
+    ;; Defer only the cache warmer on a proven base. Restore it before
+    ;; ordinary validation or bisection, even if application itself fails.
+    (assoc hooks
+           #'save/decode-objects
+           (fn [file changes]
+             (if (nil? @path)
+               (vreset! pending [file changes])
+               (preload file changes)))
+           #'save/repair-or-reject
+           (fn [& args]
+             (resume)
+             (apply recover args)))))

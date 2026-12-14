@@ -1,0 +1,284 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns save-validation-extended-test
+  (:require
+   [app.common.files.changes :as cpc]
+   [app.common.test-helpers.compositions :as tho]
+   [app.common.test-helpers.ids-map :as thi]
+   [app.common.transit :as transit]
+   [app.common.types.objects-map :as omap]
+   [app.common.types.shape :as cts]
+   [app.common.types.text :as txt]
+   [app.common.uuid :as uuid]
+   [app.rpc.commands.files-update :as save]
+   [backend-tests.helpers :as th]
+   [clojure.edn :as edn]
+   [clojure.string :as str]
+   [clojure.test :as t]
+   [save-validation-d-test :as dt]
+   [save-validation-equivalence :as eq]
+   [save-validation-extended :as ext]
+   [save-validation-extended-screen :as screen]
+   [save-validation-incremental-test :as it]
+   [save-validation-relations-test :as rt]))
+
+(t/use-fixtures :each thi/test-fixture)
+
+(def ^:private page @#'eq/page-id)
+(def ^:private leaf @#'eq/rect-b)
+(def ^:private path [:stored :data :pages-index page :objects])
+
+(defn- attempt
+  [params proof batches]
+  (let [issued  (volatile! nil)
+        route   (volatile! nil)
+        events  (volatile! [])
+        hooks   (ext/hooks (#'it/observe events) proof issued route)
+        request (assoc params :commits (mapv #(th/editor-commit % (:revn params)) batches))
+        reply   (with-redefs-fn hooks #(th/command! request))]
+    (assoc reply :proof @issued :path @route :events @events)))
+
+(defn- setup
+  [& [prepare]]
+  (let [profile (#'eq/create-profile)
+        id      (#'eq/seed-file profile {})
+        _       (when prepare (#'dt/replace-data id prepare))
+        params  (#'dt/request profile id 0 "Strict")
+        first   (attempt params nil [(get-in params [:commits 0 :changes])])]
+    (t/is (= :new (:path first)))
+    (t/is (= [:ref :schema] (#'it/checks first)))
+    (t/is (true? (:tree (:proof first))))
+    [(assoc params :revn 1) (:proof first)]))
+
+(defn- check-hit
+  [[params proof] batches]
+  (let [id       (:id params)
+        before   (:stored (#'eq/get-state id))
+        changes  (vec (mapcat identity batches))
+        expected (-> before (update :revn inc) (update :data cpc/process-changes changes))
+        result   (attempt params proof batches)]
+    (t/is (= :both (:path result)))
+    (t/is (not-any? #{:ref :schema :index :preload :prefix} (:events result)))
+    (t/is (= (:revn expected) (get-in result [:result :saved-revn]) (:revn (:proof result))))
+    (t/is (= expected (:stored (#'eq/get-state id))))
+    (t/is (= changes (:changes (last (#'eq/get-history id)))))
+    [(update params :revn inc) (:proof result)]))
+
+(t/deftest setters-can-revisit-the-same-leaf-in-separate-commits
+  (check-hit (setup) [[(#'eq/set-attr page leaf :opacity 0.4)]
+                      [(#'eq/set-attr page leaf :opacity 0.6)
+                       (#'eq/set-attr page leaf :hidden true)]]))
+
+(t/deftest changing-an-override-in-a-copy-preserves-its-reference
+  (let [[params :as state] (setup #'rt/with-copy)
+        child              (first (get-in (#'eq/get-state (:id params)) (into path [(thi/id :copy) :shapes])))]
+    (check-hit state [[(#'eq/set-attr page child :opacity 0.25)]])
+    (t/is (seq (get-in (#'eq/get-state (:id params)) (into path [child :touched]))))))
+
+(t/deftest mixed-page-admits-an-ordinary-transfer
+  (check-hit (setup #'rt/with-copy) [[@#'rt/move]]))
+
+(t/deftest a-new-leaf-can-move-across-frames-and-be-removed
+  (let [id (uuid/next)]
+    (-> (setup #'rt/with-copy)
+        (check-hit [[(th/add-rect-change page id)]])
+        (check-hit [[{:type :mov-objects :page-id page :shapes [id] :parent-id @#'rt/frame}]])
+        (check-hit [[{:type :del-obj :page-id page :id id}]]))))
+
+(t/deftest deleting-the-main-keeps-ordinary-diagnostics
+  (let [[params proof] (setup #'rt/with-copy)
+        outcome        (attempt params proof [[{:type :del-obj :page-id page :id (thi/id :main)}]])]
+    (t/is (some #{:ref} (:events outcome)))
+    (t/is (some #(= :ref-shape-not-found (:code %)) (get-in outcome [:result :rejected :error :details])))
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest stale-evidence-does-not-suppress-multi-commit-preload
+  (let [[params proof] (setup)
+        result         (attempt params (dissoc proof :main)
+                                [[(#'eq/set-attr page leaf :opacity 0.25)]
+                                 [(#'eq/set-attr page leaf :hidden true)]])]
+    (t/is (some #{:preload} (:events result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))))
+
+(t/deftest invalid-suffix-retains-the-valid-prefix
+  (let [[params proof] (setup)
+        result         (attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]
+                                              [(#'eq/set-attr page leaf :width nil)]])]
+    (t/is (some #{:preload} (:events result)))
+    (t/is (some #{:prefix} (:events result)))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))
+    (t/is (= 0.25 (get-in (#'eq/get-state (:id params)) (into path [leaf :opacity]))))))
+
+(defn- get-case
+  [scenario]
+  (let [seed               (fn [data]
+                             (let [file (with-meta {:id (:id data) :data (#'rt/with-copy data)}
+                                          {:current-page-id page})]
+                               (:data (tho/add-text file :text "Before"))))
+        [params :as state] (setup seed)
+        objects            (get-in (#'eq/get-state (:id params)) path)
+        rects              [leaf @#'eq/rect-a (uuid/custom 11 0) (uuid/custom 11 1)]
+        edits              (#'screen/get-edits page objects rects)]
+    [state (get (into {} edits) scenario)]))
+
+(defn- check-edit
+  [scenario]
+  (let [[state {:keys [forward reset]}] (get-case scenario)]
+    (-> state (check-hit forward) (check-hit [reset]))))
+
+(t/deftest movement-updates-points-and-selection-rectangle
+  (check-edit :position))
+
+(t/deftest changing-dimensions-keeps-transform-and-geometry
+  (check-edit :size))
+
+(t/deftest rotation-keeps-all-matrix-fields
+  (check-edit :rotation))
+
+(t/deftest style-can-combine-fill-opacity-and-locking
+  (check-edit :style))
+
+(t/deftest replacing-and-restoring-text
+  (let [[state {:keys [forward reset]}] (get-case :text)
+        [params :as edited]             (check-hit state forward)
+        content                         (get-in (#'eq/get-state (:id params)) (into path [(thi/id :text) :content]))]
+    (t/is (= "Updated text" (txt/content->text content)))
+    (check-hit edited [reset])))
+
+(t/deftest four-commits-skips-preload-only-on-the-proven-request
+  (let [[[params proof] {:keys [forward]}] (get-case :four)
+        request                            (assoc params :commits (mapv #(th/editor-commit % 1) forward))
+        decoded                            (volatile! 0)
+        decode                             transit/decode
+        observe                            (fn [data & [opts]]
+                                             (let [result (decode data opts)]
+                                               (when (cts/shape? result) (vswap! decoded inc))
+                                               result))
+        sample                             (with-redefs [transit/decode observe]
+                                             (#'screen/sample request proof :verify))]
+    (t/is (pos? (:decodes sample)))
+    (t/is (= @decoded (:decodes sample)))
+    (t/is (nil? (get-in sample [:stages :preload])))
+    (t/is (= 4 (count (get-in (last (#'eq/get-history (:id params))) [:payload :commits]))))))
+
+(t/deftest a-copy-with-invalid-text-touched-still-gets-the-ordinary-error
+  (let [[params proof] (setup #'rt/with-copy)
+        child          (first (get-in (#'eq/get-state (:id params)) (into path [(thi/id :copy) :shapes])))
+        apply-redo     @#'save/apply-redo-changes
+        damaged        (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes)
+                                   [:data :pages-index page :objects child :touched] #{:text-content-text}))
+        result         (with-redefs-fn {#'save/apply-redo-changes damaged}
+                         #(attempt params proof [[(#'eq/set-attr page child :opacity 0.25)]]))]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (some #(= :invalid-text-touched (:code %)) (get-in result [:result :rejected :error :details])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest adding-to-a-copy-keeps-ordinary-validation
+  (let [[params proof] (setup #'rt/with-copy)
+        change         (assoc (th/add-rect-change page (uuid/next))
+                              :parent-id (thi/id :copy) :frame-id (thi/id :copy))
+        result         (attempt params proof [[change]])]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest a-transfer-with-the-wrong-frame-keeps-the-ordinary-error
+  (let [[params proof] (setup #'rt/with-copy)
+        apply-redo     @#'save/apply-redo-changes
+        damaged        (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes)
+                                   [:data :pages-index page :objects leaf :frame-id] uuid/zero))
+        result         (with-redefs-fn {#'save/apply-redo-changes damaged}
+                         #(attempt params proof [[@#'rt/move]]))]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (some #(= :invalid-frame (:code %)) (get-in result [:result :rejected :error :details])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest an-unexplained-final-write-restores-the-deferred-preload
+  (let [[params proof] (setup)
+        apply-redo     @#'save/apply-redo-changes
+        damaged        (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes)
+                                   [:data :pages-index page :objects @#'eq/rect-a :opacity] "invalid"))
+        result         (with-redefs-fn {#'save/apply-redo-changes damaged}
+                         #(attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]
+                                                 [(#'eq/set-attr page leaf :hidden true)]]))]
+    (t/is (= [:preload :ref :schema] (take 3 (filter #{:preload :ref :schema} (:events result)))))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
+
+(defn- certified?
+  [data]
+  (let [data    (update-in data [:pages-index page :objects] omap/wrap)
+        objects (get-in data [:pages-index page :objects])]
+    (run! #(get objects %) (keys objects))
+    (#'ext/certified-tree? {:data data} page)))
+
+(t/deftest a-second-key-for-the-same-parent-disqualifies-the-page
+  (let [[params] (setup #'rt/with-copy)
+        data     (get-in (#'eq/get-state (:id params)) [:stored :data])
+        alias    (uuid/next)
+        base     (cpc/process-changes data [(#'rt/add :group alias @#'rt/frame)])]
+    (t/is (certified? base))
+    (t/is (not (certified? (update-in base [:pages-index page :objects alias]
+                                      assoc :id @#'rt/source :shapes [leaf]))))))
+
+(t/deftest a-disconnected-cycle-cannot-supply-a-tree-proof
+  (let [[params] (setup)
+        data     (get-in (#'eq/get-state (:id params)) [:stored :data])
+        a        (uuid/next)
+        b        (uuid/next)
+        group    (fn [id parent]
+                   (assoc (:obj (#'rt/add :group id parent)) :shapes [parent]))]
+    (t/is (not (certified? (update-in data [:pages-index page :objects]
+                                      assoc a (group a b) b (group b a)))))))
+
+(t/deftest a-component-cannot-use-an-ordinary-subtree-as-its-main
+  (let [[params] (setup #'rt/with-copy)
+        data     (get-in (#'eq/get-state (:id params)) [:stored :data])]
+    (t/is (certified? data))
+    (t/is (not (certified? (assoc-in data [:components (thi/id :component) :main-instance-id]
+                                     @#'rt/source))))))
+
+(t/deftest a-registration-alongside-the-edit-keeps-ordinary-validation
+  (let [[params proof] (setup #'rt/with-copy)
+        result         (attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)
+                                               {:type :reg-objects :page-id page :shapes [leaf]}]])]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(defn- count-decodes
+  [width]
+  (let [[params proof] (setup #(#'rt/prepare % width 2))
+        commits        (mapv #(th/editor-commit [(#'eq/set-attr page leaf :opacity %)] 1) [0.25 0.5])]
+    (:decodes (#'screen/sample (assoc params :commits commits) proof :verify))))
+
+(t/deftest repeated-setters-do-not-decode-stationary-siblings
+  (let [small (count-decodes 16)
+        large (count-decodes 256)]
+    (t/is (pos? small))
+    (t/is (< small 16))
+    (t/is (= small large))))
+
+(t/deftest the-screen-checks-a-transfer-and-restores-the-original-tree
+  (let [[[params] edit] (get-case :move)
+        head            (assoc params :profile-id (:app.rpc/profile-id params))
+        writer          (java.io.StringWriter.)
+        before          (get-in (#'eq/get-state (:id head)) path)
+        final           (#'screen/run-case writer head page {:page :fixture} [:move edit])
+        rows            (map edn/read-string (str/split-lines (str writer)))]
+    (t/is (= [:verify :both :original :original :both] (mapv :variant rows)))
+    (t/is (= [:verify] (mapv :variant (filter :decodes rows))))
+    (t/is (= before (get-in (#'eq/get-state (:id final)) path)))))
+
+(t/deftest verification-alone-does-not-repeat-the-measurement
+  (let [[[params] edit] (get-case :position)
+        head            (assoc params :profile-id (:app.rpc/profile-id params))
+        writer          (java.io.StringWriter.)]
+    (#'screen/run-case writer head page {:page :fixture :verify-only true} [:position edit])
+    (t/is (= [:verify] (mapv (comp :variant edn/read-string) (str/split-lines (str writer)))))))

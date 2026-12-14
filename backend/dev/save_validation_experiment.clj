@@ -317,11 +317,15 @@
   []
   (.getUsed (.getHeapMemoryUsage (ManagementFactory/getMemoryMXBean))))
 
-(defn- request
-  [{:keys [id revn vern profile-id]} target scenario value]
+(defn get-request
+  [{:keys [id revn vern profile-id]} commits]
   {::th/type :update-file-v2 :app.rpc/profile-id profile-id
    :id id :session-id (uuid/next) :revn revn :vern vern
-   :features cfeat/supported-features :commits (commits target scenario value revn)})
+   :features cfeat/supported-features :commits commits})
+
+(defn- request
+  [head target scenario value]
+  (get-request head (commits target scenario value (:revn head))))
 
 (defn- forward-validation
   [phase work]

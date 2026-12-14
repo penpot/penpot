@@ -101,7 +101,7 @@
 (defn attempt-hooks
   "Intercept only the first whole-batch validation. Retry, repair and base
   checks retain their normal validators. Publish no proof until commit."
-  [bindings issued path max-changes decide validate-hit stamp]
+  [bindings issued path max-changes decide validate-hit stamp & [admit-batch?]]
   (let [process  @#'save/process-changes-and-validate
         recover  @#'save/repair-or-reject
         validate @#'save/validate-file
@@ -115,8 +115,10 @@
              (vreset! publish nil)
              (vreset! path (cond
                              (not (strict-context? cfg skip)) :unsupported
-                             (not (and (= 1 (count commits))
-                                       (<= 1 (count changes) max-changes))) :batch
+                             (not (and (<= 1 (count changes) max-changes)
+                                       (or (= 1 (count commits))
+                                           (and admit-batch? (next commits)
+                                                (admit-batch? cfg file changes))))) :batch
                              :else nil))
              (when-not @path (vreset! base [file changes]))
              (try
