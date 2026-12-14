@@ -43,10 +43,15 @@
 (declare encode-v4)
 (declare encode-v5)
 
+(defn get-encoding-version
+  ([] (get-encoding-version nil))
+  ([{:keys [version]}]
+   (or version (cf/get :default-blob-version 5))))
+
 (defn encode
   ([data] (encode data nil))
-  ([data {:keys [version]}]
-   (let [version (or version (cf/get :default-blob-version 5))]
+  ([data opts]
+   (let [version (get-encoding-version opts)]
      (case (long version)
        1 (encode-v1 data)
        3 (encode-v3 data)

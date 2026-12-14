@@ -865,7 +865,7 @@
 
       (when (and (contains? features "fdata/pointer-map")
                  (:data file))
-        (fdata/persist-pointers! cfg id))
+        (fdata/persist-pointers! cfg id (get-in file [:data :pages-index])))
 
       (-> file
           (d/update-when :features into-array)

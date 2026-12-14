@@ -1026,6 +1026,12 @@ PENPOT_FILE_DATA_BACKEND: db
 
 Once enabled, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to the objects storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
 
+### Page encoding
+
+The backend flag `enable-file-page-encoding-v4` in `PENPOT_FLAGS` is off by default. It lets `update-file-v2` compress modified page fragments in blocks instead of buffering the whole uncompressed page. It applies only to v4 fragments with an `ObjectsMap`. It does not enable fragmentation, change validation or select a storage backend.
+
+The histogram `penpot_rpc_update_file_page_encoding_v4_milliseconds` measures encoding time only. Its `_count` includes failed attempts and saves that roll back. To return to the ordinary writer, set `disable-file-page-encoding-v4` and restart the backend. Both writers use the same format, so existing pages need no migration.
+
 ### Autosave
 
 By default, Penpot stores manually saved versions indefinitely; these can be found in the History tab and can be renamed, restored, deleted, etc. Additionally, the default behavior of on-premise instances is to not keep automatic version history. This automatic behavior can be modified and adapted to each on-premise installation with the corresponding configuration.

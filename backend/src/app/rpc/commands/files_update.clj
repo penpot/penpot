@@ -26,6 +26,7 @@
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
+   [app.features.save.page-writer :as page-writer]
    [app.http.errors :as errors]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
@@ -678,6 +679,15 @@
       (seq written) (assoc :saved-revn (:revn (peek written)))
       ordinary? (assoc :edit-matches-request matches?))))
 
+(defn- encode-page-v4
+  [cfg page]
+  (let [start (System/nanoTime)]
+    (try
+      (page-writer/encode-v4 page)
+      (finally
+        (record-metric cfg {:id :update-file-page-encoding-v4
+                            :val (/ (- (System/nanoTime) start) 1000000.0)})))))
+
 (defn- update-file*
   "Internal function, part of the update-file process, that encapsulates
   the changes application offload to a separated thread and emit all
@@ -784,7 +794,11 @@
             (when legacy-edit
               (write-revision legacy-edit (ct/plus timestamp (ct/duration {:millis 1}))))))
 
-        (persist-file! cfg file)
+        (persist-file! (cond-> cfg
+                         (and v2? (contains? cf/flags :file-page-encoding-v4)
+                              (= 4 (blob/get-encoding-version)))
+                         (assoc ::fdata/encode-page (partial encode-page-v4 cfg)))
+                       file)
 
         (when (contains? cf/flags :redis-cache)
           (invalidate-caches! cfg file))

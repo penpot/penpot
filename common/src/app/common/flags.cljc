@@ -98,6 +98,8 @@
     :file-validation
     ;; Reports the referential integrity validation errors internally.
     :soft-file-validation
+    ;; Stream modified v4 page fragments on update-file-v2 saves.
+    :file-page-encoding-v4
     ;; Disabled by default; never enable it in production. Lets a save
     ;; carry a marker that makes the backend fail it with a chosen error
     ;; (frontend `debug.failNextSave`).
