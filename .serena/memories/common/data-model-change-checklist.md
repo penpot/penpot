@@ -15,7 +15,7 @@ When changing the file data model, check the relevant paths:
 - File migrations in `common/src/app/common/files/migrations.cljc` when old files cannot safely use absence/default behavior.
 - Frontend edit forms under `frontend/src/app/main/ui/workspace/sidebar/options/`; multi-selection behavior is usually in `multiple.cljs` and must handle `:multiple` values.
 - SVG/file render and export metadata under `frontend/src/app/main/ui/shapes/*`, especially `export.cljs` when an attr is not a native SVG property.
-- SVG import/parser paths under `frontend/src/app/worker/import/parser.cljs`; attrs not exported and imported will be lost on reimport.
+- SVG import parses XML in `frontend/src/app/main/data/workspace/media.cljs` (`svg->clj`), then builds shapes through `frontend/src/app/main/data/workspace/svg_upload.cljs` and `common/src/app/common/files/shapes_builder.cljc` (`create-svg-shapes`). Check both export and import handling: attrs not preserved on both paths are lost on reimport.
 - Viewer inspect and code generation under `frontend/src/app/main/ui/viewer/inspect/*` and `frontend/src/app/util/code_gen.cljs` / markup/style helpers when handoff output should expose the attr.
 - Exporter/library consumers when the change affects file construction, rendering, or packaged `.penpot` archives.
 

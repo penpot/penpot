@@ -117,6 +117,39 @@
     (t/is (= 1 (count fills)))
     (t/is (equivalent-fill? (first fills) sample-fill-3))))
 
+(t/deftest coercion-rejects-a-gradient-without-stops
+  (let [fill (assoc-in sample-fill-3 [:fill-color-gradient :stops] [])]
+    (t/is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo)
+                            #"gradient requires at least one stop"
+                            (types.fills/coerce [fill])))))
+
+(t/deftest coercion-prefers-a-gradient-over-a-solid-color
+  (let [fill (assoc sample-fill-3 :fill-color "#fabada")
+        encoded (first (types.fills/coerce [fill]))]
+    (t/is (not (contains? encoded :fill-color)))
+    (t/is (equivalent-fill? sample-fill-3 encoded))))
+
+(t/deftest coercion-uses-the-solid-color-when-the-gradient-is-empty
+  (let [fill (assoc sample-fill-3 :fill-color "#fabada")
+        fill (assoc-in fill [:fill-color-gradient :stops] [])
+        encoded (first (types.fills/coerce [fill]))]
+    (t/is (= "#fabada" (:fill-color encoded)))
+    (t/is (not (contains? encoded :fill-color-gradient)))))
+
+(t/deftest coercion-rejects-an-empty-gradient-without-a-valid-solid-fallback
+  (let [fill (assoc sample-fill-3 :fill-color "invalid")
+        fill (assoc-in fill [:fill-color-gradient :stops] [])]
+    (t/is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo)
+                            #"gradient requires at least one stop"
+                            (types.fills/coerce [fill])))))
+
+(t/deftest coercion-keeps-the-solid-priority-when-an-image-is-also-present
+  (let [fill (merge sample-fill-3 sample-fill-1 (select-keys sample-fill-2 [:fill-image]))
+        encoded (types.fills/coerce [fill])]
+    (t/is (= (:fill-color sample-fill-1) (:fill-color (first encoded))))
+    (t/is (not (contains? (first encoded) :fill-image)))
+    #?(:cljs (t/is (empty? (types.fills/get-image-ids encoded))))))
+
 (def sample-fill-4
   {:fill-color-ref-file #uuid "2eef07f1-e38a-8062-8006-3aa264d5b784",
    :fill-color-gradient

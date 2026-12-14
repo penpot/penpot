@@ -117,10 +117,19 @@
             (dm/get-prop o :f))
     o))
 
+(defn- vector->matrix
+  [o]
+  (when (and (vector? o)
+             (= 6 (count o))
+             (every? mth/finite? o))
+    (let [matrix (apply matrix o)]
+      (when (valid-matrix? matrix)
+        matrix))))
+
 (defn- matrix->json
   [o]
-  (if (matrix? o)
-    (into {} o)
+  (if-let [matrix (if (matrix? o) o (vector->matrix o))]
+    (into {} matrix)
     o))
 
 (defn- decode-matrix
@@ -131,6 +140,12 @@
       (str->matrix o)
       o)))
 
+(defn- decode-json-matrix
+  [o]
+  (if (vector? o)
+    (or (vector->matrix o) o)
+    (decode-matrix o)))
+
 (def schema:matrix
   (sm/register!
    {:type ::matrix
@@ -140,7 +155,7 @@
      :description "Matrix instance"
      :error/message "expected a valid matrix instance"
      :gen/gen (matrix-generator)
-     :decode/json decode-matrix
+     :decode/json decode-json-matrix
      :decode/string decode-matrix
      :encode/json matrix->json
      :encode/string matrix->str

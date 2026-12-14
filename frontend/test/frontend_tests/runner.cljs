@@ -169,6 +169,7 @@
    [frontend-tests.ui.error-boundary-test]
    [frontend-tests.ui.file-restored-modal-test]
    [frontend-tests.ui.file-transfer-escape-test]
+   [frontend-tests.ui.flow-order-test]
    [frontend-tests.ui.gradient-handlers-test]
    [frontend-tests.ui.history-test]
    [frontend-tests.ui.inspect-geometry-test]
@@ -412,6 +413,7 @@
    'frontend-tests.text-editor-paste-guard-test
    'frontend-tests.ui.settings-password-schema-test
    'frontend-tests.ui.settings-shortcuts-test
+   'frontend-tests.ui.flow-order-test
    'frontend-tests.ui.shape-filters-test
    'frontend-tests.ui.shortcuts-labels-test
    'frontend-tests.ui.sidebar-scroll-test

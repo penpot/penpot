@@ -32,6 +32,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.fills :as types.fills]
+   [app.common.types.page :as ctp]
    [app.common.types.path :as path]
    [app.common.types.path.segment :as path.segment]
    [app.common.types.shape :as cts]
@@ -69,17 +70,50 @@
 (def xf:map-name
   (map :name))
 
+(def ^:private normalize-page-flows-id "0041-normalize-page-flows")
+
+(defn- normalize-file-page-flows
+  [data normalize-page]
+  (d/update-when data :pages-index
+                 (fn [pages]
+                   (reduce-kv (fn [result id page]
+                                (let [updated (normalize-page page)]
+                                  (if (identical? updated page)
+                                    result
+                                    (assoc result id updated))))
+                              pages
+                              pages))))
+
 (defn migrate
   [{:keys [id] :as file} libs]
 
   (let [diff
         (set/difference available-migrations (:migrations file))
 
+        recover-legacy-flows?
+        (contains? diff "legacy-55")
+
         data (-> (:data file)
                  (assoc :libs libs))
 
         data
-        (reduce migrate-data data diff)
+        (reduce (fn [data migration]
+                  (if (and recover-legacy-flows? (= migration normalize-page-flows-id))
+                    (normalize-file-page-flows data #(ctp/normalize-page-flows % true))
+                    (migrate-data data migration)))
+                data
+                diff)
+
+        ;; Legacy-57 can remove pages before flow validation. If only the old
+        ;; flow source is pending, recover it here without rerunning 0041.
+        data
+        (if (and recover-legacy-flows? (not (contains? diff normalize-page-flows-id)))
+          (normalize-file-page-flows data
+                                     (fn [page]
+                                       (if (contains? page :flows)
+                                         page
+                                         (ctp/normalize-page-flows page true))))
+          data)
 
         data
         (-> data
@@ -106,11 +140,23 @@
         result (transduce xform conj (d/ordered-set) (range 1 (inc cfd/version)))]
     result))
 
+(defn- get-file-version
+  [file]
+  (or (:version file) (get-in file [:data :version])))
+
+(defn legacy-page-flows-pending?
+  "Whether the decoded file's migration history authorizes options.flows."
+  [file]
+  (if-let [migrations (not-empty (:migrations file))]
+    (and (set? migrations) (not (contains? migrations "legacy-55")))
+    (let [version (get-file-version file)]
+      (and (int? version) (< version 55)))))
+
 (defn migrate-file
   [file libs]
   (binding [cfeat/*new* (atom #{})]
     (let [version
-          (or (:version file) (-> file :data :version))
+          (get-file-version file)
 
           migrations
           (not-empty (get file :migrations))
@@ -1080,11 +1126,6 @@
             (and (some? (:background options))
                  (not (contains? page :background)))
             (assoc :background (:background options))
-
-            (and (some? (:flows options))
-                 (or (not (contains? page :flows))
-                     (not (map? (:flows page)))))
-            (assoc :flows (d/index-by :id (:flows options)))
 
             (and (some? (:guides options))
                  (not (contains? page :guides)))
@@ -2522,6 +2563,10 @@
                 (cond-> page
                   (seq ids) (assoc :objects objects)))))))
 
+(defmethod migrate-data normalize-page-flows-id
+  [data _]
+  (normalize-file-page-flows data ctp/normalize-page-flows))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2617,4 +2662,5 @@
          "0037-fix-shape-svg-attrs-and-defs-v2"
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
-         "0040-repair-collapsed-layout-children"]))
+         "0040-repair-collapsed-layout-children"
+         normalize-page-flows-id]))

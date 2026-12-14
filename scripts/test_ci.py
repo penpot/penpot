@@ -108,7 +108,8 @@ class BuildTaskTests(unittest.TestCase):
         code, out = run_ci("--dry-run", "--all")
 
         self.assertEqual(code, 0, out)
-        self.assertNotIn("build:", out)
+        self.assertNotIn("build: would run", out)
+        self.assertNotIn(":build", out)
         for task in ("lint", "test", "fmt"):
             self.assertIn(f"{task}: would run", out)
 
@@ -340,6 +341,14 @@ class LibraryFormatTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("pnpm run fmt", out)
         self.assertNotIn("pnpm run fmt:clj", out)
+
+
+class LibraryTestCommandTests(unittest.TestCase):
+    def test_library_test_builds_public_bundle_before_running_tests(self):
+        code, out = run_ci("--test", "--dry-run", "library")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("pnpm run build:lib && pnpm run test", out)
 
 
 class MediaProcessorModuleTests(unittest.TestCase):

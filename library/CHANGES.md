@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## Unreleased
+
+- Fix `closeGroup()` producing invalid geometry for empty groups. It now throws a `BuilderError` without changing the builder state.
+- Preserve and validate prototype flows supplied to `addPage()`. Export rejects invalid starting boards before writing the archive.
+- Validate shapes when they are created. Strokes require exactly one color source; use `strokeCapStart` and `strokeCapEnd` instead of `strokeCapRound`.
+- Reject duplicate shape IDs on a page and the reserved root ID before changing builder state.
+- Reject exports when a page object key is not a UUID or does not match the shape ID.
+
 ## 1.3.0
 
 - Update deps and build it with penpot 2.19.0

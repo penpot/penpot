@@ -120,6 +120,38 @@
       (t/testing label
         (assert-idempotent data [change])))))
 
+#?(:clj
+   (t/deftest mod-component-rejects-objects-with-empty-gradients
+     (let [component-id (uuid/custom 11 1)
+           shape-id     (uuid/custom 11 2)
+           data         {:components {component-id {:id component-id :name "Component"}}}
+           gradient     {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1
+                         :width 1 :stops []}
+           shape        {:id shape-id :type :rect :fills [{:fill-color-gradient gradient}]}
+           change       {:type :mod-component :id component-id :objects {shape-id shape}}]
+       (t/is (thrown-with-msg? clojure.lang.ExceptionInfo
+                               #"invalid shape gradient"
+                               (ch/process-changes data [change]))))))
+
+(t/deftest mod-component-retains-objects-with-valid-gradients
+  (let [component-id (uuid/custom 11 1)
+        shape-id     (uuid/custom 11 2)
+        data         {:components {component-id {:id component-id :name "Component"}}}
+        gradient     {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1
+                      :stops [{:color "#fabada" :offset 0}]}
+        shape        {:id shape-id :type :rect :fills [{:fill-color-gradient gradient}]}
+        change       {:type :mod-component :id component-id :objects {shape-id shape}}]
+    (t/is (= shape (get-in (ch/process-changes data [change])
+                           [:components component-id :objects shape-id])))))
+
+(t/deftest component-gradient-check-rejects-invalid-legacy-text-gradients
+  (let [gradient {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1
+                  :width 1 :stops []}
+        shape    {:type :text :position-data [{:fill-color-gradient gradient}]}]
+    (t/is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo)
+                            #"invalid shape gradient"
+                            (cts/check-shape-gradients shape)))))
+
 (t/deftest token-changes-are-idempotent
   (let [set-id      (uuid/custom 20 1)
         other-id    (uuid/custom 20 2)

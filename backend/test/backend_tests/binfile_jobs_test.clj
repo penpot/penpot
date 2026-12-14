@@ -12,15 +12,20 @@
    [app.binfile.jobs :as bfj]
    [app.binfile.v1 :as v1]
    [app.binfile.v3 :as v3]
+   [app.common.data :as d]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.jobs :as jobs]
    [app.jobs.storage :as js]
+   [app.rpc :as-alias rpc]
    [app.rpc.commands.teams :as teams]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.tasks.export-binfile :as export-binfile]
    [app.util.events :as events]
+   [app.worker.runner :as runner]
+   [backend-tests.binfile-test :as binfile-test]
    [backend-tests.helpers :as th]
    [clojure.java.io :as jio]
    [clojure.test :as t]
@@ -448,6 +453,234 @@
       (t/is (pos? (count (:file-ids result)))))
     (t/testing "the handler reported progress without knowing the job id"
       (t/is (pos? (count (progress-events job-id)))))))
+
+(defn- get-storage-object-ids
+  []
+  (into #{} (map :id) (th/db-exec! ["SELECT id FROM storage_object"])))
+
+(t/deftest export-job-fails-without-publishing-an-artifact-when-the-second-file-has-a-mismatched-shape-id
+  (let [profile (th/create-profile* 1)
+        params  {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        valid   (th/create-file* 1 params)
+        invalid (th/create-file* 2 params)
+        page-id (first (get-in invalid [:data :pages]))
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
+        before  (get-storage-object-ids)
+        visited (atom [])
+        get-file @#'v3/get-file
+        error   (with-redefs-fn
+                  {#'v3/get-file (fn [cfg file-id]
+                                   (let [file (get-file cfg file-id)]
+                                     (swap! visited conj file-id)
+                                     (cond-> file
+                                       (= file-id (:id invalid))
+                                       (assoc-in [:data :pages-index page-id :objects uuid/zero :id]
+                                                 (uuid/custom 2 3)))))}
+                  #(try
+                     (export-binfile/execute-export th/*system* (job-context job-id)
+                                                    {:file-ids (d/ordered-set (:id valid) (:id invalid))
+                                                     :export-type :detach-libraries})
+                     nil
+                     (catch clojure.lang.ExceptionInfo cause cause)))]
+    (t/is (= [(:id valid) (:id invalid)] @visited))
+    (t/is (= {:current 1 :total 2}
+             (get-in (first (progress-events job-id)) [:counters :files])))
+    (t/is (= {:type :validation :code :binfile-invalid-shape-identity
+              :reason :shape-id-mismatch :file-id (:id invalid) :page-id page-id}
+             (select-keys (ex-data error) [:type :code :reason :file-id :page-id])))
+    (when error
+      (t/is (= 1 (jobs/fail th/*system* job-id (@#'runner/error-report error)))))
+    (let [job (jobs/get-job th/*system* job-id)]
+      (t/is (= "failed" (:status job)))
+      (t/is (nil? (:result job)))
+      (t/is (nil? (:resource-id job))))
+    (t/is (= before (get-storage-object-ids)))))
+
+(t/deftest legacy-export-sends-a-validation-error-instead-of-an-artifact-for-a-nil-shape-key
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        page-id  (first (get-in file [:data :pages]))
+        before   (get-storage-object-ids)
+        get-file @#'v3/get-file
+        events   (with-redefs-fn
+                   {#'v3/get-file (fn [cfg file-id]
+                                    (-> (get-file cfg file-id)
+                                        (update-in [:data :pages-index page-id :objects]
+                                                   (fn [objects]
+                                                     (assoc (into {} objects) nil (get objects uuid/zero))))))}
+                   #(let [out (th/command! {::th/type :export-binfile
+                                            ::rpc/profile-id (:id profile)
+                                            :file-id (:id file)})]
+                      (t/is (nil? (:error out)))
+                      (when-let [result (:result out)]
+                        (th/consume-sse result))))
+        [event body] (last events)]
+    (t/is (= :error event))
+    (t/is (not-any? #(= :end (first %)) events))
+    (t/is (= {:type :validation :code :binfile-invalid-shape-identity
+              :reason :invalid-entry-id :file-id (:id file) :page-id page-id}
+             (select-keys body [:type :code :reason :file-id :page-id])))
+    (t/is (= before (get-storage-object-ids)))))
+
+(def ^:private export-geometry-error
+  {:type :validation
+   :code :binfile-invalid-page-geometry
+   :hint "Cannot export a page shape with invalid geometry."})
+
+(t/deftest export-job-fails-without-an-artifact-after-encountering-invalid-page-geometry
+  (let [profile (th/create-profile* 1)
+        valid   (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+        invalid (binfile-test/prepare-v3-text-with-nil-selrect-corners profile)
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
+        before  (get-storage-object-ids)
+        error   (try
+                  (export-binfile/execute-export th/*system* (job-context job-id)
+                                                 {:file-ids (d/ordered-set (:id valid) (:id invalid))
+                                                  :export-type :detach-libraries})
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= {:current 1 :total 2}
+             (get-in (first (progress-events job-id)) [:counters :files])))
+    (t/is (= export-geometry-error (ex-data error)))
+    (when error
+      (t/is (= 1 (jobs/fail th/*system* job-id (@#'runner/error-report error)))))
+    (let [job    (jobs/get-job th/*system* job-id)
+          out    (th/command! {::th/type :get-job ::rpc/profile-id (:id profile) :id job-id})
+          result (:result out)]
+      (t/is (= "failed" (:status job) (:status result)))
+      (t/is (nil? (:result job)))
+      (t/is (nil? (:resource-id job)))
+      (t/is (nil? (:error out)))
+      (t/is (= export-geometry-error (dissoc (:error result) :ex-type))))
+    (t/is (= before (get-storage-object-ids)))))
+
+(t/deftest legacy-export-sends-a-validation-error-instead-of-an-artifact-for-invalid-page-geometry
+  (let [profile (th/create-profile* 1)
+        file    (binfile-test/prepare-v3-text-with-nil-selrect-corners profile)
+        before  (get-storage-object-ids)
+        out     (th/command! {::th/type :export-binfile
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)})
+        events  (some-> (:result out) th/consume-sse)
+        [event body] (last events)]
+    (t/is (nil? (:error out)))
+    (t/is (= :error event))
+    (t/is (not-any? #(= :end (first %)) events))
+    (t/is (= export-geometry-error body))
+    (t/is (= before (get-storage-object-ids)))))
+
+(defn- assert-safe-corruption-hint
+  [hint]
+  (t/is (re-find #"(?i)corrupt" (or hint "")))
+  (t/is (not (re-find #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-|files/|\.json" (or hint "")))))
+
+(defn- assert-import-job-corruption
+  [profile path code reason]
+  (let [project-id (:default-project-id profile)
+        staged (js/put-resource th/*system* (:id profile)
+                                {:content (sto/content path) :filename "package.penpot"
+                                 :mtype "application/zip"})
+        job-id (th/create-job* :import-binfile {:profile-id (:id profile)
+                                                :resource-id (:resource-id staged)})
+        params {:project-id project-id :name "Imported" :version 3}
+        before (into #{} (map :id) (th/db-query :file {:project-id project-id}))
+        _ (db/update! th/*system* :job {:params (db/json params)} {:id job-id})
+        error (try
+                (jobs/invoke (assoc th/*system* ::jobs/name :import-binfile
+                                    ::jobs/params params ::jobs/context (job-context job-id)))
+                nil
+                (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= {:type :validation :code code :reason reason}
+             (select-keys (ex-data error) [:type :code :reason])))
+    (t/is (= before (into #{} (map :id) (th/db-query :file {:project-id project-id}))))
+    (when error
+      (t/is (= 1 (jobs/fail th/*system* job-id (@#'runner/error-report error)))))
+    (let [out (th/command! {::th/type :get-job ::rpc/profile-id (:id profile) :id job-id})
+          public-error (get-in out [:result :error])]
+      (t/is (= "failed" (get-in out [:result :status])))
+      (t/is (= #{:type :code :hint :ex-type} (set (keys public-error))))
+      (t/is (= {:type :validation :code code} (select-keys public-error [:type :code])))
+      (assert-safe-corruption-hint (:hint public-error)))))
+
+(t/deftest import-job-rolls-back-first-file-when-second-page-id-mismatches
+  (let [profile (th/create-profile* 1)
+        bundle  (binfile-test/prepare-v3-invalid-page-second-file-bundle profile)]
+    (t/is (= 2 (count (:files (v3/get-manifest th/*system* (:path bundle))))))
+    (t/is (= (:file-id bundle) (:id (second (:files (v3/get-manifest th/*system* (:path bundle)))))))
+    (assert-import-job-corruption profile (:path bundle) :binfile-invalid-page-identity :page-id-mismatch)))
+
+(t/deftest import-job-exposes-safe-error-for-a-non-frame-root
+  (let [profile (th/create-profile* 1)
+        bundle  (binfile-test/prepare-v3-invalid-root-bundle profile)]
+    (assert-import-job-corruption profile (:path bundle) :binfile-invalid-shape-identity :invalid-root-type)))
+
+(t/deftest import-job-exposes-a-safe-error-after-the-handler-rejects-a-shape-without-an-id
+  (let [profile (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        {:keys [path file-id page-id]} (binfile-test/prepare-v3-missing-shape-id-bundle profile)
+        staged  (js/put-resource th/*system* (:id profile)
+                                 {:content  (sto/content path)
+                                  :filename "package.penpot"
+                                  :mtype    "application/zip"})
+        job-id  (th/create-job* :import-binfile {:profile-id (:id profile)
+                                                 :resource-id (:resource-id staged)})
+        params  {:project-id project-id :name "Imported" :version 3}
+        before  (into #{} (map :id) (th/db-query :file {:project-id project-id}))
+        _       (db/update! th/*system* :job {:params (db/json params)} {:id job-id})
+        error   (try
+                  (jobs/invoke (assoc th/*system*
+                                      ::jobs/name :import-binfile
+                                      ::jobs/params params
+                                      ::jobs/context (job-context job-id)))
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= {:type :validation :code :binfile-invalid-shape-identity
+              :reason :missing-shape-id :file-id file-id :page-id page-id}
+             (select-keys (ex-data error) [:type :code :reason :file-id :page-id])))
+    (t/is (= "running" (:status (jobs/get-job th/*system* job-id))))
+    (t/is (nil? (:resource-id (jobs/get-job th/*system* job-id))))
+    (t/is (= before (into #{} (map :id) (th/db-query :file {:project-id project-id}))))
+
+    (when error
+      (t/is (= 1 (jobs/fail th/*system* job-id (@#'runner/error-report error)))))
+
+    (let [out    (th/command! {::th/type :get-job ::rpc/profile-id (:id profile) :id job-id})
+          result (:result out)
+          error  (:error result)]
+      (t/is (nil? (:error out)))
+      (t/is (= "failed" (:status result)))
+      (t/is (not (contains? result :result)))
+      (t/is (= #{:type :code :hint :ex-type} (set (keys error))))
+      (t/is (= {:type :validation :code :binfile-invalid-shape-identity}
+               (select-keys error [:type :code])))
+      (assert-safe-corruption-hint (:hint error)))))
+
+(t/deftest legacy-import-sends-a-validation-error-after-reading-the-manifest
+  (let [profile (th/create-profile* 1 {:is-active true})
+        project-id (:default-project-id profile)
+        {:keys [path file-id page-id]} (binfile-test/prepare-v3-missing-shape-id-bundle profile)
+        before  (into #{} (map :id) (th/db-query :file {:project-id project-id}))
+        out     (th/multipart-command! {::th/type :import-binfile
+                                        ::rpc/profile-id (:id profile)
+                                        :project-id project-id
+                                        :name "Imported"
+                                        :file {:filename "package.penpot"
+                                               :size (fs/size path)
+                                               :path path
+                                               :mtype "application/zip"}})]
+    (t/is (nil? (:error out)))
+    (when-let [stream (:result out)]
+      (let [events       (th/consume-sse stream)
+            [event body] (last events)]
+        (t/is (some (fn [[type data]] (and (= type :progress) (= :manifest (:section data)))) events))
+        (t/is (= :error event))
+        (t/is (not-any? #(= :end (first %)) events))
+        (t/is (= {:type :validation :code :binfile-invalid-shape-identity
+                  :reason :missing-shape-id :file-id file-id :page-id page-id}
+                 (select-keys body [:type :code :reason :file-id :page-id])))
+        (assert-safe-corruption-hint (:hint body))))
+    (t/is (= before (into #{} (map :id) (th/db-query :file {:project-id project-id}))))))
 
 (t/deftest the-import-result-keeps-the-type-of-its-ids
   "The resolution of an import is a map keyed by the new file id, and it

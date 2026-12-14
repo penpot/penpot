@@ -19,7 +19,75 @@
    [app.common.render-wasm.api.upload :as upload]
    [app.common.render-wasm.serialize-shape :as serialize-shape]
    [app.common.render-wasm.svg-derived :as svg-derived]
+   [app.common.render-wasm.text-content :as text-content]
+   [app.common.render-wasm.wasm :as wasm]
    [cljs.test :as t :include-macros true]))
+
+(def ^:private empty-gradient
+  {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1 :stops []})
+
+(t/deftest text-span-encodes-the-gradient-instead-of-the-solid-color
+  (let [buffer (js/DataView. (js/ArrayBuffer. 2048))
+        fill   {:fill-color "#0f6f6b"
+                :fill-color-gradient
+                {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1
+                 :stops [{:offset 0 :color "#17324d"}
+                         {:offset 1 :color "#0f6f6b"}]}}]
+    (#'text-content/write-span-fills 0 buffer [fill])
+    ;; The fill record's first byte identifies a linear gradient.
+    (t/is (= 1 (.getUint8 buffer 0)))))
+
+(t/deftest text-span-encodes-the-solid-color-when-the-gradient-is-empty
+  (let [buffer (js/DataView. (js/ArrayBuffer. 2048))
+        fill   {:fill-color "#0f6f6b" :fill-color-gradient empty-gradient}]
+    ;; Initialize to a non-solid tag to distinguish a write from no write.
+    (.setUint8 buffer 0 255)
+    (#'text-content/write-span-fills 0 buffer [fill])
+    (t/is (= 0 (.getUint8 buffer 0)))))
+
+(defn- with-upload-buffer
+  [run]
+  (let [allocated? (atom false)
+        uploaded   (atom 0)
+        free       (fn [] (reset! allocated? false))
+        upload     (fn [] (swap! uploaded inc) (free))
+        module     #js {"HEAPU8" (js/Uint8Array. 4096)
+                        "_alloc_bytes" (fn [_]
+                                         (when-not (compare-and-set! allocated? false true)
+                                           (throw (js/Error. "Bytes already allocated")))
+                                         32)
+                        "_free_bytes" free
+                        "_set_shape_text_content" upload
+                        "_clear_shape_strokes" (fn [])
+                        "_add_shape_center_stroke" (fn [& _])
+                        "_add_shape_stroke_fill" upload}
+        serializers #js {"text-align" #js {"left" 0} "text-direction" #js {"ltr" 0}
+                         "text-decoration" #js {"none" 0} "text-transform" #js {"none" 0}
+                         "font-style" #js {"normal" 0}
+                         "stroke-style" #js {"solid" 0} "stroke-cap" #js {"none" 0}}]
+    (with-redefs [wasm/internal-module module
+                  wasm/serializers serializers]
+      (run uploaded))))
+
+(t/deftest failed-text-gradient-write-releases-the-upload-buffer
+  (with-upload-buffer
+    (fn [uploaded]
+      (let [write (fn [fill]
+                    (text-content/write-shape-text!
+                     [{:text "A" :fills [fill]}] {} "A" {}))]
+        (t/is (thrown-with-msg? cljs.core/ExceptionInfo #"gradient requires at least one stop"
+                                (write {:fill-color-gradient empty-gradient})))
+        (write {:fill-color "#0f6f6b"})
+        (t/is (= 1 @uploaded))))))
+
+(t/deftest failed-stroke-gradient-write-releases-the-upload-buffer
+  (with-upload-buffer
+    (fn [uploaded]
+      (let [write (fn [stroke] (props/write-shape-strokes! [(assoc stroke :stroke-width 1)]))]
+        (t/is (thrown-with-msg? cljs.core/ExceptionInfo #"gradient requires at least one stop"
+                                (write {:stroke-color-gradient empty-gradient})))
+        (write {:stroke-color "#0f6f6b"})
+        (t/is (= 1 @uploaded))))))
 
 (defn- with-ffi-stubs*
   "Stubs the single-arity FFI boundary fns (`flush-shapes-batch!`,

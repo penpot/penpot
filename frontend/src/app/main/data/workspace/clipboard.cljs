@@ -8,7 +8,6 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
@@ -25,6 +24,7 @@
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.fills :as types.fills]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
@@ -67,6 +67,7 @@
    [app.util.webapi :as wapi]
    [beicon.v2.core :as rx]
    [clojure.set :as set]
+   [cognitect.transit :as transit]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]
    [promesa.core :as p]))
@@ -266,16 +267,27 @@
 (declare ^:private paste-text)
 (declare ^:private paste-image)
 (declare ^:private paste-svg-text)
-(declare ^:private paste-shapes)
+(declare ^:private paste-prepared-shapes)
 
 (defn- v3-html-paste?
   [state]
   (and (features/active-feature? state "text-editor-wasm/v1")
        (features/active-feature? state "text-editor-wasm/v1-html-paste")))
 
+(defn- decode-clipboard-transit
+  "Reads fills as plain vectors so paste can discard derived data and validate
+  the remaining paints before encoding them for WASM."
+  [text]
+  (let [decode-fills (fn [value]
+                       (if (array? value)
+                         (vec value)
+                         value))
+        handlers     (assoc @t/read-handler-map "penpot/fills" decode-fills)]
+    (transit/read (transit/reader :json {:handlers handlers}) text)))
+
 (defn- clipboard-options
   [state]
-  #js {:decodeTransit t/decode-str
+  #js {:decodeTransit decode-clipboard-transit
        :allowHTMLPaste (v3-html-paste? state)})
 
 (defn- create-paste-from-blob
@@ -296,7 +308,7 @@
 
         (= type "application/transit+json")
         (->> (rx/from (.text blob))
-             (rx/map t/decode-str)
+             (rx/map decode-clipboard-transit)
              (rx/filter map?)
              (rx/map
               (fn [pdata]
@@ -530,7 +542,7 @@
     (watch [_ state _]
       (when-not (-> state :workspace-global :read-only?)
         (letfn [(decode-entry [entry]
-                  (-> entry t/decode-str paste-transit-props))
+                  (-> entry decode-clipboard-transit paste-transit-props))
 
                 (on-error [cause]
                   (if-let [message (clipboard/error-message cause)]
@@ -601,8 +613,16 @@
    [:features ::sm/set-of-strings]
    [:version :int]
    [:props
-    ;; todo type the properties
-    [:map-of :keyword :any]]])
+    [:and
+     [:map-of :keyword :any]
+     [:map
+      ;; Check each fill even when Transit decoded the collection as binary Fills.
+      [:fills {:optional true}
+       [:maybe
+        [:or
+         [:vector types.fills/schema:fill]
+         [:and [:fn types.fills/fills?] [:sequential types.fills/schema:fill]]]]]
+      [:strokes {:optional true} [:maybe [:vector cts/schema:stroke]]]]]]])
 
 (def schema:paste-data
   [:multi {:title "paste-data" :dispatch :type}
@@ -612,8 +632,27 @@
 (def paste-data-valid?
   (sm/lazy-validator schema:paste-data))
 
+(defn- prepare-pasted-shapes
+  [pdata]
+  (try
+    (update pdata :objects d/update-vals
+            (fn [shape]
+              ;; Position data is regenerated for the pasted shape.
+              (cts/check-shape-gradients (dissoc shape :position-data))))
+    (catch :default cause
+      (if (= :data-validation (:code (ex-data cause)))
+        nil
+        (throw cause)))))
+
+(defn- invalid-paste-data-notice
+  []
+  (ntf/show {:content (tr "errors.paste-data-validation")
+             :type :toast
+             :level :error
+             :timeout 3000}))
+
 (defn- paste-transit-shapes
-  [{:keys [images] :as pdata}]
+  [pdata]
   (letfn [(upload-media [file-id imgpart]
             (->> (http/send! {:uri (:data imgpart)
                               :response-type :blob
@@ -634,26 +673,22 @@
         (let [file-id  (:current-file-id state)
               features (get state :features)]
 
-          (when-not (paste-data-valid? pdata)
-            (ex/raise :type :validation
-                      :code :invalid-paste-data
-                      :hibt "invalid paste data found"))
-
-          (cfeat/check-paste-features! features (:features pdata))
-
-          (if (page-ready? (dsh/lookup-page-objects state))
-            (case (:type pdata)
-              :copied-shapes
-              (if (= file-id (:file-id pdata))
-                (let [pdata (assoc pdata :images [])]
-                  (rx/of (paste-shapes pdata)))
-                (->> (rx/from images)
-                     (rx/merge-map (partial upload-media file-id))
-                     (rx/reduce conj [])
-                     (rx/map #(assoc pdata :images %))
-                     (rx/map paste-shapes)))
-              nil)
-            (rx/empty)))))))
+          (if-not (paste-data-valid? pdata)
+            (rx/of (invalid-paste-data-notice))
+            (do
+              (cfeat/check-paste-features! features (:features pdata))
+              (if (and (= :copied-shapes (:type pdata))
+                       (page-ready? (dsh/lookup-page-objects state)))
+                (if-let [{:keys [images] :as prepared} (prepare-pasted-shapes pdata)]
+                  (if (= file-id (:file-id prepared))
+                    (rx/of (paste-prepared-shapes (assoc prepared :images [])))
+                    (->> (rx/from images)
+                         (rx/merge-map (partial upload-media file-id))
+                         (rx/reduce conj [])
+                         (rx/map #(assoc prepared :images %))
+                         (rx/map paste-prepared-shapes)))
+                  (rx/of (invalid-paste-data-notice)))
+                (rx/empty)))))))))
 
 (defn- paste-transit-props
   [pdata]
@@ -716,32 +751,33 @@
                                    (filter #(not= :fixed (:grow-type (get objects %)))))
                              selected)]
 
-          (when (paste-data-valid? pdata)
-            (cfeat/check-paste-features! features (:features pdata))
-            (case (:type pdata)
-              :copied-props
-              ;; Wrap in a single undo transaction so the async wasm text
-              ;; resize is bundled with the props change (one undo step).
-              (let [undo-id       (js/Symbol)
-                    resize-texts? (and (features/active-feature? state "render-wasm/v1")
-                                       (seq text-ids))]
-                (rx/concat
-                 (rx/of (dwu/start-undo-transaction undo-id))
-                 (->> (rx/of pdata)
-                      (rx/mapcat (partial upload-images (:current-file-id state)))
-                      (rx/map
-                       #(dwsh/update-shapes
-                         selected
-                         (fn [shape objects] (cts/patch-props shape (:props pdata) objects))
-                         {:with-objects? true})))
-                 (rx/of (ptk/data-event :layout/update {:ids selected}))
-                 (if resize-texts?
-                   (rx/of (dwwt/resize-wasm-text-all text-ids {:undo-id undo-id}))
-                   (rx/of (dwu/commit-undo-transaction undo-id)))))
-              ;;
-              (rx/empty))))))))
+          (if-not (paste-data-valid? pdata)
+            (rx/empty)
+            (do
+              (cfeat/check-paste-features! features (:features pdata))
+              (case (:type pdata)
+                :copied-props
+                ;; Wrap in a single undo transaction so the async wasm text
+                ;; resize is bundled with the props change (one undo step).
+                (let [undo-id       (js/Symbol)
+                      resize-texts? (and (features/active-feature? state "render-wasm/v1")
+                                         (seq text-ids))]
+                  (rx/concat
+                   (rx/of (dwu/start-undo-transaction undo-id))
+                   (->> (rx/of pdata)
+                        (rx/mapcat (partial upload-images (:current-file-id state)))
+                        (rx/map
+                         #(dwsh/update-shapes
+                           selected
+                           (fn [shape objects] (cts/patch-props shape (:props pdata) objects))
+                           {:with-objects? true})))
+                   (rx/of (ptk/data-event :layout/update {:ids selected}))
+                   (if resize-texts?
+                     (rx/of (dwwt/resize-wasm-text-all text-ids {:undo-id undo-id}))
+                     (rx/of (dwu/commit-undo-transaction undo-id)))))
+                (rx/empty)))))))))
 
-(defn paste-shapes
+(defn- paste-prepared-shapes
   [{in-viewport? :in-viewport :as pdata}]
   (letfn [(translate-media [mdata media-idx attr]
             (let [id   (-> (get mdata attr) :id)
@@ -1062,6 +1098,12 @@
                       (when add-component-to-variant?
                         (ev/event {::ev/name "add-component-to-variant"})))))
             (rx/empty)))))))
+
+(defn paste-shapes
+  [pdata]
+  (if-let [prepared (prepare-pasted-shapes pdata)]
+    (paste-prepared-shapes prepared)
+    (invalid-paste-data-notice)))
 
 (defn- as-content [text]
   (let [paragraphs (->> (str/lines text)

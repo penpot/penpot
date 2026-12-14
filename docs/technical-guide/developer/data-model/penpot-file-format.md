@@ -197,19 +197,36 @@ The `migrations` field lists all data migrations applied to the file. This ensur
 
 Each page is stored at `files/{file-id}/pages/{page-id}.json`.
 
+V3 import requires at least one page per file. The file and page UUIDs in each page metadata path must use their canonical lowercase form, and the page `id` must match the page UUID in the filename. Invalid or duplicate page entries cause the import to fail rather than silently dropping or replacing a page. The manifest does not list pages, so an archive missing a page cannot be detected from the manifest when other pages remain.
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `id` | UUID | Yes | Page identifier |
 | `name` | string | Yes | Page name |
 | `index` | integer | No | Page order in the file |
-| `options` | object | No | Page options (guides, etc.) |
 | `background` | string | No | Background color (hex) |
-| `flows` | object | No | Prototype flows |
+| `flows` | object | No | Prototype flows keyed by their UUIDs |
 | `guides` | object | No | Ruler guides |
+
+When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. For compatibility, v3 import does not check key-to-`id` equality or board references for flows already stored as an object.
+
+V3 import can convert a list in page-level `flows` without changing its order or destinations. Each entry must have a distinct flow ID and start on a distinct board on the same page. If page-level `flows` is present, it takes precedence even if invalid. If it is absent, Penpot recovers a list from `options.flows` only when the file's migration history shows that `legacy-55` was still pending. The importer uses the migration IDs from the file, not the manifest. If the file has no migration IDs, it uses the file's numeric version: 54 is before `legacy-55`, and 55 already includes it. A leftover copy from a migrated file does not restore deleted flows.
+
+The binary v1 importer applies the same recovery to the decoded data and preserves other legacy page options, as does the migration for saved files. V3 still discards those other options.
+
+If Penpot cannot convert the selected list, import fails rather than dropping a flow or changing its starting board. For files already saved in Penpot, the migration leaves the stored data unchanged if it cannot convert the list.
+
+The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. The viewer and workspace lists sort flows by name using a case-sensitive, locale-independent lexicographic order, with the flow UUID as a tie-breaker. Renaming a flow can change the default board on the next viewer opening. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
 
 ### Shapes
 
 Individual shapes are stored at `files/{file-id}/pages/{page-id}/{shape-id}.json`.
+
+Use the canonical lowercase UUIDs for the `file-id` and `page-id` path segments. The `shape-id` in the filename and the `id` in the JSON must identify the same UUID, and that UUID can appear only once on the page. Penpot and Library refuse to export a page when an object key is not a UUID or does not match the shape's `id`. The v3 importer rejects invalid or duplicate shape IDs rather than skipping or replacing a layer.
+
+For a page being imported, Penpot also rejects shape paths that use a different spelling of its file or page UUID, such as an uppercase or abbreviated UUID, or that put a slash between the shape UUID and `.json`. Penpot rejects these paths even if the ZIP also contains the shape at the expected path. On failure, Penpot does not save a partial import.
+
+If a page's root shape is absent, v3 import rebuilds it. If a shape with the reserved zero UUID is present but is not a root frame, import fails instead of replacing that shape.
 
 #### Shape Types
 
@@ -236,12 +253,18 @@ All shapes share these base attributes:
 | `id` | UUID | Yes | Shape identifier |
 | `name` | string | Yes | Shape name |
 | `type` | string | Yes | Shape type (see above) |
-| `selrect` | object | Yes | Selection rectangle `{x, y, width, height}` |
+| `selrect` | object | Yes | Selection rectangle `{x, y, width, height, x1, y1, x2, y2}` |
 | `points` | array | Yes | Array of points `[{x, y}, ...]` |
-| `transform` | array | Yes | 2D transformation matrix |
-| `transformInverse` | array | Yes | Inverse transformation matrix |
+| `transform` | object | Yes | 2D transformation matrix `{a, b, c, d, e, f}` |
+| `transformInverse` | object | Yes | Inverse transformation matrix `{a, b, c, d, e, f}` |
 | `parentId` | UUID | Yes | Parent shape identifier |
 | `frameId` | UUID | Yes | Containing frame identifier |
+
+Write matrices as objects with keys `a` through `f`, as in the example. The `.penpot` v3 reader also accepts a comma-separated coefficient string or an array `[a, b, c, d, e, f]`. An array must contain exactly six finite numbers, each between -2147483648 and 2147483647 inclusive. Penpot writes objects, not arrays or strings.
+
+Supply all eight `selrect` fields: `x1 = x`, `y1 = y`, `x2 = x + width`, and `y2 = y + height`. During v3 import, Penpot can fill in the corners of a page text's selection rectangle only if all four corner fields are missing or `null`, both matrices are exactly identity, there is no rotation or flip, and the stored position, positive dimensions, and four points corroborate the rectangle. The points must run clockwise from the top left. Even for very small text, both left points must lie strictly to the left of both right points, and both top points strictly above both bottom points. This does not change the stored points and does not apply to text inside a component definition.
+
+The v3 exporter rejects page roots and page text shapes with invalid matrix arrays, and page text shapes with a selection rectangle that has missing or `null` corners. It does not publish a ZIP or repair the stored file in these cases.
 
 #### Geometry Attributes
 
@@ -281,6 +304,14 @@ Optional attributes available on all shapes:
 | `grids` | array | Grid configurations |
 | `appliedTokens` | object | Applied design tokens |
 | `pluginData` | object | Plugin-specific data |
+
+When writing a stroke, use `strokeAlignment: "center"`, `"inner"`, or `"outer"`. During v3 import, Penpot converts `"inside"` to `"inner"` and `"outside"` to `"outer"` on page and component shapes. The conversion changes only the alignment. Other stroke settings still follow the normal import rules. Penpot cannot guarantee that the stroke looks the same as it did in the tool that created the file.
+
+When writing a file, use `constraintsH: "leftright"` to keep both horizontal margins fixed when constraints apply during resize. V3 import converts `constraintsH: "stretch"` to `"leftright"` on page and component shapes. It leaves the stored geometry, vertical constraint, and layout settings unchanged. This is a compatibility rule, not a guarantee that the original producer intended the same resize behavior.
+
+Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
+
+To navigate without a transition, omit `animation` from a `navigate` interaction. For v3 imports, Penpot treats `animation: null`, `animation: {}`, and `animation: { "animationType": null }` with no other animation fields as omission. It removes only the `animation` field, so the interaction can survive the migration that drops invalid interactions. This rule does not apply to other actions, unknown animation types, or animations with settings.
 
 #### Type-Specific Attributes
 
@@ -322,7 +353,11 @@ Optional attributes available on all shapes:
     "x": 100,
     "y": 100,
     "width": 200,
-    "height": 150
+    "height": 150,
+    "x1": 100,
+    "y1": 100,
+    "x2": 300,
+    "y2": 250
   },
   "points": [
     {"x": 100, "y": 100},
@@ -330,14 +365,14 @@ Optional attributes available on all shapes:
     {"x": 300, "y": 250},
     {"x": 100, "y": 250}
   ],
-  "transform": [1, 0, 0, 1, 0, 0],
-  "transformInverse": [1, 0, 0, 1, 0, 0],
+  "transform": {"a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0},
+  "transformInverse": {"a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0},
   "parentId": "00000000-0000-0000-0000-000000000000",
-  "frameId": "00000000-0000-0000-0000-000000000001",
+  "frameId": "00000000-0000-0000-0000-000000000000",
   "fills": [
     {
-      "color": "#FF5733",
-      "opacity": 1
+      "fillColor": "#FF5733",
+      "fillOpacity": 1
     }
   ],
   "r1": 8,
