@@ -56,6 +56,9 @@
 (def encode-plugin-data
   (sm/encoder ctpg/schema:plugin-data sm/json-transformer))
 
+;; Buckets that can appear inside a `.penpot` file. It is a subset of the
+;; backend `app.storage/valid-buckets`: `organization` and `tempfile` are
+;; runtime-only and never travel inside a file.
 (def ^:private valid-buckets
   #{"file-media-object"
     "team-font-variant"
@@ -67,15 +70,24 @@
     "file-change"})
 
 (def ^:private schema:storage-object
+  ;; The entry `:bucket` is an audit/compat label; the bucket the object
+  ;; is stored with is decided by the reference that uses it, never by
+  ;; this label.
   [:map {:title "StorageObject"}
    [:id ::sm/uuid]
    [:size ::sm/int]
-   [:content-type :string]
+   [:content-type [::sm/one-of {:format :string} media/storage-object-types]]
    [:bucket [::sm/one-of {:format :string} valid-buckets]]
-   [:hash :string]])
+   ;; `:hash` is optional: the builder does not compute a hash for file media,
+   ;; and the importer only verifies it when it is present
+   ;; (`app.binfile.v3/import-storage-objects`).
+   [:hash {:optional true} :string]])
 
 (def encode-storage-object
   (sm/encoder schema:storage-object sm/json-transformer))
+
+(def ^:private check-storage-object
+  (sm/check-fn schema:storage-object :hint "invalid storage object"))
 
 (def ^:private file-attrs
   #{:id
@@ -160,20 +172,34 @@
   (->> (vals (get state ::fb/files))
        (mapcat generate-file-export-procs)))
 
+(defn- normalize-content-type
+  [ctype]
+  (when (string? ctype)
+    (let [clean (-> ctype
+                    (str/split #";" 2)
+                    (first)
+                    (str/trim)
+                    (str/lower))]
+      (when-not (str/empty? clean)
+        clean))))
+
 (defn- generate-media-export-procs
   [state]
   (->> (get state ::fb/file-media)
        (mapcat (fn [[file-media-id file-media]]
                  (let [media-id (get file-media :media-id)
-                       media    (get-in state [::fb/media media-id])
+                       media    (update (get-in state [::fb/media media-id])
+                                        :content-type normalize-content-type)
                        blob     (get-in state [::fb/blobs media-id])]
                    (list
                     [(str "objects/" media-id (media/mtype->extension (:content-type media)))
-                     (delay (get blob :blob))]
+                     (delay (check-storage-object media)
+                            (get blob :blob))]
 
                     [(str "objects/" media-id ".json")
                      (delay (-> media
-                                ;; FIXME: proper encode?
+                                (check-storage-object)
+                                (encode-storage-object)
                                 (json/encode)))]
                     [(str "files/" (:file-id file-media) "/media/" file-media-id ".json")
                      (delay (-> file-media
