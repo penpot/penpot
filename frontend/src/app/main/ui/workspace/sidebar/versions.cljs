@@ -17,9 +17,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.dashboard.subscription :refer [get-subscription-type]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.product.cta :refer [cta*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
@@ -376,7 +376,10 @@
         (tr "workspace.versions.button.pin")]]]]))
 
 (mf/defc versions-toolbox*
-  []
+  "History tab of the panel. `on-filter-close` is called when the author
+  filter list closes while the filter has the focus, so the panel can take
+  the focus back and receive the next Escape."
+  [{:keys [on-filter-close]}]
   (let [profiles (mf/deref refs/profiles)
         profile  (mf/deref refs/profile)
         team     (mf/deref refs/team)
@@ -432,47 +435,58 @@
                                 ::ev/origin "workspace:sidebar"
                                 :type "autosaved-version"}))))
 
+        filter-ref
+        (mf/use-ref nil)
+
         on-change-filter
         (mf/use-fn
-         (fn [filter-value]
-           (cond
-             (= :all filter-value)
-             (st/emit! (dwv/update-versions-state {:filter nil}))
-
-             (= :own filter-value)
-             (st/emit! (dwv/update-versions-state {:filter (:id profile)}))
-
-             :else
-             (st/emit! (dwv/update-versions-state {:filter filter-value})))))
+         (mf/deps profile)
+         (fn [id]
+           (case id
+             "all" (st/emit! (dwv/update-versions-state {:filter nil}))
+             "own" (st/emit! (dwv/update-versions-state {:filter (:id profile)}))
+             (st/emit! (dwv/update-versions-state {:filter (uuid/parse id)})))))
 
         on-filter-open-change
         (mf/use-fn
+         (mf/deps on-filter-close)
          (fn [open]
-           (st/emit! (if ^boolean open
-                       (dwv/open-menu :filter)
-                       (dwv/close-menu :filter)))))
+           (if ^boolean open
+             (st/emit! (dwv/open-menu :filter))
+             (do
+               (st/emit! (dwv/close-menu :filter))
+               (when (and (fn? on-filter-close)
+                          (dom/child? (dom/get-active) (mf/ref-val filter-ref)))
+                 (on-filter-close))))))
+
+        selected-filter
+        (let [filter-id (:filter state)]
+          (cond
+            (nil? filter-id) "all"
+            (= filter-id (:id profile)) "own"
+            :else (str filter-id)))
 
         options
-        (mf/with-memo [users profile]
+        (mf/with-memo [users profile profiles]
           (let [current-profile-id (get profile :id)]
-            (into [{:value :all :label (tr "workspace.versions.filter.all")}
-                   {:value :own :label (tr "workspace.versions.filter.mine")}]
+            (into [{:id "all" :label (tr "workspace.versions.filter.all")}
+                   {:id "own" :label (tr "workspace.versions.filter.mine")}]
                   (keep (fn [id]
                           (when (not= id current-profile-id)
                             (when-let [fullname (-> profiles (get id) (get :fullname))]
-                              {:value id :label (tr "workspace.versions.filter.user" fullname)}))))
+                              {:id (str id) :label (tr "workspace.versions.filter.user" fullname)}))))
                   users)))]
 
     (mf/with-effect []
       (st/emit! (dwv/init-versions-state)))
 
     [:div {:class (stl/css :version-toolbox)}
-     [:& select
-      {:default-value :all
-       :aria-label (tr "workspace.versions.filter.label")
-       :options options
-       :on-change on-change-filter
-       :on-open-change on-filter-open-change}]
+     [:div {:ref filter-ref}
+      [:> select* {:default-selected selected-filter
+                   :aria-label (tr "workspace.versions.filter.label")
+                   :options options
+                   :on-change on-change-filter
+                   :on-open-change on-filter-open-change}]]
 
      (cond
        (= status :loading)
