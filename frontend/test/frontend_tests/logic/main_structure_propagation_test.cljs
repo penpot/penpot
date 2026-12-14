@@ -8,6 +8,7 @@
    [app.common.data :as d]
    [app.common.files.helpers :as cfh]
    [app.common.files.validate :as cfv]
+   [app.common.logic.libraries :as cll]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
@@ -244,6 +245,43 @@
   (t/async
     done
     (run-shared-group #(dwsh/relocate-shapes #{%} (cthi/id :board-in) 0) done)))
+
+(t/deftest test-noop-move-shapes-to-frame-skips-propagation
+  (t/async
+    done
+    (let [file    (setup-file)
+          store   (ths/setup-store file)
+          commits (atom [])
+          sub     (->> (ptk/input-stream store)
+                       (rx/filter dch/commit?)
+                       (rx/subs! (fn [event] (swap! commits conj @event))))
+          calls   (atom 0)
+          orig    cll/generate-main-propagation]
+      (set! cll/generate-main-propagation
+            (fn [& args]
+              (swap! calls inc)
+              (apply orig args)))
+      ;; A move to the frame the shape already belongs to leaves nothing to
+      ;; move, so no commit is emitted and the copy sync is skipped.
+      (ths/run-store
+       store (fn [])
+       [(dwtr/move-shapes-to-frame [(cthi/id :icon-1)] (cthi/id :row-main) 0 nil)]
+       (fn [_]
+         (t/is (= 0 @calls) "no-op move does not sync the copies")
+         (t/is (empty? @commits) "no-op move does not commit")
+         (reset! calls 0)
+         (reset! commits [])
+         ;; A real move still syncs the copies once.
+         (ths/run-store
+          store done
+          [(dwtr/move-shapes-to-frame [(cthi/id :icon-1)] (cthi/id :board-in) 0 nil)]
+          (fn [new-state]
+            (rx/dispose! sub)
+            (set! cll/generate-main-propagation orig)
+            (t/is (= 1 @calls) "real move syncs the copies once")
+            (t/is (= 1 (count @commits)) "real move commits once")
+            (let [file' (ths/get-file-from-state new-state)]
+              (t/is (nil? (cfv/validate-file file' {(:id file') file'})))))))))))
 
 (t/deftest test-edit-outside-a-main-commits-once
   (t/async

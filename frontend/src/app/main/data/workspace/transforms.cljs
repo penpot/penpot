@@ -1549,9 +1549,6 @@
                          ids
                          :cell cell))
 
-            {:keys [changes layout-ids events]}
-            (dwmp/propagate-main-changes state changes page-id)
-
             add-component-to-variant? (and
                                        ;; Any of the shapes is a head
                                        (some (comp ctk/instance-head? objects) ids)
@@ -1575,9 +1572,13 @@
                                :element-type (cfh/get-selected-type objects ids)
                                :moved moved-count}))))
 
-         ;; Shapes that already belong to the frame leave nothing to move
+         ;; Shapes that already belong to the frame leave nothing to move.
+         ;; The copy sync is computed only here, so a no-op move inside a
+         ;; main does not sync every copy for a commit that is thrown away.
          (when (and (some? frame-id) (seq ids))
-           (let [all-layout-ids (-> #{}
+           (let [{:keys [changes layout-ids events]}
+                 (dwmp/propagate-main-changes state changes page-id)
+                 all-layout-ids (-> #{}
                                     (into (filter (partial cfh/has-layout? objects))
                                           (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))
                                     (into layout-ids))]
