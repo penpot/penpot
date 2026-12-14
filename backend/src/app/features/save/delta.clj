@@ -19,6 +19,10 @@
 
 (def ^:private absent (Object.))
 
+(def limits
+  "Limits shared by the detector and the selector for one attempt."
+  {:changes 1024 :operations 32 :entries 100000 :candidates 1024 :depth 64})
+
 (defn- delegate
   [reason]
   (throw (ex-info "Cannot establish the complete save delta" {::ordinary reason})))
@@ -34,7 +38,7 @@
 
 (defn- check-changes
   [changes]
-  (when-not (and (vector? changes) (<= 1 (count changes) 1024))
+  (when-not (and (vector? changes) (<= 1 (count changes) (:changes limits)))
     (delegate :change-limit))
   (doseq [change changes]
     (when-not (and (plain-map? change) (keyword? (:type change)))
@@ -42,7 +46,7 @@
     (case (:type change)
       :mod-obj
       (let [ops (:operations change)]
-        (when-not (and (vector? ops) (<= 1 (count ops) 32))
+        (when-not (and (vector? ops) (<= 1 (count ops) (:operations limits)))
           (delegate :operation-limit)))
 
       (:add-page :del-page :add-component :del-component :restore-component :purge-component)
@@ -62,7 +66,7 @@
 
     (or (plain-map? a) (record? a) (vector? a) (instance? PersistentHashSet a))
     (do
-      (when (>= depth 64)
+      (when (>= depth (:depth limits))
         (delegate :depth-limit))
       (charge budget (+ (count a) (count b)))
       (and (= (count a) (count b))
@@ -215,7 +219,7 @@
   ([before after changes]
    (detect-batch before after changes {}))
   ([before after changes {:keys [max-entries max-candidates]
-                          :or {max-entries 100000 max-candidates 1024}}]
+                          :or {max-entries (:entries limits) max-candidates (:candidates limits)}}]
    (try
      (check-changes changes)
      (when-not (and (plain-map? before) (plain-map? after)
