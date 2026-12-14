@@ -255,6 +255,8 @@
    :enable-background-blur
    :enable-stroke-path
    :enable-stroke-per-side
+   ;; TODO: on by default only to test it in staging; remove before merge.
+   :enable-text-on-path
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync
