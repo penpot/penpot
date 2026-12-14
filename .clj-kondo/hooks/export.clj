@@ -198,9 +198,12 @@
     {:node result}))
 
 (defn service-defmethod
+  "Expand like app.util.services/defmethod: (def sm$name (fn ...)) plus
+  optional reset-meta!. A gensym+declare rewrite left clojure-lsp reporting
+  unused public vars that :exclude-when-defined-by could not match."
   [{:keys [:node]}]
-  (let [[rnode rtype ?meta & other] (:children node)
-        rsym    (gensym (name (:k rtype)))
+  (let [[_rnode rtype ?meta & other] (:children node)
+        rsym (api/token-node (symbol (str "sm$" (name (:k rtype)))))
 
         [?docs other] (if (api/string-node? ?meta)
                         [?meta other]
@@ -209,29 +212,27 @@
         [?meta other] (let [?meta (first other)]
                         (if (api/map-node? ?meta)
                           [?meta (rest other)]
-                          [nil   other]))
+                          [nil other]))
 
-        nodes         [(api/token-node (symbol "do"))
-                       (api/list-node
-                        [(api/token-node (symbol "declare"))
-                         (api/token-node rsym)])
+        [args body] (let [a (first other)]
+                      (if (api/vector-node? a)
+                        [a (rest other)]
+                        [nil other]))
 
-                       (when ?docs
-                         (api/list-node
-                          [(api/token-node (symbol "comment")) ?docs]))
+        fn-node (api/list-node
+                 (into [(api/token-node (symbol "fn")) args] body))
 
-                       (when ?meta
-                         (api/list-node
-                          [(api/token-node (symbol "reset-meta!"))
-                           (api/token-node rsym)
-                           ?meta]))
-                       (api/list-node
-                        (into [(api/token-node (symbol "defmethod"))
-                               (api/token-node rsym)
-                               rtype]
-                              other))]
-        result  (api/list-node (filterv some? nodes))]
-
-    ;; (prn "=====>" rtype)
-    ;; (prn (api/sexpr result))
+        nodes [(api/token-node (symbol "do"))
+               (when ?docs
+                 (api/list-node
+                  [(api/token-node (symbol "comment")) ?docs]))
+               (api/list-node
+                [(api/token-node (symbol "def")) rsym fn-node])
+               (when ?meta
+                 (api/list-node
+                  [(api/token-node (symbol "reset-meta!"))
+                   (api/list-node
+                    [(api/token-node (symbol "var")) rsym])
+                   ?meta]))]
+        result (api/list-node (filterv some? nodes))]
     {:node result}))
