@@ -217,3 +217,31 @@
            (t/is (= [[10 20] [90 20] [10 50] [90 50]]
                     (mapv (fn [{:keys [params]}] [(:x params) (:y params)]) content)))
            (t/is (= (:id text) (get-in state [:workspace-local :edition])))))))))
+
+(t/deftest set-text-path-lays-text-on-a-curve-with-offset-and-flip
+  (t/async
+    done
+    (let [file  (cths/add-sample-shape (cthf/sample-file :file1) :text1
+                                       :type :text :x 10 :y 20 :width 80 :height 30)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done [(dwtp/set-text-path (:id text) {:content arc :start-offset 0.5 :flip true})]
+       (fn [state]
+         (let [text' (cths/get-shape (ths/get-file-from-state state) :text1)]
+           (t/is (= {:content (path/content arc) :start-offset 0.5 :flip true}
+                    (:text-path text')))))))))
+
+(t/deftest set-text-path-to-nil-lays-text-flat-without-a-path-layer
+  (t/async
+    done
+    (let [file  (text-on-path-file)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done [(dwtp/set-text-path (:id text) nil)]
+       (fn [state]
+         (let [file' (ths/get-file-from-state state)]
+           (t/is (not (ctxp/has-text-path? (cths/get-shape file' :text1))))
+           (t/is (not-any? #(= :path (:type %))
+                           (vals (:objects (cthf/current-page file')))))))))))

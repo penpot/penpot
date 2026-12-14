@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.geom.point :as gpt]
    [app.common.json :as json]
+   [app.common.svg.path :as svg.path]
    [app.common.types.path :as path]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.stroke :as cts]
@@ -183,6 +184,24 @@
   [^js shadows]
   (when (some? shadows)
     (into [] (map parse-shadow) shadows)))
+
+;; export interface TextPath {
+;;   d: string;
+;;   mode?: 'follow' | 'envelope';
+;;   startOffset?: number;
+;;   flip?: boolean;
+;; }
+(defn parse-text-path
+  "Parses a text path from the plugin API. `:content` is the parsed `d`
+  as path segments, or `d` itself when it is not a string."
+  [^js text-path]
+  (when (some? text-path)
+    (let [d (obj/get text-path "d")]
+      (d/without-nils
+       {:content (if (string? d) (svg.path/parse d) d)
+        :mode (-> (obj/get text-path "mode") parse-keyword)
+        :start-offset (obj/get text-path "startOffset")
+        :flip (obj/get text-path "flip")}))))
 
 ;;export interface Fill {
 ;;  fillColor?: string;

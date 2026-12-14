@@ -160,6 +160,18 @@
     (t/is (valid-attrs? shape))
     (t/is (not (ctxp/envelope? (text-on-arc))))))
 
+(t/deftest set-curve-sets-offset-and-flip
+  (let [shape (ctxp/set-curve (text-shape) {:content arc-content :start-offset 0.5 :flip true})]
+    (t/is (= {:content (path/content arc-content) :start-offset 0.5 :flip true}
+             (:text-path shape)))
+    (t/is (valid-attrs? shape))))
+
+(t/deftest set-curve-replaces-the-curve-and-mode
+  (let [shape (ctxp/set-curve (text-on-arc) {:content line-content :mode :envelope :flip true})]
+    (t/is (= {:content (path/content line-content) :mode :envelope}
+             (:text-path shape)))
+    (t/is (mth/close? 40 (:width shape)))))
+
 (t/deftest envelope-curve-rejects-one-open-subpath
   (t/is (false? (ctxp/envelope-curve? (path/content arc-content)))))
 

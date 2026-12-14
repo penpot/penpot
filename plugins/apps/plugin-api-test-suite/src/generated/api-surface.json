@@ -561,10 +561,12 @@
       "lineHeight",
       "textBounds",
       "textDecoration",
+      "textPath",
       "textTransform",
       "type",
       "verticalAlign"
     ],
+    "TextPath": ["d", "flip", "mode", "startOffset"],
     "TextRange": [
       "align",
       "applyTypography",
@@ -8908,6 +8910,12 @@
         "type": null,
         "array": false
       },
+      "textPath": {
+        "decl": "Text",
+        "kind": "getset",
+        "type": "TextPath",
+        "array": false
+      },
       "fontId": {
         "decl": "Text",
         "kind": "getset",
@@ -9465,6 +9473,32 @@
         "kind": "method",
         "type": null,
         "array": true
+      }
+    },
+    "TextPath": {
+      "d": {
+        "decl": "TextPath",
+        "kind": "getset",
+        "type": null,
+        "array": false
+      },
+      "mode": {
+        "decl": "TextPath",
+        "kind": "getset",
+        "type": null,
+        "array": false
+      },
+      "startOffset": {
+        "decl": "TextPath",
+        "kind": "getset",
+        "type": null,
+        "array": false
+      },
+      "flip": {
+        "decl": "TextPath",
+        "kind": "getset",
+        "type": null,
+        "array": false
       }
     },
     "TextRange": {

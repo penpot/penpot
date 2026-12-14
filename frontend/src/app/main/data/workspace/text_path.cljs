@@ -159,6 +159,18 @@
                                 (ctxp/has-text-path? shape)
                                 (update :text-path merge attrs))))))))
 
+(defn set-text-path
+  "Lay text `id` on the curve of `attrs` (see `ctxp/set-curve`), or lay it
+  flat again when `attrs` is nil. Unlike `detach-text-from-path`, the
+  curve is not given back as a path layer."
+  [id attrs]
+  (ptk/reify ::set-text-path
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (if (some? attrs)
+        (with-fit [id] (dwsh/update-shapes [id] #(ctxp/set-curve % attrs)))
+        (rx/of (dwsh/update-shapes [id] ctxp/detach))))))
+
 (def ^:private arc-rise
   "Height of a new arc, as a share of its width."
   0.2)

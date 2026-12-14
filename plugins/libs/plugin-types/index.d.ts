@@ -4748,6 +4748,25 @@ export interface Text extends ShapeBase {
   growType: 'fixed' | 'auto-width' | 'auto-height';
 
   /**
+   * The curve the text is laid on, or `null` for flat text.
+   * Requires the `text/path` file feature; the text bends only with the
+   * new render engine (`render-wasm/v1`).
+   *
+   * Assigning a value lays the text on the curve: the text box becomes the
+   * bounds of the curve and the bent glyphs, `rotation` resets to 0 and
+   * `growType` becomes `'fixed'`. Assigning `null` lays the text flat again
+   * and drops the curve. Texts inside a component copy cannot be changed.
+   *
+   * @example
+   * ```js
+   * text.textPath = { d: 'M 0 100 C 50 0 150 0 200 100', startOffset: 0.1 };
+   * text.textPath = { d: 'M 0 0 L 200 0 M 0 80 L 200 120', mode: 'envelope' };
+   * text.textPath = null;
+   * ```
+   */
+  textPath: TextPath | null;
+
+  /**
    * The font ID used in the text shape, or 'mixed' if multiple fonts are used.
    */
   fontId: string | 'mixed';
@@ -4844,6 +4863,34 @@ export interface Text extends ShapeBase {
    * ```
    */
   applyTypography(typography: LibraryTypography): void;
+}
+
+/**
+ * The curve a text is laid on. See `Text.textPath`.
+ */
+export interface TextPath {
+  /**
+   * SVG path data of the curve, in the same coordinates as `Path.d`.
+   * In `'envelope'` mode it needs a closed subpath, or two open subpaths
+   * for the top and bottom edges, both drawn from left to right.
+   */
+  d: string;
+  /**
+   * - `'follow'` (default): the glyphs follow the curve.
+   * - `'envelope'`: the text is stretched to fill the area between the
+   *   edges of the curve.
+   */
+  mode?: 'follow' | 'envelope';
+  /**
+   * Where the text starts along the curve, from 0 (start) to 1 (end).
+   * Only in `'follow'` mode. Defaults to 0.
+   */
+  startOffset?: number;
+  /**
+   * Puts the text on the other side of the curve. Only in `'follow'`
+   * mode. Defaults to `false`.
+   */
+  flip?: boolean;
 }
 
 /**

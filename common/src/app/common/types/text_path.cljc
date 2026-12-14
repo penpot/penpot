@@ -51,6 +51,15 @@
                              {:content content :mode :envelope}
                              {:content content :start-offset 0 :flip false}))))))
 
+(defn set-curve
+  "Lay `text-shape` on the curve `content` with `mode`, as `attach` does,
+  and set `start-offset` and `flip` when given. An envelope has neither."
+  [text-shape {:keys [content mode start-offset flip]}]
+  (let [follow? (not= mode :envelope)]
+    (cond-> (attach text-shape content mode)
+      (and follow? (some? start-offset)) (assoc-in [:text-path :start-offset] start-offset)
+      (and follow? (some? flip))         (assoc-in [:text-path :flip] flip))))
+
 (defn envelope?
   [shape]
   (= :envelope (dm/get-in shape [:text-path :mode])))
