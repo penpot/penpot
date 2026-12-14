@@ -10,6 +10,7 @@
    [app.common.schema :as sm]
    [app.common.test-helpers.files :as cthf]
    [app.main.data.workspace.layout :as layout]
+   [app.main.data.workspace.thumbnails :as dwth]
    [app.main.features :as features]
    [beicon.v2.core :as rx]
    [cljs.test :as t]
@@ -49,6 +50,43 @@
      ;; :features is populated the same way as features/initialize does in app.
      (ptk/emit! store (features/initialize #{}))
      store)))
+
+(defonce ^:private thumbnail-originals (atom nil))
+
+(defn- noop-thumbnail-event
+  []
+  (ptk/reify ::noop-thumbnail
+    ptk/WatchEvent
+    (watch [_ _ _] (rx/empty))))
+
+(defn- noop-update-thumbnail
+  [_file-id _page-id _frame-id _tag _requester]
+  (noop-thumbnail-event))
+
+(defn- noop-clear-thumbnail
+  ([_file-id _page-id _frame-id _tag]
+   (noop-thumbnail-event))
+  ([_file-id _object-id]
+   (noop-thumbnail-event)))
+
+(defn stub-thumbnails
+  "Replaces `dwth/update-thumbnail` and `dwth/clear-thumbnail` with no-op
+  events, so no thumbnail render or timer outlives a test: rendering needs a
+  DOM that the headless runner lacks. Undo with `restore-thumbnails`."
+  []
+  (when (nil? @thumbnail-originals)
+    (reset! thumbnail-originals {:update dwth/update-thumbnail
+                                 :clear  dwth/clear-thumbnail})
+    (set! dwth/update-thumbnail noop-update-thumbnail)
+    (set! dwth/clear-thumbnail noop-clear-thumbnail)))
+
+(defn restore-thumbnails
+  "Restores the functions saved by `stub-thumbnails`."
+  []
+  (when-let [{:keys [update clear]} @thumbnail-originals]
+    (set! dwth/update-thumbnail update)
+    (set! dwth/clear-thumbnail clear)
+    (reset! thumbnail-originals nil)))
 
 (defn run-store
   ([store done events completed-cb]

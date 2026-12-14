@@ -89,6 +89,7 @@
    [frontend-tests.logic.frame-guides-test]
    [frontend-tests.logic.groups-test]
    [frontend-tests.logic.ignore-tree-test]
+   [frontend-tests.logic.main-structure-propagation-test]
    [frontend-tests.logic.move-shapes-to-frame-test]
    [frontend-tests.logic.multi-variant-switch-test]
    [frontend-tests.logic.nudge-selected-shapes-test]
@@ -100,6 +101,7 @@
    [frontend-tests.logic.path-tools-test]
    [frontend-tests.logic.scale-selected-test]
    [frontend-tests.logic.sidebar-transform-coalescing-test]
+   [frontend-tests.logic.swap-in-main-test]
    [frontend-tests.logic.update-position-test]
    [frontend-tests.logic.wasm-modifiers-nil-id-test]
    [frontend-tests.logic.wasm-pixel-snap-test]
@@ -376,6 +378,7 @@
    'frontend-tests.logic.frame-guides-test
    'frontend-tests.logic.groups-test
    'frontend-tests.logic.ignore-tree-test
+   'frontend-tests.logic.main-structure-propagation-test
    'frontend-tests.logic.move-shapes-to-frame-test
    'frontend-tests.logic.multi-variant-switch-test
    'frontend-tests.logic.nudge-selected-shapes-test
@@ -389,6 +392,7 @@
    'frontend-tests.main.refs-test
    'frontend-tests.main-errors-test
    'frontend-tests.logic.sidebar-transform-coalescing-test
+   'frontend-tests.logic.swap-in-main-test
    'frontend-tests.logic.update-position-test
    'frontend-tests.logic.wasm-modifiers-nil-id-test
    'frontend-tests.logic.wasm-pixel-snap-test
