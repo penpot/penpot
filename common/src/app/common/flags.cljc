@@ -95,6 +95,9 @@
     ;; revision rows with no expiry (penpot#13187). Enable it only where
     ;; both are deployed.
     :file-change-retention
+    ;; Runs the file-gc scheduler by default. Disable it to stop scheduling
+    ;; new file-gc jobs; the jobs already queued still run.
+    :file-gc-scheduler
     ;; Activates the schema validation during update file.
     :file-schema-validation
     ;; Reports the schema validation errors internally.
@@ -225,6 +228,7 @@
    :enable-backend-openapi-doc
    :enable-backend-worker
    :enable-audit-log-gc
+   :enable-file-gc-scheduler
    :enable-secure-session-cookies
    :enable-email-verification
    :enable-onboarding
