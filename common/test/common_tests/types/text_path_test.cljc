@@ -6,6 +6,7 @@
 
 (ns common-tests.types.text-path-test
   (:require
+   [app.common.features :as cfeat]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
@@ -173,3 +174,7 @@
 (t/deftest envelope-curve-accepts-a-closed-subpath
   (t/is (true? (ctxp/envelope-curve?
                 (path/content (conj arc-content {:command :close-path :params {}}))))))
+
+(t/deftest text-on-path-flag-marks-files-with-its-feature
+  (t/is (contains? (cfeat/get-enabled-features #{:text-on-path}) "text/path"))
+  (t/is (contains? cfeat/no-migration-features "text/path")))
