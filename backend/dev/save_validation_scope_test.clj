@@ -1027,6 +1027,48 @@
       (t/is (thrown-with-msg? Exception #"changed v4 bytes"
                               (exp/probe hooks #(blob/encode data {:version 4})))))))
 
+(t/deftest combined-writer-streams-without-materializing-a-raw-page
+  (let [data  {:objects (omap/wrap {leaf {:id leaf :name "Example"}})}
+        work  (volatile! {})
+        hooks (encoding/hooks {} (volatile! :persist) work :both (encoding/modes "objects-stream"))
+        fail  (fn [_] (throw (AssertionError. "Full raw buffer")))
+        blob  (with-redefs [objects-writer/encode fail fres/encode fail fres/writer fail]
+                (exp/probe hooks #(blob/encode data {:version 4})))]
+    (t/is (= :objects-stream (:encoder @work)))
+    (t/is (= [:verify :both :stock-v4 :stock-v4 :both] (screen/scope-order "objects-stream" true)))
+    (t/is (= [:verify] (screen/scope-order "objects-stream-verify" true)))
+    (t/is (= "Example" (get-in (blob/decode blob) [:objects leaf :name])))))
+
+(t/deftest combined-verification-compares-against-the-default-stream
+  (let [page  {:objects (omap/create) :name "Original"}
+        hooks (encoding/hooks {} (volatile! :persist) (volatile! {}) :verify :objects-stream)]
+    (with-redefs [objects-writer/write-page (fn [out data]
+                                              (fres/write! (fres/writer out) (assoc data :name "Changed")))]
+      (t/is (thrown-with-msg? Exception #"changed v4 bytes"
+                              (exp/probe hooks #(blob/encode page {:version 4})))))))
+
+(t/deftest combined-writer-keeps-concurrent-pages-independent
+  (let [barrier (java.util.concurrent.CyclicBarrier. 4)
+        pages   (mapv (fn [n]
+                        {:name (str "Page " n)
+                         :objects (omap/from-data
+                                   (into {} (map (fn [i]
+                                                   [(uuid/custom n i)
+                                                    (str n "-" i "-" (if (odd? i) "\u03bb" "a")
+                                                         (.repeat "x" 8192))]))
+                                         (range 40)))})
+                      (range 4))
+        jobs    (mapv (fn [page]
+                        (future
+                          (.await barrier 10 java.util.concurrent.TimeUnit/SECONDS)
+                          (encoding/encode-combined page)))
+                      pages)]
+    (doseq [[page job] (map vector pages jobs)]
+      (let [result @job]
+        (t/is (java.util.Arrays/equals ^bytes (encoding/encode-page 0 page) ^bytes result))
+        (t/is (= (update page :objects omap/get-data)
+                 (update (blob/decode result) :objects omap/get-data)))))))
+
 (t/deftest an-incomplete-reset-on-a-different-page-is-visible
   (let [data    (get-data (#'et/setup with-other))
         damaged (assoc-in data [:pages-index other :objects leaf :name] "Damaged")

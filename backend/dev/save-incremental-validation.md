@@ -710,3 +710,27 @@ Each run used a fresh import and its own incremental stock control. Compare with
 `stream-default` allocated about 213 MB less per RPC (37.5%) with a page size of 3,854,083 rather than 3,839,764 bytes (+0.37%). It missed the latency threshold. Persistence was slower in the second pair, so the whole-RPC gains cannot be attributed to encoding alone.
 
 `objects-v4` passed the latency threshold in both orders and preserved the 3,837,821-byte blob exactly. The trade-off was about 37 MB more allocation per RPC (+6.6%). Only the second pair reached the separate persistence target of less than 100 ms. These comparisons do not measure a combination of the two writers.
+
+### Combining ObjectsMap and streaming
+
+Run the linked command with `objects-stream` for two pairs against `:stock-v4` or either screen with `objects-stream-verify` for verification only. The candidate sends the optimized `ObjectsMap` output directly to the 128 KiB block buffer and a default-level Zstd stream. It needs neither the initial capacity estimate nor a full uncompressed page array. Fressian tags and direct string bytes go to the same output stream; buffering happens below both, never between them.
+
+During verification require identical bytes to `stream-default`, which uses the ordinary Fressian writer with the same streaming compressor. This is not an assertion of compressed byte identity with the single-call stock writer. Compare the reloaded result and both revision representations against the independent ordinary control as before. All 32 historical cases passed these checks through `:both` with `:objects-stream` and no timed pairs. A separate test starts four encoders together on distinct mixed-string pages spanning multiple blocks and checks each result against its own reference. Only the encoder runs concurrently; the RPC instrumentation still uses global Var overrides.
+
+| First RPC | RPC, stock → combined | RPC gain | Persistence | Page encoding | Thread CPU | Thread allocation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Combined | 257.8 → 218.4 ms | 15.3% | 135.9 → 93.9 ms | 112.9 → 71.3 ms | 238.8 → 197.2 ms | 568.5 → 440.1 MB |
+| Stock | 253.8 → 214.7 ms | 15.4% | 132.7 → 95.4 ms | 110.6 → 72.5 ms | 235.7 → 196.0 ms | 568.4 → 439.9 MB |
+
+Both linked pairs passed the 10% RPC threshold and stayed below 100 ms in persistence. The combined writer reduced thread allocation by 22.6% and CPU by 16.8–17.4%. The 43,334,020-byte raw page occupied 3,854,961 instead of 3,840,840 bytes (+0.37%). There were no JVM collections in these four RPCs. Unlike `stream-default` alone, the combined path still allocates temporary byte arrays and strings for the ASCII check. The pairs do not establish a throughput gain under concurrent saves.
+
+#### Four concurrent encodes, not four RPCs
+
+A separate diagnostic captured the combined page bytes in memory during `objects-stream-verify`. After restoring the global overrides, decode the page four times before each batch, give each copy a distinct name and confirm each has 18,476 objects. Start four workers together and measure from release until the last encoder returns. Sum worker CPU and allocations. Use `blob/encode` with version 4 for stock and `encode-combined` for the candidate. After each batch, decode all outputs with `blob/decode` and compare both the serialized `ObjectsMap` entries and all other page fields. All 16 results matched.
+
+| First batch | Wall time, stock → combined | Gain | Total worker CPU | Total worker allocation |
+| --- | ---: | ---: | ---: | ---: |
+| Combined | 147.7 → 101.8 ms | 31.1% | 569.2 → 390.9 ms | 928.5 → 412.1 MB |
+| Stock | 165.9 → 99.3 ms | 40.1% | 555.2 → 391.1 ms | 928.5 → 412.1 MB |
+
+Allocation fell 55.6% for encoding alone. The JVM reported one collection taking 24 ms during the second stock batch and none in the other three batches. The first pair also improved without a collection. These are short batches on independent copies of the same page. They do not measure sustained collection pressure, peak memory, database writes, row locks or concurrent RPC throughput.

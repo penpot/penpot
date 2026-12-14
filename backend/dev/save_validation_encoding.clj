@@ -19,15 +19,15 @@
    java.nio.ByteBuffer
    java.util.Arrays))
 
-(defn encode-page
+(defn- stream-page
   "Keep the v4 header and Fressian payload. Count uncompressed bytes
   between the block buffer and Zstd instead of retaining the raw page."
-  [level data]
+  [level write-page data]
   (let [output  (ByteArrayOutputStream. 131072)
         _       (.write output (byte-array 6))
         counter (DataOutputStream. (ZstdOutputStreamNoFinalizer. output (int level)))]
     (with-open [blocks (BufferedOutputStream. counter 131072)]
-      (fres/write! (fres/writer blocks) data))
+      (write-page blocks data))
     ;; DataOutputStream saturates its byte count at Integer/MAX_VALUE.
     (when (= Integer/MAX_VALUE (.size counter))
       (throw (ex-info "Page exceeds the v4 size field" {})))
@@ -37,26 +37,32 @@
         (.putInt (.size counter)))
       result)))
 
+(defn encode-page
+  [level page]
+  (stream-page level #(fres/write! (fres/writer %1) %2) page))
+
+(defn encode-combined
+  [page]
+  (stream-page 0 objects-writer/write-page page))
+
 (def verification-modes
-  {"persist-verify" :stream "stream-default-verify" :stream-default "objects-verify" :objects})
+  {"persist-verify" :stream "stream-default-verify" :stream-default "objects-verify" :objects
+   "objects-stream-verify" :objects-stream})
 
 (def modes
   (merge verification-modes
-         {"persist-v4" :stream "stream-default" :stream-default "objects-v4" :objects}))
+         {"persist-v4" :stream "stream-default" :stream-default "objects-v4" :objects
+          "objects-stream" :objects-stream}))
 
 (defn- encode-objects
-  "Change only the Fressian step. Require an identical complete blob
-  during untimed verification, including the stock Zstd output."
-  [stock verify page]
-  (let [original fres/encode
-        result   (with-redefs [fres/encode (fn [data]
-                                             (if (identical? data page)
-                                               (objects-writer/encode page)
-                                               (original data)))]
-                   (stock page))]
-    (when (and verify (not (Arrays/equals ^bytes result ^bytes (stock page))))
-      (throw (ex-info "ObjectsMap writer changed v4 bytes" {})))
-    result))
+  "Change only the Fressian step in the stock single-call compressor."
+  [stock page]
+  (let [original fres/encode]
+    (with-redefs [fres/encode (fn [data]
+                                (if (identical? data page)
+                                  (objects-writer/encode page)
+                                  (original data)))]
+      (stock page))))
 
 (defn hooks
   "Only change page fragments inside persist-file! on this request.
@@ -69,7 +75,14 @@
                  :stock stock
                  :stream (partial encode-page 1)
                  :stream-default (partial encode-page 0)
-                 :objects (partial encode-objects stock (= :verify variant)))]
+                 :objects (partial encode-objects stock)
+                 :objects-stream encode-combined)
+        ;; Match the ordinary Fressian writer with the same compressor.
+        check  (when (= :verify variant)
+                 (case kind
+                   :objects stock
+                   :objects-stream (partial encode-page 0)
+                   nil))]
     (assoc bindings #'blob/encode-v4
            (fn [data]
              (if (and (identical? thread (Thread/currentThread))
@@ -77,6 +90,8 @@
                (let [start  (System/nanoTime)
                      result ^bytes (encode data)
                      ms     (/ (- (System/nanoTime) start) 1e6)]
+                 (when (and check (not (Arrays/equals result ^bytes (check data))))
+                   (throw (ex-info "ObjectsMap writer changed v4 bytes" {:encoder kind})))
                  (vswap! work #(-> %
                                    (assoc :encoder kind)
                                    (update :page-bytes (fnil + 0) (alength result))
