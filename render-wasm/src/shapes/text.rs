@@ -425,6 +425,7 @@ fn paragraph_intersects<'a>(
 pub fn build_paragraphs_from_paragraph_builders(
     paragraph_builders: &mut [ParagraphBuilderGroup],
     width: f32,
+    unwrapped: bool,
 ) -> Vec<Vec<skia::textlayout::Paragraph>> {
     let paragraphs = paragraph_builders
         .iter_mut()
@@ -433,14 +434,22 @@ pub fn build_paragraphs_from_paragraph_builders(
                 .iter_mut()
                 .map(|builder| {
                     let mut paragraph = builder.build();
-                    // For auto-width, always layout with infinite width first to get intrinsic width
-                    paragraph.layout(width);
+                    layout_paragraph(&mut paragraph, width, unwrapped);
                     paragraph
                 })
                 .collect()
         })
         .collect();
     paragraphs
+}
+
+/// Lays out `paragraph` at `width`. With `unwrapped`, a paragraph wider
+/// than `width` stays on one line and overflows it.
+pub fn layout_paragraph(paragraph: &mut skia::textlayout::Paragraph, width: f32, unwrapped: bool) {
+    paragraph.layout(width);
+    if unwrapped && paragraph.max_intrinsic_width() > width {
+        paragraph.layout(paragraph.max_intrinsic_width().ceil() + 1.0);
+    }
 }
 
 /// Calculate the normalized line height from paragraph builders
@@ -1480,7 +1489,7 @@ impl TextContent {
             calculate_normalized_line_height(&mut measure_builders, f32::MAX);
 
         let measure_paragraphs =
-            build_paragraphs_from_paragraph_builders(&mut measure_builders, f32::MAX);
+            build_paragraphs_from_paragraph_builders(&mut measure_builders, f32::MAX, false);
 
         let content_width = measure_paragraphs
             .iter()
@@ -1495,7 +1504,7 @@ impl TextContent {
         let line_width = self.auto_width_line_width(content_width, self.bounds.width());
         let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
         let paragraphs =
-            build_paragraphs_from_paragraph_builders(&mut paragraph_builders, line_width);
+            build_paragraphs_from_paragraph_builders(&mut paragraph_builders, line_width, false);
         let height = paragraphs
             .iter()
             .flatten()
@@ -1522,7 +1531,11 @@ impl TextContent {
         let normalized_line_height =
             calculate_normalized_line_height(&mut paragraph_builders, width);
 
-        let paragraphs = build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+        let paragraphs = build_paragraphs_from_paragraph_builders(
+            &mut paragraph_builders,
+            width,
+            self.keeps_lines_unwrapped(),
+        );
         let height = paragraphs
             .iter()
             .flatten()
@@ -1546,7 +1559,11 @@ impl TextContent {
         let normalized_line_height =
             calculate_normalized_line_height(&mut paragraph_builders, width);
 
-        let paragraphs = build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+        let paragraphs = build_paragraphs_from_paragraph_builders(
+            &mut paragraph_builders,
+            width,
+            self.keeps_lines_unwrapped(),
+        );
         let paragraph_height = paragraphs
             .iter()
             .flatten()
@@ -1563,6 +1580,15 @@ impl TextContent {
         TextContentLayoutResult(paragraph_builders, paragraphs, size)
     }
 
+    /// Whether a paragraph wider than the layout stays on one line: text on
+    /// a curve runs along it and hides past an open end.
+    pub fn keeps_lines_unwrapped(&self) -> bool {
+        self.warp
+            .as_ref()
+            .and_then(TextWarp::layout_width)
+            .is_some()
+    }
+
     pub fn get_width(&self, width: f32) -> f32 {
         if let Some(layout_width) = self.warp.as_ref().and_then(TextWarp::layout_width) {
             return layout_width;
@@ -1576,7 +1602,11 @@ impl TextContent {
 
     pub fn get_height(&self, width: f32) -> f32 {
         let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
-        let paragraphs = build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+        let paragraphs = build_paragraphs_from_paragraph_builders(
+            &mut paragraph_builders,
+            width,
+            self.keeps_lines_unwrapped(),
+        );
         let paragraph_height = paragraphs
             .iter()
             .flatten()
@@ -1854,8 +1884,11 @@ impl TextContent {
         } else {
             let width = self.width();
             let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
-            let paragraphs =
-                build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+            let paragraphs = build_paragraphs_from_paragraph_builders(
+                &mut paragraph_builders,
+                width,
+                self.keeps_lines_unwrapped(),
+            );
 
             paragraph_intersects(paragraphs.iter().flatten(), x_pos, y_pos)
         }
@@ -2512,7 +2545,11 @@ pub fn calculate_text_layout_data(
         let mut group_paragraphs: Vec<skia::textlayout::Paragraph> = Vec::with_capacity(group_len);
         for (builder_index, paragraph_builder) in paragraph_builder_group.iter_mut().enumerate() {
             let mut skia_paragraph = paragraph_builder.build();
-            skia_paragraph.layout(text_width);
+            layout_paragraph(
+                &mut skia_paragraph,
+                text_width,
+                text_content.keeps_lines_unwrapped(),
+            );
             if builder_index == group_len - 1 {
                 if skia_paragraph.get_line_metrics().is_empty() {
                     paragraph_offset_y = skia_paragraph.ideographic_baseline();
@@ -3637,7 +3674,7 @@ pub(crate) mod tests {
 
     /// Glyphs Skia paints for each paragraph of `builders` laid out at `width`.
     fn painted_glyphs(builders: &mut [ParagraphBuilderGroup], width: f32) -> Vec<usize> {
-        build_paragraphs_from_paragraph_builders(builders, width)
+        build_paragraphs_from_paragraph_builders(builders, width, false)
             .into_iter()
             .flatten()
             .map(|mut paragraph| {

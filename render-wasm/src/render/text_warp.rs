@@ -815,6 +815,18 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn text_longer_than_its_curve_stays_on_one_line() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let (layout, _) = layout_on(Path::new(vec![
+            Segment::MoveTo((150.0, 20.0)),
+            Segment::LineTo((150.0, 60.0)),
+        ]));
+
+        assert_eq!(layout.paragraphs[0].paragraph.line_number(), 1);
+    }
+
     fn text_shape_on(curve: Path) -> Shape {
         let selrect = Rect::from_xywh(20.0, 20.0, 200.0, 40.0);
         let mut content = TextContent::new(selrect, GrowType::Fixed);

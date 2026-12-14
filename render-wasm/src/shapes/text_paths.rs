@@ -1,6 +1,6 @@
 use crate::render::text::{decoration_segments, list_markers};
 use crate::render::text_warp::{glyph_matrix, place_glyphs, WarpFrame};
-use crate::shapes::text::{vertical_align_offset, Paragraph, TextContent};
+use crate::shapes::text::{layout_paragraph, vertical_align_offset, Paragraph, TextContent};
 use crate::shapes::{TextWarp, VerticalAlign};
 use skia_safe::{
     self as skia,
@@ -27,7 +27,7 @@ impl TextPaths {
             .filter_map(|group| group.first_mut())
             .map(|paragraph_builder| {
                 let mut paragraph = paragraph_builder.build();
-                paragraph.layout(layout_width);
+                layout_paragraph(&mut paragraph, layout_width, self.0.keeps_lines_unwrapped());
                 paragraph
             })
             .collect();
