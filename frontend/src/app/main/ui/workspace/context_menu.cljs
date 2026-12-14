@@ -562,9 +562,11 @@
 
         text-on-path?        (and (contains? cf/flags :text-on-path)
                                   (features/active-feature? @st/state "render-wasm/v1"))
-        can-attach?          (and text-on-path?
-                                  (some? objects)
-                                  (some? (dwtp/get-attach-pair objects shapes)))
+        attach-pair          (when (and text-on-path? (some? objects))
+                               (dwtp/get-attach-pair objects shapes))
+        can-attach?          (some? attach-pair)
+        can-fill?            (and can-attach?
+                                  (dwtp/can-fill-with-text? (second attach-pair)))
         text-on-curve        (when (and text-on-path? single?)
                                (d/seek :text-path shapes))
         do-attach-to-path    #(st/emit! (dwtp/attach-text-to-path))
@@ -597,11 +599,12 @@
                         :on-click do-transform-to-path}])
 
      (when can-attach?
-       [:*
-        [:> menu-entry* {:title (tr "workspace.shape.menu.attach-text-to-path")
-                         :on-click do-attach-to-path}]
-        [:> menu-entry* {:title (tr "workspace.shape.menu.fill-shape-with-text")
-                         :on-click do-fill-with-text}]])
+       [:> menu-entry* {:title (tr "workspace.shape.menu.attach-text-to-path")
+                        :on-click do-attach-to-path}])
+
+     (when can-fill?
+       [:> menu-entry* {:title (tr "workspace.shape.menu.fill-shape-with-text")
+                        :on-click do-fill-with-text}])
 
      (when (some? text-on-curve)
        [:> menu-entry* {:title (tr "workspace.shape.menu.detach-text-from-path")

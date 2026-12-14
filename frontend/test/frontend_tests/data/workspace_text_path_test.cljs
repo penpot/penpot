@@ -26,6 +26,9 @@
   [{:command :move-to :params {:x 10.0 :y 100.0}}
    {:command :curve-to :params {:c1x 40.0 :c1y 20.0 :c2x 160.0 :c2y 20.0 :x 190.0 :y 100.0}}])
 
+(def ^:private closed-arc
+  (conj arc {:command :close-path :params {}}))
+
 (defn- shape
   [attrs]
   (cts/setup-shape (merge {:parent-id uuid/zero :frame-id uuid/zero} attrs)))
@@ -166,7 +169,7 @@
     done
     (let [file   (-> (cthf/sample-file :file1)
                      (cths/add-sample-shape :text1 :type :text :x 10 :y 20 :width 80 :height 30)
-                     (cths/add-sample-shape :shape1 :type :path :content (path/content arc)))
+                     (cths/add-sample-shape :shape1 :type :path :content (path/content closed-arc)))
           text   (cths/get-shape file :text1)
           target (cths/get-shape file :shape1)
           store  (ths/setup-store file)]
@@ -179,6 +182,23 @@
            (t/is (ctxp/envelope? text'))
            (t/is (= (:content target) (get-in text' [:text-path :content])))
            (t/is (nil? (cths/get-shape file' :shape1)))))))))
+
+(t/deftest fill-shape-with-text-keeps-an-open-path
+  (t/async
+    done
+    (let [file   (-> (cthf/sample-file :file1)
+                     (cths/add-sample-shape :text1 :type :text :x 10 :y 20 :width 80 :height 30)
+                     (cths/add-sample-shape :shape1 :type :path :content (path/content arc)))
+          text   (cths/get-shape file :text1)
+          target (cths/get-shape file :shape1)
+          store  (ths/setup-store file)]
+      (ths/run-store
+       store done [(dws/select-shapes (d/ordered-set (:id text) (:id target)))
+                   (dwtp/attach-text-to-path :envelope)]
+       (fn [state]
+         (let [file' (ths/get-file-from-state state)]
+           (t/is (not (ctxp/has-text-path? (cths/get-shape file' :text1))))
+           (t/is (some? (cths/get-shape file' :shape1)))))))))
 
 (t/deftest distort-stretches-the-text-between-its-box-edges
   (t/async

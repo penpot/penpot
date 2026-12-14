@@ -13,7 +13,8 @@
    [app.common.geom.matrix :as gmt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
-   [app.common.types.path :as path]))
+   [app.common.types.path :as path]
+   [app.common.types.path.subpath :as path.subpath]))
 
 (def ^:private min-box-size 1)
 
@@ -53,6 +54,17 @@
 (defn envelope?
   [shape]
   (= :envelope (dm/get-in shape [:text-path :mode])))
+
+(defn envelope-curve?
+  "Whether the curve `content` gives the top and bottom edges of an
+  envelope, as the renderer reads them: a closed subpath, or two open
+  ones."
+  [content]
+  (let [subpaths (->> (path.subpath/get-subpaths content)
+                      (filter #(> (count (:data %)) 1)))]
+    (boolean
+     (or (some path.subpath/is-closed? subpaths)
+         (>= (count subpaths) 2)))))
 
 (defn set-content
   "Replace the curve of `text-shape`, keeping its offset and side. The

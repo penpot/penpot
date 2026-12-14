@@ -158,3 +158,18 @@
              (:text-path shape)))
     (t/is (valid-attrs? shape))
     (t/is (not (ctxp/envelope? (text-on-arc))))))
+
+(t/deftest envelope-curve-rejects-one-open-subpath
+  (t/is (false? (ctxp/envelope-curve? (path/content arc-content)))))
+
+(t/deftest envelope-curve-accepts-two-open-subpaths
+  (t/is (true? (ctxp/envelope-curve?
+                (path/content
+                 [{:command :move-to :params {:x 0.0 :y 0.0}}
+                  {:command :line-to :params {:x 100.0 :y 0.0}}
+                  {:command :move-to :params {:x 0.0 :y 50.0}}
+                  {:command :line-to :params {:x 100.0 :y 50.0}}])))))
+
+(t/deftest envelope-curve-accepts-a-closed-subpath
+  (t/is (true? (ctxp/envelope-curve?
+                (path/content (conj arc-content {:command :close-path :params {}}))))))

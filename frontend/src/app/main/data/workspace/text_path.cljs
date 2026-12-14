@@ -54,11 +54,22 @@
                  (not-any? #(ctn/has-any-copy-parent? objects %) shapes))
         [text target]))))
 
+(defn- curve-shape?
+  [shape]
+  (or (cfh/path-shape? shape) (cfh/bool-shape? shape)))
+
 (defn- get-curve
   [target]
-  (if (or (cfh/path-shape? target) (cfh/bool-shape? target))
+  (if (curve-shape? target)
     (:content target)
     (wasm.api/shape-to-path (:id target))))
+
+(defn can-fill-with-text?
+  "Whether text can fill `target`: its outline gives the edges of an
+  envelope. Only a path or a bool can have an open outline."
+  [target]
+  (or (not (curve-shape? target))
+      (ctxp/envelope-curve? (:content target))))
 
 (defn attach-text-to-path
   "Lay the selected text on the curve of the other selected shape, or with
@@ -74,14 +85,15 @@
              objects (dsh/lookup-page-objects state)
              shapes  (->> (dsh/lookup-selected state) (map objects))]
          (when-let [[text target] (get-attach-pair objects shapes)]
-           (let [curve   (get-curve target)
-                 changes (-> (pcb/empty-changes it page-id)
-                             (pcb/with-objects objects)
-                             (pcb/update-shapes [(:id text)] #(ctxp/attach % curve mode))
-                             (pcb/remove-objects #{(:id target)}))]
-             (rx/concat
-              (with-fit [(:id text)] (dch/commit-changes changes))
-              (rx/of (dws/select-shapes (d/ordered-set (:id text))))))))))))
+           (when (or (not= mode :envelope) (can-fill-with-text? target))
+             (let [curve   (get-curve target)
+                   changes (-> (pcb/empty-changes it page-id)
+                               (pcb/with-objects objects)
+                               (pcb/update-shapes [(:id text)] #(ctxp/attach % curve mode))
+                               (pcb/remove-objects #{(:id target)}))]
+               (rx/concat
+                (with-fit [(:id text)] (dch/commit-changes changes))
+                (rx/of (dws/select-shapes (d/ordered-set (:id text)))))))))))))
 
 (defn generate-detach-changes
   "Changes that lay text `id` flat again and give its curve back as a
