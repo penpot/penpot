@@ -389,6 +389,16 @@
       [:> button* {:variant "primary" :on-click on-reload}
        (tr "labels.reload-page")]]]))
 
+(mf/defc module-load-error*
+  []
+  (let [on-reload (mf/use-fn #(js/location.reload))]
+    [:> error-container* {}
+     [:div {:class (stl/css :main-message)} (tr "errors.module-load.main-message")]
+     [:div {:class (stl/css :desc-message)} (tr "errors.module-load.desc-message")]
+     [:div {:class (stl/css :buttons-container)}
+      [:> button* {:variant "primary" :on-click on-reload}
+       (tr "labels.reload-page")]]]))
+
 (mf/defc internal-error*
   [{:keys [on-reset report] :as props}]
   (let [report-uri (mf/use-ref nil)
@@ -610,6 +620,9 @@
 
       :nitrate-not-configured
       [:> nitrate-not-configured-page*]
+
+      :module-load
+      [:> module-load-error*]
 
       :sso-error
       [:> sso-error-section* {:organization-id (get data :organization-id)
