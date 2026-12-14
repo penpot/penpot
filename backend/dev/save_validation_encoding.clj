@@ -9,21 +9,23 @@
   (:require
    [app.common.fressian :as fres]
    [app.common.types.objects-map :as omap]
-   [app.util.blob :as blob])
+   [app.util.blob :as blob]
+   [save-validation-objects :as objects-writer])
   (:import
    com.github.luben.zstd.ZstdOutputStreamNoFinalizer
    java.io.BufferedOutputStream
    java.io.ByteArrayOutputStream
    java.io.DataOutputStream
-   java.nio.ByteBuffer))
+   java.nio.ByteBuffer
+   java.util.Arrays))
 
 (defn encode-page
   "Keep the v4 header and Fressian payload. Count uncompressed bytes
   between the block buffer and Zstd instead of retaining the raw page."
-  [data]
+  [level data]
   (let [output  (ByteArrayOutputStream. 131072)
         _       (.write output (byte-array 6))
-        counter (DataOutputStream. (ZstdOutputStreamNoFinalizer. output 1))]
+        counter (DataOutputStream. (ZstdOutputStreamNoFinalizer. output (int level)))]
     (with-open [blocks (BufferedOutputStream. counter 131072)]
       (fres/write! (fres/writer blocks) data))
     ;; DataOutputStream saturates its byte count at Integer/MAX_VALUE.
@@ -35,14 +37,39 @@
         (.putInt (.size counter)))
       result)))
 
+(def verification-modes
+  {"persist-verify" :stream "stream-default-verify" :stream-default "objects-verify" :objects})
+
+(def modes
+  (merge verification-modes
+         {"persist-v4" :stream "stream-default" :stream-default "objects-v4" :objects}))
+
+(defn- encode-objects
+  "Change only the Fressian step. Require an identical complete blob
+  during untimed verification, including the stock Zstd output."
+  [stock verify page]
+  (let [original fres/encode
+        result   (with-redefs [fres/encode (fn [data]
+                                             (if (identical? data page)
+                                               (objects-writer/encode page)
+                                               (original data)))]
+                   (stock page))]
+    (when (and verify (not (Arrays/equals ^bytes result ^bytes (stock page))))
+      (throw (ex-info "ObjectsMap writer changed v4 bytes" {})))
+    result))
+
 (defn hooks
   "Only change page fragments inside persist-file! on this request.
   Main data, revisions, resets and all other blob versions stay stock."
-  [bindings stage work variant]
+  [bindings stage work variant candidate]
   (let [stock  @#'blob/encode-v4
         thread (Thread/currentThread)
-        stream (not= :stock-v4 variant)
-        encode (if stream encode-page stock)]
+        kind   (if (= :stock-v4 variant) :stock candidate)
+        encode (case kind
+                 :stock stock
+                 :stream (partial encode-page 1)
+                 :stream-default (partial encode-page 0)
+                 :objects (partial encode-objects stock (= :verify variant)))]
     (assoc bindings #'blob/encode-v4
            (fn [data]
              (if (and (identical? thread (Thread/currentThread))
@@ -51,7 +78,7 @@
                      result ^bytes (encode data)
                      ms     (/ (- (System/nanoTime) start) 1e6)]
                  (vswap! work #(-> %
-                                   (assoc :encoder (if stream :stream :stock))
+                                   (assoc :encoder kind)
                                    (update :page-bytes (fnil + 0) (alength result))
                                    (update :raw-bytes (fnil + 0) (.getInt (ByteBuffer/wrap result) 2))
                                    (update :page-ms (fnil + 0) ms)))

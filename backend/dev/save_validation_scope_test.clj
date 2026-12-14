@@ -49,6 +49,7 @@
    [save-validation-extended-test :as et]
    [save-validation-incremental-test :as it]
    [save-validation-linked-screen :as linked-screen]
+   [save-validation-objects :as objects-writer]
    [save-validation-relations-test :as rt]
    [save-validation-scope :as scope]))
 
@@ -900,7 +901,7 @@
         _        (.nextBytes (java.util.Random. 42) (:bytes page))
         expected (fres/encode page)
         encoded  (with-redefs [fres/encode (fn [_] (throw (AssertionError. "Full raw buffer")))]
-                   (encoding/encode-page page))
+                   (encoding/encode-page 1 page))
         header   (java.nio.ByteBuffer/wrap encoded)
         actual   (byte-array (alength ^bytes expected))
         size     (com.github.luben.zstd.Zstd/decompressByteArray
@@ -915,13 +916,25 @@
 
 (t/deftest streamed-v4-flushes-a-short-final-block
   (let [data {:objects (omap/create) :name "Small"}]
-    (t/is (= "Small" (:name (blob/decode (encoding/encode-page data)))))))
+    (t/is (= "Small" (:name (blob/decode (encoding/encode-page 1 data)))))))
+
+(t/deftest default-level-stream-keeps-the-v4-reader
+  (let [page  {:objects (omap/wrap {leaf {:id leaf :name "Original"}})}
+        work  (volatile! {})
+        mode  (encoding/modes "stream-default")
+        hooks (encoding/hooks {} (volatile! :persist) work :both mode)
+        data  (exp/probe hooks #(blob/encode page {:version 4}))]
+    (t/is (= [:verify :both :stock-v4 :stock-v4 :both] (screen/scope-order "stream-default" true)))
+    (t/is (= [:verify] (screen/scope-order "stream-default-verify" true)))
+    (t/is (= :stream-default (:encoder @work)))
+    (t/is (= "Original" (get-in (blob/decode data) [:objects leaf :name])))
+    (t/is (= (alength ^bytes (fres/encode page)) (:raw-bytes @work)))))
 
 (t/deftest page-encoder-does-not-replace-main-revision-or-other-version-writes
   (let [data  {:objects (omap/create)}
         stage (volatile! :other)
         work  (volatile! {})]
-    (exp/probe (encoding/hooks {} stage work :both)
+    (exp/probe (encoding/hooks {} stage work :both :stream)
                (fn []
                  (blob/encode data {:version 4})
                  (vreset! stage :persist)
@@ -939,7 +952,7 @@
         head           (assoc params :profile-id (:app.rpc/profile-id params))
         request        (#'screen/request head [[(opacity leaf)]])
         attempted      (volatile! false)]
-    (with-redefs [encoding/encode-page (fn [_]
+    (with-redefs [encoding/encode-page (fn [_ _]
                                          (vreset! attempted true)
                                          (throw (java.io.IOException. "Encoding failed")))]
       (t/is (thrown? Exception (#'screen/sample request proof :both "persist-v4"))))
@@ -969,7 +982,50 @@
       (t/is (= [:stream :stream :stock :stock :stream] (mapv :encoder rows)))
       (t/is (every? #(pos? (:page-bytes %)) rows))
       (t/is (apply = (map :raw-bytes rows)))
+      (t/is (not (contains? (first rows) :gc-count)))
+      (t/is (every? #(and (contains? % :gc-count) (contains? % :gc-ms)) (next rows)))
       (t/is (contains? (peek rows) :accepted)))))
+
+(defn- check-objects-bytes
+  [strings]
+  (let [data    (into {} (map-indexed (fn [i s] [(uuid/custom 1 i) s])) strings)
+        page    {:name "Fixture" :objects (omap/from-data data) :after [:key :key]}
+        encoded (with-redefs [transit/decode-str (fn [& _] (throw (AssertionError. "Cold shape decoded")))]
+                  (objects-writer/encode page))]
+    (t/is (java.util.Arrays/equals ^bytes (fres/encode page) ^bytes encoded))
+    (t/is (= data (omap/get-data (:objects (fres/decode encoded)))))))
+
+(t/deftest objects-writer-keeps-string-boundaries
+  (check-objects-bytes (mapv #(apply str (repeat % "x")) [0 1 7 8 63 64 65535 65536 65537 131073])))
+
+(t/deftest objects-writer-preserves-non-ascii-and-unpaired-surrogates
+  (check-objects-bytes ["escaped \"text\"" "control \u0000" "accent \u00e9" "glyph \u03bb"
+                        "pair \ud83d\ude00" "unpaired \ud83d" "unpaired \ude00" "literal ?"]))
+
+(t/deftest objects-writer-keeps-the-hash-map-order-and-pending-writes
+  (let [ids     (mapv #(uuid/custom 32 %) (range 512))
+        objects (omap/wrap (into {} (map (fn [id] [id {:id id :name "Initial"}])) ids))
+        edit    #(-> objects (assoc leaf {:id leaf :name "Added"}) (dissoc (ids 3))
+                     (assoc (ids 7) {:id (ids 7) :name "Changed"}))
+        page    #(array-map :first (ids 7) :objects (edit) :last (ids 7))
+        encoded (objects-writer/encode (page))]
+    (t/is (java.util.Arrays/equals ^bytes (fres/encode (page)) ^bytes encoded))
+    (t/is (= "Changed" (get-in (fres/decode encoded) [:objects (ids 7) :name])))))
+
+(t/deftest objects-writer-verifies-v4-bytes-before-timing
+  (let [[params proof] (#'et/setup)
+        head           (assoc params :profile-id (:app.rpc/profile-id params))
+        request        (#'screen/request head [[(opacity leaf)]])]
+    (t/is (= [:verify :both :stock-v4 :stock-v4 :both] (screen/scope-order "objects-v4" true)))
+    (t/is (= [:verify] (screen/scope-order "objects-verify" true)))
+    (t/is (= :objects (:encoder (#'screen/sample request proof :verify "objects-verify"))))))
+
+(t/deftest objects-verification-refuses-a-different-readable-page
+  (let [data  {:name "Original" :objects (omap/create)}
+        hooks (encoding/hooks {} (volatile! :persist) (volatile! {}) :verify :objects)]
+    (with-redefs [objects-writer/encode #(fres/encode (assoc % :name "Changed"))]
+      (t/is (thrown-with-msg? Exception #"changed v4 bytes"
+                              (exp/probe hooks #(blob/encode data {:version 4})))))))
 
 (t/deftest an-incomplete-reset-on-a-different-page-is-visible
   (let [data    (get-data (#'et/setup with-other))

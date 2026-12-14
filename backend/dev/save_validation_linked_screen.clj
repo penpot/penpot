@@ -19,6 +19,7 @@
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
+   [save-validation-encoding :as encoding]
    [save-validation-experiment :as exp]
    [save-validation-extended :as ext]
    [save-validation-extended-screen :as screen]))
@@ -90,7 +91,7 @@
 (defn -main
   [path out mode]
   (let [input (io/file path)]
-    (when-not (and (#{"scope" "scope-verify" "fragment-replay" "persist-v4" "persist-verify"} mode)
+    (when-not (and (or (#{"scope" "scope-verify" "fragment-replay"} mode) (encoding/modes mode))
                    (= fixture-sha (#'exp/digest input)) (.mkdir (io/file out)))
       (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
     (exp/with-system

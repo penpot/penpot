@@ -671,3 +671,42 @@ Use `persist-v4` in the linked command for `[:verify :both :stock-v4 :stock-v4 :
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Streaming | 299.0 → 272.4 ms | 8.9% | 157.4 → 137.3 ms | 123.7 → 110.8 ms | 568.3 → 366.3 MB |
 | Stock | 279.4 → 256.7 ms | 8.1% | 140.0 → 136.9 ms | 119.5 → 112.8 ms | 568.3 → 366.1 MB |
+
+All 32 historical cases passed untimed verification with `:stream` and `:both`. The linked diagnostic wrote one page fragment and the main row, not the other pages. `PointerMap` already avoids rewriting untouched pages here. Neither encoder below avoids processing the whole changed page.
+
+### Separating compression level from buffering
+
+`stream-default` uses the same 128 KiB buffer and passes level 0 to Zstd, as the ordinary v4 writer does. Level 0 selects the library default; it does not turn compression off. Use `stream-default-verify` for untimed checks. A stream and a single compression call can produce different frames at the same level. Compare page size and request-thread allocations as well as the paired RPC times. The persistence screens now record request-thread CPU when available, plus JVM-wide collection count and collection time. Two pairs cannot measure sustained collector pressure, peak memory or tail latency.
+
+### Writing serialized ObjectsMap entries
+
+`objects-v4` uses the same pairing with the stock incremental writer, not the streaming candidate. It keeps the production v4 compressor and level. `objects-verify` checks the new writer without timed pairs. During verification, require the entire page blob to match the ordinary encoder byte for byte before the database write. The normal reader and the independent comparison of the stored result and revision still run.
+
+`save-validation-objects` uses the existing `ObjectsMap` compaction and estimates initial buffer capacity from serialized string lengths, capped at 64 MiB. Its local Fressian handler writes the standard `penpot/objects-map/v2` and `clj/map` tags, preserves key caching and only takes the direct string path for single-block ASCII values of 8–65,536 bytes. An exact Latin-1 round trip of the UTF-8 bytes excludes non-ASCII and malformed surrogate substitutions. Short, chunked and other strings go through Fressian. No shape cache or byte arrays survive the encode.
+
+This experiment depends on Fressian 0.6.8's string codes, the iteration order of Clojure's array and hash maps, and a writer without a footer. Direct writes to the underlying stream bypass the writer's internal checksum and byte counter. Do not reuse this path with a buffered Fressian writer, a footer, or a different wire protocol. The experiment does not change `PointerMap`, `ObjectsMap` or the registered handlers in the application.
+
+### Page sizes across the historical cases
+
+All 32 cases passed through `:both` with each writer. Compare `:page-bytes` by `[:page :scenario]` across the three untimed imports. Each case had the same raw byte count across imports. `:objects` produced identical v4 bytes to the stock encoder on its own input. The other imports can have different IDs, so the size comparison across imports is approximate. Totals count changed page payloads across saves, not unique pages, PostgreSQL disk usage or the size of an export.
+
+| Encoder | Sum of page bytes | Per-case difference from `:objects` |
+| --- | ---: | ---: |
+| `:objects` | 193,867,746 | Reference |
+| `:stream-default` | 194,639,938 | +0.37% to +0.48% |
+| `:stream` (level 1) | 225,302,020 | +8.92% to +19.89% |
+
+### Linked v4 comparisons at the default compression level
+
+Each run used a fresh import and its own incremental stock control. Compare within a row, not across runs. The first pair ran the candidate first and the second ran stock first. Both candidates passed independent strict verification on the 18,476-object page. Each wrote 43,334,020 raw bytes before compression. No JVM collections occurred during these eight timed requests.
+
+| Candidate and pair | RPC, stock → candidate | RPC gain | Persistence | Page encoding | Thread CPU | Thread allocation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `stream-default` 1 | 404.9 → 373.2 ms | 7.8% | 191.7 → 177.1 ms | 166.5 → 152.0 ms | 382.1 → 350.1 ms | 568.5 → 355.2 MB |
+| `stream-default` 2 | 368.3 → 340.7 ms | 7.5% | 167.8 → 173.5 ms | 143.1 → 149.4 ms | 347.1 → 322.3 ms | 568.4 → 355.0 MB |
+| `objects-v4` 1 | 316.9 → 255.0 ms | 19.5% | 178.1 → 105.6 ms | 146.0 → 74.3 ms | 296.3 → 225.7 ms | 568.3 → 605.8 MB |
+| `objects-v4` 2 | 321.9 → 223.1 ms | 30.7% | 191.0 → 95.5 ms | 165.9 → 73.3 ms | 301.4 → 203.8 ms | 568.3 → 605.6 MB |
+
+`stream-default` allocated about 213 MB less per RPC (37.5%) with a page size of 3,854,083 rather than 3,839,764 bytes (+0.37%). It missed the latency threshold. Persistence was slower in the second pair, so the whole-RPC gains cannot be attributed to encoding alone.
+
+`objects-v4` passed the latency threshold in both orders and preserved the 3,837,821-byte blob exactly. The trade-off was about 37 MB more allocation per RPC (+6.6%). Only the second pair reached the separate persistence target of less than 100 ms. These comparisons do not measure a combination of the two writers.

@@ -41,10 +41,13 @@
 (defn scope-order
   [mode new-case]
   (case mode
-    ("scope-verify" "persist-verify") [:verify]
-    "persist-v4" (if new-case persistence [:verify])
+    "scope-verify" [:verify]
     "fragment-replay" (if new-case replay [:verify])
-    "scope" (if new-case paired [:verify])))
+    "scope" (if new-case paired [:verify])
+    (cond
+      (encoding/verification-modes mode) [:verify]
+      (encoding/modes mode) (if new-case persistence [:verify])
+      :else (throw (ex-info "Unknown scope mode" {:mode mode})))))
 
 (defn accepted?
   [rows]
@@ -294,7 +297,7 @@
         stats   (volatile! {})
         stage   (volatile! :other)
         work    (volatile! {:by-stage {}})
-        persist (#{"persist-v4" "persist-verify"} mode)
+        persist (encoding/modes mode)
         scoped  (or mode (= :incremental-scope-v3 (:rules proof)))
         adapt   (if scoped scope/hooks ext/hooks)
         labels  (if scoped
@@ -304,9 +307,9 @@
                        (#'exp/timed-functions stage stats labels))
         hooks   (cond-> timers
                   (= :verify variant) (observe-work stage work)
-                  persist (encoding/hooks stage work variant)
+                  persist (encoding/hooks stage work variant persist)
                   (not= :original variant) (adapt proof issued path))
-        before  (when (= "persist-v4" mode) (:allocated-bytes (#'exp/resources)))
+        before  (when (and persist (not= :verify variant)) (#'exp/resources))
         elapsed (binding [scope/*decode-fragments* (= :decoded variant)]
                   (exp/probe hooks
                              (fn []
@@ -336,7 +339,7 @@
                  :library-fragments (count (filter second reads)))))
       (cond-> {:variant variant :rpc-ms elapsed :stages @stats}
         persist (merge (dissoc @work :by-stage))
-        before (assoc :allocated-bytes (- (:allocated-bytes (#'exp/resources)) before))
+        before (merge (merge-with - (#'exp/resources) before))
         (= :verify variant) (assoc :decodes (reduce + (vals (:by-stage @work))))))))
 
 (defn- run-case
@@ -426,10 +429,12 @@
                     (get-sync-edits file page)
                     (when (= k :s2) (get-main-edits file page)))))))
 
+(def ^:private scope-modes (into #{"scope" "scope-verify"} (keys encoding/verification-modes)))
+
 (defn -main
   [path out & [mode]]
-  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync" "main-sync" "rect-main"
-                                    "scope" "scope-verify" "persist-verify"} mode))
+  (when-not (and (or (nil? mode) (scope-modes mode)
+                     (#{"verify" "groups" "sync" "main-sync" "rect-main"} mode))
                  (= @#'exp/fixture-sha (#'exp/digest (io/file path))) (.mkdir (io/file out)))
     (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
   (exp/with-system
@@ -437,12 +442,11 @@
       (let [profile              (th/create-profile* 1)
             id                   (#'exp/import-file profile path)
             {:keys [head cases]} (#'exp/targets id)
-            scoped               (#{"scope" "scope-verify" "persist-verify"} mode)
+            scoped               (scope-modes mode)
             pages                (case mode
-                                   ("scope" "scope-verify" "persist-verify") [:s1 :s2 :rect-main :new]
                                    "main-sync" [:s2 :rect-main]
                                    "rect-main" [:rect-main]
-                                   [:s1 :s2])]
+                                   (if scoped [:s1 :s2 :rect-main :new] [:s1 :s2]))]
         (when-not (= @#'exp/target-signatures (update-vals cases :signature))
           (throw (ex-info "Unexpected fixture targets" {})))
         (with-open [writer (io/writer (io/file out "samples.edn"))]
@@ -456,8 +460,8 @@
                            (let [file    (bfc/get-file th/*system* id :read-only? true)
                                  target  (get-in file [:data :pages-index page])
                                  objects (:objects target)]
-                             (case mode
-                               ("scope" "scope-verify" "persist-verify") (get-scope-edits file cases k page objects)
+                             (case (if scoped :scope mode)
+                               :scope (get-scope-edits file cases k page objects)
                                "groups" (get-group-edits page objects)
                                "sync" (get-sync-edits file page)
                                ("main-sync" "rect-main") (get-main-edits file page)
