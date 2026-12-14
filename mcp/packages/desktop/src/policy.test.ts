@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { allowLocalSocket, getHostStatus } from "./policy";
+import { allowLocalSocket, canHideToTray, getHostStatus } from "./policy";
+
+test("hiding to tray requires a supported platform and an available tray", () => {
+    assert.equal(canHideToTray("win32", true), true);
+    assert.equal(canHideToTray("darwin", true), true);
+    assert.equal(canHideToTray("linux", true), false);
+    assert.equal(canHideToTray("win32", false), false);
+    assert.equal(canHideToTray("darwin", false), false);
+});
 
 test("local socket permission preserves script and other connection sources", () => {
     assert.equal(

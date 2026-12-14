@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DesktopStatus } from "@penpot/mcp-common";
 import { getConfig, getHandoffConfig, type DesktopConfig } from "./config";
-import { allowLocalSocket } from "./policy";
+import { allowLocalSocket, canHideToTray } from "./policy";
 import { DesktopTab } from "./DesktopTab";
 import { OpenTabRequests, LOGIN_REQUIRED } from "./OpenTabRequests";
 import { DesktopLogger, getLogUrl } from "./DesktopLogger";
@@ -89,6 +89,13 @@ function showWindow(): void {
         window.show();
         window.focus();
     }
+}
+
+/** Hides the editor and its Dock entry without unloading any tabs. */
+function hideWindowInTray(): void {
+    window.hide();
+    app.dock?.hide();
+    logger.info("window-hidden-to-tray");
 }
 
 /** A user-created tab uses the same profile/connection, without an agent creation request. */
@@ -393,9 +400,6 @@ if (!app.requestSingleInstanceLock({ config })) {
             }
             const startInTray = settings.shouldStartInTray(process.platform, !!tray && !tray.isDestroyed());
             logger.info("startup-visibility", { requestedTray: settings.startInTray, startInTray });
-            if (startInTray) {
-                app.dock?.hide();
-            }
             window = new BrowserWindow({
                 width: 1400,
                 height: 900,
@@ -450,10 +454,16 @@ if (!app.requestSingleInstanceLock({ config })) {
             window.on("close", (event) => {
                 if (!quitting) {
                     event.preventDefault();
-                    // Keep a taskbar/dock entry so the user can always return to the editor.
-                    window.minimize();
+                    if (canHideToTray(process.platform, !!tray && !tray.isDestroyed())) {
+                        hideWindowInTray();
+                    } else {
+                        window.minimize();
+                    }
                 }
             });
+            if (startInTray) {
+                hideWindowInTray();
+            }
             createTab = () => {
                 let created: DesktopTab;
                 created = new DesktopTab(

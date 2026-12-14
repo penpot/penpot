@@ -48,7 +48,7 @@
 - Prototype status
   - Initial implementation lives in `mcp/packages/desktop`; setup and public contracts are documented in its `README.md`.
   - Frontend and MCP module checks, TypeScript checks and server/plugin builds passed.
-  - A real Electron smoke test with a fixture validates explicit multi-tab creation, login failure and retry, separate session IDs, background timers, close-to-minimize and callback reattachment with surviving closures.
+  - A real Electron smoke test with a fixture validates explicit multi-tab creation, login failure and retry, separate session IDs, background timers, close-to-tray/minimize fallback and callback reattachment with surviving closures.
   - Initial Windows login, agent retry, automatic connection and editing were validated by the user against the development HTTP instance (`http://localhost:3450`). New tab controls, exports, hosted HTTPS policies and broader Windows/macOS behaviour still require target-desktop validation.
 
 ## Intended user experience
@@ -67,7 +67,7 @@
   - Agent receives an actionable login-required status.
 - Normal operation
   - User can restore or minimize the editor at any time.
-  - Closing the window minimizes it and preserves its taskbar/dock entry; explicit Quit ends the app.
+  - Closing the window hides it to the tray where supported, or minimizes otherwise; explicit Quit ends the app.
   - Unrelated Penpot tabs retain their existing connection settings.
 
 ### Desktop session selection
@@ -122,7 +122,7 @@
   - Shell-only preload exposes narrow tab commands. Main-process handlers accept only the shell's main frame; Penpot pages keep the status-only preload.
   - Confirm closing because agent state ends; honour the editor's `beforeunload` protection before releasing the view.
   - Remove closed views, timers and resize listeners; cancel their pending creation requests and remove them from native status.
-  - Closing the last tab leaves the app open and empty; subsequent user or agent requests can create tabs. Window close still minimizes without closing tabs.
+  - Closing the last tab leaves the app open and empty; subsequent user or agent requests can create tabs. Window close hides to the tray where supported, or minimizes otherwise, without closing tabs.
   - Maintain a separate webapp instance, execution environment, connection target and readiness state for each tab.
   - Preserve inactive tabs during agent work rather than unloading them.
   - Distinguish the app's tab identity, the Penpot connection/session ID and the agent's ownership of that tab.
@@ -133,8 +133,8 @@
     - Persist the preference in `settings.json` under Electron `userData`; changes affect only subsequent launches.
     - Tray-first startup currently supports Windows/macOS when tray creation succeeds. Linux falls back to visible startup because tray construction does not prove a usable desktop tray host.
     - Restore the macOS Dock icon when revealing the window. Login and other intervention paths always reveal it.
-    - Keep minimize/close behaviour unchanged; the setting controls startup only.
-    - `DesktopSettings` owns persistence, validation and the startup support policy; see the desktop README for paths and fallback behaviour.
+    - The setting controls startup only. Close hides to the tray on supported platforms even when the preference is disabled; otherwise it minimizes. Minimize remains regular taskbar/Dock minimization.
+    - `DesktopSettings` owns persistence and validation. The shared `canHideToTray` policy governs both startup and close; see the desktop README for paths and fallback behaviour.
   - Manage tray, restore, minimize and explicit quit actions. A manual launch of an already running app restores its window without replacing the active server callback.
   - Detect page-load failures, unresponsive content and renderer crashes.
 - Persistent browser profile
@@ -349,7 +349,7 @@
   - Shape export works while minimized.
   - Background activity remains reliable over a representative idle period.
 - Lifecycle
-  - Restore/minimize and close-to-minimize preserve execution state and a discoverable taskbar/dock entry.
+  - Restore/minimize and close-to-tray (or minimize fallback) preserve execution state and access through the tray or taskbar/Dock.
   - Stopping the MCP server leaves the app usable and its execution state intact.
   - Reusing an explicitly selected surviving session preserves its tab and execution state; only an explicit new-tab request creates a tab.
   - Navigation/reload retains connection configuration.

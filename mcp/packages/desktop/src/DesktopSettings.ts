@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DesktopLogger } from "./DesktopLogger";
+import { canHideToTray } from "./policy";
 
 /** App-wide preferences stored in the Electron user-data directory. */
 export class DesktopSettings {
@@ -49,8 +50,6 @@ export class DesktopSettings {
 
     /** Effective startup visibility after checking platform support and tray creation. */
     shouldStartInTray(platform: NodeJS.Platform, trayAvailable: boolean): boolean {
-        // Linux tray construction does not establish that the desktop displays the icon.
-        // Keep the window accessible until reliable tray-host detection is available.
-        return this.startInTray && trayAvailable && (platform === "win32" || platform === "darwin");
+        return this.startInTray && canHideToTray(platform, trayAvailable);
     }
 }

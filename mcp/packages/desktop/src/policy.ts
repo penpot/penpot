@@ -1,5 +1,12 @@
 import type { PenpotHostStatus } from "@penpot/mcp-common";
 
+/** Whether the app can remain accessible through the tray while its window is hidden. */
+export function canHideToTray(platform: NodeJS.Platform, trayAvailable: boolean): boolean {
+    // Linux tray construction does not establish that the desktop displays the icon.
+    // Keep the window accessible until reliable tray-host detection is available.
+    return trayAvailable && (platform === "win32" || platform === "darwin");
+}
+
 /** Adds only the configured socket to connect-src, preserving other resource restrictions. */
 export function allowLocalSocket(policy: string, webSocketUrl: string): string {
     return policy

@@ -174,7 +174,20 @@ async function run() {
         assert.equal(exitCode, 0);
     };
     assert.equal(await page('sessionStorage.getItem("activation")'), "local");
-    const expectedHidden = trayPreference && (process.platform === "win32" || process.platform === "darwin");
+    const traySupported = process.platform === "win32" || process.platform === "darwin";
+    const expectedHidden = trayPreference && traySupported;
+    const assertClosedWindowVisibility = () => {
+        assert.equal(window.isDestroyed(), false);
+        if (traySupported) {
+            assert.equal(window.isVisible(), false);
+            if (app.dock) {
+                assert.equal(app.dock.isVisible(), false);
+            }
+        } else {
+            // Xvfb without a window manager cannot iconify; fallback must not hide the window.
+            assert.ok(window.isMinimized() || window.isVisible());
+        }
+    };
     assert.equal(window.isVisible(), !expectedHidden);
     if (expectedHidden && app.dock) {
         assert.equal(app.dock.isVisible(), false);
@@ -197,7 +210,18 @@ async function run() {
     }
     assert.equal(window.contentView.children.length, 1);
     if (trayPreference) {
-        console.log("Tray startup preference and login reveal smoke passed");
+        assert.equal(JSON.parse(readFileSync(settingsPath, "utf8")).startInTray, false);
+        assert.equal(await page("savedClosure()"), 1);
+        window.close();
+        assertClosedWindowVisibility();
+        assert.equal(await page("savedClosure()"), 2);
+        await invoke(undefined, true);
+        assert.equal(window.isVisible(), true);
+        if (app.dock) {
+            await waitFor(() => app.dock.isVisible(), "Reopening did not restore the Dock icon");
+        }
+        assert.equal(await page("savedClosure()"), 3);
+        console.log("Tray startup, login reveal and close/reopen smoke passed");
         finish(0);
         return;
     }
@@ -224,9 +248,7 @@ async function run() {
     await page('changeStatus("authenticated")');
     assert.equal(await page("savedClosure()"), 1);
     window.close();
-    assert.equal(window.isDestroyed(), false);
-    // Xvfb without a window manager cannot iconify; it must still never hide the window.
-    assert.ok(window.isMinimized() || window.isVisible());
+    assertClosedWindowVisibility();
     const ticks = await page("ticks");
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.ok((await page("ticks")) > ticks);
@@ -237,7 +259,7 @@ async function run() {
     assert.equal(appEvents.filter((event) => event === "window-shown").length, showsBeforeRestart);
     await waitFor(() => reports.some((item) => item.token === "Bearer second"), "Server reattachment failed");
     assert.equal(await page("savedClosure()"), 2);
-    assert.ok(window.isMinimized() || window.isVisible());
+    assertClosedWindowVisibility();
     assert.equal(window.contentView.children.length, 1);
     assert.equal(
         reports.some((item) => item.report.requests?.some((r: any) => r.id === "initial" && r.sessionId)),

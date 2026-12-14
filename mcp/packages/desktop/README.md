@@ -66,7 +66,7 @@ pnpm run bootstrap --desktop
   - The agent asks the user to log in and notify it when finished, then retries `desktop_open_tab`.
   - The failed request never resumes after login; the retry creates a new tab using the shared authenticated profile.
   - Login always reveals the app, including after tray-first startup. Minimize it through the window or app/tray menu when desired.
-  - Window close minimizes and keeps the taskbar/dock entry. Explicit Quit ends the app and its execution state.
+  - Window close hides to the tray on supported platforms, or minimizes otherwise, without closing tabs. Explicit Quit ends the app and its execution state.
 - `pnpm run desktop:open` opens the native app directly for diagnosis.
   - It uses `PENPOT_MCP_DESKTOP_URL` and the same persistent profile.
   - If the app is already running, a manual launch restores its existing window and preserves its server callback.
@@ -81,7 +81,8 @@ pnpm run bootstrap --desktop
   - Linux currently falls back to visible startup because Electron does not establish whether the desktop exposes a usable tray icon. Tray creation failure also falls back to visible startup.
 - **Show Penpot** in the tray reveals the editor; login and other required interactions still reveal it automatically.
   - Showing the editor restores its normal taskbar/Dock presence.
-  - The preference does not change minimize or close behaviour; closing the window still minimizes it.
+  - The preference controls startup only. Closing the window hides it to the tray on Windows/macOS when the tray is available, even with this preference disabled; otherwise it minimizes normally.
+  - Minimize retains regular taskbar/Dock minimization. Quit ends the app.
 - Preferences are app-wide and stored in `settings.json` under Electron's `userData` directory.
   - Default directory: `%APPDATA%/PenpotMcpDesktop` on Windows, `~/Library/Application Support/PenpotMcpDesktop` on macOS, and `$XDG_CONFIG_HOME/PenpotMcpDesktop` (normally `~/.config/PenpotMcpDesktop`) on Linux.
   - An explicit Electron `--user-data-dir` also relocates the settings.
@@ -101,7 +102,7 @@ pnpm run bootstrap --desktop
   - A pending `desktop_open_tab` request for that tab fails immediately with `tab_closed`.
 - Closing the last tab leaves an empty app with the **+** button available.
   - A later agent `desktop_open_tab` request can create another tab normally.
-  - Closing the window still minimizes the app; it does not close its tabs.
+  - Closing the window hides to the tray where supported, or minimizes otherwise; it does not close its tabs.
 - Application and tray Tabs menus remain available alongside the strip.
 
 ## App icons
@@ -204,7 +205,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 - The smoke test requires a graphical display, or a virtual display on Linux.
   - Starts the real Electron app with a temporary profile and a fixture implementing the public API, once for server startup and once for a fresh tool launch.
   - Checks that server reattachment preserves tabs, closures and visibility, including when all tabs have been closed.
-  - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-minimize, background timers and callback reattachment with surviving closures.
+  - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-tray/minimize fallback, background timers and callback reattachment with surviving closures.
   - Exercises the visible tab strip, selection, close cancellation, unsaved-work protection, empty-app handling and subsequent user/agent tab creation.
   - Opens a real WebSocket on a separate nondefault port to validate endpoint propagation and the connection policy.
   - Does not exercise a real Penpot login, document or rendering engine.
