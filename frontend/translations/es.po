@@ -8711,7 +8711,7 @@ msgstr "Eje Y"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.detach"
-msgstr "Separar de la ruta"
+msgstr "Separar"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.distort"
@@ -8719,7 +8719,7 @@ msgstr "Distorsionar"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.edit"
-msgstr "Editar ruta"
+msgstr "Editar"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.flip"
