@@ -2,6 +2,8 @@
 
 This is a development experiment, not a new save path. The control is the current strict save in `app.rpc.commands.files-update`, **not** full-file validation. The question is which checks could change their answer after applying the whole batch to a previously checked server state. An unchanged result is not proof of a healthy base.
 
+**[Short screen result](#results-2026-12-14):** with current evidence, ordinary leaf edits on the two large imported pages saved 72–78% of the complete RPC. No fallback cleared 10%. The next question is how much real save time qualifies, not whether another repetition can detect a smaller difference.
+
 ## What must stay equivalent
 
 - Run the real `process-changes` once per attempt, including touched changes and media collection, then `d/without-nils`. Preserve the order of the submitted changes. A later commit can fix an earlier one. Neither request IDs nor a net difference replace the change history.
@@ -91,7 +93,7 @@ In `common/src/app/common/files/validate.cljc`, `validate-file-affected!` raises
 
 Run the test command in [the experiment instructions](save-validation-experiment.md#run) from the repository root. Stop after `isolated save-validation-experiment-test`; no private export is needed. The witnesses above are in `save-validation-incremental-test`, `save-validation-equivalence`, `common-tests.files-changes-test`, `common-tests.files.validate-test` and `common-tests.files.repair-test`. They demonstrate individual dependencies, not completeness of an incremental algorithm.
 
-S6 encodes each post-edit validator fixture once. Each variant decodes it independently for the findings, strict exception, schema and optional repair observations. `independent-validator-observations-start-with-cold-objects` checks that earlier walks have not populated the next `ObjectsMap`. Compare successful schema results by value, including the type and all three fields of `TokensLib`, whose instances otherwise compare by identity. This isolation is for differential tests only; a real RPC still shares data between its stages.
+S6 encodes each post-edit validator fixture once. Each variant decodes it independently for the findings, strict exception, schema and optional repair observations. `independent-validator-observations-start-with-cold-objects` checks that earlier walks have not populated the next `ObjectsMap`. Compare successful schema results and reread data by value, including the type and all three fields of `TokensLib` and the type and both ID sets of `TokensStatus` under `:tokens-status` and `:own-tokens-status`. These types compare by identity across independent reads, which caused an A/A mismatch on `s2-opacity` before the first measurement. `independent-token-status-reads-compare-by-type-and-active-ids` reproduces it without the export. This isolation is for differential tests only; a real RPC still shares data between its stages.
 
 The negative controls distinguish missing data from altered diagnostics: `comparator-detects-an-omitted-plugin-write-despite-identical-validation` changes only the applied writes, `comparator-detects-altered-repair-arguments` changes only the findings, and `comparator-detects-an-altered-stored-shape-despite-an-identical-response` changes only the read-back state. An equal response or equal error count is insufficient.
 
@@ -215,3 +217,166 @@ The work tests count `get-child-id` calls **only in the relation check**, separa
 The four endpoint vectors cost `4w + 2` ID reads. Each upward walk reads `d + 4` IDs. The decoded shapes are the rectangle, both groups, the intermediate groups, the frame and the root. Wider groups still cost more ID work. These counts do not establish a time saving. The closed-cycle test calls only the selector: the processor and ordinary traversal can recurse through child links without a cycle bound, so it makes no equivalence claim for that input.
 
 Deletion stays outside the proof. In the copy fixture, deleting the main head leaves an incoming copy reference and the control rejects it with `:ref-shape-not-found`. Deleting only its child leaves a non-head copy with a dangling `:shape-ref` but no `:component-file`. `check-component-ref` checks `library-exists?` on that shape; the control accepts this edit. The experiment preserves both outcomes rather than imposing a new rule.
+
+## Six-arm protocol
+
+`incremental-aa original` runs the original at all six logical positions. `incremental b` runs `original`, `b`, `incremental-ref`, `incremental-both`, `b-incremental-ref` and `b-incremental-both`. A combined arm uses B on the ordinary path. The experiment does not use assumed evidence. Historical `aa`, `b` and `d` schedules and reports remain separate.
+
+### Differential checks
+
+The isolated test entry point is `save-validation-experiment-test`. S6 compares independent files for the same ordered commits and checks the complete response, revision contents, reread state, media, fragments, replay and unmodified history. Four deterministic sequences in `save-validation-equivalence` each run against all six arms. Each RPC gets fresh hooks and only its own arm's last committed evidence. The tests check that hits actually bypass the intended checks, and compare ordered internal failures, repeated details, schema paths, exceptions and repair arguments before the RPC removes private fields.
+
+| Seed | Sequence |
+| --- | --- |
+| 1201 | Add groups, acquire, invalidate resolved token values with opacity, rename two leaves, move out and back |
+| 1202 | Add objects, reacquire, edit, overwrite an attribute twice, write plugin data, delete and invalidate again |
+| 1203 | Roll back a hit, retry, reject malformed data and repeated missing children, accept a later correction, keep a valid prefix and recover |
+| 1204 | Replace the page at the same revision, repair before the edit, reacquire and reject unrecoverable damage |
+
+In `verify`, independently reread the server base, apply the same changes and run both ordinary validators. Compare the persisted page by value, other page pointers by ID, component data and the rest of the file by value, and both stored redo formats. Fix the clock at the same millisecond for the paired applications only in this phase. Neither `diagnose` nor `measure` runs this comparison. `diagnose` counts shape decodes by stage, loads and distinct owner/fragment pairs, detector entries, writes, local checks and child ID reads. Check reference traces across ordinary traversals within a scenario. Keep identifiers and import logs private.
+
+### Inputs and schedule
+
+- Freeze the export checksum, populations and [original traversal targets](save-validation-experiment.md#run). S1 and S2 use one ordinary leaf with current, absent (`-new`) or superseded (`-stale`) evidence. S3 changes all 636 rectangles. S4 uses four ordinary leaves in one commit (`s4-one`) or four (`s4-four`). S5 edits a copy. S3 and S5 must return `:ineligible`; four commits must return `:batch`. None counts as a hit.
+- `s1-opacity` and `s2-opacity` use the same private leaves as S1 and S2. Set opacity to 0.75 and back to 0.25 before timing so any initial token reset is outside the pair. `s1-move` and `s2-move` use **separate synthetic files**, not the export. Match the page populations of 22,879 and 15,955, with a frame, two groups of 128 stationary rectangles each and a rectangle that moves from the end of one list to the end of the other. Put remaining objects in unrelated groups of up to 128 rectangles. Do not infer the cost of a transfer on a mixed page from these files.
+- Start each block with S3 and S2 baseline saves. For each scenario that can issue evidence, prepare the changed and baseline values with two strict saves before its first position in every round. After each sample, reset with a strict save, never carrying the measured arm's evidence to its successor. For `-stale`, pass the previous setup or reset proof rather than the current one; a real write separates the proof and the measured base. For `-new`, pass none. The ineligible and batch controls need no proof. Reread each edited target and check the complete reset against its pre-save digest, including token state and both parent lists.
+- Rotate scenarios. The order `[0 1 5 2 4 3]` shifted by seed and round balances positions and immediate predecessors twice in 12 measured rounds per JVM. Use 3 warmup rounds, then 12 measured rounds in each of three fresh JVMs with separate PostgreSQL 18 and Valkey instances. Each arm has 36 observations per scenario. Manifest checks bind the series to code hashes, targets, flags, JVM, machine and resource limits.
+- `:rpc-ms` measures `th/command!` through the save response. Resource counters bracket the probe and include its setup and result checks. The `:selector` stage includes the detector, base evidence lookup, relation checks and any local schema check. `:evidence` includes both the base lookup and renewal when applicable. `:acquisition` times the extra page certificate check, not the whole first save. The `-new` cells include both ordinary validations. `:persist` times `persist-file!`, not the entire transaction. Do not add overlapping stages.
+
+### Reproduce the long protocol
+
+Run one phase at a time from the repository root after the isolated tests. Inspect each phase and its exit status before continuing. Use a fresh output directory and the same code throughout. Each `measure` invocation must finish before the next starts.
+
+```sh
+set -eu
+fixture="$HOME/workdir/penpot/bigfile.penpot"
+candidate=incremental-aa
+previous=original
+out="$(mktemp -d /tmp/opencode/p7-incremental-aa-XXXXXX)"
+run_case() {
+  ./scripts/run-isolated run --version 18 -- \
+    env PENPOT_FLAGS="${PENPOT_FLAGS:+$PENPOT_FLAGS }enable-backend-asserts" \
+    clojure -M:dev -m save-validation-experiment "$fixture" "$candidate" "$previous" \
+    "$1" "$2" "$out/$1-$2" > "$out/$1-$2.log" 2>&1
+}
+run_case verify 1201
+run_case diagnose 1201
+for seed in 1201 1202 1203; do run_case measure "$seed"; done
+(cd backend && clojure -M:dev -m save-validation-report "$out" > "$out/report.log")
+```
+
+For each scenario take the maximum of 1% and the absolute endpoints of all five A/A intervals against the first logical control. Stop and investigate if the S1 or S2 margin exceeds 3%. The comparison requires the complete compatible A/A report and records its SHA-256. After accepting calibration, set the following in the same shell and repeat the `run_case` and report commands above.
+
+```sh
+export PENPOT_INCREMENTAL_CALIBRATION="$out/report.edn"
+candidate=incremental
+previous=b
+out="$(mktemp -d /tmp/opencode/p7-incremental-XXXXXX)"
+```
+
+`report.edn` pairs by scenario, JVM seed and round. A positive difference means a saving. Use the median of paired percentage gains, not the difference of medians. The 95% percentile interval resamples JVMs, then rounds within each JVM, 10,000 times with seed 1201. Require the lower endpoint to exceed the frozen margin and all JVMs to agree on a gain. Investigate p95, CPU, allocations and GC regressions above 5% in at least two JVMs. Estimate the break-even hit rate and the number of hits to recover acquisition from **mean** savings and losses in milliseconds. Do not assume a traffic mix. If a decision depends on noise, use at most one repetition with seeds 1204–1206, then pass `repeat` and `combined` separately as the second argument to `save-validation-report`. Preserve the first report.
+
+### Calibration and equivalence results before the interruption
+
+The isolated run used PostgreSQL 18.7, Java 27.0.1.1, 16 available processors, a 16,282,288,128-byte maximum heap and blob version 4. The A/A series had 3,024 measured saves. S1 and S2 cleared the calibration gate at 2.7671% and 2.6724%. Regenerating `report.edn` from the five blocks in a second directory gave identical bytes (SHA-256 `0e04d40925fc0dee6faa3ff4ab040be62aed0c895ff916f31fd4150286be10f9`). The long protocol requires the full precision of all 14 margins, not the rounded values below.
+
+A restart interrupted the third comparison JVM after the first two each completed 1,008 timed saves. The temporary directory did not survive. No comparison timings from that series enter the decision. The figures below describe the completed diagnostic runs, not latency estimates. The short screen uses a separate manifest and does not reconstruct a calibration from these figures.
+
+Both `verify` runs passed 158 tests with 7,288 assertions each. In each run, all 84 scenario/arm pairs matched the independent ordinary result and persisted redo. The comparison exercised 14 `:ref` and 14 `:both` hits, 8 acquisitions, 8 stale proofs, 8 ineligible edits, 4 batches and 28 controls. `diagnose` observed the same paths. No measured gain can establish equivalence beyond these inputs and the separate small fixtures.
+
+Each entry below is **shape decodes / fragment loads** for one diagnostic RPC. All loads were distinct by owner and fragment. B and the original had the same counts, as did each incremental arm with and without B. The mode columns include the actual ordinary work on a miss.
+
+| Scenario | A/A margin | Control | `:ref` mode | `:both` mode | Path or reason |
+| --- | ---: | ---: | ---: | ---: | --- |
+| S1 | 2.77% | 24,616 / 19 | 22,879 / 2 | 4 / 1 | Local |
+| S2 | 2.67% | 16,089 / 6 | 15,955 / 2 | 7 / 1 | Local |
+| S1 opacity | 4.07% | 24,616 / 19 | 22,879 / 2 | 4 / 1 | Local |
+| S2 opacity | 2.09% | 16,089 / 6 | 15,955 / 2 | 7 / 1 | Local |
+| S4 one | 3.32% | 24,616 / 19 | 22,882 / 2 | 23 / 1 | Local |
+| S1 move (synthetic) | 1.75% | 22,879 / 1 | 22,879 / 1 | 5 / 1 | Transfer |
+| S2 move (synthetic) | 2.84% | 15,955 / 1 | 15,955 / 1 | 5 / 1 | Transfer |
+| S1 new | 2.89% | 24,616 / 19 | 24,616 / 19 | 24,616 / 19 | `:new` |
+| S2 new | 2.55% | 16,089 / 6 | 16,089 / 6 | 16,089 / 6 | `:new` |
+| S1 stale | 3.87% | 24,616 / 19 | 24,616 / 19 | 24,616 / 19 | `:stale` |
+| S2 stale | 3.49% | 16,089 / 6 | 16,089 / 6 | 16,089 / 6 | `:stale` |
+| S3 | 3.21% | 24,616 / 19 | 24,616 / 19 | 24,616 / 19 | `:ineligible` |
+| S4 four | 3.24% | 24,616 / 19 | 24,616 / 19 | 24,616 / 19 | `:batch` |
+| S5 | 2.22% | 24,616 / 19 | 24,616 / 19 | 24,616 / 19 | `:ineligible` |
+
+On S1 and S2 hits, `:ref` shifted 22,875 and 15,948 decodes to schema validation. `:both` checked the one final shape already read during application. S4 one decoded 20 shapes during application and three in the detector, then checked four final shapes. S4 four still preloaded 22,879 shapes and decoded another 1,737 during ordinary referential validation. The detector inspected 45,758 or 31,910 serialized entries on hits and on `:new` and `:stale`, but did not run on S3, S4 four or S5.
+
+Each synthetic transfer changed one parent ID and two child vectors. The relation check read 872 and 764 child IDs respectively, including walks through the shared frame. `:both` checked three final shapes. All five decodes happened during application. Unlike the private pages, both controls already loaded just one fragment: a reduction in fragment loads cannot explain any transfer speedup.
+
+## Short screen: is the saving obvious?
+
+Compare `original` directly with `incremental-both` in one JVM. Keep both strict checks, the same targets, the same proof preparation, the expected-path assertions and all reset checks. After the two initial saves there are no warmup rounds. Run two pairs per scenario, candidate first then control first with seed 1201. This takes 56 timed saves, 44 setup saves and 56 resets in addition to the two initial saves. No B, assumed evidence, A/A calibration, bootstrap or extra repetitions. The six-arm report rejects a `screen` manifest.
+
+Only count a benefit if **both** pairs save at least 10% of the whole RPC against their own control. A faster validation stage alone does not qualify. Two pairs can expose a large effect; they cannot estimate tail latency, rule out small losses, or tell us how often a live save would qualify.
+
+Run from the repository root. Keep logs private. `samples.edn` contains one flushed row per save; use only `:measure` rows from a successful process for the comparison.
+
+```sh
+set -eu
+umask 077
+mkdir -p .ci-logs
+out="$(mktemp -d "$PWD/.ci-logs/incremental-screen-XXXXXX")"
+./scripts/run-isolated run --version 18 -- \
+  env PENPOT_FLAGS="${PENPOT_FLAGS:+$PENPOT_FLAGS }enable-backend-asserts" \
+  clojure -M:dev -m save-validation-experiment "$HOME/workdir/penpot/bigfile.penpot" \
+  screen original measure 1201 "$out/measure-1201" > "$out/measure-1201.log" 2>&1
+bb -e '(let [rows (map read-string (str/split-lines (slurp *in*)))
+             pairs (group-by (juxt :scenario :round) (filter #(= :measure (:phase %)) rows))]
+         (assert (= 28 (count pairs)))
+         (doseq [[k pair] (sort pairs)]
+           (let [{a :original b :incremental-both} (group-by :variant pair)
+                 x (:rpc-ms (first a)) y (:rpc-ms (first b))]
+             (assert (= 1 (count a) (count b)))
+             (prn k (:path (first b)) x y (* 100 (- 1 (/ y x)))))))' < "$out/measure-1201/samples.edn"
+```
+
+### Results (2026-12-14)
+
+The run took 3 min 38 s including startup, import and preparation. All 158 saves succeeded. The two initial control RPCs took 10,017 ms (S3, including 6,201 ms in persistence) and 771 ms (S2). Do not count them as paired observations. Among the 28 timed candidate RPCs, 14 used both incremental checks, four acquired evidence, four replaced obsolete evidence, four were ineligible and two had multiple commits. The export checksum, machine fingerprint, PostgreSQL, Java and heap limit matched the earlier diagnostic runs.
+
+Times are whole RPC milliseconds, always written as control → candidate regardless of execution order. Gains use unrounded times. Negative values are slowdowns.
+
+| Scenario | Candidate first | Gain | Control first | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| S1 rename | 1,239 → 298 | 75.9% | 1,168 → 263 | 77.5% |
+| S2 rename | 631 → 173 | 72.6% | 573 → 153 | 73.3% |
+| S1 opacity | 1,167 → 290 | 75.1% | 1,201 → 276 | 77.0% |
+| S2 opacity | 640 → 180 | 72.0% | 579 → 153 | 73.7% |
+| S4 one | 1,288 → 291 | 77.4% | 1,204 → 264 | 78.1% |
+| S1 move (synthetic) | 505 → 104 | 79.5% | 442 → 82 | 81.5% |
+| S2 move (synthetic) | 342 → 65 | 81.1% | 316 → 56 | 82.2% |
+| S1 new | 1,288 → 1,267 | 1.7% | 1,204 → 1,217 | −1.1% |
+| S2 new | 649 → 622 | 4.1% | 580 → 583 | −0.6% |
+| S1 stale | 1,233 → 1,274 | −3.4% | 1,152 → 1,225 | −6.3% |
+| S2 stale | 637 → 630 | 1.0% | 577 → 579 | −0.4% |
+| S3 | 1,283 → 1,317 | −2.6% | 1,226 → 1,197 | 2.3% |
+| S4 four | 1,297 → 1,317 | −1.6% | 1,258 → 1,213 | 3.6% |
+| S5 | 1,248 → 1,287 | −3.2% | 1,207 → 1,228 | −1.8% |
+
+### Where the time went
+
+The ordinary referential and schema checks together took 77.4% of the mean S1 rename RPC and 73.5% of S2 in this run. These shares are specific to these pages, not a reproduction of a different workload's 63% share. On hits `:selector` replaces the ordinary checks. It includes the detector, the first evidence lookup and local schema validation. Renewal is inside the RPC but outside the selector. The evidence column includes both calls, so do not add it to the selector.
+
+| Mean per hit (ms) | Control referential + schema | Selector | Detector | Evidence | Apply (candidate) | Persist (candidate) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S1 rename | 790.9 + 140.4 | 8.3 | 6.9 | 2.3 | 81.3 | 180.7 |
+| S2 rename | 308.7 + 133.7 | 5.2 | 4.1 | 2.0 | 44.7 | 103.7 |
+| S1 opacity | 758.8 + 167.8 | 7.9 | 6.9 | 1.6 | 80.8 | 186.9 |
+| S2 opacity | 312.2 + 133.1 | 6.6 | 4.9 | 2.3 | 46.0 | 102.6 |
+| S4 one | 778.6 + 198.4 | 8.3 | 7.3 | 1.6 | 82.7 | 178.2 |
+| S1 move (synthetic) | 287.7 + 100.2 | 5.9 | 4.7 | 1.6 | 27.0 | 55.2 |
+| S2 move (synthetic) | 196.6 + 75.1 | 3.2 | 2.1 | 1.4 | 18.3 | 34.7 |
+
+For renames the mean thread CPU time fell from 1,144 to 255 ms on S1 and from 584 to 149 ms on S2. Thread allocations fell from 2,819 to 559 MB and from 1,329 to 366 MB respectively (decimal MB, not retained heap). The detector still scans every serialized entry, but that cost is small next to decoding and validating intact shapes here. Application and persistence now account for most of the time. With four commits, preloading alone still took 460 ms on average in the candidate.
+
+### Decision and limits
+
+- **Keep the combined local check for further work** on renames, opacity and independent renames in a single commit. All five imported hit scenarios cleared 10% in both orders. Do not pursue the referential-only mode as a way to avoid decoding the page: its ordinary schema still reads the intact shapes. The short screen did not time B or rank the modes against one another.
+- **Restrict moves to the synthetic conclusion.** The bounded check cleared 10% in both orders on ordinary pages. The two imported pages contain component references and do not qualify. Do not extrapolate those movement timings to them.
+- **Keep ordinary validation** for unknown or stale bases, copies, unsupported effects and multiple commits. None showed an obvious speedup. S1 stale lost 57 ms on average, mostly in the ordinary schema stage, versus a mean hit saving of 923 ms. One hit more than covers that observed loss. S2 saved 439 ms per hit and showed no consistent stale penalty. Initial acquisition showed no consistent penalty on either page.
+- **Measure coverage before integration.** As an illustration, mix only renames with current evidence and renames with stale evidence on the same page. For hit fraction `p`, mean saving is `p × hit saving + (1 − p) × stale saving`. Compare that with 10% of the same weighted control time. Using the two-pair means gives about 18% hits on S1 and 13% on S2 to save 10% overall in that narrow mix. These are not live hit rates or precise thresholds. Other edits, page sizes and access patterns can change both the costs and the mix.
+- **No production guarantee.** This experiment assumes sequential writers, immutable local fragments and no linked libraries. It does not prove that evidence survives other writers, migration, restoration, concurrent saves or unavailable dependencies. A product design would need stable dependency identities and invalidation across all writers, a portable alternative to private JVM map internals, and a way to keep the rule matrix in sync with both validators. No application path or deployment changed.

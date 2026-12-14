@@ -8,6 +8,9 @@
   (:require
    [app.common.files.validate :as val]
    [app.common.uuid :as uuid]
+   [backend-tests.helpers :as th]
+   [clojure.edn :as edn]
+   [clojure.string :as str]
    [clojure.test :as t]
    [save-validation-b :as b]
    [save-validation-experiment :as exp]))
@@ -37,6 +40,99 @@
     (t/is (= 1200 (count rows)))
     (t/is (= #{12} (set (vals (frequencies (map (juxt :variant :scenario) rows))))))
     (t/is (= #{1 2} (set (vals (frequencies (map (juxt :variant :position :scenario) rows))))))))
+
+(t/deftest incremental-calibration-and-comparison-have-identical-logical-schedules
+  (let [opts (exp/parse-options ["fixture" "incremental-aa" "original" "measure" "1201" "unused-inc-aa"])
+        rows (exp/schedule 1201 :measure 12 (:candidate opts))]
+    (t/is (= :incremental-v3 (:variant-id opts)))
+    (t/is (= 1008 (count rows)))
+    (t/is (= rows (exp/schedule 1201 :measure 12 :incremental)))
+    (t/is (= #{2} (set (vals (frequencies (map (juxt :variant :position :scenario) rows))))))))
+
+(t/deftest an-incremental-comparison-needs-the-b-control
+  (t/is (thrown? Exception (exp/parse-options ["fixture" "incremental" "original" "measure" "1201" "unused"]))))
+
+(t/deftest short-screen-compares-both-orders-without-warmup
+  (let [opts  (exp/parse-options ["fixture" "screen" "original" "measure" "1201" "unused-screen"])
+        rows  (#'exp/series-rows 1201 :measure (:candidate opts))
+        pairs (group-by :scenario (drop 2 rows))]
+    (t/is (= :incremental-v3 (:variant-id opts)))
+    (t/is (= {:initial 2 :measure 56} (frequencies (map :phase rows))))
+    (t/is (= 14 (count pairs)))
+    (t/is (every? #(= [:incremental-both :original :original :incremental-both] (mapv :variant %))
+                  (vals pairs)))))
+
+(t/deftest calibration-fingerprints-the-running-machine-and-application
+  (let [options  {:candidate :incremental-aa}
+        capture  #(#'exp/incremental-manifest options {})
+        manifest (capture)]
+    (t/is (re-matches #"[0-9a-f]{64}" (:machine manifest)))
+    (t/is (re-matches #"[0-9a-f]{64}" (:application manifest)))
+    (t/is (= manifest (capture)))))
+
+(t/deftest incremental-opacity-keeps-the-target-and-changes-only-the-setter
+  (let [target {:ids [(uuid/next)] :page-id (uuid/next)}
+        change (-> (exp/commits target :s1-opacity 0.75 6) first :changes first)]
+    (t/is (= {:type :mod-obj :id (first (:ids target)) :page-id (:page-id target)
+              :operations [{:type :set :attr :opacity :val 0.75}]}
+             change))))
+
+(defn- move-sample
+  [candidate phase variant]
+  (let [profile       (th/create-profile* (uuid/next) {:is-active true})
+        [head target] (#'exp/create-move-case profile 64)
+        writer        (java.io.StringWriter.)
+        row           {:phase phase :scenario :s1-move :position 0 :variant variant :round 0}
+        saved         (#'exp/run-cell writer head target candidate row)
+        rows          (mapv edn/read-string (str/split-lines (str writer)))]
+    (t/is (= [:setup :setup phase :reset] (mapv :phase rows)))
+    (t/is (= (+ 4 (:revn head)) (:revn saved)))
+    (nth rows 2)))
+
+(t/deftest short-screen-checks-the-real-path
+  (t/is (= :both (:path (move-sample :screen :measure :incremental-both)))))
+
+(t/deftest diagnostic-move-counts-real-work-and-no-ordinary-walk
+  (let [{:keys [path work stages]} (move-sample :incremental :diagnose :b-incremental-both)]
+    (t/is (= :both path))
+    (t/is (= #{:transfer :final-shapes} (:rules work)))
+    (t/is (= 128 (:inspected work)))
+    (t/is (= 3 (:candidates work) (:modified work) (:checked work)))
+    (t/is (pos? (:child-ids work)))
+    (t/is (= 5 (reduce + (vals (:decodes work)))))
+    (t/is (nil? (:sets work)))
+    (t/is (= 1 (:loads work) (:distinct-loads work)))
+    (t/is (every? #(pos? (get stages %)) [:selector :detector :evidence :schema :relations]))))
+
+(t/deftest calibration-always-runs-the-original-even-in-a-combined-position
+  (let [{:keys [path work stages]} (move-sample :incremental-aa :diagnose :b-incremental-both)]
+    (t/is (nil? path))
+    (t/is (pos? (:sets work)))
+    (t/is (pos? (:referential stages)))
+    (t/is (zero? (:selector stages)))
+    (t/is (nil? (:inspected work)))))
+
+(t/deftest verify-checks-the-persisted-transfer-against-an-independent-ordinary-result
+  (t/is (= :ref (:path (move-sample :incremental :verify :incremental-ref)))))
+
+(t/deftest measurement-does-not-run-the-diagnostic-counters
+  (let [{:keys [work path]} (move-sample :incremental :measure :incremental-both)]
+    (t/is (= :both path))
+    (t/is (not-any? work [:decodes :inspected :child-ids :loads]))))
+
+(t/deftest incremental-cells-reacquire-after-a-real-write-and-restore-opacity
+  (let [profile       (th/create-profile* (uuid/next) {:is-active true})
+        [head target] (#'exp/create-move-case profile 64)
+        target        (dissoc target :parents)
+        writer        (java.io.StringWriter.)
+        run           (fn [head scenario]
+                        (#'exp/run-cell writer head target :incremental
+                                        {:phase :verify :scenario scenario :position 0
+                                         :variant :incremental-both :round 0}))
+        saved         (-> head (run :s1-new) (run :s1-stale) (run :s1-opacity))
+        rows          (map edn/read-string (str/split-lines (str writer)))]
+    (t/is (= (+ 12 (:revn head)) (:revn saved)))
+    (t/is (= [:new :stale :both] (mapv :path (filter #(= :verify (:phase %)) rows))))))
 
 (t/deftest same-changes-with-different-commit-boundaries
   (let [target {:ids [1 2 3 4] :page-id 5}

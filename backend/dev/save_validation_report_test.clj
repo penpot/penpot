@@ -8,11 +8,14 @@
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [save-validation-report :as report])
   (:import
    java.nio.file.attribute.FileAttribute
-   java.nio.file.Files))
+   java.nio.file.Files
+   java.security.MessageDigest
+   java.util.HexFormat))
 
 (deftest summary-uses-upper-rank-for-p95-and-keeps-outliers
   (is (= {:n 36 :min 1 :q1 9.5 :p50 18.5 :q3 27.5 :iqr 18.0 :p95 35 :max 999}
@@ -61,12 +64,53 @@
         [lo hi] (report/bootstrap-ci 1201 groups)]
     (is (< lo 5.5 hi))))
 
+(def ^:private incremental-cases
+  [:s1 :s2 :s3 :s4-one :s4-four :s5 :s1-new :s2-new :s1-stale :s2-stale
+   :s1-opacity :s2-opacity :s1-move :s2-move])
+
+(def ^:private incremental-arms
+  #{:original :b :incremental-ref :incremental-both :b-incremental-ref :b-incremental-both})
+
+(deftest incremental-schedules-balance-positions-and-predecessors
+  (let [rounds (mapv #(report/arm-order :incremental 1201 %) (range 12))
+        slots  (frequencies (mapcat #(map-indexed vector %) rounds))
+        pairs  (frequencies (mapcat #(partition 2 1 %) rounds))]
+    (is (true? (report/incremental? :incremental)))
+    (is (true? (report/incremental? :incremental-aa)))
+    (is (false? (report/incremental? :d)))
+    (is (= incremental-cases (report/cases :incremental) (report/cases :incremental-aa)))
+    (is (= rounds (mapv #(report/arm-order :incremental-aa 1201 %) (range 12))))
+    (is (= incremental-arms (set (first rounds))))
+    (is (= {2 36} (frequencies (vals slots))))
+    (is (= {2 30} (frequencies (vals pairs))))))
+
+(deftest incremental-paths-are-specific-to-the-protocol
+  (is (= [:s1 :s2 :s1 :s2] (mapv report/base-case (take-last 4 incremental-cases))))
+  (is (= :batch (report/expected-path :guarded-ref :s4-one)))
+  (is (= :ref (report/expected-path nil :guarded-ref :s1)))
+  (is (= [:both :both :ineligible :both :batch :ineligible :new :new :stale :stale
+          :both :both :both :both]
+         (mapv #(report/expected-path :incremental :b-incremental-both %) incremental-cases)))
+  (is (= :ref (report/expected-path :incremental :incremental-ref :s1-move)))
+  (is (nil? (report/expected-path :incremental :b :s1)))
+  (is (every? nil? (for [arm incremental-arms
+                         scenario incremental-cases]
+                     (report/expected-path :incremental-aa arm scenario)))))
+
+(defn- calibration-time
+  [arm scenario]
+  (cond
+    (and (= arm :b-incremental-both) (= scenario :s1)) 102.3456789
+    (and (= arm :incremental-ref) (= scenario :s1-new)) 96.0
+    :else 100.0))
+
 (defn- samples
   [phase seed candidate]
   (vec
    (for [scenario (report/cases candidate)
          round    (range (case phase :measure 12 :warmup 3 1))
-         [position arm] (map-indexed vector (report/arm-order candidate seed round))]
+         [position arm] (map-indexed vector (report/arm-order candidate seed round))
+         :let [path (report/expected-path candidate arm scenario)]]
      {:phase phase
       :seed seed
       :run (str (name phase) "-" seed)
@@ -75,18 +119,25 @@
       :scenario scenario
       :signature (name scenario)
       :variant arm
-      :path (report/expected-path arm scenario)
+      :path path
+      :fallback-reason (when-not (#{:both :ref} path) path)
       :outcome :accepted
       :rpc-ms (cond
                 (= phase :diagnose) 9999.0
+                (= candidate :incremental-aa) (calibration-time arm scenario)
                 (= arm :original) 100.0
+                (= arm :b-incremental-both) 72.0
+                (= arm :incremental-ref) 80.0
                 (= arm :b-guarded-ref) 72.0
                 (= arm :guarded-ref) 80.0
                 (#{:s1 :s4-one} scenario) 90.0
                 (= scenario :s2) ({1201 80.0 1202 100.0 1203 110.0} seed 100.0)
                 (#{:s4-four :s5} scenario) 110.0
                 :else 100.0)
-      :stages {:referential 40.0 :schema 20.0 :apply 10.0 :persist 15.0}
+      :stages (cond-> {:referential 40.0 :schema 20.0 :apply 10.0 :persist 15.0}
+                (report/incremental? candidate)
+                (merge {:evidence 0.0 :acquisition 0.0 :selector 0.0 :relations 0.0
+                        :detector 0.0 :preload 0.0 :repair 0.0}))
       :work (if (= phase :diagnose)
               {:decodes (if (= arm :original) 0 3)}
               {:allocated-bytes (if (= arm :original) 100 110)
@@ -196,11 +247,16 @@
     (spit (io/file dir run "manifest.edn") (pr-str (merge manifest options)))
     (with-open [writer (io/writer file)]
       (binding [*out* writer]
-        (prn {:phase :initial :scenario :s3 :run run :seed seed :outcome :accepted})
-        (prn {:phase :initial :scenario :s2 :run run :seed seed :outcome :accepted})
+        (prn {:phase :initial :scenario :s3 :signature "s3" :run run :seed seed :outcome :accepted})
+        (prn {:phase :initial :scenario :s2 :signature "s2" :run run :seed seed :outcome :accepted})
         (doseq [row (concat warmups (reverse rows))]
+          (when (and (report/incremental? candidate) (zero? (:position row))
+                     (not (#{:s3 :s4-four :s5} (:scenario row))))
+            (let [setup (assoc row :phase :setup :for-phase (:phase row))]
+              (prn (assoc setup :step 0))
+              (prn (assoc setup :step 1))))
           (prn row)
-          (prn (assoc row :phase :reset :rpc-ms 9999.0)))))))
+          (prn (assoc row :phase :reset :for-phase (:phase row) :rpc-ms 9999.0)))))))
 
 (defn- with-samples
   ([f] (with-samples {} f))
@@ -305,6 +361,159 @@
 
 (deftest b-rejects-a-margin-below-the-calibration-floor
   (invalid-options (assoc-in b-options [:margins :s1] 0.5)))
+
+(def ^:private calibration-options
+  (merge {:candidate :incremental-aa :previous :original :variant-id :incremental-v3
+          :flags [:file-schema-validation :file-validation]
+          :targets (zipmap incremental-cases (map name incremental-cases))}
+         (zipmap [:heads :leaf :report :incremental :delta :relations :equivalence :machine :application]
+                 (repeat (apply str (repeat 64 "c"))))))
+
+(def ^:private incremental-options
+  (assoc calibration-options :candidate :incremental :previous :b))
+
+(deftest incremental-measurements-require-calibration
+  (invalid-options incremental-options))
+
+(deftest incremental-calibration-requires-all-source-hashes
+  (invalid-options (dissoc calibration-options :delta)))
+
+(deftest incremental-calibration-needs-every-strict-preparation
+  (with-samples calibration-options
+    (fn [dir]
+      (let [file (io/file dir "measure-1201" "samples.edn")]
+        (spit file (str/replace-first (slurp file) ":step 1" ":step 0"))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"setup" (report/-main dir)))))))
+
+(deftest incremental-calibration-cannot-mix-in-real-hits
+  (let [rows (samples :verify 1201 :incremental-aa)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid sample"
+                          (report/validate-series :incremental-aa
+                                                  {[:verify 1201] (assoc-in rows [0 :path] :ref)})))))
+
+(deftest incorrect-fallback-reason-invalidates-incremental-comparison
+  (let [rows (samples :verify 1201 :incremental)
+        pos  (first (keep-indexed #(when (= :ineligible (:path %2)) %1) rows))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid sample"
+                          (report/validate-series :incremental
+                                                  {[:verify 1201] (assoc-in rows [pos :fallback-reason] :batch)})))))
+
+(deftest missing-detector-time-invalidates-incremental-calibration
+  (let [rows (samples :verify 1201 :incremental-aa)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid sample"
+                          (report/validate-series :incremental-aa
+                                                  {[:verify 1201] (update-in rows [0 :stages] dissoc :detector)})))))
+
+(deftest incremental-signatures-must-match-targets-even-across-identical-runs
+  (with-samples (assoc-in calibration-options [:targets :s2-move] "different")
+    (fn [dir]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"signature" (report/-main dir))))))
+
+(deftest warmup-signatures-are-not-exempt
+  (with-samples calibration-options
+    (fn [dir]
+      (let [file (io/file dir "measure-1201" "samples.edn")]
+        (spit file (str/replace-first (slurp file) ":signature \"s1\"" ":signature \"other\""))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"signature" (report/-main dir)))))))
+
+;; Generate the full six-position calibration once. Each consumer gets a
+;; separate file so corrupting one report cannot affect another test.
+(def ^:private aa-report
+  (delay
+    (with-samples calibration-options
+      (fn [dir]
+        (edn/read-string (with-out-str (report/-main dir)))))))
+
+(defn- with-calibration
+  [result f]
+  (let [file (java.io.File/createTempFile "incremental-aa-" ".edn")]
+    (try
+      (spit file (pr-str result))
+      (f file)
+      (finally
+        (io/delete-file file)))))
+
+(defn- get-manifest
+  [dir]
+  (edn/read-string (slurp (io/file dir "verify-1201" "manifest.edn"))))
+
+(defn- read-calibration
+  [file options]
+  (report/calibration file (merge (:settings @aa-report) options)))
+
+(deftest calibration-uses-the-worst-of-five-pairs-at-full-precision
+  (with-calibration @aa-report
+    (fn [file]
+      (let [opts   (read-calibration file incremental-options)
+            digest (MessageDigest/getInstance "SHA-256")]
+        (is (= 5 (count (:comparisons @aa-report))))
+        (is (= [] (:recalibrate @aa-report)))
+        (is (= (.formatHex (HexFormat/of) (.digest digest (Files/readAllBytes (.toPath file))))
+               (:calibration opts)))
+        (is (= (:margins @aa-report) (:margins opts)))
+        (is (= (- 102.3456789 100.0) (get-in opts [:margins :s1])))
+        (is (= 4.0 (get-in opts [:margins :s1-new])))
+        (is (= 1.0 (get-in opts [:margins :s2])))))))
+
+(deftest calibration-rejects-an-incomplete-comparison
+  (with-calibration (update-in @aa-report [:comparisons [:original :b]] dissoc :s5)
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo (read-calibration file incremental-options))))))
+
+(deftest calibration-rejects-a-missing-process
+  (with-calibration (update-in @aa-report [:comparisons [:original :b] :s4-one :rpc-ms :by-seed] dissoc 1203)
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo (read-calibration file incremental-options))))))
+
+(deftest calibration-rejects-intervals-inconsistent-with-the-margin
+  (with-calibration (assoc-in @aa-report [:comparisons [:original :b] :s4-one :rpc-ms :ci95-pct] [-5.0 1.0])
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo (read-calibration file incremental-options))))))
+
+(deftest calibration-rejects-rewritten-margins
+  (with-calibration (assoc-in @aa-report [:margins :s1] 1.0)
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo (read-calibration file incremental-options))))))
+
+(deftest calibration-rejects-a-noisy-primary-scenario
+  (with-calibration (assoc @aa-report :recalibrate [:s1])
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo (read-calibration file incremental-options))))))
+
+(deftest calibration-rejects-different-targets
+  (with-calibration @aa-report
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (read-calibration file (assoc-in incremental-options [:targets :s1-opacity] "other")))))))
+
+(deftest calibration-rejects-a-different-machine
+  (with-calibration @aa-report
+    (fn [file]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (read-calibration file (assoc incremental-options :machine (apply str (repeat 64 "d")))))))))
+
+(deftest incremental-report-pairs-controls-and-freezes-each-scenario-separately
+  (with-calibration @aa-report
+    (fn [file]
+      (let [opts (read-calibration file incremental-options)]
+        (with-samples (merge incremental-options opts)
+          (fn [dir]
+            (let [result (edn/read-string (with-out-str (report/-main dir)))
+                  cells  (:comparisons result)
+                  both   (cells [:b :b-incremental-both])]
+              (is (= opts (report/calibration file (get-manifest dir))))
+              (is (= opts (select-keys result [:margins :calibration])))
+              (is (= 7 (count cells)))
+              (is (= 20.0 (get-in both [:s1 :rpc-ms :paired :median-gain-pct])))
+              (is (= 28.0 (get-in cells [[:original :b-incremental-both] :s1 :rpc-ms :paired :median-gain-pct])))
+              (is (= :gain (get-in both [:s1 :margin-result])))
+              (is (= 4.0 (get-in both [:s1-new :epsilon])))
+              (is (= :both (get-in both [:s4-one :path])))
+              (is (= :both (get-in both [:s1-move :path])))
+              (is (nil? (get-in both [:s1-move :fallback-reason])))
+              (is (= :stale (get-in both [:s2-stale :fallback-reason])))
+              (is (= :ref (get-in cells [[:original :incremental-ref] :s1-opacity :path])))
+              (is (= 0.0 (get-in result [:break-even [:b :b-incremental-both] :s1 :hit-rate]))))))))))
 
 (deftest b-cannot-mix-variants-across-blocks
   (with-samples b-options

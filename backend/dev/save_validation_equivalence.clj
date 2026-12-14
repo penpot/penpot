@@ -12,24 +12,30 @@
    [app.common.files.changes :as cpc]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
+   [app.common.schema :as sm]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
+   [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files-update :as fu]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.core.protocols :as cp]
    [clojure.set :as set]
    [clojure.test :as t]
-   [clojure.walk :as walk])
+   [clojure.walk :as walk]
+   [save-validation-b :as b]
+   [save-validation-incremental :as incv])
   (:import
    java.io.IOException))
 
@@ -67,12 +73,34 @@
     (catch clojure.lang.ExceptionInfo cause
       {:message (ex-message cause) :error (ex-data cause)})))
 
+(defn- token-value
+  [value]
+  [(type value) (cp/datafy value)])
+
 (defn- comparable-file
-  "TokensLib has identity equality. Compare all three fields across decodes."
+  "TokensLib and TokensStatus use identity equality. Keep their types and all fields."
   [file]
   (cond-> file
     (ctob/tokens-lib? (get-in file [:data :tokens-lib]))
-    (update-in [:data :tokens-lib] #(vector (type %) (cp/datafy %)))))
+    (update-in [:data :tokens-lib] token-value)
+
+    (ctos/tokens-status? (get-in file [:data :tokens-status]))
+    (update-in [:data :tokens-status] token-value)
+
+    (ctos/tokens-status? (get-in file [:data :own-tokens-status]))
+    (update-in [:data :own-tokens-status] token-value)))
+
+(t/deftest independent-token-status-reads-compare-by-type-and-active-ids
+  (let [theme  (uuid/next)
+        active (uuid/next)
+        status (ctos/make-tokens-status :active-theme-ids #{theme} :active-set-ids #{active})
+        file   {:data {:tokens-status status :own-tokens-status status}}
+        read   #(comparable-file (blob/decode (blob/encode %)))
+        result (read file)]
+    (t/is (= result (read file)))
+    (t/is (not= result (read (assoc-in file [:data :tokens-status] (ctos/set-tokens-status status #{} #{active})))))
+    (t/is (not= result (read (assoc-in file [:data :own-tokens-status] (ctos/set-tokens-status status #{theme} #{})))))
+    (t/is (not= result (read (assoc-in file [:data :tokens-status] (cp/datafy status)))))))
 
 (defn- validate
   [input repair]
@@ -337,19 +365,23 @@
   (set-attr page-id rect-b :fills
             [{:fill-opacity 1 :fill-image (select-keys image [:id :width :height :mtype])}]))
 
-(defn- seed-file
-  [profile {:keys [broken-frame invalid-page]}]
-  (let [file-id (:id (create-file profile))
-        file    (bfc/get-file th/*system* file-id :realize? true)
-        seeded  (cond-> (thf/apply-changes file {:redo-changes [(th/add-rect-change page-id rect-a)
-                                                                (th/add-rect-change page-id rect-b)]})
-                  broken-frame (damage [(set-attr page-id rect-a :frame-id missing-id)])
-                  ;; The change processor refuses non-string page names.
-                  invalid-page (assoc-in [:data :pages-index page-id :name] 42))]
+(defn- write-base
+  [file {:keys [broken-frame invalid-page]}]
+  (let [seeded (cond-> file
+                 broken-frame (damage [(set-attr page-id rect-a :frame-id missing-id)])
+                 ;; The change processor refuses non-string page names.
+                 invalid-page (assoc-in [:data :pages-index page-id :name] 42))]
     (db/tx-run! th/*system*
                 (fn [cfg]
                   (fdata/with-tracked-pointers cfg
-                    (bfc/update-file! cfg seeded))))
+                    (bfc/update-file! cfg seeded))))))
+
+(defn- seed-file
+  [profile opts]
+  (let [file-id (:id (create-file profile))
+        file    (bfc/get-file th/*system* file-id :realize? true)
+        changes [(th/add-rect-change page-id rect-a) (th/add-rect-change page-id rect-b)]]
+    (write-base (thf/apply-changes file {:redo-changes changes}) opts)
     file-id))
 
 (defn- get-fragments
@@ -394,13 +426,16 @@
     (t/is (apply distinct? file-id (concat (map :id history) (map :id commits) (map :id media))))
     (walk/postwalk-replace aliases observation)))
 
-(defn- save
-  [profile commits {:keys [fail-read] :as opts} bindings]
-  (let [file-id  (seed-file profile opts)
-        before   (get-state file-id)
+(defn- observe-save
+  "Compare the revision written by this request, not an earlier success.
+  The fixtures start at zero and each successful request writes one row."
+  [profile file-id commits {:keys [fail-read] :as opts} bindings]
+  (let [before   (get-state file-id)
+        revn     (get-in before [:stored :revn])
+        previous (if (zero? revn) [] (get-history file-id))
         params   {::th/type :update-file-v2
                   ::rpc/profile-id (:id profile)
-                  :id file-id :revn 0 :vern 0
+                  :id file-id :revn revn :vern 0
                   :session-id (th/mk-uuid "s6-session")
                   :features cfeat/supported-features
                   :commits (blob/decode commits)}
@@ -409,18 +444,21 @@
                                     (fn [_ _ _] (throw (IOException. "S6 read failure")))))
         out      (with-redefs-fn bindings #(th/command! params))
         after    (get-state file-id)
-        history  (get-history file-id)
+        rows     (get-history file-id)
+        history  (subvec rows revn)
         media    (th/db-query :file-media-object {:file-id file-id} {::db/remove-deleted false})
         new-ids  (set/difference (:fragments after) (:fragments before))
         live-ids (set/difference (:pointers after) (:pointers before))
         extra    (set/difference new-ids live-ids)
         pages    (mapv #(fdata/realize-entry (fdata/load-pointer th/*system* file-id %)) extra)
         error    (:error out)]
+    (t/is (= previous (subvec rows 0 revn)))
+    (t/is (= (count rows) (get-in after [:stored :revn])))
     (t/is (seq (:pointers before)))
     (t/is (set/subset? live-ids new-ids))
-    (t/is (= (if (:image opts) 1 0) (count extra))
-          "Only the repair with media relinking writes an extra fragment on this baseline")
-    (when (:image opts)
+    (t/is (= (if (or (:image opts) (:repair opts)) 1 0) (count extra))
+          "Only the frame repair writes an extra fragment on this baseline")
+    (when (or (:image opts) (:repair opts))
       (let [fixes (get-in history [0 :payload :commits 0 :redo-changes])
             fixed (cpc/process-changes (get-in before [:stored :data]) fixes)]
         (t/is (= [(get-in fixed [:pages-index page-id])] pages)
@@ -439,66 +477,79 @@
                 :media (mapv #(dissoc % :created-at :modified-at :updated-at) media)}
                file-id)))
 
+(defn- save
+  [profile commits opts bindings]
+  (observe-save profile (seed-file profile opts) commits opts bindings))
+
 (defn- stored-commit
   [{:keys [commit-id changes base-revn tags undo-group]}]
   {:id commit-id :redo-changes changes :base-revn base-revn :tags tags :undo-group undo-group})
 
 (defn- check-rejection
-  [rejected suffix damaged]
+  [rejected suffix {:keys [invalid-page code codes] :or {code :referential-integrity}}]
   (if (seq suffix)
     (do
       (t/is (= (mapv :commit-id suffix) (:commit-ids rejected)))
       (t/is (= (:commit-id (first suffix)) (:failed-commit-id rejected)))
-      (t/is (= damaged (:preexisting-damage rejected)))
-      (t/is (= :referential-integrity (get-in rejected [:error :code])))
-      (t/is (= [{:code :frame-not-found :hint (str "Frame " missing-id " not found")
-                 :file-id ::file :page-id page-id :shape-id rect-a}]
-               (get-in rejected [:error :details]))))
+      (t/is (= invalid-page (:preexisting-damage rejected)))
+      (t/is (= code (get-in rejected [:error :code])))
+      (if (and (= code :referential-integrity) (nil? codes))
+        (t/is (= [{:code :frame-not-found :hint (str "Frame " missing-id " not found")
+                   :file-id ::file :page-id page-id :shape-id rect-a}]
+                 (get-in rejected [:error :details])))
+        (t/is (= codes (some->> (get-in rejected [:error :details]) (mapv :code))))))
     (t/is (nil? rejected))))
 
 (defn- check-repaired-save
   [{:keys [response stored media]} entries edit image]
   (let [[fix _ relink] entries
         objects        (get-in stored [:data :pages-index page-id :objects])]
-    (t/is (= [fix (stored-commit edit) relink] entries))
-    (t/is (= [[:derived/repair] [:derived/media-relink]] (mapv :tags [fix relink])))
+    (t/is (= (cond-> [fix (stored-commit edit)] image (conj relink)) entries))
+    (t/is (= [:derived/repair] (:tags fix)))
     (t/is (seq (:redo-changes fix)))
-    (t/is (seq (:redo-changes relink)))
-    (t/is (= {:position :before-edit :id ::revision :revn 1 :changes (:redo-changes fix)}
+    (t/is (= {:position :before-edit :id ::revision :revn (:revn stored) :changes (:redo-changes fix)}
              (:repair response)))
-    (t/is (true? (:media-relinked response)))
-    (t/is (= (:media-id image) (:media-id (first media))))
-    (t/is (= ::linked-image (get-in objects [rect-b :fills 0 :fill-image :id])))
+    (when image
+      (t/is (= [:derived/media-relink] (:tags relink)))
+      (t/is (seq (:redo-changes relink)))
+      (t/is (true? (:media-relinked response)))
+      (t/is (= (:media-id image) (:media-id (first media))))
+      (t/is (= ::linked-image (get-in objects [rect-b :fills 0 :fill-image :id]))))
     (t/is (= uuid/zero (get-in objects [rect-a :frame-id])))))
 
 (defn- check-result
-  [{:keys [response history error] :as original} commits accepted {:keys [image invalid-page]}]
-  (let [row     (first history)
+  [{:keys [response history error] :as original} commits accepted {:keys [image repair] :as opts}]
+  (let [revn    (:base-revn (first commits))
+        row     (first history)
         entries (get-in row [:payload :commits])]
     (t/is (nil? error))
-    (t/is (= {:revn 0 :vern 0 :recovery {:mode :none}}
+    (t/is (= {:revn revn :vern 0 :recovery {:mode :none}}
              (select-keys response [:revn :vern :recovery])))
     (if row
       (do
-        (t/is (= 1 (:saved-revn response) (:revn row)))
-        (t/is (= [{:id ::revision :kind :edit :revn 1}] (:written response)))
+        (t/is (= (inc revn) (:saved-revn response) (:revn row)))
+        (t/is (= [{:id ::revision :kind :edit :revn (inc revn)}] (:written response)))
         (t/is (= (:changes row) (into [] (mapcat :redo-changes) entries))))
       (do
         (t/is (= [] (:written response)))
         (t/is (not (contains? response :saved-revn)))))
-    (check-rejection (:rejected response) (subvec commits accepted) invalid-page)
-    (if image
+    (check-rejection (:rejected response) (subvec commits accepted) opts)
+    (if (or image repair)
       (check-repaired-save original entries (first commits) image)
       (do
         (t/is (nil? (:repair response)))
         (t/is (nil? (:media-relinked response)))
         (t/is (= (mapv stored-commit (subvec commits 0 accepted)) (vec entries)))))))
 
-(defn- check-save
-  [profile commits accepted opts]
+(defn- check-strict-flags
+  []
   (t/is (every? cf/flags [:file-validation :file-schema-validation]))
   (t/is (not-any? cf/flags [:soft-file-validation :soft-file-schema-validation
-                            :auto-file-snapshot :file-catch-up :redis-cache]))
+                            :auto-file-snapshot :file-catch-up :redis-cache])))
+
+(defn- check-save
+  [profile commits accepted opts]
+  (check-strict-flags)
   (compare-variants
    (partial save profile (blob/encode commits) opts)
    (fn [{:keys [response error stored history media new-live-fragments] :as original}]
@@ -561,3 +612,234 @@
         path     [:stored :data :pages-index page-id :objects rect-b :name]]
     (t/is (= "Saved" (get-in original path)))
     (t/is (= #{:stored} (differences original (assoc-in original path "Changed"))))))
+
+(t/deftest identical-rejections-do-not-hide-reordered-failures-or-lost-repair-arguments
+  (let [errors   [{:code :duplicated-children}
+                  {:code :child-not-found :args {:child-id missing-id}}
+                  {:code :child-not-found :args {:child-id missing-id}}]
+        original {:response {:written []} :failures [{:details errors}] :repairs [errors]}]
+    (t/is (= #{:failures} (differences original (update-in original [:failures 0 :details] reverse))))
+    (t/is (= #{:failures} (differences original (update-in original [:failures 0 :details] distinct))))
+    (t/is (= #{:repairs} (differences original (update-in original [:repairs 0 1] dissoc :args))))))
+
+;; Sequences use new bindings for every RPC, including B's descent state.
+;; Unlike *variants*, each arm starts without proof and owns one real file.
+(defn- observe-diagnostics
+  [checks diagnostics]
+  (let [repair @#'cfr/repair-file*
+        wrap   (fn [stage f]
+                 (fn [& args]
+                   (vswap! checks conj stage)
+                   (try
+                     (apply f args)
+                     (catch Throwable cause
+                       ;; Keep internal details (including :shape and :args)
+                       ;; before rejection removes them. Never walk a Malli schema.
+                       (let [data (ex-data cause)]
+                         (vswap! diagnostics update :failures conj
+                                 (assoc (dissoc data ::sm/explain)
+                                        :stage stage :class (class cause) :message (ex-message cause)
+                                        :schema-errors (mapv #(select-keys % [:path :in :type :value])
+                                                             (get-in data [::sm/explain :errors])))))
+                       (throw cause)))))]
+    {#'fu/apply-redo-changes (wrap :apply @#'fu/apply-redo-changes)
+     #'cfv/validate-file-affected! (wrap :ref cfv/validate-file-affected!)
+     #'cfv/validate-file-schema-affected! (wrap :schema cfv/validate-file-schema-affected!)
+     #'cfv/validate-file-schema! (wrap :full-schema cfv/validate-file-schema!)
+     #'cfr/repair-file* (fn [file libraries errors]
+                          (vswap! diagnostics update :repairs conj errors)
+                          (repair file libraries errors))}))
+
+(defn- check-path
+  [file-id mode {:keys [path abort broken-frame]} actual checks issued]
+  (let [hit      (= :hit path)
+        eligible (or hit (#{:new :stale} path))]
+    (when mode
+      (t/is (= (if hit mode path) actual)))
+    (when (and eligible (not broken-frame))
+      (t/is (= (if (and mode hit)
+                 (if (= mode :both) [:apply] [:apply :schema])
+                 [:apply :ref :schema])
+               checks)))
+    (if (and mode eligible (not abort) (not broken-frame))
+      (let [{:keys [stored pointers]} (get-state file-id)]
+        (t/is (= [file-id page-id (:revn stored) true]
+                 ((juxt :id :page :revn :ordinary-page) issued)))
+        (t/is (contains? pointers (:fragment issued))))
+      (t/is (nil? issued)))))
+
+(defn- run-step
+  [profile file-id {:keys [mode heads]} proof {:keys [commits abort broken-frame] :as step}]
+  (when broken-frame
+    (write-base (bfc/get-file th/*system* file-id :realize? true) step))
+  (let [issued      (volatile! nil)
+        path        (volatile! nil)
+        checks      (volatile! [])
+        diagnostics (volatile! {:failures [] :repairs []})
+        bindings    (cond-> (observe-diagnostics checks diagnostics)
+                      heads (merge (b/hooks nil))
+                      mode (incv/hooks proof issued path mode))
+        persist     (get bindings #'fu/persist-file! fu/persist-file!)
+        bindings    (cond-> bindings
+                      abort (assoc #'fu/persist-file!
+                                   (fn [cfg file]
+                                     (persist cfg file)
+                                     (throw (IOException. "S6 rollback")))))
+        result      (observe-save profile file-id (blob/encode commits) step bindings)]
+    (check-path file-id mode step @path @checks @issued)
+    ;; Keep the last committed proof even when obsolete. An intervening
+    ;; write must force :stale; a rollback leaves the old base unchanged.
+    [(or @issued proof)
+     (cond-> (merge result (walk/postwalk-replace {file-id ::file} @diagnostics))
+       (not= :hit (:path step)) (assoc :checks @checks))]))
+
+(defn- check-step
+  [{:keys [commits accepted abort code codes broken-frame] :as step}
+   {:keys [response error history stored new-live-fragments failures repairs] :as result}]
+  (let [writes (if (pos? accepted) 1 0)]
+    (t/is (= writes (count history) new-live-fragments))
+    (t/is (empty? (:media result)))
+    (t/is (= (+ (:base-revn (first commits)) writes) (:revn stored)))
+    (if abort
+      (do
+        (t/is (= [IOException "S6 rollback" nil] error))
+        (t/is (nil? response)))
+      (check-result result commits accepted step))
+    (cond
+      code (do
+             (t/is (= code (:code (first failures))))
+             (t/is (= codes (some->> (:details (first failures)) (mapv :code)))))
+      broken-frame (t/is (= :referential-integrity (:code (first failures))))
+      :else (t/is (empty? failures)))
+    (if broken-frame
+      (do
+        (t/is (= [[:frame-not-found]] (mapv #(mapv :code %) repairs)))
+        (t/is (= (:details (first failures)) (first repairs))))
+      (t/is (empty? repairs)))))
+
+(defn- prepare-steps
+  [seed steps]
+  (loop [steps steps revn 0 result []]
+    (if-let [{:keys [edits] :as step} (first steps)]
+      (let [accepted (get step :accepted (count edits))
+            commits  (mapv (fn [i changes]
+                             (assoc (th/editor-commit changes revn)
+                                    :commit-id (th/mk-uuid "s6-" seed "-" (count result) "-" i)))
+                           (range) edits)]
+        (recur (next steps) (if (pos? accepted) (inc revn) revn)
+               (conj result (assoc step :commits commits :accepted accepted))))
+      result)))
+
+(defn- run-sequence
+  [profile seed steps variant opts control]
+  (let [file-id (seed-file profile {})
+        proof   (volatile! nil)]
+    (mapv (fn [i step]
+            (t/testing (str variant " seed " seed " step " i)
+              (let [[next-proof actual] (run-step profile file-id opts @proof step)]
+                (vreset! proof next-proof)
+                (if control
+                  (t/is (= #{} (differences (get control i) actual)))
+                  (check-step step actual))
+                actual)))
+          (range) steps)))
+
+(defn- check-sequence
+  [seed steps]
+  (check-strict-flags)
+  (let [run     (partial run-sequence (create-profile) seed (prepare-steps seed steps))
+        control (run :original {} nil)
+        heads   (run :b {:heads true} control)]
+    (run :incremental-ref {:mode :ref} control)
+    (run :incremental-both {:mode :both} control)
+    (run :b-incremental-ref {:mode :ref :heads true} heads)
+    (run :b-incremental-both {:mode :both :heads true} heads)
+    control))
+
+(defn- add-group
+  [id]
+  (let [group (cts/setup-shape {:type :group :name "Group" :id id :parent-id uuid/zero
+                                :frame-id uuid/zero :x 0 :y 0 :width 10 :height 10})]
+    {:type :add-obj :id id :page-id page-id :parent-id uuid/zero :frame-id uuid/zero :obj group}))
+
+(defn- rename
+  [id value]
+  (set-attr page-id id :name value))
+
+(t/deftest seeded-moves-and-local-edits-renew-the-same-page-proof
+  (let [seed   1201
+        rng    (java.util.Random. seed)
+        left   (th/mk-uuid "s6-left")
+        right  (th/mk-uuid "s6-right")
+        move   (fn [parent] {:type :mov-objects :page-id page-id :parent-id parent :shapes [rect-b]})
+        tokens {:type :mod-obj :page-id page-id :id rect-a
+                :operations [{:type :set-token-values :values {:opacity 0.8 :fill "#ffffff"}}]}
+        value  (/ (inc (.nextInt rng 7)) 10.0)
+        steps  [{:path :ineligible :edits [[(add-group left) (add-group right)
+                                            (move left) (assoc (move right) :shapes [rect-a]) tokens]]}
+                {:path :new :edits [[(rename rect-b "Acquired")]]}
+                {:path :hit :edits [[(set-attr page-id rect-a :opacity value)]]}
+                {:path :hit :edits [[(rename rect-a "First") (rename rect-b "Second")]]}
+                {:path :hit :edits [[(assoc (move right) :index (.nextInt rng 2))]]}
+                {:path :hit :edits [[(move left)]]}]
+        states (check-sequence seed steps)]
+    (t/is (= {} (get-in states [2 :stored :data :pages-index page-id :objects rect-a :token-values])))
+    (t/is (= right (get-in states [4 :stored :data :pages-index page-id :objects rect-b :parent-id])))
+    (t/is (= (get-in states [3 :stored :data]) (get-in states [5 :stored :data])))))
+
+(t/deftest seeded-structural-writes-invalidate-evidence-and-the-next-strict-save-reacquires-it
+  (let [seed  1202
+        rng   (java.util.Random. seed)
+        ids   (vec (repeatedly 3 #(th/mk-uuid "s6-added" (.nextLong rng))))
+        steps (mapcat
+               (fn [id]
+                 (let [leaf (if (.nextBoolean rng) rect-a rect-b)
+                       edit (if (.nextBoolean rng)
+                              (rename id "Renewed")
+                              (set-attr page-id id :opacity (/ (inc (.nextInt rng 9)) 10.0)))]
+                   [{:path :ineligible :edits [[(th/add-rect-change page-id id)]]}
+                    {:path :stale :edits [[(rename id "Reacquired")]]}
+                    {:path :hit :edits [[edit]]}
+                    {:path :ineligible :edits [[(rename leaf "Intermediate") (rename leaf (str id))
+                                                {:type :set-plugin-data :object-type :shape :object-id leaf
+                                                 :page-id page-id :namespace :plugin :key "key" :value (str id)}
+                                                {:type :del-obj :id id :page-id page-id}]]}
+                    {:path :stale :edits [[(rename leaf (str "After " id))]]}]))
+               ids)
+        saves (check-sequence seed (into [{:path :new :edits [[(rename rect-b "Initial")]]}] steps))
+        final (get-in (peek saves) [:stored :data :pages-index page-id :objects])]
+    (t/is (not-any? #(contains? final %) ids))
+    (t/is (some #(= (str (peek ids)) (get-in final [% :plugin-data :plugin "key"])) [rect-a rect-b]))))
+
+(t/deftest seeded-failures-preserve-the-corrected-batch-and-only-the-valid-prefix
+  (let [seed    1203
+        rng     (java.util.Random. seed)
+        missing (th/mk-uuid "s6-absent" (.nextLong rng))
+        broken  (set-attr page-id rect-a :frame-id missing-id)
+        fixed   (set-attr page-id rect-a :frame-id uuid/zero)
+        invalid (set-attr page-id uuid/zero :shapes [rect-a rect-b missing missing missing-id])]
+    (check-sequence
+     seed
+     [{:path :new :edits [[(rename rect-b "Initial")]]}
+      {:path :hit :abort true :accepted 0 :edits [[(rename rect-b "Rolled back")]]}
+      {:path :hit :edits [[(rename rect-b "Retry")]]}
+      {:path :retry :accepted 0 :code :data-validation :edits [[(set-attr page-id rect-b :opacity "bad")]]}
+      {:path :ineligible :accepted 0 :code :referential-integrity
+       :codes [:duplicated-children :child-not-found :child-not-found :child-not-found]
+       :edits [[invalid]]}
+      {:path :batch :edits [[broken] [fixed (rename rect-b "Corrected")]]}
+      {:path :stale :edits [[(rename rect-a "Strict")]]}
+      {:path :batch :accepted 1 :code :referential-integrity :codes [:frame-not-found]
+       :edits [[(rename rect-b "Accepted")] [broken] [(rename rect-b "Rejected")]]}
+      {:path :stale :edits [[(rename rect-b "Recovered")]]}
+      {:path :hit :edits [[(rename rect-a "Renewed")]]}])))
+
+(t/deftest a-replaced-fragment-needs-repair-before-edit-and-a-fresh-acquisition
+  (check-sequence
+   1204
+   [{:path :new :edits [[(rename rect-b "Initial")]]}
+    {:path :stale :broken-frame true :repair true :edits [[(rename rect-b "Repaired")]]}
+    {:path :stale :edits [[(rename rect-b "Strict")]]}
+    {:path :hit :edits [[(rename rect-b "Renewed")]]}
+    {:path :stale :broken-frame true :invalid-page true :accepted 0
+     :code :referential-integrity :codes [:frame-not-found] :edits [[(rename rect-b "Rejected")]]}]))
