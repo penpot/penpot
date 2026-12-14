@@ -511,6 +511,13 @@ event. `rects/blocking-full` is another fresh cold case and calls
 `camera/render-sync*`. `rects/mixed-pans` runs two measured pans around one bare
 pan and resets with measured `camera/restore*`.
 
+Both `swatch-page/open-near` and `swatch-page/open-far` open the same page
+in a fresh context. Each view shows 64 blue swatches. Only the near view
+has a strip of 2,048 green swatches in the next tile. Compare the change
+in preparation's `:view-finalization-ms` across builds for each case, then
+subtract the far change from the near change. Check `:upload-ms` and the
+main phase's first draw separately.
+
 Scene recipes supply canonical geometry for rendering and camera workloads.
 Camera sessions submit view updates and wait for settling before their final
 render. Each case declares its sequence, arguments, and reset behavior in code.
@@ -645,8 +652,9 @@ separately and resets the reused scene after each successful attempt.
 In `mosaics/drag-coarse` and `mosaics/drag-fine`, both boards show the same
 four quadrants. One board has four squares and the other has 2,304. Each
 case moves one board by (48, 32) in eight steps, commits, then draws through
-`Full`. Compare the sum of the eight `:modifier/apply-preview-elapsed`
-values in each drag with the elapsed time of the whole main phase.
+`Full`. Sum the eight `:modifier/apply-preview-elapsed` values per drag.
+Compare builds within each case, then subtract the coarse change from the
+fine change. Report elapsed time for the whole main phase separately.
 
 The flex cases resize a row or column with one fill item between two fixed
 items. `flex/resize-row` and `flex/resize-column` measure one 12-pose resize.

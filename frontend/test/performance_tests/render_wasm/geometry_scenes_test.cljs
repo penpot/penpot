@@ -7,6 +7,7 @@
 (ns performance-tests.render-wasm.geometry-scenes-test
   (:require
    [app.common.data :as d]
+   [app.common.geom.rect :as grc]
    [app.common.types.path :as path]
    [app.common.uuid :as uuid]
    [benches.render-wasm.cases :as cases]
@@ -137,9 +138,35 @@
         fine     (build-case :mosaics/drag-fine)
         instance (:scene coarse)]
     (t/is (= coarse fine))
+    (t/is (= {:scale 1 :x 0 :y 0 :viewport {:width 1008 :height 496 :dpr 1}}
+             (:view coarse)))
     (t/is (= 2311 (count (:objects instance))))
     (check-mosaic instance :coarse 32 192)
     (check-mosaic instance :fine 544 8)))
+
+(defn- get-visible-swatches
+  [{:keys [scene view]}]
+  (let [{:keys [x y viewport]} view
+        bounds                (grc/make-rect x y (:width viewport) (:height viewport))]
+    (for [{:keys [selrect fills]} (helpers/root-shapes scene)
+          :when (grc/overlaps-rects? bounds selrect)]
+      [(- (:x selrect) x) (- (:y selrect) y)
+       (:width selrect) (:height selrect) fills])))
+
+(t/deftest swatch-page-views-show-matching-patches
+  (let [near     (build-case :swatch-page/open-near)
+        far      (build-case :swatch-page/open-far)
+        swatches (helpers/root-shapes (:scene near))
+        visible  (get-visible-swatches near)
+        strip    (grc/make-rect 544 24 445 442)]
+    (t/is (= (:scene near) (:scene far)))
+    (t/is (= {:scale 1 :x 0 :y 0 :viewport {:width 480 :height 480 :dpr 1}}
+             (:view near)))
+    (t/is (= (assoc (:view near) :x 2048) (:view far)))
+    (t/is (= 2176 (count swatches)))
+    (t/is (= 64 (count visible)))
+    (t/is (= visible (get-visible-swatches far)))
+    (t/is (= 2048 (count (filter #(grc/contains-rect? strip (:selrect %)) swatches))))))
 
 (t/deftest camera-cases-share-each-scene-seed
   (doseq [scene-id [:paths :plus :masks]]

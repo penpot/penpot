@@ -43,6 +43,7 @@
    benches.render-wasm.scenes.paths
    benches.render-wasm.scenes.plus
    benches.render-wasm.scenes.rects
+   benches.render-wasm.scenes.swatch-page
    benches.render-wasm.scenes.texts
    [clojure.string :as str]))
 
