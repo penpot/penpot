@@ -5,10 +5,11 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.features.save.page-writer
-  "Footer-free Fressian serialization of a single page."
+  "Footer-free Fressian serialization and v4 encoding of a single page."
   (:require
    [app.common.fressian :as fres]
-   [app.common.types.objects-map :as omap])
+   [app.common.types.objects-map :as omap]
+   [app.util.blob :as blob])
   (:import
    clojure.lang.PersistentArrayMap
    clojure.lang.PersistentHashMap
@@ -71,3 +72,7 @@
   [output page]
   (fres/write! (page-writer output (:objects page)) page)
   nil)
+
+(defn encode-v4
+  [page]
+  (blob/encode-v4-stream write-page page))

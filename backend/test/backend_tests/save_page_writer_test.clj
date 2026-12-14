@@ -12,6 +12,7 @@
    [app.common.types.objects-map :as omap]
    [app.common.uuid :as uuid]
    [app.features.save.page-writer :as page-writer]
+   [app.util.blob :as blob]
    [clojure.core.protocols :as cp]
    [clojure.java.io :as io]
    [clojure.test :as t]
@@ -19,7 +20,10 @@
    [clojure.test.check.generators :as gen]
    [clojure.test.check.properties :as prop])
   (:import
+   com.github.luben.zstd.ZstdOutputStreamNoFinalizer
+   java.io.BufferedOutputStream
    java.io.ByteArrayOutputStream
+   java.io.DataOutputStream
    java.io.IOException
    java.io.OutputStream
    java.util.Arrays
@@ -135,3 +139,38 @@
                                             ^bytes (encode (make-page entries) identity)))
         result (tc/quick-check 100 check :seed 20261214)]
     (t/is (:pass? result) (pr-str (select-keys result [:seed :shrunk :result])))))
+
+(defn- reference-v4
+  "Use the ordinary writer and a known size instead of patching the header."
+  [page]
+  (let [size   (alength ^bytes (fres/encode page))
+        out    (ByteArrayOutputStream.)
+        header (DataOutputStream. out)]
+    (.writeShort header 4)
+    (.writeInt header size)
+    (with-open [blocks (BufferedOutputStream. (ZstdOutputStreamNoFinalizer. out 0) 131072)]
+      (fres/write! (fres/writer blocks) page))
+    [size (.toByteArray out)]))
+
+(defn- make-large-page
+  []
+  (let [objects (omap/wrap {uuid/zero {:name (.repeat "a" 64000)}
+                            (uuid/custom 1) {:name (.repeat "b" 64000)}
+                            (uuid/custom 2) {:name (.repeat "\u03bb" 32000)}})]
+    {:name "Page" :objects (assoc objects (uuid/custom 3) {:name "Added"})}))
+
+(t/deftest streamed-page-matches-ordinary-fressian-without-a-full-raw-buffer
+  (let [[size expected] (reference-v4 (make-large-page))
+        page            (make-large-page)
+        actual          (with-redefs [fres/encode (fn [_] (throw (AssertionError. "Full raw buffer")))
+                                      fres/writer (fn [_] (throw (AssertionError. "Skipped the page writer")))]
+                          (page-writer/encode-v4 page))
+        decoded         (blob/decode actual :max-size size)
+        bounded         (blob/decode-bounded actual size)]
+    (t/is (Arrays/equals ^bytes expected ^bytes actual))
+    (t/is (omap/objects-map? (:objects decoded)))
+    (t/is (= size (:uncompressed-size bounded)))
+    (t/is (= (omap/get-data (:objects page))
+             (omap/get-data (:objects decoded))
+             (omap/get-data (get-in bounded [:data :objects]))))
+    (t/is (= "Added" (get-in decoded [:objects (uuid/custom 3) :name])))))

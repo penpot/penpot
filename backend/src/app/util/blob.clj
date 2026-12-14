@@ -14,12 +14,15 @@
    [app.config :as cf])
   (:import
    com.github.luben.zstd.Zstd
+   com.github.luben.zstd.ZstdOutputStreamNoFinalizer
+   java.io.BufferedOutputStream
    java.io.ByteArrayInputStream
    java.io.ByteArrayOutputStream
    java.io.DataInputStream
    java.io.DataOutputStream
    java.io.InputStream
    java.io.OutputStream
+   java.nio.ByteBuffer
    java.util.Base64
    net.jpountz.lz4.LZ4Compressor
    net.jpountz.lz4.LZ4Factory
@@ -148,6 +151,36 @@
         (.writeInt output (int dlen))
         (.write output ^bytes cdata (int 0) (int cmlen)))
       (.toByteArray output))))
+
+(def ^:private v4-block-size (* 128 1024))
+
+(defn- write-v4-payload
+  [^OutputStream output write-data data]
+  ;; Level zero selects Zstd's default compression. Own the native stream
+  ;; here and only flush the buffered tail after successful serialization.
+  (with-open [compressed (ZstdOutputStreamNoFinalizer. output 0)]
+    (let [counter (DataOutputStream. compressed)
+          blocks  (BufferedOutputStream. counter v4-block-size)]
+      (write-data blocks data)
+      (.flush blocks)
+      (.size counter))))
+
+(defn encode-v4-stream
+  "Encode one v4 blob without buffering the full uncompressed payload.
+  (write-data output data) must write one Fressian value without flushing
+  or closing output. Only the blob header supplies the uncompressed size."
+  [write-data data]
+  (let [output (ByteArrayOutputStream. v4-block-size)]
+    (.write output (byte-array 6))
+    (let [size (write-v4-payload output write-data data)]
+      ;; DataOutputStream.size saturates: MAX_VALUE is ambiguous.
+      (when-not (< 0 size Integer/MAX_VALUE)
+        (throw (ex-info "Invalid uncompressed size for v4 blob" {:size size})))
+      (let [result (.toByteArray output)]
+        (doto (ByteBuffer/wrap result)
+          (.putShort (short 4))
+          (.putInt (int size)))
+        result))))
 
 (defn- decode-v4
   [^bytes cdata ^long ulen]
