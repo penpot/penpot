@@ -17,6 +17,7 @@
    [app.common.types.page :as ctp]
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
+   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [clojure.core.protocols :as cp]
    [clojure.set :as set]
@@ -314,8 +315,9 @@
 
 (defn- observe-reads
   "Hash the bytes delivered to the validator, not a later database
-  snapshot. A nil fragment denotes the library's main row."
-  [consumer reads run]
+  snapshot. A nil fragment denotes the library's main row. Only replay
+  needs the identity of the current byte array, never the proof."
+  [consumer reads run & [fragment-bytes]]
   (let [resolve fdata/resolve-file-data
         thread  (Thread/currentThread)]
     (with-redefs [fdata/resolve-file-data
@@ -325,7 +327,10 @@
                       (when (and (identical? thread (Thread/currentThread))
                                  (not= consumer owner) @reads)
                         (if (and (= "db" backend) (bytes? data) (< (count @reads) 64))
-                          (vswap! reads conj [owner (when file-id id) (#'exp/digest data)])
+                          (do
+                            (vswap! reads conj [owner (when file-id id) (#'exp/digest data)])
+                            (when (and fragment-bytes file-id)
+                              (vreset! fragment-bytes data)))
                           (vreset! reads nil)))
                       file))]
       (run))))
@@ -343,20 +348,45 @@
                 (recur (next rows) (conj seen [owner fragment])))
            (every? #(contains? seen [% nil]) active)))))
 
+(def ^:dynamic *decode-fragments*
+  "Replay the original v3 control in the isolated comparison."
+  false)
+
+(defn- check-fragment
+  "Call the bound loader directly, never through a PointerMap. Its result
+  is discarded, so a match cannot populate a pointer with a placeholder."
+  [[owner fragment :as expected] reads fragment-bytes]
+  (let [decode blob/decode
+        thread (Thread/currentThread)]
+    (vreset! fragment-bytes nil)
+    (with-redefs [blob/decode
+                  (fn [data & opts]
+                    (if (and (identical? thread (Thread/currentThread))
+                             (empty? opts) (some? data) (identical? data @fragment-bytes)
+                             (= [expected] @reads))
+                      true
+                      (apply decode data opts)))]
+      (pmap/*load-fn* owner fragment))))
+
 (defn- confirm-reads
   [{:keys [id library-reads]} libs]
   (or (empty? library-reads)
       (fdata/with-untracked
-        (let [reads (volatile! [])]
+        (let [reads          (volatile! [])
+              fragment-bytes (when-not *decode-fragments* (volatile! nil))]
           (observe-reads
            id reads
            #(every? (fn [[owner fragment :as expected]]
                       ;; Stop on the first difference: the next fragment
                       ;; might no longer be reachable from this main.
                       (vreset! reads [])
-                      (and (if fragment (pmap/*load-fn* owner fragment) (get libs owner))
+                      (and (cond
+                             (nil? fragment) (get libs owner)
+                             fragment-bytes (check-fragment expected reads fragment-bytes)
+                             :else (pmap/*load-fn* owner fragment))
                            (= [expected] @reads)))
-                    library-reads))))))
+                    library-reads)
+           fragment-bytes)))))
 
 (defn- matches?
   [stamp {:keys [absent-libraries library-reads] :as proof} libs]

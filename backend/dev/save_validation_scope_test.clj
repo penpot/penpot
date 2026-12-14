@@ -573,6 +573,7 @@
           (let [row (edn/read-string (str writer))]
             (t/is (= :both (:path row)))
             (t/is (= 1 (:library-mains row)))
+            (t/is (= 1 (:library-decodes row)))
             (t/is (pos? (:library-fragments row)))))))))
 
 (t/deftest unselected-external-copy-never-loads-the-library
@@ -598,6 +599,69 @@
   (let [[params link] (linked page)]
     (th/db-insert! :file-library-rel link)
     [(advance [params nil] [[(opacity leaf)]] :new) link]))
+
+(defn- trace-library
+  [library run]
+  (let [resolve-data fdata/resolve-file-data
+        decode       blob/decode
+        rows         (volatile! {})
+        decoded      (volatile! [])]
+    (with-redefs [fdata/resolve-file-data
+                  (fn [cfg row]
+                    (let [{:keys [id file-id data] :as file} (resolve-data cfg row)]
+                      (when (= library (or file-id id))
+                        (vswap! rows assoc data (if file-id id :main)))
+                      file))
+                  blob/decode
+                  (fn [data & opts]
+                    (when-let [id (get @rows data)]
+                      (vswap! decoded conj id))
+                    (apply decode data opts))]
+      {:result (run) :reads (frequencies (vals @rows)) :decoded @decoded})))
+
+(t/deftest matching-library-fragments-are-read-but-not-decoded
+  (let [[[params proof] link] (active-library)
+        library               (:library-file-id link)
+        expected              (mapv #(or (second %) :main) (:library-reads proof))
+        trace                 (trace-library library #(#'et/attempt params proof [[(#'eq/set-attr page leaf :opacity 0.8)]]))]
+    (t/is (< 1 (count expected)))
+    (t/is (= :both (get-in trace [:result :path])))
+    (t/is (= (frequencies expected) (:reads trace)))
+    (t/is (= [:main] (:decoded trace)))))
+
+(t/deftest a-library-fragment-read-failure-still-aborts-the-save
+  (let [[[params proof] link] (active-library)
+        resolve-data          fdata/resolve-file-data
+        result                (with-redefs [fdata/resolve-file-data
+                                            (fn [cfg row]
+                                              (when (= (:library-file-id link) (:file-id row))
+                                                (throw (java.io.IOException. "Fragment unavailable")))
+                                              (resolve-data cfg row))]
+                                (#'et/attempt params proof [[(opacity leaf)]]))]
+    (t/is (some? (:error result)))
+    (t/is (nil? (:proof result)))
+    (t/is (= 1 (:revn (bfc/get-file th/*system* (:id params)))))))
+
+(t/deftest different-fragment-bytes-still-reach-the-decoder
+  (let [[[params proof] link] (active-library)
+        resolve-data          fdata/resolve-file-data
+        corrupt               (byte-array 1)
+        decode                blob/decode
+        attempted             (volatile! false)
+        result                (with-redefs [fdata/resolve-file-data
+                                            (fn [cfg row]
+                                              (cond-> (resolve-data cfg row)
+                                                (= (:library-file-id link) (:file-id row))
+                                                (assoc :data corrupt)))
+                                            blob/decode
+                                            (fn [data & opts]
+                                              (when (identical? corrupt data) (vreset! attempted true))
+                                              (apply decode data opts))]
+                                (#'et/attempt params proof [[(opacity leaf)]]))]
+    (t/is @attempted)
+    (t/is (some? (:error result)))
+    (t/is (nil? (:proof result)))
+    (t/is (= 1 (:revn (bfc/get-file th/*system* (:id params)))))))
 
 (t/deftest repeated-edits-recheck-the-actual-library-without-walking-the-copy
   (let [[state link] (active-library)
@@ -799,6 +863,16 @@
   (t/is (= [:verify :both :original :original :both] (screen/scope-order "scope" true)))
   (t/is (thrown? Exception (screen/scope-order "groups" true))))
 
+(t/deftest fragment-replay-compares-with-decoded-incremental-saves
+  (let [[[params proof] link] (active-library)
+        head                  (assoc params :profile-id (:app.rpc/profile-id params))
+        request               (#'screen/request head [[(#'eq/set-attr page leaf :opacity 0.8)]])
+        trace                 (trace-library (:library-file-id link) #(#'screen/sample request proof :decoded))]
+    (t/is (= (mapv #(or (second %) :main) (:library-reads proof)) (:decoded trace)))
+    (t/is (contains? (:stages (:result trace)) :libraries))
+    (t/is (= [:verify :both :decoded :decoded :both] (screen/scope-order "fragment-replay" true)))
+    (t/is (= [:verify] (screen/scope-order "fragment-replay" false)))))
+
 (defn- samples
   [a b]
   (mapv (fn [v ms] {:variant v :rpc-ms ms})
@@ -809,6 +883,14 @@
   (t/is (not (screen/accepted? (samples 20 90.001))))
   (t/is (not (screen/accepted? (pop (samples 20 20)))))
   (t/is (not (screen/accepted? (assoc-in (samples 20 20) [0 :variant] :delegated)))))
+
+(t/deftest fragment-replay-requires-two-gains-against-the-same-control
+  (let [rows (-> (samples 90 90)
+                 (assoc-in [2 :variant] :decoded)
+                 (assoc-in [3 :variant] :decoded))]
+    (t/is (screen/accepted? rows))
+    (t/is (not (screen/accepted? (assoc-in rows [1 :rpc-ms] 91))))
+    (t/is (not (screen/accepted? (assoc-in rows [3 :variant] :original))))))
 
 (t/deftest an-incomplete-reset-on-a-different-page-is-visible
   (let [data    (get-data (#'et/setup with-other))

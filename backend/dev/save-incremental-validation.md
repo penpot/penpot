@@ -612,7 +612,7 @@ With that check, `scope-verify` matched the ordinary result and took `:both` in 
 
 On the next request check membership before deferring preload. If local validation succeeds, repeat the reads in order under `fdata/with-untracked`, using the actual resolver for each main and the bound pointer loader for fragments. Stop at the first differing input, restore any deferred preload and use the ordinary validators without renewing evidence. Do not follow a stale fragment list after its main changes. A link change affecting the scope requires ordinary acquisition. A change in the tree with active dependencies also requires ordinary validation. Read errors follow the RPC's normal failure handling. No library lock, cross-request shape cache or assumption that a library's `revn` identifies its data.
 
-This is a single-writer experiment, not a snapshot across files. Matching the observed reads does not guarantee simultaneous consistency across libraries or cover concurrent reloads under memory pressure. The cost still includes loading and decoding library blobs; the shape counter only sees individual `transit/decode-str` calls, not all objects inside those blobs. The global Var overrides require isolated runs.
+This is a single-writer experiment, not a snapshot across files. Matching the observed reads does not guarantee simultaneous consistency across libraries or cover concurrent reloads under memory pressure. The initial v3 measurements include loading and decoding all observed library blobs; the shape counter only sees individual `transit/decode-str` calls, not all objects inside those blobs. The global Var overrides require isolated runs.
 
 On the second private import, select the unique page with 18,476 objects, three available libraries and two referenced foreign files, both resolved. Take the first ordinary frame, rectangle, text or circle in root traversal without media or the target opacity, and generate the complete opacity edit to `0.376` with `get-edit`. Use `run-case` in `scope` mode as a new case. The selected shape was a frame. Verification matched the ordinary persisted result, with 36,952 serialized entries inspected, one candidate and two individual shape decodes. Both whole-RPC pairs passed: 1,640 → 989 ms (39.7%, candidate first) and 1,676 → 921 ms (45.0%, control first). No other linked case was timed.
 
@@ -641,3 +641,18 @@ On the same 18,476-object page, the first eligible ordinary frame received the s
 | Ordinary | 1,116 ms | 434 ms | 61.1% | 151 ms |
 
 Both pairs passed the whole-RPC threshold. Import, inspection, acquisition and reset are outside the pairs. Only compare the two arms within each pair: the earlier inline run was a separate experiment, not a controlled estimate of the gain from fragmentation alone.
+
+### Scope v3: skip decoding matching library fragments
+
+A separate diagnostic attributed 93 ms of a 127 ms library check to decoding four fragments (5,137,183 bytes), 23 ms to decoding two mains (156,056 bytes) and less than 3 ms to hashing the six rows. The replay now skips only the fragment decodes. It still reads every row, resolves and decodes each library main normally, and checks the same ordered v3 evidence. No changes to acquisition, storage or the proof format.
+
+`check-fragment` calls the bound loader directly, outside any `PointerMap` dereference. For that call alone, skip `blob/decode` only on the request thread, with no decoder options, for the exact byte array just returned by `fdata/resolve-file-data` and a single matching database read (owner, fragment and SHA-256). The loader result is only a success flag. Nothing stores it in a pointer. This relies on stable decoding within the experiment. Different bytes still go through the decoder. Valid changes restore ordinary validation; read and decode errors follow the RPC failure path. The experiment uses global Var overrides and must not run in a shared server.
+
+Run the linked command above with `fragment-replay` instead of `scope`. The untimed verification still compares against ordinary strict validation and persisted revision data. It requires fragment reads and checks `:library-decodes` against the number of mains. The timed order is `[:verify :both :decoded :decoded :both]` with only the last four requests timed. `:decoded` is the previous incremental path that decodes every fragment, **not** the ordinary RPC. `scope` continues to compare the current candidate with the ordinary RPC.
+
+| First RPC | Previous incremental | Skip matching fragment decodes | Whole-RPC gain | Library check, previous → new |
+| --- | ---: | ---: | ---: | ---: |
+| New | 349.9 ms | 261.8 ms | 25.2% | 122.7 → 30.4 ms |
+| Previous | 349.6 ms | 253.3 ms | 27.6% | 125.4 → 31.1 ms |
+
+Both pairs passed the 10% threshold on the same linked opacity edit. Verification read both mains and all four fragments, decoded only the two mains, and still inspected 36,952 serialized entries with two individual shape decodes. These gains are relative to the incremental control in this run. Do not combine them with percentages from separate runs.

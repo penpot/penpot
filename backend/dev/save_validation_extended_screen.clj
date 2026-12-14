@@ -25,6 +25,7 @@
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
+   [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [save-validation-delta :as delta]
@@ -33,18 +34,20 @@
    [save-validation-scope :as scope]))
 
 (def ^:private paired [:verify :both :original :original :both])
+(def ^:private replay [:verify :both :decoded :decoded :both])
 
 (defn scope-order
   [mode new-case]
   (case mode
     "scope-verify" [:verify]
+    "fragment-replay" (if new-case replay [:verify])
     "scope" (if new-case paired [:verify])))
 
 (defn accepted?
   [rows]
-  (and (= paired (mapv :variant rows))
+  (and (contains? #{paired replay} (mapv :variant rows))
        (every? (fn [[a b]]
-                 (let [[control candidate] (if (= :original (:variant a)) [a b] [b a])
+                 (let [[control candidate] (if (= :both (:variant a)) [b a] [a b])
                        base                (:rpc-ms control)
                        elapsed             (:rpc-ms candidate)]
                    (and (number? base) (pos? base) (number? elapsed) (pos? elapsed)
@@ -251,6 +254,7 @@
   (let [detect   (get timers #'delta/detect-batch)
         facts    @#'scope/get-facts
         children @#'scope/child-ids
+        unpack   blob/decode
         decode   transit/decode-str]
     (assoc timers
            #'scope/get-facts
@@ -268,6 +272,11 @@
            (fn [shape]
              (vswap! work update :child-ids (fnil + 0) (count (:shapes shape)))
              (children shape))
+           #'blob/decode
+           (fn [data & opts]
+             (when (= :libraries @stage)
+               (vswap! work update :library-decodes (fnil inc 0)))
+             (apply unpack data opts))
            #'transit/decode-str
            (fn [data & [opts]]
              (let [value (decode data opts)]
@@ -292,13 +301,14 @@
         hooks   (cond-> timers
                   (= :verify variant) (observe-work stage work)
                   (not= :original variant) (adapt proof issued path))
-        elapsed (exp/probe hooks
-                           (fn []
-                             (let [start (System/nanoTime)
-                                   reply (th/command! params)
-                                   ms    (#'exp/elapsed start)]
-                               (exp/check-result reply (:revn params))
-                               ms)))]
+        elapsed (binding [scope/*decode-fragments* (= :decoded variant)]
+                  (exp/probe hooks
+                             (fn []
+                               (let [start (System/nanoTime)
+                                     reply (th/command! params)
+                                     ms    (#'exp/elapsed start)]
+                                 (exp/check-result reply (:revn params))
+                                 ms))))]
     (when-not (if (or (= :original variant) (and scoped (= :verify variant) (not= :both @path)))
                 (and (:referential @stats) (:schema @stats)
                      (= (boolean (:preload @stats)) (> (count (:commits params)) 1)))
@@ -307,6 +317,10 @@
       (throw (ex-info "Unexpected save route" {:path @path :variant variant :stats @stats})))
     (if (and scoped (= :verify variant))
       (let [reads (:library-reads @issued)]
+        (when (and (= "fragment-replay" mode) (= :both @path)
+                   (not (and (some second reads)
+                             (= (count (remove second reads)) (:library-decodes @work)))))
+          (throw (ex-info "Expected fragment reads with main-only decoding" {})))
         (cond-> (assoc @work :variant (if (= :both @path) :verify :delegated) :path @path
                        :decodes (reduce + (vals (:by-stage @work))))
           (and (= :both @path) (seq reads))
@@ -353,7 +367,7 @@
           (when-not (and (not= base state) (or (nil? expected) (= state expected)))
             (throw (ex-info "Edited endpoints or reset differed" row)))
           (#'exp/write-row writer (cond-> (merge row result)
-                                    (and scope (= paired plan) (= 4 (count rows)))
+                                    (and scope (= 4 (count rows)))
                                     (assoc :accepted (accepted? (conj rows result)))))
           (recur head state (when-not (= :delegated (:variant result)) (next variants)) (conj rows result)))))))
 
