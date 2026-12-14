@@ -6,7 +6,13 @@
 
 (ns save-validation-extended-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as pcb]
+   [app.common.files.changes-merge :as mch]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes.transforms :as gst]
+   [app.common.logic.shapes :as cls]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.transit :as transit]
@@ -15,6 +21,7 @@
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.rpc.commands.files-update :as save]
+   [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.edn :as edn]
    [clojure.string :as str]
@@ -282,3 +289,102 @@
         writer          (java.io.StringWriter.)]
     (#'screen/run-case writer head page {:page :fixture :verify-only true} [:position edit])
     (t/is (= [:verify] (mapv (comp :variant edn/read-string) (str/split-lines (str writer)))))))
+
+(defn- get-group-move
+  [params]
+  (let [objects (get-in (#'eq/get-state (:id params)) path)]
+    (-> (pcb/empty-changes nil page)
+        (cls/generate-update-shapes [leaf] #(gst/move % (gpt/point 17 23)) objects {:translation? true})
+        (pcb/resize-parents [leaf])
+        :redo-changes
+        mch/merge-reg-objects)))
+
+(t/deftest a-translation-includes-the-resized-groups-in-the-same-commit
+  (let [[params :as state] (setup #(#'rt/prepare % 2 2))
+        changes            (get-group-move params)]
+    (t/is (= 4 (count changes)))
+    (t/is (every? #(= :mod-obj (:type %)) changes))
+    (check-hit state [changes])))
+
+(defn- get-group-decodes
+  [width]
+  (let [[params proof] (setup #(#'rt/prepare % width 2))
+        changes        (get-group-move params)
+        request        (assoc params :commits [(th/editor-commit changes 1)])]
+    (t/is (= 4 (count changes)))
+    (:decodes (#'screen/sample request proof :verify))))
+
+(t/deftest checking-parent-geometry-does-not-decode-their-other-children
+  (let [small (get-group-decodes 16)
+        large (get-group-decodes 256)]
+    (t/is (pos? small))
+    (t/is (< small 16))
+    (t/is (= small large))))
+
+(t/deftest an-unexpected-parent-link-still-uses-ordinary-validation
+  (let [[params proof] (setup #(#'rt/prepare % 2 2))
+        changes        (get-group-move params)
+        change         (#'eq/set-attr page @#'rt/source :frame-id uuid/zero)
+        result         (attempt params proof [(conj changes change)])]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (some #(= :invalid-frame (:code %)) (get-in result [:result :rejected :error :details])))
+    (t/is (nil? (:proof result)))))
+
+(defn- check-group-edit
+  [scenario]
+  (let [[params :as state] (setup #(#'rt/prepare % 2 2))
+        objects            (get-in (#'eq/get-state (:id params)) path)
+        edits              (into {} (#'screen/get-group-edits page objects))
+        {:keys [groups operations forward reset]}
+        (get edits scenario)]
+    (t/is (pos? groups))
+    (t/is (< groups operations))
+    (-> state (check-hit forward) (check-hit [reset]))))
+
+(t/deftest resizing-in-a-group-preserves-the-parent-edits
+  (check-group-edit :size))
+
+(t/deftest rotating-in-a-group-preserves-the-parent-edits
+  (check-group-edit :rotation))
+
+(t/deftest parent-setters-without-ignore-touched-take-the-ordinary-path
+  (let [[params proof] (setup #(#'rt/prepare % 2 2))
+        changes        (update-in (get-group-move params) [1 :operations 0] dissoc :ignore-touched)
+        result         (attempt params proof [changes])]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest an-unlink-after-library-resolution-cannot-authorize-a-shortcut
+  (let [[params proof] (setup)
+        library        (#'eq/seed-file (#'eq/create-profile) {})
+        link           {:file-id (:id params) :library-file-id library}
+        resolve-libs   bfc/get-resolved-file-libraries
+        unlink         (fn [cfg file]
+                         (let [libs (resolve-libs cfg file)]
+                           (t/is (contains? libs library))
+                           ;; A separate connection commits before the evidence query.
+                           (th/db-delete! :file-library-rel link)
+                           libs))]
+    (th/db-insert! :file-library-rel link)
+    (let [result (with-redefs [bfc/get-resolved-file-libraries unlink]
+                   (attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]]))]
+      (t/is (= 2 (get-in result [:result :saved-revn])))
+      (t/is (= [:ref :schema] (#'it/checks result)))
+      (t/is (nil? (:proof result))))))
+
+(t/deftest the-main-digest-must-match-the-bytes-the-save-actually-read
+  (let [[params proof] (setup)
+        get-file       save/get-file
+        ;; Keep the revision and every fragment ID. Only the inline schema
+        ;; differs from the main row the evidence query will read.
+        other-input    (fn [cfg id]
+                         (update (get-file cfg id) :data
+                                 #(-> (blob/decode %)
+                                      (assoc-in [:options :base-font-size] 42)
+                                      blob/encode)))
+        result         (with-redefs [save/get-file other-input]
+                         (attempt params proof [[(#'eq/set-attr page leaf :opacity 0.25)]]))]
+    (t/is (some #{:schema} (:events result)))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))
+    (t/is (= 1 (get-in (#'eq/get-state (:id params)) [:stored :revn])))))

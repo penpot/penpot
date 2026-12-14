@@ -197,7 +197,7 @@
   (every? (fn [id] (and (uuid? id) (cts/valid-shape? (get objects id)))) ids))
 
 (defn- decide
-  [proof mode cfg before after changes]
+  [proof mode cfg before after _libs changes]
   (fdata/with-untracked
     (let [change   (first changes)
           page-id  (:page-id change)

@@ -9,10 +9,12 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.changes-merge :as mch]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes.common :as gco]
    [app.common.geom.shapes.transforms :as gst]
+   [app.common.logic.shapes :as cls]
    [app.common.transit :as transit]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
@@ -25,6 +27,13 @@
    [save-validation-experiment :as exp]
    [save-validation-extended :as ext]))
 
+(defn- get-reset
+  [objects edits]
+  (mapv (fn [{:keys [id] :as edit}]
+          (update edit :operations
+                  #(mapv (fn [op] (assoc op :val (get-in objects [id (:attr op)]))) %)))
+        edits))
+
 (defn- get-edit
   [page-id objects shape modify]
   (let [id      (:id shape)
@@ -32,12 +41,43 @@
                     (pcb/with-objects objects)
                     (pcb/skip-local true)
                     (pcb/update-shapes [id] modify))
-        edit    (first (:redo-changes changes))
-        undo    (update edit :operations
-                        #(mapv (fn [op] (assoc op :val (get shape (:attr op)))) %))]
+        edit    (first (:redo-changes changes))]
     (when-not (seq (:operations edit))
       (throw (ex-info "Missing shape edit" {})))
-    {:ids [id] :forward [[edit]] :reset [undo]}))
+    {:ids [id] :forward [[edit]] :reset (get-reset objects [edit])}))
+
+(def ^:private transforms
+  [[:position #(gst/move % (gpt/point 3 5))]
+   [:size #(gst/transform-shape % (ctm/change-size % (+ 3 (:width %)) (+ 4 (:height %))))]
+   [:rotation #(gst/transform-shape % (ctm/rotation-modifiers % (gco/shape->center %) 15))]])
+
+(defn- get-group-edit
+  "Run the shared builder stages of workspace.shapes/update-shapes.
+  Preserve the complete redo including every parent and derived setter."
+  [page-id objects id [scenario modify]]
+  (let [edits  (-> (pcb/empty-changes nil page-id)
+                   (cls/generate-update-shapes [id] modify objects {:translation? (= :position scenario)})
+                   (pcb/resize-parents [id])
+                   :redo-changes
+                   mch/merge-reg-objects)
+        ids    (mapv :id edits)
+        groups (count (filter #(= :group (get-in objects [% :type])) ids))]
+    (when (pos? groups)
+      [scenario {:ids ids :forward [edits] :reset (get-reset objects edits)
+                 :groups groups :operations (reduce + (map #(count (:operations %)) edits))}])))
+
+(defn- get-group-edits
+  [page-id objects]
+  (or (some (fn [id]
+              (let [shape  (get objects id)
+                    parent (:parent-id shape)]
+                (when (and (= :rect (:type shape)) (#'ext/leaf? shape)
+                           (nil? (:shape-ref shape)) (= :group (get-in objects [parent :type]))
+                           (#'ext/plain-path? objects parent))
+                  (let [edits (mapv (partial get-group-edit page-id objects id) transforms)]
+                    (when (every? some? edits) edits)))))
+            (cfh/get-children-ids-with-self objects uuid/zero))
+      (throw (ex-info "No rectangle resized a group in all three transforms" {}))))
 
 (defn- get-edits
   [page-id objects rects]
@@ -57,19 +97,17 @@
         move    {:type :mov-objects :page-id page-id :shapes [id] :parent-id frame}]
     (when-not (and text copy frame (= 4 (count rects)))
       (throw (ex-info "Missing mixed page targets" {})))
-    [[:position (edit rect #(gst/move % (gpt/point 3 5)))]
-     [:size (edit rect #(gst/transform-shape % (ctm/change-size % (+ 3 (:width %)) (+ 4 (:height %)))))]
-     [:rotation (edit rect #(gst/transform-shape % (ctm/rotation-modifiers % (gco/shape->center %) 15)))]
-     [:style (edit rect #(assoc % :fills [{:fill-color "#334455" :fill-opacity 0.8}]
-                                :opacity 0.65 :blocked true))]
-     [:text (edit text #(-> % (update :content txt/change-text "Updated text") (dissoc :position-data)))]
-     [:copy (edit copy #(assoc % :opacity 0.42))]
-     [:four {:ids rects :forward (mapv (comp first :forward) renames)
-             :reset (into [] (mapcat :reset) renames)}]
-     [:add {:ids [id uuid/zero] :forward [[add]] :reset [del]}]
-     [:move {:ids [id uuid/zero frame] :setup [add] :cleanup [del] :forward [[move]]
-             :reset [(assoc move :parent-id uuid/zero)]}]
-     [:delete {:ids [id uuid/zero] :setup [add] :cleanup [del] :forward [[del]] :reset [add]}]]))
+    (into (mapv (fn [[k f]] [k (edit rect f)]) transforms)
+          [[:style (edit rect #(assoc % :fills [{:fill-color "#334455" :fill-opacity 0.8}]
+                                      :opacity 0.65 :blocked true))]
+           [:text (edit text #(-> % (update :content txt/change-text "Updated text") (dissoc :position-data)))]
+           [:copy (edit copy #(assoc % :opacity 0.42))]
+           [:four {:ids rects :forward (mapv (comp first :forward) renames)
+                   :reset (into [] (mapcat :reset) renames)}]
+           [:add {:ids [id uuid/zero] :forward [[add]] :reset [del]}]
+           [:move {:ids [id uuid/zero frame] :setup [add] :cleanup [del] :forward [[move]]
+                   :reset [(assoc move :parent-id uuid/zero)]}]
+           [:delete {:ids [id uuid/zero] :setup [add] :cleanup [del] :forward [[del]] :reset [add]}]])))
 
 (defn- request
   [head batches]
@@ -136,8 +174,8 @@
       (= :verify variant) (assoc :decodes @decodes))))
 
 (defn- run-case
-  [writer head page row [scenario {:keys [ids setup forward reset cleanup]}]]
-  (let [row  (assoc row :scenario scenario)
+  [writer head page row [scenario {:keys [ids setup forward reset cleanup] :as edit}]]
+  (let [row  (merge row {:scenario scenario} (select-keys edit [:groups :operations]))
         head (if setup (ordinary head setup) head)
         ;; Normalize touched groups and stale token values before comparison.
         head (ordinary head (vec (mapcat identity forward)))
@@ -161,7 +199,7 @@
 
 (defn -main
   [path out & [mode]]
-  (when-not (and (or (nil? mode) (= "verify" mode))
+  (when-not (and (or (nil? mode) (#{"verify" "groups"} mode))
                  (= @#'exp/fixture-sha (#'exp/digest (io/file path))) (.mkdir (io/file out)))
     (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
   (exp/with-system
@@ -175,14 +213,15 @@
           (reduce
            (fn [head k]
              (let [page  (:page-id (cases k))
-                   rects (if (= k :s1)
-                           (:ids (:s4-four cases))
-                           (fdata/with-pointers th/*system*
-                             (let [file (bfc/get-file th/*system* id :read-only? true)]
-                               (get-in (#'exp/page-targets (get-in file [:data :pages-index page]) 882 32)
-                                       [:batch :ids]))))
                    edits (fdata/with-pointers th/*system*
-                           (let [file (bfc/get-file th/*system* id :read-only? true)]
-                             (get-edits page (get-in file [:data :pages-index page :objects]) rects)))]
+                           (let [file    (bfc/get-file th/*system* id :read-only? true)
+                                 target  (get-in file [:data :pages-index page])
+                                 objects (:objects target)]
+                             (if (= mode "groups")
+                               (get-group-edits page objects)
+                               (get-edits page objects
+                                          (if (= k :s1)
+                                            (:ids (:s4-four cases))
+                                            (get-in (#'exp/page-targets target 882 32) [:batch :ids]))))))]
                (reduce #(run-case writer %1 page {:page k :verify-only (= "verify" mode)} %2) head edits)))
            (assoc head :profile-id (:id profile)) [:s1 :s2]))))))

@@ -18,6 +18,7 @@
    [clojure.core.protocols :as cp]
    [save-validation-d :as d]
    [save-validation-delta :as delta]
+   [save-validation-experiment :as exp]
    [save-validation-incremental :as incv]))
 
 (defn- certified-tree?
@@ -39,12 +40,22 @@
 (defn- get-stamp
   [cfg file page-id]
   (when-let [stamp (d/get-evidence cfg file page-id false)]
-    (assoc stamp :rules :incremental-v4)))
+    (assoc stamp :rules :incremental-v6)))
+
+(defn- get-base-stamp
+  [cfg file page-id]
+  (when-let [digest (::input-digest cfg)]
+    (let [stamp (get-stamp cfg file page-id)]
+      (when (= digest (:main stamp))
+        stamp))))
+
+(def ^:private geometry
+  #{:x :y :width :height :selrect :points :rotation :transform :transform-inverse
+    :flip-x :flip-y})
 
 (def ^:private setters
-  #{:x :y :width :height :selrect :points :rotation :transform :transform-inverse
-    :flip-x :flip-y :fills :strokes :opacity :blend-mode :hidden :blocked :name
-    :content :position-data})
+  (into geometry #{:fills :strokes :opacity :blend-mode :hidden :blocked :name
+                   :content :position-data :svg-viewbox}))
 
 (defn- supported-setter?
   [{:keys [type attr] :as op}]
@@ -70,7 +81,7 @@
        (not-any? ctk/swap-slot? (:touched shape))
        (empty? (cfh/collect-shape-media-refs shape))))
 
-(defn- valid-leaf?
+(defn- valid-local?
   "Use the actual predicates. Never return speculative findings to repair."
   [file page shape]
   (let [errors (volatile! [])]
@@ -79,6 +90,34 @@
       (when (:shape-ref shape)
         (#'val/check-valid-touched shape file page)))
     (empty? @errors)))
+
+(defn- plain-path?
+  [objects parent]
+  (and (#'incv/ordinary-path? objects parent)
+       (#'save/ordinary-shape? objects parent)
+       (not-any? #(or (:variant-id %) (:variant-name %) (:is-variant-container %))
+                 (cfh/get-parents-with-self objects parent))))
+
+(defn- supported-target?
+  "Parent geometry does not change traversal, the effective frame or copy
+  context. Do not infer this from ignore-touched: check the actual keys too."
+  [objects prior shape ops]
+  (if (= :group (:type shape))
+    (and (= :group (:type prior))
+         (every? #(and (true? (:ignore-touched %))
+                       (or (geometry (:attr %)) (= :svg-viewbox (:attr %)))) ops)
+         (plain-path? objects (:id shape)))
+    (and (leaf? prior) (leaf? shape)
+         (not-any? #(= :svg-viewbox (:attr %)) ops)
+         (or (= :text (:type shape)) (not-any? #(#{:content :position-data} (:attr %)) ops)))))
+
+(defn- matches-setter?
+  [shape [attr value]]
+  ;; Removing a nullable base field of the Shape record leaves it present
+  ;; with a nil value. Extension keys must actually disappear.
+  (if (and (nil? value) (not (#{:flip-x :flip-y :rotation} attr)))
+    (not (contains? shape attr))
+    (= value (get shape attr))))
 
 (defn- setters-effect?
   [file page old changes {:keys [added removed modified candidates]}]
@@ -90,10 +129,10 @@
           (fn [[id edits]]
             (let [shape  (get (:objects page) id)
                   attrs  (get modified id)
-                  values (into {} (map (juxt :attr :val)) (mapcat :operations edits))]
-              (and (leaf? (get old id)) (leaf? shape)
-                   (or (= :text (:type shape)) (not-any? #{:content :position-data} (keys values)))
-                   (every? (fn [[k v]] (if (nil? v) (not (contains? shape k)) (= v (get shape k)))) values)
+                  ops    (mapcat :operations edits)
+                  values (into {} (map (juxt :attr :val)) ops)]
+              (and (supported-target? (:objects page) (get old id) shape ops)
+                   (every? (partial matches-setter? shape) values)
                    (every? (fn [k]
                              (or (contains? values k)
                                  (case k
@@ -102,15 +141,8 @@
                                    :touched (some? (:shape-ref shape))
                                    false)))
                            attrs)
-                   (valid-leaf? file page shape))))
+                   (valid-local? file page shape))))
           by-id))))
-
-(defn- plain-path?
-  [objects parent]
-  (and (#'incv/ordinary-path? objects parent)
-       (#'save/ordinary-shape? objects parent)
-       (not-any? #(or (:variant-id %) (:variant-name %) (:is-variant-container %))
-                 (cfh/get-parents-with-self objects parent))))
 
 (defn- tree-effect?
   "Exactly one leaf insertion, removal or transfer. Neither path can
@@ -154,23 +186,26 @@
                   (= parent-id (:parent-id shape)) (= frame (:frame-id shape))
                   (plain-path? objects parent-id)
                   (#'incv/insertion? to (:shapes (get objects parent-id)) id (or index (count to)))
-                  (valid-leaf? file page shape))))))
+                  (valid-local? file page shape))))))
 
 (defn- same-page?
   [page-id changes]
   (and (uuid? page-id) (every? #(= page-id (:page-id %)) changes)))
 
 (defn- decide
-  [proof cfg before after changes]
+  [proof cfg before after libs changes]
   (fdata/with-untracked
     (let [page-id (:page-id (first changes))
           edits   (setters-only? changes)
-          scope   (and (same-page? page-id changes)
+          ;; An unlink can commit between library resolution and get-stamp.
+          ;; Check the validator's actual input without loading its libraries.
+          scope   (and (= 1 (count libs)) (identical? before (get libs (:id before)))
+                       (same-page? page-id changes)
                        (or edits (and (= 1 (count changes))
                                       (#{:add-obj :del-obj :mov-objects} (:type (first changes)))))
                        (not-any? #(contains? % :component-id) changes)
                        (empty? (:media-refs @cpc/*state*)))
-          stamp   (when scope (get-stamp cfg before page-id))]
+          stamp   (when scope (get-base-stamp cfg before page-id))]
       (cond
         (nil? stamp) :ineligible
         (nil? proof) :new
@@ -193,19 +228,20 @@
 
 (defn hooks
   [bindings proof issued path]
-  (let [preload (get bindings #'save/decode-objects @#'save/decode-objects)
+  (let [process (get bindings #'save/update-file-data! @#'save/update-file-data!)
+        preload (get bindings #'save/decode-objects @#'save/decode-objects)
         pending (volatile! nil)
         admit   (fn [cfg file changes]
                   (let [page-id (:page-id (first changes))]
                     (and (true? (:tree proof))
                          (same-page? page-id changes) (setters-only? changes)
-                         (= (dissoc proof :tree) (get-stamp cfg file page-id)))))
+                         (= (dissoc proof :tree) (get-base-stamp cfg file page-id)))))
         resume  (fn []
                   (when-let [args @pending]
                     (vreset! pending nil)
                     (apply preload args)))
-        select  (fn [cfg before after changes]
-                  (let [reason (decide proof cfg before after changes)]
+        select  (fn [cfg before after libs changes]
+                  (let [reason (decide proof cfg before after libs changes)]
                     (if (= :both reason) (vreset! pending nil) (resume))
                     reason))
         renew   (fn [cfg file page-id result]
@@ -214,9 +250,16 @@
                       (assoc stamp :tree (or (= :both @path) (certified-tree? file page-id))))))
         hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit)
         recover (get hooks #'save/repair-or-reject)]
-    ;; Defer only the cache warmer on a proven base. Restore it before
-    ;; ordinary validation or bisection, even if application itself fails.
     (assoc hooks
+           ;; Bind the proof to the actual bytes before decoding. Renewal
+           ;; compares against the new persisted state, not this old digest.
+           #'save/update-file-data!
+           (fn [cfg {:keys [backend data] :as file} & args]
+             (let [digest (when (and (= "db" backend) (bytes? data))
+                            (#'exp/digest data))]
+               (apply process (assoc cfg ::input-digest digest) file args)))
+           ;; Defer only the cache warmer on a proven base. Restore it before
+           ;; ordinary validation or bisection, even if application itself fails.
            #'save/decode-objects
            (fn [file changes]
              (if (nil? @path)

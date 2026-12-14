@@ -383,7 +383,7 @@ For renames the mean thread CPU time fell from 1,144 to 255 ms on S1 and from 58
 
 ## Mixed-page extension
 
-`save-validation-extended/hooks` uses a separate rule version, `:incremental-v4`. It tests strict `update-file-v2` in the isolated P7 development environment. The v3 conclusions above still describe that policy. The extension keeps the exact-base storage checks, one-page delta, strict flags, ordinary fallback and after-commit publication. There is no persisted index, change to the file format or shared cache of shapes. The experiment does not assume that every file or every editor action will qualify.
+The first mixed-page screen used `save-validation-extended/hooks` with `:incremental-v4` at `6c630a9b78`. The [group geometry extension](#group-geometry-extension) supersedes that policy without changing the v3 screen. Both extensions test strict `update-file-v2` in the isolated P7 development environment. They keep the exact-base storage checks, one-page delta, strict flags, ordinary fallback and after-commit publication. There is no persisted index, change to the file format or shared cache of shapes. The experiment does not assume that every file or every editor action will qualify.
 
 ### What the proof covers
 
@@ -445,3 +445,39 @@ The initial diagnostic wrapper counted both arities of `transit/decode-str` for 
 | S2 | 7 | 7 | 1 | 7 | 3 | 5 | 23 | 3 | 3 | 4 |
 
 **Limits.** Do not extrapolate these results to structural edits inside copies, edits to main component records, subtrees, media, cross-page saves, or batches that also update parent geometry or include `:reg-objects`. The latter takes the ordinary path even when registration makes no net change. A first override can change touched groups; the timed copy already had its override group after setup. The small RPC tests cover the first override separately. The remaining engineering questions are whether full editor batches qualify and how to prove the exact base under other writers. Neither is answered by more repetitions of this screen.
+
+## Group geometry extension
+
+`app.main.data.workspace.shapes/update-shapes` handles `:reg-objects? true` by calling `app.common.files.changes-builder/resize-parents`. For an ordinary group this emits explicit `:mod-obj` setters, not a server-side `:reg-objects`. The `groups` screen runs `app.common.logic.shapes/generate-update-shapes`, `resize-parents` and `app.common.files.changes-merge/merge-reg-objects` on the same rectangle for translation, resize and rotation. It keeps every change in the resulting redo. It does not run the browser, WASM, subsequent layout, text reflow or component sync.
+
+`:incremental-v5` admits geometry and `:svg-viewbox` setters on ordinary groups with `:ignore-touched true`. Check the whole path to the root, the exact set of writes, final values, schema and `check-geometry`. The flag does not prove the origin of an edit. The proof relies on the attributes: none can alter child order, parent links, effective frames or the component context inherited by descendants. Removing `:flip-x`, `:flip-y` or `:rotation` leaves a nil field on the `Shape` record; extension keys must disappear. Unexpected edits, boolean groups, groups in components and actual `:reg-objects` still use ordinary validation.
+
+**Library race.** `process-changes-and-validate` resolves libraries before the evidence query. A second connection can commit an unlink in between. In the regression test, checking only `file_library_rel` then skipped both validators and issued new evidence despite the external library in the validator input. Now require the resolved map to contain only the identical pre-edit file, as well as checking the stored links. `LoadableWeakValueMap` counts keys without loading the libraries. A mismatch runs both ordinary checks and issues no evidence. This does not prove that every writer respects the file lock or that fragment `xmin` is a durable identity. Keep the experiment isolated: its hooks rebind global Vars.
+
+### Group results (2026-12-14)
+
+Append `groups` after the output directory in the mixed-page command and expect six cases instead of 20. The v5 run took 2 min 14 s including import, verification and resets. All six independent comparisons matched the persisted state and both redo formats. All 12 pairs cleared 10%. Columns count edited groups, total setters and shape decodes across the complete verification RPC. Each timing cell gives ordinary → candidate milliseconds and the saving for that pair.
+
+| Page | Edit | Groups | Setters | Decodes | Candidate first | Control first |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| S1 | Position | 4 | 21 | 21 | 1,233 → 285 (76.9%) | 1,216 → 274 (77.4%) |
+| S1 | Size | 4 | 21 | 21 | 1,200 → 269 (77.5%) | 1,216 → 270 (77.8%) |
+| S1 | Rotation | 4 | 25 | 21 | 1,189 → 270 (77.3%) | 1,181 → 267 (77.4%) |
+| S2 | Position | 2 | 16 | 11 | 538 → 157 (70.8%) | 571 → 159 (72.2%) |
+| S2 | Size | 2 | 18 | 11 | 570 → 156 (72.6%) | 585 → 160 (72.7%) |
+| S2 | Rotation | 2 | 24 | 11 | 573 → 157 (72.7%) | 571 → 158 (72.4%) |
+
+Mean RPC time fell from 1,205.8 to 272.7 ms on S1 and from 568.1 to 157.7 ms on S2. A separate synthetic test changed the number of siblings from 16 to 256 per branch without changing the decode count. This does not make the serialized scan constant time. The comparison covers v5 hits only, before the additional input digest below.
+
+### Exact-base boundaries
+
+**Main input.** A digest computed by a later SQL query alone does not tie the evidence to the bytes handed to `update-file-data!`. A fault-injection test substitutes a main payload with invalid inline `:options` but the same file, revision and fragment IDs. With v5 the save skipped both validators and advanced the revision. This is a synthetic mismatch, not evidence of a production race. The current `:incremental-v6` hook hashes the actual local main bytes before decoding and requires a match with the PostgreSQL digest before deferring preload, using a proof or acquiring one. A mismatch retains ordinary validation and cannot issue evidence. Renewal checks the newly persisted row rather than comparing it with the old input digest.
+
+With v6, a separate `groups` run with `:verify-only true` in `run-case` matched the independent ordinary result and both redo formats in all six cases. Decode counts stayed at 21 for S1 and 11 for S2. This run did not repeat the timed comparisons.
+
+| Writer or dependency | What the experiment can check | What remains outside the proof |
+| --- | --- | --- |
+| Another save | `update-file` takes `db/xact-lock!` and `get-file` locks the `file` row. Compare the actual server base, never the POST cursor. Publish only after commit. | No ordering guarantee between callbacks from different transactions. Treat any superseded proof as a miss. |
+| Migration | `update-file-data!` sets `::file-migrated` for an in-save migration. `app.binfile.common/get-file` can also persist a migration at the same revision after locking the row. Check content and features, not just `revn`. | A rule or decoder change must invalidate all older evidence, even when no file bytes change. |
+| Snapshot restore | `app.features.file-snapshots/restore!` locks the row, increments `revn`, assigns a random `vern` and can reuse fragments. Require all identities together. | Neither the epoch nor a reused pointer identifies the complete base. |
+| Fragment persistence and offload | `app.features.fdata/persist-pointers!` writes modified pointers under fresh IDs. Require local, live rows for every recorded dependency. `offload-file-data` takes the file lock and a move to storage disqualifies the file. | The prototype assumes immutable, readable fragments. It cannot certify uncoordinated writers, nested dependencies outside its scan, or durable row identity from PostgreSQL transaction IDs. |

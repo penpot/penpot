@@ -141,7 +141,7 @@
                (vreset! base nil)
                (if-not (and before (identical? batch changes) (strict-context? cfg skip))
                  (validate cfg file libs changes skip)
-                 (let [reason (decide cfg before file changes)]
+                 (let [reason (decide cfg before file libs changes)]
                    (vreset! path reason)
                    (if (#{:ref :both} reason)
                      (fdata/with-untracked
@@ -165,7 +165,7 @@
         validate @#'save/validate-file]
     (attempt-hooks
      bindings issued path 1
-     (fn [cfg before file changes]
+     (fn [cfg before file _libs changes]
        (let [reason (prove cfg before file (first changes) proof assumed shadow)]
          (if (= :hit reason) (if both :both :ref) reason)))
      (fn [cfg file libs changes skip]
