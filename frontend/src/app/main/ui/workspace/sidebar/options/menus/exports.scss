@@ -73,6 +73,9 @@
 
 .format-select,
 .size-select {
+  // The list is wider than the select, so "WEBP" and "0.75x" fit.
+  --dropdown-width: #{px2rem(80)};
+
   grid-column: span 2;
   padding: 0;
 }
