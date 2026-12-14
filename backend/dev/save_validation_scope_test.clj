@@ -8,10 +8,19 @@
   (:require
    [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.changes-merge :as mch]
    [app.common.files.validate :as val]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes.transforms :as gst]
+   [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.ids-map :as thi]
+   [app.common.test-helpers.variants :as thv]
+   [app.common.time :as ct]
    [app.common.transit :as transit]
+   [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
@@ -355,3 +364,108 @@
         edits [[(opacity leaf) {:type :mod-component :id id :name (get-in (get-data state) [:components id :name])}]]
         next  (advance state edits :stale)]
     (t/is (= [id] (get-in next [1 :order :components])))))
+
+(t/deftest direct-sync (et/synchronizing-a-moved-leaf-updates-the-copy-group))
+(t/deftest shared-registration (et/synchronizing-two-siblings-registers-their-group-once))
+(t/deftest main-and-copy (et/editing-a-main-and-syncing-the-copy-preserves-both-commits))
+(t/deftest nested-head (et/syncing-a-main-can-also-correct-a-stale-frame-shadow))
+(t/deftest touched-override (et/changing-an-override-in-a-copy-preserves-its-reference))
+(t/deftest invalid-touched (et/a-copy-with-invalid-text-touched-still-gets-the-ordinary-error))
+(t/deftest invalid-timestamp (et/invalid-component-time-restores-both-checks))
+(t/deftest hidden-record-write (et/a-main-timestamp-cannot-hide-a-change-to-the-component))
+(t/deftest damaged-registration (et/registration-cannot-hide-a-derived-write-to-a-copy-link))
+
+(defn- as-file
+  [data id]
+  (with-meta {:id (:id data) :data data} {:current-page-id id}))
+
+(t/deftest mixed-sync-across-pages-keeps-the-entire-generated-redo
+  (let [prepare (fn [data]
+                  (:data (thc/instantiate-component (as-file (#'et/with-group-copy (with-other data)) other)
+                                                    :component :second)))
+        state   (advance (#'et/setup prepare) [[(opacity leaf) (assoc (opacity leaf) :page-id other)]] :stale)
+        data    (get-data state)
+        id      (:id data)
+        main    (-> (pcb/empty-changes nil page)
+                    (cls/generate-update-shapes [(thi/id :child)]
+                                                #(-> (gst/move % (gpt/point 10 20))
+                                                     (assoc :opacity 0.37 :shadow @#'et/shadow))
+                                                (get-in data [:pages-index page :objects]) {})
+                    :redo-changes)
+        edited  (as-file (cpc/process-changes data main) page)
+        sync    (-> (pcb/empty-changes nil)
+                    (cll/generate-sync-file-changes nil :components id (thi/id :component) id {id edited} id)
+                    :redo-changes
+                    mch/merge-reg-objects)]
+    (t/is (= #{page other} (set (map :page-id sync))))
+    (t/is (some #(= :reg-objects (:type %)) sync))
+    (binding [ct/*clock* (ct/fixed-clock (java.time.Instant/ofEpochMilli (inst-ms (ct/now))))]
+      (#'et/check-hit state [main sync]))))
+
+(defn- flat-copy
+  [data]
+  (:data (-> (as-file data page)
+             (tho/add-frame :main)
+             (tho/add-rect :child :parent-label :main)
+             (tho/add-rect :sibling :parent-label :main)
+             (thc/make-component :component :main)
+             (thc/instantiate-component :component :copy))))
+
+(defn- reorder
+  [state label]
+  (let [id (thi/id label)]
+    {:type :reorder-children :page-id page :parent-id id :allow-altering-copies true
+     :shapes (vec (reverse (get-in (get-data state) [:pages-index page :objects id :shapes])))}))
+
+(t/deftest copy-reorder-runs-the-original-subtree-check
+  (let [state (#'et/setup flat-copy)
+        edit  (reorder state :copy)
+        calls (volatile! [])
+        check @#'val/check-shape]
+    (with-redefs-fn {#'val/check-shape (fn [id & args] (vswap! calls conj id) (apply check id args))}
+      #(#'et/check-hit state [[edit]]))
+    (t/is (= (cons (thi/id :copy) (:shapes edit)) @calls))))
+
+(t/deftest reordering-the-main-cannot-assume-its-readers-were-written
+  (let [[params proof :as state] (#'et/setup flat-copy)
+        result                   (#'et/attempt params proof [[(reorder state :main)]])]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest duplicate-slots-affect-an-unwritten-parent
+  (let [[params proof :as state] (#'et/setup flat-copy)
+        slot                     (ctk/build-swap-slot-group other)
+        edits                    (mapv #(#'eq/set-attr page % :touched #{slot}) (:shapes (reorder state :copy)))
+        result                   (#'et/attempt params proof [edits])]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (some #(= :duplicate-slot (:code %)) (get-in result [:result :rejected :error :details])))))
+
+(t/deftest variant-member-name-still-needs-the-board
+  (let [[params proof] (#'et/setup #(:data (thv/add-variant (as-file % page) :board :c1 :m1 :c2 :m2)))
+        result         (#'et/attempt params proof [[(#'eq/set-attr page (thi/id :m1) :name "Other")]])]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest a-deleted-main-is-not-a-live-subtree
+  (let [prepare        #(cpc/process-changes (flat-copy %)
+                                             [{:type :del-component :id (thi/id :component)}
+                                              {:type :del-obj :page-id page :id (thi/id :main)}])
+        [params proof :as state] (#'et/setup prepare)
+        result                   (#'et/attempt params proof [[(reorder state :copy)]])]
+    (t/is (true? (get-in (get-data state) [:components (thi/id :component) :deleted])))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest bound-the-last-match-before-starting-a-main-search
+  (let [ids       (mapv #(uuid/custom 12 %) (range 1024))
+        component {:main-instance-id other :main-instance-page page}
+        head      {:id leaf :component-id leaf :component-file page :parent-id uuid/zero
+                   :component-root true :shape-ref other :shapes [(ids 0) (ids 1)]}
+        objects   (into {other {:id other :main-instance true :shapes (subvec ids 2)} leaf head}
+                        (map (fn [id] [id {:id id}])) ids)
+        p         {:id page :objects objects}
+        data      {:components {leaf component} :pages-index {page p}}
+        file      {:id page :data data}]
+    (t/is (= (peek ids) (:id (ctf/get-component-shape data component (peek ids)))))
+    (with-redefs-fn {#'val/check-shape (fn [& _] (throw (AssertionError. "Unbounded search")))}
+      #(t/is (not (#'scope/copy-order? file p objects #{leaf} {leaf #{:shapes}} (volatile! 0)))))))

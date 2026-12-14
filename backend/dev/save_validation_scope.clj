@@ -9,6 +9,7 @@
   (:require
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
+   [app.common.time :as ct]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
@@ -16,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
    [app.util.pointer-map :as pmap]
+   [clojure.core.protocols :as cp]
    [clojure.set :as set]
    [save-validation-d :as d]
    [save-validation-delta :as delta]
@@ -173,44 +175,102 @@
   (and (uuid? id) (= id (:id page)) (omap/objects-map? (:objects page))
        (conforms? ctp/check-page (assoc (into {} page) :objects {}))))
 
+(defn- slot-free?
+  [shape]
+  (every? #(and (keyword? %) (not (ctk/swap-slot? %))) (:touched shape)))
+
+(defn- flat?
+  [objects children]
+  (every? (fn [id]
+            (let [shape (get objects id)]
+              (and (= id (:id shape)) (empty? (:shapes shape)) (ordinary-name? shape))))
+          children))
+
+(defn- copy-order?
+  "A top-level copy cannot itself be a lookup root on a certified tree.
+  Bound both sides before check-shape can search the live main. No nested
+  heads, fallback searches, variant state or deleted objects in this path."
+  [file page old nodes modified budget]
+  (when (= 1 (count nodes))
+    (let [id        (first nodes)
+          objects   (:objects page)
+          head      (get objects id)
+          component (get-in file [:data :components (:component-id head)])]
+      (and (= #{:shapes} (get modified id))
+           (ctk/instance-root? head) (:shape-ref head) (not (:main-instance head))
+           (= uuid/zero (:parent-id head)) (= (:id file) (:component-file head))
+           (not (ctk/is-variant? head)) (not (ctk/is-variant-container? head))
+           (= (:id page) (:main-instance-page component)) (not (:deleted component))
+           (let [main     (get objects (:main-instance-id component))
+                 source   (child-ids main)
+                 children (child-ids head)]
+             (and (:main-instance main) source children
+                  (= children (child-ids (get old id)))
+                  (<= (vswap! budget + 3 (count children) (count source)) 1024)
+                  (flat? objects children) (flat? objects source)))))))
+
+(defn- check-structure
+  [file page libs old nodes {:keys [modified removed]} budget]
+  (let [objects (:objects page)
+        seen    (volatile! #{})]
+    (cond
+      (empty? nodes) true
+      (tree? old objects nodes seen)
+      (when (<= (vswap! budget + (count @seen)) 1024)
+        (doseq [id (remove (set removed) nodes)]
+          (#'val/check-frame (get objects id) file page))
+        true)
+
+      (copy-order? file page old nodes modified budget)
+      (do (#'val/check-shape (first nodes) file page libs) true))))
+
 (defn- valid-page?
-  [before file page-id {:keys [modified added removed fields]} tree budget]
+  [before file libs page-id {:keys [modified added removed fields] :as diff} tree budget]
   (let [page    (get-in file [:data :pages-index page-id])
         objects (:objects page)
+        old     (get-in before [:data :pages-index page-id :objects])
         work    (obligations modified)
         nodes   (into (into (set added) removed) (:tree work))
-        seen    (volatile! #{})
         errors  (volatile! [])]
     (and (or (empty? fields) (valid-envelope? page-id page))
-         (every? #{:schema :geometry :name :tree} (keys work))
-         (or (empty? nodes)
-             (and tree
-                  (tree? (get-in before [:data :pages-index page-id :objects]) objects nodes seen)
-                  (<= (vswap! budget + (count @seen)) 1024)))
+         (every? #{:schema :geometry :name :tree :touched} (keys work))
+         (#'incv/valid-local-schema? objects (into (:schema work) added))
          (every? #(ordinary-name? (get objects %)) (:name work))
-         (with-bindings {#'val/*errors* errors}
+         (every? #(and (slot-free? (get old %)) (slot-free? (get objects %))) (:touched work))
+         (with-bindings {#'val/*errors* errors
+                         #'val/*ref-shape-cache* (volatile! {})
+                         #'val/*children-sets* nil}
+           (doseq [id (:touched work)]
+             (#'val/check-valid-touched (get objects id) file page))
            (doseq [id (into (set added) (:geometry work))]
              (#'val/check-geometry (get objects id) file page))
-           (doseq [id (remove (set removed) nodes)]
-             (#'val/check-frame (get objects id) file page))
-           (empty? @errors))
-         (#'incv/valid-local-schema? objects (into (:schema work) added)))))
+           (and (or tree (empty? nodes))
+                (check-structure file page libs old nodes diff budget)
+                (empty? @errors))))))
+
+(defn- timestamps?
+  [data components]
+  (every? (fn [[id fields]]
+            (and (every? #{:modified-at} fields)
+                 (ct/inst? (get-in data [:components id :modified-at]))))
+          components))
 
 (defn- covered?
-  [before after {:keys [pages schema] :as scope}]
+  [before after libs {:keys [pages schema] :as scope} variants]
   (let [effect (delta/detect-batch (:data before) (:data after))
         budget (volatile! 0)]
     (and (= :delta (:mode effect))
          (= (inc (:revn before)) (:revn after))
          (= (dissoc before :data :revn) (dissoc after :data :revn))
          (= (visit-order (:data before) scope) (visit-order (:data after) scope))
-         (empty? (:components effect))
+         (timestamps? (:data after) (:components effect))
          (every? #{:options :tokens-lib :tokens-status :own-tokens-status :tokens-source} (:file effect))
          (or (empty? (:file effect))
              (conforms? ctf/check-file-data (update (:data after) :pages-index select-keys #{})))
-         (every? (fn [[id diff]]
-                   (and (schema id) (valid-page? before after id diff (pages id) budget)))
-                 (:pages effect)))))
+         (with-bindings {#'val/*checked-variant-component-ids* (volatile! #{})}
+           (every? (fn [[id diff]]
+                     (and (schema id) (valid-page? before after libs id diff (and (pages id) (not variants)) budget)))
+                   (:pages effect))))))
 
 (defn- get-stamp
   [cfg {:keys [id data features] :as file} {:keys [schema pages] :as scope}]
@@ -240,10 +300,18 @@
                   (empty? (:media-refs @cpc/*state*))
                   (= initial (get-base cfg before scope)))) :ineligible
         (nil? proof) :new
-        (not= initial (dissoc proof :tree)) :stale
+        (not= initial (dissoc proof :tree :variants)) :stale
         (not (true? (:tree proof))) :ineligible
-        (covered? before after scope) :both
+        (covered? before after libs scope (:variants proof)) :both
         :else :effect))))
+
+(defn- get-facts
+  [file pages]
+  (when (every? #(#'ext/certified-tree? file %) pages)
+    (let [cached (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))]
+      {:tree true
+       :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
+                                (mapcat cached pages)))})))
 
 (defn hooks
   [bindings proof issued path]
@@ -254,13 +322,14 @@
                       (when (and (some? (:schema scope))
                                  (every? (:schema scope) (keep :page-id changes)))
                         (vreset! initial (get-base cfg file scope))))))
-        defer?  #(and (true? (:tree proof)) (= @initial (dissoc proof :tree)))
+        defer?  #(and (true? (:tree proof)) (= @initial (dissoc proof :tree :variants)))
         select  (fn [cfg before after libs _] (decide proof @initial cfg before after libs))
         renew   (fn [cfg file scope result]
                   (when (:written result)
                     (when-let [stamp (get-stamp cfg file scope)]
-                      (when (and (#'ext/consistent-dependencies? @initial stamp file)
-                                 (or (= :both @path)
-                                     (every? #(#'ext/certified-tree? file %) (:pages scope))))
-                        (assoc stamp :tree true)))))]
+                      (when (#'ext/consistent-dependencies? @initial stamp file)
+                        (when-let [facts (if (= :both @path)
+                                           (select-keys proof [:tree :variants])
+                                           (get-facts file (:pages scope)))]
+                          (merge stamp facts))))))]
     (ext/guarded-hooks bindings issued path admit defer? select renew selection)))
