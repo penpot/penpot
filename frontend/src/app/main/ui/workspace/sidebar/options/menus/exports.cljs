@@ -12,10 +12,10 @@
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.refs :as refs]
    [app.main.store :as st]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.exports.assets]
    [app.main.ui.exports.preview :refer [export-preview*]]
@@ -190,20 +190,24 @@
              (when esc?
                (dom/blur! (dom/get-target event))))))
 
-        size-options [{:value "0.5" :label "0.5x"}
-                      {:value "0.75" :label "0.75x"}
-                      {:value "1" :label "1x"}
-                      {:value "1.5" :label "1.5x"}
-                      {:value "2" :label "2x"}
-                      {:value "3" :label "3x"}
-                      {:value "4" :label "4x"}
-                      {:value "6" :label "6x"}]
+        size-options
+        (mf/with-memo []
+          [{:id "0.5" :label "0.5x"}
+           {:id "0.75" :label "0.75x"}
+           {:id "1" :label "1x"}
+           {:id "1.5" :label "1.5x"}
+           {:id "2" :label "2x"}
+           {:id "3" :label "3x"}
+           {:id "4" :label "4x"}
+           {:id "6" :label "6x"}])
 
-        format-options [{:value "png" :label "PNG"}
-                        {:value "jpeg" :label "JPG"}
-                        {:value "webp" :label "WEBP"}
-                        {:value "svg" :label "SVG"}
-                        {:value "pdf" :label "PDF"}]]
+        format-options
+        (mf/with-memo []
+          [{:id "png" :label "PNG"}
+           {:id "jpeg" :label "JPG"}
+           {:id "webp" :label "WEBP"}
+           {:id "svg" :label "SVG"}
+           {:id "pdf" :label "PDF"}])]
 
     [:div {:class (stl/css :element-set)}
      [:div {:class (stl/css :element-title)}
@@ -238,17 +242,17 @@
                     :key index}
               [:div {:class (stl/css :input-wrapper)}
                [:div  {:class (stl/css :format-select)}
-                [:& select
-                 {:default-value (d/name (:type export))
+                [:> select*
+                 {:default-selected (d/name (:type export))
                   :options format-options
-                  :dropdown-class (stl/css :dropdown-upwards)
+                  :has-portal true
                   :on-change (partial on-type-change index)}]]
                (when (scale-enabled? export)
                  [:div {:class (stl/css :size-select)}
-                  [:& select
-                   {:default-value (str (:scale export))
+                  [:> select*
+                   {:default-selected (str (:scale export))
                     :options size-options
-                    :dropdown-class (stl/css :dropdown-upwards)
+                    :has-portal true
                     :on-change (partial on-scale-change index)}]])
                [:label {:class (stl/css :suffix-input)
                         :for "suffix-export-input"}
