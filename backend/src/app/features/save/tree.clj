@@ -190,3 +190,70 @@
                        (and (or (nil? shape) (contains? @seen (:frame-id shape)))
                             (valid-edges? budget nodes transfers variants id (get old id) shape))))
                    nodes)))))
+
+(defn- get-copy-main
+  [data page head]
+  (when (and (ctk/instance-root? head) (not (ctk/main-instance? head))
+             (= uuid/zero (:parent-id head) (:frame-id head))
+             (= (:id data) (:component-file head)) (uuid? (:shape-ref head))
+             (not (ctk/is-variant? head)) (not (ctk/is-variant-container? head)))
+    (let [component (get-in data [:components (:component-id head)])
+          main-id   (:main-instance-id component)]
+      (when (and (= (:component-id head) (:id component)) (not (:deleted component))
+                 (= (:id page) (:main-instance-page component))
+                 (= main-id (:shape-ref head)) (not (ctk/is-variant? component)))
+        (let [main (get (:objects page) main-id)]
+          (when (and (= main-id (:id main)) (ctk/main-instance? main) (ctk/instance-root? main)
+                     (= (:id data) (:component-file main)) (= (:id component) (:component-id main)))
+            main))))))
+
+(defn- flat-leaf?
+  [budget objects parent main-ids id]
+  (let [shape (get objects id)]
+    (and (= id (:id shape)) (= parent (:parent-id shape) (:frame-id shape))
+         (bounded-children? (:shapes shape)) (empty? (:shapes shape))
+         (ordinary-name? shape) (not (ctk/instance-root? shape))
+         (if main-ids
+           (contains? main-ids (:shape-ref shape))
+           (nil? (:shape-ref shape)))
+         (slot-free? budget shape)
+         ;; The copy walk checks the parent's slots, the leaf's own
+         ;; slot and its normal touched groups after this preflight.
+         (or (nil? main-ids) (charge? budget (* 3 (count (:touched shape))))))))
+
+(defn- reserve-copy-work?
+  [budget remaining root-ids before children source]
+  (and (every? bounded-children? [root-ids before children source])
+       (= (count before) (count children))
+       (let [n        (count children)
+             m        (count source)
+             ;; The head matches the main itself. Each child can search
+             ;; the whole main once, including the last leaf. The real
+             ;; validator caches references per copy shape, not per main.
+             searches (+ 1 (* n (inc m)))]
+         (and (charge? remaining (+ n m searches))
+              ;; Account for the linear parent membership scans without
+              ;; the page-wide child index, both copy sets and four passes
+              ;; for duplicates, backlinks, slots and recursive checks.
+              (charge? budget (+ (count root-ids) (* n n) (* 6 n) m searches))))))
+
+(defn flat-copy-reorder?
+  "The only structural write is :shapes on this copy. No nested heads,
+  alternate lookup roots or changes in membership may reach check-shape."
+  [budget remaining data page old id]
+  (when (charge? remaining 3) ; root, head and main
+    (let [objects  (:objects page)
+          head     (get objects id)
+          root     (get objects uuid/zero)
+          main     (get-copy-main data page head)
+          before   (:shapes (get old id))
+          children (:shapes head)
+          source   (:shapes main)]
+      (when (and main (root? root) (ordinary-name? root)
+                 (reserve-copy-work? budget remaining (:shapes root) before children source))
+        (let [main-ids (get-child-set source)
+              copy-ids (get-child-set children)]
+          (and main-ids copy-ids (= copy-ids (get-child-set before))
+               (slot-free? budget head) (charge? budget (* 2 (count (:touched head))))
+               (every? (partial flat-leaf? budget objects (:id main) nil) source)
+               (every? (partial flat-leaf? budget objects id main-ids) children)))))))

@@ -10,6 +10,8 @@
   (:require
    [app.common.files.validate :as val]
    [app.common.schema :as sm]
+   [app.common.time :as ct]
+   [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
@@ -112,9 +114,27 @@
   (let [shape (get objects id)]
     (and (uuid? id) (= id (:id shape)) (cts/valid-shape? shape))))
 
+(defn- structure-checks
+  [budget remaining data page old {:keys [scope variants library-reads]} nodes {:keys [modified removed]}]
+  (cond
+    (empty? nodes) {}
+
+    (or (not (contains? (:pages scope) (:id page))) (seq (:components scope))
+        (not (vector? library-reads)) (seq library-reads))
+    nil
+
+    (and (= 1 (count nodes)) (ctk/instance-head? (get (:objects page) (first nodes))))
+    (let [id (first nodes)]
+      (when (and (not variants) (= #{:shapes} (get modified id))
+                 (tree/flat-copy-reorder? budget remaining data page old id))
+        {:subtree [id]}))
+
+    (tree/valid-changes? budget remaining old (:objects page) nodes variants)
+    {:frame (remove removed nodes)}))
+
 (defn- page-work
-  [budget remaining before after {:keys [scope variants library-reads]} id
-   {:keys [added removed modified fields]}]
+  [budget remaining before after {:keys [scope] :as proof} id
+   {:keys [added removed modified fields] :as diff}]
   (when (and (contains? (:schema scope) id)
              (every? page-fields fields))
     (let [page    (get-in after [:pages-index id])
@@ -124,20 +144,16 @@
           nodes   (into (into added removed) (:tree work))
           allowed (if (contains? (:pages scope) id) #{:schema :name :geometry :touched :tree} #{:schema})]
       (when (and (every? allowed (keys work))
-                 (or (empty? nodes)
-                     (and (contains? (:pages scope) id) (empty? (:components scope))
-                          (vector? library-reads) (empty? library-reads)
-                          (tree/valid-changes? budget remaining old objects nodes variants)))
                  (every? #(tree/ordinary-name? (get objects %)) (:name work))
                  (every? #(and (tree/slot-free? budget (get old %))
-                               (tree/slot-free? budget (get objects %))) (:touched work))
-                 (every? #(valid-shape? objects %) (into (:schema work) added))
-                 ;; Project the loaded map, not the tracked pointer. The
-                 ;; changed entries have already passed their own schema.
-                 (or (empty? fields) (conforms? ctp/check-page (assoc @page :objects {}))))
-        (cond-> (select-keys work [:geometry :touched])
-          (seq added) (update :geometry (fnil into #{}) added)
-          (seq nodes) (assoc :frame (remove removed nodes)))))))
+                               (tree/slot-free? budget (get objects %))) (:touched work)))
+        (when-let [checks (structure-checks budget remaining after page old proof nodes diff)]
+          ;; Project the loaded map, not the tracked pointer, and only
+          ;; after the changed entries have passed their own schema.
+          (when (and (every? #(valid-shape? objects %) (into (:schema work) added))
+                     (or (empty? fields) (conforms? ctp/check-page (assoc @page :objects {}))))
+            (cond-> (merge checks (select-keys work [:geometry :touched]))
+              (seq added) (update :geometry (fnil into #{}) added))))))))
 
 (defn- valid-effects?
   [budget {:keys [order] :as proof} before after libraries effect]
@@ -149,10 +165,18 @@
                                  (reduced nil)))
                              {} (:pages effect))]
     (and work
+         (not (next (filter :subtree (vals work))))
          (val/valid-local-checks? after libraries
                                   (keep #(find work %) (:pages order)))
          (or (empty? (:file effect))
              (conforms? ctf/check-file-data (assoc data :pages-index {}))))))
+
+(defn- valid-timestamps?
+  [data components]
+  (every? (fn [[id fields]]
+            (and (= #{:modified-at} fields)
+                 (ct/inst? (get-in data [:components id :modified-at]))))
+          components))
 
 (defn- covered?
   [proof before after libraries effect limit]
@@ -160,7 +184,7 @@
         new    (:data after)
         budget (volatile! (- limit (:inspected effect)))
         schema (get-in proof [:scope :schema])]
-    (and (empty? (:components effect))
+    (and (valid-timestamps? new (:components effect))
          (every? file-fields (:file effect))
          (or (not (contains? (:file effect) :options))
              (and (known-options? (:options old)) (known-options? (:options new))

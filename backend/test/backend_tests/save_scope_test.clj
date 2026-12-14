@@ -56,7 +56,7 @@
       (blob/decode)
       (fdata/enable-pointer-map)))
 
-(defn- control
+(defn control
   [file changes]
   (let [file (reread file)]
     (try
@@ -90,17 +90,17 @@
                    (update :data #(d/without-nils (cpc/process-changes % changes))))]
     {:before before :after after :changes changes :proof proof}))
 
-(defn- attempt
+(defn attempt
   [file changes]
   (let [state (apply-redo file changes)]
     (t/is (some? (:proof state)))
     state))
 
-(defn- decide
+(defn decide
   [{:keys [proof before after changes]}]
   (scope/decide proof before after {(:id before) before} changes))
 
-(defn- check
+(defn check
   [{:keys [after changes] :as attempt} mode expected]
   ;; Encode the control only after the selector has seen the pending writes.
   (let [result (decide attempt)]
