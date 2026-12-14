@@ -96,11 +96,11 @@
                     (comp
                      (keep (fn [{:keys [type id parent-id]}]
                              (when (contains? wasm-structural-change-types type)
-                               (get objects (case type
-                                              :add-obj id
-                                              :mov-objects parent-id)))))
-                     ;; Skips id-less stubs like `{:shapes [...]}` (#13243)
-                     (filter :id))
+                               (case type
+                                 :add-obj id
+                                 :mov-objects parent-id))))
+                     (distinct)
+                     (keep #(wasm.api/get-render-shape objects %)))
                     redo-changes)]
 
           (wasm.api/process-objects shapes)
