@@ -630,7 +630,16 @@ fn paint_text_with_emoji_overlay(
         calculate_text_layout_data(shape, text_content, paragraph_builder_groups, true);
 
     if let Some(warp) = text_content.warp() {
-        text_warp::paint_warped_layout(canvas, &mut layout_info.paragraphs, warp);
+        if let Some(frame) = layout_info.warp_frame {
+            text_warp::paint_warped_layout(
+                canvas,
+                &mut layout_info.paragraphs,
+                &frame,
+                warp,
+                &mut text_content.bent_glyphs(),
+                text_content.warp_cache_version(),
+            );
+        }
         return;
     }
 

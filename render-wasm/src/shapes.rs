@@ -1748,6 +1748,7 @@ impl Shape {
     }
 
     pub fn apply_transform(&mut self, transform: &Matrix) {
+        let old_centered = self.centered_transform();
         self.transform_selrect(transform);
 
         // Outsets (strokes, shadows, blur, children) are translation-invariant,
@@ -1775,8 +1776,20 @@ impl Shape {
             if let Some(path) = shape_type.path_mut() {
                 path.transform(transform);
             }
-        } else if let Type::Text(text) = &mut self.shape_type {
-            text.transform(transform);
+        } else if let Type::Text(_) = &self.shape_type {
+            // The warp lives in the unrotated selrect space: it moves by
+            // the change seen from inside the shape, not by `transform`.
+            let local = self.centered_transform().invert().map(|mut local| {
+                local.pre_concat(transform);
+                local.pre_concat(&old_centered);
+                local
+            });
+            if let Type::Text(text) = &mut self.shape_type {
+                text.transform(transform);
+                if let Some(local) = local {
+                    text.transform_warp(&local);
+                }
+            }
         } else if let Type::SVGRaw(_) = &mut self.shape_type {
             self.svg_transform = Some(*transform);
         }

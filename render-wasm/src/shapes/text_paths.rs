@@ -1,5 +1,5 @@
 use crate::render::text::{decoration_segments, list_markers};
-use crate::render::text_warp::{flat_box, ink_rect};
+use crate::render::text_warp::{glyph_matrix, place_glyphs, WarpFrame};
 use crate::shapes::text::{vertical_align_offset, Paragraph, TextContent};
 use crate::shapes::{TextWarp, VerticalAlign};
 use skia_safe::{
@@ -8,6 +8,9 @@ use skia_safe::{
     Point,
 };
 use std::ops::Deref;
+
+/// Bent vector outlines stay this close to their true shape.
+const EXPORT_TOLERANCE: f32 = 0.05;
 
 pub struct TextPaths(TextContent);
 
@@ -48,50 +51,61 @@ impl TextPaths {
         })
         .collect();
 
+        let frame = self.0.warp().and_then(|warp| {
+            let mut offset_y = top;
+            let stacked = paragraphs.iter_mut().map(|paragraph| {
+                let origin = Point::new(self.bounds.x(), offset_y);
+                offset_y += paragraph.height();
+                (paragraph, origin)
+            });
+            WarpFrame::new(stacked, warp.bends_glyphs()).map(|frame| (warp, frame))
+        });
+
+        // Glyphs on a curve move whole, as they are painted; the rest bends.
+        let rigid = frame.filter(|(warp, _)| !warp.bends_glyphs());
+        let mut placed: Vec<skia::Path> = Vec::new();
         let mut offset_y = top;
         for (paragraph, text_paragraph) in paragraphs.iter_mut().zip(self.0.paragraphs()) {
             let origin = Point::new(self.bounds.x(), offset_y);
-            Self::collect_paragraph_paths(paragraph, text_paragraph, origin, &mut paths);
+            Self::collect_paragraph_paths(
+                paragraph,
+                text_paragraph,
+                origin,
+                rigid,
+                &mut paths,
+                &mut placed,
+            );
             offset_y += paragraph.height();
         }
 
-        let ink = if self.0.warp().is_some_and(TextWarp::bends_glyphs) {
-            ink_rect(paragraphs.iter_mut())
-        } else {
-            None
-        };
-
-        match (self.0.warp(), paragraphs.first()) {
-            (Some(warp), Some(first)) => {
-                let baseline = first
-                    .get_line_metrics()
-                    .first()
-                    .map(|line| line.baseline as f32)
-                    .unwrap_or_else(|| first.alphabetic_baseline());
-                let anchor = Point::new(self.bounds.x(), top + baseline);
-                let height: f32 = paragraphs.iter().map(|p| p.height()).sum();
-                let layout_box = skia::Rect::from_xywh(
-                    self.bounds.x() - anchor.x,
-                    top - anchor.y,
-                    first.max_width(),
-                    height,
-                );
-                let block_origin = Point::new(self.bounds.x(), top);
-                let warp = warp.framed(flat_box(layout_box, ink, block_origin, anchor));
+        let mut paths = match frame {
+            Some((warp, frame)) => {
+                let warp = warp.framed(frame.flat_box);
                 paths
                     .iter()
-                    .map(|path| warp.warp_path(&path.with_offset((-anchor.x, -anchor.y))))
+                    .map(|path| {
+                        warp.warp_path(
+                            &path.with_offset((-frame.anchor.x, -frame.anchor.y)),
+                            EXPORT_TOLERANCE,
+                        )
+                    })
                     .collect()
             }
-            _ => paths,
-        }
+            None => paths,
+        };
+        paths.append(&mut placed);
+        paths
     }
 
+    /// Adds the decorations and glyphs of `paragraph` to `paths`, or its
+    /// glyphs already moved onto the curve to `placed` with a `rigid` warp.
     fn collect_paragraph_paths(
         paragraph: &mut SkiaParagraph,
         text_paragraph: &Paragraph,
         origin: Point,
+        rigid: Option<(&TextWarp, WarpFrame)>,
         paths: &mut Vec<skia::Path>,
+        placed: &mut Vec<skia::Path>,
     ) {
         for deco in decoration_segments(paragraph, text_paragraph, origin.x, origin.y) {
             let mut builder = skia::PathBuilder::new();
@@ -108,6 +122,23 @@ impl TextPaths {
             let run_origin = origin + info.origin();
             let mut builder = skia::PathBuilder::new();
             let mut has_glyphs = false;
+
+            if let Some((warp, frame)) = rigid {
+                for glyph in place_glyphs(info, run_origin, frame.anchor, warp) {
+                    let Some(glyph_path) = font.get_path(glyph.glyph) else {
+                        continue;
+                    };
+                    let on_curve = glyph_path
+                        .with_offset(glyph.flat_origin)
+                        .with_transform(&glyph_matrix(&glyph.xform, glyph.flat_origin));
+                    builder.add_path(&on_curve, None);
+                    has_glyphs = true;
+                }
+                if has_glyphs {
+                    placed.push(builder.detach());
+                }
+                return;
+            }
 
             for (glyph, position) in info.glyphs().iter().zip(info.positions().iter()) {
                 let Some(glyph_path) = font.get_path(*glyph) else {
