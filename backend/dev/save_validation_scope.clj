@@ -9,7 +9,10 @@
   (:require
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
+   [app.common.types.component :as ctk]
+   [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
+   [clojure.set :as set]
    [save-validation-delta :as delta]
    [save-validation-extended :as ext]
    [save-validation-incremental :as incv]))
@@ -90,20 +93,84 @@
   (not-any? #(some? (get shape %))
             [:component-id :main-instance :variant-id :variant-name :is-variant-container]))
 
+(defn- ordinary-path?
+  [objects start seen]
+  (loop [id start path #{}]
+    (and (uuid? id) (< (count path) 64) (not (path id))
+         (<= (count (vswap! seen conj id)) 1024)
+         (let [shape (get objects id)]
+           (and (= id (:id shape)) (ordinary-name? shape)
+                (not-any? #(some? (get shape %)) [:component-file :component-root :shape-ref])
+                (not-any? ctk/swap-slot? (:touched shape))
+                (if (= id uuid/zero)
+                  (and (= :frame (:type shape)) (= id (:parent-id shape) (:frame-id shape)))
+                  (recur (:parent-id shape) (conj path id))))))))
+
+(defn- child-ids
+  [shape]
+  (let [ids (:shapes shape)]
+    (when (or (nil? ids) (and (vector? ids) (<= (count ids) 4096)))
+      (let [children (set ids)]
+        (when (= (count children) (count ids))
+          children)))))
+
+(defn- accounted?
+  "Each lost or gained forward edge must have the matching backlink
+  change. Conversely, each backlink change must edit the parent's list.
+  Intact edges inherit reciprocity from the certified tree."
+  [from to nodes id children next-children]
+  (let [parent (:parent-id (get from id))]
+    (and (every? (fn [child]
+                   (and (nodes child)
+                        (= id (:parent-id (get from child)))
+                        (not= id (:parent-id (get to child)))))
+                 (set/difference children next-children))
+         (or (nil? parent)
+             (= parent (:parent-id (get to id)))
+             (and (nodes parent)
+                  (some #{id} (:shapes (get from parent)))
+                  (not (some #{id} (:shapes (get to parent)))))))))
+
+(defn tree?
+  [old objects nodes seen]
+  (every?
+   (fn [id]
+     (let [a (get old id)
+           b (get objects id)]
+       (and (or a b)
+            (or (not= id uuid/zero) (and a b))
+            (or (nil? a) (ordinary-path? old id seen))
+            (or (nil? b) (ordinary-path? objects id seen))
+            (let [left  (child-ids a)
+                  right (child-ids b)]
+              (and left right
+                   (accounted? old objects nodes id left right)
+                   (accounted? objects old nodes id right left)
+                   ;; A non-frame passes its frame to *all* its children.
+                   ;; A child that did not move must not retain a stale ID.
+                   (or (= :frame (:type b)) (= (:frame-id a) (:frame-id b))
+                       (every? nodes right)))))))
+   nodes))
+
 (defn- valid-page?
-  [file page-id {:keys [modified added removed fields]}]
+  [before file page-id {:keys [modified added removed fields]}]
   (let [page    (get-in file [:data :pages-index page-id])
         objects (:objects page)
         work    (obligations modified)
+        nodes   (into (into (set added) removed) (:tree work))
         errors  (volatile! [])]
-    (and (empty? fields) (empty? added) (empty? removed)
-         (every? #{:schema :geometry :name} (keys work))
+    (and (empty? fields)
+         (every? #{:schema :geometry :name :tree} (keys work))
+         (or (empty? nodes)
+             (tree? (get-in before [:data :pages-index page-id :objects]) objects nodes (volatile! #{})))
          (every? #(ordinary-name? (get objects %)) (:name work))
          (with-bindings {#'val/*errors* errors}
-           (doseq [id (:geometry work)]
+           (doseq [id (into (set added) (:geometry work))]
              (#'val/check-geometry (get objects id) file page))
+           (doseq [id (remove (set removed) nodes)]
+             (#'val/check-frame (get objects id) file page))
            (empty? @errors))
-         (#'incv/valid-local-schema? objects (:schema work)))))
+         (#'incv/valid-local-schema? objects (into (:schema work) added)))))
 
 (defn- covered?
   [before after page-id]
@@ -113,7 +180,7 @@
          (= (dissoc before :data :revn) (dissoc after :data :revn))
          (empty? (:file effect)) (empty? (:components effect))
          (every? #{page-id} (keys (:pages effect)))
-         (valid-page? after page-id (get-in effect [:pages page-id])))))
+         (valid-page? before after page-id (get-in effect [:pages page-id])))))
 
 (defn- get-stamp
   [read-stamp cfg file page-id]

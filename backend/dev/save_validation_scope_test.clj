@@ -7,7 +7,9 @@
 (ns save-validation-scope-test
   (:require
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as val]
+   [app.common.logic.shapes :as cls]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.transit :as transit]
    [app.common.types.file :as ctf]
@@ -188,3 +190,75 @@
     (t/is (= :both @path))
     (t/is (= [2] (mapv :revn (:notifications hit))))
     (t/is (= control hit))))
+
+(defn- get-data
+  [[params]]
+  (get-in (#'eq/get-state (:id params)) [:stored :data]))
+
+(t/deftest full-delete-batch-removes-two-siblings
+  (let [state (#'et/setup)
+        data  (get-data state)
+        p     (get-in data [:pages-index page])
+        edits (second (cls/generate-delete-shapes (pcb/empty-changes nil page) data p (:objects p)
+                                                  #{leaf @#'eq/rect-a} {}))]
+    (t/is (= 2 (count (filter #(= :del-obj (:type %)) (:redo-changes edits)))))
+    (#'et/check-hit state [(:redo-changes edits)])))
+
+(t/deftest inserts-and-reorder-share-the-parent-check
+  (let [a (uuid/next)
+        b (uuid/next)]
+    (#'et/check-hit (#'et/setup) [[(th/add-rect-change page a) (th/add-rect-change page b)]
+                                  [{:type :reorder-children :page-id page :parent-id uuid/zero
+                                    :shapes [b leaf a @#'eq/rect-a]}]])))
+
+(t/deftest moving-a-group-updates-descendant-frames
+  (let [state   (#'et/setup #(cpc/process-changes (#'rt/prepare % 2 0)
+                                                  [(#'rt/add :frame other uuid/zero)]))
+        data    (get-data state)
+        p       (get-in data [:pages-index page])
+        objects (:objects p)
+        edits   (-> (pcb/empty-changes nil page)
+                    (pcb/with-page p)
+                    (pcb/with-objects objects)
+                    (pcb/with-library-data data)
+                    (cls/generate-move-shapes-into-frame other [@#'rt/source] objects false))]
+    (#'et/check-hit state [(:redo-changes edits)])
+    (t/is (= other (get-in (get-data state) [:pages-index page :objects leaf :frame-id])))))
+
+(t/deftest a-move-between-groups-preserves-intact-siblings
+  (#'et/check-hit (#'et/setup #(#'rt/prepare % 128 0))
+                  [[(assoc @#'rt/move :shapes [leaf (uuid/custom 11 0)])]]))
+
+(t/deftest a-parent-can-orphan-an-unchanged-child
+  (let [[params proof] (#'et/setup)
+        result         (#'et/attempt params proof [[(#'eq/set-attr page uuid/zero :shapes [leaf])]])]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (some? (get-in result [:result :rejected])))))
+
+(t/deftest disconnected-cycle (et/a-disconnected-cycle-cannot-supply-a-tree-proof))
+(t/deftest wrong-frame (et/a-transfer-with-the-wrong-frame-keeps-the-ordinary-error))
+(t/deftest inbound-copy-reference (et/deleting-the-main-keeps-ordinary-diagnostics))
+
+(t/deftest duplicate-and-missing-edges-cannot-be-certified
+  (let [state  (#'et/setup #(#'rt/prepare % 2 0))
+        data   (get-data state)
+        path   [:pages-index page :objects]
+        before (get-in data path)
+        check  #(scope/tree? before % #{leaf @#'rt/source} (volatile! #{}))]
+    (t/is (not (check (update-in before [@#'rt/source :shapes] conj leaf))))
+    (t/is (not (check (assoc-in before [leaf :parent-id] (uuid/next)))))
+    (t/is (not (check (assoc-in before [leaf :id] (uuid/next)))))
+    (t/is (not (check (assoc-in before [leaf :parent-id] leaf))))
+    (t/is (not (check (dissoc before uuid/zero))))))
+
+(t/deftest tree-work-is-bounded-before-entering-recursive-validators
+  (let [root  (:obj (#'rt/add :frame uuid/zero uuid/zero))
+        ids   (mapv #(uuid/custom 81 %) (range 4097))
+        group (fn [parent id] [id {:id id :type :group :parent-id parent}])
+        tree  (into {uuid/zero root} (map group (cons uuid/zero ids) ids))]
+    (t/is (#'scope/ordinary-path? tree (ids 62) (volatile! #{})))
+    (t/is (not (#'scope/ordinary-path? tree (ids 63) (volatile! #{}))))
+    (t/is (#'scope/ordinary-path? tree uuid/zero (volatile! (set (take 1023 ids)))))
+    (t/is (not (#'scope/ordinary-path? tree uuid/zero (volatile! (set (take 1024 ids))))))
+    (t/is (= 4096 (count (#'scope/child-ids {:shapes (pop ids)}))))
+    (t/is (nil? (#'scope/child-ids {:shapes ids})))))
