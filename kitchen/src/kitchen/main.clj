@@ -12,7 +12,8 @@
       clojure -M -m kitchen.main hash [options] TARGET...
 
   `watch` weaves, then weaves again each time core's working tree, the
-  registry or an experiment read from its working tree changes. It
+  registry, the checkouts file or an experiment read from its working
+  tree changes. It
   keeps experiments whose override hashes are stale, with a warning,
   so editing core doesn't drop them while developing.
 
@@ -27,6 +28,7 @@
    [kitchen.manifest :as manifest]
    [kitchen.override :as override]
    [kitchen.registry :as registry]
+   [kitchen.repository :as repository]
    [kitchen.source :as source]
    [kitchen.tree :as tree]
    [kitchen.weaver :as weaver])
@@ -39,18 +41,28 @@
     :default source/working-tree]
    [nil "--registry FILE" "Registry file"
     :default "../tmp/kitchen/penpot-kitchen-registry/registry.yaml"]
+   [nil "--checkouts FILE" "Local checkouts of experiment repositories, by URL (optional)"
+    :default "../tmp/kitchen/checkouts.yaml"]
+   [nil "--cache DIR" "Folder of the weaver's clones of experiment repositories"
+    :default "../tmp/kitchen/repositories"]
    [nil "--out DIR" "Folder of the woven tree"
     :default "../tmp/kitchen/woven"]
    [nil "--own-public" "Give the woven frontend its own resources/public instead of linking core's (release builds)"]
    ["-h" "--help"]])
 
 (defn- read-experiment
-  [{:keys [id dir folder commit]}]
+  [sources {:keys [id repository path commit]}]
   (try
-    {:id id :files (source/get-folder-files dir commit folder)}
+    (let [dir (repository/fetch-repository-dir sources repository commit)]
+      {:id id :files (source/get-folder-files dir commit path)})
     (catch Exception cause
-      {:id id :files {} :problems [(str "can't read " (cond-> (str dir) folder (str "/" folder))
+      {:id id :files {} :problems [(str "can't read " repository (when path (str " " path))
                                         " at " commit ": " (ex-message cause))]})))
+
+(defn- get-sources
+  [{:keys [cache checkouts]}]
+  {:cache     (io/file cache)
+   :checkouts (repository/get-checkouts checkouts)})
 
 (def ^:private linked-folders
   "Folders of the woven tree that link to core's: the packages, so the
@@ -108,13 +120,14 @@
                    (:written counts) (:deleted counts) (:unchanged counts))))
 
 (defn- weave-tree
-  [{:keys [core core-commit registry out own-public]} hashes]
+  [{:keys [core core-commit registry out own-public] :as options} hashes]
   (let [entries     (registry/get-entries registry)
+        sources     (get-sources options)
         ;; The woven tree links these folders or builds into them, so
         ;; core's content there, a link included, never comes along.
         core-files  (-> (source/get-files core core-commit weaver/core-paths)
                         (source/remove-folders (conj linked-folders public-folder)))
-        experiments (mapv read-experiment entries)
+        experiments (mapv #(read-experiment sources %) entries)
         result      (weaver/weave core-files experiments {:hashes hashes})
         counts      (tree/sync-tree out (merge (:files result)
                                                (get-render-wasm-outputs core)
@@ -129,16 +142,19 @@
 
 (defn- get-stamps
   "Returns what the watch compares to notice a change: modification
-  times and sizes of core's working tree, of the registry, and of each
-  experiment read from its working tree."
-  [{:keys [core registry]}]
-  (let [entries (registry/get-entries registry)]
+  times and sizes of core's working tree, of the registry, of the
+  checkouts file, and of each experiment read from its working tree."
+  [{:keys [core registry checkouts]}]
+  (let [entries       (registry/get-entries registry)
+        checkout-dirs (repository/get-checkouts checkouts)]
     {:registry    (.lastModified (io/file registry))
+     :checkouts   (.lastModified (io/file checkouts))
      :core        (source/get-stamps core weaver/core-paths)
      :experiments (into {}
-                        (keep (fn [{:keys [id dir folder commit]}]
-                                (when (= commit source/working-tree)
-                                  [id (source/get-stamps dir (if folder [folder] []))])))
+                        (keep (fn [{:keys [id repository path commit]}]
+                                (when-let [dir (and (= commit source/working-tree)
+                                                    (get checkout-dirs repository))]
+                                  [id (source/get-stamps dir (if path [path] []))])))
                         entries)}))
 
 (defn- get-settled-stamps

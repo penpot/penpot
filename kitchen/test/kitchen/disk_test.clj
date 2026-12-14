@@ -74,22 +74,19 @@
     (t/is (= {"experiment.yaml" "id: a\n"}
              (read-texts (source/get-folder-files repo commit nil))))))
 
-(t/deftest get-entries-reads-the-repository-and-the-folder
-  (let [file (io/file *dir* "registry" "registry.yaml")]
-    (io/make-parents file)
+(t/deftest get-entries-reads-the-repository-the-path-and-the-commit
+  (let [file (io/file *dir* "registry.yaml")]
     (spit file (str "experiments:\n"
                     "  - id: a\n"
-                    "    path: ../experiments\n"
-                    "    folder: a/\n"
+                    "    repository: https://example.com/experiments.git\n"
+                    "    path: a/\n"
                     "    commit: abc123\n"
                     "  - id: b\n"
-                    "    path: ../b\n"
+                    "    repository: https://example.com/b.git\n"
                     "    commit: working-tree\n"))
-    (t/is (= [{:id "a" :folder "a" :commit "abc123"}
-              {:id "b" :folder nil :commit "working-tree"}]
-             (mapv #(dissoc % :dir) (registry/get-entries file))))
-    (t/is (= (.getCanonicalFile (io/file *dir* "experiments"))
-             (.getCanonicalFile ^java.io.File (:dir (first (registry/get-entries file))))))))
+    (t/is (= [{:id "a" :repository "https://example.com/experiments.git" :path "a" :commit "abc123"}
+              {:id "b" :repository "https://example.com/b.git" :path nil :commit "working-tree"}]
+             (registry/get-entries file)))))
 
 (t/deftest sync-tree-writes-the-files
   (let [out (io/file *dir* "out")]

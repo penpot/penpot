@@ -10,30 +10,28 @@
 
       experiments:
         - id: viewer-board-link
-          path: ../penpot-experiments   # the repository, relative to this file
-          folder: viewer-board-link     # optional: the experiment's folder in it
-          commit: 3f2a9c1               # or working-tree
+          repository: https://github.com/Alotor/penpot-experiments.git
+          path: viewer-board-link   # optional: the folder in the repository
+          commit: 3f2a9c1           # or working-tree, with a local checkout
 
-  Without `folder`, the experiment is the whole repository.
-
-  The order decides how overrides of the same form chain."
+  Without `path`, the experiment is the whole repository. Several
+  experiments can share a repository, each in its own folder. The order
+  decides how overrides of the same form chain."
   (:require
    [clj-yaml.core :as yaml]
    [clojure.java.io :as io]
    [clojure.string :as str]))
 
 (defn get-entries
-  "Returns the registry entries of the file at `path`, in order, as
-  `{:id :dir :folder :commit}` maps: `dir` is the repository, resolved
-  against the folder of the registry file, and `folder` the
-  experiment's folder in it, or nil for the whole repository."
-  [path]
-  (let [file (io/file path)
-        base (.getParentFile (.getAbsoluteFile file))
-        data (yaml/parse-string (slurp file))]
-    (mapv (fn [{:keys [id path folder commit]}]
-            {:id     (some-> id str)
-             :dir    (io/file base (str path))
-             :folder (some-> folder str (str/replace #"^/+|/+$" "") not-empty)
-             :commit (str commit)})
+  "Returns the registry entries of the file at `file`, in order, as
+  `{:id :repository :path :commit}` maps: `repository` is the
+  repository's URL and `path` the experiment's folder in it, or nil for
+  the whole repository."
+  [file]
+  (let [data (yaml/parse-string (slurp (io/file file)))]
+    (mapv (fn [{:keys [id repository path commit]}]
+            {:id         (some-> id str)
+             :repository (some-> repository str)
+             :path       (some-> path str (str/replace #"^/+|/+$" "") not-empty)
+             :commit     (str commit)})
           (:experiments data))))

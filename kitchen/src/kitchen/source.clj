@@ -23,7 +23,7 @@
   files git does not ignore, as they are on disk."
   "working-tree")
 
-(defn- run-git
+(defn run-git
   "Runs git in `dir` and returns its standard output as a string."
   [dir & args]
   (let [process (-> (ProcessBuilder. ^java.util.List (into ["git" "-C" (str dir)] args))
