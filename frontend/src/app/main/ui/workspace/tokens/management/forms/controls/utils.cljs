@@ -52,6 +52,18 @@
            :name (if valid-name? token-name "__PENPOT__TOKEN__NAME__PLACEHOLDER__")
            :value value)))
 
+(defn field-cleared?
+  "Whether a field of a typography or shadow token is left empty, so its
+  value is taken out of the token: `input` is the text of the field,
+  the second argument what it resolved to. With tokenscript, errors
+  like a division by zero or a circular reference keep the field."
+  [input {:keys [error]}]
+  (if (contains? cf/flags :tokenscript)
+    ;; Tokenscript resolves an empty field to an empty value, without an error
+    (str/blank? input)
+    ;; StyleDictionary reports it as an error with an empty or no value
+    (and (some? error) (str/empty? (:error/value error)))))
+
 (defn- token->dropdown-option
   [token]
   {:id (str (get token :id))

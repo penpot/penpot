@@ -9,12 +9,15 @@
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.types.tokens-lib :as ctob]
    [app.config :as cf]
+   [app.main.ui.workspace.tokens.management.forms.controls.color-input :as color-input]
    [app.main.ui.workspace.tokens.management.forms.controls.input :as input]
+   [app.main.ui.workspace.tokens.management.forms.controls.utils :as csu]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]))
 
 (def ^:private value-resolver @#'input/value-resolver)
-(def ^:private field-cleared? @#'input/field-cleared?)
+(def ^:private resolve-color @#'color-input/resolve-value)
+(def ^:private field-cleared? csu/field-cleared?)
 
 (defn- tokens-map
   "Tokens map of a library with one set holding `tokens`."
@@ -55,15 +58,34 @@
     (t/is (= :error.style-dictionary/missing-reference
              (get-in (resolve-field {:type :font-size} "{missing}") [:error :error/code])))))
 
+(defn- cleared-with-tokenscript?
+  [input result]
+  (with-redefs [cf/flags (conj cf/flags :tokenscript)]
+    (field-cleared? input result)))
+
 (t/deftest emptied-fields-are-cleared
   (t/testing "tokenscript resolves an empty field to an empty value, so the text of the field decides"
-    (let [result (resolve-field {:type :font-size} "")]
-      (t/is (field-cleared? "" result))
-      (t/is (not (field-cleared? nil result)) "the result alone does not say so")))
+    (t/is (cleared-with-tokenscript? "" (resolve-field {:type :font-size} ""))))
 
   (t/testing "a field with a value is kept, resolved or not"
-    (t/is (not (field-cleared? "16" (resolve-field {:type :font-size} "16"))))
-    (t/is (not (field-cleared? "{missing}" (resolve-field {:type :font-size} "{missing}"))))))
+    (t/is (not (cleared-with-tokenscript? "16" (resolve-field {:type :font-size} "16"))))
+    (t/is (not (cleared-with-tokenscript? "{missing}" (resolve-field {:type :font-size} "{missing}")))))
+
+  (t/testing "an error without a value keeps the field"
+    (let [result (resolve-field {:type :font-size} "{size} / 0")]
+      (t/is (= :error.token/division-by-zero (get-in result [:error :error/code])))
+      (t/is (not (cleared-with-tokenscript? "{size} / 0" result))))
+    (let [result (resolve-field {:type :font-size} "{type.new}")]
+      (t/is (= :error.token/circular-reference (get-in result [:error :error/code])))
+      (t/is (not (cleared-with-tokenscript? "{type.new}" result))))))
+
+(t/deftest shadow-color-field-keeps-a-circular-reference
+  (let [result (atom nil)]
+    (with-redefs [cf/flags (conj cf/flags :tokenscript)]
+      (rx/sub! (resolve-color nil sets {:type :color} "shadow.new" "{shadow.new}")
+               #(reset! result %)))
+    (t/is (= :error.token/circular-reference (get-in @result [:error :error/code])))
+    (t/is (not (cleared-with-tokenscript? "{shadow.new}" @result)))))
 
 (t/deftest fields-resolve-with-style-dictionary-without-tokenscript
   (t/async
@@ -76,8 +98,9 @@
            (rx/subs!
             (fn [[resolved emptied]]
               (t/is (= {:value 32} resolved))
-              (t/is (field-cleared? nil emptied)
-                    "an emptied field is an error without a value, which clears it")
+              (t/is (with-redefs [cf/flags (disj cf/flags :tokenscript)]
+                      (field-cleared? nil emptied))
+                    "an emptied field is an invalid value on an empty string, which clears it")
               (done))
             (fn [cause]
               (t/is (nil? cause))

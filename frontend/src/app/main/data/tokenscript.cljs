@@ -192,6 +192,19 @@
   (or (= :processor/circular-dependency code)
       (= :processor/circular-dependency (get-in data [:cause :code]))))
 
+(defn- infinite-value
+  "Infinite number behind an issue, if the root cause is a value that
+  resolves to infinity."
+  [{:keys [code data] :as issue}]
+  (let [root (if (= :processor/dependency-error code)
+               (:cause data)
+               issue)]
+    (when (= :symbols/non-finite-number (:code root))
+      (case (get-in root [:data :value])
+        :infinity ##Inf
+        :-infinity ##-Inf
+        nil))))
+
 (defn- issue->error
   "Maps a tokenscript issue to a Penpot token error. The interpreter only
   reports codes and data; the messages are Penpot's. Codes without a
@@ -206,6 +219,9 @@
 
     (missing-reference-of issue)
     (wte/error-with-value :error.style-dictionary/missing-reference [(missing-reference-of issue)])
+
+    (infinite-value issue)
+    (wte/error-with-value :error.token/number-too-large (infinite-value issue))
 
     :else
     (case code

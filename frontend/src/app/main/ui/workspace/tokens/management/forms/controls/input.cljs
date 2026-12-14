@@ -278,15 +278,6 @@
 
     [:> ds/input* props]))
 
-(defn- field-cleared?
-  "Whether a field of a typography or shadow token is left empty, so its
-  value is taken out of the token. StyleDictionary reports an empty
-  field as an error without a value, tokenscript resolves it to an
-  empty value."
-  [input {:keys [error]}]
-  (or (and (string? input) (str/blank? input))
-      (and (some? error) (str/empty? (:error/value error)))))
-
 (defn- on-composite-input-change
   ([form field value]
    (on-composite-input-change form field value false))
@@ -380,7 +371,7 @@
                       (rx/subs!
                        (fn [{:keys [error value] :as result}]
                          (cond
-                           (field-cleared? (get-in @form [:data :value input-name]) result)
+                           (csu/field-cleared? (get-in @form [:data :value input-name]) result)
                            (do
                              (swap! form update-in [:errors :value] dissoc input-name)
                              (swap! form update-in [:data :value] dissoc input-name)
@@ -518,7 +509,7 @@
                       (rx/subs!
                        (fn [{:keys [error value] :as result}]
                          (cond
-                           (field-cleared? (get-in @form [:data :value value-subfield index input-name]) result)
+                           (csu/field-cleared? (get-in @form [:data :value value-subfield index input-name]) result)
                            (do
                              (swap! form update-in [:errors :value value-subfield index] dissoc input-name)
                              (swap! form update-in [:data :value value-subfield index] dissoc input-name)
