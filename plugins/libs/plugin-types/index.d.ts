@@ -4871,8 +4871,8 @@ export interface Text extends ShapeBase {
 export interface TextPath {
   /**
    * SVG path data of the curve, in the same coordinates as `Path.d`.
-   * In `'envelope'` mode it needs a closed subpath, or two open subpaths
-   * for the top and bottom edges, both drawn from left to right.
+   * In `'envelope'` mode it needs a closed subpath, or two open subpaths:
+   * the first is the top edge and the second the bottom edge.
    */
   d: string;
   /**
