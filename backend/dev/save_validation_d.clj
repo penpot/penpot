@@ -42,15 +42,14 @@
               (or (= uuid/zero (:id node))
                   (recur (get objects (:parent-id node))))))))
 
-(defn- get-storage
+(defn get-local-storage
   "The main digest covers inline data and the pointer layout. Require every
   immutable fragment to remain local, readable and on the same row version.
   xmin is only an extra invalidation check within this short-lived cluster."
   [{:keys [::db/conn]} {:keys [id data]}]
   (let [pointers (filter pmap/pointer-map? (concat (vals data) (vals (:pages-index data))))
         ids      (into #{} (map pmap/get-id) pointers)]
-    (when (and (every? #(= id (:file-id (meta %))) pointers)
-               (not (db/exec-one! conn ["SELECT 1 FROM file_library_rel WHERE file_id=? LIMIT 1" id])))
+    (when (every? #(= id (:file-id (meta %))) pointers)
       (let [main (db/exec-one! conn ["SELECT encode(sha256(data), 'hex') AS digest
                                        FROM file_data WHERE file_id=? AND id=? AND type='main'
                                         AND backend='db' AND deleted_at IS NULL" id id])
@@ -60,6 +59,11 @@
                                  id (db/create-array conn "uuid" ids)])]
         (when (and (:digest main) (= (count ids) (count rows)))
           {:main (:digest main) :dependencies (into {} (map (juxt :id :stamp)) rows)})))))
+
+(defn- get-storage
+  [{:keys [::db/conn] :as cfg} {:keys [id] :as file}]
+  (when-not (db/exec-one! conn ["SELECT 1 FROM file_library_rel WHERE file_id=? LIMIT 1" id])
+    (get-local-storage cfg file)))
 
 (defn get-evidence
   [cfg file page-id assumed]

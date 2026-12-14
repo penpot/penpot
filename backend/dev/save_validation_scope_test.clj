@@ -6,6 +6,7 @@
 
 (ns save-validation-scope-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.changes-merge :as mch]
@@ -469,3 +470,75 @@
     (t/is (= (peek ids) (:id (ctf/get-component-shape data component (peek ids)))))
     (with-redefs-fn {#'val/check-shape (fn [& _] (throw (AssertionError. "Unbounded search")))}
       #(t/is (not (#'scope/copy-order? file p objects #{leaf} {leaf #{:shapes}} (volatile! 0)))))))
+
+(defn- linked
+  [target]
+  (let [profile (#'eq/create-profile)
+        library (#'eq/seed-file profile {})
+        id      (#'eq/seed-file profile {})
+        link    {:file-id id :library-file-id library}]
+    (#'dt/replace-data library flat-copy)
+    (let [source (bfc/get-file th/*system* library :realize? true)]
+      (#'dt/replace-data id #(:data (thc/instantiate-component (as-file (with-other %) target)
+                                                               :component :external :library source))))
+    [(#'dt/request profile id 0 "Local") link]))
+
+(t/deftest unselected-external-copy-never-loads-the-library
+  (let [[params link] (linked other)
+        get-file      bfc/get-file
+        resolve-libs  bfc/get-resolved-file-libraries
+        load-file     (fn [cfg id & args]
+                        (t/is (not= id (:library-file-id link)))
+                        (apply get-file cfg id args))]
+    (th/db-insert! :file-library-rel link)
+    (with-redefs [bfc/get-file load-file
+                  bfc/get-resolved-file-libraries
+                  (fn [cfg file]
+                    (let [libs (resolve-libs cfg file)]
+                      (t/is (contains? libs (:library-file-id link)))
+                      libs))]
+      (-> [params nil]
+          (advance [[(opacity leaf)]] :new)
+          (advance [[(#'eq/set-attr page leaf :opacity 0.7)]] :both)))))
+
+(t/deftest an-unlinked-copy-cannot-certify-the-absence-of-its-library
+  (let [[params link] (linked page)
+        first         (#'et/attempt params nil [[(opacity leaf)]])]
+    (t/is (= 1 (get-in first [:result :saved-revn])))
+    (t/is (nil? (:proof first)))
+    (th/db-insert! :file-library-rel link)
+    (let [second (#'et/attempt (assoc params :revn 1) (:proof first) [[(opacity leaf)]])]
+      (t/is (= [:ref :schema] (#'it/checks second)))
+      (t/is (some #{:reference} (:events second)))
+      (t/is (nil? (:proof second))))))
+
+(t/deftest a-linked-copy-still-reads-the-resolved-library-after-unlink
+  (let [[params link] (linked page)
+        library       (:library-file-id link)
+        resolve-libs  bfc/get-resolved-file-libraries
+        get-file      bfc/get-file
+        loads         (volatile! 0)]
+    (th/db-insert! :file-library-rel link)
+    (#'dt/replace-data library #(update-in % [:components] dissoc (thi/id :component)))
+    (let [result (with-redefs [bfc/get-resolved-file-libraries
+                               (fn [cfg file]
+                                 (let [libs (resolve-libs cfg file)]
+                                   (t/is (contains? libs library))
+                                   (th/db-delete! :file-library-rel link)
+                                   libs))
+                               bfc/get-file
+                               (fn [cfg id & args]
+                                 (when (= id library) (vswap! loads inc))
+                                 (apply get-file cfg id args))]
+                   (#'et/attempt params nil [[(opacity leaf)]]))]
+      (t/is (pos? @loads))
+      (t/is (some #{:ref} (:events result)))
+      (t/is (nil? (:proof result))))))
+
+(t/deftest a-new-external-head-invalidates-the-local-proof
+  (let [[params proof] (#'et/setup #'et/with-stale-shadow)
+        library        (#'eq/seed-file (#'eq/create-profile) {})
+        change         (#'eq/set-attr page (thi/id :panel) :component-file library)
+        result         (#'et/attempt params proof [[change]])]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (nil? (:proof result)))))

@@ -278,7 +278,7 @@
     (when (and (= id (:id data)) (contains? features "components/v2")
                (seq schema) (set/subset? pages schema)
                (every? #(and (uuid? %) (pmap/pointer-map? (get index %))) schema))
-      (when-let [storage (#'d/get-storage cfg file)]
+      (when-let [storage (d/get-local-storage cfg file)]
         (merge (select-keys file [:id :revn :vern :version :features])
                storage
                {:scope scope :rules :incremental-scope-v1
@@ -291,27 +291,35 @@
     (let [stamp (get-stamp cfg file scope)]
       (when (= digest (:main stamp)) stamp))))
 
+(defn- matches?
+  [stamp proof]
+  (and (true? (:independent proof)) (true? (:tree proof)) (boolean? (:variants proof))
+       (= stamp (dissoc proof :tree :variants :independent))))
+
 (defn- decide
   [proof initial cfg before after libs]
   (fdata/with-untracked
     (let [scope (:scope initial)]
       (cond
-        (not (and initial (= 1 (count libs)) (identical? before (get libs (:id before)))
+        (not (and initial (identical? before (get libs (:id before)))
                   (empty? (:media-refs @cpc/*state*))
                   (= initial (get-base cfg before scope)))) :ineligible
         (nil? proof) :new
-        (not= initial (dissoc proof :tree :variants)) :stale
-        (not (true? (:tree proof))) :ineligible
+        (not (matches? initial proof)) :stale
         (covered? before after libs scope (:variants proof)) :both
         :else :effect))))
 
 (defn- get-facts
   [file pages]
   (when (every? #(#'ext/certified-tree? file %) pages)
-    (let [cached (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))]
-      {:tree true
-       :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
-                                (mapcat cached pages)))})))
+    (let [cached (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))
+          local? (fn [shape] (or (nil? (:component-file shape)) (= (:id file) (:component-file shape))))]
+      ;; A missing library is also a dependency: contains? alone changes
+      ;; the validator's dispatch. Never traverse the lazy libraries here.
+      (when (every? #(every? local? (cached %)) pages)
+        {:tree true :independent true
+         :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
+                                  (mapcat cached pages)))}))))
 
 (defn hooks
   [bindings proof issued path]
@@ -322,14 +330,14 @@
                       (when (and (some? (:schema scope))
                                  (every? (:schema scope) (keep :page-id changes)))
                         (vreset! initial (get-base cfg file scope))))))
-        defer?  #(and (true? (:tree proof)) (= @initial (dissoc proof :tree :variants)))
+        defer?  #(matches? @initial proof)
         select  (fn [cfg before after libs _] (decide proof @initial cfg before after libs))
         renew   (fn [cfg file scope result]
                   (when (:written result)
                     (when-let [stamp (get-stamp cfg file scope)]
                       (when (#'ext/consistent-dependencies? @initial stamp file)
                         (when-let [facts (if (= :both @path)
-                                           (select-keys proof [:tree :variants])
+                                           (select-keys proof [:tree :variants :independent])
                                            (get-facts file (:pages scope)))]
                           (merge stamp facts))))))]
     (ext/guarded-hooks bindings issued path admit defer? select renew selection)))
