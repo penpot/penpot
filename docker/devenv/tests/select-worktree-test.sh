@@ -91,8 +91,11 @@ PRIVILEGE_CMD="$TMP_DIR/bin/privilege"
 make_checkout "$DEFAULT_CHECKOUT"
 make_checkout "$WORKDIR_ROOT/priority"
 make_checkout "$WORKDIR_ROOT/worktrees/priority"
-make_checkout "$WORKDIR_ROOT/feature" no-bundle
+make_checkout "$WORKDIR_ROOT/worktrees/index-only" no-bundle
+mkdir -p "$WORKDIR_ROOT/feature"
+: > "$WORKDIR_ROOT/feature/.git"
 make_checkout "$WORKDIR_ROOT/worktrees/feature"
+mkdir -p "$WORKDIR_ROOT/not-a-checkout"
 make_checkout "$TMP_DIR/outside"
 make_checkout "$WORKDIR_ROOT/unsafe \"checkout"
 resolved="$(resolve_checkout penpot)"
@@ -102,12 +105,16 @@ resolved="$(resolve_checkout priority)"
 assert_eq "$WORKDIR_ROOT/priority" "$resolved" "direct checkout takes priority"
 
 resolved="$(resolve_checkout feature)"
-assert_eq "$WORKDIR_ROOT/worktrees/feature" "$resolved" "index-only checkout falls through"
+assert_eq "$WORKDIR_ROOT/feature" "$resolved" "checkout without index or bundle takes priority"
+
+resolved="$(resolve_checkout index-only)"
+assert_eq "$WORKDIR_ROOT/worktrees/index-only" "$resolved" "worktree with an index but no bundle is accepted"
 
 ln -s "$TMP_DIR/outside" "$WORKDIR_ROOT/worktrees/escape"
 ln -s "$WORKDIR_ROOT/unsafe \"checkout" "$WORKDIR_ROOT/worktrees/unsafe"
 assert_fails "invalid checkout name" resolve_checkout '../feature'
 assert_fails "unknown checkout" resolve_checkout missing
+assert_fails "directory without Git metadata" resolve_checkout not-a-checkout
 assert_fails "checkout symlink escaping workdir" resolve_checkout escape
 assert_fails "checkout path unsafe for Nginx config" resolve_checkout unsafe
 
@@ -119,7 +126,6 @@ ln -s "$TMP_DIR/outside-worktrees" "$WORKDIR_ROOT/worktrees"
 assert_fails "worktrees root symlink escaping workdir" resolve_checkout escape-root
 WORKDIR_ROOT="$TMP_DIR/home/workdir"
 
-make_checkout "$WORKDIR_ROOT/feature"
 export NGINX_TEST_STATUS=1
 previous_config="$(cat "$ACTIVE_CHECKOUT_CONFIG")"
 assert_fails "invalid candidate Nginx config" select_checkout feature

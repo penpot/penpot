@@ -21,6 +21,7 @@
 ## Tooling and images
 
 - `scripts/setup-opencode` installs into the persisted user's `PNPM_HOME`, not the image. Non-interactive shells do not load `.bashrc`; keep the script's `PNPM_HOME` and bin-path handling. On UID remap the entrypoint fixes ownership of tool caches and user data, not the host-mounted repo or config.
+- `select-worktree NAME` (inside the container) switches the checkout that supplies Nginx static files without switching the backend. Git metadata and path checks gate the selection, not build artifacts: a checkout can be selected before its frontend is built, and Nginx cannot serve files the build has yet to create. An invalid candidate reports an error and leaves the active configuration unchanged.
 - The image provides PostgreSQL 16 and 18, `valkey-server` for the isolated test runner, `python3-yaml` for the MCP config merger, and `openssh-client`. OpenCode server ports are published on host loopback (ws0: 14280 standalone, 14180 shared service; add `10000·N` per workspace); publishing does not start a server. How to start and pair them: `docs/technical-guide/developer/devenv.md`.
 - `SERENA_UPDATE_VERSION` overrides the image's `SERENA_VERSION` at startup. An older override can silently downgrade Serena; keep them aligned or leave the override empty.
 - Check architecture-specific hashes and use the dependency workflows instead of copying pin lists: `mem:workflow/updating-node`, `mem:workflow/updating-pnpm`, `mem:workflow/docker-images`.

@@ -28,9 +28,7 @@ valid_checkout() {
     canonical_root="$(realpath -e "$allowed_root" 2>/dev/null)" || return 1
     is_within "$canonical_path" "$canonical_root" || return 1
     [[ "$canonical_path" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
-    [[ -e "$canonical_path/.git" ]] || return 1
-    [[ -f "$canonical_path/frontend/resources/public/index.html" \
-        && -f "$canonical_path/frontend/resources/public/js/main.js" ]]
+    [[ -e "$canonical_path/.git" ]]
 }
 
 resolve_checkout() {
@@ -68,7 +66,7 @@ resolve_checkout() {
         return 0
     done
 
-    echo "No valid compiled checkout found for '$name'." >&2
+    echo "No valid checkout found for '$name'." >&2
     return 1
 }
 
