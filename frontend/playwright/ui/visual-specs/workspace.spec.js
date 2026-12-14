@@ -1267,6 +1267,97 @@ test.describe("Imported SVG attributes", () => {
   });
 });
 
+test.describe("Interaction selects", () => {
+  test("Shows the trigger, action, overlay, animation and easing selects", async ({
+    page,
+  }) => {
+    // A taller window keeps the whole interaction and its open lists visible.
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(
+      /get\-file\?/,
+      "workspace/get-file-export-frames.json",
+    );
+    await workspace.mockRPC(
+      "get-file-object-thumbnails?file-id=*",
+      "workspace/get-file-object-thumbnails-blank.json",
+    );
+    await workspace.mockRPC(
+      "get-file-fragment?file-id=*",
+      "workspace/get-file-fragment-blank.json",
+    );
+    await workspace.mockRPC(
+      "update-file?id=*",
+      "workspace/update-file-empty.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "8d102c33-b98f-81f6-8006-fdd4ea9780d7",
+      pageId: "8d102c33-b98f-81f6-8006-fdd4ea9780d8",
+    });
+    await workspace.layers.getByText("Board 1", { exact: true }).click();
+    await workspace.rightSidebar
+      .getByRole("tab", { name: "Prototype" })
+      .click();
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Add interaction" })
+      .click();
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Options" })
+      .click();
+
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(sidebarBox.y),
+      width: Math.ceil(sidebarBox.width),
+      height: Math.floor(sidebarBox.height),
+    };
+    const selectOf = (label) =>
+      workspace.rightSidebar
+        .locator("[class*='interaction-row']")
+        .filter({ hasText: label })
+        .first()
+        .locator("[class*='interaction-row-select']");
+
+    // Each select closed, hovered, open, with an option hovered and changed.
+    const pick = async (label, optionName) => {
+      const select = selectOf(label);
+      await expect(select).toBeVisible();
+      await page.mouse.move(0, 0);
+      await expect(page).toHaveScreenshot({ clip, ...shot });
+
+      await select.hover();
+      await expect(page).toHaveScreenshot({ clip, ...shot });
+
+      await select.click();
+      const option = page.getByRole("option", {
+        name: optionName,
+        exact: true,
+      });
+      await expect(option).toBeVisible();
+      await page.mouse.move(0, 0);
+      await expect(page).toHaveScreenshot({ clip, ...shot });
+
+      await option.hover();
+      await expect(page).toHaveScreenshot({ clip, ...shot });
+
+      await option.click();
+      await expect(option).toHaveCount(0);
+      await page.mouse.move(0, 0);
+      await expect(page).toHaveScreenshot({ clip, ...shot });
+    };
+
+    await pick("Trigger", "After delay");
+    await pick("Action", "Open overlay");
+    await pick("Relative to", "Board 1 (self)");
+    await pick("Position", "Top left");
+    await pick("Animation", "Dissolve");
+    await pick("Easing", "Ease in");
+  });
+});
+
 test.describe("Grid cell options", () => {
   test("Shows the grid cell options when selecting a cell", async ({
     page,
