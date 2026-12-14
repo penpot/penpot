@@ -90,7 +90,7 @@
 (defn -main
   [path out mode]
   (let [input (io/file path)]
-    (when-not (and (#{"scope" "scope-verify" "fragment-replay"} mode)
+    (when-not (and (#{"scope" "scope-verify" "fragment-replay" "persist-v4" "persist-verify"} mode)
                    (= fixture-sha (#'exp/digest input)) (.mkdir (io/file out)))
       (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
     (exp/with-system

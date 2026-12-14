@@ -29,23 +29,26 @@
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [save-validation-delta :as delta]
+   [save-validation-encoding :as encoding]
    [save-validation-experiment :as exp]
    [save-validation-extended :as ext]
    [save-validation-scope :as scope]))
 
 (def ^:private paired [:verify :both :original :original :both])
 (def ^:private replay [:verify :both :decoded :decoded :both])
+(def ^:private persistence [:verify :both :stock-v4 :stock-v4 :both])
 
 (defn scope-order
   [mode new-case]
   (case mode
-    "scope-verify" [:verify]
+    ("scope-verify" "persist-verify") [:verify]
+    "persist-v4" (if new-case persistence [:verify])
     "fragment-replay" (if new-case replay [:verify])
     "scope" (if new-case paired [:verify])))
 
 (defn accepted?
   [rows]
-  (and (contains? #{paired replay} (mapv :variant rows))
+  (and (contains? #{paired replay persistence} (mapv :variant rows))
        (every? (fn [[a b]]
                  (let [[control candidate] (if (= :both (:variant a)) [b a] [a b])
                        base                (:rpc-ms control)
@@ -291,6 +294,7 @@
         stats   (volatile! {})
         stage   (volatile! :other)
         work    (volatile! {:by-stage {}})
+        persist (#{"persist-v4" "persist-verify"} mode)
         scoped  (or mode (= :incremental-scope-v3 (:rules proof)))
         adapt   (if scoped scope/hooks ext/hooks)
         labels  (if scoped
@@ -300,7 +304,9 @@
                        (#'exp/timed-functions stage stats labels))
         hooks   (cond-> timers
                   (= :verify variant) (observe-work stage work)
+                  persist (encoding/hooks stage work variant)
                   (not= :original variant) (adapt proof issued path))
+        before  (when (= "persist-v4" mode) (:allocated-bytes (#'exp/resources)))
         elapsed (binding [scope/*decode-fragments* (= :decoded variant)]
                   (exp/probe hooks
                              (fn []
@@ -309,6 +315,8 @@
                                      ms    (#'exp/elapsed start)]
                                  (exp/check-result reply (:revn params))
                                  ms))))]
+    (when (and persist (= :both @path) (not (:encoder @work)))
+      (throw (ex-info "Missing v4 page write" {})))
     (when-not (if (or (= :original variant) (and scoped (= :verify variant) (not= :both @path)))
                 (and (:referential @stats) (:schema @stats)
                      (= (boolean (:preload @stats)) (> (count (:commits params)) 1)))
@@ -321,12 +329,14 @@
                    (not (and (some second reads)
                              (= (count (remove second reads)) (:library-decodes @work)))))
           (throw (ex-info "Expected fragment reads with main-only decoding" {})))
-        (cond-> (assoc @work :variant (if (= :both @path) :verify :delegated) :path @path
+        (cond-> (assoc (dissoc @work :page-ms) :variant (if (= :both @path) :verify :delegated) :path @path
                        :decodes (reduce + (vals (:by-stage @work))))
           (and (= :both @path) (seq reads))
           (assoc :library-mains (count (remove second reads))
                  :library-fragments (count (filter second reads)))))
       (cond-> {:variant variant :rpc-ms elapsed :stages @stats}
+        persist (merge (dissoc @work :by-stage))
+        before (assoc :allocated-bytes (- (:allocated-bytes (#'exp/resources)) before))
         (= :verify variant) (assoc :decodes (reduce + (vals (:by-stage @work))))))))
 
 (defn- run-case
@@ -418,7 +428,8 @@
 
 (defn -main
   [path out & [mode]]
-  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync" "main-sync" "rect-main" "scope" "scope-verify"} mode))
+  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync" "main-sync" "rect-main"
+                                    "scope" "scope-verify" "persist-verify"} mode))
                  (= @#'exp/fixture-sha (#'exp/digest (io/file path))) (.mkdir (io/file out)))
     (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
   (exp/with-system
@@ -426,9 +437,9 @@
       (let [profile              (th/create-profile* 1)
             id                   (#'exp/import-file profile path)
             {:keys [head cases]} (#'exp/targets id)
-            scoped               (#{"scope" "scope-verify"} mode)
+            scoped               (#{"scope" "scope-verify" "persist-verify"} mode)
             pages                (case mode
-                                   ("scope" "scope-verify") [:s1 :s2 :rect-main :new]
+                                   ("scope" "scope-verify" "persist-verify") [:s1 :s2 :rect-main :new]
                                    "main-sync" [:s2 :rect-main]
                                    "rect-main" [:rect-main]
                                    [:s1 :s2])]
@@ -446,7 +457,7 @@
                                  target  (get-in file [:data :pages-index page])
                                  objects (:objects target)]
                              (case mode
-                               ("scope" "scope-verify") (get-scope-edits file cases k page objects)
+                               ("scope" "scope-verify" "persist-verify") (get-scope-edits file cases k page objects)
                                "groups" (get-group-edits page objects)
                                "sync" (get-sync-edits file page)
                                ("main-sync" "rect-main") (get-main-edits file page)

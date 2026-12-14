@@ -12,6 +12,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.changes-merge :as mch]
    [app.common.files.validate :as val]
+   [app.common.fressian :as fres]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes.transforms :as gst]
    [app.common.logic.libraries :as cll]
@@ -40,6 +41,7 @@
    [clojure.test :as t]
    [save-validation-d-test :as dt]
    [save-validation-delta :as delta]
+   [save-validation-encoding :as encoding]
    [save-validation-equivalence :as eq]
    [save-validation-experiment :as exp]
    [save-validation-extended :as ext]
@@ -891,6 +893,83 @@
     (t/is (screen/accepted? rows))
     (t/is (not (screen/accepted? (assoc-in rows [1 :rpc-ms] 91))))
     (t/is (not (screen/accepted? (assoc-in rows [3 :variant] :original))))))
+
+(t/deftest streamed-v4-keeps-the-header-and-the-exact-fressian-payload
+  (let [page     {:objects (omap/wrap {leaf {:id leaf :name "Example"}})
+                  :bytes (byte-array 400000)}
+        _        (.nextBytes (java.util.Random. 42) (:bytes page))
+        expected (fres/encode page)
+        encoded  (with-redefs [fres/encode (fn [_] (throw (AssertionError. "Full raw buffer")))]
+                   (encoding/encode-page page))
+        header   (java.nio.ByteBuffer/wrap encoded)
+        actual   (byte-array (alength ^bytes expected))
+        size     (com.github.luben.zstd.Zstd/decompressByteArray
+                  actual 0 (alength actual) encoded 6 (- (alength ^bytes encoded) 6))
+        decoded  (blob/decode-bounded encoded size)]
+    (t/is (= 4 (.getShort header)))
+    (t/is (= size (.getInt header) (alength ^bytes expected) (:uncompressed-size decoded)))
+    (t/is (java.util.Arrays/equals ^bytes expected ^bytes actual))
+    (t/is (omap/objects-map? (get-in decoded [:data :objects])))
+    (t/is (= "Example" (get-in decoded [:data :objects leaf :name])))
+    (t/is (thrown? Exception (blob/decode-bounded encoded (dec size))))))
+
+(t/deftest streamed-v4-flushes-a-short-final-block
+  (let [data {:objects (omap/create) :name "Small"}]
+    (t/is (= "Small" (:name (blob/decode (encoding/encode-page data)))))))
+
+(t/deftest page-encoder-does-not-replace-main-revision-or-other-version-writes
+  (let [data  {:objects (omap/create)}
+        stage (volatile! :other)
+        work  (volatile! {})]
+    (exp/probe (encoding/hooks {} stage work :both)
+               (fn []
+                 (blob/encode data {:version 4})
+                 (vreset! stage :persist)
+                 (blob/encode {:pages-index {}} {:version 4})
+                 (blob/encode data {:version 5})
+                 (t/is (empty? @work))
+                 (blob/encode data {:version 4})
+                 (t/is (= :stream (:encoder @work)))))))
+
+(t/deftest failed-page-encoding-rolls-back-the-revision
+  (let [[params proof] (#'et/setup)
+        id             (:id params)
+        state          (#'eq/get-state id)
+        history        (#'eq/get-history id)
+        head           (assoc params :profile-id (:app.rpc/profile-id params))
+        request        (#'screen/request head [[(opacity leaf)]])
+        attempted      (volatile! false)]
+    (with-redefs [encoding/encode-page (fn [_]
+                                         (vreset! attempted true)
+                                         (throw (java.io.IOException. "Encoding failed")))]
+      (t/is (thrown? Exception (#'screen/sample request proof :both "persist-v4"))))
+    (t/is @attempted)
+    (t/is (= state (#'eq/get-state id)))
+    (t/is (= history (#'eq/get-history id)))))
+
+(t/deftest page-encoding-compares-only-incremental-saves
+  (let [rows (-> (samples 90 90)
+                 (assoc-in [2 :variant] :stock-v4)
+                 (assoc-in [3 :variant] :stock-v4))]
+    (t/is (= (mapv :variant rows) (screen/scope-order "persist-v4" true)))
+    (t/is (= [:verify] (screen/scope-order "persist-verify" true)))
+    (t/is (screen/accepted? rows))
+    (t/is (not (screen/accepted? (assoc-in rows [4 :rpc-ms] 91))))))
+
+(t/deftest streamed-page-saves-survive-a-stock-read-and-reset
+  (let [[params] (#'et/setup)
+        head     (assoc params :profile-id (:app.rpc/profile-id params))
+        writer   (java.io.StringWriter.)
+        edit     (opacity leaf)
+        reset    (assoc-in edit [:operations 0 :val] 0.9)]
+    (#'screen/run-case writer head page {:page :fixture :scope "persist-v4" :new true}
+                       [:opacity {:forward [[edit]] :reset [reset]}])
+    (let [rows (mapv edn/read-string (line-seq (java.io.BufferedReader. (java.io.StringReader. (str writer)))))]
+      (t/is (= [:verify :both :stock-v4 :stock-v4 :both] (mapv :variant rows)))
+      (t/is (= [:stream :stream :stock :stock :stream] (mapv :encoder rows)))
+      (t/is (every? #(pos? (:page-bytes %)) rows))
+      (t/is (apply = (map :raw-bytes rows)))
+      (t/is (contains? (peek rows) :accepted)))))
 
 (t/deftest an-incomplete-reset-on-a-different-page-is-visible
   (let [data    (get-data (#'et/setup with-other))

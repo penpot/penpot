@@ -656,3 +656,18 @@ Run the linked command above with `fragment-replay` instead of `scope`. The unti
 | Previous | 349.6 ms | 253.3 ms | 27.6% | 125.4 → 31.1 ms |
 
 Both pairs passed the 10% threshold on the same linked opacity edit. Verification read both mains and all four fragments, decoded only the two mains, and still inspected 36,952 serialized entries with two individual shape decodes. These gains are relative to the incremental control in this run. Do not combine them with percentages from separate runs.
+
+### Streaming page fragments in blob v4
+
+An isolated diagnostic of `persist-file!` on the linked edit measured 142 ms. Across the page and main blobs, `fres/encode` took 78.6 ms (including 0.85 ms of `ObjectsMap` compaction), Zstd took 45.6 ms, and allocating the compression buffer and assembling the final blobs took 4.5 ms. The two `fdata/upsert!` calls took 10.6 ms for the fragment and 1.2 ms for the main row. The page alone contained 43,334,020 Fressian bytes. These timings exclude revision insertion and transaction commit.
+
+`save-validation-encoding` writes Fressian through a 128 KiB buffer into a level 1 Zstd stream. It counts the raw bytes and fills in the standard six-byte v4 header after closing the stream. It retains compressed output, not a full uncompressed page or an output array sized for worst-case compression. The compressed bytes need not match. Tests compare the raw Fressian bytes, check the existing bounded and ordinary readers and force a failed write to check rollback. The hook applies only to pages with `ObjectsMap` in the request thread's persistence stage. It leaves main rows, revision data, other blob versions and transaction boundaries alone.
+
+Use `persist-v4` in the linked command for `[:verify :both :stock-v4 :stock-v4 :both]`. Both arms use the incremental validation and library replay above. `:stock-v4` uses the unmodified v4 encoder. The candidate combines streaming and the compression level change; the paired times do not isolate their individual effects. `:page-ms` is part of `:persist`, not another stage. `:page-bytes` includes the header; `:raw-bytes` counts the Fressian payload. When available, `:allocated-bytes` counts allocations on the request thread around the RPC, not retained heap or native memory. Use `persist-verify` with either screen to check the candidate without timing pairs. All resets use the stock writer.
+
+**Below the latency target, with lower allocation.** Neither whole-RPC pair reached 10%, and persistence stayed above 100 ms. Request-thread allocation fell by about 202 MB per save (35.6%) in both pairs. This is allocation volume, not a measurement of peak memory, collector pauses or throughput. The page grew from 3,839,620 to 4,806,506 bytes (+25.2%) for the same 43,334,020 raw bytes. The `:accepted` flag only scores latency. Keep this mode available separately; the default experiment still uses the stock writer.
+
+| First RPC | Stock → streaming | Gain | Persistence | Page encoding | Thread allocation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Streaming | 299.0 → 272.4 ms | 8.9% | 157.4 → 137.3 ms | 123.7 → 110.8 ms | 568.3 → 366.3 MB |
+| Stock | 279.4 → 256.7 ms | 8.1% | 140.0 → 136.9 ms | 119.5 → 112.8 ms | 568.3 → 366.1 MB |
