@@ -31,7 +31,7 @@ export const dirname = url.fileURLToPath(new URL(".", import.meta.url));
 
 export function startWorker() {
   return wpool.pool(dirname + "/_worker.js", {
-    maxWorkers: getCoreCount(),
+    maxWorkers: Math.min(4, getCoreCount()),
   });
 }
 
