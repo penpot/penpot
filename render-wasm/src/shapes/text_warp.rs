@@ -25,6 +25,12 @@ pub const DEFAULT_TOLERANCE: f32 = 0.25;
 const MAX_SUBDIVISIONS: u32 = 10;
 /// Samples used to find the nearest curve point before refining it.
 const MIN_INVERT_SAMPLES: usize = 64;
+/// Grid size, steps, step size and stop distance when finding a point of a
+/// patch.
+const PATCH_GRID: usize = 16;
+const NEWTON_STEPS: usize = 12;
+const NEWTON_DELTA: f32 = 1e-3;
+const NEWTON_TOLERANCE: f32 = 1e-3;
 const INVERT_SAMPLE_STEP: f32 = 2.0;
 const INVERT_REFINE_STEPS: usize = 24;
 /// Step of the finite differences that give the local affine map.
@@ -481,9 +487,12 @@ enum EnvelopeKind {
     /// Two open edges matched by length: moving their ends gives a
     /// perspective, and curving them keeps the same spacing.
     Paired,
-    /// The top and bottom of a closed outline, matched by `x`, so glyph
-    /// stems stay upright.
+    /// The top and bottom of a closed outline, matched by `x`. Used when
+    /// the outline cannot be cut into four sides.
     Columns,
+    /// A closed outline cut into four sides at the points nearest the
+    /// corners of its bounds, so the edges of the flat box land on it.
+    Patch,
 }
 
 /// Text block stretched between a top and a bottom edge.
@@ -492,6 +501,8 @@ pub struct EnvelopeWarp {
     top: Edge,
     bottom: Edge,
     kind: EnvelopeKind,
+    /// Left and right sides of a patch, from top to bottom.
+    sides: Option<(Edge, Edge)>,
     flat_box: skia::Rect,
     /// Perspective from the flat box to the corners of paired edges, and
     /// its inverse.
@@ -502,11 +513,12 @@ pub struct EnvelopeWarp {
 
 impl EnvelopeWarp {
     fn new(curve: &Path) -> Option<Self> {
-        let (top, bottom, kind) = envelope_edges(curve)?;
+        let (top, bottom, kind, sides) = envelope_edges(curve)?;
         Some(Self {
             top,
             bottom,
             kind,
+            sides,
             flat_box: skia::Rect::new_empty(),
             corners: None,
             perspective: None,
@@ -537,9 +549,16 @@ impl EnvelopeWarp {
                     corners.filter(|_| straight).map(|(matrix, _)| matrix),
                 )
             }
-            EnvelopeKind::Columns => {
+            EnvelopeKind::Columns | EnvelopeKind::Patch => {
                 let parallel = (dst[1] - dst[0] - (dst[2] - dst[3])).length() < LOOP_TOLERANCE;
-                (None, to_corners.filter(|_| straight && parallel))
+                let sides_straight = self
+                    .sides
+                    .as_ref()
+                    .is_none_or(|(left, right)| left.straight && right.straight);
+                (
+                    None,
+                    to_corners.filter(|_| straight && sides_straight && parallel),
+                )
             }
         };
 
@@ -554,6 +573,10 @@ impl EnvelopeWarp {
     fn transform(&mut self, transform: &Matrix) {
         self.top.transform(transform);
         self.bottom.transform(transform);
+        if let Some((left, right)) = &mut self.sides {
+            left.transform(transform);
+            right.transform(transform);
+        }
         if !self.flat_box.is_empty() {
             *self = self.framed(self.flat_box);
         }
@@ -617,9 +640,70 @@ impl EnvelopeWarp {
         }
     }
 
+    /// Shares across and down the flat box of `flat`. `None` for an empty
+    /// box.
+    fn box_shares(&self, flat: Point) -> Option<(f32, f32)> {
+        let u = self.share_x(flat.x)?;
+        Some((u, (flat.y - self.flat_box.top) / self.flat_box.height()))
+    }
+
+    /// Point of the patch at shares `u` across and `v` down: the four sides
+    /// blended, less the blend of the corners (a Coons patch).
+    fn patch_point(&self, (left, right): &(Edge, Edge), u: f32, v: f32) -> Point {
+        let corners = lerp(
+            lerp(self.top.start(), self.top.end(), u),
+            lerp(self.bottom.start(), self.bottom.end(), u),
+            v,
+        );
+        let across = lerp(left.at(v), right.at(v), u);
+        lerp(self.top.at(u), self.bottom.at(u), v) + (across - corners)
+    }
+
+    /// Shares `u` and `v` of the patch point nearest `point`: the nearest
+    /// point of a grid, then Newton steps.
+    fn invert_patch(&self, sides: &(Edge, Edge), point: Point) -> (f32, f32) {
+        let at = |u: f32, v: f32| self.patch_point(sides, u, v);
+        let grid = (0..=PATCH_GRID).flat_map(|i| {
+            (0..=PATCH_GRID)
+                .map(move |j| (i as f32 / PATCH_GRID as f32, j as f32 / PATCH_GRID as f32))
+        });
+        let (mut u, mut v) = grid
+            .min_by(|a, b| {
+                (at(a.0, a.1) - point)
+                    .length()
+                    .total_cmp(&(at(b.0, b.1) - point).length())
+            })
+            .unwrap_or((0.5, 0.5));
+
+        for _ in 0..NEWTON_STEPS {
+            let found = at(u, v);
+            let error = point - found;
+            if error.length() < NEWTON_TOLERANCE {
+                break;
+            }
+            let hu = if u > 0.5 { -NEWTON_DELTA } else { NEWTON_DELTA };
+            let hv = if v > 0.5 { -NEWTON_DELTA } else { NEWTON_DELTA };
+            let du = (at(u + hu, v) - found) * (1.0 / hu);
+            let dv = (at(u, v + hv) - found) * (1.0 / hv);
+            let det = du.x * dv.y - du.y * dv.x;
+            if det.abs() <= f32::EPSILON {
+                break;
+            }
+            u += (error.x * dv.y - error.y * dv.x) / det;
+            v += (du.x * error.y - du.y * error.x) / det;
+        }
+        (u, v)
+    }
+
     fn map_point(&self, flat: Point) -> Point {
         if let Some(matrix) = &self.perspective {
             return matrix.map_point(flat);
+        }
+        if let Some(sides) = &self.sides {
+            return match self.box_shares(flat) {
+                Some((u, v)) => self.patch_point(sides, u, v),
+                None => flat,
+            };
         }
         let Some((top, bottom)) = self.column(flat.x) else {
             return flat;
@@ -633,6 +717,13 @@ impl EnvelopeWarp {
         }
         let flat_box = self.flat_box;
         self.share_x(flat_box.left)?;
+        if let Some(sides) = &self.sides {
+            let (u, v) = self.invert_patch(sides, point);
+            return Some(Point::new(
+                flat_box.left + u * flat_box.width(),
+                flat_box.top + v * flat_box.height(),
+            ));
+        }
 
         let x_at = |u: f32| flat_box.left + u * flat_box.width();
         let u = nearest(
@@ -659,10 +750,13 @@ impl EnvelopeWarp {
     }
 }
 
-/// Top and bottom edges of `curve`. Two open contours are the edges as
-/// drawn: the first is the top, and the bottom runs the same way. Else the
-/// largest closed contour gives them, column by column.
-fn envelope_edges(curve: &Path) -> Option<(Edge, Edge, EnvelopeKind)> {
+type EnvelopeEdges = (Edge, Edge, EnvelopeKind, Option<(Edge, Edge)>);
+
+/// Top and bottom edges of `curve`, and the sides of a patch. Two open
+/// contours are the edges as drawn: the first is the top, and the bottom
+/// runs the same way. Else the largest closed contour is cut into four
+/// sides, or into columns when that fails.
+fn envelope_edges(curve: &Path) -> Option<EnvelopeEdges> {
     let path = curve.to_skia_path(None);
     let contours: Vec<ContourMeasure> = ContourMeasureIter::new(&path, false, None).collect();
 
@@ -675,15 +769,81 @@ fn envelope_edges(curve: &Path) -> Option<(Edge, Edge, EnvelopeKind)> {
         } else {
             bottom
         };
-        return Some((top, bottom, EnvelopeKind::Paired));
+        return Some((top, bottom, EnvelopeKind::Paired, None));
     }
 
     let outline = contours
         .iter()
         .filter(|contour| is_loop(contour))
         .max_by(|a, b| bounds_area(a).total_cmp(&bounds_area(b)))?;
+    if let Some((top, right, bottom, left)) = patch_edges(outline) {
+        return Some((top, bottom, EnvelopeKind::Patch, Some((left, right))));
+    }
     let (top, bottom) = column_edges(outline)?;
-    Some((top, bottom, EnvelopeKind::Columns))
+    Some((top, bottom, EnvelopeKind::Columns, None))
+}
+
+/// The closed `outline` cut at its points nearest the corners of its
+/// bounds, as its top (left to right), right (top to bottom), bottom (left
+/// to right) and left (top to bottom) sides. `None` when those points do
+/// not go round the outline in order.
+fn patch_edges(outline: &ContourMeasure) -> Option<(Edge, Edge, Edge, Edge)> {
+    let length = outline.length();
+    let count = ((length / EDGE_STEP) as usize).clamp(MIN_OUTLINE_SAMPLES, MAX_OUTLINE_SAMPLES);
+    let samples: Vec<Point> = (0..count)
+        .filter_map(|i| {
+            outline
+                .pos_tan(length * i as f32 / count as f32)
+                .map(|(point, _)| point)
+        })
+        .collect();
+    let n = samples.len();
+    let bounds = skia::Rect::bounds_or_empty(&samples);
+    if n < 4 || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return None;
+    }
+
+    let nearest_to = |corner: Point| {
+        (0..n).min_by(|&a, &b| {
+            (samples[a] - corner)
+                .length()
+                .total_cmp(&(samples[b] - corner).length())
+        })
+    };
+    let tl = nearest_to(Point::new(bounds.left, bounds.top))?;
+    let tr = nearest_to(Point::new(bounds.right, bounds.top))?;
+    let br = nearest_to(Point::new(bounds.right, bounds.bottom))?;
+    let bl = nearest_to(Point::new(bounds.left, bounds.bottom))?;
+
+    let ahead = |from: usize, to: usize| (to + n - from) % n;
+    let piece = |from: usize, to: usize| {
+        let mut points: Vec<Point> = (0..=ahead(from, to))
+            .map(|step| samples[(from + step) % n])
+            .collect();
+        if points.len() == 1 {
+            points.push(points[0]);
+        }
+        Edge::new(points)
+    };
+
+    let (to_tr, to_br, to_bl) = (ahead(tl, tr), ahead(tl, br), ahead(tl, bl));
+    if to_tr <= to_br && to_br <= to_bl {
+        Some((
+            piece(tl, tr)?,
+            piece(tr, br)?,
+            piece(br, bl)?.reversed(),
+            piece(bl, tl)?.reversed(),
+        ))
+    } else if to_bl <= to_br && to_br <= to_tr {
+        Some((
+            piece(tr, tl)?.reversed(),
+            piece(br, tr)?.reversed(),
+            piece(bl, br)?,
+            piece(tl, bl)?,
+        ))
+    } else {
+        None
+    }
 }
 
 fn is_loop(contour: &ContourMeasure) -> bool {
@@ -1093,7 +1253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_circle_splits_into_its_upper_and_lower_halves() {
+    fn a_circle_fills_from_top_to_bottom_and_side_to_side() {
         let warp = envelope(circle(100.0));
         assert!(warp.projective().is_none());
         assert!(warp.bends_glyphs());
@@ -1135,22 +1295,28 @@ mod tests {
     }
 
     #[test]
-    fn stems_stay_upright_in_an_uneven_outline() {
-        // Flat bottom, a bump on the top half.
-        let outline = Path::new(vec![
-            Segment::MoveTo((0.0, 100.0)),
-            Segment::LineTo((0.0, 50.0)),
-            Segment::CurveTo(((20.0, 0.0), (40.0, 0.0), (60.0, 50.0))),
-            Segment::LineTo((200.0, 50.0)),
-            Segment::LineTo((200.0, 100.0)),
-            Segment::Close,
-        ]);
-        let warp = envelope(outline);
-        for x in [20.0, 60.0, 100.0, 180.0] {
-            let top = warp.map_point(Point::new(x, -20.0));
-            let bottom = warp.map_point(Point::new(x, 20.0));
-            assert!((top.x - bottom.x).abs() < EPS, "x {x}: {top:?} {bottom:?}");
+    fn the_edges_of_the_text_block_run_along_a_circle() {
+        let warp = envelope(circle(100.0));
+        let box_ = flat_box();
+        for i in 0..=8 {
+            let share = i as f32 / 8.0;
+            let x = box_.left + share * box_.width();
+            let y = box_.top + share * box_.height();
+            for flat in [
+                Point::new(x, box_.top),
+                Point::new(x, box_.bottom),
+                Point::new(box_.left, y),
+                Point::new(box_.right, y),
+            ] {
+                let radius = warp.map_point(flat).length();
+                assert!((radius - 100.0).abs() < 0.5, "{flat:?} at {radius}");
+            }
         }
+        // The sides of the block keep their height instead of meeting in a
+        // point.
+        let left_side = warp.map_point(Point::new(box_.left, box_.bottom))
+            - warp.map_point(Point::new(box_.left, box_.top));
+        assert!(left_side.length() > 100.0, "{left_side:?}");
     }
 
     #[test]

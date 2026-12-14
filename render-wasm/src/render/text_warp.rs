@@ -39,9 +39,10 @@ impl WarpFrame {
     ///
     /// With `fill` (an envelope), the box runs from the left of the first
     /// glyph to the right of the last one, and from the cap height of the
-    /// first line to the baseline of the last one. Capitals then fill the
-    /// envelope, and typing a descender or an accent does not resize the
-    /// text. Without glyphs or `fill`, the box is the layout box.
+    /// first line to the baseline of the last one, grown to hold any ink
+    /// past them (ascenders, accents, descenders). Capitals then fill the
+    /// envelope and no glyph leaves it. Without glyphs or `fill`, the box is
+    /// the layout box.
     pub fn new<'a>(
         paragraphs: impl IntoIterator<Item = (&'a mut Paragraph, Point)>,
         fill: bool,
@@ -50,7 +51,7 @@ impl WarpFrame {
         let mut layout_box: Option<skia::Rect> = None;
         let mut last_baseline = 0.0;
         let mut cap_height: f32 = 0.0;
-        let mut ink: Option<(f32, f32)> = None;
+        let mut ink: Option<skia::Rect> = None;
 
         for (paragraph, origin) in paragraphs {
             let lines = paragraph.get_line_metrics();
@@ -97,11 +98,13 @@ impl WarpFrame {
                         if bounds.is_empty() {
                             continue;
                         }
-                        let x = origin.x + info.origin().x + position.x;
-                        let (left, right) = (x + bounds.left, x + bounds.right);
+                        let glyph = bounds.with_offset(origin + info.origin() + *position);
                         ink = Some(match ink {
-                            Some((l, r)) => (l.min(left), r.max(right)),
-                            None => (left, right),
+                            Some(mut joined) => {
+                                joined.join(glyph);
+                                joined
+                            }
+                            None => glyph,
                         });
                     }
                 });
@@ -110,9 +113,12 @@ impl WarpFrame {
 
         let anchor = anchor?;
         let flat_box = match ink {
-            Some((left, right)) if cap_height > 0.0 => {
-                skia::Rect::from_ltrb(left, anchor.y - cap_height, right, last_baseline)
-            }
+            Some(ink) if cap_height > 0.0 => skia::Rect::from_ltrb(
+                ink.left,
+                ink.top.min(anchor.y - cap_height),
+                ink.right,
+                ink.bottom.max(last_baseline),
+            ),
             _ => layout_box?,
         };
         Some(Self {
@@ -1136,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_a_descender_keeps_the_envelope_frame() {
+    fn the_envelope_frame_holds_descenders() {
         let mut resources = RenderResources::try_new_headless().expect("headless resources");
         let _guard = TestRenderResourcesGuard::install(&mut resources);
         let (capitals, _) = circle_envelope_text("HHHH");
@@ -1144,10 +1150,13 @@ mod tests {
         let capitals = capitals.warp_frame.unwrap().flat_box;
         let descender = descender.warp_frame.unwrap().flat_box;
 
-        assert_eq!(capitals.top, descender.top);
-        assert_eq!(capitals.bottom, descender.bottom);
-        // From the cap height down to the baseline.
-        assert!(capitals.top < 0.0 && capitals.bottom == 0.0, "{capitals:?}");
+        // Capitals run from the cap height down to the baseline.
+        assert!(
+            capitals.top < 0.0 && capitals.bottom.abs() < 0.5,
+            "{capitals:?}"
+        );
+        assert!((descender.top - capitals.top).abs() < 0.5);
+        assert!(descender.bottom > capitals.bottom + 1.0, "{descender:?}");
     }
 
     #[test]
