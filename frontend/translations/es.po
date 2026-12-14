@@ -1881,6 +1881,10 @@ msgstr ""
 msgid "errors.migration-in-progress"
 msgstr "Migración en proceso"
 
+#: src/app/main/data/auth.cljs
+msgid "errors.oidc-retry"
+msgstr "No se pudo completar el inicio de sesión. Vuelve a intentarlo."
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Solo el creador de la versión puede bloquearla"
