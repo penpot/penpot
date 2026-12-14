@@ -452,15 +452,15 @@
         out      (with-redefs-fn bindings #(th/command! params))
         after    (get-state file-id)
         rows     (get-history file-id)
-        history  (subvec rows revn)
+        history  (subvec rows (count previous))
         media    (th/db-query :file-media-object {:file-id file-id} {::db/remove-deleted false})
         new-ids  (set/difference (:fragments after) (:fragments before))
         live-ids (set/difference (:pointers after) (:pointers before))
         extra    (set/difference new-ids live-ids)
         pages    (mapv #(fdata/realize-entry (fdata/load-pointer th/*system* file-id %)) extra)
         error    (:error out)]
-    (t/is (= previous (subvec rows 0 revn)))
-    (t/is (= (count rows) (get-in after [:stored :revn])))
+    (t/is (= previous (subvec rows 0 (count previous))))
+    (t/is (= (+ revn (count history)) (get-in after [:stored :revn])))
     (t/is (seq (:pointers before)))
     (t/is (set/subset? live-ids new-ids))
     (t/is (= (if (or (:image opts) (:repair opts)) 1 0) (count extra))
@@ -471,14 +471,14 @@
         (t/is (= [(get-in fixed [:pages-index page-id])] pages)
               "The extra fragment is the repaired page before the edit, not a rejected edit")))
     (if (seq history)
-      (t/is (= (cpc/process-changes (get-in before [:stored :data]) (:changes (first history)))
-               (get-in after [:stored :data]))
+      (t/is (= (comparable-file {:data (cpc/process-changes (get-in before [:stored :data]) (:changes (first history)))})
+               (comparable-file {:data (get-in after [:stored :data])}))
             "Replaying the stored redo must recover exactly the persisted data")
       (t/is (= before after)))
     (normalize {:response (:result out)
                 :notifications @notices
                 :error (when error [(class error) (ex-message error) (ex-data error)])
-                :stored (:stored after)
+                :stored (comparable-file (:stored after))
                 :new-live-fragments (count live-ids)
                 :extra-pages pages
                 :history history
@@ -676,8 +676,19 @@
         (t/is (contains? pointers (:fragment issued))))
       (t/is (nil? issued)))))
 
+(defn- check-scope-path
+  [{:keys [path accepted commits broken-frame]} actual checks issued]
+  (t/is (= (if (= :hit path) :both path) actual))
+  (if (= :hit path)
+    (t/is (= [:apply] checks))
+    (t/is (= [:apply :ref] (take 2 checks))))
+  (if (and (#{:new :stale :hit} path) (not broken-frame) (= accepted (count commits)))
+    (do (t/is (= :incremental-scope-v1 (:rules issued)))
+        (t/is (= (inc (:base-revn (first commits))) (:revn issued))))
+    (t/is (nil? issued))))
+
 (defn- run-step
-  [profile file-id {:keys [mode heads]} proof {:keys [commits abort broken-frame] :as step}]
+  [profile file-id {:keys [mode heads scope-hooks]} proof {:keys [commits abort broken-frame] :as step}]
   (when broken-frame
     (write-base (bfc/get-file th/*system* file-id :realize? true) step))
   (let [issued      (volatile! nil)
@@ -685,6 +696,7 @@
         checks      (volatile! [])
         diagnostics (volatile! {:failures [] :repairs []})
         bindings    (cond-> (observe-diagnostics checks diagnostics)
+                      scope-hooks (scope-hooks proof issued path)
                       heads (merge (b/hooks nil))
                       mode (incv/hooks proof issued path mode))
         persist     (get bindings #'fu/persist-file! fu/persist-file!)
@@ -694,7 +706,9 @@
                                      (persist cfg file)
                                      (throw (IOException. "S6 rollback")))))
         result      (observe-save profile file-id (blob/encode commits) step bindings)]
-    (check-path file-id mode step @path @checks @issued)
+    (if scope-hooks
+      (check-scope-path step @path @checks @issued)
+      (check-path file-id mode step @path @checks @issued))
     ;; Keep the last committed proof even when obsolete. An intervening
     ;; write must force :stale; a rollback leaves the old base unchanged.
     [(or @issued proof)
@@ -737,6 +751,30 @@
         (recur (next steps) (if (pos? accepted) (inc revn) revn)
                (conj result (assoc step :commits commits :accepted accepted))))
       result)))
+
+(defn check-scope-sequence
+  "Inject the selector so the observer does not depend on the screen.
+  Compare actual fragment counts and events, not one fragment per write."
+  [hooks prepare steps]
+  (check-strict-flags)
+  (let [profile (create-profile)
+        steps   (prepare-steps 1205 steps)
+        run     (fn [opts]
+                  (let [id    (seed-file profile {})
+                        file  (bfc/get-file th/*system* id :realize? true)
+                        proof (volatile! nil)]
+                    (write-base (update file :data prepare) {})
+                    (mapv (fn [step]
+                            (let [[next-proof result] (run-step profile id opts @proof (assoc step :observe-publication true))]
+                              (vreset! proof next-proof)
+                              result))
+                          steps)))
+        control (run {})
+        actual  (run {:scope-hooks hooks})]
+    (doseq [[step expected candidate] (map vector steps control actual)]
+      (check-result expected (:commits step) (:accepted step) step)
+      (t/is (= (mapv :revn (:history expected)) (mapv :revn (:notifications expected))))
+      (t/is (= #{} (differences expected candidate))))))
 
 (defn- run-sequence
   [profile seed steps variant opts control]

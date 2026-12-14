@@ -681,9 +681,19 @@
 
 (defn- comparable-data
   [file page-id]
-  (let [data (data/update-when (:data (#'eq/comparable-file file)) :components fdata/realize-entry)
-        page (fdata/realize-entry (get-in data [:pages-index page-id]))]
-    (assoc-in (fdata/process-pointers data pmap/get-id) [:pages-index page-id] page)))
+  (let [selected (if (set? page-id) page-id #{page-id})
+        data     (-> (:data file)
+                     (dissoc :pages-index)
+                     (update-vals fdata/realize-entry)
+                     (data/update-when :components update-vals fdata/realize-entry))
+        pages    (get-in file [:data :pages-index])
+        index    (reduce-kv (fn [result id page]
+                              (assoc result id (cond
+                                                 (selected id) (fdata/realize-entry page)
+                                                 (pmap/pointer-map? page) (pmap/get-id page)
+                                                 :else page)))
+                            {} pages)]
+    (assoc (:data (#'eq/comparable-file {:data data})) :pages-index index)))
 
 (defn- ordinary-result
   "Verify only: apply and validate an independent read, never the map that
@@ -696,7 +706,9 @@
             edited  (-> base
                         (update :revn inc)
                         (update :data #(data/without-nils (cpc/process-changes % changes))))]
-        (val/validate-file-affected! edited {id base} changes)
+        (db/run! th/*system*
+                 (fn [cfg]
+                   (val/validate-file-affected! edited (bfc/get-resolved-file-libraries cfg base) changes)))
         (val/validate-file-schema-affected! edited changes)
         (comparable-data edited page-id)))))
 

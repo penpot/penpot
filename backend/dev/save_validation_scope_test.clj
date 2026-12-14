@@ -31,11 +31,14 @@
    [app.rpc.commands.files-update :as save]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
+   [clojure.edn :as edn]
    [clojure.test :as t]
    [save-validation-d-test :as dt]
    [save-validation-delta :as delta]
    [save-validation-equivalence :as eq]
+   [save-validation-experiment :as exp]
    [save-validation-extended :as ext]
+   [save-validation-extended-screen :as screen]
    [save-validation-extended-test :as et]
    [save-validation-incremental-test :as it]
    [save-validation-relations-test :as rt]
@@ -541,4 +544,99 @@
         change         (#'eq/set-attr page (thi/id :panel) :component-file library)
         result         (#'et/attempt params proof [[change]])]
     (t/is (some #{:ref} (:events result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest differential-sequence-preserves-retries-and-publication
+  (let [broken (#'eq/set-attr page @#'eq/rect-a :frame-id @#'eq/missing-id)
+        both   [(opacity leaf) (assoc (opacity leaf) :page-id other)]]
+    (eq/check-scope-sequence
+     scope/hooks with-other
+     [{:path :new :edits [[(opacity leaf)]]}
+      {:path :hit :edits [[(#'eq/set-attr page leaf :hidden true)]]}
+      {:path :hit :edits [[broken] [(#'eq/set-attr page @#'eq/rect-a :frame-id uuid/zero)
+                                    (#'eq/set-attr page leaf :name "Saved")]]}
+      {:path :stale :edits [both]}
+      {:path :hit :edits [[(opacity leaf) (#'eq/set-attr other leaf :opacity 0.78)]]}
+      {:path :stale :edits [[(opacity leaf)]]}
+      {:path :effect :accepted 1 :edits [[(#'eq/set-attr page leaf :name "Prefix")] [broken]]}
+      {:path :stale :edits [[(opacity leaf)]]}
+      {:path :effect :accepted 0 :edits [[broken]]}
+      {:path :stale :broken-frame true :repair true :edits [[(opacity leaf)]]}
+      {:path :stale :broken-frame true :invalid-page true :accepted 0
+       :code :referential-integrity :codes [:frame-not-found] :edits [[(opacity leaf)]]}])))
+
+(t/deftest differential-media-relink-includes-its-system-commit
+  (let [image (#'eq/create-image (#'eq/create-profile))]
+    (eq/check-scope-sequence scope/hooks identity
+                             [{:path :ineligible :broken-frame true :image image :edits [[(#'eq/fill image)]]}])))
+
+(t/deftest scope-only-times-new-verified-cases
+  (t/is (= [:verify] (screen/scope-order "scope-verify" true)))
+  (t/is (= [:verify] (screen/scope-order "scope" false)))
+  (t/is (= [:verify :both :original :original :both] (screen/scope-order "scope" true)))
+  (t/is (thrown? Exception (screen/scope-order "groups" true))))
+
+(defn- samples
+  [a b]
+  (mapv (fn [v ms] {:variant v :rpc-ms ms})
+        [:verify :both :original :original :both] [nil a 100 100 b]))
+
+(t/deftest the-threshold-applies-to-each-pair
+  (t/is (screen/accepted? (samples 90 90)))
+  (t/is (not (screen/accepted? (samples 20 90.001))))
+  (t/is (not (screen/accepted? (pop (samples 20 20)))))
+  (t/is (not (screen/accepted? (assoc-in (samples 20 20) [0 :variant] :delegated)))))
+
+(t/deftest an-incomplete-reset-on-a-different-page-is-visible
+  (let [data    (get-data (#'et/setup with-other))
+        damaged (assoc-in data [:pages-index other :objects leaf :name] "Damaged")
+        read    #(#'exp/comparable-data {:data %} #{page other})]
+    (t/is (not= (read data) (read damaged)))
+    (t/is (thrown? Exception (screen/check-reset (read data) (read damaged))))))
+
+(t/deftest scope-verification-is-untimed-and-reacquires-on-both-pages
+  (let [[params] (#'et/setup with-other)
+        head     (assoc params :profile-id (:app.rpc/profile-id params))
+        writer   (java.io.StringWriter.)
+        edits    [(opacity leaf) (assoc (opacity leaf) :page-id other)]
+        reset    (mapv #(assoc-in % [:operations 0 :val] 0.9) edits)]
+    (#'screen/run-case writer head page {:page :fixture :scope "scope-verify" :new true}
+                       [:mixed {:forward (mapv vector edits) :reset reset}])
+    (let [row (edn/read-string (str writer))]
+      (t/is (= :verify (:variant row)))
+      (t/is (= :both (:path row)))
+      (t/is (pos? (:inspected row)))
+      (t/is (pos? (get-in row [:by-stage :apply] 0)))
+      (t/is (not (contains? row :rpc-ms))))))
+
+(t/deftest native-frame-selection-keeps-the-descendants
+  (let [state   (#'et/setup #(#'rt/prepare % 3 0))
+        objects (get-in (get-data state) [:pages-index page :objects])
+        edit    (#'screen/get-frame-edit page objects)]
+    (t/is (= 9 (:descendants edit)))
+    (t/is (= [@#'rt/frame] (:ids edit)))
+    (#'et/check-hit state (:forward edit))))
+
+(t/deftest an-unproven-screen-case-still-compares-the-persisted-forward-edit
+  (let [[params] (linked page)
+        head     (assoc params :profile-id (:app.rpc/profile-id params))
+        writer   (java.io.StringWriter.)
+        reset    [(#'eq/set-attr page leaf :opacity 0.9)]
+        final    (#'screen/run-case writer head page {:page :fixture :scope "scope" :new true}
+                                    [:mixed {:forward [[(opacity leaf)]] :reset reset}])
+        row      (edn/read-string (str writer))]
+    (t/is (= 4 (:revn final)))
+    (t/is (= :delegated (:variant row)))
+    (t/is (= :external (:reason row)))
+    (t/is (pos? (get-in row [:by-stage :referential] 0)))
+    (t/is (not (contains? row :rpc-ms)))))
+
+(t/deftest an-invalid-file-field-alone-restores-the-ordinary-schema
+  (let [[params proof] (#'et/setup)
+        process        @#'save/apply-redo-changes
+        damage         (fn [& args] (assoc-in (apply process args) [:data :tokens-status] "invalid"))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(#'et/attempt params proof [[(opacity leaf)]]))]
+    (t/is (= [:ref :schema] (take 2 (#'it/checks result))))
+    (t/is (some? (get-in result [:result :rejected])))
     (t/is (nil? (:proof result)))))

@@ -311,15 +311,17 @@
 
 (defn- get-facts
   [file pages]
-  (when (every? #(#'ext/certified-tree? file %) pages)
-    (let [cached (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))
-          local? (fn [shape] (or (nil? (:component-file shape)) (= (:id file) (:component-file shape))))]
-      ;; A missing library is also a dependency: contains? alone changes
-      ;; the validator's dispatch. Never traverse the lazy libraries here.
-      (when (every? #(every? local? (cached %)) pages)
-        {:tree true :independent true
-         :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
-                                  (mapcat cached pages)))}))))
+  (let [cached (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))
+        local? (fn [shape] (or (nil? (:component-file shape)) (= (:id file) (:component-file shape))))]
+    ;; A missing library is also a dependency: contains? alone changes
+    ;; the validator's dispatch. Never traverse the lazy libraries here.
+    (cond
+      (not (every? #(#'ext/certified-tree? file %) pages)) {:reason :tree}
+      (not (every? #(every? local? (cached %)) pages)) {:reason :external}
+      :else
+      {:tree true :independent true
+       :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
+                                (mapcat cached pages)))})))
 
 (defn hooks
   [bindings proof issued path]
@@ -336,8 +338,9 @@
                   (when (:written result)
                     (when-let [stamp (get-stamp cfg file scope)]
                       (when (#'ext/consistent-dependencies? @initial stamp file)
-                        (when-let [facts (if (= :both @path)
-                                           (select-keys proof [:tree :variants :independent])
-                                           (get-facts file (:pages scope)))]
-                          (merge stamp facts))))))]
+                        (let [facts (if (= :both @path)
+                                      (select-keys proof [:tree :variants :independent])
+                                      (get-facts file (:pages scope)))]
+                          (when (:independent facts)
+                            (merge stamp facts)))))))]
     (ext/guarded-hooks bindings issued path admit defer? select renew selection)))
