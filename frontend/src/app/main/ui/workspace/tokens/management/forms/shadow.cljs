@@ -45,6 +45,19 @@
                   (:value token)))
     (wte/get-error-code :error.token/empty-input)))
 
+(defn- shadow->token-value
+  "The shadow as the token keeps it: without the color the form resolved
+  for its swatch, and with a blank blur or spread as 0."
+  [shadow]
+  (-> shadow
+      (dissoc :color-result)
+      (d/update-when :inset #(cond
+                               (boolean? %) %
+                               (= "true" %) true
+                               :else false))
+      (update :blur   #(if (str/blank? %) "0" %))
+      (update :spread #(if (str/blank? %) "0" %))))
+
 (defn- validate-shadow-token
   [{:keys [token-value] :as params}]
   (cond
@@ -55,16 +68,7 @@
     ;; Validate composite token
     :else
     (let [params (-> params
-                     (update :token-value (fn [value]
-                                            (->> (or value [])
-                                                 (mapv (fn [shadow]
-                                                         (-> shadow
-                                                             (d/update-when :inset #(cond
-                                                                                      (boolean? %) %
-                                                                                      (= "true" %) true
-                                                                                      :else false))
-                                                             (update :blur   #(if (str/blank? %) "0" %))
-                                                             (update :spread #(if (str/blank? %) "0" %))))))))
+                     (update :token-value #(mapv shadow->token-value (or % [])))
                      (assoc :validators [check-empty-shadow-token
                                          check-shadow-token-self-reference]))]
 
