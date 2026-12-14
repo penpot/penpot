@@ -33,12 +33,15 @@
                                 {:name "opacity.half" :value "50%" :type :opacity}
                                 {:name "borderRadius.large" :value "123456789012345" :type :border-radius}
                                 {:name "borderRadius.largePx" :value "123456789012345px" :type :border-radius}
-                                {:name "borderRadius.largeFn" :value "{borderRadius.sm} * 200000000" :type :border-radius}))]
+                                {:name "borderRadius.largeFn" :value "{borderRadius.sm} * 200000000" :type :border-radius}
+                                {:name "borderRadius.infinite" :value "10 ^ 400" :type :border-radius}
+                                {:name "borderRadius.infiniteRef" :value "{borderRadius.infinite} * 2" :type :border-radius}))]
       (t/is (= 12 (get-in resolved ["borderRadius.sm" :resolved-value])))
       (t/is (= 24 (get-in resolved ["borderRadius.md-with-dashes" :resolved-value])))
       (t/is (= 32 (get-in resolved ["borderRadius.rem" :resolved-value])))
       (t/is (= 0.5 (get-in resolved ["opacity.half" :resolved-value])))
-      (doseq [name ["borderRadius.large" "borderRadius.largePx" "borderRadius.largeFn"]]
+      (doseq [name ["borderRadius.large" "borderRadius.largePx" "borderRadius.largeFn"
+                    "borderRadius.infinite" "borderRadius.infiniteRef"]]
         (t/is (nil? (get-in resolved [name :resolved-value])))
         (t/is (= :error.token/number-too-large (get-in resolved [name :errors 0 :error/code])))))))
 
@@ -148,13 +151,26 @@
                               {:name "case.ok" :value "uppercase" :type :text-case}
                               {:name "case.bad" :value "wat" :type :text-case}
                               {:name "weight.ok" :value "bold" :type :font-weight}
-                              {:name "weight.bad" :value "heavyish" :type :font-weight}))]
+                              {:name "weight.bad" :value "heavyish" :type :font-weight}
+                              {:name "radius.negative" :value "-4" :type :border-radius}
+                              {:name "radius.unit" :value "10deg" :type :border-radius}
+                              {:name "font-size.negative" :value "-12px" :type :font-size}
+                              {:name "sizing.negative" :value "-10" :type :sizing}
+                              {:name "typography.negative" :value {:font-size "-12"} :type :typography}))]
     (t/is (= :error.style-dictionary/invalid-token-value-opacity (get-in resolved ["opacity.bad" :errors 0 :error/code])))
     (t/is (= :error.style-dictionary/invalid-token-value-stroke-width (get-in resolved ["stroke.bad" :errors 0 :error/code])))
     (t/is (= "uppercase" (get-in resolved ["case.ok" :resolved-value])))
     (t/is (= :error.style-dictionary/invalid-token-value-text-case (get-in resolved ["case.bad" :errors 0 :error/code])))
     (t/is (= "bold" (get-in resolved ["weight.ok" :resolved-value])))
-    (t/is (= :error.style-dictionary/invalid-token-value-font-weight (get-in resolved ["weight.bad" :errors 0 :error/code])))))
+    (t/is (= :error.style-dictionary/invalid-token-value-font-weight (get-in resolved ["weight.bad" :errors 0 :error/code])))
+    ;; Since tokenscript v0.5.0, radii, font sizes, sizes and line heights
+    ;; can't be negative, and lengths take only length units
+    (doseq [name ["radius.negative" "radius.unit" "font-size.negative" "sizing.negative"]]
+      (t/is (nil? (get-in resolved [name :resolved-value])))
+      (t/is (= :error.style-dictionary/invalid-token-value (get-in resolved [name :errors 0 :error/code]))))
+    (t/is (nil? (get-in resolved ["typography.negative" :resolved-value])))
+    (t/is (= :error.style-dictionary/invalid-token-value-typography
+             (get-in resolved ["typography.negative" :errors 0 :error/code])))))
 
 ;; `black` is also a CSS color name, which tokenscript reads as a color
 ;; (#13540).

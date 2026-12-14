@@ -461,9 +461,9 @@
                                 (d/update-when result :error wte/resolve-error-assoc-message)))
 
                       (rx/subs!
-                       (fn [{:keys [error value]}]
+                       (fn [{:keys [error value] :as result}]
                          (cond
-                           (and error (str/empty? (:error/value error)))
+                           (csu/field-cleared? (get-in @form [:data :value value-subfield index input-name]) result)
                            (do
                              (swap! form update-in [:errors :value value-subfield index] dissoc input-name)
                              (swap! form update-in [:data :value value-subfield index] dissoc input-name)
