@@ -3297,6 +3297,10 @@ msgstr "Hide"
 msgid "labels.hide-resolved-comments"
 msgstr "Hide resolved comments"
 
+#: src/app/main/ui/inspect/code.cljs:215
+msgid "labels.html"
+msgstr "HTML"
+
 #: src/app/main/ui/settings/shortcuts.cljs:595, src/app/main/ui/workspace/tokens/sidebar.cljs:142
 msgid "labels.import"
 msgstr "Import"
