@@ -103,8 +103,9 @@
         (nil? right) (update result :removed conj id)
         :else
         (let [attrs (changed-attrs a b)]
-          (cond-> result
-            (seq attrs) (assoc-in [:modified id] attrs)))))))
+          (if (seq attrs)
+            (assoc-in result [:modified id] attrs)
+            (update result :unchanged (fnil conj #{}) id)))))))
 
 (defn- same-entry?
   [left right id raw current]

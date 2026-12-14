@@ -122,6 +122,7 @@
   (let [base   (make-data 2)
         result (check-delta base (-> base (rename "First") (rename "Before")))]
     (t/is (= 1 (:candidates result)))
+    (t/is (= #{leaf} (:unchanged result)))
     (t/is (= {} (:modified result)))))
 
 (t/deftest two-pending-shapes-need-their-own-values

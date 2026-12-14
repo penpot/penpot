@@ -13,6 +13,7 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes.transforms :as gst]
    [app.common.logic.shapes :as cls]
+   [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.transit :as transit]
@@ -388,3 +389,102 @@
     (t/is (some? (get-in result [:result :rejected])))
     (t/is (nil? (:proof result)))
     (t/is (= 1 (get-in (#'eq/get-state (:id params)) [:stored :revn])))))
+
+(defn- with-group-copy
+  [data & [sibling]]
+  (let [file (with-meta {:id (:id data) :data data} {:current-page-id page})]
+    (:data (-> file
+               (tho/add-frame :main)
+               (tho/add-group :group :parent-label :main)
+               (tho/add-rect :child :parent-label :group)
+               (cond-> sibling (tho/add-rect :sibling :parent-label :group))
+               (thc/make-component :component :main)
+               (thc/instantiate-component :component :copy)))))
+
+(defn- get-sync
+  [params modify & labels]
+  (let [id      (:id params)
+        file    (assoc (:stored (#'eq/get-state id)) :id id)
+        objects (get-in file [:data :pages-index page :objects])
+        ids     (mapv thi/id (cons :child labels))
+        changes (cls/generate-update-shapes (pcb/empty-changes nil page) ids modify objects {})
+        edited  (update file :data cpc/process-changes (:redo-changes changes))]
+    (#'screen/get-sync-changes edited page (thi/id :copy))))
+
+(t/deftest the-sync-screen-preserves-the-registration-and-the-copy-reference
+  (let [[params]     (setup with-group-copy)
+        file         (assoc (:stored (#'eq/get-state (:id params))) :id (:id params))
+        [edit]       (#'screen/get-sync-edits file page)
+        head         (assoc params :profile-id (:app.rpc/profile-id params))
+        writer       (java.io.StringWriter.)
+        [change reg] (get-in edit [1 :forward 0])]
+    (t/is (= :reg-objects (:type reg)))
+    (t/is (= [:opacity] (mapv :attr (:operations change))))
+    (#'screen/run-case writer head page {:page :fixture :verify-only true} edit)
+    (t/is (= 1 (:groups (edn/read-string (str writer)))))
+    (t/is (= (thi/id :child) (get-in (#'eq/get-state (:id params)) (into path [(:id change) :shape-ref]))))))
+
+(t/deftest synchronizing-a-leaf-in-a-frame-registers-its-parents
+  (let [[params :as state] (setup #'rt/with-copy)
+        changes            (get-sync params #(assoc % :opacity 0.38))]
+    (t/is (= [:mod-obj :reg-objects] (mapv :type changes)))
+    (check-hit state [changes])))
+
+(t/deftest synchronizing-a-moved-leaf-updates-the-copy-group
+  (let [[params :as state] (setup with-group-copy)
+        changes            (get-sync params #(gst/move % (gpt/point 20 30)))
+        objects            #(get-in (#'eq/get-state (:id params)) path)
+        group              (first (:shapes (get (objects) (thi/id :copy))))
+        before             (:points (get (objects) group))]
+    (t/is (= [:mod-obj :reg-objects] (mapv :type changes)))
+    (check-hit state [changes])
+    (t/is (not= before (:points (get (objects) group))))))
+
+(t/deftest synchronizing-two-siblings-registers-their-group-once
+  (let [[params :as state] (setup #(with-group-copy % true))
+        changes            (get-sync params #(gst/move % (gpt/point 20 30)) :sibling)
+        group              (first (get-in (#'eq/get-state (:id params)) (into path [(thi/id :copy) :shapes])))]
+    (t/is (= [:mod-obj :mod-obj :reg-objects] (mapv :type changes)))
+    (t/is (= 1 (count (filter #{group} (:shapes (peek changes))))))
+    (check-hit state [changes])))
+
+(t/deftest a-registration-in-a-separate-commit-keeps-the-ordinary-preload
+  (let [[params proof] (setup with-group-copy)
+        [edit reg]     (get-sync params #(assoc % :opacity 0.38))
+        result         (attempt params proof [[edit] [reg]])]
+    (t/is (= 2 (get-in result [:result :saved-revn])))
+    (t/is (some #{:preload} (:events result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest a-second-sync-can-rewrite-the-same-group-without-changing-it
+  (let [[params :as state]           (setup with-group-copy)
+        first-sync                   (get-sync params #(assoc % :opacity 0.38))
+        [next-params :as next-state] (check-hit state [first-sync])
+        second-sync                  (get-sync next-params #(assoc % :opacity 0.6))
+        objects                      #(get-in (#'eq/get-state (:id params)) path)
+        group                        (first (:shapes (get (objects) (thi/id :copy))))
+        before                       (get (objects) group)]
+    (check-hit next-state [second-sync])
+    (t/is (= before (get (objects) group)))))
+
+(t/deftest registering-an-unrelated-group-keeps-ordinary-validation
+  (let [[params proof] (setup #'rt/with-copy)
+        changes        (get-sync params #(assoc % :opacity 0.38))
+        result         (attempt params proof [(update-in changes [1 :shapes] conj @#'rt/source)])]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest registration-cannot-hide-a-derived-write-to-a-copy-link
+  (let [[params proof] (setup with-group-copy)
+        changes        (get-sync params #(assoc % :opacity 0.38))
+        group          (first (get-in (#'eq/get-state (:id params)) (into path [(thi/id :copy) :shapes])))
+        apply-redo     @#'save/apply-redo-changes
+        damage         (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes)
+                                   [:data :pages-index page :objects group :frame-id] uuid/zero))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(attempt params proof [changes]))]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (some #(= :invalid-frame (:code %)) (get-in result [:result :rejected :error :details])))
+    (t/is (nil? (:proof result)))))

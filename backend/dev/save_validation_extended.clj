@@ -40,7 +40,7 @@
 (defn- get-stamp
   [cfg file page-id]
   (when-let [stamp (d/get-evidence cfg file page-id false)]
-    (assoc stamp :rules :incremental-v6)))
+    (assoc stamp :rules :incremental-v7)))
 
 (defn- get-base-stamp
   [cfg file page-id]
@@ -49,13 +49,13 @@
       (when (= digest (:main stamp))
         stamp))))
 
-(def ^:private geometry
+(def ^:private group-geometry
   #{:x :y :width :height :selrect :points :rotation :transform :transform-inverse
-    :flip-x :flip-y})
+    :flip-x :flip-y :svg-viewbox})
 
 (def ^:private setters
-  (into geometry #{:fills :strokes :opacity :blend-mode :hidden :blocked :name
-                   :content :position-data :svg-viewbox}))
+  (into group-geometry #{:fills :strokes :opacity :blend-mode :hidden :blocked :name
+                         :content :position-data}))
 
 (defn- supported-setter?
   [{:keys [type attr] :as op}]
@@ -104,8 +104,7 @@
   [objects prior shape ops]
   (if (= :group (:type shape))
     (and (= :group (:type prior))
-         (every? #(and (true? (:ignore-touched %))
-                       (or (geometry (:attr %)) (= :svg-viewbox (:attr %)))) ops)
+         (every? #(and (true? (:ignore-touched %)) (group-geometry (:attr %))) ops)
          (plain-path? objects (:id shape)))
     (and (leaf? prior) (leaf? shape)
          (not-any? #(= :svg-viewbox (:attr %)) ops)
@@ -119,12 +118,40 @@
     (not (contains? shape attr))
     (= value (get shape attr))))
 
+(defn- registration?
+  [{:keys [type shapes] :as change}]
+  (and (= :reg-objects type)
+       (= #{:type :page-id :shapes} (set (keys change)))
+       (vector? shapes) (<= 1 (count shapes) 1024)
+       (= (count shapes) (count (set shapes)))))
+
+(defn- get-registered-groups
+  "The sync builder registers the union of the edited leaves' ancestors.
+  Use the certified old tree, never parent links taken from the result."
+  [old changes {:keys [shapes]}]
+  (when (every? (fn [{:keys [id operations]}]
+                  (let [shape (get old id)]
+                    (and (:shape-ref shape) (leaf? shape)
+                         (every? #(true? (:ignore-touched %)) operations)
+                         (#'incv/ordinary-path? old (:parent-id shape)))))
+                changes)
+    (let [parents (into #{} (mapcat #(cfh/get-parent-ids old (:id %))) changes)]
+      (when (= parents (set shapes))
+        (into #{} (filter #(= :group (:type (get old %)))) parents)))))
+
 (defn- setters-effect?
-  [file page old changes {:keys [added removed modified candidates]}]
-  (let [by-id (group-by :id changes)]
-    (and (empty? added) (empty? removed)
-         (= candidates (count by-id))
-         (= (set (keys by-id)) (set (keys modified)))
+  [file page old changes registration {:keys [added removed modified unchanged candidates]}]
+  (let [by-id  (group-by :id changes)
+        groups (if registration (get-registered-groups old changes registration) #{})
+        ids    (into groups (keys by-id))]
+    (and (some? groups) (empty? added) (empty? removed)
+         (= candidates (count ids))
+         (= ids (into (set (keys modified)) unchanged))
+         (every? modified (keys by-id))
+         (every? (fn [id]
+                   (and (every? group-geometry (get modified id))
+                        (valid-local? file page (get (:objects page) id))))
+                 groups)
          (every?
           (fn [[id edits]]
             (let [shape  (get (:objects page) id)
@@ -196,7 +223,9 @@
   [proof cfg before after libs changes]
   (fdata/with-untracked
     (let [page-id (:page-id (first changes))
-          edits   (setters-only? changes)
+          reg     (when (registration? (peek changes)) (peek changes))
+          updates (if reg (pop changes) changes)
+          edits   (and (seq updates) (setters-only? updates))
           ;; An unlink can commit between library resolution and get-stamp.
           ;; Check the validator's actual input without loading its libraries.
           scope   (and (= 1 (count libs)) (identical? before (get libs (:id before)))
@@ -222,7 +251,7 @@
                       (= (dissoc before :data :revn) (dissoc after :data :revn)))) :effect
             (not (#'incv/valid-local-schema? (:objects page) ids)) :schema
             (if edits
-              (setters-effect? after page old changes result)
+              (setters-effect? after page old updates reg result)
               (tree-effect? after page old (first changes) result)) :both
             :else :effect))))))
 

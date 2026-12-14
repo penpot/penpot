@@ -8,14 +8,17 @@
   "Two opposite-order pairs per edit. Run only under scripts/run-isolated."
   (:require
    [app.binfile.common :as bfc]
+   [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.changes-merge :as mch]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes.common :as gco]
    [app.common.geom.shapes.transforms :as gst]
+   [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.transit :as transit]
+   [app.common.types.container :as ctn]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
@@ -78,6 +81,43 @@
                     (when (every? some? edits) edits)))))
             (cfh/get-children-ids-with-self objects uuid/zero))
       (throw (ex-info "No rectangle resized a group in all three transforms" {}))))
+
+(defn- get-sync-changes
+  [file page-id head-id]
+  (let [container (cfh/make-container (get-in file [:data :pages-index page-id]) :page)]
+    (-> (pcb/empty-changes nil page-id)
+        (pcb/with-container container)
+        (pcb/with-objects (:objects container))
+        (cll/generate-sync-shape-direct file {(:id file) file} container head-id false)
+        :redo-changes
+        mch/merge-reg-objects)))
+
+(defn- get-sync-edit
+  "Simulate a stale copy without changing the main or setting an override.
+  Only select a whole generated sync, never filter its redo."
+  [file page-id objects id]
+  (let [shape (get objects id)]
+    (when (and (:shape-ref shape) (#'ext/leaf? shape))
+      (let [head (ctn/get-head-shape objects shape)]
+        (when (and (:component-root head) (= (:id file) (:component-file head)))
+          (let [reset [{:type :mod-obj :id id :page-id page-id
+                        :operations [{:type :set :attr :opacity :val 0.374 :ignore-touched true}]}]
+                stale (update file :data cpc/process-changes reset)
+                [edit reg :as redo]
+                (get-sync-changes stale page-id (:id head))]
+            (when (and (= 2 (count redo)) (= :mod-obj (:type edit)) (= id (:id edit))
+                       (= [:opacity] (mapv :attr (:operations edit)))
+                       (#'ext/registration? reg))
+              (when-let [groups (#'ext/get-registered-groups objects [edit] reg)]
+                [[:sync {:ids (into [id] (:shapes reg)) :forward [redo] :reset reset
+                         :groups (count groups) :operations 1}]]))))))))
+
+(defn- get-sync-edits
+  [file page-id]
+  (let [objects (get-in file [:data :pages-index page-id :objects])]
+    (or (some (partial get-sync-edit file page-id objects)
+              (cfh/get-children-ids-with-self objects uuid/zero))
+        (throw (ex-info "No direct copy generated an isolated opacity sync" {})))))
 
 (defn- get-edits
   [page-id objects rects]
@@ -199,7 +239,7 @@
 
 (defn -main
   [path out & [mode]]
-  (when-not (and (or (nil? mode) (#{"verify" "groups"} mode))
+  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync"} mode))
                  (= @#'exp/fixture-sha (#'exp/digest (io/file path))) (.mkdir (io/file out)))
     (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
   (exp/with-system
@@ -217,8 +257,9 @@
                            (let [file    (bfc/get-file th/*system* id :read-only? true)
                                  target  (get-in file [:data :pages-index page])
                                  objects (:objects target)]
-                             (if (= mode "groups")
-                               (get-group-edits page objects)
+                             (case mode
+                               "groups" (get-group-edits page objects)
+                               "sync" (get-sync-edits file page)
                                (get-edits page objects
                                           (if (= k :s1)
                                             (:ids (:s4-four cases))

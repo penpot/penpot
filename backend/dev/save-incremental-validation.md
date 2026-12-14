@@ -99,7 +99,7 @@ The negative controls distinguish missing data from altered diagnostics: `compar
 
 ## Detecting the net effect without materializing the page
 
-`save-validation-delta/detect` takes the two `:data` maps around `apply-redo-changes` in **one** server attempt and a page ID. It returns either `:mode :delta` with `:added` and `:removed` ID sets, `:modified` mapping IDs to changed attribute keys, `:inspected` and `:candidates`, or `:mode :full` with a reason and **no partial result**. A candidate can turn out to be unchanged. A delta is not permission to accept an edit. It says nothing about media collected during the edit, transient writes, the prior validity of the base, or the rules that depend on a change.
+`save-validation-delta/detect` takes the two `:data` maps around `apply-redo-changes` in **one** server attempt and a page ID. It returns either `:mode :delta` with `:added` and `:removed` ID sets, `:modified` mapping IDs to changed attribute keys, `:inspected` and `:candidates`, or `:mode :full` with a reason and **no partial result**. The optional `:unchanged` set identifies candidates that compared equal, not all intact shapes. A delta is not permission to accept an edit. It says nothing about media collected during the edit, transient writes, the prior validity of the base, or the rules that depend on a change.
 
 1. Require shared values and identical key sets outside `:pages-index`, outside the chosen page and outside its `:objects`. A nil value is not a missing key. Do not load other pages or components to prove equality. Accept plain pages or already loaded local `PointerMap` pages with matching ownership and shared metadata except for `:created-at`. An edited pointer must be marked modified. Inspect its page even if its fragment ID did not change.
 2. Inspect `:data` and `:cache` through `clojure.core.protocols/datafy` on JVM `ObjectsMap`. Walk the old serialized entries for removals and possible changes, then the new ones for additions. `:inspected` counts the entries in both passes, not shape decodes. This is linear in the population for shared entries; comparing distinct strings can also cost time proportional to their length. Do not call `get-data`, `compact`, map equality or hashing on `ObjectsMap`.
@@ -471,7 +471,7 @@ Mean RPC time fell from 1,205.8 to 272.7 ms on S1 and from 568.1 to 157.7 ms on 
 
 ### Exact-base boundaries
 
-**Main input.** A digest computed by a later SQL query alone does not tie the evidence to the bytes handed to `update-file-data!`. A fault-injection test substitutes a main payload with invalid inline `:options` but the same file, revision and fragment IDs. With v5 the save skipped both validators and advanced the revision. This is a synthetic mismatch, not evidence of a production race. The current `:incremental-v6` hook hashes the actual local main bytes before decoding and requires a match with the PostgreSQL digest before deferring preload, using a proof or acquiring one. A mismatch retains ordinary validation and cannot issue evidence. Renewal checks the newly persisted row rather than comparing it with the old input digest.
+**Main input.** A digest computed by a later SQL query alone does not tie the evidence to the bytes handed to `update-file-data!`. A fault-injection test substitutes a main payload with invalid inline `:options` but the same file, revision and fragment IDs. With v5 the save skipped both validators and advanced the revision. This is a synthetic mismatch, not evidence of a production race. Starting with `:incremental-v6`, the hook hashes the actual local main bytes before decoding and requires a match with the PostgreSQL digest before deferring preload, using a proof or acquiring one. A mismatch retains ordinary validation and cannot issue evidence. Renewal checks the newly persisted row rather than comparing it with the old input digest.
 
 With v6, a separate `groups` run with `:verify-only true` in `run-case` matched the independent ordinary result and both redo formats in all six cases. Decode counts stayed at 21 for S1 and 11 for S2. This run did not repeat the timed comparisons.
 
@@ -481,3 +481,24 @@ With v6, a separate `groups` run with `:verify-only true` in `run-case` matched 
 | Migration | `update-file-data!` sets `::file-migrated` for an in-save migration. `app.binfile.common/get-file` can also persist a migration at the same revision after locking the row. Check content and features, not just `revn`. | A rule or decoder change must invalidate all older evidence, even when no file bytes change. |
 | Snapshot restore | `app.features.file-snapshots/restore!` locks the row, increments `revn`, assigns a random `vern` and can reuse fragments. Require all identities together. | Neither the epoch nor a reused pointer identifies the complete base. |
 | Fragment persistence and offload | `app.features.fdata/persist-pointers!` writes modified pointers under fresh IDs. Require local, live rows for every recorded dependency. `offload-file-data` takes the file lock and a move to storage disqualifies the file. | The prototype assumes immutable, readable fragments. It cannot certify uncoordinated writers, nested dependencies outside its scan, or durable row identity from PostgreSQL transaction IDs. |
+
+## Direct copy synchronization
+
+`:incremental-v7` keeps the v6 input checks and admits a single commit ending in one `:reg-objects` after leaf setters. `app.common.logic.libraries/generate-sync-shape-direct` can produce one registration per edited leaf. `app.common.files.changes-merge/merge-reg-objects` combines them within that commit. The server recalculates each group once, deepest first, using its children's geometry. Unlike `resize-parents`, the request does not contain explicit setters for those groups.
+
+- Require copy leaves with supported setters and `:ignore-touched true`. The registration must name exactly the union of their ancestors on the certified base, without duplicates and with at most 1,024 IDs. Accept only bounded frame and group paths. Boolean shapes, structural sync, component-scoped changes and registrations spanning multiple commits keep ordinary validation.
+- Every edited leaf must change. Require the detector's candidate IDs to be exactly those leaves and the registered groups, including any groups rewritten with identical values. Only geometry and `:svg-viewbox` may change on registered groups. Check the final schema of every modified shape and the local geometry and touched rules. A hidden change to a group link, or registering an unrelated branch, delegates to ordinary validation.
+- This proves the validation scope, not that an edit came from a trusted sync producer. The selector does not recompute the geometry. The ordinary change processor can still read the immediate children of every registered group, so a very wide group can be costly even when validation stays local.
+
+### Short sync comparison (2026-12-14)
+
+Append `sync` after the output directory in the mixed-page command and expect two cases. Pick a local direct copy on each imported page. Simulate an out-of-date opacity without marking an override, then use the entire generated redo only if it consists of an opacity setter and a registration. Do not time target selection, the reset or acquisition. This measures syncing the copy, not the preceding edit to the main, a file-wide sync or browser processing.
+
+The isolated run took 1 min 43 s. Both independent comparisons matched the persisted result and both redo formats. The four pairs exceeded 10% with strict validation. Each cell gives ordinary → incremental RPC milliseconds and the saving for that pair.
+
+| Page | Groups recalculated | Shape decodes | Candidate first | Control first |
+| --- | ---: | ---: | ---: | ---: |
+| S1 | 1 | 15 | 1,410 → 322 (77.2%) | 1,277 → 317 (75.2%) |
+| S2 | 0 | 9 | 671 → 178 (73.5%) | 648 → 181 (72.1%) |
+
+S2 registers frames only. S1 registers a group but opacity need not change its bounds. Tests with synthetic local components also cover a moving child, two siblings sharing a parent, and repeated sync without a net group change. The measurements do not establish the speed of a move inside a copy.
