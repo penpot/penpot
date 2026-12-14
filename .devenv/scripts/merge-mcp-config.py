@@ -57,7 +57,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 
@@ -143,6 +142,10 @@ def _flatten(obj: dict, prefix: list[str]):
 
 def emit_codex_args(shared_path: Path, tpl_path: Path) -> None:
     """Print `dotted.key=<toml-value>` lines from the merged TOML chunks."""
+    # tomllib is 3.11+; json mode must still run on older Pythons in the
+    # devenv image and on contributor hosts that have not upgraded yet.
+    import tomllib
+
     shared = tomllib.loads(os.path.expandvars(shared_path.read_text()))
     tpl = tomllib.loads(os.path.expandvars(tpl_path.read_text()))
     merged = _deep_merge(shared, tpl)
