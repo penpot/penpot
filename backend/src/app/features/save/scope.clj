@@ -10,12 +10,12 @@
   (:require
    [app.common.files.validate :as val]
    [app.common.schema :as sm]
-   [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.features.save.delta :as delta]
+   [app.features.save.tree :as tree]
    [app.util.pointer-map :as pmap])
   (:import
    clojure.lang.ExceptionInfo))
@@ -86,6 +86,8 @@
        (let [{:keys [pages schema] :as scope} (val/get-affected-scope changes)]
          (and (seq schema)
               (= scope (:scope proof))
+              (= pages (:tree proof))
+              (boolean? (:variants proof))
               (every? schema pages)
               (every? schema (keep :page-id changes))))))
 
@@ -105,52 +107,47 @@
                          work attrs))
                {:schema (set (keys modified))} modified)))
 
-(defn- ordinary-name?
-  [shape]
-  (not-any? #(some? (get shape %))
-            [:component-id :main-instance :variant-id :variant-name :is-variant-container]))
-
-(defn- slot-free?
-  [budget shape]
-  (let [groups (:touched shape)]
-    (or (nil? groups)
-        (and (set? groups)
-             (not (neg? (vswap! budget - (count groups))))
-             (every? #(and (keyword? %) (not (ctk/swap-slot? %))) groups)))))
-
 (defn- valid-shape?
   [objects id]
   (let [shape (get objects id)]
     (and (uuid? id) (= id (:id shape)) (cts/valid-shape? shape))))
 
 (defn- page-work
-  [budget before after scope id {:keys [added removed modified fields]}]
+  [budget remaining before after {:keys [scope variants library-reads]} id
+   {:keys [added removed modified fields]}]
   (when (and (contains? (:schema scope) id)
-             (empty? added) (empty? removed)
              (every? page-fields fields))
-    (let [page     (get-in after [:pages-index id])
-          objects  (:objects page)
-          old      (get-in before [:pages-index id :objects])
-          work     (obligations modified)
-          allowed  (if (contains? (:pages scope) id) #{:schema :name :geometry :touched} #{:schema})]
+    (let [page    (get-in after [:pages-index id])
+          objects (:objects page)
+          old     (get-in before [:pages-index id :objects])
+          work    (obligations modified)
+          nodes   (into (into added removed) (:tree work))
+          allowed (if (contains? (:pages scope) id) #{:schema :name :geometry :touched :tree} #{:schema})]
       (when (and (every? allowed (keys work))
-                 (every? #(ordinary-name? (get objects %)) (:name work))
-                 (every? #(and (slot-free? budget (get old %))
-                               (slot-free? budget (get objects %))) (:touched work))
-                 (every? #(valid-shape? objects %) (:schema work))
+                 (or (empty? nodes)
+                     (and (contains? (:pages scope) id) (empty? (:components scope))
+                          (vector? library-reads) (empty? library-reads)
+                          (tree/valid-changes? budget remaining old objects nodes variants)))
+                 (every? #(tree/ordinary-name? (get objects %)) (:name work))
+                 (every? #(and (tree/slot-free? budget (get old %))
+                               (tree/slot-free? budget (get objects %))) (:touched work))
+                 (every? #(valid-shape? objects %) (into (:schema work) added))
                  ;; Project the loaded map, not the tracked pointer. The
                  ;; changed entries have already passed their own schema.
                  (or (empty? fields) (conforms? ctp/check-page (assoc @page :objects {}))))
-        (select-keys work [:geometry :touched])))))
+        (cond-> (select-keys work [:geometry :touched])
+          (seq added) (update :geometry (fnil into #{}) added)
+          (seq nodes) (assoc :frame (remove removed nodes)))))))
 
 (defn- valid-effects?
-  [budget {:keys [scope order]} before after libraries effect]
-  (let [data (:data after)
-        work (reduce-kv (fn [result id diff]
-                          (if-let [checks (page-work budget (:data before) data scope id diff)]
-                            (assoc result id checks)
-                            (reduced nil)))
-                        {} (:pages effect))]
+  [budget {:keys [order] :as proof} before after libraries effect]
+  (let [data      (:data after)
+        remaining (volatile! tree/max-nodes)
+        work      (reduce-kv (fn [result id diff]
+                               (if-let [checks (page-work budget remaining (:data before) data proof id diff)]
+                                 (assoc result id checks)
+                                 (reduced nil)))
+                             {} (:pages effect))]
     (and work
          (val/valid-local-checks? after libraries
                                   (keep #(find work %) (:pages order)))
