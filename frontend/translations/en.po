@@ -2310,6 +2310,10 @@ msgstr "Idea"
 msgid "feedback.type.issue"
 msgstr "Issue"
 
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "Select a type"
+
 #: src/app/main/ui/exports/files.cljs:392
 msgid "files-download-modal.unsaved-changes"
 msgstr ""

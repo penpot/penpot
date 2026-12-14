@@ -925,6 +925,145 @@ test.describe("Onboarding questions controls", () => {
   });
 });
 
+test.describe("Form selects", () => {
+  const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+
+  // Shows the select at rest, open, with an option hovered and picked.
+  const pick = async (page, select, optionName) => {
+    await expect(select).toBeVisible();
+    await page.mouse.move(10, 10);
+    await expect(page).toHaveScreenshot(shot);
+
+    await select.click();
+    const option = page.getByRole("option", { name: optionName, exact: true });
+    await expect(option).toBeVisible();
+    await page.mouse.move(10, 10);
+    await expect(page).toHaveScreenshot(shot);
+
+    await option.hover();
+    await expect(page).toHaveScreenshot(shot);
+
+    await option.click();
+    await expect(option).toHaveCount(0);
+    await page.mouse.move(10, 10);
+    await expect(page).toHaveScreenshot(shot);
+  };
+
+  const formSelect = (scope) =>
+    scope.locator("[class*='forms__select-wrapper']");
+
+  test("Leave and reassign modal member", async ({ page }) => {
+    const dashboardPage = new DashboardPage(page);
+    await dashboardPage.setupDashboardFull();
+    await dashboardPage.mockRPC(
+      "get-teams",
+      "dashboard/get-teams-second-owner.json",
+    );
+    await dashboardPage.mockRPC(
+      "get-team-members?team-id=*",
+      "dashboard/get-team-members-owner.json",
+    );
+    await dashboardPage.goToSecondTeamMembersSection();
+    await expect(page.getByText("role")).toBeVisible();
+
+    const rows = page.locator("[class*='table-rows']");
+    await rows.getByRole("button", { name: "Options" }).first().click();
+    await rows.getByText("Leave team").click();
+
+    const modal = page.locator("[class*='modal-container']");
+    await pick(page, formSelect(modal), "Han Solo");
+  });
+
+  test("Leave organization modal member", async ({ page }) => {
+    await DashboardPage.mockConfigFlags(page, [
+      "disable-onboarding",
+      "enable-admin-console",
+    ]);
+    await DashboardPage.mockRPC(
+      page,
+      "get-teams",
+      "dashboard/get-teams-organization-switcher.json",
+    );
+    await DashboardPage.mockRPC(
+      page,
+      "check-nitrate-sso",
+      "dashboard/check-nitrate-sso-authorized.json",
+    );
+    await DashboardPage.mockRPC(
+      page,
+      /get-leave-organization-summary/,
+      "dashboard/get-leave-organization-summary-transfer.json",
+    );
+    const dashboardPage = new DashboardPage(page);
+    await dashboardPage.goToDashboard();
+    await dashboardPage.teamDropdown.click();
+    await page
+      .getByRole("menuitem", { name: "Brand Studio" })
+      .first()
+      .click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Leave org" }).click();
+
+    const select = formSelect(page);
+    // Han Solo is the admin, offered first; pick the other member.
+    await pick(page, select, "Luke Skywalker");
+  });
+
+  test("Webhook content type", async ({ page }) => {
+    const dashboardPage = new DashboardPage(page);
+    await dashboardPage.setupDashboardFull();
+    await dashboardPage.setupTeamWebhooks();
+    await dashboardPage.goToSecondTeamWebhooksSection();
+    await page.getByText("Create webhook").click();
+    await expect(page.getByText("Payload URL")).toBeVisible();
+
+    await pick(page, formSelect(page), "application/transit+json");
+  });
+
+  test("Feedback type", async ({ page }) => {
+    await DashboardPage.mockConfigFlags(page, ["enable-user-feedback"]);
+    await page.goto("/?screen=settings-feedback");
+    await expect(page.getByText("Contact us").first()).toBeVisible();
+
+    await pick(page, formSelect(page), "Issue");
+  });
+
+  test("Settings language and theme", async ({ page }) => {
+    await page.goto("/?screen=settings-options");
+    const selects = formSelect(page);
+    await expect(selects).toHaveCount(2);
+
+    await pick(page, selects.first(), "Español");
+    await pick(page, selects.last(), "Penpot Light");
+  });
+
+  test("Onboarding role and team size", async ({ page }) => {
+    // The role options are shuffled: a seeded Math.random keeps their order.
+    await page.addInitScript(() => {
+      let seed = 42;
+      Math.random = () => {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      };
+    });
+    await DashboardPage.mockConfigFlags(page, ["enable-onboarding"]);
+    const dashboardPage = new DashboardPage(page);
+    await dashboardPage.goToDashboard();
+    await expect(
+      page.getByRole("heading", { name: "Help us get to know you" }),
+    ).toBeVisible();
+
+    // Work use adds the team size step.
+    await page.getByText("Work", { exact: true }).click();
+    await pick(page, formSelect(page), "Product Management");
+    await page.getByRole("button", { name: "Next" }).click();
+
+    await page.getByText("Figma").click();
+    await page.getByRole("button", { name: "Next" }).click();
+
+    await pick(page, formSelect(page), "2 - 100");
+  });
+});
+
 test.describe("Profile page controls", () => {
   const shot = { maxDiffPixelRatio: 0, threshold: 0 };
 

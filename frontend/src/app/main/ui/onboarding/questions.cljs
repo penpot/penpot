@@ -123,7 +123,6 @@
        (tr "onboarding.questions.step3.question1")]
 
       [:& fm/select {:options role-options
-                     :select-class (stl/css :select)
                      :default ""
                      :name :role}]
 
@@ -246,7 +245,6 @@
      [:div {:class (stl/css :modal-question)}
       [:& fm/select {:options team-size-options
                      :default ""
-                     :select-class (stl/css :select)
                      :name :team-size}]]]))
 
 (def ^:private schema:questions-form-4

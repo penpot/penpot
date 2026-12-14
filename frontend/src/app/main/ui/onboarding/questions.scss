@@ -48,8 +48,7 @@
   color: var(--color-foreground-secondary);
 }
 
-.radio label,
-.select span {
+.radio label {
   @include use-typography("body-medium");
 }
 
