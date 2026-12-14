@@ -561,7 +561,7 @@ Direct and file-wide sync use the same obligations. `:modified-at` alone needs t
 
 One structural case uses the original `check-shape` traversal with its actual file and libraries: an unchanged set of children reordered under a top-level copy directly under the page root. The certificate excludes a main rooted there. Require a flat copy and flat live main on that certified page and budget both before calling the validator. A last-child match can search the entire main. Nested heads can require a failed search followed by another search; deleted components use their own objects. Delegate those structural cases rather than substituting a page lookup. Each page has a fresh reference cache, no partial child index, and shares the pass's variant state.
 
-Only the new selector separates `get-local-storage` from the historical link veto. At acquisition inspect the already checked page caches for foreign `:component-file` values. Record only independence, never references or library contents. Component-record checks do not take libraries. The permitted edits cannot introduce an external head or change component identity. Missing links count as dependencies too: `library-exists?` can change the result without loading a file. An unselected page's external copy does not prevent a hit. A selected external copy, including nested ones, prevents certification even without a link. The control receives the actual resolved libraries, including when a link disappears after resolution.
+The scope selector separates `get-local-storage` from the historical link veto. Component-record checks do not take libraries. The permitted edits cannot introduce an external head or change component identity. An unselected page's external copy does not prevent a hit. The control receives the actual resolved libraries, including when a link disappears after resolution. The initial `:incremental-scope-v1` policy vetoed all foreign `:component-file` values on selected pages. The v2 policy below supersedes it.
 
 ### Checking the joint selector
 
@@ -573,7 +573,7 @@ Run `save-validation-extended-screen` as above with `scope-verify` for verificat
 
 Read `samples.edn` grouped by `[:page :scenario]`. New cases require `[:verify :both :original :original :both]` in that order. The last row's `:accepted` requires at least 10% off each unrounded whole `:rpc-ms` pair, including selection and renewal. `:by-stage` separates shape decodes in the processor, detector and other selector work; `:inspected` counts both serialized passes, `:records` counts scanned component records and `:child-ids` counts IDs in the lists checked for unique membership. These counters do not measure the same work. The detector still scales with page size even when decoding does not.
 
-### Outcome on 2026-12-14
+### Initial scope v1 outcome on 2026-12-14
 
 **Neither new case met the performance criterion.** The import has no linked libraries, but every selected page contains heads with foreign `:component-file` values. An independent run of the ordinary validator observed `library-exists?` consultations for foreign heads on all three pages. A cold, unresolved reference is not proof of independence. Adding a link can change validation without changing the consumer's page. The historical timings above do not apply to this policy.
 
@@ -586,3 +586,16 @@ Read `samples.edn` grouped by `[:page :scenario]`. New cases require `[:verify :
 | Same frame plus the S2 group translation | Delegated, no timed pair | External readers on both pages |
 
 The first `scope` run stopped each case at acquisition without timing it. The updated `scope-verify` run also executed the forward requests without a certificate, compared their persisted results and revision payloads with the independent control and checked the resets. All 32 comparisons passed through ordinary validation with `:reason :external`. None established an incremental hit on the export. No replacement case or additional timing round was run. A different policy for external dependencies would need a separate decision.
+
+### Scope v2: absent libraries
+
+`:incremental-scope-v2` stores the distinct foreign file IDs found in the certified page caches, not shapes, readers or library contents. Each must be absent from the actual `get-resolved-file-libraries` result used during acquisition. Check the set against the next request's resolver before deferring preload and again against the validator's argument. Use `contains?`, not enumeration: `LoadableWeakValueMap` loads values during iteration. A direct or transitive link to one of those files invalidates the proof. An unrelated link does not. The same resolver view governs a save even if a link disappears in storage after resolution. A resolved external dependency still requires ordinary validation.
+
+On the same import v2 verified 29 incremental cases and delegated the three S2 structural cases. Historical cases were not timed. Both new cases passed the 10% threshold in each order:
+
+| Edit | Candidate first, ordinary → candidate | Control first, ordinary → candidate | Serialized entries inspected | Shape decodes |
+| --- | ---: | ---: | ---: | ---: |
+| S1 frame opacity | 1,315 → 283 ms (78.5%) | 1,294 → 287 ms (77.9%) | 45,758 | 2 in application |
+| S1 frame and S2 group | 1,890 → 453 ms (76.0%) | 1,857 → 445 ms (76.0%) | 77,668 | 9 in application, 2 in detection |
+
+A second private import with seven files and 20 links checked both branches without timing. A page of 6,262 objects had two absent dependencies and one unrelated available library: two decodes. A page of 18,476 objects used two available libraries and delegated. Both persisted results matched the strict control. The import used a 540 MiB cumulative text limit for that isolated call only; the standard 500 MiB cap rejected the package.

@@ -139,7 +139,7 @@
         result         (#'et/attempt params (assoc proof :rules :incremental-v10)
                                      [[(opacity leaf)] [(opacity @#'eq/rect-a)]])]
     (t/is (= [:preload :ref :schema] (filter #{:preload :ref :schema} (:events result))))
-    (t/is (= :incremental-scope-v1 (get-in result [:proof :rules])))))
+    (t/is (= :incremental-scope-v2 (get-in result [:proof :rules])))))
 
 (t/deftest changed-input (et/the-main-digest-must-match-the-bytes-the-save-actually-read))
 (t/deftest early-read (et/a-fragment-loaded-before-the-first-stamp-cannot-supply-evidence))
@@ -504,23 +504,40 @@
           (advance [[(opacity leaf)]] :new)
           (advance [[(#'eq/set-attr page leaf :opacity 0.7)]] :both)))))
 
-(t/deftest an-unlinked-copy-cannot-certify-the-absence-of-its-library
+(t/deftest an-unlinked-copy-can-reuse-only-a-still-missing-library
   (let [[params link] (linked page)
-        first         (#'et/attempt params nil [[(opacity leaf)]])]
-    (t/is (= 1 (get-in first [:result :saved-revn])))
-    (t/is (nil? (:proof first)))
+        state         (advance [params nil] [[(opacity leaf)]] :new)
+        [next proof]  (advance state [[(#'eq/set-attr page leaf :hidden true)] [(opacity leaf)]] :both)]
+    (t/is (= #{(:library-file-id link)} (:absent-libraries proof)))
     (th/db-insert! :file-library-rel link)
-    (let [second (#'et/attempt (assoc params :revn 1) (:proof first) [[(opacity leaf)]])]
-      (t/is (= [:ref :schema] (#'it/checks second)))
-      (t/is (some #{:reference} (:events second)))
-      (t/is (nil? (:proof second))))))
+    (let [result (#'et/attempt next proof [[(opacity leaf)] [(opacity @#'eq/rect-a)]])]
+      (t/is (= [:preload :ref :schema] (filter #{:preload :ref :schema} (:events result))))
+      (t/is (some #{:reference} (:events result)))
+      (t/is (nil? (:proof result))))))
+
+(t/deftest unrelated-links-preserve-absence-but-an-indirect-link-invalidates-it
+  (let [[params link] (linked page)
+        middle        (#'eq/seed-file (#'eq/create-profile) {})
+        state         (advance [params nil] [[(opacity leaf)]] :new)]
+    (th/db-insert! :file-library-rel (assoc link :library-file-id middle))
+    (let [[next proof] (advance state [[(#'eq/set-attr page leaf :opacity 0.6)]] :both)]
+      (th/db-insert! :file-library-rel (assoc link :file-id middle))
+      (let [result (#'et/attempt next proof [[(opacity leaf)]])]
+        (t/is (= [:ref :schema] (#'it/checks result)))
+        (t/is (nil? (:proof result)))))))
+
+(t/deftest an-old-independent-stamp-cannot-stand-in-for-an-absence-set
+  (let [[params proof] (#'et/setup)
+        old            (-> proof (dissoc :absent-libraries) (assoc :rules :incremental-scope-v1 :independent true))]
+    (advance [params old] [[(opacity leaf)]] :stale)))
 
 (t/deftest a-linked-copy-still-reads-the-resolved-library-after-unlink
-  (let [[params link] (linked page)
-        library       (:library-file-id link)
-        resolve-libs  bfc/get-resolved-file-libraries
-        get-file      bfc/get-file
-        loads         (volatile! 0)]
+  (let [[base link]    (linked page)
+        [params proof] (advance [base nil] [[(opacity leaf)]] :new)
+        library        (:library-file-id link)
+        resolve-libs   bfc/get-resolved-file-libraries
+        get-file       bfc/get-file
+        loads          (volatile! 0)]
     (th/db-insert! :file-library-rel link)
     (#'dt/replace-data library #(update-in % [:components] dissoc (thi/id :component)))
     (let [result (with-redefs [bfc/get-resolved-file-libraries
@@ -533,7 +550,7 @@
                                (fn [cfg id & args]
                                  (when (= id library) (vswap! loads inc))
                                  (apply get-file cfg id args))]
-                   (#'et/attempt params nil [[(opacity leaf)]]))]
+                   (#'et/attempt params proof [[(opacity leaf)]]))]
       (t/is (pos? @loads))
       (t/is (some #{:ref} (:events result)))
       (t/is (nil? (:proof result))))))
@@ -618,13 +635,14 @@
     (#'et/check-hit state (:forward edit))))
 
 (t/deftest an-unproven-screen-case-still-compares-the-persisted-forward-edit
-  (let [[params] (linked page)
-        head     (assoc params :profile-id (:app.rpc/profile-id params))
-        writer   (java.io.StringWriter.)
-        reset    [(#'eq/set-attr page leaf :opacity 0.9)]
-        final    (#'screen/run-case writer head page {:page :fixture :scope "scope" :new true}
-                                    [:mixed {:forward [[(opacity leaf)]] :reset reset}])
-        row      (edn/read-string (str writer))]
+  (let [[params link] (linked page)
+        _             (th/db-insert! :file-library-rel link)
+        head          (assoc params :profile-id (:app.rpc/profile-id params))
+        writer        (java.io.StringWriter.)
+        reset         [(#'eq/set-attr page leaf :opacity 0.9)]
+        final         (#'screen/run-case writer head page {:page :fixture :scope "scope" :new true}
+                                         [:mixed {:forward [[(opacity leaf)]] :reset reset}])
+        row           (edn/read-string (str writer))]
     (t/is (= 4 (:revn final)))
     (t/is (= :delegated (:variant row)))
     (t/is (= :external (:reason row)))

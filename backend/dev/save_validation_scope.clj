@@ -7,6 +7,7 @@
 (ns save-validation-scope
   "Development-only dependency selection for strict saves."
   (:require
+   [app.binfile.common :as bfc]
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
    [app.common.time :as ct]
@@ -281,7 +282,7 @@
       (when-let [storage (d/get-local-storage cfg file)]
         (merge (select-keys file [:id :revn :vern :version :features])
                storage
-               {:scope scope :rules :incremental-scope-v1
+               {:scope scope :rules :incremental-scope-v2
                 :fragments (into {} (map (fn [k] [k (pmap/get-id (get index k))])) schema)
                 :order (visit-order data scope)})))))
 
@@ -291,10 +292,19 @@
     (let [stamp (get-stamp cfg file scope)]
       (when (= digest (:main stamp)) stamp))))
 
+(def ^:private fact-keys [:tree :variants :absent-libraries])
+
+(defn- absent?
+  [libs ids]
+  ;; LoadableWeakValueMap checks membership without loading a library.
+  ;; Even keys/seq would materialize values here.
+  (and (some? libs) (set? ids) (not-any? #(contains? libs %) ids)))
+
 (defn- matches?
-  [stamp proof]
-  (and (true? (:independent proof)) (true? (:tree proof)) (boolean? (:variants proof))
-       (= stamp (dissoc proof :tree :variants :independent))))
+  [stamp proof libs]
+  (and (true? (:tree proof)) (boolean? (:variants proof))
+       (= stamp (apply dissoc proof fact-keys))
+       (absent? libs (:absent-libraries proof))))
 
 (defn- decide
   [proof initial cfg before after libs]
@@ -305,42 +315,46 @@
                   (empty? (:media-refs @cpc/*state*))
                   (= initial (get-base cfg before scope)))) :ineligible
         (nil? proof) :new
-        (not (matches? initial proof)) :stale
+        (not (matches? initial proof libs)) :stale
         (covered? before after libs scope (:variants proof)) :both
         :else :effect))))
 
 (defn- get-facts
-  [file pages]
-  (let [cached (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))
-        local? (fn [shape] (or (nil? (:component-file shape)) (= (:id file) (:component-file shape))))]
-    ;; A missing library is also a dependency: contains? alone changes
-    ;; the validator's dispatch. Never traverse the lazy libraries here.
-    (cond
-      (not (every? #(#'ext/certified-tree? file %) pages)) {:reason :tree}
-      (not (every? #(every? local? (cached %)) pages)) {:reason :external}
-      :else
-      {:tree true :independent true
-       :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
-                                (mapcat cached pages)))})))
+  [file pages libs]
+  (if-not (every? #(#'ext/certified-tree? file %) pages)
+    {:reason :tree}
+    (let [cached  (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))
+          foreign (into #{} (comp (mapcat cached) (keep :component-file) (remove #{(:id file)})) pages)]
+      (if (absent? libs foreign)
+        {:tree true :absent-libraries foreign
+         :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
+                                  (mapcat cached pages)))}
+        {:reason :external}))))
 
 (defn hooks
   [bindings proof issued path]
   (let [initial (volatile! nil)
+        libs    (volatile! nil)
+        resolve (get bindings #'bfc/get-resolved-file-libraries bfc/get-resolved-file-libraries)
+        capture (fn [cfg file] (vreset! libs (resolve cfg file)))
         admit   (fn [cfg file changes _]
                   (when (and (bounded? changes) (not-any? pmap/loaded? (#'ext/get-pointers file)))
                     (let [scope (selection changes)]
                       (when (and (some? (:schema scope))
                                  (every? (:schema scope) (keep :page-id changes)))
                         (vreset! initial (get-base cfg file scope))))))
-        defer?  #(matches? @initial proof)
-        select  (fn [cfg before after libs _] (decide proof @initial cfg before after libs))
+        defer?  #(matches? @initial proof @libs)
+        select  (fn [cfg before after resolved _]
+                  (vreset! libs resolved)
+                  (decide proof @initial cfg before after resolved))
         renew   (fn [cfg file scope result]
                   (when (:written result)
                     (when-let [stamp (get-stamp cfg file scope)]
                       (when (#'ext/consistent-dependencies? @initial stamp file)
                         (let [facts (if (= :both @path)
-                                      (select-keys proof [:tree :variants :independent])
-                                      (get-facts file (:pages scope)))]
-                          (when (:independent facts)
+                                      (select-keys proof fact-keys)
+                                      (get-facts file (:pages scope) @libs))]
+                          (when (:tree facts)
                             (merge stamp facts)))))))]
-    (ext/guarded-hooks bindings issued path admit defer? select renew selection)))
+    (ext/guarded-hooks (assoc bindings #'bfc/get-resolved-file-libraries capture)
+                       issued path admit defer? select renew selection)))
