@@ -17,7 +17,6 @@
    [app.main.store :as st]
    [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.reorder-handler :refer [reorder-handler*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
@@ -479,19 +478,24 @@
                                               :on-blur on-blur}]]
         [:div {:class (stl/css :stroke-alignment-select)
                :data-testid "stroke.alignment"}
-         [:& select {:default-value stroke-alignment
-                     :options stroke-alignment-options
-                     :disabled hidden?
-                     :on-change on-alignment-change}]]
+         [:> select* {:default-selected (d/name stroke-alignment)
+                      :options stroke-alignment-options
+                      :variant "icon-only"
+                      :wrapper-class (stl/css :stroke-align-icon-select)
+                      :disabled (if (= :multiple hidden?) true hidden?)
+                      :on-change on-alignment-change}]]
 
         (when-not disable-stroke-style
           [:div {:class (stl/css-case :stroke-style-select true
                                       :stroke-style-select-compact per-side-available)
                  :data-testid "stroke.style"}
-           [:& select {:default-value stroke-style
-                       :options stroke-style-options
-                       :disabled hidden?
-                       :on-change on-style-change}]])
+           [:> select* {:default-selected (d/name stroke-style)
+                        :options stroke-style-options
+                        :variant "icon-only"
+                        :wrapper-class (stl/css :stroke-style-icon-select)
+                        :dropdown-alignment :right
+                        :disabled (if (= :multiple hidden?) true hidden?)
+                        :on-change on-style-change}]])
         (when per-side-available
           [:> icon-button* {:variant "ghost"
                             :aria-pressed per-side?

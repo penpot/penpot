@@ -1726,6 +1726,72 @@ test.describe("Shadow type select", () => {
   });
 });
 
+// The tokens/numeric-input feature is always on, so this block shows the
+// branch without it only with a local patch that turns
+// `token-numeric-inputs` off in rows/stroke_row.cljs (never committed).
+test.describe("Stroke selects without numeric token inputs", () => {
+  test("Shows the stroke alignment and style selects closed, open and changed", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.goToWorkspace();
+
+    await workspace.rectShapeButton.click();
+    await workspace.clickWithDragViewportAt(128, 128, 200, 100);
+    await workspace.rightSidebar.getByTestId("add-stroke").click();
+
+    const alignment = workspace.rightSidebar.getByTestId("stroke.alignment");
+    const style = workspace.rightSidebar.getByTestId("stroke.style");
+    await expect(alignment).toBeVisible();
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const alignmentBox = await alignment.boundingBox();
+    // The stroke row, with room below it for the open lists.
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(alignmentBox.y) - 48,
+      width: Math.ceil(sidebarBox.width),
+      height: 220,
+    };
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await alignment.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await alignment.click();
+    const outer = page.getByRole("option", { name: "Outside" });
+    await expect(outer).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await outer.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await outer.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await style.click();
+    const dashed = page.getByRole("option", { name: "Dashed" });
+    await expect(dashed).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await dashed.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // A hidden stroke disables both selects.
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Toggle stroke" })
+      .click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+  });
+});
+
 test.describe("Color mode select", () => {
   test("Shows the color mode select closed, open and changed", async ({
     page,
