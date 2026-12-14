@@ -502,3 +502,19 @@ The isolated run took 1 min 43 s. Both independent comparisons matched the persi
 | S2 | 0 | 9 | 671 → 178 (73.5%) | 648 → 181 (72.1%) |
 
 S2 registers frames only. S1 registers a group but opacity need not change its bounds. Tests with synthetic local components also cover a moving child, two siblings sharing a parent, and repeated sync without a net group change. The measurements do not establish the speed of a move inside a copy.
+
+## Main edit and copy synchronization
+
+`:incremental-v8` also accepts one opacity setter on a local main's rectangle or text leaf followed by matching setters on its direct copies and one final `:reg-objects`. All edits must target the same page. In a two-commit request the first commit must contain only the main edit. The selector checks that split before deferring `decode-objects`; it never merges the commits. A single commit with the same effects also qualifies. Missing evidence, other splits or additional registrations in a multi-commit save keep the original preload and validators.
+
+`process-touched-change` uses `get-component-shape` with `:allow-main? true` and updates the component's `:modified-at`. Check the page delta before reading additional ancestors into the old `ObjectsMap` cache: an old-only cache entry can otherwise look like another candidate. For this batch only, check `:components` separately with `save-validation-delta/component-touch?`. Require plain maps or loaded pointers under the same ownership and metadata rules as pages. Require the declared live main on this page, the same component keys, shared values for every other component and shared fields on the edited record except `:modified-at`. That optional field can be added or replaced with a `ct/inst?`, the predicate used by the container schema. No referential rule reads this timestamp. The scan is linear in component entries but does not decode their shapes.
+
+The copies must refer to the edited leaf on the certified base. Check their registration against their own paths, not the main's, and check the entire page effect as in v7. If either branch fails, restore the deferred preload before ordinary validation. Fault injection covers a changed name, an invalid timestamp and a damaged copy. In the latter case the ordinary prefix search accepts just the main edit and issues no proof.
+
+### Short main-sync comparison (2026-12-14)
+
+Append `main-sync` to the mixed-page command. Generate the main edit with `generate-update-shapes`, apply it, then call `generate-sync-file-changes` for the component across the whole file. Run `merge-reg-objects` only on the second commit. Keep the entire redo or skip the target. Verification fixes the clock to the same millisecond for both applications to compare the persisted timestamp as well as the page and both redo formats. Timed calls use the normal clock. The runner emits one `:unsupported` row if no complete batch qualifies on a page. This is a selection result, not a timed fallback.
+
+S1 has no same-page pair of eligible leaves. S2 had 24 candidate copy leaves. The selected main text edit updated two copies, registered no groups and decoded 31 shapes. Independent verification passed. Both pairs exceeded 10%: 678 → 219 ms (67.8%, incremental first) and 714 → 223 ms (68.7%, ordinary first). The run took 1 min 32 s including import and selection. The timings cover `update-file-v2`, not generating the sync, acquiring evidence or resetting the endpoints.
+
+The other large page (`:rect-main`, 16,929 objects) had 16 candidate rectangle copies but no eligible complete batch. All seven distinct main edits generated extra `:shadow` setters. Some batches also changed geometry or structure. None was timed under v8.

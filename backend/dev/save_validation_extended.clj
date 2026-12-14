@@ -11,6 +11,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.files.validate :as val]
    [app.common.types.component :as ctk]
+   [app.common.types.container :as ctn]
    [app.common.types.objects-map :as omap]
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
@@ -40,7 +41,7 @@
 (defn- get-stamp
   [cfg file page-id]
   (when-let [stamp (d/get-evidence cfg file page-id false)]
-    (assoc stamp :rules :incremental-v7)))
+    (assoc stamp :rules :incremental-v8)))
 
 (defn- get-base-stamp
   [cfg file page-id]
@@ -140,9 +141,8 @@
         (into #{} (filter #(= :group (:type (get old %)))) parents)))))
 
 (defn- setters-effect?
-  [file page old changes registration {:keys [added removed modified unchanged candidates]}]
+  [file page old changes groups {:keys [added removed modified unchanged candidates]}]
   (let [by-id  (group-by :id changes)
-        groups (if registration (get-registered-groups old changes registration) #{})
         ids    (into groups (keys by-id))]
     (and (some? groups) (empty? added) (empty? removed)
          (= candidates (count ids))
@@ -219,6 +219,28 @@
   [page-id changes]
   (and (uuid? page-id) (every? #(= page-id (:page-id %)) changes)))
 
+(defn- main-sync?
+  [updates]
+  (let [op (first (:operations (first updates)))]
+    (and (next updates)
+         (not (:ignore-touched op))
+         (= :opacity (:attr op))
+         (every? (fn [{:keys [operations]}]
+                   (and (= 1 (count operations))
+                        (= :opacity (:attr (first operations)))
+                        (= (:val op) (:val (first operations)))))
+                 updates))))
+
+(defn- main-touch?
+  [before after old page-id [edit & copies]]
+  (let [leaf (get old (:id edit))]
+    (and (leaf? leaf) (nil? (:shape-ref leaf))
+         (#'incv/ordinary-path? old (:parent-id leaf))
+         (every? #(= (:id leaf) (:shape-ref (get old (:id %)))) copies)
+         (let [main (ctn/get-component-shape old leaf {:allow-main? true})]
+           (and (:main-instance main) (= (:id before) (:component-file main))
+                (delta/component-touch? before after page-id (:id main) (:component-id main)))))))
+
 (defn- decide
   [proof cfg before after libs changes]
   (fdata/with-untracked
@@ -243,15 +265,21 @@
         :else
         (let [page   (get-in after [:data :pages-index page-id])
               old    (get-in before [:data :pages-index page-id :objects])
-              result (delta/detect (:data before) (:data after) page-id)
+              main   (and reg (main-sync? updates))
+              ;; Compare before reading ancestors into the old ObjectsMap
+              ;; cache. Check the excluded component branch separately below.
+              data   (cond-> (:data after) main (assoc :components (get-in before [:data :components])))
+              result (delta/detect (:data before) data page-id)
               ids    (into (:added result) (keys (:modified result)))]
           (cond
             (not (and (= :delta (:mode result))
+                      (or (not main) (main-touch? (:data before) (:data after) old page-id updates))
                       (= (inc (:revn before)) (:revn after))
                       (= (dissoc before :data :revn) (dissoc after :data :revn)))) :effect
             (not (#'incv/valid-local-schema? (:objects page) ids)) :schema
             (if edits
-              (setters-effect? after page old updates reg result)
+              (let [groups (if reg (get-registered-groups old (if main (next updates) updates) reg) #{})]
+                (setters-effect? after page old updates groups result))
               (tree-effect? after page old (first changes) result)) :both
             :else :effect))))))
 
@@ -260,10 +288,16 @@
   (let [process (get bindings #'save/update-file-data! @#'save/update-file-data!)
         preload (get bindings #'save/decode-objects @#'save/decode-objects)
         pending (volatile! nil)
-        admit   (fn [cfg file changes]
+        admit   (fn [cfg file changes commits]
                   (let [page-id (:page-id (first changes))]
                     (and (true? (:tree proof))
-                         (same-page? page-id changes) (setters-only? changes)
+                         (same-page? page-id changes)
+                         (or (setters-only? changes)
+                             (and (= 2 (count commits))
+                                  (= 1 (count (:redo-changes (first commits))))
+                                  (registration? (peek changes))
+                                  (setters-only? (pop changes))
+                                  (main-sync? (pop changes))))
                          (= (dissoc proof :tree) (get-base-stamp cfg file page-id)))))
         resume  (fn []
                   (when-let [args @pending]

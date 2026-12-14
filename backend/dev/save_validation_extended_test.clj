@@ -16,6 +16,7 @@
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.ids-map :as thi]
+   [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
@@ -488,3 +489,78 @@
     (t/is (some #{:ref} (:events result)))
     (t/is (some #(= :invalid-frame (:code %)) (get-in result [:result :rejected :error :details])))
     (t/is (nil? (:proof result)))))
+
+(defn- get-main-sync
+  [params]
+  (let [objects (get-in (#'eq/get-state (:id params)) path)
+        update  #(assoc % :opacity 0.38)
+        changes (cls/generate-update-shapes (pcb/empty-changes nil page) [(thi/id :child)] update objects {})]
+    [(:redo-changes changes) (get-sync params update)]))
+
+(t/deftest editing-a-main-and-syncing-the-copy-preserves-both-commits
+  (let [[params :as state] (setup with-group-copy)
+        batches            (get-main-sync params)
+        now                (java.time.Instant/ofEpochMilli (inst-ms (ct/now)))]
+    (binding [ct/*clock* (ct/fixed-clock now)]
+      (check-hit state batches))
+    (t/is (= now (get-in (#'eq/get-state (:id params))
+                         [:stored :data :components (thi/id :component) :modified-at])))
+    (t/is (= batches (mapv :redo-changes (get-in (last (#'eq/get-history (:id params))) [:payload :commits]))))))
+
+(t/deftest the-main-sync-screen-preserves-the-whole-file-sync
+  (let [with-copies (fn [data]
+                      (let [file (with-meta {:id (:id data) :data (with-group-copy data)} {:current-page-id page})]
+                        (:data (thc/instantiate-component file :component :other-copy))))
+        [params]    (setup with-copies)
+        file        (assoc (:stored (#'eq/get-state (:id params))) :id (:id params))
+        [edit]      (#'screen/get-main-edits file page)
+        [main sync] (get-in edit [1 :forward])
+        head        (assoc params :profile-id (:app.rpc/profile-id params))
+        writer      (java.io.StringWriter.)]
+    (t/is (= [(thi/id :child)] (mapv :id main)))
+    (t/is (= [:mod-obj :mod-obj :reg-objects] (mapv :type sync)))
+    (#'screen/run-case writer head page {:page :fixture :verify-only true} edit)
+    (t/is (= 2 (:groups (edn/read-string (str writer)))))))
+
+(t/deftest a-main-timestamp-cannot-hide-a-change-to-the-component
+  (let [[params proof] (setup with-group-copy)
+        batches        (get-main-sync params)
+        apply-redo     @#'save/apply-redo-changes
+        damage         (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes)
+                                   [:data :components (thi/id :component) :name] 42))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(attempt params proof batches))]
+    (t/is (= [:preload :ref] (take 2 (filter #{:preload :ref :schema} (:events result)))))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest invalid-component-time-restores-both-checks
+  (let [[params proof] (setup with-group-copy)
+        batches        (get-main-sync params)
+        apply-redo     @#'save/apply-redo-changes
+        damage         (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes)
+                                   [:data :components (thi/id :component) :modified-at] "invalid"))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(attempt params proof batches))]
+    (t/is (= [:preload :ref :schema] (take 3 (filter #{:preload :ref :schema} (:events result)))))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest a-failed-sync-keeps-only-the-main-commit
+  (let [[params proof] (setup with-group-copy)
+        batches        (get-main-sync params)
+        child          (get-in batches [1 0 :id])
+        apply-redo     @#'save/apply-redo-changes
+        damage         (fn [cfg file changes]
+                         (cond-> (apply-redo cfg file changes)
+                           (some #(= child (:id %)) changes)
+                           (assoc-in [:data :pages-index page :objects child :opacity] "invalid")))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(attempt params proof batches))]
+    (t/is (= [:preload :ref :schema] (take 3 (filter #{:preload :ref :schema} (:events result)))))
+    (t/is (some #{:prefix} (:events result)))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))
+    (t/is (= (first batches) (:changes (last (#'eq/get-history (:id params))))))))

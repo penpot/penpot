@@ -8,6 +8,7 @@
   "Development-only comparison of two file data maps from the same attempt.
   A delta describes effects. It does not certify either version as valid."
   (:require
+   [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
@@ -35,25 +36,41 @@
                       (reduced false)))
                   true a)))
 
+(defn- get-branch
+  [file-id left right]
+  (cond
+    (and (plain-map? left) (plain-map? right))
+    [left right]
+
+    ;; Never load a pointer or rely on equality of its fragment ID.
+    (and (pmap/pointer-map? left) (pmap/pointer-map? right)
+         (pmap/loaded? left) (pmap/loaded? right)
+         (uuid? file-id)
+         (= file-id (:file-id (meta left)) (:file-id (meta right)))
+         (shared-except? (meta left) (meta right) :created-at)
+         (or (identical? left right) (pmap/modified? right)))
+    [@left @right]))
+
+(defn component-touch?
+  "Only the timestamp of the declared live main may differ. The container
+  schema checks this field with ct/inst?; no other component may be rebuilt."
+  [before after page-id main-id component-id]
+  (when-let [[left right] (get-branch (:id before) (:components before) (:components after))]
+    (let [old (get left component-id)
+          new (get right component-id)]
+      (and (uuid? component-id) (= component-id (:id old))
+           (not (:deleted old)) (= main-id (:main-instance-id old))
+           (= page-id (:main-instance-page old))
+           (shared-except? left right component-id)
+           (ct/inst? (:modified-at new))
+           (shared-except? (assoc old :modified-at nil) new :modified-at)))))
+
 (defn- get-pages
   [before after page-id]
   (when (and (uuid? page-id)
              (shared-except? before after :pages-index)
              (shared-except? (:pages-index before) (:pages-index after) page-id))
-    (let [left  (get-in before [:pages-index page-id])
-          right (get-in after [:pages-index page-id])]
-      (cond
-        (and (plain-map? left) (plain-map? right))
-        [left right]
-
-        ;; Never load a pointer or rely on equality of its fragment ID.
-        (and (pmap/pointer-map? left) (pmap/pointer-map? right)
-             (pmap/loaded? left) (pmap/loaded? right)
-             (uuid? (:id before))
-             (= (:id before) (:file-id (meta left)) (:file-id (meta right)))
-             (shared-except? (meta left) (meta right) :created-at)
-             (or (identical? left right) (pmap/modified? right)))
-        [@left @right]))))
+    (get-branch (:id before) (get-in before [:pages-index page-id]) (get-in after [:pages-index page-id]))))
 
 (defn- get-shape
   "Decode a cold candidate directly. Looking it up through ObjectsMap would

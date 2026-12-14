@@ -241,6 +241,21 @@
     (t/is (= :full (:mode (delta/detect base base other))))
     (t/is (not (pmap/loaded? (get-in base [:pages-index other]))))))
 
+(t/deftest checking-a-component-touch-does-not-load-cold-components
+  (let [base (make-data 1)]
+    (t/is (not (delta/component-touch? base base page leaf other)))
+    (t/is (not (pmap/loaded? (:components base))))))
+
+(t/deftest a-component-touch-cannot-cover-a-second-timestamp
+  (let [base    (assoc (make-data 1) :components
+                       {other   {:id other :main-instance-id leaf :main-instance-page page}
+                        sibling {:id sibling}})
+        now     (java.time.Instant/now)
+        touched (assoc-in base [:components other :modified-at] now)
+        extra   (assoc-in touched [:components sibling :modified-at] now)]
+    (t/is (delta/component-touch? base touched page leaf other))
+    (t/is (not (delta/component-touch? base extra page leaf other)))))
+
 (t/deftest entry-budget-rejects-the-whole-comparison
   (let [base (make-data 2)]
     (t/is (= {:mode :full :reason :entry-limit}

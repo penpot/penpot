@@ -17,6 +17,7 @@
    [app.common.geom.shapes.transforms :as gst]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.container :as ctn]
    [app.common.types.modifiers :as ctm]
@@ -118,6 +119,43 @@
     (or (some (partial get-sync-edit file page-id objects)
               (cfh/get-children-ids-with-self objects uuid/zero))
         (throw (ex-info "No direct copy generated an isolated opacity sync" {})))))
+
+(defn- get-main-edit
+  "Keep the complete file-wide synchronization of the edited component,
+  including any copies outside the selected page. Never trim its redo."
+  [{:keys [id data] :as file} page-id leaf-id]
+  (let [objects (get-in data [:pages-index page-id :objects])
+        main    (ctn/get-component-shape objects (get objects leaf-id) {:allow-main? true})
+        edit    (-> (pcb/empty-changes nil page-id)
+                    (cls/generate-update-shapes [leaf-id] #(assoc % :opacity 0.374) objects {})
+                    :redo-changes)
+        edited  (update file :data cpc/process-changes edit)
+        sync    (-> (pcb/empty-changes nil)
+                    (cll/generate-sync-file-changes nil :components id (:component-id main) id {id edited} id)
+                    :redo-changes
+                    mch/merge-reg-objects)
+        reg     (peek sync)
+        updates (when (#'ext/registration? reg) (into edit (pop sync)))]
+    (when (and (= 1 (count edit)) updates
+               (#'ext/same-page? page-id sync) (#'ext/setters-only? updates)
+               (#'ext/main-sync? updates))
+      (when-let [groups (#'ext/get-registered-groups objects (pop sync) reg)]
+        [:main-sync {:ids (into (mapv :id updates) (:shapes reg)) :forward [edit sync]
+                     :reset (conj (get-reset objects updates) reg)
+                     :groups (count groups) :operations (count updates)}]))))
+
+(defn- get-main-edits
+  [file page-id]
+  (let [objects (get-in file [:data :pages-index page-id :objects])
+        targets (for [id   (cfh/get-children-ids-with-self objects uuid/zero)
+                      :let [copy (get objects id)
+                            leaf (get objects (:shape-ref copy))]
+                      :when (and (#'ext/leaf? copy) (#'ext/leaf? leaf) (nil? (:shape-ref leaf))
+                                 (:main-instance (ctn/get-component-shape objects leaf {:allow-main? true})))]
+                  (:id leaf))]
+    (if-let [edit (some (partial get-main-edit file page-id) (distinct targets))]
+      [edit]
+      [])))
 
 (defn- get-edits
   [page-id objects rects]
@@ -223,13 +261,18 @@
         base (get-state head page ids)]
     (loop [head head expected nil variants (if (:verify-only row) [:verify] [:verify :both :original :original :both])]
       (if-let [variant (first variants)]
-        (let [params  (request head forward)
-              control (when (= :verify variant) (#'exp/ordinary-result params page))
-              result  (sample params (:proof head) variant)
-              saved   (update head :revn inc)
-              state   (get-state saved page ids)
-              _       (when control (#'exp/check-persisted params page control))
-              head    (prepare saved reset)]
+        (let [params (request head forward)
+              ;; A main edit timestamps its component. Only verification
+              ;; needs both applications to use the same serializable time.
+              [control result]
+              (if (= :verify variant)
+                (binding [ct/*clock* (ct/fixed-clock (java.time.Instant/ofEpochMilli (inst-ms (ct/now))))]
+                  [(#'exp/ordinary-result params page) (sample params (:proof head) variant)])
+                [nil (sample params (:proof head) variant)])
+              saved  (update head :revn inc)
+              state  (get-state saved page ids)
+              _      (when control (#'exp/check-persisted params page control))
+              head   (prepare saved reset)]
           (when-not (and (not= base state) (or (nil? expected) (= state expected))
                          (= base (get-state head page ids)))
             (throw (ex-info "Edited endpoints or reset differed" row)))
@@ -237,9 +280,18 @@
           (recur head state (next variants)))
         (if cleanup (ordinary head cleanup) head)))))
 
+(defn- get-rect-page
+  [id]
+  (fdata/with-pointers th/*system*
+    (let [file  (bfc/get-file th/*system* id :read-only? true)
+          pages (filterv #(= 16929 (count (:objects %))) (vals (get-in file [:data :pages-index])))]
+      (when-not (= 1 (count pages))
+        (throw (ex-info "Expected a unique page with local rectangle copies" {})))
+      (:id (first pages)))))
+
 (defn -main
   [path out & [mode]]
-  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync"} mode))
+  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync" "main-sync"} mode))
                  (= @#'exp/fixture-sha (#'exp/digest (io/file path))) (.mkdir (io/file out)))
     (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
   (exp/with-system
@@ -252,7 +304,7 @@
         (with-open [writer (io/writer (io/file out "samples.edn"))]
           (reduce
            (fn [head k]
-             (let [page  (:page-id (cases k))
+             (let [page  (if (= k :rect-main) (get-rect-page id) (:page-id (cases k)))
                    edits (fdata/with-pointers th/*system*
                            (let [file    (bfc/get-file th/*system* id :read-only? true)
                                  target  (get-in file [:data :pages-index page])
@@ -260,9 +312,12 @@
                              (case mode
                                "groups" (get-group-edits page objects)
                                "sync" (get-sync-edits file page)
+                               "main-sync" (get-main-edits file page)
                                (get-edits page objects
                                           (if (= k :s1)
                                             (:ids (:s4-four cases))
                                             (get-in (#'exp/page-targets target 882 32) [:batch :ids]))))))]
+               (when (empty? edits)
+                 (#'exp/write-row writer {:page k :scenario :main-sync :variant :unsupported}))
                (reduce #(run-case writer %1 page {:page k :verify-only (= "verify" mode)} %2) head edits)))
-           (assoc head :profile-id (:id profile)) [:s1 :s2]))))))
+           (assoc head :profile-id (:id profile)) (if (= mode "main-sync") [:s2 :rect-main] [:s1 :s2])))))))

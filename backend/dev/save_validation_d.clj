@@ -118,7 +118,7 @@
                              (not (and (<= 1 (count changes) max-changes)
                                        (or (= 1 (count commits))
                                            (and admit-batch? (next commits)
-                                                (admit-batch? cfg file changes))))) :batch
+                                                (admit-batch? cfg file changes commits))))) :batch
                              :else nil))
              (when-not @path (vreset! base [file changes]))
              (try
