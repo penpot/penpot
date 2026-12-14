@@ -66,8 +66,11 @@
     (-data [_] {::ev/name "add-prototype-interaction"})
     ptk/WatchEvent
     (watch [_ state _]
-      (let [selected (dsh/lookup-selected state)]
-        (rx/of (add-flow (first selected)))))))
+      (let [selected (dsh/lookup-selected state)
+            shape    (dsh/lookup-shape state (first selected))]
+        (if (cfh/frame-shape? shape)
+          (rx/of (add-flow (:id shape)))
+          (rx/empty))))))
 
 (defn remove-flow
   ([flow-id]
@@ -132,16 +135,16 @@
 (defn- new-flow-event
   "Returns an `add-flow` event that creates an implicit flow for the root
   frame containing `shape-id`, or nil when that frame is already part of a
-  flow. Mirrors the editor behavior of creating a flow when an interaction
-  is added outside of any existing flow."
+  flow or the shape is not inside a frame. Mirrors the editor behavior of
+  creating a flow when an interaction is added outside of any existing flow."
   [state page-id shape-id]
   (let [page    (dsh/lookup-page state page-id)
-        objects (get page :objects)
-        frame   (cfh/get-root-frame objects shape-id)
-        flow    (ctp/get-frame-flow (get page :flows) (:id frame))]
-    (when (and (not (connected-frame? objects (:id frame)))
-               (nil? flow))
-      (add-flow (:id frame)))))
+        objects (get page :objects)]
+    (when-let [frame-id (:id (cfh/get-root-frame objects shape-id))]
+      (let [flow (ctp/get-frame-flow (get page :flows) frame-id)]
+        (when (and (not (connected-frame? objects frame-id))
+                   (nil? flow))
+          (add-flow frame-id))))))
 
 (defn add-interaction
   [page-id shape-id interaction]
