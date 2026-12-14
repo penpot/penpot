@@ -15,6 +15,16 @@
   (t/is (not (contains? (flags/parse flags/default [:disable-audit-log-gc])
                         :audit-log-gc))))
 
+(t/deftest incremental-validation-is-an-independent-instance-opt-in
+  (let [defaults (flags/parse flags/default)
+        enabled  (flags/parse flags/default [:enable-incremental-file-validation])]
+    (t/is (contains? flags/varia :incremental-file-validation))
+    (t/is (not (contains? defaults :incremental-file-validation)))
+    (t/is (= (conj defaults :incremental-file-validation) enabled))
+    (t/is (= (features/get-enabled-features defaults) (features/get-enabled-features enabled)))
+    (t/is (= defaults (flags/parse flags/default [:enable-incremental-file-validation
+                                                  :disable-incremental-file-validation])))))
+
 (t/deftest page-encoding-default-can-be-disabled-without-changing-file-features
   (let [defaults (flags/parse flags/default)
         disabled (flags/parse flags/default [:disable-file-page-encoding-v4])]

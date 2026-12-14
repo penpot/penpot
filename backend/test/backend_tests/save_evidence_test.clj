@@ -63,11 +63,17 @@
 
 (defn- with-stamp
   [state stamp]
-  (assoc-in state [:cfg ::sid/provider] (provider stamp)))
+  (-> state
+      (assoc :stamp stamp)
+      (assoc-in [:cfg ::sid/provider] (provider stamp))))
 
 (defn- prepare
-  [{:keys [cfg file scope facts]}]
-  (evidence/prepare-publication cfg file {:written true} scope facts))
+  ([state] (prepare state {:written true}))
+  ([{:keys [cfg file stamp scope facts]} result]
+   ;; Model a write that retains all the input fragments.
+   (let [input (assoc cfg ::sid/provider (provider (assoc stamp :identity (uuid/next))))
+         base  (evidence/get-base-key input (update file :revn dec) scope)]
+     (evidence/prepare-publication cfg file result base {} facts))))
 
 (defn- lookup
   [{:keys [cfg file scope]}]
@@ -160,9 +166,9 @@
     (t/is (nil? (prepare state)))))
 
 (t/deftest no-publication-without-a-confirmed-write
-  (let [{:keys [cfg file scope facts]} (sample)]
-    (t/is (nil? (evidence/prepare-publication cfg file {:written false} scope facts)))
-    (t/is (nil? (evidence/prepare-publication cfg file {:written []} scope facts)))))
+  (let [state (sample)]
+    (t/is (nil? (prepare state {:written false})))
+    (t/is (nil? (prepare state {:written []})))))
 
 (t/deftest a-local-proof-cannot-drop-external-dependencies
   (let [state (sample)]

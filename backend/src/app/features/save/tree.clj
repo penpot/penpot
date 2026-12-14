@@ -42,7 +42,7 @@
 (defn- visit-page
   "Walk only cached values, testing membership against the real entries.
   Each visited key must be unique, so equal counts prove full coverage."
-  [budget facts {:keys [data cache]}]
+  [budget facts owner {:keys [data cache]}]
   (when (and data (charge? budget (count data)))
     (loop [pending [[uuid/zero uuid/zero 1]]
            seen    #{}
@@ -57,6 +57,9 @@
             (recur (into (pop pending) (map #(vector % id (inc depth))) (:shapes shape))
                    (conj seen id)
                    (cond-> facts
+                     (and (:component-file shape) (not= owner (:component-file shape)))
+                     (assoc :external true)
+
                      (or (ctk/is-variant? shape) (ctk/is-variant-container? shape))
                      (assoc :variants true)))))
         (when (= (count data) (count seen)) facts)))))
@@ -88,7 +91,7 @@
                (not (pmap/pointer-map? (:pages-index data)))
                (charge? budget (count pages)) (set/subset? pages schema))
       (when-let [facts (reduce (fn [facts id]
-                                 (or (visit-page budget facts (get-cached-objects data id))
+                                 (or (visit-page budget facts (:id data) (get-cached-objects data id))
                                      (reduced nil)))
                                {:tree pages :variants false} pages)]
         (when (valid-main-roots? budget data pages) facts)))))

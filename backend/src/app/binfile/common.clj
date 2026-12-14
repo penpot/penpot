@@ -867,9 +867,12 @@
                  (:data file))
         (fdata/persist-pointers! cfg id (get-in file [:data :pages-index])))
 
-      (-> file
-          (d/update-when :features into-array)
-          (d/update-when :data blob/encode)))))
+      (let [encoded (-> file
+                        (d/update-when :features into-array)
+                        (d/update-when :data blob/encode))]
+        (when-let [observe (::on-encode cfg)]
+          (observe file (:data encoded)))
+        encoded))))
 
 (defn- file->params
   [file]

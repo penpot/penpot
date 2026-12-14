@@ -95,14 +95,38 @@
        :scope {:pages (into #{} pages) :components (into #{} components) :schema (into #{} schema)}
        :order (val/get-affected-order data scope)})))
 
-(defn get-evidence
-  "Only a compatible server base can retrieve a proof. Never load on miss."
+(defn get-base-key
+  "Capture the locked input before processing changes or loading fragments."
   [{:keys [::store] :as cfg} input scope]
   (when-let [provider (and store (sid/get-provider cfg))]
     (when-let [stamp (sid/identify-base provider cfg input)]
-      (when-let [key (get-key cfg input scope stamp true)]
-        (when-let [facts (cache/get store key)]
-          (merge key facts))))))
+      (get-key cfg input scope stamp true))))
+
+(defn get-evidence
+  "Only a compatible server base can retrieve a proof. Never load on miss."
+  [{:keys [::store] :as cfg} input scope]
+  (when-let [key (get-base-key cfg input scope)]
+    (when-let [facts (cache/get store key)]
+      (merge key facts))))
+
+(defn- consistent-write?
+  [base key written]
+  (let [previous   (:dependencies base)
+        current    (:dependencies key)
+        old-tokens (set (vals previous))
+        new-tokens (into #{} (map current) (keys written))
+        context    [:instance-id :tenant :id :vern :version :features :rules :context :scope]]
+    (and (= (select-keys base context) (select-keys key context))
+         (= (inc (:revn base)) (:revn key))
+         (not= (:identity base) (:identity key))
+         (= (count written) (count new-tokens))
+         (not (contains? new-tokens nil))
+         (not-any? old-tokens new-tokens)
+         (every? (fn [[id token]]
+                   (if (contains? written id)
+                     (not (contains? previous id))
+                     (= token (get previous id))))
+                 current))))
 
 (defn- publication
   [store key variants]
@@ -115,13 +139,14 @@
   "Return a callback for the owning transaction's after-commit queue.
   The caller must prove the validated representation survived encoding.
   Only local facts are supported; never discard an external dependency."
-  [{:keys [::store] :as cfg} saved result scope
+  [{:keys [::store] :as cfg} saved result base written
    {:keys [tree variants absent-libraries library-reads]}]
-  (when-let [provider (and store (true? (:written result)) (sid/get-provider cfg))]
+  (when-let [provider (and base store (true? (:written result)) (sid/get-provider cfg))]
     (when (and (boolean? variants) (set? tree)
                (set? absent-libraries) (empty? absent-libraries)
                (vector? library-reads) (empty? library-reads))
       (when-let [stamp (sid/identify-write provider cfg saved result)]
-        (when-let [key (get-key cfg saved scope stamp false)]
-          (when (= tree (get-in key [:scope :pages]))
+        (when-let [key (get-key cfg saved (:scope base) stamp false)]
+          (when (and (= tree (get-in key [:scope :pages]))
+                     (consistent-write? base key written))
             (publication store key variants)))))))

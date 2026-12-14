@@ -8,9 +8,11 @@
   "Net effects of one application of the complete redo, not a validity proof."
   (:require
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
-   [app.util.pointer-map :as pmap])
+   [app.util.pointer-map :as pmap]
+   [clojure.core.protocols :as cp])
   (:import
    clojure.lang.ExceptionInfo
    clojure.lang.PersistentArrayMap
@@ -101,6 +103,26 @@
             (check-key k)
             (if (or (excluded k) (contains? before k)) fields (conj fields k)))]
     (reduce-kv new-field (reduce-kv old-field #{} before) after)))
+
+(defn compacted-entries-match?
+  "Check the actual Transit strings produced by the writer against the
+  validated entries. Include writes with no net change. Shared entries
+  already came from those strings on the cold base."
+  [data {:keys [pages inspected]}]
+  (let [budget (volatile! (- (:entries limits) inspected))]
+    (try
+      (every?
+       (fn [[id {:keys [added modified unchanged]}]]
+         (let [objects (get-in data [:pages-index id :objects])
+               raw     (:data (cp/datafy objects))]
+           (every? (fn [id]
+                     (let [text (get raw id)]
+                       (and (string? text)
+                            (same-value? budget 0 (get objects id) (transit/decode-str text)))))
+                   (concat added (keys modified) unchanged))))
+       pages)
+      (catch ExceptionInfo cause
+        (if (::ordinary (ex-data cause)) false (throw cause))))))
 
 (defn- check-owner
   [owner pointer]

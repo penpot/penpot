@@ -332,7 +332,7 @@
 (defn persist-pointers!
   "Persist every modified tracked pointer. Only the exact pointers in
   the final pages index can use the optional page encoder."
-  [{:keys [::encode-page] :as cfg} file-id pages-index]
+  [{:keys [::encode-page ::on-persist-pointer] :as cfg} file-id pages-index]
   (doseq [[id item] @pmap/*tracked*]
     (when (pmap/modified? item)
       (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
@@ -343,14 +343,16 @@
                              (identical? item (get pages-index (:id data)))
                              (omap/objects-map? (:objects data)))
                       (encode-page data)
-                      (blob/encode data))]
-        ;; A modified pointer has a fresh id, so the fragment row is always a
-        ;; new insert: there is no previous storage object to touch.
-        (upsert! cfg {:id id
-                      :file-id file-id
-                      :type "fragment"
-                      :storage-object-id nil
-                      :data content})))))
+                      (blob/encode data))
+            ;; A modified pointer has a fresh id, so the fragment row is always
+            ;; a new insert: there is no previous storage object to touch.
+            result  (upsert! cfg {:id id
+                                  :file-id file-id
+                                  :type "fragment"
+                                  :storage-object-id nil
+                                  :data content})]
+        (when on-persist-pointer
+          (on-persist-pointer id item result))))))
 
 (defmacro with-pointers
   "Bind the fragment loader around `body`. All pointer derefs must happen

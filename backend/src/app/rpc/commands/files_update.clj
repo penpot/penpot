@@ -26,6 +26,7 @@
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
+   [app.features.save.attempt :as attempt]
    [app.features.save.page-writer :as page-writer]
    [app.http.errors :as errors]
    [app.loggers.audit :as audit]
@@ -702,7 +703,8 @@
 
   (fdata/with-tracked-pointers cfg
 
-    (let [file-features (-> features
+    (let [state         (attempt/start cfg response-version file features redo-changes commits skip-validate)
+          file-features (-> features
                             (set/difference cfeat/frontend-only-features)
                             (set/union (:features file)))
           can-classify? (and (contains? cf/flags :file-catch-up)
@@ -717,8 +719,9 @@
           file
           (binding [cfeat/*current*  features
                     cfeat/*previous* (:features file)]
-            (update-file-data! (assoc cfg ::save-version response-version
-                                      ::classify-catch-up can-classify?)
+            (update-file-data! (cond-> (assoc cfg ::save-version response-version
+                                              ::classify-catch-up can-classify?)
+                                 state (assoc ::attempt/state state))
                                file
                                process-changes-and-validate
                                redo-changes commits skip-validate))
@@ -794,11 +797,15 @@
             (when legacy-edit
               (write-revision legacy-edit (ct/plus timestamp (ct/duration {:millis 1}))))))
 
-        (persist-file! (cond-> cfg
-                         (and v2? (contains? cf/flags :file-page-encoding-v4)
-                              (= 4 (blob/get-encoding-version)))
-                         (assoc ::fdata/encode-page (partial encode-page-v4 cfg)))
-                       file)
+        (let [options (cond-> cfg
+                        (and v2? (contains? cf/flags :file-page-encoding-v4)
+                             (= 4 (blob/get-encoding-version)))
+                        (assoc ::fdata/encode-page (partial encode-page-v4 cfg))
+
+                        state (attempt/observe-persistence state))
+              result  (persist-file! options file)]
+          (when state
+            (attempt/publish-after-commit cfg state result)))
 
         (when (contains? cf/flags :redis-cache)
           (invalidate-caches! cfg file))
@@ -923,6 +930,7 @@
   [cfg {:keys [id] :as file} update-fn & args]
   ;; 2.20 only: decode legacy pointers with their owning file id on saves.
   (let [file (fdata/decode-file-data cfg file)
+        _    (attempt/capture-base cfg file)
         cfg  (cond-> cfg
                (not= id (get-in file [:data :id])) (dissoc ::classify-catch-up))
         file (update file :data assoc :id id)
@@ -1482,6 +1490,10 @@
                    ::redo-changes changes ::accepted-commits commits)
             (catch Throwable cause
               (repair-or-reject cfg original file libs changes commits skip-validate tracked cause))))]
+
+    (when (and (::attempt/state cfg)
+               (not (or (::repair file) (::rejected file) (seq (:media-refs @state)) (::file-migrated cfg))))
+      (attempt/acquire cfg original file changes))
 
     (if-let [media-refs (-> @state :media-refs not-empty)]
       (relink-media cfg file media-refs)

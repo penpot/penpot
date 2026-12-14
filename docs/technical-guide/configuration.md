@@ -1032,6 +1032,10 @@ By default, `update-file-v2` compresses modified v4 page fragments with an `Obje
 
 The histogram `penpot_rpc_update_file_page_encoding_v4_milliseconds` measures encoding time only. Its `_count` includes failed attempts and saves that roll back. To return to the ordinary writer, add `disable-file-page-encoding-v4` to `PENPOT_FLAGS` and restart the backend. Remove that flag and restart to restore the default. Both writers use the same format, so existing pages need no migration.
 
+### Incremental file validation
+
+The experimental `enable-incremental-file-validation` flag is off by default and independent of page encoding. It lets `update-file-v2` record which checks passed after a save commits. This requires both strict validators and a server identity provider that can identify the exact file and its fragments. This release does not install that provider, so enabling the flag alone has no effect. It does not skip validation or enable catch-up.
+
 ### Autosave
 
 By default, Penpot stores manually saved versions indefinitely; these can be found in the History tab and can be renamed, restored, deleted, etc. Additionally, the default behavior of on-premise instances is to not keep automatic version history. This automatic behavior can be modified and adapted to each on-premise installation with the corresponding configuration.
