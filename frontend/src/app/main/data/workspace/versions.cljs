@@ -157,6 +157,8 @@
               ;; Keep historical content read-only until the restored file
               ;; has loaded, including when saving or loading fails.
               (rx/mapcat #(rx/of (clear-preview-state)
+                                 ;; Vern reload emits page-painted when shapes
+                                 ;; are ready (see viewport_wasm).
                                  (dwpg/initialize-page file-id page-id))))
 
          (rx/of (ntf/hide :tag :restore-dialog)
@@ -251,6 +253,7 @@
         (let [file-id (:current-file-id state)
               page-id (:current-page-id state)]
           (rx/of (exit-preview-cleanup)
+                 ;; Vern reload emits page-painted when shapes are ready.
                  (dwpg/initialize-page file-id page-id)))))))
 
 (defn- restore-version
@@ -384,8 +387,8 @@
                   ;; causes the WASM viewport to reload its shape buffer.
                   (apply-snapshot snapshot)
                   ;; Re-initialize the page to rebuild its search index
-                  ;; and page-local state with the new snapshot
-                  ;; objects.
+                  ;; and page-local state with the new snapshot objects.
+                  ;; Vern reload emits page-painted when shapes are ready.
                   (dwpg/initialize-page file-id page-id))))
 
               (rx/catch (fn [err]

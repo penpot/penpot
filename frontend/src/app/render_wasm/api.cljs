@@ -144,6 +144,16 @@
   (reset! viewport-dirty-during-transition? false)
   (swap! transition-epoch* inc))
 
+(defn emit-page-painted
+  "Signal that the current page's shapes are in WASM and safe for
+  post-load work (e.g. deleted-font scan). Used after page transitions
+  and after vern-driven viewport reloads that skip the transition."
+  ([]
+   (when-let [page-id (:current-page-id @st/state)]
+     (emit-page-painted page-id)))
+  ([page-id]
+   (st/emit! (ptk/data-event ::page-painted page-id))))
+
 (defn end-page-transition!
   []
   (reset! page-transition? false)
@@ -157,8 +167,7 @@
     (sync-workspace-local-viewport! @st/state))
   ;; First full tile pass for this page is on screen; page-open work that
   ;; must not race upload (deleted-font scan) can start now.
-  (when-let [page-id (:current-page-id @st/state)]
-    (st/emit! (ptk/data-event ::page-painted page-id))))
+  (emit-page-painted))
 
 (defn- set-transition-tiles-complete-handler!
   "Installs a tiles-complete handler bound to the current transition epoch.

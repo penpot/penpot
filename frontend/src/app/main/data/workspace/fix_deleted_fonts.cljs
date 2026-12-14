@@ -28,10 +28,14 @@
 ;;
 ;; With WASM, page scans run on the worker after the first paint
 ;; (`::wasm.api/page-painted`) so opening a large page does not block
-;; the switch by realizing ObjectsMap on the Window. The worker returns
-;; shape ids only; remaps are applied on the live page content so edits
-;; made during the scan are kept. Without WASM, the worker scan starts
-;; as soon as the page is initialized. Library typographies stay on main.
+;; the switch by realizing ObjectsMap on the Window. Version restore /
+;; preview reload the same page-id without a transition; the viewport
+;; emits `page-painted` from `on-shapes-ready` on that vern reload so
+;; the scan still waits and does not race WASM shape upload. The worker
+;; returns shape ids only; remaps are applied on the live page content so
+;; edits made during the scan are kept. Without WASM, the worker scan
+;; starts as soon as the page is initialized. Library typographies stay
+;; on main.
 ;;
 ;; Per workspace-open memo: each page is scanned at most once while the
 ;; file stays open. The memo is cleared when leaving or (re)opening a
@@ -39,8 +43,6 @@
 ;; empty first scan, or a restored snapshot, remaps again. Pages waiting
 ;; for paint or an in-flight ask are tracked as pending so a second init
 ;; does not stack waiters.
-
-(def ^:private paint-fallback-ms 3000)
 
 (defonce ^:private scanned-pages-ref (atom #{}))
 (defonce ^:private pending-pages-ref (atom #{}))
@@ -133,21 +135,19 @@
    stream))
 
 (defn- wasm-scan-trigger
-  "Start the worker scan after the matching page-painted signal, or after
-  a short fallback if that signal never arrives (e.g. viewport-only
-  reloads / some version-restore paths)."
+  "Start the worker scan after the matching page-painted signal."
   [stream page-id]
-  (->> (rx/merge
-        (->> stream
-             (rx/filter (ptk/type? ::wasm.api/page-painted))
-             (rx/filter #(= page-id (deref %))))
-        (rx/timer paint-fallback-ms))
+  (->> stream
+       (rx/filter (ptk/type? ::wasm.api/page-painted))
+       (rx/filter #(= page-id (deref %)))
        (rx/take 1)))
 
 (defn fix-deleted-fonts-for-page
   "Ask the worker to scan the page for deleted fonts. With WASM, waits
-  for the first paint so geometry upload/reveal is not contested."
-  [file-id page-id]
+  for the first paint so geometry upload/reveal is not contested, unless
+  `wait-paint?` is false (tests / callers that already know shapes are
+  ready)."
+  [file-id page-id & {:keys [wait-paint?] :or {wait-paint? true}}]
   (ptk/reify ::fix-deleted-fonts-for-page
     ptk/WatchEvent
     (watch [it state stream]
@@ -155,8 +155,9 @@
         (mark-page-deleted-fonts-scan-pending file-id page-id)
         (let [stopper (deleted-fonts-scan-stopper stream)
               scan    (fn []
-                        (ask-worker-page-fixes it file-id page-id))]
-          (if (features/active-feature? state "render-wasm/v1")
+                        (ask-worker-page-fixes it file-id page-id))
+              wasm?   (features/active-feature? state "render-wasm/v1")]
+          (if (and wasm? wait-paint?)
             (->> (wasm-scan-trigger stream page-id)
                  (rx/take-until stopper)
                  (rx/mapcat (fn [_] (scan)))

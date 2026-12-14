@@ -567,7 +567,14 @@
             (reset! initialized? true))
 
           (when (and (some? vern) (not= vern (mf/ref-val last-vern-ref)))
-            (wasm.api/initialize-viewport base-objects zoom vbox :background background)
+            ;; Version restore / preview reload the same page-id without a
+            ;; page transition, so paint would never fire. Emit page-painted
+            ;; once shapes are in WASM so post-load work (deleted-font scan)
+            ;; does not race `_init_shapes_pool` / text upload.
+            (wasm.api/initialize-viewport base-objects zoom vbox
+                                          :background background
+                                          :on-shapes-ready
+                                          #(wasm.api/emit-page-painted page-id))
             (mf/set-ref-val! last-vern-ref vern)))))
 
     (mf/with-effect [focus]

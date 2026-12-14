@@ -236,6 +236,10 @@
            (await (tha/settle))
            (t/is (empty? @asks)
                  "must not ask the worker before page-painted")
+           ;; Guard against a timer fallback racing heavy paints (Alotor).
+           (await (js/Promise. (fn [resolve _] (js/setTimeout resolve 100))))
+           (t/is (empty? @asks)
+                 "must not start the scan from a timer before page-painted")
            (rx/push! stream (ptk/data-event ::wasm.api/page-painted (uuid/next)))
            (await (tha/settle))
            (t/is (empty? @asks)
@@ -304,5 +308,45 @@
            (t/is (= 1 (count @events)))
            (t/is (= "EDITED" @seen-text)
                  "commit must remap the live edited content, not the snapshot"))))
+      (finally
+        (swap! fonts/fontsdb dissoc replacement-id)))))
+
+(t/deftest ^:async fix-deleted-fonts-for-page-skips-paint-wait-when-disabled
+  (let [replacement-id "custom-gibson-replacement"
+        file           (file-with-text-shape missing-font-id "Gibson")
+        file-id        (:id file)
+        page-id        (cthf/current-page-id file)
+        shape-id       (cthi/id :text)
+        state-atom     (atom (state-with-file file))
+        asks           (atom [])
+        events         (atom [])
+        stream         (rx/subject)]
+    (swap! fonts/fontsdb assoc replacement-id
+           {:id replacement-id :family "Gibson" :name "Gibson" :variants []})
+    (try
+      (await
+       (mock/with-mocks*
+         {mw/instance (js-obj)
+          mw/ask! (fn
+                    ([message]
+                     (swap! asks conj message)
+                     (rx/of {:shape-ids [shape-id]}))
+                    ([message _transfer]
+                     (swap! asks conj message)
+                     (rx/of {:shape-ids [shape-id]})))
+          st/state state-atom
+          features/active-feature? (fn [_ feat] (= feat "render-wasm/v1"))}
+         (let [watch (ptk/watch (fdf/fix-deleted-fonts-for-page
+                                 file-id page-id :wait-paint? false)
+                                @state-atom
+                                stream)
+               done  (tha/observe watch
+                                  :on-next #(swap! events conj %)
+                                  :timeout-ms 2000)]
+           (await done)
+           (t/is (= 1 (count @asks))
+                 "must ask the worker without waiting for page-painted")
+           (t/is (= 1 (count @events)))
+           (t/is (ptk/type? ::dwc/commit-changes (first @events))))))
       (finally
         (swap! fonts/fontsdb dissoc replacement-id)))))
