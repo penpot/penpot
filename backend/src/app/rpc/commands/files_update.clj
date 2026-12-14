@@ -1481,19 +1481,36 @@
 
         file
         (binding [cpc/*state* state]
-          ;; Decoded on `file`, the objects the schema check reads are
-          ;; shared by every retry
-          (when (and (next commits) schema-check?)
-            (decode-objects file changes))
-          (try
-            (assoc (apply-changes cfg file libs changes skip-validate)
-                   ::redo-changes changes ::accepted-commits commits)
-            (catch Throwable cause
-              (repair-or-reject cfg original file libs changes commits skip-validate tracked cause))))]
+          ;; Only the first complete application can consume this proof.
+          ;; Neither selector nor preload failures are commit failures.
+          (let [eligible? (and (::attempt/state cfg) (not (::file-migrated cfg)))
+                proof     (when eligible? (attempt/get-proof cfg original libs))
+                preload?  (and (next commits) schema-check?)
+                _         (when (and preload? (not proof)) (decode-objects file changes))
+                applied   (try
+                            (apply-redo-changes cfg file changes)
+                            (catch Throwable cause cause))
+                failed?   (instance? Throwable applied)
+                media?    (seq (:media-refs @state))
+                hit?      (and proof (not failed?) (not media?)
+                               (= :both (:mode (attempt/decide cfg proof original applied libs changes))))
 
-    (when (and (::attempt/state cfg)
-               (not (or (::repair file) (::rejected file) (seq (:media-refs @state)) (::file-migrated cfg))))
-      (attempt/acquire cfg original file changes))
+                ;; Restore the original base for retries. Already derived
+                ;; ObjectsMap values may still be cold; validate as usual.
+                _         (when (and preload? proof (not hit?)) (decode-objects file changes))
+                cause     (cond
+                            failed? applied
+                            (not hit?)
+                            (try
+                              (validate-file cfg applied libs changes skip-validate)
+                              nil
+                              (catch Throwable cause cause)))]
+            (if cause
+              (repair-or-reject cfg original file libs changes commits skip-validate tracked cause)
+              (do
+                (when (and eligible? (not proof) (not media?))
+                  (attempt/acquire cfg original applied changes))
+                (assoc applied ::redo-changes changes ::accepted-commits commits)))))]
 
     (if-let [media-refs (-> @state :media-refs not-empty)]
       (relink-media cfg file media-refs)

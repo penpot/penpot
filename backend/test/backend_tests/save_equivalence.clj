@@ -158,7 +158,7 @@
         (throw cause)))))
 
 (defn- observe-request
-  [{:keys [id] :as params} {:keys [snapshot rollback fail-audit]}]
+  [{:keys [id] :as params} {:keys [snapshot rollback fail-audit incremental]}]
   (let [trace   (volatile! {:checks [] :failures [] :repairs [] :notifications [] :events []})
         wrap    (partial trace-validation trace)
         check   @#'fu/validate-file
@@ -192,6 +192,7 @@
                   rollback (assoc #'fu/get-update-file-v2-result
                                   (fn [& _] (throw (IOException. "Before commit")))))]
     (binding [cf/flags (cond-> (strict-flags cf/flags)
+                         incremental (conj :incremental-file-validation)
                          snapshot (conj :auto-file-snapshot))]
       (with-redefs-fn
         probes

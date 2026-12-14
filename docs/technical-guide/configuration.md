@@ -1034,7 +1034,7 @@ The histogram `penpot_rpc_update_file_page_encoding_v4_milliseconds` measures en
 
 ### Incremental file validation
 
-The experimental `enable-incremental-file-validation` flag is off by default and independent of page encoding. It lets `update-file-v2` record which checks passed after a save commits. This requires both strict validators and a server identity provider that can identify the exact file and its fragments. This release does not install that provider, so enabling the flag alone has no effect. It does not skip validation or enable catch-up.
+The experimental `enable-incremental-file-validation` flag is off by default and independent of page encoding. It lets `update-file-v2` reuse successful checks from a committed save when the server can identify the exact file and its fragments and verify the effects of the new edits. Otherwise, the usual checks run. Reuse requires both strict validators and a server identity provider. This release does not install that provider, so enabling the flag alone has no effect. It does not enable catch-up.
 
 ### Autosave
 

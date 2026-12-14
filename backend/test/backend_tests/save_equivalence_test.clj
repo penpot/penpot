@@ -18,11 +18,16 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.save.identity :as sid]
+   [app.features.save.scope :as scope]
    [app.loggers.audit :as audit]
+   [app.main :as main]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files-update :as fu]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [backend-tests.save-equivalence :as eq]
+   [backend-tests.save-publication-test :as pub]
    [clojure.test :as t]))
 
 (defn- init
@@ -32,11 +37,12 @@
   (let [resolve-features cfeat/get-enabled-features]
     (th/init-config
      [:enable-telemetry]
-     #(with-redefs [cfeat/get-enabled-features resolve-features]
+     #(with-redefs [cfeat/get-enabled-features resolve-features
+                    main/system-config (assoc-in main/system-config [::rpc/methods ::sid/provider] pub/provider)]
         (th/init-system run)))))
 
 (t/use-fixtures :once init)
-(t/use-fixtures :each th/database-reset)
+(t/use-fixtures :each th/database-reset pub/with-probe)
 
 (def ^:private page (th/mk-uuid "save-page"))
 (def ^:private rect (th/mk-uuid "save-rect"))
@@ -112,6 +118,97 @@
 (defn- rename-rect
   [file]
   [(edit file rect :name "Saved")])
+
+(defn- compare-reuse
+  "Acquire through a real strict save on the candidate only. Compare cold
+  independent saves, including all observables except the checks replaced
+  by a proven hit. Record whether the selector actually ran."
+  [build expected & {:keys [fault] :as opts}]
+  (binding [ct/*clock* (ct/fixed-clock (ct/now))
+            cf/flags   (conj (eq/strict-flags cf/flags) :feature-fdata-pointer-map :feature-fdata-objects-map)]
+    (let [profile   (th/create-profile* 1 {:is-active true})
+          seed      (th/editor-commit [(th/add-rect-change page rect) (th/add-rect-change page other)])
+          left      (prepare profile seed opts)
+          right     (prepare profile seed opts)
+          warm      [(edit (bfc/get-file th/*system* (:id left) :realize? true) rect :name "Primed")]
+          _         (t/is (= 2 (get-in (th/command! (assoc left :commits warm)) [:result :saved-revn])))
+          _         (t/is (= 2 (:saved-revn (pub/save (assoc right :commits warm)))))
+          _         (t/is (= 2 (:revn (pub/lookup (assoc right :commits warm)))))
+          base      (bfc/get-file th/*system* (:id left) :realize? true)
+          commits   (blob/encode (build base))
+          select    scope/decide
+          apply-fn  @#'fu/apply-redo-changes
+          paths     (atom [])
+          probes    (cond-> {#'scope/decide (fn [& args]
+                                              (let [result (apply select args)]
+                                                (swap! paths conj (:mode result))
+                                                result))}
+                      fault (assoc #'fu/apply-redo-changes
+                                   (fn [& args] (apply apply-fn args) (throw fault))))
+          run       (fn [file incremental]
+                      (with-redefs-fn probes
+                        #(eq/observe-save (assoc file :revn 2 :commits (blob/decode commits))
+                                          (assoc opts :incremental incremental))))
+          control   (run left false)
+          _         (t/is (empty? @paths))
+          candidate (run right true)]
+      (t/is (= expected @paths))
+      (if (= [:both] expected)
+        (do
+          (t/is (= [:referential :schema] (:checks control)))
+          (t/is (empty? (:checks candidate)))
+          (t/is (= #{:checks} (eq/differences control candidate))))
+        (t/is (= #{} (eq/differences control candidate))))
+      candidate)))
+
+(t/deftest a-joint-hit-retains-history-snapshot-audit-and-notifications
+  (let [result (compare-reuse rename-rect [:both] :shared true :snapshot true)]
+    (t/is (= 3 (get-in result [:response :saved-revn])))
+    (t/is (= [:file-change :library-change :audit] (:events result)))))
+
+(t/deftest bisection-after-delegation-preserves-the-full-rejection
+  (let [result (compare-reuse #(vector (edit % other :name "Prefix") (break-frame %)) [:ordinary])]
+    (t/is (= :frame-not-found (get-in result [:response :rejected :error :details 0 :code])))
+    (t/is (= "Prefix" (get-in (:stored result) (into objects-path [other :name]))))))
+
+(t/deftest delegated-repeated-findings-match-the-control-in-order
+  (let [result (compare-reuse #(vector (edit % uuid/zero :shapes [rect other missing missing])) [:ordinary])]
+    (t/is (= [:duplicated-children :child-not-found :child-not-found]
+             (mapv :code (get-in result [:failures 0 :details]))))))
+
+(t/deftest a-shape-schema-failure-during-application-preserves-the-ordinary-diagnosis
+  ;; The editor builder would reject the invalid shape before sending it.
+  (let [invalid {:type :mod-obj :page-id page :id rect
+                 :operations [{:type :set :attr :opacity :val "invalid"}]}
+        result  (compare-reuse #(vector (th/editor-commit [invalid] (:revn %))) [])]
+    (t/is (= :data-validation (get-in result [:response :rejected :error :code])))
+    (t/is (empty? (:notifications result)))))
+
+(t/deftest a-rollback-after-a-hit-does-not-publish-or-save-the-edit
+  (let [result (compare-reuse rename-rect [:both] :rollback true)]
+    (t/is (= 2 (get-in result [:stored :revn])))
+    (t/is (= "Before commit" (get-in result [:error :message])))
+    (t/is (empty? (:events result)))))
+
+(defn- compare-application-failure
+  [fault]
+  (let [build  #(vector (edit % rect :name "First") (edit % other :name "Last"))
+        result (compare-reuse build [] :fault fault)]
+    (t/is (= (class fault) (get-in result [:error :class])))
+    (t/is (empty? (:events result)))
+    (t/is (= 2 (get-in result [:stored :revn])))))
+
+(t/deftest sql-error-after-application-does-not-select-a-prefix
+  (compare-application-failure (java.sql.SQLException. "Database error")))
+
+(t/deftest io-error-after-application-does-not-select-a-prefix
+  (compare-application-failure (java.io.IOException. "Read error")))
+
+(t/deftest interruption-after-application-does-not-select-a-prefix
+  (compare-application-failure (InterruptedException. "Interrupted")))
+
+(t/deftest missing-fragment-after-application-does-not-select-a-prefix
+  (compare-application-failure (ex-info "Missing fragment" {:type :internal :code :fragment-not-found})))
 
 (t/deftest future-commit-base-fails-admission-before-validation
   (let [result (compare-saves #(update-in (rename-rect %) [0 :base-revn] inc))]

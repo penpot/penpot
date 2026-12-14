@@ -104,10 +104,12 @@
 
 (defn get-evidence
   "Only a compatible server base can retrieve a proof. Never load on miss."
-  [{:keys [::store] :as cfg} input scope]
-  (when-let [key (get-base-key cfg input scope)]
-    (when-let [facts (cache/get store key)]
-      (merge key facts))))
+  ([cfg input scope]
+   (when-let [key (get-base-key cfg input scope)]
+     (get-evidence cfg key)))
+  ([{:keys [::store]} key]
+   (when-let [facts (cache/get store key)]
+     (merge key facts))))
 
 (defn- consistent-write?
   [base key written]

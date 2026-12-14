@@ -43,18 +43,18 @@
     {:identity (:identity @*probe*) :context "reader"
      :dependencies (select-keys (:tokens @*probe*) ids)}))
 
-(def ^:private provider
+(def provider
   (reify sid/Provider
     (identify-base [_ cfg file]
-      (swap! *probe* assoc :base (:revn file) :store (::evidence/store cfg)
-             :requests (:req-count (cache/stats (::evidence/store cfg))))
+      (swap! *probe* assoc :base (:revn file) :store (::evidence/store cfg))
       (stamp file))
-    (identify-write [_ _ file result]
+    (identify-write [_ cfg file result]
       (swap! *probe* assoc :identity (uuid/next) :write result
+             :requests (:req-count (cache/stats (::evidence/store cfg)))
              :fragments (fdata/get-used-pointer-ids (:data file)))
       ((:adjust @*probe* identity) (stamp file)))))
 
-(defn- init
+(defn init
   [run]
   (let [resolver cfeat/get-enabled-features]
     (th/init-config
@@ -64,7 +64,7 @@
                                  :feature-fdata-pointer-map :feature-fdata-objects-map)]
           (th/init-system run))))))
 
-(defn- with-probe
+(defn with-probe
   [run]
   (binding [*probe* (atom {:identity (uuid/next)})]
     (run)))
@@ -72,17 +72,17 @@
 (t/use-fixtures :once init)
 (t/use-fixtures :each th/database-reset with-probe thi/test-fixture)
 
-(def ^:private page (th/mk-uuid "page"))
-(def ^:private rect (th/mk-uuid "rect"))
+(def page (th/mk-uuid "page"))
+(def rect (th/mk-uuid "rect"))
 
-(defn- change
+(defn change
   [attr value]
   {:type :mod-obj :page-id page :id rect :operations [{:type :set :attr attr :val value}]})
 
 (def ^:private rename-rect (change :name "Saved"))
 (def ^:private broken (change :frame-id (th/mk-uuid "missing")))
 
-(defn- request
+(defn request
   [& extra]
   (let [profile (th/create-profile* 1 {:is-active true})
         file    (th/create-file* 1 {:profile-id (:id profile)
@@ -96,14 +96,14 @@
     (t/is (= 1 (get-in result [:result :saved-revn])))
     (assoc params :revn 1 :commits [(th/editor-commit [rename-rect] 1)])))
 
-(defn- save
+(defn save
   [params & disabled]
   (binding [cf/flags (apply disj (conj cf/flags :incremental-file-validation) disabled)]
     (let [out (th/command! params)]
       (t/is (nil? (:error out)))
       (:result out))))
 
-(defn- reload-file
+(defn reload-file
   [params]
   (bfc/get-file th/*system* (:id params) :migrate? false))
 
@@ -113,7 +113,7 @@
         file (transform (vary-meta file assoc :current-page-id page))]
     (db/tx-run! th/*system* (fn [cfg] (fdata/with-tracked-pointers cfg (bfc/update-file! cfg file))))))
 
-(defn- lookup
+(defn lookup
   [params]
   (let [file    (reload-file params)
         changes (into [] (mapcat :changes) (:commits params))
@@ -122,7 +122,7 @@
     (binding [cf/flags (conj cf/flags :incremental-file-validation)]
       (evidence/get-evidence cfg file (val/get-affected-scope changes)))))
 
-(defn- check-cold-proof
+(defn check-cold-proof
   [params]
   (let [file    (reload-file params)
         changes (into [] (mapcat :changes) (:commits params))
@@ -412,7 +412,7 @@
                 (fn [cfg]
                   (nested-save cfg params store)
                   (t/is (true? (get-in @*probe* [:write :written])))
-                  (t/is (zero? (:req-count (cache/stats store))))))
+                  (t/is (= 1 (:req-count (cache/stats store))))))
     (check-cold-proof params)))
 
 (t/deftest a-rollback-only-owner-discards-the-nested-publication
@@ -420,7 +420,7 @@
         store  (evidence/create-store)]
     (db/tx-run! (assoc th/*system* ::db/rollback true) #(nested-save % params store))
     (t/is (true? (get-in @*probe* [:write :written])))
-    (t/is (zero? (:req-count (cache/stats store))))
+    (t/is (= 1 (:req-count (cache/stats store))))
     (t/is (= 1 (:revn (reload-file params))))))
 
 (t/deftest an-independent-save-survives-an-outer-rollback
@@ -429,7 +429,7 @@
     (db/tx-run! (assoc th/*system* ::db/rollback true)
                 (fn [_]
                   (nested-save th/*system* params store)
-                  (t/is (pos? (:req-count (cache/stats store))))))
+                  (t/is (= 2 (:req-count (cache/stats store))))))
     (check-cold-proof params)))
 
 (t/deftest cache-failure-cannot-suppress-the-commit-notification

@@ -178,28 +178,31 @@
                  (ct/inst? (get-in data [:components id :modified-at]))))
           components))
 
-(defn- covered?
+(defn- get-covered-effect
   [proof before after libraries effect limit]
   (let [old    (:data before)
         new    (:data after)
         budget (volatile! (- limit (:inspected effect)))
         schema (get-in proof [:scope :schema])]
-    (and (valid-timestamps? new (:components effect))
-         (every? file-fields (:file effect))
-         (or (not (contains? (:file effect) :options))
-             (and (known-options? (:options old)) (known-options? (:options new))
-                  (= (get-in old [:options :components-v2]) (get-in new [:options :components-v2]))))
-         (every? #(eligible-page? (:pages-index old) %) schema)
-         (every? #(eligible-page? (:pages-index new) %) schema)
-         (same-order? budget old proof)
-         (same-order? budget new proof)
-         (valid-effects? budget proof before after libraries effect))))
+    (when (and (valid-timestamps? new (:components effect))
+               (every? file-fields (:file effect))
+               (or (not (contains? (:file effect) :options))
+                   (and (known-options? (:options old)) (known-options? (:options new))
+                        (= (get-in old [:options :components-v2]) (get-in new [:options :components-v2]))))
+               (every? #(eligible-page? (:pages-index old) %) schema)
+               (every? #(eligible-page? (:pages-index new) %) schema)
+               (same-order? budget old proof)
+               (same-order? budget new proof)
+               (valid-effects? budget proof before after libraries effect))
+      (assoc effect :inspected (- (:entries delta/limits) @budget)))))
 
 (defn decide
   "Check the final result of the complete redo. The caller must have
   authenticated the base and its dependencies before supplying proof.
-  Only a joint success can replace the two ordinary validators."
-  [proof before after libraries changes]
+  Only a joint success can replace the two ordinary validators. Pass the
+  covered effect to renewal without scanning the page or resetting the
+  entry budget a second time."
+  [proof before after libraries changes & [on-covered]]
   (let [limit (- (:entries delta/limits) (count before) (count after))]
     (cond
       (not (and (not (neg? limit)) (matching-base? proof before libraries)
@@ -211,7 +214,10 @@
 
       :else
       (let [effect (delta/detect-batch (:data before) (:data after) changes {:max-entries limit})]
-        (cond
-          (= :ordinary (:mode effect)) effect
-          (covered? proof before after libraries effect limit) {:mode :both}
-          :else {:mode :ordinary :reason :effect})))))
+        (if (= :ordinary (:mode effect))
+          effect
+          (if-let [covered (get-covered-effect proof before after libraries effect limit)]
+            (do
+              (when on-covered (on-covered covered))
+              {:mode :both})
+            {:mode :ordinary :reason :effect}))))))

@@ -19,6 +19,7 @@
    [app.features.save.delta :as delta]
    [app.features.save.evidence :as evidence]
    [app.features.save.identity :as sid]
+   [app.features.save.scope :as scope]
    [app.features.save.tree :as tree]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -50,6 +51,15 @@
       (vreset! state (when-let [base (evidence/get-base-key cfg file scope)]
                        {:base base :scope scope})))))
 
+(defn get-proof
+  "Use only the identity captured before normalization and fragment reads.
+  A resolver that replaced the local file cannot defer preload or acquire."
+  [{:keys [::state] :as cfg} original libraries]
+  (when-let [base (:base (some-> state deref))]
+    (if (identical? original (get libraries (:id original)))
+      (evidence/get-evidence cfg base)
+      (vreset! state nil))))
+
 (defn- supported-effects?
   [data {:keys [mode file pages components]}]
   ;; Leave changes to arbitrary Fressian fields to ordinary validation.
@@ -65,6 +75,23 @@
                       (ct/inst? (get-in data [:components id :modified-at]))))
                components)))
 
+(defn- record-candidate
+  [state data effect facts order]
+  (vswap! state assoc :facts facts :order order :effect effect :validated data :written {}))
+
+(defn decide
+  "Only a covered edit preserves tree integrity, variant presence and
+  local-only references. Encoding still has to prove the new write."
+  [{:keys [::state]} proof original file libraries changes]
+  (let [data  (:data file)
+        renew (fn [effect]
+                (when (supported-effects? data effect)
+                  (record-candidate state data effect
+                                    (select-keys proof [:tree :variants :absent-libraries :library-reads])
+                                    (:order proof))))]
+    (fdata/with-untracked
+      (scope/decide proof original file libraries changes renew))))
+
 (defn acquire
   "Run outside change failure handling, after both strict checks succeeded."
   [{:keys [::state]} original file changes]
@@ -79,10 +106,9 @@
                            (:schema scope)))
           (when-let [facts (tree/get-facts file scope)]
             (when-not (:external facts)
-              (vswap! state assoc
-                      :facts (assoc facts :absent-libraries #{} :library-reads [])
-                      :order (val/get-affected-order data scope)
-                      :effect effect :validated data :written {}))))))))
+              (record-candidate state data effect
+                                (assoc facts :absent-libraries #{} :library-reads [])
+                                (val/get-affected-order data scope)))))))))
 
 (defn- observe-pointer
   [state id item result]
