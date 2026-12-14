@@ -13,3 +13,8 @@
   (t/is (contains? (flags/parse flags/default) :audit-log-gc))
   (t/is (not (contains? (flags/parse flags/default [:disable-audit-log-gc])
                         :audit-log-gc))))
+
+(t/deftest file-gc-scheduler-default-can-be-disabled
+  (t/is (contains? (flags/parse flags/default) :file-gc-scheduler))
+  (t/is (not (contains? (flags/parse flags/default [:disable-file-gc-scheduler])
+                        :file-gc-scheduler))))

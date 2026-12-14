@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 1.4.0
+
+- Update deps and build it with penpot 2.20.0
+
 ## 1.3.0
 
 - Update deps and build it with penpot 2.19.0
