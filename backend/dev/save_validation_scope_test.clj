@@ -28,6 +28,7 @@
    [app.common.types.shape :as cts]
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
+   [app.features.fdata :as fdata]
    [app.rpc.commands.files-update :as save]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
@@ -139,7 +140,7 @@
         result         (#'et/attempt params (assoc proof :rules :incremental-v10)
                                      [[(opacity leaf)] [(opacity @#'eq/rect-a)]])]
     (t/is (= [:preload :ref :schema] (filter #{:preload :ref :schema} (:events result))))
-    (t/is (= :incremental-scope-v2 (get-in result [:proof :rules])))))
+    (t/is (= :incremental-scope-v3 (get-in result [:proof :rules])))))
 
 (t/deftest changed-input (et/the-main-digest-must-match-the-bytes-the-save-actually-read))
 (t/deftest early-read (et/a-fragment-loaded-before-the-first-stamp-cannot-supply-evidence))
@@ -552,6 +553,123 @@
           (advance [[(opacity leaf)]] :new)
           (advance [[(#'eq/set-attr page leaf :opacity 0.7)]] :both)))))
 
+(defn- active-library
+  []
+  (let [[params link] (linked page)]
+    (th/db-insert! :file-library-rel link)
+    [(advance [params nil] [[(opacity leaf)]] :new) link]))
+
+(t/deftest repeated-edits-recheck-the-actual-library-without-walking-the-copy
+  (let [[state link] (active-library)
+        library      (:library-file-id link)
+        get-file     bfc/get-file
+        loads        (volatile! [])]
+    (with-redefs [bfc/get-file (fn [cfg id & args]
+                                 (when (= library id) (vswap! loads conj id))
+                                 (apply get-file cfg id args))
+                  ctf/find-ref-shape (fn [& _] (throw (AssertionError. "Unexpected copy walk")))]
+      (-> state
+          (#'et/check-hit [[(#'eq/set-attr page leaf :hidden true)] [(opacity @#'eq/rect-a)]])
+          (#'et/check-hit [[(#'eq/set-attr page leaf :opacity 0.8)]])))
+    (t/is (= [library library] @loads))))
+
+(t/deftest library-changes-at-the-same-revision-restore-preload-and-both-validators
+  (let [[[params proof] link] (active-library)
+        id                    (:library-file-id link)
+        revn                  (:revn (bfc/get-file th/*system* id))]
+    (#'dt/replace-data id #(assoc-in % [:pages-index page :name] "Changed"))
+    (t/is (= revn (:revn (bfc/get-file th/*system* id))))
+    (let [result (#'et/attempt params proof [[(opacity leaf)] [(opacity @#'eq/rect-a)]])]
+      (t/is (= :external (:path result)))
+      (t/is (= [:preload :ref :schema] (filter #{:preload :ref :schema} (:events result))))
+      (t/is (= 2 (get-in result [:result :saved-revn])))
+      (t/is (nil? (:proof result))))))
+
+(t/deftest a-changed-library-fragment-cannot-inherit-the-main-digest
+  (let [[[params proof] link] (active-library)
+        id                    (:library-file-id link)
+        resolve-data          fdata/resolve-file-data
+        changed               (volatile! false)
+        result                (with-redefs [fdata/resolve-file-data
+                                            (fn [cfg row]
+                                              (let [file (resolve-data cfg row)]
+                                                (if (and (= id (:file-id row))
+                                                         (= page (:id (blob/decode (:data file)))))
+                                                  (do (vreset! changed true)
+                                                      (update file :data #(blob/encode (assoc (blob/decode %) :name "Changed"))))
+                                                  file)))]
+                                (#'et/attempt params proof [[(opacity leaf)]]))]
+    (t/is @changed)
+    (t/is (= :external (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest removing-a-used-link-requires-new-evidence
+  (let [[state link] (active-library)]
+    (th/db-delete! :file-library-rel link)
+    (let [next (advance state [[(opacity leaf)]] :stale)]
+      (t/is (= #{(:library-file-id link)} (:absent-libraries (second next))))
+      (advance next [[(#'eq/set-attr page leaf :hidden true)]] :both))))
+
+(t/deftest active-libraries-do-not-authorize-a-different-copy-walk
+  (let [[[params proof]] (active-library)
+        result           (#'et/attempt params proof [[(th/add-rect-change page other)]])]
+    (t/is (= :effect (:path result)))
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (some #{:reference} (:events result)))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest a-component-removed-after-link-resolution-still-reaches-the-control
+  (let [[[params proof] link] (active-library)
+        resolve-libs          bfc/get-resolved-file-libraries
+        result                (with-redefs [bfc/get-resolved-file-libraries
+                                            (fn [cfg file]
+                                              (let [libs (resolve-libs cfg file)]
+                                                (#'dt/replace-data (:library-file-id link)
+                                                                   #(update % :components dissoc (thi/id :component)))
+                                                libs))]
+                                (#'et/attempt params proof [[(opacity leaf)]]))]
+    (t/is (some #{:ref} (:events result)))
+    (t/is (or (get-in result [:result :repair]) (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest an-external-fragment-must-follow-its-own-main
+  (let [main     [other nil "main"]
+        fragment [other leaf "fragment"]]
+    (t/is (#'scope/complete-reads? [main fragment] #{other}))
+    (t/is (not (#'scope/complete-reads? [fragment main] #{other})))
+    (t/is (not (#'scope/complete-reads? [main fragment main] #{other})))
+    (t/is (not (#'scope/complete-reads? [main fragment] #{other page})))))
+
+(t/deftest an-overflowing-library-trace-is-not-a-shorter-proof
+  (let [reads (volatile! [])
+        row   {:backend "db" :file-id other :data (byte-array 1)}]
+    (#'scope/observe-reads page reads
+                           #(doseq [n (range 66)]
+                              (fdata/resolve-file-data {} (assoc row :id (uuid/custom 1 n)))))
+    (t/is (nil? @reads))
+    (t/is (not (#'scope/complete-reads? @reads #{})))))
+
+(t/deftest active-library-work-is-included-in-the-timed-sample
+  (let [[[params proof]] (active-library)
+        head             (assoc params :profile-id (:app.rpc/profile-id params))
+        request          (#'screen/request head [[(#'eq/set-attr page leaf :opacity 0.8)]])
+        sample           (#'screen/sample request proof :both)]
+    (t/is (contains? (:stages sample) :libraries))))
+
+(t/deftest a-library-read-failure-must-not-become-a-hit-or-a-rejected-edit
+  (let [[[params proof] link] (active-library)
+        get-file              bfc/get-file
+        result                (with-redefs [bfc/get-file
+                                            (fn [cfg id & args]
+                                              (when (= id (:library-file-id link))
+                                                (throw (java.io.IOException. "Library unavailable")))
+                                              (apply get-file cfg id args))]
+                                (#'et/attempt params proof [[(opacity leaf)]]))]
+    (t/is (some? (:error result)))
+    (t/is (nil? (:proof result)))
+    (t/is (= 1 (:revn (bfc/get-file th/*system* (:id params)))))))
+
 (t/deftest an-unlinked-copy-can-reuse-only-a-still-missing-library
   (let [[params link] (linked page)
         state         (advance [params nil] [[(opacity leaf)]] :new)
@@ -561,7 +679,7 @@
     (let [result (#'et/attempt next proof [[(opacity leaf)] [(opacity @#'eq/rect-a)]])]
       (t/is (= [:preload :ref :schema] (filter #{:preload :ref :schema} (:events result))))
       (t/is (some #{:reference} (:events result)))
-      (t/is (nil? (:proof result))))))
+      (t/is (seq (:library-reads (:proof result)))))))
 
 (t/deftest unrelated-links-preserve-absence-but-an-indirect-link-invalidates-it
   (let [[params link] (linked page)
@@ -572,7 +690,7 @@
       (th/db-insert! :file-library-rel (assoc link :file-id middle))
       (let [result (#'et/attempt next proof [[(opacity leaf)]])]
         (t/is (= [:ref :schema] (#'it/checks result)))
-        (t/is (nil? (:proof result)))))))
+        (t/is (seq (:library-reads (:proof result))))))))
 
 (t/deftest an-old-independent-stamp-cannot-stand-in-for-an-absence-set
   (let [[params proof] (#'et/setup)
@@ -685,11 +803,18 @@
 (t/deftest an-unproven-screen-case-still-compares-the-persisted-forward-edit
   (let [[params link] (linked page)
         _             (th/db-insert! :file-library-rel link)
+        resolve-libs  bfc/get-resolved-file-libraries
         head          (assoc params :profile-id (:app.rpc/profile-id params))
         writer        (java.io.StringWriter.)
         reset         [(#'eq/set-attr page leaf :opacity 0.9)]
-        final         (#'screen/run-case writer head page {:page :fixture :scope "scope" :new true}
-                                         [:mixed {:forward [[(opacity leaf)]] :reset reset}])
+        final         (with-redefs [bfc/get-resolved-file-libraries
+                                    (fn [cfg file]
+                                      (let [libs (resolve-libs cfg file)]
+                                        ;; A main read before validation cannot supply evidence.
+                                        (get libs (:library-file-id link))
+                                        libs))]
+                        (#'screen/run-case writer head page {:page :fixture :scope "scope" :new true}
+                                           [:mixed {:forward [[(opacity leaf)]] :reset reset}]))
         row           (edn/read-string (str writer))]
     (t/is (= 4 (:revn final)))
     (t/is (= :delegated (:variant row)))

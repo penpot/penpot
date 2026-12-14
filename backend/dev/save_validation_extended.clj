@@ -342,23 +342,30 @@
 (defn guarded-hooks
   "Separate admission from optional preloading. Selector failures are
   experiment failures, never evidence of a bad client commit."
-  [bindings issued path admit defer? decide renew & [publication]]
+  [bindings issued path admit defer? decide renew & [publication confirm]]
   (let [process (get bindings #'save/update-file-data! @#'save/update-file-data!)
         preload (get bindings #'save/decode-objects @#'save/decode-objects)
         pending (volatile! nil)
         failure (volatile! nil)
+        guard   (fn [run]
+                  (try
+                    (run)
+                    (catch Throwable cause
+                      (vreset! failure cause)
+                      (throw cause))))
         resume  (fn []
                   (when-let [args @pending]
                     (vreset! pending nil)
                     (apply preload args)))
         select  (fn [cfg before after libs changes]
-                  (try
-                    (let [reason (decide cfg before after libs changes)]
-                      (if (= :both reason) (vreset! pending nil) (resume))
-                      reason)
-                    (catch Throwable cause
-                      (vreset! failure cause)
-                      (throw cause))))
+                  (let [reason (guard #(decide cfg before after libs changes))
+                        ;; Library reads belong to validation. Their failures
+                        ;; must follow the RPC's ordinary exception handling.
+                        reason (if (and (= :both reason) confirm (not (confirm libs)))
+                                 :external
+                                 reason)]
+                    (if (= :both reason) (vreset! pending nil) (guard resume))
+                    reason))
         hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit publication)
         recover (get hooks #'save/repair-or-reject)]
     (assoc hooks

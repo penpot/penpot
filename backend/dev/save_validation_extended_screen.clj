@@ -254,8 +254,8 @@
         decode   transit/decode-str]
     (assoc timers
            #'scope/get-facts
-           (fn [file pages libs]
-             (let [result (facts file pages libs)]
+           (fn [file pages libs reads]
+             (let [result (facts file pages libs reads)]
                (when-let [reason (:reason result)]
                  (vswap! work assoc :reason reason))
                result))
@@ -282,10 +282,10 @@
         stats   (volatile! {})
         stage   (volatile! :other)
         work    (volatile! {:by-stage {}})
-        scoped  (or mode (= :incremental-scope-v2 (:rules proof)))
+        scoped  (or mode (= :incremental-scope-v3 (:rules proof)))
         adapt   (if scoped scope/hooks ext/hooks)
         labels  (if scoped
-                  {#'scope/decide :selector #'delta/detect-batch :detector}
+                  {#'scope/decide :selector #'delta/detect-batch :detector #'scope/confirm-reads :libraries}
                   {#'ext/decide :selector #'delta/detect :detector})
         timers  (merge (#'exp/timers stage stats)
                        (#'exp/timed-functions stage stats labels))

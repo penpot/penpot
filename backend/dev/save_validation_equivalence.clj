@@ -683,7 +683,7 @@
     (t/is (= [:apply] checks))
     (t/is (= [:apply :ref] (take 2 checks))))
   (if (and (#{:new :stale :hit} path) (not broken-frame) (= accepted (count commits)))
-    (do (t/is (= :incremental-scope-v2 (:rules issued)))
+    (do (t/is (= :incremental-scope-v3 (:rules issued)))
         (t/is (= (inc (:base-revn (first commits))) (:revn issued))))
     (t/is (nil? issued))))
 

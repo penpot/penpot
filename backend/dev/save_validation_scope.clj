@@ -22,6 +22,7 @@
    [clojure.set :as set]
    [save-validation-d :as d]
    [save-validation-delta :as delta]
+   [save-validation-experiment :as exp]
    [save-validation-extended :as ext]
    [save-validation-incremental :as incv]))
 
@@ -269,7 +270,7 @@
           components))
 
 (defn- covered?
-  [before after libs {:keys [pages schema components] :as scope} variants]
+  [before after libs {:keys [pages schema components] :as scope} {:keys [variants library-reads]}]
   (let [effect (delta/detect-batch (:data before) (:data after))
         budget (volatile! 0)]
     (and (= :delta (:mode effect))
@@ -284,7 +285,8 @@
            (every? (fn [[id diff]]
                      ;; A selected record may consult page membership for
                      ;; a board held only in deleted component objects.
-                     (let [tree (when (and (pages id) (empty? components))
+                     ;; Replaying library reads requires the same copy walk.
+                     (let [tree (when (and (pages id) (empty? components) (empty? library-reads))
                                   (if variants :ordered :ordinary))]
                        (and (schema id) (valid-page? before after libs id diff tree budget))))
                    (:pages effect))))))
@@ -298,7 +300,7 @@
       (when-let [storage (d/get-local-storage cfg file)]
         (merge (select-keys file [:id :revn :vern :version :features])
                storage
-               {:scope scope :rules :incremental-scope-v2
+               {:scope scope :rules :incremental-scope-v3
                 :fragments (into {} (map (fn [k] [k (pmap/get-id (get index k))])) schema)
                 :order (visit-order data scope)})))))
 
@@ -308,19 +310,61 @@
     (let [stamp (get-stamp cfg file scope)]
       (when (= digest (:main stamp)) stamp))))
 
-(def ^:private fact-keys [:tree :variants :absent-libraries])
+(def ^:private fact-keys [:tree :variants :absent-libraries :library-reads])
 
-(defn- absent?
-  [libs ids]
-  ;; LoadableWeakValueMap checks membership without loading a library.
-  ;; Even keys/seq would materialize values here.
-  (and (some? libs) (set? ids) (not-any? #(contains? libs %) ids)))
+(defn- observe-reads
+  "Hash the bytes delivered to the validator, not a later database
+  snapshot. A nil fragment denotes the library's main row."
+  [consumer reads run]
+  (let [resolve fdata/resolve-file-data
+        thread  (Thread/currentThread)]
+    (with-redefs [fdata/resolve-file-data
+                  (fn [cfg row]
+                    (let [{:keys [file-id id backend data] :as file} (resolve cfg row)
+                          owner (or file-id id)]
+                      (when (and (identical? thread (Thread/currentThread))
+                                 (not= consumer owner) @reads)
+                        (if (and (= "db" backend) (bytes? data) (< (count @reads) 64))
+                          (vswap! reads conj [owner (when file-id id) (#'exp/digest data)])
+                          (vreset! reads nil)))
+                      file))]
+      (run))))
+
+(defn- complete-reads?
+  [reads active]
+  ;; A cached main from outside this pass, a second lazy load, or a
+  ;; fragment without its owning main cannot establish a single input.
+  (and (vector? reads)
+       (loop [rows (seq reads) seen #{}]
+         (if-let [[owner fragment] (first rows)]
+           (and (contains? active owner)
+                (not (contains? seen [owner fragment]))
+                (or (nil? fragment) (contains? seen [owner nil]))
+                (recur (next rows) (conj seen [owner fragment])))
+           (every? #(contains? seen [% nil]) active)))))
+
+(defn- confirm-reads
+  [{:keys [id library-reads]} libs]
+  (or (empty? library-reads)
+      (fdata/with-untracked
+        (let [reads (volatile! [])]
+          (observe-reads
+           id reads
+           #(every? (fn [[owner fragment :as expected]]
+                      ;; Stop on the first difference: the next fragment
+                      ;; might no longer be reachable from this main.
+                      (vreset! reads [])
+                      (and (if fragment (pmap/*load-fn* owner fragment) (get libs owner))
+                           (= [expected] @reads)))
+                    library-reads))))))
 
 (defn- matches?
-  [stamp proof libs]
-  (and (true? (:tree proof)) (boolean? (:variants proof))
+  [stamp {:keys [absent-libraries library-reads] :as proof} libs]
+  (and (true? (:tree proof)) (boolean? (:variants proof)) (some? libs)
        (= stamp (apply dissoc proof fact-keys))
-       (absent? libs (:absent-libraries proof))))
+       ;; Membership does not materialize lazy values. Do not enumerate libs.
+       (set? absent-libraries) (not-any? #(contains? libs %) absent-libraries)
+       (vector? library-reads) (every? #(contains? libs (first %)) library-reads)))
 
 (defn- decide
   [proof initial cfg before after libs]
@@ -332,17 +376,18 @@
                   (= initial (get-base cfg before scope)))) :ineligible
         (nil? proof) :new
         (not (matches? initial proof libs)) :stale
-        (covered? before after libs scope (:variants proof)) :both
+        (covered? before after libs scope proof) :both
         :else :effect))))
 
 (defn- get-facts
-  [file pages libs]
+  [file pages libs reads]
   (if-not (every? #(#'ext/certified-tree? file %) pages)
     {:reason :tree}
     (let [cached  (fn [id] (vals (:cache (cp/datafy (get-in file [:data :pages-index id :objects])))))
-          foreign (into #{} (comp (mapcat cached) (keep :component-file) (remove #{(:id file)})) pages)]
-      (if (absent? libs foreign)
-        {:tree true :absent-libraries foreign
+          foreign (into #{} (comp (mapcat cached) (keep :component-file) (remove #{(:id file)})) pages)
+          active  (into #{} (filter #(contains? libs %)) foreign)]
+      (if (and (some? libs) (complete-reads? reads active))
+        {:tree true :absent-libraries (set/difference foreign active) :library-reads reads
          :variants (boolean (some #(or (ctk/is-variant? %) (ctk/is-variant-container? %))
                                   (mapcat cached pages)))}
         {:reason :external}))))
@@ -351,6 +396,12 @@
   [bindings proof issued path]
   (let [initial (volatile! nil)
         libs    (volatile! nil)
+        reads   (volatile! [])
+        check   (get bindings #'val/validate-file-affected! val/validate-file-affected!)
+        observe (fn [file libraries changes]
+                  (if (#{:new :stale} @path)
+                    (observe-reads (:id file) reads #(check file libraries changes))
+                    (check file libraries changes)))
         resolve (get bindings #'bfc/get-resolved-file-libraries bfc/get-resolved-file-libraries)
         capture (fn [cfg file] (vreset! libs (resolve cfg file)))
         admit   (fn [cfg file changes _]
@@ -369,8 +420,11 @@
                       (when (#'ext/consistent-dependencies? @initial stamp file)
                         (let [facts (if (= :both @path)
                                       (select-keys proof fact-keys)
-                                      (get-facts file (:pages scope) @libs))]
+                                      (get-facts file (:pages scope) @libs @reads))]
                           (when (:tree facts)
                             (merge stamp facts)))))))]
-    (ext/guarded-hooks (assoc bindings #'bfc/get-resolved-file-libraries capture)
-                       issued path admit defer? select renew selection)))
+    (ext/guarded-hooks (assoc bindings
+                              #'bfc/get-resolved-file-libraries capture
+                              #'val/validate-file-affected! observe)
+                       issued path admit defer? select renew selection
+                       #(confirm-reads proof %))))
