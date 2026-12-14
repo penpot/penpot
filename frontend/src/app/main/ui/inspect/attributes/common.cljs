@@ -14,8 +14,8 @@
    [app.main.refs :as refs]
    [app.main.ui.components.color-bullet :as cb]
    [app.main.ui.components.copy-button :refer [copy-button*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.formats :as fmt]
    [app.main.ui.inspect.common.colors :as isc]
    [app.util.i18n :refer [tr]]
@@ -36,7 +36,20 @@
         file-colors (or file-colors-ref file-colors-wokspace)
         color-library-name (get-in (or colors-library file-colors) [(:ref-id color) :name])
         color              (assoc color :name color-library-name)
-        image              (:image color)]
+        image              (:image color)
+
+        format-options
+        (mf/with-memo []
+          [{:id "hex" :label (tr "inspect.attributes.color.hex")}
+           {:id "rgba" :label (tr "inspect.attributes.color.rgba")}
+           {:id "hsla" :label (tr "inspect.attributes.color.hsla")}])
+
+        on-format-change
+        (mf/use-fn
+         (mf/deps on-change-format)
+         (fn [id]
+           (when (fn? on-change-format)
+             (on-change-format (keyword id)))))]
 
 
     (if image
@@ -87,13 +100,11 @@
          [:div {:class (stl/css :global/attr-label)} property]
          [:div {:class (stl/css :format-wrapper)}
           (when-not (and on-change-format (or (:gradient color) image))
-            [:& select
-             {:default-value format
-              :class (stl/css :select-format-wrapper)
-              :options [{:value :hex :label (tr "inspect.attributes.color.hex")}
-                        {:value :rgba :label (tr "inspect.attributes.color.rgba")}
-                        {:value :hsla :label (tr "inspect.attributes.color.hsla")}]
-              :on-change on-change-format}])
+            [:> select* {:default-selected (d/name (d/nilv format :hex))
+                         :variant "ghost"
+                         :has-portal true
+                         :options format-options
+                         :on-change on-format-change}])
           (when (:gradient color)
             [:div {:class (stl/css :format-info)} "rgba"])])
 
