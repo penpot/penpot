@@ -41,7 +41,7 @@
 (defn- get-stamp
   [cfg file page-id]
   (when-let [stamp (d/get-evidence cfg file page-id false)]
-    (assoc stamp :rules :incremental-v8)))
+    (assoc stamp :rules :incremental-v9)))
 
 (defn- get-base-stamp
   [cfg file page-id]
@@ -55,7 +55,7 @@
     :flip-x :flip-y :svg-viewbox})
 
 (def ^:private setters
-  (into group-geometry #{:fills :strokes :opacity :blend-mode :hidden :blocked :name
+  (into group-geometry #{:fills :strokes :shadow :opacity :blend-mode :hidden :blocked :name
                          :content :position-data}))
 
 (defn- supported-setter?
@@ -80,6 +80,13 @@
                  [:component-id :component-file :main-instance :component-root
                   :variant-id :variant-name :is-variant-container])
        (not-any? ctk/swap-slot? (:touched shape))
+       (empty? (cfh/collect-shape-media-refs shape))))
+
+(defn- copy-frame?
+  [shape]
+  (and (= :frame (:type shape)) (:shape-ref shape)
+       (not-any? #(some? (get shape %))
+                 [:main-instance :component-root :variant-id :variant-name :is-variant-container])
        (empty? (cfh/collect-shape-media-refs shape))))
 
 (defn- valid-local?
@@ -127,12 +134,12 @@
        (= (count shapes) (count (set shapes)))))
 
 (defn- get-registered-groups
-  "The sync builder registers the union of the edited leaves' ancestors.
+  "The sync builder registers the union of the edited copies' ancestors.
   Use the certified old tree, never parent links taken from the result."
   [old changes {:keys [shapes]}]
   (when (every? (fn [{:keys [id operations]}]
                   (let [shape (get old id)]
-                    (and (:shape-ref shape) (leaf? shape)
+                    (and (:shape-ref shape) (or (leaf? shape) (copy-frame? shape))
                          (every? #(true? (:ignore-touched %)) operations)
                          (#'incv/ordinary-path? old (:parent-id shape)))))
                 changes)
@@ -140,11 +147,25 @@
       (when (= parents (set shapes))
         (into #{} (filter #(= :group (:type (get old %)))) parents)))))
 
+(defn- supported-effect?
+  [shape values attrs]
+  ;; A nested head can own a swap slot and a subtree. Its touched
+  ;; groups, links and child order must not change.
+  (let [override (and (:shape-ref shape) (not= :frame (:type shape)))]
+    (every? (fn [k]
+              (or (contains? values k)
+                  (case k
+                    :token-values (= {} (:token-values shape))
+                    :remote-synced (and override (not (contains? shape k)))
+                    :touched override
+                    false)))
+            attrs)))
+
 (defn- setters-effect?
-  [file page old changes groups {:keys [added removed modified unchanged candidates]}]
+  [file page old changes groups main {:keys [added removed modified unchanged candidates]}]
   (let [by-id  (group-by :id changes)
         ids    (into groups (keys by-id))]
-    (and (some? groups) (empty? added) (empty? removed)
+    (and (empty? added) (empty? removed)
          (= candidates (count ids))
          (= ids (into (set (keys modified)) unchanged))
          (every? modified (keys by-id))
@@ -158,16 +179,11 @@
                   attrs  (get modified id)
                   ops    (mapcat :operations edits)
                   values (into {} (map (juxt :attr :val)) ops)]
-              (and (supported-target? (:objects page) (get old id) shape ops)
+              (and (if (= :frame (:type shape))
+                     (and main (copy-frame? shape) (= #{:shadow} (set (keys values))) (attrs :shadow))
+                     (supported-target? (:objects page) (get old id) shape ops))
                    (every? (partial matches-setter? shape) values)
-                   (every? (fn [k]
-                             (or (contains? values k)
-                                 (case k
-                                   :token-values (= {} (:token-values shape))
-                                   :remote-synced (and (:shape-ref shape) (not (contains? shape k)))
-                                   :touched (some? (:shape-ref shape))
-                                   false)))
-                           attrs)
+                   (supported-effect? shape values attrs)
                    (valid-local? file page shape))))
           by-id))))
 
@@ -220,25 +236,39 @@
   (and (uuid? page-id) (every? #(= page-id (:page-id %)) changes)))
 
 (defn- main-sync?
-  [updates]
-  (let [op (first (:operations (first updates)))]
-    (and (next updates)
-         (not (:ignore-touched op))
-         (= :opacity (:attr op))
+  [[edit & copies]]
+  (let [[op] (:operations edit)]
+    (and (= 1 (count (:operations edit)))
+         (not (:ignore-touched op)) (= :opacity (:attr op))
+         (some #(= :opacity (:attr (first (:operations %)))) copies)
          (every? (fn [{:keys [operations]}]
-                   (and (= 1 (count operations))
-                        (= :opacity (:attr (first operations)))
-                        (= (:val op) (:val (first operations)))))
-                 updates))))
+                   (let [[setter] operations]
+                     (and (= 1 (count operations))
+                          (true? (:ignore-touched setter))
+                          (case (:attr setter)
+                            :opacity (= (:val op) (:val setter))
+                            :shadow true
+                            false))))
+                 copies))))
 
 (defn- main-touch?
   [before after old page-id [edit & copies]]
   (let [leaf (get old (:id edit))]
     (and (leaf? leaf) (nil? (:shape-ref leaf))
          (#'incv/ordinary-path? old (:parent-id leaf))
-         (every? #(= (:id leaf) (:shape-ref (get old (:id %)))) copies)
          (let [main (ctn/get-component-shape old leaf {:allow-main? true})]
            (and (:main-instance main) (= (:id before) (:component-file main))
+                (every? (fn [{:keys [id operations]}]
+                          (let [copy (get old id)
+                                [op] operations]
+                            (if (= :shadow (:attr op))
+                              (let [source (get old (:shape-ref copy))]
+                                (and (copy-frame? copy) (= :frame (:type source))
+                                     (= (:val op) (:shadow source))
+                                     (ctk/instance-of? (ctn/get-component-shape old copy)
+                                                       (:id before) (:component-id main))))
+                              (= (:id leaf) (:shape-ref copy)))))
+                        copies)
                 (delta/component-touch? before after page-id (:id main) (:component-id main)))))))
 
 (defn- decide
@@ -270,16 +300,17 @@
               ;; cache. Check the excluded component branch separately below.
               data   (cond-> (:data after) main (assoc :components (get-in before [:data :components])))
               result (delta/detect (:data before) data page-id)
-              ids    (into (:added result) (keys (:modified result)))]
+              ids    (into (:added result) (keys (:modified result)))
+              groups (if reg (get-registered-groups old (if main (next updates) updates) reg) #{})]
           (cond
             (not (and (= :delta (:mode result))
+                      (some? groups)
                       (or (not main) (main-touch? (:data before) (:data after) old page-id updates))
                       (= (inc (:revn before)) (:revn after))
                       (= (dissoc before :data :revn) (dissoc after :data :revn)))) :effect
             (not (#'incv/valid-local-schema? (:objects page) ids)) :schema
             (if edits
-              (let [groups (if reg (get-registered-groups old (if main (next updates) updates) reg) #{})]
-                (setters-effect? after page old updates groups result))
+              (setters-effect? after page old updates groups main result)
               (tree-effect? after page old (first changes) result)) :both
             :else :effect))))))
 

@@ -291,14 +291,18 @@
 
 (defn -main
   [path out & [mode]]
-  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync" "main-sync"} mode))
+  (when-not (and (or (nil? mode) (#{"verify" "groups" "sync" "main-sync" "rect-main"} mode))
                  (= @#'exp/fixture-sha (#'exp/digest (io/file path))) (.mkdir (io/file out)))
     (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
   (exp/with-system
     (fn []
       (let [profile              (th/create-profile* 1)
             id                   (#'exp/import-file profile path)
-            {:keys [head cases]} (#'exp/targets id)]
+            {:keys [head cases]} (#'exp/targets id)
+            pages                (case mode
+                                   "main-sync" [:s2 :rect-main]
+                                   "rect-main" [:rect-main]
+                                   [:s1 :s2])]
         (when-not (= @#'exp/target-signatures (update-vals cases :signature))
           (throw (ex-info "Unexpected fixture targets" {})))
         (with-open [writer (io/writer (io/file out "samples.edn"))]
@@ -312,7 +316,7 @@
                              (case mode
                                "groups" (get-group-edits page objects)
                                "sync" (get-sync-edits file page)
-                               "main-sync" (get-main-edits file page)
+                               ("main-sync" "rect-main") (get-main-edits file page)
                                (get-edits page objects
                                           (if (= k :s1)
                                             (:ids (:s4-four cases))
@@ -320,4 +324,4 @@
                (when (empty? edits)
                  (#'exp/write-row writer {:page k :scenario :main-sync :variant :unsupported}))
                (reduce #(run-case writer %1 page {:page k :verify-only (= "verify" mode)} %2) head edits)))
-           (assoc head :profile-id (:id profile)) (if (= mode "main-sync") [:s2 :rect-main] [:s1 :s2])))))))
+           (assoc head :profile-id (:id profile)) pages))))))

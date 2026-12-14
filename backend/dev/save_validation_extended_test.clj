@@ -564,3 +564,77 @@
     (t/is (some? (get-in result [:result :rejected])))
     (t/is (nil? (:proof result)))
     (t/is (= (first batches) (:changes (last (#'eq/get-history (:id params))))))))
+
+(def ^:private shadow
+  [{:id nil :style :drop-shadow :offset-x 2 :offset-y 3 :spread 1 :blur 4
+    :hidden false :color {:color "#334455" :opacity 0.6}}])
+
+(t/deftest a-shadow-edit-on-a-rectangle-keeps-the-local-schema-check
+  (let [state (setup)]
+    (-> state
+        (check-hit [[(#'eq/set-attr page leaf :shadow shadow)]])
+        (check-hit [[(#'eq/set-attr page leaf :shadow nil)]]))))
+
+(t/deftest a-negative-shadow-blur-cannot-pass-local-validation
+  (let [[params proof] (setup)
+        change         (#'eq/set-attr page leaf :shadow (assoc-in shadow [0 :blur] -1))
+        result         (attempt params proof [[change]])]
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))
+    (t/is (= 1 (get-in (#'eq/get-state (:id params)) [:stored :revn])))))
+
+(defn- with-stale-shadow
+  [data]
+  (let [file    (with-meta {:id (:id data) :data data} {:current-page-id page})
+        data    (:data (-> file
+                           (tho/add-simple-component :inner :source :nested :root-params {:shadow shadow})
+                           (tho/add-frame :main)
+                           (tho/add-rect :child :parent-label :main)
+                           (thc/instantiate-component :inner :panel :parent-label :main)
+                           (thc/make-component :component :main)
+                           (thc/instantiate-component :component :copy)))
+        objects (get-in data [:pages-index page :objects])
+        panel   (first (filter #(= (thi/id :panel) (:shape-ref %)) (vals objects)))
+        change  (#'eq/set-attr page (:id panel) :shadow (assoc-in shadow [0 :blur] 8))]
+    (cpc/process-changes data [(assoc-in change [:operations 0 :ignore-touched] true)])))
+
+(defn- get-shadow-change
+  [batches]
+  (first (filter #(= :shadow (get-in % [:operations 0 :attr])) (second batches))))
+
+(t/deftest syncing-a-main-can-also-correct-a-stale-frame-shadow
+  (let [[params :as state] (setup with-stale-shadow)
+        batches            (get-main-sync params)
+        sync               (second batches)
+        frame              (:id (get-shadow-change batches))
+        now                (java.time.Instant/ofEpochMilli (inst-ms (ct/now)))]
+    (t/is (= #{:opacity :shadow} (set (map :attr (mapcat :operations sync)))))
+    (t/is (= (thi/id :inner) (get-in (#'eq/get-state (:id params)) (into path [frame :component-id]))))
+    (binding [ct/*clock* (ct/fixed-clock now)]
+      (check-hit state batches))
+    (t/is (= shadow (get-in (#'eq/get-state (:id params)) (into path [frame :shadow]))))))
+
+(t/deftest a-different-frame-shadow-is-not-a-proven-sync
+  (let [[params proof] (setup with-stale-shadow)
+        batches        (get-main-sync params)
+        change         (get-shadow-change batches)
+        other          (assoc-in change [:operations 0 :val 0 :blur] 3)
+        result         (attempt params proof (update batches 1 #(replace {change other} %)))]
+    (t/is (= [:ref :schema] (#'it/checks result)))
+    (t/is (= 2 (get-in result [:result :saved-revn])))
+    (t/is (nil? (:proof result)))))
+
+(t/deftest a-frame-shadow-cannot-mask-a-missing-child
+  (let [[params proof] (setup with-stale-shadow)
+        batches        (get-main-sync params)
+        frame          (:id (get-shadow-change batches))
+        apply-redo     @#'save/apply-redo-changes
+        damage         (fn [cfg file changes]
+                         (cond-> (apply-redo cfg file changes)
+                           (some #(= frame (:id %)) changes)
+                           (assoc-in [:data :pages-index page :objects frame :shapes] [])))
+        result         (with-redefs-fn {#'save/apply-redo-changes damage}
+                         #(attempt params proof batches))]
+    (t/is (= [:preload :ref] (take 2 (filter #{:preload :ref :schema} (:events result)))))
+    (t/is (some? (get-in result [:result :rejected])))
+    (t/is (nil? (:proof result)))))
