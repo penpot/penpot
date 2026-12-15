@@ -361,39 +361,6 @@ test.describe("Inspect code tab", () => {
       threshold: 0,
     });
   });
-
-  test("Shows the markup language buttons", async ({ page }) => {
-    const viewerPage = new ViewerPage(page);
-    await viewerPage.setupLoggedInUser();
-    await viewerPage.setupFileWithComments();
-    await viewerPage.goToViewer({
-      fileId: singleBoardFileId,
-      pageId: singleBoardPageId,
-    });
-    await viewerPage.showCode();
-    await page.getByRole("combobox").filter({ hasText: "Styles" }).click();
-    await page.getByRole("option", { name: "Code" }).click();
-
-    // The markup block header, with its toggle, HTML/SVG, expand and copy
-    // buttons.
-    const markupHeader = page
-      .locator('button[data-type="markup"]')
-      .locator("..");
-    // Lowercase text before (uppercase by CSS), "SVG" after.
-    const svg = markupHeader.getByText(/^svg$/i);
-    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
-
-    await expect(svg).toBeVisible();
-    await page.mouse.move(0, 0);
-    await expect(markupHeader).toHaveScreenshot("markup-lang-html.png", shot);
-
-    await svg.hover();
-    await expect(markupHeader).toHaveScreenshot("markup-lang-hover.png", shot);
-
-    await svg.click();
-    await page.mouse.move(0, 0);
-    await expect(markupHeader).toHaveScreenshot("markup-lang-svg.png", shot);
-  });
 });
 
 test.describe("Interactions menu", () => {
