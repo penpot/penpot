@@ -22,6 +22,7 @@
    [app.common.render-wasm.api.select :as wselect]
    [app.common.render-wasm.api.text :as text-api]
    [app.common.render-wasm.helpers :as h]
+   [app.common.render-wasm.kitchen :as wkitchen]
    [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.mem.heap32 :as mem.h32]
    [app.common.render-wasm.serialize-shape :as serialize-shape]
@@ -37,6 +38,7 @@
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.kitchen.runtime :as kitchen-runtime]
    [app.main.data.event :as-alias ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.notifications :as ntf]
@@ -335,12 +337,19 @@
   (or (= wasm/internal-frame-type wasm/FRAME_TYPE_PARTIAL)
       (= wasm/internal-frame-type wasm/FRAME_TYPE_VIEWPORT_READY)))
 
+(defn- sync-experiments
+  "Sends the Kitchen experiments active here to the renderer, when they
+  changed, before it loads shapes or draws."
+  []
+  (wkitchen/send-active-experiments (kitchen-runtime/get-active-experiments)))
+
 (defn- internal-render
   ([]
    (internal-render 0))
   ([timestamp]
    (internal-render timestamp wasm/internal-frame-type))
   ([timestamp flags]
+   (sync-experiments)
    (set! wasm/internal-frame-type (h/call wasm/internal-module "_render" timestamp flags))
    (when (needs-more-render-frames?)
      (request-render "frame-type-partial"))))
@@ -522,12 +531,14 @@
 (defn render-sync
   []
   (when (initialized?)
+    (sync-experiments)
     (h/call wasm/internal-module "_render_sync")
     (set! wasm/internal-frame-id nil)))
 
 (defn render-sync-shape
   [id]
   (when (initialized?)
+    (sync-experiments)
     (let [buffer (uuid/get-u32 id)]
       (h/call wasm/internal-module "_render_sync_shape"
               (aget buffer 0)
@@ -541,6 +552,7 @@
    Used during progressive loading for fast feedback."
   []
   (when (initialized?)
+    (sync-experiments)
     (h/call wasm/internal-module "_render_preview")))
 
 
@@ -2272,6 +2284,7 @@
    {:keys [background background-opacity on-render on-shapes-ready force-sync]
     :or {background-opacity 1}}]
   (when (wasm/live?)
+    (sync-experiments)
     (let [rgba (when background (sr-clr/hex->u32argb background background-opacity))
           total-shapes (count (vals base-objects))]
 
@@ -2963,6 +2976,7 @@
   fills when it hides them on export."
   [shape-id scale format export?]
   (when (initialized?)
+    (sync-experiments)
     (let [buffer (uuid/get-u32 shape-id)
           offset (h/call wasm/internal-module "_render_shape_pixels"
                          (aget buffer 0)
@@ -2980,6 +2994,7 @@
   same path the headless exporter uses for wasm rasters."
   [shape-id scale format]
   (when (initialized?)
+    (sync-experiments)
     (let [buffer (uuid/get-u32 shape-id)
           offset (h/call wasm/internal-module "_render_shape_raster"
                          (aget buffer 0)
@@ -3027,6 +3042,7 @@
 (defn render-shape-pdf
   [shape-id]
   (when (initialized?)
+    (sync-experiments)
     (let [buffer (uuid/get-u32 shape-id)
 
           offset
@@ -3048,6 +3064,7 @@
   transfer buffer (same layout as `set-focus-mode`) before the call."
   [shape-ids]
   (when (and (initialized?) (seq shape-ids))
+    (sync-experiments)
     (let [ids    (vec shape-ids)
           size   (mem/get-alloc-size ids UUID-U8-SIZE)
           offset (mem/alloc->offset-32 size)
@@ -3106,6 +3123,7 @@
 (defn render-shape-svg
   [shape-id scale]
   (when (initialized?)
+    (sync-experiments)
     (let [buffer (uuid/get-u32 shape-id)
           offset
           (h/call wasm/internal-module "_render_shape_svg"
@@ -3127,6 +3145,7 @@
   IDs are written to the transfer buffer (same layout as `render-shapes-pdf`)."
   [shape-ids scale]
   (when (and (initialized?) (seq shape-ids))
+    (sync-experiments)
     (let [ids    (vec shape-ids)
           size   (mem/get-alloc-size ids UUID-U8-SIZE)
           offset (mem/alloc->offset-32 size)

@@ -73,6 +73,21 @@ fn the_export_sets_both_halves_of_the_active_set() {
     assert!(!is_active(7));
 }
 
+#[test]
+fn a_variant_sent_through_the_exports_reaches_versions() {
+    let _guard = with_active(&[]);
+    kitchen_set_variant(3, 1);
+    kitchen_set_active(1 << 3, 0);
+    assert_eq!(vec!["first a 1", "core a"], label("a"));
+}
+
+#[test]
+fn a_variant_past_the_capacity_is_ignored() {
+    let _guard = with_active(&[]);
+    kitchen_set_variant(MAX_EXPERIMENTS, 1);
+    assert_eq!(0, get_variant(MAX_EXPERIMENTS - 1));
+}
+
 // ---- Methods
 
 #[derive(Debug, Default)]

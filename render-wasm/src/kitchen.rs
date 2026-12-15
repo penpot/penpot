@@ -9,7 +9,7 @@
 
 use std::any::Any;
 use std::fmt::Debug;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 use macros::wasm_error;
 
@@ -20,6 +20,8 @@ pub const MAX_EXPERIMENTS: u32 = 64;
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 static VARIANTS: [AtomicU8; MAX_EXPERIMENTS as usize] =
     [const { AtomicU8::new(0) }; MAX_EXPERIMENTS as usize];
+/// Whether a variant changed since the active set was last sent.
+static VARIANT_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Whether any experiment in `mask`, a bit per registry index, is active.
 #[inline]
@@ -47,20 +49,43 @@ pub fn set_variant(index: u32, variant: u8) {
     VARIANTS[index as usize].store(variant, Ordering::Relaxed);
 }
 
+/// Drops what the renderer worked out under the previous active set:
+/// the bounds of every shape, and every tile.
+fn forget_rendered() {
+    if !crate::globals::has_render_state() {
+        return;
+    }
+    let state = crate::globals::get_design_state();
+    for shape in state.shapes.iter_mut() {
+        shape.invalidate_bounds();
+        shape.invalidate_extrect();
+    }
+    state.rebuild_tiles();
+}
+
 /// Sets the active experiments, a bit per registry index split in two
-/// halves, as JavaScript numbers can't hold 64 bits.
+/// halves, as JavaScript numbers can't hold 64 bits. When the set or a
+/// variant changed, the shapes already loaded are drawn again with
+/// them.
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn kitchen_set_active(low: u32, high: u32) -> crate::error::Result<()> {
-    set_active(((high as u64) << 32) | low as u64);
+    let active = ((high as u64) << 32) | low as u64;
+    let changed = ACTIVE.swap(active, Ordering::Relaxed) != active;
+    if VARIANT_CHANGED.swap(false, Ordering::Relaxed) || changed {
+        forget_rendered();
+    }
     Ok(())
 }
 
+/// Sets the variant of the experiment at `index`. Send the variants
+/// first, then the active set, which applies them.
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn kitchen_set_variant(index: u32, variant: u8) -> crate::error::Result<()> {
-    if index < MAX_EXPERIMENTS {
+    if index < MAX_EXPERIMENTS && get_variant(index) != variant {
         set_variant(index, variant);
+        VARIANT_CHANGED.store(true, Ordering::Relaxed);
     }
     Ok(())
 }

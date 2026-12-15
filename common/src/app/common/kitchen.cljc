@@ -149,6 +149,31 @@
   (let [by-id (d/index-by :id installed)]
     (into [] (filter #(contains? disabled %)) (get-closure by-id id))))
 
+(def renderer-capacity
+  "How many installed experiments the renderer's active set holds: a
+  bit each, by position in the installed list."
+  64)
+
+(defn get-renderer-set
+  "Returns the active set as the renderer takes it: `:low` and `:high`,
+  the two halves of a bit per installed experiment, by its position in
+  `installed`, and `:variants`, `[index variant]` pairs with the
+  position of each active experiment's variant in its manifest. The
+  default variant is 0. Experiments past `renderer-capacity` are left
+  out."
+  [installed active]
+  (let [[low high variants]
+        (reduce (fn [[low high variants] [index {:keys [id] :as manifest}]]
+                  (if-let [variant (get active id)]
+                    (let [position (or (d/index-of-pred (:variants manifest) #(= variant (:id %))) 0)]
+                      (if (< index 32)
+                        [(bit-or low (bit-shift-left 1 index)) high (conj variants [index position])]
+                        [low (bit-or high (bit-shift-left 1 (- index 32))) (conj variants [index position])]))
+                    [low high variants]))
+                [0 0 []]
+                (map-indexed vector (take renderer-capacity installed)))]
+    {:low low :high high :variants variants}))
+
 (defn- consistent-closure?
   "True when everything in the closure is installed and nothing in it is
   incompatible with another part of it."

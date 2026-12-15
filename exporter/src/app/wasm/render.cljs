@@ -32,6 +32,7 @@
    [app.common.geom.point]
    [app.common.geom.rect]
    [app.common.logging :as l]
+   [app.common.render-wasm.kitchen :as wkitchen]
    [app.common.transit :as t]
    [app.common.types.fills.impl]
    [app.common.types.objects-map]
@@ -161,6 +162,26 @@
                                                           :body resp-body}))))))))
          (p/fmap t/decode-str)
          (p/fmap :objects))))
+
+;; --- Kitchen experiments
+
+(defn- fetch-experiments
+  "The file's own Kitchen active set, from experiment id to variant: the
+  exporter has no user, so only the experiments the file requires are
+  on. A failure fails the export, as drawing a file without what it
+  requires would give a wrong image."
+  [{:keys [file-id share-id token]}]
+  (let [headers (rpc-headers token)
+        body    (t/encode-str (cond-> {:file-id file-id}
+                                share-id (assoc :share-id share-id)))
+        uri     (internal-uri "api/rpc/command/get-kitchen-status")]
+    (->> (fetch! uri #js {:method "POST" :headers headers :body body})
+         (p/mcat (fn [^js resp]
+                   (if (= 200 (.-status resp))
+                     (.text resp)
+                     (p/rejected (ex-info "get-kitchen-status failed"
+                                          {:status (.-status resp)})))))
+         (p/fmap (fn [s] (or (:experiments (t/decode-str s)) {}))))))
 
 ;; --- font resolution
 ;;
@@ -441,9 +462,10 @@
          :file-id (str (:file-id params))
          :page-id (str (:page-id params)))
   (->> (ensure-module!)
-       (p/mcat (fn [_] (fetch-objects params)))
-       (p/mcat (fn [scene]
+       (p/mcat (fn [_] (p/all [(fetch-objects params) (fetch-experiments params)])))
+       (p/mcat (fn [[scene experiments]]
                  (l/dbg :hint "wasm render: scene fetched" :shapes (count scene))
+                 (wkitchen/send-active-experiments experiments)
                  (serialize/serialize-scene! scene)
                  (l/dbg :hint "wasm render: scene serialized")
                  ;; So fonts from a previous request don't leak into this one.

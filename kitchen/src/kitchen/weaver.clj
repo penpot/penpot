@@ -27,7 +27,7 @@
 
 (def core-paths
   "Folders of the core repository that go into the woven tree."
-  ["frontend" "common" "backend" "render-wasm"])
+  ["frontend" "common" "backend" "exporter" "render-wasm"])
 
 (def ^:private manifest-path
   "experiment.yaml")

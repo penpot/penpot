@@ -498,3 +498,29 @@
                                        [{:obj {:exp.gone/a 1 :exp.rival/b 2
                                                :exp.two-variants/c 3 :exp.notes/d 4}}]
                                        #{:two-variants}))))
+
+;; ---- The active set in the renderer
+
+(t/deftest the-renderer-set-has-a-bit-per-active-experiment
+  (t/is (= {:low 2r10101 :high 0 :variants [[0 0] [2 0] [4 0]]}
+           (kitchen/get-renderer-set installed {:one-variant :default
+                                                :notes :default
+                                                :notes-panel :default}))))
+
+(t/deftest the-renderer-set-gives-the-position-of-each-variant
+  (t/is (= {:low 2r10 :high 0 :variants [[1 1]]}
+           (kitchen/get-renderer-set installed {:two-variants :second}))))
+
+(t/deftest an-unknown-variant-is-the-default-in-the-renderer
+  (t/is (= [[1 0]]
+           (:variants (kitchen/get-renderer-set installed {:two-variants :removed})))))
+
+(t/deftest experiments-past-32-use-the-high-half
+  (let [many (mapv (fn [i] {:id (keyword (str "e" i)) :variants [{:id :default}]}) (range 70))]
+    (t/is (= {:low 1 :high 2r100 :variants [[0 0] [34 0]]}
+             (kitchen/get-renderer-set many {:e0 :default :e34 :default})))))
+
+(t/deftest experiments-past-the-capacity-stay-out-of-the-renderer
+  (let [many (mapv (fn [i] {:id (keyword (str "e" i)) :variants [{:id :default}]}) (range 70))]
+    (t/is (= {:low 0 :high 0 :variants []}
+             (kitchen/get-renderer-set many {:e64 :default :e69 :default})))))
