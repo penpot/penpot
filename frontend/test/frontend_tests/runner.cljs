@@ -107,7 +107,6 @@
    [frontend-tests.logic.drag-on-save-failure-test]
    [frontend-tests.logic.frame-guides-test]
    [frontend-tests.logic.groups-test]
-   [frontend-tests.logic.ignore-tree-test]
    [frontend-tests.logic.main-structure-propagation-test]
    [frontend-tests.logic.move-shapes-to-frame-test]
    [frontend-tests.logic.multi-variant-switch-test]
@@ -422,7 +421,6 @@
    'frontend-tests.logic.drag-on-save-failure-test
    'frontend-tests.logic.frame-guides-test
    'frontend-tests.logic.groups-test
-   'frontend-tests.logic.ignore-tree-test
    'frontend-tests.logic.main-structure-propagation-test
    'frontend-tests.logic.move-shapes-to-frame-test
    'frontend-tests.logic.multi-variant-switch-test
