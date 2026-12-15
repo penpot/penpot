@@ -1140,7 +1140,7 @@
   [shape]
   (wselect/use-shape (:id shape))
   (set-shape-text-path shape)
-  (f/update-text-layout (:id shape))
+  (text-api/update-layout-for (:id shape))
   (request-render "text-path-preview"))
 
 (defn set-shape-svg-raw-content
