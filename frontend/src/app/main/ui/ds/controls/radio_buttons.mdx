@@ -71,6 +71,26 @@ Radio buttons using icons instead of text labels. The label is used as tooltip a
                                :label "Right align"
                                :value "right"}]}]
 ```
+### Icon class
+An icon option can take an `:icon-class`, passed to the icon of its button. Use it to turn an icon, such as the vertical sizing buttons that reuse the horizontal icons. Options without it get no class.
+
+<Canvas of={RadioButtons.WithIconClass} />
+```clj
+[:> radio-buttons* {:selected "fix"
+                    :on-change handle-change
+                    :name "vertical-sizing"
+                    :options [{:id "fix-height"
+                               :icon i/fixed-width
+                               :icon-class (stl/css :rotated)
+                               :label "Fix height"
+                               :value "fix"}
+                              {:id "fill-height"
+                               :icon i/fill-content
+                               :icon-class (stl/css :rotated)
+                               :label "Height 100%"
+                               :value "fill"}]}]
+```
+
 ### Anatomy
 
 Each option is composed of:
