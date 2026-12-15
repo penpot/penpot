@@ -46,18 +46,13 @@
 }
 
 .input-wrapper {
-  @extend %input-with-label;
-  @include use-typography("body-small");
-
-  // Nested so it wins over the label rule of %input-with-label.
-  .modal-msg {
-    text-transform: none;
-  }
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
 }
 
 .modal-msg {
-  @include use-typography("body-large");
+  @include use-typography("body-small");
 
-  color: var(--color-foreground-secondary);
-  line-height: 1.5;
+  color: var(--color-foreground-primary);
 }
