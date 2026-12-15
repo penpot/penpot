@@ -1142,7 +1142,7 @@
                        (when (and (features/active-feature? state "render-wasm/v1")
                                   (seq new-text-ids))
                          (dwwt/resize-wasm-text-all new-text-ids {:skip-component-sync? true
-                                                                   :undo-group undo-group}))))
+                                                                  :undo-group undo-group}))))
                (not skip-layout?)
                (rx/concat (rx/of (ptk/data-event :layout/update
                                                  {:ids update-layout-ids :undo-group undo-group})))
