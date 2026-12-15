@@ -6,10 +6,6 @@
 
 @use "ds/_sizes.scss" as *;
 
-// Only for the checkbox placeholders (%input-checkbox, %checkbox-icon),
-// until the checkboxes move to the DS.
-@use "refactor/common-refactor.scss" as deprecated;
-
 .debug-panel {
   display: flex;
   flex-direction: column;
