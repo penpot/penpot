@@ -467,6 +467,16 @@
   align-items: center;
 }
 
+.invitation-select {
+  display: flex;
+  align-items: center;
+}
+
+.invitation-email {
+  cursor: pointer;
+  color: var(--color-foreground-primary);
+}
+
 // WEBHOOKS SECTION
 .dashboard-team-webhooks {
   display: grid;

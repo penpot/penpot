@@ -34,6 +34,7 @@
    [app.main.ui.dashboard.team-form]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.controls.combobox :refer [combobox*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.foundations.typography :as t]
@@ -42,7 +43,6 @@
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.forms :as fc]
-   [app.main.ui.icons :as deprecated-icon]
    [app.main.ui.notifications.badge :refer [badge-notification]]
    [app.main.ui.notifications.context-notification :refer [context-notification]]
    [app.util.dom :as dom]
@@ -850,18 +850,16 @@
       ;; Selecting an invitation only leads to resending or deleting it, and
       ;; both need the organization invite policy.
       (if ^boolean can-invite
-        [:div {:class (stl/css :input-wrapper)}
-         [:label
-          [:span {:class (stl/css-case :input-checkbox true
-                                       :global/checked (is-selected? email))}
-           deprecated-icon/status-tick]
-
-          [:input {:type "checkbox"
-                   :id (dm/str "email-" email)
-                   :data-attr email
-                   :value email
-                   :checked (is-selected? email)
-                   :on-change on-change}]
+        ;; The email stays row content with the table text style, out of
+        ;; the checkbox label; its own label still toggles the checkbox.
+        [:div {:class (stl/css :invitation-select)}
+         [:> checkbox* {:id (dm/str "email-" email)
+                        :data-attr email
+                        :value email
+                        :checked (is-selected? email)
+                        :on-change on-change}]
+         [:label {:for (dm/str "email-" email)
+                  :class (stl/css :invitation-email)}
           email]]
         [:div email])]
 
