@@ -100,7 +100,7 @@
                                              :mov-objects parent-id)))))
                     redo-changes)]
 
-          (wasm.api/process-objects shapes)
+          (wasm.api/process-objects shapes objects)
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
 (defn- apply-changes-localy
