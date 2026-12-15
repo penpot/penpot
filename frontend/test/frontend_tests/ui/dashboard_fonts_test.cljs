@@ -7,12 +7,14 @@
 (ns frontend-tests.ui.dashboard-fonts-test
   "Uploading custom fonts from the dashboard. A family name the backend
   would reject is never sent, and its notice tells which characters are
-  allowed."
+  allowed. A family is downloaded from the team of the dashboard."
   (:require
    [app.common.uuid :as uuid]
    [app.main.data.fonts :as df]
+   [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.dashboard.fonts :as fonts]
+   [app.util.http :as http]
    [app.util.i18n :refer [tr]]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -28,6 +30,9 @@
 
 (def ^:private upload-fonts
   @#'fonts/upload-fonts)
+
+(def ^:private download-font
+  @#'fonts/download-font)
 
 (defn- font-item
   [font-family]
@@ -63,3 +68,37 @@
                                    :on-next #(swap! results conj %)))))
     (t/is (= [[(:id item) nil]] @results))
     (t/is (= [:app.main.data.notifications/show] (map ptk/type @emitted)))))
+
+(defn- font-variant
+  [font-id font-weight]
+  {:id          (uuid/next)
+   :font-id     font-id
+   :font-family "Sample"
+   :font-weight font-weight
+   :font-style  "normal"})
+
+(defn- ^:async download-requests
+  "Downloads `variants` of `font-id` from `team-id`, and returns the
+  commands it sends with their params."
+  [team-id font-id variants]
+  (let [requests (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd!      (mock/stub (fn [cmd params]
+                                        (swap! requests conj [cmd params])
+                                        (rx/of {:name "Sample.zip" :uri "http://localhost/sample"})))
+              http/send!   (mock/stub (fn [_] (rx/of {:body "blob"})))}
+             (await (async/observe (download-font team-id font-id variants)))))
+    @requests))
+
+(t/deftest ^:async download-font-sends-the-team-of-a-family
+  (let [team-id  (uuid/next)
+        font-id  (uuid/next)
+        requests (await (download-requests team-id font-id [(font-variant font-id 400)
+                                                            (font-variant font-id 700)]))]
+    (t/is (= [[:download-font-family {:font-id font-id :team-id team-id}]] requests))))
+
+(t/deftest ^:async download-font-sends-the-id-of-a-single-variant
+  (let [font-id  (uuid/next)
+        variant  (font-variant font-id 400)
+        requests (await (download-requests (uuid/next) font-id [variant]))]
+    (t/is (= [[:download-font {:id (:id variant)}]] requests))))

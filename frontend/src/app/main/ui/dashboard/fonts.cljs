@@ -335,10 +335,25 @@
       :left -115
       :options options}]))
 
+(defn- download-font
+  "Downloads a single variant, or the whole family of the team `team-id`
+  as a zip. Returns a stream of the `[filename blob]` of the download."
+  [team-id font-id variants]
+  (let [multiple? (> (count variants) 1)
+        cmd       (if multiple? :download-font-family :download-font)
+        params    (if multiple?
+                    {:font-id font-id :team-id team-id}
+                    {:id (:id (first variants))})]
+    (->> (rp/cmd! cmd params)
+         (rx/mapcat (fn [{:keys [name uri]}]
+                      (->> (http/send! {:uri uri :method :get :response-type :blob})
+                           (rx/map :body)
+                           (rx/map (fn [blob] (d/vec2 name blob)))))))))
+
 (mf/defc installed-font*
   {::mf/private true
    ::mf/wrap [mf/memo]}
-  [{:keys [font-id variants can-edit]}]
+  [{:keys [team-id font-id variants can-edit]}]
   (let [font        (first variants)
 
         menu-open*  (mf/use-state false)
@@ -407,23 +422,14 @@
 
         on-download
         (mf/use-fn
-         (mf/deps variants)
+         (mf/deps team-id font-id variants)
          (fn [_event]
-           (let [variant    (first variants)
-                 variant-id (:id variant)
-                 multiple?  (> (count variants) 1)
-                 cmd        (if multiple? :download-font-family :download-font)
-                 params     (if multiple? {:font-id font-id} {:id variant-id})]
-             (->> (rp/cmd! cmd params)
-                  (rx/mapcat (fn [{:keys [name uri]}]
-                               (->> (http/send! {:uri uri :method :get :response-type :blob})
-                                    (rx/map :body)
-                                    (rx/map (fn [blob] (d/vec2 name blob))))))
-                  (rx/subs! (fn [[filename blob]]
-                              (dom/trigger-download filename blob))
-                            (fn [error]
-                              (js/console.error "error downloading font" error)
-                              (st/emit! (ntf/error (tr "errors.generic")))))))))
+           (->> (download-font team-id font-id variants)
+                (rx/subs! (fn [[filename blob]]
+                            (dom/trigger-download filename blob))
+                          (fn [error]
+                            (js/console.error "error downloading font" error)
+                            (st/emit! (ntf/error (tr "errors.generic"))))))))
 
         on-delete-variant
         (mf/use-fn
@@ -500,8 +506,9 @@
             :on-edit on-edit}]]))]))
 
 (mf/defc installed-fonts*
-  [{:keys [fonts can-edit]}]
-  (let [sterm (mf/use-state "")
+  [{:keys [team fonts can-edit]}]
+  (let [sterm   (mf/use-state "")
+        team-id (:id team)
 
         matches?
         #(str/includes? (str/lower (:font-family %)) @sterm)
@@ -532,6 +539,7 @@
                                       (filter matches?)
                                       (group-by :font-id))]
           [:> installed-font* {:key (dm/str font-id "-installed")
+                               :team-id team-id
                                :font-id font-id
                                :can-edit can-edit
                                :variants variants}])]
