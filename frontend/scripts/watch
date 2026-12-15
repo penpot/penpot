@@ -13,5 +13,10 @@ if [ -z "${PENPOT_DEVENV_SERVICES+set}" ] \
 fi
 export PENPOT_FRONTEND_WATCH_BUILDS
 
-pnpm install;
+# The dependencies are installed first unless PENPOT_DEVENV_WATCH_INSTALL is
+# "false", which a start that has just run ./scripts/setup can set.
+if [ "${PENPOT_DEVENV_WATCH_INSTALL:-true}" != "false" ]; then
+    pnpm install;
+fi
+
 pnpm run watch:$TARGET
