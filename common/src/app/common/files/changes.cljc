@@ -832,18 +832,6 @@
                    (map first)
                    (reduce update-fn objects))))
 
-          (set-mask-selrect [group children]
-            (let [mask (first children)]
-              (-> group
-                  (assoc :selrect (-> mask :selrect))
-                  (assoc :points  (-> mask :points))
-                  (assoc :x       (-> mask :selrect :x))
-                  (assoc :y       (-> mask :selrect :y))
-                  (assoc :width   (-> mask :selrect :width))
-                  (assoc :height  (-> mask :selrect :height))
-                  (assoc :flip-x  (-> mask :flip-x))
-                  (assoc :flip-y  (-> mask :flip-y)))))
-
           (update-group [group objects]
             (let [lookup   (d/getf objects)
                   children (get group :shapes)
@@ -858,7 +846,7 @@
 
                              (:masked-group group)
                              (->> (map lookup children)
-                                  (set-mask-selrect group))
+                                  (gsh/update-mask-selrect group))
 
                              :else
                              (->> (map lookup children)

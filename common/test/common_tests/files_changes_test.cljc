@@ -379,6 +379,29 @@
                 "The parent must use the updated bounds of both children")
           (assert-idempotent data changes))))))
 
+(t/deftest registering-a-masked-group-sizes-it-to-its-mask
+  (let [page-id  (uuid/custom 32 1)
+        group-id (uuid/custom 32 2)
+        mask-id  (uuid/custom 32 3)
+        rect-id  (uuid/custom 32 4)
+        data     (ch/process-changes
+                  (make-file-data (uuid/custom 32 5) page-id)
+                  (mapv (fn [[id parent-id type x width]]
+                          {:type :add-obj :id id :page-id page-id
+                           :frame-id uuid/zero :parent-id parent-id
+                           :obj (cts/setup-shape
+                                 {:id id :type type :name (name type)
+                                  :frame-id uuid/zero :parent-id parent-id
+                                  :x x :y 0 :width width :height 10})})
+                        [[group-id uuid/zero :group 0 10]
+                         [mask-id group-id :rect 20 30]
+                         [rect-id group-id :rect 0 100]]))
+        data     (assoc-in data [:pages-index page-id :objects group-id :masked-group] true)
+        result   (ch/process-changes data [{:type :reg-objects :page-id page-id :shapes [group-id]}])]
+    (t/is (= {:x 20 :y 0 :width 30 :height 10}
+             (select-keys (get-in result [:pages-index page-id :objects group-id])
+                          [:x :y :width :height])))))
+
 (defn- make-nested-groups
   "Two pages, each with a group holding a group that holds a rect."
   []
