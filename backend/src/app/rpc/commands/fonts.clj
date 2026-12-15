@@ -371,10 +371,18 @@
   [:map {:title "download-font"}
    [:id ::sm/uuid]])
 
+(defn- get-download-font-sso-refs
+  "SSO gate references of download-font: the team of the font variant,
+  which the profile must be able to read."
+  [cfg {:keys [id]}]
+  (when-let [{:keys [team-id]} (db/get* cfg :team-font-variant {:id id})]
+    [[:team team-id]]))
+
 (sv/defmethod ::download-font
   "Download the font file. Returns a http redirect to the asset resource uri."
   {::doc/added "2.15"
-   ::sm/params schema:download-font}
+   ::sm/params schema:download-font
+   ::rpc/sso-refs get-download-font-sso-refs}
   [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id id]}]
   (let [variant (db/get pool :team-font-variant {:id id})]
     (teams/check-read-permissions! cfg profile-id (:team-id variant))
@@ -393,46 +401,82 @@
 
 (def ^:private schema:download-font-family
   [:map {:title "download-font-family"}
-   [:font-id ::sm/uuid]])
+   [:font-id ::sm/uuid]
+   [:team-id {:optional true} ::sm/uuid]])
 
-(sv/defmethod ::download-font-family
-  "Download the entire font family as a zip file. Returns the zip
-  bytes on the body, without encoding it on transit or json."
-  {::doc/added "2.15"
-   ::sm/params schema:download-font-family}
-  [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id font-id]}]
-  (let [variants (db/query pool :team-font-variant
-                           {:font-id font-id
-                            :deleted-at nil})]
+(defn- get-font-family-variants
+  "Returns the active variants of the font family `font-id`, grouped by
+  the teams that `profile-id` may read, only `team-id` when given. A
+  family keeps its id when its team is duplicated, so more than one team
+  may have it."
+  [cfg profile-id font-id team-id]
+  (->> (db/query cfg :team-font-variant
+                 (cond-> {:font-id font-id
+                          :deleted-at nil}
+                   (some? team-id)
+                   (assoc :team-id team-id)))
+       (group-by :team-id)
+       (into {} (filter (fn [[team-id _]]
+                          (teams/has-read-permissions? cfg profile-id team-id))))))
 
-    (when-not (seq variants)
+(defn- get-font-family-team-variants
+  "Returns the active variants of the font family `font-id` of one team:
+  `team-id`, or the only team that `profile-id` may read when it is nil.
+  Raises :not-found when the profile may read none, and
+  :font-family-in-several-teams when it may read more than one."
+  [cfg profile-id font-id team-id]
+  (let [families (get-font-family-variants cfg profile-id font-id team-id)]
+    (when (empty? families)
       (ex/raise :type :not-found
                 :code :object-not-found))
 
-    (teams/check-read-permissions! cfg profile-id (:team-id (first variants)))
+    (when (< 1 (count families))
+      (ex/raise :type :validation
+                :code :font-family-in-several-teams
+                :hint "the font family belongs to more than one team, a team-id is required"))
 
-    (let [tempfile (tmp/tempfile :suffix ".zip")
-          ffamily  (-> variants first :font-family)]
+    (val (first families))))
 
-      (with-open [^OutputStream output (io/output-stream tempfile)
-                  ^OutputStream output (ZipOutputStream. output)]
-        (doseq [v variants]
-          (let [media-id (or (:ttf-file-id v)
-                             (:otf-file-id v)
-                             (:woff2-file-id v)
-                             (:woff1-file-id v))
-                sobj     (sto/get-object storage media-id)
-                mtype    (-> sobj meta :content-type)
-                name     (make-variant-filename v mtype)]
+(sv/defmethod ::download-font-family
+  "Download the entire font family as a zip file. Returns the zip
+  bytes on the body, without encoding it on transit or json.
 
-            (with-open [input (sto/get-object-data storage sobj)]
-              (.putNextEntry ^ZipOutputStream output (ZipEntry. ^String name))
-              (io/copy input output :size (:size sobj))
-              (.closeEntry ^ZipOutputStream output)))))
+  The zip holds the variants of one team: `team-id`, or the only team
+  that the profile may read when the request omits it."
+  {::doc/added "2.15"
+   ::doc/changes [["2.21" "Add optional :team-id param"]]
+   ::sm/params schema:download-font-family
+   ;; The SSO gate resolves the team the way the handler does, so it
+   ;; refuses a request that the handler would refuse, with its error.
+   ;; The handler gets the team the gate checked, and cannot choose
+   ;; another one when the teams of the profile change in between.
+   ::rpc/sso-params (fn [cfg {:keys [::rpc/profile-id font-id team-id] :as params}]
+                      (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)]
+                        (assoc params :team-id (:team-id (first variants)))))}
+  [{:keys [::sto/storage] :as cfg} {:keys [::rpc/profile-id font-id team-id]}]
+  (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)
+        tempfile (tmp/tempfile :suffix ".zip")
+        ffamily  (-> variants first :font-family)]
 
-      (let [{:keys [id] :as sobj} (make-temporal-storage-object cfg profile-id
-                                                                {:mtype "application/zip"
-                                                                 :path tempfile})]
-        {:id id
-         :uri (files/resolve-public-uri id)
-         :name (str ffamily ".zip")}))))
+    (with-open [^OutputStream output (io/output-stream tempfile)
+                ^OutputStream output (ZipOutputStream. output)]
+      (doseq [v variants]
+        (let [media-id (or (:ttf-file-id v)
+                           (:otf-file-id v)
+                           (:woff2-file-id v)
+                           (:woff1-file-id v))
+              sobj     (sto/get-object storage media-id)
+              mtype    (-> sobj meta :content-type)
+              name     (make-variant-filename v mtype)]
+
+          (with-open [input (sto/get-object-data storage sobj)]
+            (.putNextEntry ^ZipOutputStream output (ZipEntry. ^String name))
+            (io/copy input output :size (:size sobj))
+            (.closeEntry ^ZipOutputStream output)))))
+
+    (let [{:keys [id] :as sobj} (make-temporal-storage-object cfg profile-id
+                                                              {:mtype "application/zip"
+                                                               :path tempfile})]
+      {:id id
+       :uri (files/resolve-public-uri id)
+       :name (str ffamily ".zip")})))

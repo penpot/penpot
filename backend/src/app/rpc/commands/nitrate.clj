@@ -379,9 +379,12 @@
 
     ;; Detach retained owned teams from the organization in Nitrate.
     ;; Nitrate will rehome them to its fallback/default organization.
+    ;; Every profile that reaches a detached team is checked against its
+    ;; new organization from now on.
     (doseq [team-id detach-from-organization-team-ids]
       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
-                                                        :organization-id id}))
+                                                        :organization-id id})
+      (rpc/invalidate-organization-sso-cache-by-team team-id))
 
     ;; Api call to nitrate. When there is editing to give back, a rejection
     ;; raises and the whole leave rolls back, so the member stays a Viewer
@@ -494,6 +497,7 @@
 
   ;; Api call to nitrate
   (nitrate/call cfg :remove-team-from-organization {:team-id team-id :organization-id organization-id})
+  (rpc/invalidate-organization-sso-cache-by-team team-id)
 
   ;; Notify connected users
   (notifications/notify-team-change cfg {:id team-id :organization {:name organization-name}} "dashboard.team-no-longer-belong-organization")
@@ -636,6 +640,7 @@
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
                                                            :organization-id organization-id
                                                            :is-default false})]
+        (rpc/invalidate-organization-sso-cache-by-team team-id)
         ;; Notify connected users
         (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
 

@@ -312,15 +312,13 @@
     where rel.file_id = br.file_id
       and rel.library_file_id = br.library_file_id")
 
-(defn move-files
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id ids project-id] :as params}]
-
-  (let [fids    (db/create-array conn "uuid" ids)
-        files   (->> (db/exec! conn [sql:get-files fids])
-                     (map files/decode-row))
-        source  (into #{} (map :project-id) files)
-        pids    (->> (conj source project-id)
-                     (db/create-array conn "uuid"))
+(defn- check-files-move
+  "Raises the error of a move of `files`, rows of `sql:get-files`, to the
+  project `project-id` that `profile-id` may not make: files of more than
+  one team, a file already in the destination, or a project the profile
+  may not edit."
+  [conn profile-id files project-id]
+  (let [source       (into #{} (map :project-id) files)
         ;; A move carries a single origin team in its props: refuse
         ;; mixed-origin requests up front instead of guessing.
         source-teams (into #{} (keep :team-id) files)]
@@ -340,7 +338,20 @@
 
     ;; Check if we have permissions on all source projects
     (doseq [project-id source]
-      (proj/check-edition-permissions! conn profile-id project-id))
+      (proj/check-edition-permissions! conn profile-id project-id))))
+
+(defn move-files
+  [{:keys [::db/conn] :as cfg} {:keys [profile-id ids project-id] :as params}]
+
+  (let [fids         (db/create-array conn "uuid" ids)
+        files        (->> (db/exec! conn [sql:get-files fids])
+                          (map files/decode-row))
+        source       (into #{} (map :project-id) files)
+        pids         (->> (conj source project-id)
+                          (db/create-array conn "uuid"))
+        source-teams (into #{} (keep :team-id) files)]
+
+    (check-files-move conn profile-id files project-id)
 
     ;; Check the team compatibility, then move: the destination team
     ;; is already loaded here, so the event props below need no extra
@@ -391,16 +402,45 @@
    [:ids [::sm/set {:min 1} ::sm/uuid]]
    [:project-id ::sm/uuid]])
 
+(defn- get-move-files-sso-refs
+  "SSO gate references of move-files: the destination project and each
+  file it moves, once `check-files-move` lets the move through. The SSO
+  gate runs the checks of the handler first, so it refuses a move that
+  the handler would refuse, with its error, and then checks the team of
+  every file and of the destination."
+  [cfg {:keys [::rpc/profile-id ids project-id]}]
+  (let [files (db/run! cfg (fn [{:keys [::db/conn]}]
+                             (db/exec! conn [sql:get-files (db/create-array conn "uuid" ids)])))]
+    (check-files-move cfg profile-id files project-id)
+    (cons [:project project-id (constantly true)]
+          (map (fn [file-id] [:file file-id (constantly true)]) ids))))
+
 (sv/defmethod ::move-files
   "Move a set of files from one project to other."
   {::doc/added "1.16"
    ::doc/changes [["2.20" "Files from more than one source team are rejected with :cant-move-from-multiple-teams"]]
    ::webhooks/event? true
+   ::rpc/sso-refs get-move-files-sso-refs
    ::sm/params schema:move-files}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg move-files (assoc params :profile-id profile-id)))
 
 ;; --- COMMAND: Move project
+
+(defn- check-project-move
+  "Returns the project `project-id` once the profile may move it to
+  `team-id`: it exists, belongs to another team, and the profile may edit
+  both teams. Raises the error of the first check that fails otherwise."
+  [cfg profile-id project-id team-id]
+  (let [project (db/get-by-id cfg :project project-id {:columns [:id :team-id]})]
+    (when (= team-id (:team-id project))
+      (ex/raise :type :validation
+                :code :cant-move-to-same-team
+                :hint "Unable to move a project to same team"))
+
+    (teams/check-edition-permissions! cfg profile-id (:team-id project))
+    (teams/check-edition-permissions! cfg profile-id team-id)
+    project))
 
 (defn move-project
   "Moves a project from one team to another.
@@ -421,18 +461,10 @@
   [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id project-id] :as params}]
   ;; Lock before reading or validating; retain get-by-id's not-found behavior.
   (proj/get-project-for-update cfg project-id)
-  (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})
+  (let [project (check-project-move conn profile-id project-id team-id)
         pids    (->> (db/query conn :project {:team-id (:team-id project)} {:columns [:id]})
                      (map :id)
                      (db/create-array conn "uuid"))]
-
-    (when (= team-id (:team-id project))
-      (ex/raise :type :validation
-                :code :cant-move-to-same-team
-                :hint "Unable to move a project to same team"))
-
-    (teams/check-edition-permissions! conn profile-id (:team-id project))
-    (teams/check-edition-permissions! conn profile-id team-id)
 
     ;; Check the teams compatibility
     (let [orig-team (teams/get-team conn :profile-id profile-id :team-id (:team-id project))
@@ -471,10 +503,22 @@
    [:team-id ::sm/uuid]
    [:project-id ::sm/uuid]])
 
+(defn- get-move-project-sso-refs
+  "SSO gate references of move-project: the project it moves and the
+  destination team, once `check-project-move` lets the move through. The
+  SSO gate runs the checks of the handler first, so it refuses a move
+  that the handler would refuse, with its error, and then checks both
+  teams."
+  [cfg {:keys [::rpc/profile-id team-id project-id]}]
+  (check-project-move cfg profile-id project-id team-id)
+  [[:project project-id (constantly true)]
+   [:team team-id (constantly true)]])
+
 (sv/defmethod ::move-project
   "Move projects between teams"
   {::doc/added "1.16"
    ::webhooks/event? true
+   ::rpc/sso-refs get-move-project-sso-refs
    ::sm/params schema:move-project}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg #(move-project % (assoc params :profile-id profile-id))))

@@ -248,6 +248,7 @@
   (let [team         (select-keys team [:id :is-your-penpot :organization])
         notification (when-not (get-in team [:organization :id])
                        "dashboard.team-no-longer-belong-organization")]
+    (rpc/invalidate-organization-sso-cache-by-team (:id team))
     (notifications/notify-team-change cfg team notification))
   nil)
 

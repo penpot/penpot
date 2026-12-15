@@ -109,18 +109,24 @@
 ;; - For :share-link type: they must have explicit comment permissions (who-comment=all)
 ;;   This prevents share-link holders with who-comment=team from bypassing the restriction
 
+(defn get-comment-permissions
+  "Returns the permissions of `profile-id` on `file-id`, through its
+  membership or the share link `share-id`, when they allow it to comment;
+  nil otherwise."
+  [cfg profile-id file-id share-id]
+  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)]
+    (when (if (= :share-link (:type perms))
+            (has-comment-permissions? perms)
+            (or (has-read-permissions? perms)
+                (has-comment-permissions? perms)))
+      perms)))
+
 (defn check-comment-permissions!
   [cfg profile-id file-id share-id]
-  (let [perms    (perms/get-file-read-permissions cfg profile-id file-id share-id)
-        allowed? (if (= :share-link (:type perms))
-                   (has-comment-permissions? perms)
-                   (or (has-read-permissions? perms)
-                       (has-comment-permissions? perms)))]
-    (when-not allowed?
+  (or (get-comment-permissions cfg profile-id file-id share-id)
       (ex/raise :type :not-found
                 :code :object-not-found
-                :hint "not found"))
-    perms))
+                :hint "not found")))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; QUERY COMMANDS
@@ -156,7 +162,8 @@
   schema:get-file
   [:map {:title "get-file"}
    [:features {:optional true} ::cfeat/features]
-   [:id ::sm/uuid]])
+   [:id ::sm/uuid]
+   [:project-id {:optional true} ::sm/uuid]])
 
 (defn get-minimal-file
   [cfg id & {:as opts}]
@@ -786,6 +793,7 @@
    to a single `namespace`. Lets external tooling read metadata such as
    issue or commit references without downloading the whole file."
   {::doc/added "2.20"
+   ::rpc/id-type :file
    ::sm/params schema:get-file-plugin-data
    ::sm/result ctpg/schema:plugin-data
    ::db/transaction true}

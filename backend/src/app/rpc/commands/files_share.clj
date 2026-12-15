@@ -66,10 +66,23 @@
   [:map {:title "delete-share-link"}
    [:id ::sm/uuid]])
 
+(defn- get-delete-share-link-sso-refs
+  "SSO gate references of delete-share-link: the file of the share link,
+  which the profile must be able to edit. That is the first check of the
+  handler, so an editor gets the SSO check before the handler tells
+  whether the link is theirs."
+  [cfg {:keys [id]}]
+  (when-let [{:keys [file-id]} (db/get* cfg :share-link {:id id})]
+    [[:file file-id
+      (fn [cfg profile-id]
+        (files/has-edit-permissions?
+         (bfc/get-file-permissions cfg profile-id file-id)))]]))
+
 (sv/defmethod ::delete-share-link
   {::doc/added "1.18"
    ::doc/module ::files
    ::sm/params schema:delete-share-link
+   ::rpc/sso-refs get-delete-share-link-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (let [slink (db/get-by-id conn :share-link id)]

@@ -124,6 +124,33 @@
                             (= 1 (count teams)))
                    (first teams)))))))
 
+(defn- check-export
+  "Raises the error of an export of `file-ids` that the profile may not
+  make: no files, a file it may not read (:not-found), or its export job
+  quota spent."
+  [cfg profile-id file-ids]
+  (when (empty? file-ids)
+    (ex/raise :type :validation
+              :code :no-files-to-export
+              :hint "expected at least one file to export"))
+
+  (doseq [file-id file-ids]
+    (files/check-read-permissions! cfg profile-id file-id))
+
+  (quotes/check! cfg {::quotes/id ::quotes/export-jobs-per-profile
+                      ::quotes/profile-id profile-id}))
+
+(defn- get-export-sso-refs
+  "SSO gate references of create-export-binfile-job: every file it
+  exports, once `check-export` lets the export through. The SSO gate runs
+  the checks of the handler first, so it refuses an export that the
+  handler would refuse, with its error, and then checks the team of every
+  file."
+  [cfg {:keys [::rpc/profile-id params]}]
+  (let [file-ids (:file-ids params)]
+    (check-export cfg profile-id file-ids)
+    (map (fn [file-id] [:file file-id (constantly true)]) file-ids)))
+
 (sv/defmethod ::create-export-binfile-job
   "Create a durable job that exports a set of files as a `.penpot`
    package.
@@ -140,6 +167,7 @@
   {::doc/added "2.20"
    ::webhooks/event? true
    ::sm/params schema:create-export-binfile-job
+   ::rpc/sso-refs get-export-sso-refs
    ::sm/result schema:job-summary}
   [cfg {:keys [::rpc/profile-id] :as envelope}]
   (let [job-def   (resolve-job-def cfg :export :export-binfile)
@@ -155,16 +183,7 @@
                     (some? base) (assoc :public-uri base))
         file-ids  (:file-ids params)]
 
-    (when (empty? file-ids)
-      (ex/raise :type :validation
-                :code :no-files-to-export
-                :hint "expected at least one file to export"))
-
-    (doseq [file-id file-ids]
-      (files/check-read-permissions! cfg profile-id file-id))
-
-    (quotes/check! cfg {::quotes/id ::quotes/export-jobs-per-profile
-                        ::quotes/profile-id profile-id})
+    (check-export cfg profile-id file-ids)
 
     (let [summary (get-job-summary cfg (submit-job cfg job-def :export-binfile
                                                    params profile-id))
@@ -179,6 +198,15 @@
 ;; IMPORT
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(defn- get-import-sso-refs
+  "SSO gate references of create-import-binfile-job: the project the
+  package is imported into, which the profile must be able to edit."
+  [_cfg {:keys [params]}]
+  (let [project-id (:project-id params)]
+    [[:project project-id
+      (fn [cfg profile-id]
+        (projects/has-edit-permissions? cfg profile-id project-id))]]))
+
 (sv/defmethod ::create-import-binfile-job
   "Create a durable job that imports a `.penpot` package into a project.
 
@@ -188,6 +216,7 @@
   {::doc/added "2.20"
    ::webhooks/event? true
    ::sm/params schema:create-import-binfile-job
+   ::rpc/sso-refs get-import-sso-refs
    ::sm/result schema:job-summary
    ::climit/id [[:create-import-binfile-job/by-profile ::rpc/profile-id]
                 [:create-import-binfile-job/global]]}
@@ -242,10 +271,10 @@
    [:result {:optional true} :any]
    [:error {:optional true} :any]])
 
-(defn- get-job-detail
-  "The job the caller owns, as the answer of `get-job`. A job that does
-  not exist and a job of another profile get the same answer: the caller
-  cannot tell them apart."
+(defn- get-owned-job
+  "The job `job-id` when `profile-id` owns it. A job that does not exist
+  and a job of another profile raise the same error: the caller cannot
+  tell them apart."
   [cfg profile-id job-id]
   (let [job (jobs/get-job cfg job-id)]
     (when-not (and (some? job) (= profile-id (:profile-id job)))
@@ -253,6 +282,12 @@
                 :code :job-not-found
                 :hint "the job does not exist or belongs to another profile"
                 :job-id job-id))
+    job))
+
+(defn- get-job-detail
+  "The job the caller owns, as the answer of `get-job`."
+  [cfg profile-id job-id]
+  (let [job (get-owned-job cfg profile-id job-id)]
     (cond-> {:id         (:id job)
              :status     (jobs/get-user-status (:status job))
              :name       (:name job)
@@ -263,6 +298,23 @@
 
       (some? (:error job))
       (assoc :error (jobs/decode-job-error (:error job))))))
+
+(defn- get-job-sso-refs
+  "SSO gate references of get-job, from the params the job stored: every
+  file an export packs, or the project an import fills. The SSO gate runs
+  the ownership check of the handler first, so a job of another profile
+  gets the error of the handler, with no SSO data. The references keep the
+  default read check: a file or project that has since moved to a team
+  the owner cannot reach, or that no longer exists, is skipped, with no
+  SSO data of that team, and the job answers as decided when it was
+  requested. cancel-job uses the same references."
+  [cfg {:keys [::rpc/profile-id id]}]
+  (let [job (get-owned-job cfg profile-id id)]
+    (case (keyword (:name job))
+      :export-binfile (map (fn [file-id] [:file file-id])
+                           (-> job :params :file-ids))
+      :import-binfile [[:project (-> job :params :project-id)]]
+      nil)))
 
 (sv/defmethod ::get-job
   "Read a job the caller created: its state and, once it is over, what it
@@ -279,6 +331,7 @@
   progress from the websocket, and the event log still has no read surface."
   {::doc/added "2.20"
    ::sm/params schema:get-job
+   ::rpc/sso-refs get-job-sso-refs
    ::sm/result schema:job-detail}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (get-job-detail cfg profile-id (:id params)))
@@ -302,6 +355,7 @@
   not exist."
   {::doc/added "2.20"
    ::sm/params schema:cancel-job
+   ::rpc/sso-refs get-job-sso-refs
    ::sm/result schema:job-summary}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (let [job-id (:id params)

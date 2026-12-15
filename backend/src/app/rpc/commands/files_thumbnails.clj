@@ -326,19 +326,22 @@
                    :object-id object-id
                    :tag tag}))))
 
+(def ^:private sql:delete-file-object-thumbnails
+  "UPDATE file_tagged_object_thumbnail
+      SET deleted_at = now()
+    WHERE (file_id, object_id) IN (SELECT file_id, object_id FROM unnest(?::uuid[], ?::text[]) AS u(file_id, object_id))
+      AND deleted_at IS NULL
+   RETURNING media_id")
+
 (defn- delete-file-object-thumbnails!
-  "Soft-deletes multiple object thumbnails in a single UPDATE statement
-   with RETURNING, then touches all returned media objects."
-  [{:keys [::db/conn] :as cfg} object-ids]
-  (let [storage (sto/resolve cfg ::db/reuse-conn true)
-        ids     (db/create-array conn "text" (seq object-ids))
-        sql      (str/concat
-                  "UPDATE file_tagged_object_thumbnail"
-                  " SET deleted_at = now()"
-                  " WHERE object_id = ANY(?)"
-                  "   AND deleted_at IS NULL"
-                  " RETURNING media_id")
-        rows    (db/exec! conn [sql ids])]
+  "Soft-deletes the object thumbnails of the `[file-id object-id]` pairs in
+   a single UPDATE statement with RETURNING, then touches all returned
+   media objects. An object id only matches the rows of its own file."
+  [{:keys [::db/conn] :as cfg} pairs]
+  (let [storage    (sto/resolve cfg ::db/reuse-conn true)
+        file-ids   (db/create-array conn "uuid" (map first pairs))
+        object-ids (db/create-array conn "text" (map second pairs))
+        rows       (db/exec! conn [sql:delete-file-object-thumbnails file-ids object-ids])]
     (doseq [{:keys [media-id]} rows]
       (sto/touch-object! storage media-id))))
 
@@ -362,25 +365,48 @@
                     (delete-file-object-thumbnail! cfg file-id object-id)
                     nil)))
 
+(defn- check-object-thumbnails-access
+  "Pairs each of `object-ids` with the file it encodes, as distinct
+  `[file-id object-id]` pairs, and returns them once the profile may edit
+  every file. Raises the error of a malformed object id, or the
+  :not-found error of a file the profile may not edit."
+  [cfg profile-id object-ids]
+  (let [pairs    (->> object-ids
+                      (map (juxt thc/get-file-id identity))
+                      (distinct))
+        file-ids (into #{} (map first) pairs)]
+    ;; Check permissions for each unique file using a single connection
+    (db/run! cfg (fn [{:keys [::db/conn]}]
+                   (doseq [file-id file-ids]
+                     (files/check-edition-permissions! conn profile-id file-id))))
+    pairs))
+
+(defn- get-delete-file-object-thumbnails-sso-refs
+  "SSO gate references of delete-file-object-thumbnails: the file of every
+  object, once the checks of the handler let the profile through. The SSO
+  gate runs them first, so it refuses a request that the handler would
+  refuse, with its error, and then checks the team of every file."
+  [cfg {:keys [::rpc/profile-id object-ids]}]
+  (->> (check-object-thumbnails-access cfg profile-id object-ids)
+       (map first)
+       (distinct)
+       (map (fn [file-id] [:file file-id (constantly true)]))))
+
 (sv/defmethod ::delete-file-object-thumbnails
   {::doc/added "1.19"
    ::doc/module :files
    ::climit/id [[:file-thumbnail-ops/by-profile ::rpc/profile-id]
                 [:file-thumbnail-ops/global]]
    ::sm/params schema:delete-file-object-thumbnails
+   ::rpc/sso-refs get-delete-file-object-thumbnails-sso-refs
    ::audit/skip true}
   [cfg {:keys [::rpc/profile-id object-ids]}]
   (when (seq object-ids)
-    ;; Extract unique file-ids from object-ids for permission checks
-    (let [file-ids (->> object-ids
-                        (map thc/get-file-id)
-                        (into #{}))]
-      ;; Check permissions for each unique file using a single connection
-      (db/run! cfg (fn [{:keys [::db/conn]}]
-                     (doseq [file-id file-ids]
-                       (files/check-edition-permissions! conn profile-id file-id))))
+    ;; Pair each object-id with the file it encodes, for the permission
+    ;; checks and to limit the delete to the rows of those files
+    (let [pairs (check-object-thumbnails-access cfg profile-id object-ids)]
       ;; Delete all matching thumbnails in one transaction
-      (db/tx-run! cfg delete-file-object-thumbnails! object-ids))))
+      (db/tx-run! cfg delete-file-object-thumbnails! pairs))))
 
 ;; --- MUTATION COMMAND: create-file-thumbnail
 

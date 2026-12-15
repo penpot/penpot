@@ -132,9 +132,19 @@
    [:mtype [::sm/one-of {:format "string"} valid-mtypes]]
    [:is-active ::sm/boolean]])
 
+(defn- get-webhook-sso-refs
+  "SSO gate references of a method that names its webhook by :id: the team
+  of the webhook, whose webhooks the profile must be able to edit."
+  [cfg {:keys [id]}]
+  (when-let [{:keys [team-id]} (db/get* cfg :webhook {:id id})]
+    [[:team team-id
+      (fn [cfg profile-id]
+        (has-webhook-edit-permissions? cfg profile-id team-id))]]))
+
 (sv/defmethod ::update-webhook
   {::doc/added "1.17"
-   ::sm/params schema:update-webhook}
+   ::sm/params schema:update-webhook
+   ::rpc/sso-refs get-webhook-sso-refs}
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id id] :as params}]
   (let [whook (-> (db/get pool :webhook {:id id}) (decode-row))]
     (check-webhook-edition-permissions! pool profile-id (:team-id whook))
@@ -149,6 +159,7 @@
 (sv/defmethod ::delete-webhook
   {::doc/added "1.17"
    ::sm/params schema:delete-webhook
+   ::rpc/sso-refs get-webhook-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id]}]
   (let [whook (-> (db/get conn :webhook {:id id}) decode-row)]
