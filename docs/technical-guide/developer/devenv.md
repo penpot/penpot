@@ -284,6 +284,7 @@ environment (`docker exec -e`).
 | Variable | Read by | Values | Unset means |
 |---|---|---|---|
 | `PENPOT_DEVENV_SERVICES` | `start-workspace.sh`, `frontend/scripts/watch` | comma list of `frontend`, `storybook`, `exporter`, `backend`, `mcp`, `serena`; empty for no service at all. `storybook` brings `frontend`, whose watch compiles its build | frontend, storybook, exporter and backend, plus mcp and serena in agentic mode |
+| `PENPOT_DEVENV_WATCH_INSTALL` | `frontend/scripts/watch` | `false` skips the `pnpm install` the watch runs first; then run `./scripts/setup` after a dependency change | the watch installs |
 
 The script runs only on an image whose `/home/start-tmux.sh` supports its
 version: `docker inspect -f '{{index .Config.Labels "penpot.devenv.start-version"}}' penpotapp/devenv:latest`
