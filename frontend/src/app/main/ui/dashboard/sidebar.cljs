@@ -9,8 +9,8 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.kitchen.installed :as kitchen]
    [app.config :as cf]
-   [app.kitchen.installed :as kitchen]
    [app.main.data.auth :as da]
    [app.main.data.common :as dcm]
    [app.main.data.dashboard :as dd]

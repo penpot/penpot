@@ -9,7 +9,7 @@
   woven tree installs whatever its registry lists, so tests install
   their own."
   (:require
-   [app.kitchen.installed :as installed]))
+   [app.common.kitchen.installed :as installed]))
 
 (def experiments
   "Experiments the tests install, in registry order."
@@ -27,7 +27,18 @@
    {:id :viewer-board-link
     :name "Viewer board link"
     :description "Test experiment with one variant."
-    :variants [{:id :default :name "Default"}]}])
+    :variants [{:id :default :name "Default"}]}
+
+   {:id :shape-notes
+    :name "Shape notes"
+    :description "Test experiment that others require."
+    :variants [{:id :default :name "Default"}]}
+
+   {:id :notes-list
+    :name "Notes list"
+    :description "Test experiment that requires another."
+    :variants [{:id :default :name "Default"}]
+    :requires [:shape-notes]}])
 
 (defn with-installed
   "Calls `f` with the test experiments installed."

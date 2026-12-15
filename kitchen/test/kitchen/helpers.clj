@@ -69,7 +69,7 @@
   "A minimal core: the Kitchen namespaces core ships empty, an English
   catalog, a namespace to override and an unrelated source file."
   (text-files
-   {"frontend/src/app/kitchen/installed.cljs" "(ns app.kitchen.installed)\n\n(def experiments [])\n"
+   {"common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
     "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
     "frontend/src/app/main.cljs" "(ns app.main)\n"
     "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"

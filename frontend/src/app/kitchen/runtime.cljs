@@ -26,8 +26,8 @@
   (:require
    ["react" :as react]
    [app.common.data.macros :as dm]
-   [app.kitchen.core :as kitchen]
-   [app.kitchen.installed :as installed]
+   [app.common.kitchen :as kitchen]
+   [app.common.kitchen.installed :as installed]
    [app.main.store :as st]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
@@ -49,7 +49,7 @@
     (if (and (identical? installed* installed)
              (identical? input user-experiments))
       output
-      (let [output (kitchen/get-active-experiments installed user-experiments)]
+      (let [output (kitchen/get-active-experiments installed {:user user-experiments})]
         (vreset! last-active [installed user-experiments output])
         output))))
 

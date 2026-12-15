@@ -1,0 +1,261 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns common-tests.kitchen-test
+  (:require
+   [app.common.kitchen :as kitchen]
+   [app.common.schema.generators :as sg]
+   [app.common.schema.test :as smt]
+   [clojure.test :as t]))
+
+(def ^:private installed
+  [{:id :one-variant
+    :variants [{:id :default}]}
+   {:id :two-variants
+    :variants [{:id :first} {:id :second}]}
+   {:id :notes
+    :variants [{:id :default}]}
+   {:id :notes-list
+    :variants [{:id :default}]
+    :requires [:notes]}
+   {:id :notes-panel
+    :variants [{:id :default}]
+    :requires [:notes-list]}
+   {:id :rival
+    :variants [{:id :default}]
+    :incompatible-with [:notes]}])
+
+;; ---- Active set: the user's experiments
+
+(t/deftest active-experiments-are-empty-without-user-or-file
+  (t/is (= {} (kitchen/get-active-experiments installed {}))))
+
+(t/deftest active-experiments-ignore-experiments-not-installed
+  (t/is (= {:one-variant :default}
+           (kitchen/get-active-experiments installed {:user {:one-variant {}
+                                                             :not-installed {}}}))))
+
+(t/deftest active-experiment-without-variant-gets-the-first-one
+  (t/is (= {:two-variants :first}
+           (kitchen/get-active-experiments installed {:user {:two-variants {}}}))))
+
+(t/deftest active-experiment-keeps-a-known-variant
+  (t/is (= {:two-variants :second}
+           (kitchen/get-active-experiments installed {:user {:two-variants {:variant :second}}}))))
+
+(t/deftest active-experiment-with-unknown-variant-gets-the-first-one
+  (t/is (= {:two-variants :first}
+           (kitchen/get-active-experiments installed {:user {:two-variants {:variant :removed}}}))))
+
+(t/deftest active-experiment-turns-on-what-it-requires
+  (t/is (= {:notes :default :notes-list :default :notes-panel :default}
+           (kitchen/get-active-experiments installed {:user {:notes-panel {}}}))))
+
+(t/deftest disabled-experiment-is-off
+  (t/is (= {:one-variant :default}
+           (kitchen/get-active-experiments installed {:user {:one-variant {} :two-variants {}}
+                                                      :disabled #{:two-variants}}))))
+
+(t/deftest experiment-is-off-when-something-it-requires-is-disabled
+  (t/is (= {}
+           (kitchen/get-active-experiments installed {:user {:notes-panel {}}
+                                                      :disabled #{:notes}}))))
+
+;; ---- Active set: inside a file
+
+(t/deftest file-experiments-are-on-without-the-user
+  (t/is (= {:notes :default :notes-list :default}
+           (kitchen/get-active-experiments installed {:file {:required {:notes-list {}}}}))))
+
+(t/deftest file-variant-wins-over-the-user-variant
+  (t/is (= {:two-variants :second}
+           (kitchen/get-active-experiments installed {:user {:two-variants {:variant :first}}
+                                                      :file {:required {:two-variants {:variant :second}}}}))))
+
+(t/deftest experiment-excluded-by-the-file-is-off-for-the-user
+  (t/is (= {:one-variant :default}
+           (kitchen/get-active-experiments installed {:user {:one-variant {} :notes {}}
+                                                      :file {:excluded #{:notes}}}))))
+
+(t/deftest experiment-is-off-when-the-file-excludes-something-it-requires
+  (t/is (= {}
+           (kitchen/get-active-experiments installed {:user {:notes-list {}}
+                                                      :file {:excluded #{:notes}}}))))
+
+(t/deftest user-experiment-incompatible-with-the-file-is-off-inside-it
+  (t/is (= {:notes :default}
+           (kitchen/get-active-experiments installed {:user {:rival {}}
+                                                      :file {:required {:notes {}}}}))))
+
+(t/deftest user-experiment-is-off-when-what-it-requires-is-incompatible-with-the-file
+  (let [installed (conj installed {:id :rival-list
+                                   :variants [{:id :default}]
+                                   :requires [:rival]})]
+    (t/is (= {:notes :default}
+             (kitchen/get-active-experiments installed {:user {:rival-list {}}
+                                                        :file {:required {:notes {}}}})))))
+
+;; ---- Turning experiments on and off
+
+(t/deftest enable-adds-the-experiment
+  (t/is (= {:two-variants {}}
+           (kitchen/enable installed nil :two-variants))))
+
+(t/deftest enable-keeps-the-chosen-variant
+  (t/is (= {:two-variants {:variant :second}}
+           (kitchen/enable installed {:two-variants {:variant :second}} :two-variants))))
+
+(t/deftest enable-adds-what-the-experiment-requires
+  (t/is (= {:notes-panel {} :notes-list {} :notes {}}
+           (kitchen/enable installed nil :notes-panel))))
+
+(t/deftest enable-ignores-experiments-not-installed
+  (t/is (= {} (kitchen/enable installed {} :not-installed))))
+
+(t/deftest enable-refuses-an-experiment-incompatible-with-one-on
+  (t/is (= {:notes {}} (kitchen/enable installed {:notes {}} :rival))))
+
+(t/deftest enable-refuses-when-what-it-requires-is-incompatible
+  (t/is (= {:rival {}} (kitchen/enable installed {:rival {}} :notes-list))))
+
+(t/deftest blockers-list-the-incompatible-experiments
+  (t/is (= [:rival] (kitchen/get-blockers installed {:rival {}} :notes-panel))))
+
+(t/deftest disable-removes-the-experiment
+  (t/is (= {:one-variant {}}
+           (kitchen/disable installed {:one-variant {} :two-variants {}} :two-variants))))
+
+(t/deftest disable-removes-what-requires-the-experiment
+  (t/is (= {:one-variant {}}
+           (kitchen/disable installed {:one-variant {} :notes {} :notes-list {} :notes-panel {}} :notes))))
+
+(t/deftest select-variant-turns-the-experiment-on
+  (t/is (= {:two-variants {:variant :second}}
+           (kitchen/select-variant installed nil :two-variants :second))))
+
+(t/deftest default-variant-is-the-first-one
+  (t/is (= :first
+           (kitchen/get-default-variant (kitchen/get-experiment installed :two-variants)))))
+
+;; ---- Properties
+
+(def ^:private pool
+  [:a :b :c :d :e])
+
+(def ^:private gen-variant
+  (sg/elements [nil :v1 :v2 :unknown]))
+
+(def ^:private gen-installed
+  (sg/mcat (fn [ids]
+             (apply sg/tuple
+                    (map (fn [id]
+                           (sg/fmap (fn [[variant-count requires incompatible]]
+                                      {:id id
+                                       :variants (subvec [{:id :v1} {:id :v2}] 0 variant-count)
+                                       :requires (vec (remove #{id} requires))
+                                       :incompatible-with (vec (remove #{id} incompatible))})
+                                    (sg/tuple (sg/elements [1 2])
+                                              (sg/subseq pool)
+                                              (sg/subseq pool))))
+                         ids)))
+           (sg/subseq pool)))
+
+(def ^:private gen-selection
+  "A map from ids, some not installed, to a chosen variant, which may
+  be missing or unknown."
+  (sg/mcat (fn [ids]
+             (sg/fmap (fn [variants]
+                        (zipmap ids
+                                (map #(if % {:variant %} {}) variants)))
+                      (apply sg/tuple (repeat (count ids) gen-variant))))
+           (sg/subseq (conj pool :x))))
+
+(def ^:private gen-context
+  (sg/let [installed gen-installed
+           user      gen-selection
+           required  gen-selection
+           excluded  (sg/subseq pool)
+           disabled  (sg/subseq pool)]
+    {:installed installed
+     :user      user
+     :file      {:required required
+                 :excluded (set excluded)}
+     :disabled  (set disabled)}))
+
+(defn- get-required-ids
+  [installed id]
+  (:requires (kitchen/get-experiment installed id)))
+
+(defn- incompatible?
+  [installed a b]
+  (or (contains? (set (:incompatible-with (kitchen/get-experiment installed a))) b)
+      (contains? (set (:incompatible-with (kitchen/get-experiment installed b))) a)))
+
+(t/deftest active-experiments-are-installed-and-allowed
+  (smt/check!
+   (smt/for [{:keys [installed file disabled] :as context} gen-context]
+     (let [active (kitchen/get-active-experiments installed context)]
+       (every? (fn [id]
+                 (and (some? (kitchen/get-experiment installed id))
+                      (not (contains? disabled id))
+                      (not (contains? (:excluded file) id))))
+               (keys active))))
+   {:num 500}))
+
+(t/deftest active-experiments-include-what-they-require
+  (smt/check!
+   (smt/for [{:keys [installed] :as context} gen-context]
+     (let [active (kitchen/get-active-experiments installed context)]
+       (every? (fn [id]
+                 (every? #(contains? active %) (get-required-ids installed id)))
+               (keys active))))
+   {:num 500}))
+
+(t/deftest active-variants-are-variants-of-the-experiment
+  (smt/check!
+   (smt/for [{:keys [installed] :as context} gen-context]
+     (every? (fn [[id variant]]
+               (some #(= variant (:id %)) (:variants (kitchen/get-experiment installed id))))
+             (kitchen/get-active-experiments installed context)))
+   {:num 500}))
+
+(t/deftest user-experiments-never-turn-off-the-file-experiments
+  (smt/check!
+   (smt/for [{:keys [installed] :as context} gen-context]
+     (let [file-only (kitchen/get-active-experiments installed (dissoc context :user))
+           active    (kitchen/get-active-experiments installed context)]
+       (= file-only (select-keys active (keys file-only)))))
+   {:num 500}))
+
+(t/deftest user-experiments-inside-a-file-are-compatible-with-it
+  (smt/check!
+   (smt/for [{:keys [installed] :as context} gen-context]
+     (let [file-ids (set (keys (kitchen/get-active-experiments installed (dissoc context :user))))
+           active   (kitchen/get-active-experiments installed context)]
+       (every? (fn [id]
+                 (or (contains? file-ids id)
+                     (not-any? #(incompatible? installed id %) file-ids)))
+               (keys active))))
+   {:num 500}))
+
+(t/deftest enabled-experiment-is-active-with-what-it-requires
+  (smt/check!
+   (smt/for [{:keys [installed user]} gen-context
+             id (sg/elements pool)]
+     (let [next (kitchen/enable installed user id)]
+       (or (= next user)
+           (let [active (kitchen/get-active-experiments installed {:user next})]
+             (and (contains? active id)
+                  (every? #(contains? active %) (get-required-ids installed id)))))))
+   {:num 500}))
+
+(t/deftest disabled-experiment-leaves-nothing-that-requires-it
+  (smt/check!
+   (smt/for [{:keys [installed user]} gen-context
+             id (sg/elements pool)]
+     (let [active (kitchen/get-active-experiments installed {:user (kitchen/disable installed user id)})]
+       (not (contains? active id))))
+   {:num 500}))

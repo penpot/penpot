@@ -5168,8 +5168,16 @@ msgid "settings.detach"
 msgstr "Desvincular"
 
 #: src/app/main/ui/settings/experiments.cljs
+msgid "settings.experiments.blocked"
+msgstr "No se puede activar mientras %s esté activo"
+
+#: src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.description"
 msgstr "Prueba funciones que todavía estamos probando. Solo se activan para ti y puedes desactivarlas cuando quieras."
+
+#: src/app/main/ui/settings/experiments.cljs
+msgid "settings.experiments.requires"
+msgstr "Requiere %s"
 
 #: src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.variant"

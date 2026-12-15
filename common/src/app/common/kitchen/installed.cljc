@@ -4,7 +4,7 @@
 ;;
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
-(ns app.kitchen.installed
+(ns app.common.kitchen.installed
   "Manifests of the Kitchen experiments installed in this build, in
   registry order. Core ships it empty; the weaver rewrites this
   namespace in the woven tree from each experiment's `experiment.yaml`.")

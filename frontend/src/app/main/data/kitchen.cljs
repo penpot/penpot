@@ -9,8 +9,8 @@
   props under `:experiments`."
   (:require
    [app.common.data.macros :as dm]
-   [app.kitchen.core :as kitchen]
-   [app.kitchen.installed :as installed]
+   [app.common.kitchen :as kitchen]
+   [app.common.kitchen.installed :as installed]
    [app.main.data.profile :as du]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
@@ -24,7 +24,7 @@
   experiments the user turned on."
   [state]
   (kitchen/get-active-experiments installed/experiments
-                                  (get-user-experiments state)))
+                                  {:user (get-user-experiments state)}))
 
 (defn- persist-user-experiments
   [state f]
@@ -32,22 +32,25 @@
           {:experiments (f (get-user-experiments state))})))
 
 (defn enable-experiment
+  "Turns the experiment `id` on for the user, with what it requires.
+  Does nothing when one of the user's experiments blocks it."
   [id]
   (ptk/reify ::enable-experiment
     ptk/WatchEvent
     (watch [_ state _]
-      (persist-user-experiments state #(kitchen/enable % id)))))
+      (persist-user-experiments state #(kitchen/enable installed/experiments % id)))))
 
 (defn disable-experiment
+  "Turns the experiment `id` off for the user, with what requires it."
   [id]
   (ptk/reify ::disable-experiment
     ptk/WatchEvent
     (watch [_ state _]
-      (persist-user-experiments state #(kitchen/disable % id)))))
+      (persist-user-experiments state #(kitchen/disable installed/experiments % id)))))
 
 (defn select-experiment-variant
   [id variant]
   (ptk/reify ::select-experiment-variant
     ptk/WatchEvent
     (watch [_ state _]
-      (persist-user-experiments state #(kitchen/select-variant % id variant)))))
+      (persist-user-experiments state #(kitchen/select-variant installed/experiments % id variant)))))

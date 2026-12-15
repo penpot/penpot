@@ -13,9 +13,13 @@
 (def ^:private manifests
   [{:id "zeta" :name "Zeta" :description "Last \"quoted\" one."
     :variants [{:id "default" :name "Default"} {:id "loud" :name "Loud"}]
+    :requires ["alpha"]
+    :incompatible-with []
     :entries {:viewer "exp.zeta.viewer"}}
    {:id "alpha" :name "Alpha" :description "First."
     :variants [{:id "default" :name "Default"}]
+    :requires []
+    :incompatible-with ["beta"]
     :entries {:viewer "exp.alpha.viewer" :settings "exp.alpha.settings"}}])
 
 (defn- read-forms
@@ -28,15 +32,19 @@
 
 (t/deftest installed-lists-manifests-in-registry-order
   (let [[ns-form def-form] (read-forms (codegen/generate-installed manifests))]
-    (t/is (= 'app.kitchen.installed (second ns-form)))
+    (t/is (= 'app.common.kitchen.installed (second ns-form)))
     (t/is (= [{:id :zeta
                :name "Zeta"
                :description "Last \"quoted\" one."
-               :variants [{:id :default :name "Default"} {:id :loud :name "Loud"}]}
+               :variants [{:id :default :name "Default"} {:id :loud :name "Loud"}]
+               :requires [:alpha]
+               :incompatible-with []}
               {:id :alpha
                :name "Alpha"
                :description "First."
-               :variants [{:id :default :name "Default"}]}]
+               :variants [{:id :default :name "Default"}]
+               :requires []
+               :incompatible-with [:beta]}]
              (nth def-form 2)))))
 
 (t/deftest installed-is-empty-without-experiments

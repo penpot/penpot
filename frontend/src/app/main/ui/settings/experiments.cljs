@@ -6,11 +6,13 @@
 
 (ns app.main.ui.settings.experiments
   "Kitchen activation panel: the user turns installed experiments on
-  or off and picks their variant."
+  or off and picks their variant. Turning one on turns on what it
+  requires; one that is incompatible with an experiment the user has
+  on can't be turned on."
   (:require-macros [app.main.style :as stl])
   (:require
-   [app.kitchen.core :as kitchen]
-   [app.kitchen.installed :as installed]
+   [app.common.kitchen :as kitchen]
+   [app.common.kitchen.installed :as installed]
    [app.main.data.kitchen :as dk]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -21,14 +23,22 @@
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [cuerdas.core :as str]
    [rumext.v2 :as mf]))
+
+(defn- get-names
+  [ids]
+  (->> ids
+       (keep #(:name (kitchen/get-experiment installed/experiments %)))
+       (str/join ", ")))
 
 (mf/defc experiment*
   {::mf/private true}
-  [{:keys [experiment variant]}]
+  [{:keys [experiment variant blockers]}]
   (let [id       (:id experiment)
         variants (:variants experiment)
         enabled  (some? variant)
+        blocked  (and (not enabled) (seq blockers))
 
         options
         (mf/with-memo [variants]
@@ -60,7 +70,19 @@
       [:> text* {:as "p"
                  :typography t/body-medium
                  :class (stl/css :experiment-description)}
-       (:description experiment)]]
+       (:description experiment)]
+      (when-let [requires (seq (:requires experiment))]
+        [:> text* {:as "p"
+                   :typography t/body-small
+                   :class (stl/css :experiment-note)
+                   :data-testid "experiment-requires"}
+         (tr "settings.experiments.requires" (get-names requires))])
+      (when blocked
+        [:> text* {:as "p"
+                   :typography t/body-small
+                   :class (stl/css :experiment-note)
+                   :data-testid "experiment-blockers"}
+         (tr "settings.experiments.blocked" (get-names blockers))])]
 
      [:div {:class (stl/css :experiment-controls)}
       (when (> (count variants) 1)
@@ -70,16 +92,20 @@
                      :disabled (not enabled)
                      :aria-label (tr "settings.experiments.variant")
                      :on-change on-variant-change}])
-      [:> switch* {:aria-label (:name experiment)
+      ;; The switch keeps its own state: the key remounts it when
+      ;; turning another experiment on or off changes this one.
+      [:> switch* {:key (if enabled "on" "off")
+                   :aria-label (:name experiment)
                    :default-checked enabled
+                   :disabled (boolean blocked)
                    :on-change on-toggle}]]]))
 
 (mf/defc experiments-page*
   []
   (let [profile (mf/deref refs/profile)
-        active  (mf/with-memo [profile]
-                  (kitchen/get-active-experiments installed/experiments
-                                                  (-> profile :props :experiments)))]
+        user    (-> profile :props :experiments)
+        active  (mf/with-memo [user]
+                  (kitchen/get-active-experiments installed/experiments {:user user}))]
 
     (mf/with-effect []
       (dom/set-html-title (tr "title.settings.experiments")))
@@ -101,4 +127,5 @@
        (for [experiment installed/experiments]
          [:> experiment* {:key (name (:id experiment))
                           :experiment experiment
-                          :variant (get active (:id experiment))}])]]]))
+                          :variant (get active (:id experiment))
+                          :blockers (kitchen/get-blockers installed/experiments user (:id experiment))}])]]]))

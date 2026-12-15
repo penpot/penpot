@@ -8,7 +8,8 @@
   "Reads and checks an experiment's `experiment.yaml`.
 
   A manifest names the experiment, its variants in order (the first is
-  the default), for each lazy frontend module it adds code to the
+  the default), the experiments it `requires` and those it is
+  `incompatible-with`, for each lazy frontend module it adds code to the
   namespace that holds its contribution, and the core forms it
   overrides: each `target` (a qualified name in core), the `with` that
   replaces it, and the SHA-256 `hash` of the target's source."
@@ -70,6 +71,8 @@
                           {:id   (some-> (:id variant) str)
                            :name (:name variant)})
                         (:variants data))
+     :requires          (mapv str (:requires data))
+     :incompatible-with (mapv str (:incompatible-with data))
      :entries     (into (sorted-map)
                         (map (fn [[area ns-name]]
                                [(keyword (name area)) (str ns-name)]))
@@ -104,7 +107,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants entries overrides]} expected-id]
+  [{:keys [id name description variants requires incompatible-with entries overrides]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -131,6 +134,15 @@
 
       (some (comp blank? :name) variants)
       (conj "every variant needs a name")
+
+      (some (complement valid-id?) (concat requires incompatible-with))
+      (conj "requires and incompatible-with must list experiment ids")
+
+      (some #{id} (concat requires incompatible-with))
+      (conj "an experiment can't require itself or be incompatible with itself")
+
+      (some (set requires) incompatible-with)
+      (conj "an experiment can't require one it is incompatible with")
 
       (some (complement areas) (keys entries))
       (conj (str "entries can only use the areas "

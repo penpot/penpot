@@ -1,0 +1,170 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns app.common.kitchen
+  "Kitchen's active set: which installed experiments are on, and with
+  which variant, for every runtime.
+
+  `installed` is the list of experiment manifests in build order (see
+  `app.common.kitchen.installed`): `{:id :variants :requires
+  :incompatible-with}`. `user` is the `:experiments` map of the
+  profile props: experiment id to `{:variant <id>}`. `file` is a
+  file's Kitchen data: `{:required {<id> {:variant <id>}} :excluded
+  #{<id>}}`. A missing or unknown variant means the default one, the
+  first."
+  (:require
+   [app.common.data :as d]))
+
+(defn get-experiment
+  "Returns the manifest of the installed experiment `id`, or nil."
+  [installed id]
+  (d/seek #(= id (:id %)) installed))
+
+(defn get-default-variant
+  "Returns the id of the experiment's default variant: the first one."
+  [experiment]
+  (-> experiment :variants first :id))
+
+(defn- resolve-variant
+  [experiment variant]
+  (if (some #(= variant (:id %)) (:variants experiment))
+    variant
+    (get-default-variant experiment)))
+
+(defn- get-requires
+  [by-id id]
+  (get-in by-id [id :requires]))
+
+(defn- get-closure
+  "Returns the set with `id` and every experiment it requires, directly
+  or through others."
+  [by-id id]
+  (loop [pending [id]
+         result  #{}]
+    (if-let [current (first pending)]
+      (if (contains? result current)
+        (recur (rest pending) result)
+        (recur (concat (rest pending) (get-requires by-id current))
+               (conj result current)))
+      result)))
+
+(defn- incompatible?
+  "True when either experiment declares the other incompatible."
+  [by-id a b]
+  (or (contains? (set (get-in by-id [a :incompatible-with])) b)
+      (contains? (set (get-in by-id [b :incompatible-with])) a)))
+
+(defn- any-incompatible?
+  [by-id ids others]
+  (some (fn [id] (some #(incompatible? by-id id %) others)) ids))
+
+(defn get-active-experiments
+  "Returns a map from experiment id to variant id with the experiments
+  that are on, given the user's experiments and, inside a file, the
+  file's Kitchen data. `disabled` is the set of ids the kill switch
+  turns off.
+
+  - An experiment is on when the user turned it on or the file
+    requires it, and it is installed, not disabled and not excluded by
+    the file.
+  - What an experiment requires is on with it. When something it
+    requires can't be on, it is off too.
+  - The user's experiments that are incompatible with the file's are
+    off inside that file.
+  - The file's variant wins over the user's."
+  [installed {:keys [user file disabled]}]
+  (let [by-id    (d/index-by :id installed)
+        required (:required file)
+        excluded (set (:excluded file))
+
+        usable?
+        (fn [id]
+          (and (contains? by-id id)
+               (not (contains? disabled id))
+               (not (contains? excluded id))))
+
+        get-usable-closure
+        (fn [id]
+          (let [closure (get-closure by-id id)]
+            (when (every? usable? closure)
+              closure)))
+
+        file-ids
+        (into #{} (comp (keep get-usable-closure) cat) (keys required))
+
+        user-ids
+        (into #{}
+              (comp (keep get-usable-closure)
+                    (remove #(any-incompatible? by-id % file-ids))
+                    cat)
+              (keys user))]
+
+    (into {}
+          (comp (filter #(or (contains? file-ids %) (contains? user-ids %)))
+                (map (fn [id]
+                       (let [experiment (get by-id id)
+                             variant    (or (get-in required [id :variant])
+                                            (get-in user [id :variant]))]
+                         [id (resolve-variant experiment variant)]))))
+          (map :id installed))))
+
+(defn get-blockers
+  "Returns the ids of the user's experiments that keep the user from
+  turning `id` on, because they are incompatible with it or with
+  something it requires. Empty when it can be turned on."
+  [installed user id]
+  (let [by-id   (d/index-by :id installed)
+        closure (get-closure by-id id)
+        active  (keys (get-active-experiments installed {:user user}))]
+    (into []
+          (filter (fn [other]
+                    (and (not (contains? closure other))
+                         (any-incompatible? by-id closure [other]))))
+          active)))
+
+(defn- consistent-closure?
+  "True when everything in the closure is installed and nothing in it is
+  incompatible with another part of it."
+  [by-id closure]
+  (and (every? #(contains? by-id %) closure)
+       (not (any-incompatible? by-id closure closure))))
+
+(defn enable
+  "Turns the experiment `id` on for the user, with what it requires,
+  keeping the variant of any that were on. Returns `user` unchanged
+  when `id` or something it requires is not installed, when what it
+  requires is incompatible with itself, or when another of the user's
+  experiments blocks it (see `get-blockers`)."
+  [installed user id]
+  (let [by-id   (d/index-by :id installed)
+        closure (get-closure by-id id)]
+    (if (or (not (consistent-closure? by-id closure))
+            (seq (get-blockers installed user id)))
+      user
+      (reduce (fn [user id]
+                (update user id #(or % {})))
+              user
+              closure))))
+
+(defn disable
+  "Turns the experiment `id` off for the user, with every experiment of
+  the user that requires it."
+  [installed user id]
+  (let [by-id (d/index-by :id installed)]
+    (reduce-kv (fn [result other _]
+                 (if (contains? (get-closure by-id other) id)
+                   (dissoc result other)
+                   result))
+               user
+               user)))
+
+(defn select-variant
+  "Turns the experiment `id` on for the user with the given variant."
+  [installed user id variant]
+  (let [user (enable installed user id)]
+    (if (contains? user id)
+      (assoc user id {:variant variant})
+      user)))

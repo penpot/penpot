@@ -153,13 +153,30 @@
       (and (= hashes :warn) (empty? (:problems checked)))
       (assoc :warnings (vec (get-stale-hash-warnings parsed core-files))))))
 
+(defn- leave-out-unmet-requires
+  "Leaves out every experiment that requires one that is not in the
+  build, until none is left to leave out."
+  [checked]
+  (let [included-ids (into #{} (comp (filter (comp empty? :problems)) (map :id)) checked)
+        next         (mapv (fn [{:keys [problems manifest] :as experiment}]
+                             (let [missing (remove included-ids (:requires manifest))]
+                               (if (or (seq problems) (empty? missing))
+                                 experiment
+                                 (assoc experiment :problems
+                                        (mapv #(str "it requires " % ", which is not in the build") missing)))))
+                           checked)]
+    (if (= next checked)
+      checked
+      (recur next))))
+
 (defn- check-experiments
   [experiments core-files hashes]
-  (reduce (fn [checked experiment]
-            (let [included-ids (into #{} (comp (filter (comp empty? :problems)) (map :id)) checked)]
-              (conj checked (check-experiment experiment core-files included-ids hashes))))
-          []
-          experiments))
+  (->> experiments
+       (reduce (fn [checked experiment]
+                 (let [included-ids (into #{} (comp (filter (comp empty? :problems)) (map :id)) checked)]
+                   (conj checked (check-experiment experiment core-files included-ids hashes))))
+               [])
+       (leave-out-unmet-requires)))
 
 (defn- get-translations
   [core-files experiments]

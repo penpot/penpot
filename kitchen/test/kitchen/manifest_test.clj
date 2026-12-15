@@ -15,6 +15,8 @@
    :name "Viewer board link"
    :description "Copy a link to the current board."
    :variants [{:id "default" :name "Default"}]
+   :requires ["shape-notes"]
+   :incompatible-with ["file-sort"]
    :entries {:viewer "exp.viewer-board-link.viewer"}
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
@@ -32,6 +34,8 @@
                                 "variants:\n"
                                 "  - id: default\n"
                                 "    name: Default\n"
+                                "requires: [shape-notes]\n"
+                                "incompatible-with: [file-sort]\n"
                                 "frontend:\n"
                                 "  entries:\n"
                                 "    viewer: exp.viewer-board-link.viewer\n"
@@ -89,3 +93,20 @@
 (t/deftest a-form-is-overridden-once
   (t/is (problems-mention? (update valid :overrides conj (first (:overrides valid)))
                            "only once")))
+
+(t/deftest requires-and-incompatible-default-to-empty
+  (let [parsed (manifest/parse "id: a\nname: A\ndescription: D\nvariants:\n  - id: default\n    name: Default\n")]
+    (t/is (= [] (:requires parsed)))
+    (t/is (= [] (:incompatible-with parsed)))))
+
+(t/deftest requires-must-list-experiment-ids
+  (t/is (problems-mention? (assoc valid :requires ["Shape Notes"]) "must list experiment ids")))
+
+(t/deftest an-experiment-cannot-require-itself
+  (t/is (problems-mention? (assoc valid :requires ["viewer-board-link"]) "require itself")))
+
+(t/deftest an-experiment-cannot-be-incompatible-with-itself
+  (t/is (problems-mention? (assoc valid :incompatible-with ["viewer-board-link"]) "incompatible with itself")))
+
+(t/deftest an-experiment-cannot-require-one-it-is-incompatible-with
+  (t/is (problems-mention? (assoc valid :requires ["file-sort"]) "require one it is incompatible with")))

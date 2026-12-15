@@ -36,8 +36,9 @@
   (get-in state [:profile :props :experiments]))
 
 (t/deftest ^:async enable-experiment-adds-it-to-the-profile
-  (let [state (await (apply-event (dk/enable-experiment :viewer-board-link)
-                                  (state-with-experiments nil)))]
+  (let [state (await (kitchen/with-installed
+                       #(apply-event (dk/enable-experiment :viewer-board-link)
+                                     (state-with-experiments nil))))]
     (t/is (= {:viewer-board-link {}} (get-experiments state)))))
 
 (t/deftest ^:async disable-experiment-removes-it-from-the-profile
@@ -47,9 +48,24 @@
     (t/is (= {:font-change {}} (get-experiments state)))))
 
 (t/deftest ^:async select-experiment-variant-stores-it-in-the-profile
-  (let [state (await (apply-event (dk/select-experiment-variant :double-click-last-shape :last-size)
-                                  (state-with-experiments nil)))]
+  (let [state (await (kitchen/with-installed
+                       #(apply-event (dk/select-experiment-variant :double-click-last-shape :last-size)
+                                     (state-with-experiments nil))))]
     (t/is (= {:double-click-last-shape {:variant :last-size}} (get-experiments state)))))
+
+(t/deftest ^:async enable-experiment-adds-what-it-requires
+  (let [state (await (kitchen/with-installed
+                       #(apply-event (dk/enable-experiment :notes-list)
+                                     (state-with-experiments nil))))]
+    (t/is (= {:notes-list {} :shape-notes {}} (get-experiments state)))))
+
+(t/deftest ^:async disable-experiment-removes-what-requires-it
+  (let [state (await (kitchen/with-installed
+                       #(apply-event (dk/disable-experiment :shape-notes)
+                                     (state-with-experiments {:notes-list {}
+                                                              :shape-notes {}
+                                                              :font-change {}}))))]
+    (t/is (= {:font-change {}} (get-experiments state)))))
 
 (t/deftest active-experiments-come-from-the-profile
   (kitchen/with-installed

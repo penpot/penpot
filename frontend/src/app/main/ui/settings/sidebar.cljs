@@ -7,8 +7,8 @@
 (ns app.main.ui.settings.sidebar
   (:require-macros [app.main.style :as stl])
   (:require
+   [app.common.kitchen.installed :as kitchen]
    [app.config :as cf]
-   [app.kitchen.installed :as kitchen]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]

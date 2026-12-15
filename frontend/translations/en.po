@@ -5118,8 +5118,16 @@ msgid "settings.detach"
 msgstr "Detach"
 
 #: src/app/main/ui/settings/experiments.cljs
+msgid "settings.experiments.blocked"
+msgstr "Can't be turned on while %s is on"
+
+#: src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.description"
 msgstr "Try features we are still testing. They are on only for you, and you can turn them off at any time."
+
+#: src/app/main/ui/settings/experiments.cljs
+msgid "settings.experiments.requires"
+msgstr "Requires %s"
 
 #: src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.variant"
