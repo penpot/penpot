@@ -189,7 +189,7 @@
                             ;; can't run doesn't open: viewers only get
                             ;; the dialog
                             (rx/of (dkit/status-fetched status)
-                                   (dkit/show-blocked-file nil blocking false))
+                                   (dkit/show-blocked-file nil file-id blocking false))
                             (rx/of (dkit/status-fetched status)
                                    (df/fonts-fetched fonts)
                                    (features/initialize (:features team))

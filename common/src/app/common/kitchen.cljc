@@ -310,3 +310,64 @@
   "Returns the states of `states` that keep the file from opening."
   [states]
   (filterv #(contains? blocking-states (:state %)) states))
+
+;; ---- Removing an experiment from a file
+
+(defn get-removal-ids
+  "Returns the experiments a removal of `ids` from a file takes out:
+  `ids`, and every experiment the file's Kitchen data `kitchen`
+  requires that requires one of them, directly or through others."
+  [installed kitchen ids]
+  (let [by-id (d/index-by :id installed)
+        ids   (set ids)]
+    (into ids
+          (filter (fn [required]
+                    (some ids (get-closure by-id required))))
+          (keys (:required kitchen)))))
+
+(defn remove-experiment-data
+  "Returns `data` without any data of the experiments `ids`: every map
+  entry whose key, or whose value, is a keyword of theirs, and every
+  keyword of theirs in a vector or a set (such as a shape's touched
+  groups), at any depth. Records, ordered maps and sets keep their type. Needs no
+  experiment code."
+  [data ids]
+  (let [ids    (set ids)
+        owned? (fn [value]
+                 (contains? ids (get-experiment-id value)))]
+    (letfn [(walk [value]
+              (cond
+                (map? value)
+                (reduce-kv (fn [result k v]
+                             (if (or (owned? k) (owned? v))
+                               (dissoc result k)
+                               (let [v' (walk v)]
+                                 (if (identical? v v')
+                                   result
+                                   (assoc result k v')))))
+                           value
+                           value)
+
+                (or (vector? value) (set? value))
+                (let [value' (into (empty value)
+                                   (comp (remove owned?) (map walk))
+                                   value)]
+                  (if (= value value') value value'))
+
+                :else
+                value))]
+      (walk data))))
+
+(defn exclude-experiments
+  "Returns the file's Kitchen data after removing `ids` from the file:
+  the file no longer requires them and, with `exclude`, it excludes
+  them, so pastes and library syncs don't bring their data back."
+  [kitchen ids exclude]
+  (let [kitchen (apply update (or kitchen {}) :required dissoc ids)]
+    (cond-> kitchen
+      exclude (update :excluded (fnil into #{}) ids))))
+
+(defn include-experiment
+  "Returns the file's Kitchen data without the exclusion of `id`."
+  [kitchen id]
+  (update (or kitchen {}) :excluded (fnil disj #{}) id))

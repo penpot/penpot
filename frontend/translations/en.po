@@ -2970,6 +2970,10 @@ msgid "kitchen.blocked-file.broken"
 msgstr "%s doesn't work in this version of Penpot"
 
 #: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.choice"
+msgstr "You can remove them from the file, which deletes their data, or leave the file as it is until they work again."
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
 msgid "kitchen.blocked-file.disabled"
 msgstr "%s is turned off on this Penpot instance"
 
@@ -2982,6 +2986,10 @@ msgid "kitchen.blocked-file.message"
 msgstr "It uses experiments that can't run here:"
 
 #: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.remove"
+msgstr "Remove from the file"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
 msgid "kitchen.blocked-file.title"
 msgstr "This file can't open"
 
@@ -2989,9 +2997,65 @@ msgstr "This file can't open"
 msgid "kitchen.blocked-file.unknown"
 msgstr "%s is unknown to this Penpot instance"
 
-#: src/app/main/ui/kitchen/blocked_file_modal.cljs
-msgid "kitchen.blocked-file.wait"
-msgstr "The file stays as it is. It will open again once the experiments can run."
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.confirm"
+msgstr "This deletes the data of %s from the file and keeps them out of it. A version is saved first, so you can restore it from the history."
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.excluded"
+msgstr "Kept out of this file:"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.include"
+msgstr "Allow again"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.menu"
+msgstr "File experiments"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.none"
+msgstr "This file requires no experiments."
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.remove"
+msgstr "Remove from file"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.remove-all"
+msgstr "Remove all experiments"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.required"
+msgstr "This file requires:"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.state.active"
+msgstr "Works here"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.state.broken"
+msgstr "Doesn't work in this version"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.state.disabled"
+msgstr "Turned off on this instance"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.state.removed"
+msgstr "No longer available"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.state.unknown"
+msgstr "Unknown here"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.title"
+msgstr "File experiments"
+
+#: src/app/main/ui/kitchen/file_experiments_modal.cljs
+msgid "kitchen.file-experiments.variant"
+msgstr "variant %s"
 
 #: src/app/main/ui/dashboard/comments.cljs:90
 msgid "label.mark-all-as-read"

@@ -17,6 +17,7 @@
    [app.common.logging :as log]
    [app.main.data.modal :as modal]
    [app.main.data.profile :as du]
+   [app.main.data.workspace :as-alias dw]
    [app.main.repo :as rp]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
@@ -71,12 +72,13 @@
                            (:removed status)))
 
 (defn show-blocked-file
-  "Shows the dialog that says the file can't open because of the
-  experiments in `states`. `editor` tells whether the user can edit
+  "Shows the dialog that says the file `file-id` can't open because of
+  the experiments in `states`. `editor` tells whether the user can edit
   the file."
-  [team-id states editor]
+  [team-id file-id states editor]
   (modal/show :kitchen-blocked-file
               {:team team-id
+               :file file-id
                :states states
                :editor editor}))
 
@@ -131,3 +133,59 @@
     ptk/WatchEvent
     (watch [_ state _]
       (persist-user-experiments state #(kitchen/select-variant installed/experiments % id variant)))))
+
+;; ---- Removing experiments from a file
+
+(defn fetch-file-status
+  "Fetches the instance's Kitchen status with what the file `file-id`
+  requires and excludes, and calls `on-success` with it."
+  [file-id on-success]
+  (ptk/reify ::fetch-file-status
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (->> (rp/cmd! :get-kitchen-status {:file-id file-id})
+           (rx/tap on-success)
+           (rx/ignore)))))
+
+(defn remove-file-experiments
+  "Removes the experiments `ids` from the file `file-id`, with those
+  that require them. With `exclude` false, the file doesn't keep them
+  out: for experiments the registry dropped. Calls `on-success` with
+  the result. The backend makes every session that has the file loaded
+  reload it."
+  [file-id ids & {:keys [exclude on-success on-error] :or {exclude true}}]
+  (ptk/reify ::remove-file-experiments
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (->> (rp/cmd! :remove-file-experiments (cond-> {:file-id file-id :ids (set ids)}
+                                               (not exclude)
+                                               (assoc :exclude false)))
+           (rx/tap #(when (fn? on-success) (on-success %)))
+           (rx/ignore)
+           (rx/catch (fn [cause]
+                       (if (fn? on-error)
+                         (do (on-error cause) (rx/empty))
+                         (rx/throw cause))))))))
+
+(defn include-file-experiment
+  "Lifts the exclusion of the experiment `id` in the file `file-id`."
+  [file-id id & {:keys [on-success]}]
+  (ptk/reify ::include-file-experiment
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (->> (rp/cmd! :include-file-experiment {:file-id file-id :id id})
+           (rx/tap #(when (fn? on-success) (on-success %)))
+           (rx/ignore)))))
+
+(defn remove-blocking-experiments
+  "From the dialog of a file that can't open: removes the experiments
+  `ids` from the open file and loads it again."
+  [file-id ids]
+  (ptk/reify ::remove-blocking-experiments
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (->> (rp/cmd! :remove-file-experiments {:file-id file-id :ids (set ids)})
+           (rx/mapcat (fn [_]
+                        (rx/of (modal/hide)
+                               (ptk/event ::dw/reload-current-file))))))))
+

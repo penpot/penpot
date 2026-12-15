@@ -404,20 +404,39 @@
              (rx/take 1)
              (rx/mapcat
               (fn [[file thumbnails status]]
-                (let [blocking (kitchen/get-blocking-states (dkit/get-file-states file status))]
+                (let [states   (dkit/get-file-states file status)
+                      blocking (kitchen/get-blocking-states states)
+                      removed  (into #{} (comp (filter #(= :removed (:state %))) (map :id)) states)
+                      editor?  (dm/get-in (dsh/lookup-team state) [:permissions :can-edit])
+                      load-s   (fn []
+                                 (->> (resolve-file file)
+                                      (rx/map (fn [file]
+                                                (log/trace :hint "file resolved" :file-id file-id)
+                                                (bundle-fetched {:file file
+                                                                 :file-id file-id
+                                                                 :features features
+                                                                 :thumbnails thumbnails})))))]
                   (rx/concat
                    (rx/of (dkit/status-fetched status))
-                   (if (seq blocking)
-                     (rx/of (dkit/show-blocked-file (:current-team-id state) blocking
-                                                    (dm/get-in (dsh/lookup-team state)
-                                                               [:permissions :can-edit])))
-                     (->> (resolve-file file)
-                          (rx/map (fn [file]
-                                    (log/trace :hint "file resolved" :file-id file-id)
-                                    (bundle-fetched {:file file
-                                                     :file-id file-id
-                                                     :features features
-                                                     :thumbnails thumbnails})))))))))
+                   (cond
+                     (seq blocking)
+                     (rx/of (dkit/show-blocked-file (:current-team-id state) file-id blocking editor?))
+
+                     ;; The registry dropped experiments the file still
+                     ;; requires: their data goes, and the file loads
+                     ;; again. Only editors can; the others load it as
+                     ;; it is, with the data off.
+                     (and (seq removed) editor?)
+                     (->> (rp/cmd! :remove-file-experiments {:file-id file-id :ids removed :exclude false})
+                          (rx/map (fn [_] (fetch-bundle file-id features)))
+                          (rx/catch (fn [cause]
+                                      (log/error :hint "unable to remove the experiments the registry dropped"
+                                                 :file-id (dm/str file-id)
+                                                 :cause cause)
+                                      (load-s))))
+
+                     :else
+                     (load-s))))))
              (rx/take-until stopper-s))))))
 
 (defn initialize-file

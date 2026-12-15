@@ -10,14 +10,18 @@
   take out of it, the kill switch, and the experiments the instance has
   run, compared with the build's registry at startup."
   (:require
+   [app.binfile.common :as bfc]
    [app.common.exceptions :as ex]
+   [app.common.files.validate :as cfv]
    [app.common.kitchen :as ckit]
    [app.common.kitchen.installed :as installed]
    [app.common.logging :as l]
    [app.common.time :as ct]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.msgbus :as mbus]
+   [cuerdas.core :as str]
    [integrant.core :as ig]))
 
 ;; ---- Kill switch
@@ -173,11 +177,63 @@
 
 (defn send-kitchen-change
   "Tells the clients that have the file open that its Kitchen data
-  changed, so they reload it with the experiments it now requires."
+  changed, so they reload it with the experiments it now requires.
+  Without `session-id`, every client reloads, the one that made the
+  change too."
   [cfg {:keys [id kitchen]} session-id]
   (mbus/pub! (::mbus/msgbus cfg)
              :topic id
-             :message {:type :file-kitchen-change
-                       :file-id id
-                       :session-id session-id
-                       :kitchen kitchen}))
+             :message (cond-> {:type :file-kitchen-change
+                               :file-id id
+                               :kitchen kitchen}
+                        (some? session-id)
+                        (assoc :session-id session-id))))
+
+;; ---- Removing experiments from a file
+
+(defn remove-experiments
+  "Removes the experiments `ids` from the file `file-id`, with every
+  experiment the file requires that requires one of them: takes a
+  system snapshot, deletes all their data from the whole file, drops
+  the requirements and, with `exclude`, records the exclusions so pastes
+  and library syncs don't bring the data back. It needs no experiment
+  code, so it works for broken, unknown and removed experiments.
+  Expects a transaction. Returns the ids removed and the new Kitchen
+  data."
+  [cfg file-id ids profile-id & {:keys [exclude] :or {exclude true}}]
+  (let [file    (bfc/get-file cfg file-id :lock-for-update? true :realize? true)
+        kitchen (:kitchen file)
+        ids     (ckit/get-removal-ids installed/experiments kitchen ids)
+        kitchen (ckit/exclude-experiments kitchen ids exclude)
+        data    (ckit/remove-experiment-data (:data file) ids)
+        file'   (-> file
+                    (assoc :data data)
+                    (assoc :kitchen kitchen)
+                    (update :revn inc)
+                    ;; A new version: the clients' unsaved edits were
+                    ;; made on the data the removal replaced
+                    (assoc :vern (rand-int Integer/MAX_VALUE)))]
+
+    (cfv/validate-file-schema! file')
+
+    (fsnap/create! cfg file
+                   {:label (str "Before removing " (str/join ", " (map name (sort ids))))
+                    :created-by "system"
+                    :profile-id profile-id})
+
+    (bfc/update-file! cfg file')
+    (send-kitchen-change cfg file' nil)
+    {:ids ids :kitchen kitchen}))
+
+(defn include-experiment
+  "Lifts the file's exclusion of the experiment `id`. Expects a
+  transaction. Returns the new Kitchen data."
+  [{:keys [::db/conn] :as cfg} file-id id]
+  (let [file    (bfc/get-file cfg file-id :lock-for-update? true :load-data? false)
+        kitchen (ckit/include-experiment (:kitchen file) id)]
+    (db/update! conn :file
+                {:kitchen (bfc/encode-kitchen kitchen)}
+                {:id file-id}
+                {::db/return-keys false})
+    (send-kitchen-change cfg (assoc file :kitchen kitchen) nil)
+    kitchen))

@@ -6,10 +6,14 @@
 
 (ns common-tests.kitchen-test
   (:require
+   [app.common.data :as d]
    [app.common.kitchen :as kitchen]
    [app.common.schema.generators :as sg]
    [app.common.schema.test :as smt]
-   [clojure.test :as t]))
+   [app.common.types.shape :as cts]
+   [app.common.uuid :as uuid]
+   [clojure.test :as t]
+   [clojure.test.check.generators :as tg]))
 
 (def ^:private installed
   [{:id :one-variant
@@ -361,3 +365,100 @@
             {:id :left-out :state :broken}]
            (kitchen/get-blocking-states
             (get-states [:notes :left-out :elsewhere :gone] :removed [:gone])))))
+
+;; ---- Removing an experiment from a file
+
+(t/deftest removal-takes-out-what-requires-the-removed-experiment
+  (t/is (= #{:notes :notes-list :notes-panel}
+           (kitchen/get-removal-ids installed
+                                    {:required {:notes {} :notes-list {} :notes-panel {} :one-variant {}}}
+                                    #{:notes}))))
+
+(t/deftest removal-of-an-unknown-experiment-takes-only-it
+  (t/is (= #{:gone} (kitchen/get-removal-ids installed {:required {:gone {} :notes {}}} #{:gone}))))
+
+(t/deftest removal-drops-keys-and-keywords-of-the-experiment
+  (let [data {:pages-index {1 {:objects {2 {:name "a"
+                                            :exp.notes/note "hello"
+                                            :exp.other/keep 1
+                                            :touched #{:geometry-group :exp.notes/note-group}}}
+                               :exp.notes/bookmarks [1 2]}}
+              :items [:exp.notes/x :y {:exp.notes/z 1 :w 2}]}]
+    (t/is (= {:pages-index {1 {:objects {2 {:name "a"
+                                            :exp.other/keep 1
+                                            :touched #{:geometry-group}}}}}
+              :items [:y {:w 2}]}
+             (kitchen/remove-experiment-data data #{:notes})))))
+
+(t/deftest removal-keeps-a-shape-a-valid-shape
+  (let [shape  (-> (cts/setup-shape {:id (uuid/next) :type :rect :name "r"
+                                     :x 0 :y 0 :width 10 :height 10
+                                     :parent-id uuid/zero :frame-id uuid/zero})
+                   (assoc :exp.notes/note "hello"))
+        shape' (kitchen/remove-experiment-data shape #{:notes})]
+    (t/is (cts/shape? shape'))
+    (t/is (not (contains? shape' :exp.notes/note)))
+    (t/is (cts/valid-shape? shape'))))
+
+(t/deftest removal-keeps-ordered-collections
+  (let [data (kitchen/remove-experiment-data {:a (d/ordered-set :x :exp.notes/y :z)
+                                              :b (d/ordered-map :k 1 :exp.notes/l 2 :m 3)}
+                                             #{:notes})]
+    (t/is (= [:x :z] (vec (:a data))))
+    (t/is (= [:k :m] (vec (keys (:b data)))))))
+
+(def ^:private gen-key
+  (tg/elements [:name :x :y :exp.a/one :exp.a/two :exp.b/three :exp.c/four]))
+
+(def ^:private gen-value
+  (tg/recursive-gen (fn [inner]
+                      (tg/one-of [(tg/map gen-key inner {:max-elements 4})
+                                  (tg/vector inner 0 4)
+                                  (tg/set inner {:max-elements 4})]))
+                    (tg/one-of [gen-key tg/small-integer tg/string-alphanumeric])))
+
+(def ^:private gen-data
+  ;; File data is a map
+  (tg/map gen-key gen-value {:max-elements 6}))
+
+(t/deftest removal-leaves-no-data-of-the-experiment
+  (smt/check!
+   (smt/for [data gen-data]
+     (not (contains? (kitchen/get-experiment-ids (kitchen/remove-experiment-data data #{:a}))
+                     :a)))
+   {:num 500}))
+
+(t/deftest removal-adds-no-experiment-data
+  ;; Data under a removed key goes with it, whatever experiment owns it
+  (smt/check!
+   (smt/for [data gen-data]
+     (every? (disj (kitchen/get-experiment-ids data) :a)
+             (kitchen/get-experiment-ids (kitchen/remove-experiment-data data #{:a}))))
+   {:num 500}))
+
+(t/deftest removal-changes-nothing-without-the-experiment-data
+  (smt/check!
+   (smt/for [data gen-data]
+     (let [data (kitchen/remove-experiment-data data #{:a})]
+       (= data (kitchen/remove-experiment-data data #{:a}))))
+   {:num 500}))
+
+(t/deftest removal-of-an-absent-experiment-changes-nothing
+  (smt/check!
+   (smt/for [data gen-data]
+     (= data (kitchen/remove-experiment-data data #{:absent})))
+   {:num 500}))
+
+(t/deftest exclusion-drops-the-requirement-and-records-it
+  (t/is (= {:required {:one-variant {}} :excluded #{:notes :notes-list :rival}}
+           (kitchen/exclude-experiments {:required {:notes {} :notes-list {} :one-variant {}}
+                                         :excluded #{:rival}}
+                                        #{:notes :notes-list} true))))
+
+(t/deftest removal-without-exclusion-only-drops-the-requirement
+  (t/is (= {:required {}}
+           (kitchen/exclude-experiments {:required {:gone {}}} #{:gone} false))))
+
+(t/deftest an-exclusion-can-be-lifted
+  (t/is (= {:excluded #{:rival}}
+           (kitchen/include-experiment {:excluded #{:notes :rival}} :notes))))

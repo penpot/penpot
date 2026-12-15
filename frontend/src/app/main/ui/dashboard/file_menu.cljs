@@ -7,6 +7,7 @@
 (ns app.main.ui.dashboard.file-menu
   (:require
    [app.common.data :as d]
+   [app.common.kitchen.installed :as kitchen]
    [app.main.data.common :as dcm]
    [app.main.data.dashboard :as dd]
    [app.main.data.event :as-alias ev]
@@ -137,6 +138,10 @@
         on-duplicate
         (fn []
           (st/emit! (dd/duplicate-files files)))
+
+        on-experiments
+        (fn []
+          (modal/show! :kitchen-file-experiments {:file (:id file) :editor (boolean can-edit)}))
 
         on-delete-accept
         (fn [_]
@@ -334,6 +339,10 @@
 
        [:> menu-item* {:id "file-copy-link" :on-action on-copy-link}
         (tr "dashboard.copy-link")]
+
+       (when (seq kitchen/registered)
+         [:> menu-item* {:id "file-experiments" :on-action on-experiments}
+          (tr "kitchen.file-experiments.menu")])
 
        (when (and (not is-search-page?) can-edit)
          ;; Same id in both branches: :is-shared can flip while this menu

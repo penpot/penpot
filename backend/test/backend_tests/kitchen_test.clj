@@ -269,7 +269,9 @@
                             ::rpc/profile-id (get-in ctx [:profile :id])
                             :file-id (get-in ctx [:file :id])})]
       (t/is (nil? (:error out)))
-      (t/is (= {:notes :rich :notes-list :default} (get-in out [:result :experiments]))))
+      (t/is (= {:notes :rich :notes-list :default} (get-in out [:result :experiments])))
+      (t/is (= {:required {:notes {:variant :rich} :notes-list {:variant :default}}}
+               (get-in out [:result :kitchen]))))
     (with-redefs [cf/config (assoc cf/config :disabled-experiments #{"notes"})]
       (let [out (th/command! {::th/type :get-kitchen-status
                               ::rpc/profile-id (get-in ctx [:profile :id])
@@ -292,3 +294,75 @@
                             :file-id (get-in ctx [:file :id])})]
       (t/is (nil? (:error out)))
       (t/is (= {:notes :plain} (get-in out [:result :experiments]))))))
+
+;; ---- Removing experiments from a file
+
+(defn- get-objects
+  [{:keys [profile file page-id]}]
+  (-> (th/command! {::th/type :get-file
+                    ::rpc/profile-id (:id profile)
+                    :id (:id file)})
+      (get-in [:result :data :pages-index page-id :objects])))
+
+(defn- remove-experiments
+  [{:keys [profile file]} ids & {:as params}]
+  (th/command! (merge {::th/type :remove-file-experiments
+                       ::rpc/profile-id (:id profile)
+                       :file-id (:id file)
+                       :ids ids}
+                      params)))
+
+(t/deftest removal-deletes-the-data-and-excludes-the-experiments
+  (let [ctx (setup)
+        id  (uuid/next)]
+    (save ctx [(-> (th/add-rect-change (:page-id ctx) id)
+                   (update :obj assoc :exp.notes/note "Hello" :exp.notes-list/pinned true))])
+    (let [vern (:vern (th/db-get :file {:id (get-in ctx [:file :id])}))
+          out  (remove-experiments ctx #{:notes})]
+      (t/is (nil? (:error out)))
+      (t/is (= #{:notes :notes-list} (get-in out [:result :ids])))
+      (let [shape (get (get-objects ctx) id)]
+        (t/is (= "rect" (:name shape)))
+        (t/is (not (contains? shape :exp.notes/note)))
+        (t/is (not (contains? shape :exp.notes-list/pinned))))
+      (t/is (= {:required {} :excluded #{:notes :notes-list}} (get-kitchen ctx)))
+      (t/is (not= vern (:vern (th/db-get :file {:id (get-in ctx [:file :id])})))))))
+
+(t/deftest removal-takes-a-snapshot-first
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])
+    (remove-experiments ctx #{:notes})
+    (t/is (some? (get-snapshot-id ctx "Before removing notes")))))
+
+(t/deftest the-file-keeps-out-a-removed-experiment
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])
+    (remove-experiments ctx #{:notes})
+    (let [revn (:revn (th/db-get :file {:id (get-in ctx [:file :id])}))
+          out  (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Again"})]
+                     :revn revn
+                     :vern (:vern (th/db-get :file {:id (get-in ctx [:file :id])})))]
+      (t/is (= :kitchen-experiment-not-allowed (th/ex-code (:error out)))))))
+
+(t/deftest removal-without-exclusion-only-drops-the-requirement
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])
+    (remove-experiments ctx #{:notes} :exclude false)
+    (t/is (= {:required {}} (get-kitchen ctx)))))
+
+(t/deftest an-exclusion-can-be-lifted
+  (let [ctx (setup)]
+    (set-kitchen ctx {:excluded #{:notes}})
+    (let [out (th/command! {::th/type :include-file-experiment
+                            ::rpc/profile-id (get-in ctx [:profile :id])
+                            :file-id (get-in ctx [:file :id])
+                            :id :notes})]
+      (t/is (nil? (:error out)))
+      (t/is (= {:excluded #{}} (get-kitchen ctx))))))
+
+(t/deftest removal-needs-edit-access
+  (let [ctx   (setup)
+        other (th/create-profile* 2 {:is-active true})
+        out   (remove-experiments (assoc ctx :profile other) #{:notes})]
+    (t/is (some? (:error out)))
+    (t/is (not= :restriction (th/ex-type (:error out))))))

@@ -36,6 +36,8 @@
 }
 
 .modal-footer {
+  display: flex;
+  gap: var(--sp-s);
   margin-block-start: var(--sp-m);
   justify-self: end;
 }

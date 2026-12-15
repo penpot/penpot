@@ -449,16 +449,19 @@
   [:map {:title "handle-file-kitchen-change"}
    [:type :keyword]
    [:file-id ::sm/uuid]
-   [:session-id ::sm/uuid]
+   ;; Missing when every session reloads, the one that made the change too
+   [:session-id {:optional true} ::sm/uuid]
    [:kitchen {:optional true} [:maybe ckit/schema:file-kitchen]]])
 
 (def ^:private check-file-kitchen-change-params
   (sm/check-fn schema:handle-file-kitchen-change))
 
 (defn handle-file-kitchen-change
-  "Stores the new Kitchen data of the open file. A peer's save changed
-  the experiments the file requires, so the other sessions reload the
-  file to run with them; the session that saved already does."
+  "Stores the new Kitchen data of the open file. A peer's save or a
+  removal changed the experiments the file requires, so the other
+  sessions reload the file to run with them; the session that saved
+  already does. Without a session id (a removal), every session
+  reloads."
   [{:keys [file-id session-id kitchen] :as msg}]
 
   (assert (check-file-kitchen-change-params msg)
@@ -470,7 +473,9 @@
       (if (= file-id (:current-file-id state))
         (rx/concat
          (rx/of (dkit/file-kitchen-changed file-id kitchen))
-         (if (= session-id (:session-id state))
+         ;; A file still loading gets the new data anyway
+         (if (or (= session-id (:session-id state))
+                 (nil? (dm/get-in state [:files file-id :data])))
            (rx/empty)
            (rx/of (ptk/event ::dw/reload-current-file))))
         (rx/empty)))))

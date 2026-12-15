@@ -402,7 +402,7 @@
   (let [file-id (uuid/next)
         state   {:current-file-id file-id
                  :session-id (uuid/next)
-                 :files {file-id {:id file-id}}}
+                 :files {file-id {:id file-id :data {}}}}
         kitchen {:required {:notes {:variant :default}}}
         events  (await (kitchen-change-events state {:type :file-kitchen-change
                                                      :file-id file-id
@@ -435,3 +435,29 @@
                                                     :file-id (uuid/next)
                                                     :session-id (uuid/next)}))]
     (t/is (= [] events))))
+
+;; Scenario: a removal from the dialog of a file that can't open.
+;; Proves: the file still loading gets the data without a reload; the
+;; dialog's own flow loads it.
+(t/deftest ^:async a-kitchen-change-of-a-loading-file-does-not-reload
+  (let [file-id (uuid/next)
+        state   {:current-file-id file-id
+                 :session-id (uuid/next)
+                 :files {}}
+        events  (await (kitchen-change-events state {:type :file-kitchen-change
+                                                     :file-id file-id
+                                                     :kitchen {:required {}}}))]
+    (t/is (= [::dkit/file-kitchen-changed] (mapv ptk/type events)))))
+
+;; Scenario: a removal while this session has the file open.
+;; Proves: a message without a session id reloads every session.
+(t/deftest ^:async a-removal-reloads-every-session
+  (let [file-id (uuid/next)
+        state   {:current-file-id file-id
+                 :session-id (uuid/next)
+                 :files {file-id {:id file-id :data {}}}}
+        events  (await (kitchen-change-events state {:type :file-kitchen-change
+                                                     :file-id file-id
+                                                     :kitchen {:required {}}}))]
+    (t/is (= [::dkit/file-kitchen-changed ::dw/reload-current-file]
+             (mapv ptk/type events)))))

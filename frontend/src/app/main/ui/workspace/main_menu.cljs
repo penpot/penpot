@@ -646,6 +646,19 @@
            (when (kbd/enter? event)
              (on-show-version-history event))))
 
+        on-show-experiments
+        (mf/use-fn
+         (mf/deps file-id can-edit)
+         (fn [_]
+           (modal/show! :kitchen-file-experiments {:file file-id :editor (boolean can-edit)})))
+
+        on-show-experiments-key-down
+        (mf/use-fn
+         (mf/deps on-show-experiments)
+         (fn [event]
+           (when (kbd/enter? event)
+             (on-show-experiments event))))
+
         on-pin-version
         (mf/use-fn
          (fn [_]
@@ -737,6 +750,14 @@
          [:> shortcuts* {:id :toggle-history}]]
 
         [:div {:class (stl/css :separator)}]])
+
+     (when (seq kitchen/registered)
+       [:> dropdown-menu-item* {:class (stl/css :base-menu-item :submenu-item)
+                                :on-click    on-show-experiments
+                                :on-key-down on-show-experiments-key-down
+                                :id          "file-menu-experiments-of-file"}
+        [:span {:class (stl/css :item-name)}
+         (tr "kitchen.file-experiments.menu")]])
 
      [:> dropdown-menu-item* {:class (stl/css :base-menu-item :submenu-item)
                               :on-click    on-export-shapes
