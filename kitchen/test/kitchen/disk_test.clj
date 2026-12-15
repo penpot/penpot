@@ -184,3 +184,16 @@
                                    "frontend/resources/public-api.md"      "kept"
                                    "frontend/src/app/main.cljs"            "kept"}
                                   ["frontend/resources/public"]))))
+
+(t/deftest sync-tree-keeps-executable-files-executable
+  (let [out (io/file *dir* "out")]
+    (tree/sync-tree out (h/text-files {"build" "#!/bin/sh" "notes.txt" "a"}) #{"build"})
+    (t/is (.canExecute (io/file out "build")))
+    (t/is (not (.canExecute (io/file out "notes.txt"))))))
+
+(t/deftest sync-tree-marks-an-unchanged-file-executable
+  (let [out   (io/file *dir* "out")
+        files (h/text-files {"build" "#!/bin/sh"})]
+    (tree/sync-tree out files)
+    (t/is (= {:written 0 :deleted 0 :unchanged 1} (tree/sync-tree out files #{"build"})))
+    (t/is (.canExecute (io/file out "build")))))

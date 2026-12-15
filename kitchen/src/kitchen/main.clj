@@ -142,9 +142,11 @@
                         (source/remove-folders (conj linked-folders public-folder)))
         experiments (mapv #(read-experiment (io/file cache) pinned-only %) entries)
         result      (weaver/weave core-files experiments {:hashes hashes})
-        counts      (tree/sync-tree out (merge (:files result)
-                                               (get-render-wasm-outputs core)
-                                               (get-links core out own-public)))]
+        counts      (tree/sync-tree out
+                                    (merge (:files result)
+                                           (get-render-wasm-outputs core)
+                                           (get-links core out own-public))
+                                    #(.canExecute (io/file core %)))]
     (print-report result counts)))
 
 (defn- run-weave

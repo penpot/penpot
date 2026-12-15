@@ -87,34 +87,48 @@
       (set (edn/read-string (slurp file)))
       #{})))
 
+(defn- mark-executable
+  "Makes the files of `files` that `executable?` takes, by relative
+  path, executable, unless they are already."
+  [^Path root files executable?]
+  (doseq [[relative entry] files
+          :when (and (bytes? entry) (executable? relative))
+          :let [path (.resolve root ^String relative)]
+          :when (not (Files/isExecutable path))]
+    (.setExecutable (.toFile path) true false)))
+
 (defn sync-tree
   "Makes `out-dir` hold `files`, a map from relative path to bytes or
-  `{:link target}`. Returns the counts of written, deleted and
-  unchanged files."
-  [out-dir files]
-  (.mkdirs (io/file out-dir))
-  (let [root     (.toPath (io/file out-dir))
-        previous (get-previous-paths out-dir)
-        stale    (remove #(contains? files %) previous)
-        written  (reduce-kv (fn [written relative entry]
-                              (let [path (.resolve root ^String relative)]
-                                (if (same-entry? path entry)
-                                  written
-                                  (do (write-entry root path entry)
-                                      (inc written)))))
-                            0
-                            files)
-        ;; Runs after the writes, so a folder that became a link is
-        ;; already one and its old files are left alone. The weaver
-        ;; wrote files and links only: a stale path that is a folder now
-        ;; holds something else, a build's output for one, and stays.
-        deleted  (->> stale
-                      (map #(.resolve root ^String %))
-                      (filter #(inside-root? root %))
-                      (remove #(Files/isDirectory % no-follow))
-                      (filter #(Files/deleteIfExists %))
-                      (count))]
-    (spit (io/file out-dir state-file) (pr-str (vec (sort (keys files)))))
-    {:written   written
-     :deleted   deleted
-     :unchanged (- (count files) written)}))
+  `{:link target}`. `executable?` takes a relative path and tells
+  whether that file is executable, as its core copy is: bytes carry no
+  mode. Returns the counts of written, deleted and unchanged files."
+  ([out-dir files]
+   (sync-tree out-dir files (constantly false)))
+  ([out-dir files executable?]
+   (.mkdirs (io/file out-dir))
+   (let [root     (.toPath (io/file out-dir))
+         previous (get-previous-paths out-dir)
+         stale    (remove #(contains? files %) previous)
+         written  (reduce-kv (fn [written relative entry]
+                               (let [path (.resolve root ^String relative)]
+                                 (if (same-entry? path entry)
+                                   written
+                                   (do (write-entry root path entry)
+                                       (inc written)))))
+                             0
+                             files)
+         ;; Runs after the writes, so a folder that became a link is
+         ;; already one and its old files are left alone. The weaver
+         ;; wrote files and links only: a stale path that is a folder now
+         ;; holds something else, a build's output for one, and stays.
+         deleted  (->> stale
+                       (map #(.resolve root ^String %))
+                       (filter #(inside-root? root %))
+                       (remove #(Files/isDirectory % no-follow))
+                       (filter #(Files/deleteIfExists %))
+                       (count))]
+     (mark-executable root files executable?)
+     (spit (io/file out-dir state-file) (pr-str (vec (sort (keys files)))))
+     {:written   written
+      :deleted   deleted
+      :unchanged (- (count files) written)})))
