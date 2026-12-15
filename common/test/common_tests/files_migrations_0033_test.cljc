@@ -18,6 +18,8 @@
   `:shapes` does not make the walk recurse forever."
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.validate :as cfv]
+   [app.common.types.file :as ctf]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
@@ -143,7 +145,8 @@
 ;;
 ;; A container can keep, under `uuid/zero`, a stub of its root made only
 ;; of a `:shapes` vector, with no `:id` and no `:parent-id`. The stub has
-;; no parent, so it is taken as the container root. The walk must not ask
+;; no parent, so it is taken as the container root. In a page the stub is
+;; replaced by a real root; a component keeps it. The walk must not ask
 ;; for a shape with a nil id, and must still reach the stub's children.
 
 (def ^:private stub-root
@@ -164,10 +167,13 @@
                                                        :path "Group"
                                                        :main-instance-id main-id}})
         migrated     (cfm/migrate-data data migration)
-        objects'     (get-in migrated [:pages-index page-id :objects])]
+        objects'     (get-in migrated [:pages-index page-id :objects])
+        root'        (get objects' uuid/zero)]
 
-    (t/is (= stub (get objects' uuid/zero))
-          "the stub root is left untouched")
+    (t/is (and (= uuid/zero (:id root')) (= :frame (:type root')))
+          "the stub root of a page becomes a real root")
+    (t/is (= [main-id] (:shapes root'))
+          "the new root keeps the children of the stub")
     (t/is (= "Group / Name" (get-in objects' [main-id :name]))
           "the main instance under the stub takes the path and name of its component")))
 
@@ -226,3 +232,49 @@
           "the main instance in the cycle takes the path and name of its component")
     (t/is (= [frame-id] (get-in objects' [main-id :shapes]))
           "the cycle itself is left to the file validation repair")))
+
+;; --- The whole load path
+;;
+;; `migrate-file` checks the file data against the schema after running
+;; the migrations. A stub root in a page is not a shape, so the migration
+;; must leave a real root there, or the file still cannot be opened. (The
+;; component schema accepts the stub, so components keep it.)
+
+(defn- file-pending-v3
+  "A new file that only needs the v3 migration."
+  []
+  (-> (ctf/make-file {:name "Stub root"})
+      (assoc :migrations (disj cfm/available-migrations migration))))
+
+(t/deftest page-with-a-stub-root-loads
+  (let [file      (file-pending-v3)
+        page-id   (first (get-in file [:data :pages]))
+        rect-id   (uuid/next)
+        rect      (cts/setup-shape {:id rect-id :type :rect :name "Rect"
+                                    :parent-id uuid/zero :frame-id uuid/zero})
+        file      (assoc-in file [:data :pages-index page-id :objects]
+                            {uuid/zero {:shapes [rect-id]}
+                             rect-id rect})
+        file'     (cfm/migrate-file file {})
+        root      (get-in file' [:data :pages-index page-id :objects uuid/zero])]
+
+    (t/is (= uuid/zero (:id root)) "the stub becomes a real root")
+    (t/is (= :frame (:type root)))
+    (t/is (= [rect-id] (:shapes root)) "the root keeps the children of the stub")))
+
+(t/deftest page-with-a-cycle-in-its-shapes-validates
+  ;; The validation walks `:shapes` from the root too: it must report the
+  ;; cycle instead of recursing forever.
+  (let [file      (ctf/make-file {:name "Cycle" :features #{"components/v2"}})
+        page-id   (first (get-in file [:data :pages]))
+        frame-id  (uuid/next)
+        frame     (cts/setup-shape {:id frame-id :type :frame :name "Frame"
+                                    :parent-id uuid/zero :frame-id uuid/zero
+                                    :shapes [frame-id]})
+        file      (-> file
+                      (assoc-in [:data :pages-index page-id :objects frame-id] frame)
+                      (update-in [:data :pages-index page-id :objects uuid/zero :shapes]
+                                 conj frame-id))
+        errors    (cfv/validate-file file {})]
+
+    (t/is (seq errors) "the cycle is reported")))
