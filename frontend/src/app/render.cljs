@@ -14,6 +14,7 @@
    [app.common.schema :as sm]
    [app.common.types.components-list :as ctkl]
    [app.common.uri :as u]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.fonts :as df]
    [app.main.features :as features]
    [app.main.render :as render]
@@ -125,6 +126,15 @@
                :embed embed
                :skip-children skip-children}]]))))))
 
+(defn- fetch-experiments
+  "Returns a stream with the file's own Kitchen active set: the render
+  page has no user."
+  [file-id share-id]
+  (->> (repo/cmd! :get-kitchen-status (cond-> {:file-id file-id}
+                                        (uuid? share-id)
+                                        (assoc :share-id share-id)))
+       (rx/map :experiments)))
+
 (defn- fetch-objects-bundle
   [& {:keys [file-id page-id share-id object-id embed] :as options}]
   (ptk/reify ::fetch-objects-bundle
@@ -139,8 +149,10 @@
                                     :object-id (if (uuid? object-id)
                                                  object-id
                                                  (set object-id))
-                                    :features features}))
-             (rx/tap (fn [[fonts]]
+                                    :features features})
+              (fetch-experiments file-id share-id))
+             (rx/tap (fn [[fonts _ experiments]]
+                       (kitchen/use-experiments experiments)
                        (when (seq fonts)
                          (st/emit! (df/fonts-fetched fonts)))))
              (rx/observe-on :async)
@@ -278,8 +290,11 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [features (get state :features)]
-        (->> (repo/cmd! :get-file {:id file-id :features features})
-             (rx/map (fn [file] #(assoc % :file file))))))))
+        (->> (rx/zip (repo/cmd! :get-file {:id file-id :features features})
+                     (fetch-experiments file-id nil))
+             (rx/map (fn [[file experiments]]
+                       (kitchen/use-experiments experiments)
+                       #(assoc % :file file))))))))
 
 (def ^:private schema:render-components
   [:map {:title "render-components"}

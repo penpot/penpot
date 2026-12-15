@@ -61,11 +61,24 @@
         (vreset! last-active [installed input output])
         output))))
 
+(defonce ^:private fixed
+  ;; The active set of a page or worker without a user, when set
+  (volatile! nil))
+
+(defn use-experiments
+  "Makes `active`, a map from experiment id to variant id, the active
+  set, in place of the one the state gives. For the render page and the
+  thumbnail worker, which render a file without a user: the backend
+  gives them the file's own set. With nil, the state gives it again."
+  [active]
+  (vreset! fixed active))
+
 (defn get-active-experiments
   "Returns the map from experiment id to variant id with the installed
   experiments the user turned on and those the open file requires."
   []
-  (resolve-active-experiments (get-input @st/state)))
+  (or @fixed
+      (resolve-active-experiments (get-input @st/state))))
 
 (defn- get-active-key
   "Returns the `[id variant]` pairs of the active experiments among
@@ -133,7 +146,8 @@
 
         dispatcher
         (fn [props]
-          (let [active (resolve-active-experiments (mf/deref input-ref))]
+          (let [input  (mf/deref input-ref)
+                active (or @fixed (resolve-active-experiments input))]
             (react/createElement (get-version active) props)))]
     (set! (.-displayName dispatcher) display-name)
     dispatcher))

@@ -138,9 +138,16 @@
   installed experiment on, so trusting it opens nothing they couldn't."
   [cfg file client]
   (ckit/get-active-experiments installed/experiments
-                               {:user (update-vals client (fn [variant] {:variant variant}))
+                               {:user (update-vals (or client {}) (fn [variant] {:variant variant}))
                                 :file (:kitchen file)
                                 :disabled (get-disabled cfg)}))
+
+(defn get-file-only-experiments
+  "Returns the active set of `file` for a page or worker without a user
+  (render page, thumbnail worker, exporter): the experiments the file
+  requires, without those the kill switch turns off."
+  [cfg file]
+  (get-file-active-experiments cfg file nil))
 
 (defn update-requirements
   "Returns the file's Kitchen data after a save with `changes`: it

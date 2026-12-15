@@ -37,7 +37,8 @@
 (mf/defc blocked-file-modal*
   "Says that the file can't open because experiments it requires can't
   run here: left out of the build, turned off by the kill switch, or
-  unknown to the instance. The file stays as it is."
+  unknown to the instance. The file stays as it is. Without `team`
+  (the viewer) it has no action."
   {::mf/register modal/components
    ::mf/register-as :kitchen-blocked-file}
   ;; The modal wrapper passes the props map without camelCasing its keys,
@@ -68,7 +69,9 @@
       (when editor
         [:> text* {:as "p" :typography t/body-large}
          (tr "kitchen.blocked-file.wait")])
-      [:footer {:class (stl/css :modal-footer)}
-       [:> button* {:on-click on-leave
-                    :variant "primary"}
-        (tr "kitchen.blocked-file.leave")]]]]))
+      ;; Share-link visitors have no dashboard to go back to
+      (when team
+        [:footer {:class (stl/css :modal-footer)}
+         [:> button* {:on-click on-leave
+                      :variant "primary"}
+          (tr "kitchen.blocked-file.leave")]])]]))

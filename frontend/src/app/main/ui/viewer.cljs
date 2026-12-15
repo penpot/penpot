@@ -28,6 +28,7 @@
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.product.loader :refer [loader*]]
    [app.main.ui.hooks :as hooks]
+   [app.main.ui.kitchen.blocked-file-modal]
    [app.main.ui.modal :refer [modal-container*]]
    [app.main.ui.viewer.comments :refer [comments-layer comments-sidebar*]]
    [app.main.ui.viewer.header :as header]
@@ -648,14 +649,16 @@
       (fn []
         (st/emit! (dv/finalize params)))))
 
-  (if-let [data (mf/deref refs/viewer-data)]
-    (let [props (obj/merge props #js {:data data :key (dm/str file-id)})]
-      [:*
-       [:> modal-container*]
-       [:> viewer-content* props]])
+  [:*
+   ;; Outside the loader too: the dialog of a file that can't open
+   ;; shows while it loads
+   [:> modal-container*]
+   (if-let [data (mf/deref refs/viewer-data)]
+     (let [props (obj/merge props #js {:data data :key (dm/str file-id)})]
+       [:> viewer-content* props])
 
-    [:> loader*  {:title (tr "labels.loading")
-                  :overlay true}]))
+     [:> loader*  {:title (tr "labels.loading")
+                   :overlay true}])])
 
 
 (mf/defc viewer-page*

@@ -12,6 +12,7 @@
    [app.common.files.changes :as cpc]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
+   [app.common.kitchen :as kitchen]
    [app.common.schema :as sm]
    [app.common.transit :as t]
    [app.common.types.shape-tree :as ctt]
@@ -23,6 +24,7 @@
    [app.main.data.event :as ev]
    [app.main.data.fonts :as df]
    [app.main.data.helpers :as dsh]
+   [app.main.data.kitchen :as dkit]
    [app.main.features :as features]
    [app.main.features.pointer-map :as fpmap]
    [app.main.render-viewer-wasm :as rwv]
@@ -140,7 +142,7 @@
 
   (ptk/reify ::fetch-bundle
     ptk/WatchEvent
-    (watch [_ _ _]
+    (watch [_ state _]
       (let [;; NOTE: in viewer we don't have access to the team when
             ;; user is not logged-in, so we can't know which features
             ;; are active from team, so in this case it is necesary
@@ -177,10 +179,21 @@
                      (rx/map (fn [data]
                                (update bundle :file assoc :data data))))))
              (rx/mapcat
-              (fn [{:keys [fonts team] :as bundle}]
-                (rx/of (df/fonts-fetched fonts)
-                       (features/initialize (:features team))
-                       (bundle-fetched (merge bundle params))))))))))
+              (fn [{:keys [fonts team file] :as bundle}]
+                (->> (dkit/get-status-s state)
+                     (rx/mapcat
+                      (fn [status]
+                        (let [blocking (kitchen/get-blocking-states (dkit/get-file-states file status))]
+                          (if (seq blocking)
+                            ;; A file that requires an experiment that
+                            ;; can't run doesn't open: viewers only get
+                            ;; the dialog
+                            (rx/of (dkit/status-fetched status)
+                                   (dkit/show-blocked-file nil blocking false))
+                            (rx/of (dkit/status-fetched status)
+                                   (df/fonts-fetched fonts)
+                                   (features/initialize (:features team))
+                                   (bundle-fetched (merge bundle params)))))))))))))))
 
 (declare go-to-frame)
 (declare go-to-frame-by-index)

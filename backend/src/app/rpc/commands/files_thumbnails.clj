@@ -21,6 +21,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
+   [app.kitchen :as kitchen]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
@@ -201,7 +202,9 @@
    [:id ::sm/uuid]
    [:revn {:min 0} ::sm/int]
    [:page [:map-of :keyword ::sm/any]]
-   [:strip-frames-with-thumbnails {:optional true} ::sm/boolean]])
+   [:strip-frames-with-thumbnails {:optional true} ::sm/boolean]
+   ;; The file's own Kitchen active set, to render it as it looks
+   [:experiments {:optional true} [:map-of :keyword :keyword]]])
 
 (sv/defmethod ::get-file-data-for-thumbnail
   "Retrieves the data for generate the thumbnail of the file. Used
@@ -228,7 +231,8 @@
 
                    {:file-id file-id
                     :revn (:revn file)
-                    :page (get-file-data-for-thumbnail cfg file strip-frames-with-thumbnails)}))))
+                    :page (get-file-data-for-thumbnail cfg file strip-frames-with-thumbnails)
+                    :experiments (kitchen/get-file-only-experiments cfg file)}))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; MUTATION COMMANDS

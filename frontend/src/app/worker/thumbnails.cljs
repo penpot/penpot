@@ -14,6 +14,7 @@
    [app.common.types.color :as cc]
    [app.common.uri :as u]
    [app.config :as cf]
+   [app.kitchen.runtime :as kitchen]
    [app.main.fonts :as fonts]
    [app.main.render :as render]
    [app.render-wasm.api :as wasm.api]
@@ -69,8 +70,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn- render-thumbnail
-  [{:keys [page file-id revn] :as params}]
+  [{:keys [page file-id revn experiments] :as params}]
   (try
+    ;; The worker has no user: the file's own set
+    (kitchen/use-experiments experiments)
     (binding [fonts/loaded-hints (l/atom #{})]
       (let [objects  (:objects page)
             frame    (some->> page :thumbnail-frame-id (get objects))
@@ -111,7 +114,8 @@
   (->> (rx/from @wwasm/module)
        (rx/mapcat #(request-data-for-thumbnail file-id revn false))
        (rx/mapcat
-        (fn [{:keys [page] :as _file}]
+        (fn [{:keys [page experiments] :as _file}]
+          (kitchen/use-experiments experiments)
           (rx/create
            (fn [subs]
              (let [bgcolor (or (:background page) cc/canvas)

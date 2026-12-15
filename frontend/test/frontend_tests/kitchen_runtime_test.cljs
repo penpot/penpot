@@ -76,6 +76,24 @@
            (with-user-experiments {:viewer-board-link {}}
              #(runtime/call-override function-overrides greet--core ["ana"])))))
 
+(t/deftest a-fixed-set-takes-the-place-of-the-state
+  (t/is (= "(double last-size hello ana)"
+           (with-user-experiments {:font-change {}}
+             (fn []
+               (runtime/use-experiments {:double-click-last-shape :last-size})
+               (try
+                 (runtime/call-override function-overrides greet--core ["ana"])
+                 (finally
+                   (runtime/use-experiments nil))))))))
+
+(t/deftest without-a-fixed-set-the-state-gives-it
+  (t/is (= "[font default hello ana]"
+           (with-user-experiments {:font-change {}}
+             (fn []
+               (runtime/use-experiments {:double-click-last-shape :last-size})
+               (runtime/use-experiments nil)
+               (runtime/call-override function-overrides greet--core ["ana"]))))))
+
 ;; ---- Components
 
 (mf/defc label--core*

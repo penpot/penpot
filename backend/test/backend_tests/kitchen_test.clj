@@ -258,3 +258,37 @@
     (let [out (th/command! {::th/type :get-kitchen-status})]
       (t/is (nil? (:error out)))
       (t/is (= {:disabled #{:notes} :removed #{:notes-list}} (:result out))))))
+
+;; ---- Pages without a user
+
+(t/deftest the-status-gives-the-file-own-set
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes-list/pinned true})]
+          :experiments {:notes :rich})
+    (let [out (th/command! {::th/type :get-kitchen-status
+                            ::rpc/profile-id (get-in ctx [:profile :id])
+                            :file-id (get-in ctx [:file :id])})]
+      (t/is (nil? (:error out)))
+      (t/is (= {:notes :rich :notes-list :default} (get-in out [:result :experiments]))))
+    (with-redefs [cf/config (assoc cf/config :disabled-experiments #{"notes"})]
+      (let [out (th/command! {::th/type :get-kitchen-status
+                              ::rpc/profile-id (get-in ctx [:profile :id])
+                              :file-id (get-in ctx [:file :id])})]
+        (t/is (= {} (get-in out [:result :experiments])))))))
+
+(t/deftest the-file-set-needs-read-access
+  (let [ctx   (setup)
+        other (th/create-profile* 2 {:is-active true})
+        out   (th/command! {::th/type :get-kitchen-status
+                            ::rpc/profile-id (:id other)
+                            :file-id (get-in ctx [:file :id])})]
+    (t/is (= :not-found (th/ex-type (:error out))))))
+
+(t/deftest thumbnail-data-carries-the-file-own-set
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])
+    (let [out (th/command! {::th/type :get-file-data-for-thumbnail
+                            ::rpc/profile-id (get-in ctx [:profile :id])
+                            :file-id (get-in ctx [:file :id])})]
+      (t/is (nil? (:error out)))
+      (t/is (= {:notes :plain} (get-in out [:result :experiments]))))))
