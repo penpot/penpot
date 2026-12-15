@@ -134,10 +134,8 @@ $font-preview-box-height: 28px;
 }
 
 .adv-typography-name {
-  // TODO: No exact DS typography match found. Rename input of a
-  // typography; only the font size is set.
-  // Closest match: body-small (12px).
-  font-size: px2rem(12);
+  @include t.use-typography("body-small");
+
   color: var(--font-name-wrapper-foreground-color);
   flex-grow: 1;
   min-inline-size: 0;
