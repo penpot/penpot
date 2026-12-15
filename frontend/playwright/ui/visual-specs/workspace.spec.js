@@ -1584,6 +1584,54 @@ test.describe("Font variant select", () => {
   });
 });
 
+test.describe("Text transform options", () => {
+  test("Shows the text transform buttons at rest, hovered and toggled", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(
+      /get\-file\?/,
+      "workspace/get-file-text-variants.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "434b0541-fa2f-802f-8006-6a827d964a9b",
+      pageId: "434b0541-fa2f-802f-8006-6a827d964a9c",
+    });
+    await workspace.selectLayer("Text multiple selection one");
+
+    // Spacing inputs and text transform buttons share this row.
+    const row = workspace.rightSidebar.locator(
+      "[class*='typography__typography-variations']",
+    );
+    // The data-testid sits on the label that wraps each button, before and
+    // after.
+    const uppercase = row.getByTestId("text-transform-uppercase");
+    const capitalize = row.getByTestId("text-transform-capitalize");
+    await expect(uppercase).toBeVisible();
+
+    await page.mouse.move(0, 0);
+    await expect(row).toHaveScreenshot("text-transform-rest.png", shot);
+
+    await uppercase.hover();
+    await expect(row).toHaveScreenshot("text-transform-hover.png", shot);
+
+    await uppercase.click();
+    await page.mouse.move(0, 0);
+    await expect(row).toHaveScreenshot("text-transform-uppercase.png", shot);
+
+    await capitalize.click();
+    await page.mouse.move(0, 0);
+    await expect(row).toHaveScreenshot("text-transform-capitalize.png", shot);
+
+    // Pressing the selected option again clears the transform.
+    await capitalize.click();
+    await page.mouse.move(0, 0);
+    await expect(row).toHaveScreenshot("text-transform-cleared.png", shot);
+  });
+});
+
 test.describe("Constraints selects", () => {
   test("Shows the constraint selects closed, open, changed and mixed", async ({
     page,

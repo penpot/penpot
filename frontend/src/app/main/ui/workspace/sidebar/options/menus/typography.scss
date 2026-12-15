@@ -344,25 +344,6 @@ $font-preview-box-height: 28px;
   }
 }
 
-.text-transform {
-  --text-transform-background-color: var(--color-background-tertiary);
-
-  @include t.use-typography("body-small");
-
-  display: flex;
-  align-items: center;
-  block-size: $sz-32;
-  inline-size: fit-content;
-  padding: 0;
-  border-radius: $br-8;
-  background-color: var(--text-transform-background-color);
-  color: var(--color-foreground-primary);
-
-  &:hover {
-    --text-transform-background-color: var(--color-background-quaternary);
-  }
-}
-
 .font-size-select {
   @include t.use-typography("body-small");
 
