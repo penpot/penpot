@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 
+# Runs the mounted branch's start script when it carries a start version
+# this image supports (the image's penpot.devenv.start-version label), and
+# the image's own start below otherwise.
+PENPOT_START_WORKSPACE="$HOME/penpot/docker/devenv/files/start-workspace.sh"
+if [ -f "$PENPOT_START_WORKSPACE" ] \
+       && grep -qx '# devenv-start-version: 1' "$PENPOT_START_WORKSPACE"; then
+    exec bash "$PENPOT_START_WORKSPACE" "$@"
+fi
+
 sudo chown penpot:users /home/penpot
 
 cd ~;

@@ -273,6 +273,24 @@ than pointing tests at the runtime databases.
 
 Each workspace can be started and stopped independently; the shutdown rules for shared infrastructure are described above.
 
+### Start-up variables
+
+The start script (`docker/devenv/files/start-workspace.sh`) and the watch
+scripts read these variables. Each has a default in the script that reads
+it, so an unset variable keeps the default start. `./manage.sh run-devenv`
+sets none of them; a launcher that does passes them in the start script's
+environment (`docker exec -e`).
+
+| Variable | Read by | Values | Unset means |
+|---|---|---|---|
+| `PENPOT_DEVENV_SERVICES` | `start-workspace.sh`, `frontend/scripts/watch` | comma list of `frontend`, `storybook`, `exporter`, `backend`, `mcp`, `serena`; empty for no service at all. `storybook` brings `frontend`, whose watch compiles its build | frontend, storybook, exporter and backend, plus mcp and serena in agentic mode |
+
+The script runs only on an image whose `/home/start-tmux.sh` supports its
+version: `docker inspect -f '{{index .Config.Labels "penpot.devenv.start-version"}}' penpotapp/devenv:latest`
+prints the version the image runs, and nothing for an image that runs only
+its own start. On such an image, `PENPOT_DEVENV_SERVICES` does not select
+the windows.
+
 ### Upgrading from a pre-parallel devenv
 
 The devenv compose configuration has been split into two files and reorganized

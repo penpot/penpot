@@ -4,5 +4,14 @@ TARGET=${1:-app};
 
 set -ex
 
+# The shadow-cljs builds watch:app:main watches: storybook's only when
+# PENPOT_DEVENV_SERVICES is unset or names it.
+PENPOT_FRONTEND_WATCH_BUILDS="main worker"
+if [ -z "${PENPOT_DEVENV_SERVICES+set}" ] \
+       || [[ ",${PENPOT_DEVENV_SERVICES//[[:space:]]/}," == *",storybook,"* ]]; then
+    PENPOT_FRONTEND_WATCH_BUILDS+=" storybook"
+fi
+export PENPOT_FRONTEND_WATCH_BUILDS
+
 pnpm install;
 pnpm run watch:$TARGET

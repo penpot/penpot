@@ -49,7 +49,7 @@
     "translations": "node ./scripts/translations.js",
     "watch:app:assets": "node ./scripts/watch.js",
     "watch:app:libs": "node ./scripts/build-libs.js --watch",
-    "watch:app:main": "clojure -M:dev:shadow-cljs watch main worker storybook",
+    "watch:app:main": "clojure -M:dev:shadow-cljs watch ${PENPOT_FRONTEND_WATCH_BUILDS:-main worker storybook}",
     "clear:shadow-cache": "./scripts/clear-shadow-cache",
     "clear:wasm": "../render-wasm/clean frontend",
     "watch": "exit 0",
