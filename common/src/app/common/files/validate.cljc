@@ -15,6 +15,7 @@
    [app.common.files.variant :as cfv]
    [app.common.path-names :as cpn]
    [app.common.schema :as sm]
+   [app.common.time :as ct]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
@@ -127,6 +128,11 @@
 ;; without the corresponding sync group in `:touched`. Bound by `validate-file`
 ;; from its `:validate-touched` option; off by default.
 (def ^:dynamic ^:private *validate-touched* false)
+
+;; Library components with a pending update already reported as skipped in
+;; this pass. Bound to a volatile set by the validation entry points so the
+;; console message is printed only once per component.
+(def ^:dynamic ^:private *reported-pending-components* nil)
 
 (defn- build-children-sets
   "Return a {parent-id → #{child-ids}} map built from `objects` in a single
@@ -519,12 +525,50 @@
   (d/num? (dm/get-in root [:selrect :x])
           (dm/get-in root [:selrect :y])))
 
+(defn- instant->ms
+  "Milliseconds since the epoch when `value` is a timestamp or a number of
+   milliseconds, nil for any other value, so a corrupt timestamp does not
+   abort validation."
+  [value]
+  (cond
+    (number? value)  value
+    (ct/inst? value) (inst-ms value)
+    :else            nil))
+
+(defn- library-pending-update?
+  "Whether the library that owns the component referenced by `root-inst` was
+   modified after the last sync of that library. The main shape may then be
+   newer than the copy, so comparing their attributes is not reliable. Local
+   components and libraries without a sync date are never pending."
+  [file libraries root-inst]
+  (let [library-id  (when (not= (:component-file root-inst) (:id file))
+                      (:component-file root-inst))
+        library     (get libraries library-id)
+        component   (when (some? library)
+                      (ctkl/get-component (:data library) (:component-id root-inst) true))
+        modified-ms (instant->ms (:modified-at component))
+        synced-ms   (instant->ms (:synced-at library))]
+    (and (some? modified-ms)
+         (some? synced-ms)
+         (> modified-ms synced-ms))))
+
+(defn- report-pending-library-update
+  "Print a console message the first time a copy of a component with a
+   pending library update is skipped in this validation pass."
+  [component-id]
+  (when-let [reported *reported-pending-components*]
+    (when-not (contains? @reported component-id)
+      (vswap! reported conj component-id)
+      (println (str "Skipping overrides validation for component " component-id
+                    ": the library has pending updates")))))
+
 (defn- check-touched-overrides
   "Validate that every synced attribute of a copy that differs from its main
    has its sync group marked in :touched. The main is located the same way
    sync does, so switches and swaps resolve to the component the copy is
    currently linked to. The check is skipped when the main shape cannot be
-   retrieved or no geometry is available to compare with."
+   retrieved, when no geometry is available to compare with, or when the
+   library has pending updates."
   [shape file page libraries]
   (when (and *validate-touched*
              (some? (:shape-ref shape)))
@@ -533,18 +577,22 @@
           root-main  (when (some? root-inst)
                        (find-ref-shape* file page libraries root-inst))
           shape-main (when (some? root-main)
-                       (find-ref-shape* file page libraries shape))]
-      (when (and (some? shape-main)
-                 (some? root-inst)
-                 (some? root-main)
-                 (valid-root-position? root-inst)
-                 (valid-root-position? root-main))
-        (when-let [groups (not-empty (ctk/find-missing-touched-groups
-                                      shape shape-main root-inst root-main))]
-          (report-error :missing-touched-groups
-                        "Copy attributes differ from the main but their sync groups are not touched"
-                        shape file page
-                        :groups groups))))))
+                       (find-ref-shape* file page libraries shape))
+          pending?   (and (some? shape-main)
+                          (library-pending-update? file libraries root-inst))]
+      (if pending?
+        (report-pending-library-update (:component-id root-inst))
+        (when (and (some? shape-main)
+                   (some? root-inst)
+                   (some? root-main)
+                   (valid-root-position? root-inst)
+                   (valid-root-position? root-main))
+          (when-let [groups (not-empty (ctk/find-missing-touched-groups
+                                        shape shape-main root-inst root-main))]
+            (report-error :missing-touched-groups
+                          "Copy attributes differ from the main but their sync groups are not touched"
+                          shape file page
+                          :groups groups)))))))
 
 (defn- check-shape-main-root-top
   "Root shape of a top main instance:
@@ -1165,6 +1213,7 @@
    (when (contains? features "components/v2")
      (binding [*errors* (volatile! [])
                *checked-variant-component-ids* (volatile! #{})
+               *reported-pending-components* (volatile! #{})
                *validate-touched* (boolean (:validate-touched options))]
 
        ;; `reduce-kv` is used throughout this function (and `validate-file-affected`)
@@ -1199,6 +1248,7 @@
    (binding [*errors* (volatile! [])
              *ref-shape-cache* (volatile! {})
              *children-sets* (build-children-sets (:objects page))
+             *reported-pending-components* (volatile! #{})
              *validate-touched* (boolean (:validate-touched options))]
      (check-shape shape-id file page libraries)
      (deref *errors*))))
@@ -1278,7 +1328,8 @@
   (when (contains? features "components/v2")
     (let [{:keys [page-ids component-ids]} (extract-affected-ids changes)]
       (binding [*errors* (volatile! [])
-                *checked-variant-component-ids* (volatile! #{})]
+                *checked-variant-component-ids* (volatile! #{})
+                *reported-pending-components* (volatile! #{})]
 
         (reduce-kv
          (fn [_ page-id page]
