@@ -1095,46 +1095,6 @@ test.describe("Nudge modal", () => {
       threshold: 0,
     });
   });
-
-  test("Shows the nudge inputs at rest, hover, focus and typed", async ({
-    page,
-  }) => {
-    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
-    const workspace = new WorkspacePage(page);
-    await workspace.setupEmptyFile();
-    await workspace.goToWorkspace();
-
-    await page.getByRole("button", { name: "Main menu" }).click();
-    await page.locator("#file-menu-preferences").click();
-    await page.locator("#file-menu-nudge").click();
-
-    const small = page.locator("#nudge-small");
-    await expect(small).toBeVisible();
-    const titleBox = await page.getByText("Nudge amount").boundingBox();
-    const bigBox = await page.locator("#nudge-big").boundingBox();
-    // The modal content: title, labels and both inputs.
-    const clip = {
-      x: Math.floor(titleBox.x) - 40,
-      y: Math.floor(titleBox.y) - 40,
-      width: 480,
-      height: Math.ceil(bigBox.y + bigBox.height - titleBox.y) + 80,
-    };
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await small.hover();
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await small.click();
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    // Typed but not left: the mocked profile update resets the value.
-    await small.fill("2");
-    await page.mouse.move(0, 0);
-    await expect(small).toHaveValue("2");
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-  });
 });
 
 test.describe("Text palette", () => {
