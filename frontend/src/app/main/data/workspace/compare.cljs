@@ -30,8 +30,6 @@
      :hovered-from where the pointer is: its row (`:list`) or its layer
                 (`:canvas`)
      :attr      the property in turn while resolving a conflict
-     :preview   the side (`:source`, `:branch`) of that property the canvas
-                tries out while the pointer is on its option
      :peek      true while the canvas shows main in place of the branch
      :filter    the filter of the list, one of `filters`
      :collapsed the ids of the groups folded in the list
@@ -341,8 +339,7 @@
      (update [_ state]
        (d/update-when state :workspace-compare assoc
                       :selected item-key
-                      :attr nil
-                      :preview nil))
+                      :attr nil))
 
      ptk/WatchEvent
      (watch [_ state _]
@@ -450,15 +447,6 @@
     ptk/UpdateEvent
     (update [_ state]
       (d/update-when state :workspace-compare assoc :attr attr))))
-
-(defn set-preview
-  "Try `side` out on the canvas for the property in turn of the conflict
-  chosen, or stop trying (nil). Nothing is chosen by it."
-  [side]
-  (ptk/reify ::set-preview
-    ptk/UpdateEvent
-    (update [_ state]
-      (d/update-when state :workspace-compare assoc :preview side))))
 
 (defn set-peek
   "Show main on the canvas in place of the branch, or the branch again."

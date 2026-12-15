@@ -6,9 +6,9 @@
 
 (ns app.main.ui.workspace.compare.overlays
   "What the compare mode draws over the canvas: a mark on every changed
-  layer of the page and, while resolving, the popover that asks for a
-  choice beside the layer in conflict. The navigator that goes through
-  the changes lives in the right sidebar (`compare.detail`)."
+  layer of the page. The navigator that goes through the changes and
+  the choices of a conflict live in the right sidebar
+  (`compare.detail`)."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
@@ -21,13 +21,11 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.foundations.typography :as t]
-   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.compare.side :refer [side-view*]]
    [app.main.ui.workspace.review.overlays :as rvo]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
-   [app.main.ui.workspace.sidebar.branch-compare.detail :as brd]
    [app.render-wasm.api :as wasm.api]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
@@ -58,7 +56,7 @@
   "The mark of one change. Its tag chooses the change, without moving
   the canvas: it is already in sight."
   {::mf/private true}
-  [{:keys [mark zoom is-active children]}]
+  [{:keys [mark zoom is-active]}]
   (let [{:keys [label status rect]} mark
         mark-key (:key mark)
         usage?   (= :usage status)
@@ -78,70 +76,7 @@
                          :is-active is-active
                          ;; a layer that only uses the change is no row
                          ;; of the list
-                         :on-click (when-not usage? on-click)}
-     children]))
-
-;; --- The choice of a conflict
-
-(def ^:private popover-width
-  "The width of the popover in pixels, as its stylesheet sets it: the
-  side it opens on is decided from it."
-  240)
-
-(mf/defc conflict-popover*
-  "The choice of the conflict chosen, beside its layer: one property at a
-  time for a conflict that splits by property, the two texts for a text
-  conflict, the two versions otherwise. It opens after the layer, or
-  before it when the canvas has no room left there."
-  {::mf/private true}
-  [{:keys [comparison rect vbox vport zoom is-review can-preview]}]
-  (let [{:keys [item res attr branch]} comparison
-        attr      (brc/pending-attr item res attr)
-        text?     (and (= attr :content) (brc/text-conflict? item))
-        branch-nm (:name branch)
-        room      (- (:width vport)
-                     (* (- (+ (:x rect) (:width rect)) (:x vbox)) zoom))
-        before?   (< room (+ popover-width 16))
-        on-pick   (mf/use-fn (mf/deps comparison) #(cc/pick-attr comparison %1 %2))
-        on-choose (mf/use-fn (mf/deps comparison) #(cc/choose-side comparison %))
-        on-preview (mf/use-fn #(st/emit! (dwcp/set-preview %)))]
-    [:div {:class (stl/css-case :popover true :is-before before?)
-           :role "dialog"
-           :aria-label (tr "workspace.branches.status.conflict")
-           ;; the canvas under it must not take its clicks
-           :on-pointer-down dom/stop-propagation
-           :on-click dom/stop-propagation}
-     [:> heading* {:level 3 :typography t/body-small :class (stl/css :popover-title)}
-      (if (some? attr)
-        (brc/attr-label attr)
-        (:label item))]
-     [:> text* {:as "p" :typography t/body-small :class (stl/css :popover-text)}
-      (cond
-        text?        (tr "workspace.compare.popover.text")
-        (some? attr) (tr "workspace.compare.popover.attr")
-        :else        (tr "workspace.branches.resolve.intro-whole"))]
-     (cond
-       text?
-       [:> brd/text-options* {:conflict item :res res
-                              :branch-name branch-nm :is-review is-review
-                              :on-pick on-pick
-                              :on-preview on-preview}]
-
-       (some? attr)
-       [:> brd/attr-options* {:conflict item :res res :attr attr
-                              :branch-name branch-nm :is-review is-review
-                              :on-pick on-pick
-                              :on-preview on-preview}]
-
-       :else
-       [:> brd/whole-options* {:conflict item :res res
-                               :branch-name branch-nm :is-review is-review
-                               :on-choose on-choose
-                               :on-preview on-preview}])
-     [:> text* {:as "p" :typography t/body-small :class (stl/css :popover-text)}
-      (cond
-        can-preview (tr "workspace.compare.popover.hover")
-        :else       (tr "workspace.compare.popover.applies-branch"))]]))
+                         :on-click (when-not usage? on-click)}]))
 
 ;; --- The mode on the canvas
 
@@ -251,10 +186,9 @@
   [{:keys [vbox vport zoom page-id show-rulers hover-ids]}]
   (let [comparison (cc/use-comparison)
         objects    (mf/deref refs/workspace-page-objects)
-        review?    (some? (mf/deref refs/branch-review-preview))
 
         {:keys [mode phase status incoming selected hovered item rows model
-                conflicts excluded resolutions data res attr]} comparison
+                conflicts excluded resolutions data]} comparison
         resolving? (= phase :resolve)
         hidden?    (:hidden mode)
         loaded?    (= status :loaded)
@@ -282,8 +216,7 @@
         ;; from what it reads alone: the comparison is put together on
         ;; every render, and each projection is drawn again by the render
         projection (mf/with-memo [wasm? objects page-id phase incoming model conflicts
-                                  resolutions excluded item res attr
-                                  hidden? (:preview mode) (:peek mode) (:other-changes mode)]
+                                  resolutions excluded hidden? (:peek mode) (:other-changes mode)]
                      (when wasm?
                        (cc/canvas-objects comparison objects page-id)))
         live       objects
@@ -373,15 +306,7 @@
           [:> mark* {:key (:key mark)
                      :mark mark
                      :zoom zoom
-                     :is-active active?}
-           (when (and active? resolving? (some? item))
-             [:> conflict-popover* {:comparison comparison
-                                    :rect (:rect mark)
-                                    :vbox vbox
-                                    :vport vport
-                                    :zoom zoom
-                                    :is-review review?
-                                    :can-preview wasm?}])])])
+                     :is-active active?}])])
      ;; main beside the branch, over the first half of the canvas
      (when side?
        [:> side-view* {:comparison comparison

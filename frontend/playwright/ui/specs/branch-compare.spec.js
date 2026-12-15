@@ -235,7 +235,7 @@ test("conflicts are decided in the sidebar and apply to the branch", async ({
 
   // a property: the value of a side keeps that side. The list opens on
   // its first conflict; a click on its row would let it go
-  await detail(page).getByRole("button", { name: "#ff0000" }).click();
+  await detail(page).getByRole("radio", { name: "#ff0000" }).click();
   await expect(banner(page).getByText("1 of 3 decided")).toBeVisible();
 
   // a text: one whole text is kept

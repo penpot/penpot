@@ -7,7 +7,7 @@
 (ns app.main.ui.workspace.compare.common
   "What every panel of the compare mode reads and does: the comparison
   as the store has it, and the actions the list, the navigator, the
-  banner and the popover share."
+  and the banner share."
   (:require
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
@@ -134,13 +134,12 @@
   canvas shows what the action on offer leaves:
 
     - listing main's changes, the branch with the ones kept brought in;
-    - resolving, the choices made so far on top of that, with the side
-      the pointer tries out (`:preview`) as if it were chosen;
+    - resolving, the choices made so far on top of that;
     - while peeking (`:peek`), main in place of the branch.
 
   Returns `{:kind :objects}` with `:kind` one of `:update`, `:result` or
   `:main`, or nil when the canvas shows the branch as it is."
-  [{:keys [mode phase incoming model conflicts resolutions excluded item res attr]} objects page-id]
+  [{:keys [mode phase incoming model conflicts resolutions excluded]} objects page-id]
   (let [on-page?  #(= page-id (:page-id %))
         incoming* (fn [objects]
                     (brs/side-objects objects
@@ -155,17 +154,10 @@
           nil
 
           (= phase :resolve)
-          (let [side (:preview mode)
-                res* (cond-> resolutions
-                       (and (some? side) (some? item))
-                       (assoc (:id item)
-                              (if-let [attr (brc/pending-attr item res attr)]
-                                (brc/choose-attr item res attr side)
-                                side)))]
-            {:kind :result
-             :objects (brs/resolved-objects (cond-> objects incoming incoming*)
-                                            (filterv on-page? (:conflicts conflicts))
-                                            res*)})
+          {:kind :result
+           :objects (brs/resolved-objects (cond-> objects incoming incoming*)
+                                          (filterv on-page? (:conflicts conflicts))
+                                          resolutions)}
 
           incoming
           {:kind :update :objects (incoming* objects)}
@@ -300,17 +292,6 @@
   (when (some? item)
     (st/emit! (dwb/set-conflict-resolution (:id item) side))))
 
-(defn clear-choice
-  "Forget the choice made for the conflict chosen: it asks again, with
-  the edits one side made alone filled in as at the start."
-  [{:keys [item]}]
-  (when (some? item)
-    (st/emit! (dwb/clear-conflict-resolution (:id item))
-              (dwb/set-conflict-resolutions
-               (if (brc/per-attr? item)
-                 {(:id item) (brc/prefill-resolution item)}
-                 {})))))
-
 (defn keep-all
   "Keep `side` for every conflict; the edits one side made alone stay
   with the side that made them."
@@ -348,18 +329,6 @@
   the conflict chosen, or the next conflict that waits for one."
   [comparison]
   (go-to-target (pending-target comparison)))
-
-(defn keep-side
-  "Keep `side` for the property in turn of the conflict chosen, or for
-  the whole conflict when it does not split by property, and go to the
-  next thing to decide."
-  [{:keys [item res attr] :as comparison} side]
-  (when (some? item)
-    (let [target (pending-target comparison)]
-      (if-let [attr (brc/pending-attr item res attr)]
-        (pick-attr comparison attr side)
-        (choose-side comparison side))
-      (go-to-target target))))
 
 ;; --- The bar at the bottom of the canvas
 

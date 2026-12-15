@@ -40,15 +40,6 @@
   @include text-ellipsis;
 }
 
-.notice {
-  flex-shrink: 0;
-}
-
-.notice-title {
-  // TODO: 600 is not a weight of the DS typographies.
-  font-weight: 600;
-}
-
 .value-chip {
   --value-chip-border-color: var(--color-foreground-primary);
 
@@ -80,34 +71,149 @@
   border-radius: $br-4;
 }
 
-.steps {
-  flex-shrink: 0;
+// --- Blocks
+
+// a block under a line, as the design tab draws its sections
+.block {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-m);
+  gap: var(--sp-xs);
+  padding-block-start: var(--sp-xs);
+  border-block-start: $b-1 solid var(--color-background-quaternary);
 }
 
-.steps-row {
+.block-head {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-s);
+  min-block-size: $sz-32;
+}
+
+.block-title {
+  color: var(--color-foreground-secondary);
+
+  // the block that asks for something
+  &.is-strong {
+    color: var(--color-foreground-primary);
+  }
+}
+
+.block-total {
+  color: var(--color-foreground-secondary);
+}
+
+// one property: its name, then its values
+.prop-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+  min-block-size: $sz-32;
+}
+
+.prop-name {
+  @include text-ellipsis;
+
+  flex-shrink: 0;
+  inline-size: px2rem(72);
+  color: var(--color-foreground-secondary);
+}
+
+.prop-values {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: var(--sp-xs);
   min-inline-size: 0;
 }
 
-.steps-name {
+// who gave the value that merges
+.prop-from {
   @include text-ellipsis;
 
+  flex-shrink: 0;
+  inline-size: $sz-64;
   color: var(--color-foreground-secondary);
+  text-align: end;
 }
 
-.steps-values {
+// a value in the box of a design tab input
+.field {
   display: flex;
+  flex: 1;
   align-items: center;
-  gap: var(--sp-s);
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+  block-size: $sz-28;
+  padding-inline: var(--sp-s);
+  border-radius: $br-8;
+  background-color: var(--color-background-tertiary);
+  color: var(--color-foreground-primary);
+
+  &.is-old {
+    color: var(--color-foreground-secondary);
+  }
+}
+
+.value-text {
+  @include text-ellipsis;
+
   min-inline-size: 0;
 }
 
-.steps-arrow {
+.swatch {
+  flex-shrink: 0;
+  inline-size: $sz-12;
+  block-size: $sz-12;
+  border-radius: $br-4;
+}
+
+.step-arrow {
   flex-shrink: 0;
   color: var(--color-foreground-secondary);
+}
+
+.side-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+  color: var(--color-foreground-secondary);
+
+  &.is-branch {
+    color: var(--color-accent-primary);
+  }
+
+  &.is-review {
+    color: var(--color-accent-info);
+  }
+}
+
+.side-icon {
+  flex-shrink: 0;
+}
+
+.side-label {
+  @include text-ellipsis;
+}
+
+// a risk as one line, the icon in the warning colour
+.warning-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-xs);
+  margin: 0;
+}
+
+.warning-icon {
+  flex-shrink: 0;
+  color: var(--color-accent-warning);
+}
+
+.warning-text {
+  color: var(--color-foreground-primary);
+}
+
+.warning-title {
+  font-weight: 500;
 }

@@ -7821,10 +7821,6 @@ msgstr "Mantiene su modificación de %s, hecha en la rama"
 msgid "workspace.branches.compare.copies.keeps-main"
 msgstr "Mantiene su modificación de %s, hecha en main"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
-msgid "workspace.branches.compare.copies.open-note"
-msgstr "Tu elección solo decide %s. La regla de copias decide el resto."
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.copies.reason.follows-component"
 msgstr "sigue al componente"
@@ -7930,12 +7926,6 @@ msgid "workspace.branches.resolve.tag.conflicts"
 msgid_plural "workspace.branches.resolve.tag.conflicts"
 msgstr[0] "1 conflicto"
 msgstr[1] "%s conflictos"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:299
-msgid "workspace.branches.resolve.tag.independent"
-msgid_plural "workspace.branches.resolve.tag.independent"
-msgstr[0] "1 edición independiente"
-msgstr[1] "%s ediciones independientes"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:631
 msgid "workspace.branches.compare.action.merge"
@@ -8215,14 +8205,6 @@ msgstr "Páginas"
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.empty-page"
 msgstr "Página vacía"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
-msgid "workspace.branches.resolve.drops.main-short"
-msgstr "%s de main:"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
-msgid "workspace.branches.resolve.drops.branch-short"
-msgstr "%s de la rama:"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.left-out-lost"
@@ -11828,10 +11810,6 @@ msgstr "Si quieres aumentar este límite, contáctanos en [support@penpot.app](%
 msgid "workspace.versions.warning.text"
 msgstr "Los autoguardados duran %s días."
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:361
-msgid "workspace.branches.resolve.change-choice"
-msgstr "Cambiar la elección"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:241
 msgid "workspace.branches.resolve.copy-dropped"
 msgstr "Copiar el texto descartado"
@@ -11844,31 +11822,9 @@ msgstr "Decidido"
 msgid "workspace.branches.resolve.deletes-it"
 msgstr "Esta versión lo elimina"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:358
-msgid "workspace.branches.resolve.drops.none"
-msgstr "No se descarta nada: se conservan todas las ediciones."
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:232
 msgid "workspace.branches.resolve.drops-paragraphs"
 msgstr "Descarta %s del otro lado"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:349
-msgid "workspace.branches.resolve.drops.title"
-msgstr "Lo que descarta esta elección"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:305
-msgid "workspace.branches.resolve.intro-attrs"
-msgstr ""
-"Main y esta rama editaron esto. Solo las propiedades marcadas como Conflicto "
-"necesitan una elección; las demás cambiaron en un solo lado, así que ya están "
-"rellenas."
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:304
-msgid "workspace.branches.resolve.intro-text"
-msgstr ""
-"Main y esta rama editaron este texto. Penpot conserva un texto entero, así "
-"que si cada lado cambió un párrafo distinto, cualquier elección descarta una "
-"de esas ediciones."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:306
 msgid "workspace.branches.resolve.intro-whole"
@@ -11924,10 +11880,6 @@ msgstr "Se pierde trabajo"
 msgid "workspace.branches.resolve.tag.conflict"
 msgstr "Conflicto"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:154
-msgid "workspace.branches.resolve.tag.your-choice"
-msgstr "Tu elección"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs:141
 msgid "workspace.branches.compare.attr.fill"
 msgstr "Relleno"
@@ -11951,11 +11903,6 @@ msgstr "Texto"
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs:259
 msgid "workspace.branches.compare.category.layout"
 msgstr "Layout"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:342
-msgid "workspace.branches.compare.decision.body"
-msgstr ""
-"Main y esta rama lo editaron. Elige qué versión mantener antes de fusionar."
 
 #: src/app/main/ui/workspace/left_header.cljs:177
 msgid "workspace.branch-review.header-label"
@@ -12857,13 +12804,57 @@ msgstr "Decididos (%s)"
 msgid "workspace.branches.resolve.group.pending"
 msgstr "Necesitan una decisión (%s)"
 
-msgid "workspace.branches.resolve.paragraphs"
-msgid_plural "workspace.branches.resolve.paragraphs"
-msgstr[0] "1 párrafo"
-msgstr[1] "%s párrafos"
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.action.include"
+msgstr "Incluir"
 
-msgid "workspace.branches.resolve.tag.from"
-msgstr "De %s"
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.action.leave-out"
+msgstr "Dejar fuera"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.action.resolve"
+msgstr "Resolver"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.from.copy-rule"
+msgstr "regla de copias"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.section.changed"
+msgstr "Cambios"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.section.in-conflict"
+msgstr "En conflicto"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.section.merges"
+msgstr "Se fusiona tal cual"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.compare.section.needs-choice"
+msgstr "Necesita tu elección"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
+msgid "workspace.compare.fact.lands-in"
+msgstr "Entra en"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
+msgid "workspace.compare.fact.was-in"
+msgstr "Estaba en"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
+msgid "workspace.compare.section.copies"
+msgstr "Copias"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
+msgid "workspace.compare.section.layer"
+msgstr "Capa"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
+msgid "workspace.compare.section.page"
+msgstr "Página"
 
 msgid "workspace.compare.action.edit-layer"
 msgstr "Editar capa"
@@ -12981,20 +12972,6 @@ msgstr "Revisar el primer cambio"
 msgid "workspace.compare.navigator.review-first-conflict"
 msgstr "Revisar el primer conflicto"
 
-#: src/app/main/ui/workspace/compare/detail.cljs
-msgid "workspace.compare.verdict.keep-branch"
-msgstr "Mantener rama"
-
-#: src/app/main/ui/workspace/compare/detail.cljs
-msgid "workspace.compare.verdict.keep-main"
-msgstr "Mantener main"
-
-msgid "workspace.compare.popover.attr"
-msgstr "Main y la rama lo cambiaron. Elige cuál conservar."
-
-msgid "workspace.compare.popover.text"
-msgstr "Main y la rama cambiaron este texto. Elige cuál conservar."
-
 msgid "workspace.compare.tab-count"
 msgstr "%s (%s)"
 
@@ -13030,13 +13007,6 @@ msgstr "Vista previa - el resultado de tus elecciones"
 
 msgid "workspace.compare.canvas.update"
 msgstr "Vista previa - %s tras la actualización"
-
-#: src/app/main/ui/workspace/compare/overlays.cljs
-msgid "workspace.compare.popover.applies-branch"
-msgstr "Nada cambia hasta que apliques tus elecciones a la rama."
-
-msgid "workspace.compare.popover.hover"
-msgstr "Al pasar por una opción se previsualiza en el lienzo."
 
 msgid "workspace.compare.side.aligned"
 msgstr "Main está desplazado %s, %s para alinear el cambio"

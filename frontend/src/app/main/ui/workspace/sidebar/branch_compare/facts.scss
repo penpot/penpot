@@ -6,44 +6,13 @@
 
 @use "ds/_borders.scss" as *;
 @use "ds/_sizes.scss" as *;
+@use "ds/_utils.scss" as *;
 @use "ds/mixins.scss" as *;
-@use "ds/typography.scss" as *;
 
-.facts {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-m);
-}
-
-// the label over its value: the sidebar is too narrow for two columns
-.fact {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xxs);
-  min-inline-size: 0;
-}
-
-.fact-label {
+// a sentence about the entry, quieter than its values
+.note {
+  margin: 0;
   color: var(--color-foreground-secondary);
-}
-
-.fact-value {
-  @include use-typography("body-small");
-
-  color: var(--color-foreground-primary);
-  overflow-wrap: anywhere;
-}
-
-.section {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-s);
-}
-
-.section-title {
-  color: var(--color-foreground-primary);
 }
 
 .copy-list {
@@ -92,13 +61,14 @@
   color: var(--color-foreground-secondary);
 }
 
-.settled-value {
+// a property the copy rule decided, with why under its side
+.ruled {
   display: flex;
-  align-items: center;
-  gap: var(--sp-s);
+  flex-direction: column;
 }
 
-.copy-via {
-  padding-inline-start: calc(var(--sp-xs) + $sz-16);
+.ruled-reason {
+  margin: 0;
+  padding-inline-start: calc(px2rem(72) + var(--sp-s));
   color: var(--color-foreground-secondary);
 }

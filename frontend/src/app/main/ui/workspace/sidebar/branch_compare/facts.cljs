@@ -17,7 +17,6 @@
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
-   [app.main.ui.ds.product.tag :refer [tag*]]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.sidebar.branch-compare.layout :as brl]
    [app.main.ui.workspace.sidebar.branch-compare.sides :as brs]
@@ -37,22 +36,12 @@
             (dm/str " " (tr "workspace.branches.compare.summary.more"
                             (i18n/c (- (count names) max-names)))))))
 
-(mf/defc fact-list*
-  "Label and value rows, one per fact."
+(mf/defc text-row*
+  "A property row with one value in words."
   {::mf/private true}
-  [{:keys [rows]}]
-  [:div {:class (stl/css :facts)}
-   ;; keyed by place: a label may repeat (a layout row per board)
-   (for [[idx [label value]] (map-indexed vector (remove nil? rows))]
-     [:div {:class (stl/css :fact) :key idx}
-      [:> text* {:as "span" :typography t/body-small :class (stl/css :fact-label)} label]
-      [:div {:class (stl/css :fact-value)} value]])])
-
-(mf/defc section-title*
-  {::mf/private true}
-  [{:keys [children]}]
-  [:> text* {:as "span" :typography t/body-small :class (stl/css :section-title)}
-   children])
+  [{:keys [label value]}]
+  [:> brl/prop-row* {:label label}
+   [:> brl/field* {:label value}]])
 
 ;; --- Pages
 
@@ -63,33 +52,36 @@
   (let [page     (get-in data [:pages-index (:id item)])
         deleted? (= :deleted (:status item))
         {:keys [boards layers]} (when page (brc/page-contents page))
-        names    (map :name boards)]
+        names    (map :name boards)
+        n-boards (tr "workspace.branches.compare.facts.boards" (i18n/c (count boards)))
+        n-layers (tr "workspace.branches.compare.facts.layers" (i18n/c layers))]
     (when page
-      [:*
-       [:> fact-list*
-        {:rows [[(tr "workspace.branches.compare.facts.contents")
-                 (if (zero? layers)
-                   (tr "workspace.branches.compare.facts.empty-page")
-                   (dm/str (tr "workspace.branches.compare.facts.boards" (i18n/c (count boards)))
-                           " - "
-                           (tr "workspace.branches.compare.facts.layers" (i18n/c layers))))]
-                (when (seq names)
-                  [(tr "workspace.branches.compare.facts.board-names")
-                   (names-line names)])]}]
+      [:> brl/block* {:title (tr "workspace.compare.section.page")}
+       [:> text-row* {:label (tr "workspace.branches.compare.facts.contents")
+                      :value (if (zero? layers)
+                               (tr "workspace.branches.compare.facts.empty-page")
+                               (dm/str n-boards " - " n-layers))}]
+       (when (seq names)
+         [:> text-row* {:label (tr "workspace.branches.compare.facts.board-names")
+                        :value (names-line names)}])
        (when (and deleted? (pos? layers))
-         [:> brl/notice* {:level :warning
-                          :title (tr "workspace.branches.compare.facts.page-goes")}
-          (let [boards (tr "workspace.branches.compare.facts.boards" (i18n/c (count boards)))
-                layers (tr "workspace.branches.compare.facts.layers" (i18n/c layers))]
-            (if incoming
-              (tr "workspace.branches.compare.facts.page-goes-update" boards layers)
-              (tr "workspace.branches.compare.facts.page-goes-merge" boards layers)))])])))
+         [:> brl/warning-line* {:title (tr "workspace.branches.compare.facts.page-goes")}
+          (if incoming
+            (tr "workspace.branches.compare.facts.page-goes-update" n-boards n-layers)
+            (tr "workspace.branches.compare.facts.page-goes-merge" n-boards n-layers))])])))
 
 ;; --- Layers
 
+(defn- pair
+  [a b]
+  (mf/html
+   [:> brl/values* {}
+    [:> brl/field* {:label (brc/display-val a)}]
+    [:> brl/field* {:label (brc/display-val b)}]]))
+
 (defn- shape-rows
-  "The facts that say what a layer is: its type, size, place, fill, text
-  and the component it copies."
+  "The rows that say what a layer is: its type, size, place, fill, text
+  and the component it copies, each `[label value]`."
   [shape data type-label]
   (let [{:keys [width height x y fills content component-id]} shape
         fill      (some :fill-color fills)
@@ -98,25 +90,26 @@
                     (get-in data [:components component-id :name]))]
     (cond-> []
       type-label
-      (conj [(tr "workspace.branches.compare.facts.type") type-label])
+      (conj [(tr "workspace.branches.compare.facts.type")
+             (mf/html [:> brl/field* {:label type-label}])])
 
       (and (number? width) (number? height))
-      (conj [(tr "workspace.branches.compare.facts.size")
-             (dm/str (brc/display-val width) " × " (brc/display-val height))])
+      (conj [(tr "workspace.branches.compare.facts.size") (pair width height)])
 
       (and (number? x) (number? y))
-      (conj [(tr "workspace.branches.compare.facts.position")
-             (dm/str (brc/display-val x) ", " (brc/display-val y))])
+      (conj [(tr "workspace.branches.compare.facts.position") (pair x y)])
 
       fill
       (conj [(tr "workspace.branches.compare.attr.fill")
-             (mf/html [:> brl/value-chip* {:value fill}])])
+             (mf/html [:> brl/field* {:value fill}])])
 
       text
-      (conj [(tr "workspace.branches.compare.attr.text") (brc/display-val text)])
+      (conj [(tr "workspace.branches.compare.attr.text")
+             (mf/html [:> brl/field* {:label (brc/display-val text)}])])
 
       component
-      (conj [(tr "workspace.branches.compare.attr.component") component]))))
+      (conj [(tr "workspace.branches.compare.attr.component")
+             (mf/html [:> brl/field* {:label component}])]))))
 
 ;; --- What goes with a layer
 
@@ -124,15 +117,16 @@
   [[w h]]
   (dm/str (brc/display-val w) " × " (brc/display-val h)))
 
-(defn- layout-row
-  "A board with a layout around the layer: how it resizes, or how many
-  of its other layers move."
-  [{:keys [name layout from to moved]}]
-  [(tr "workspace.branches.compare.category.layout")
-   (dm/str name " (" (if (= :grid layout) (tr "labels.grid-layout") (tr "labels.flex-layout")) ") - "
-           (if moved
-             (tr "workspace.branches.compare.effects.moved" (i18n/c moved))
-             (dm/str (size-line from) " → " (size-line to))))])
+(mf/defc layout-row*
+  "A board with a layout around the layer, by its name: how it resizes,
+  or how many of its other layers move."
+  {::mf/private true}
+  [{:keys [layout]}]
+  (let [{:keys [name from to moved]} layout]
+    [:> brl/prop-row* {:label name}
+     (if moved
+       [:> brl/field* {:label (tr "workspace.branches.compare.effects.moved" (i18n/c moved))}]
+       [:> brl/step* {:before (size-line from) :after (size-line to)}])]))
 
 (mf/defc effects*
   "What else changes with an added or deleted layer (`brc/shape-effects`):
@@ -145,29 +139,26 @@
         (mf/with-memo [item items objects inner incoming]
           (brc/shape-effects item items objects inner incoming))
         names    (mapv :label inner)
-        deleted? (= :deleted (:status item))
-        rows     (cond-> (mapv layout-row layouts)
-                   (seq names)
-                   (conj [(tr "workspace.branches.compare.facts.contents") (names-line names)]))]
-    (when (or (seq interactions) (seq flows) (seq rows))
-      [:div {:class (stl/css :section)}
-       [:> section-title* {}
-        (if deleted?
-          (tr "workspace.branches.compare.effects.title-deleted")
-          (tr "workspace.branches.compare.effects.title-added"))]
+        deleted? (= :deleted (:status item))]
+    (when (or (seq interactions) (seq flows) (seq layouts) (seq names))
+      [:> brl/block* {:title (if deleted?
+                               (tr "workspace.branches.compare.effects.title-deleted")
+                               (tr "workspace.branches.compare.effects.title-added"))}
        (when (seq interactions)
-         [:> brl/notice* {:level :warning
-                          :title (tr "workspace.branches.compare.effects.interactions"
-                                     (i18n/c (reduce + (map :count interactions))))}
+         [:> brl/warning-line* {:title (tr "workspace.branches.compare.effects.interactions"
+                                           (i18n/c (reduce + (map :count interactions))))}
           (tr "workspace.branches.compare.effects.interactions-from"
               (names-line (map :label interactions)))])
        (when (seq flows)
-         [:> brl/notice* {:level :warning
-                          :title (tr "workspace.branches.compare.effects.flows"
-                                     (i18n/c (count flows)))}
+         [:> brl/warning-line* {:title (tr "workspace.branches.compare.effects.flows"
+                                           (i18n/c (count flows)))}
           (names-line flows)])
-       (when (seq rows)
-         [:> fact-list* {:rows rows}])])))
+       ;; keyed by place: two boards may share a name
+       (for [[idx layout] (map-indexed vector layouts)]
+         [:> layout-row* {:key idx :layout layout}])
+       (when (seq names)
+         [:> text-row* {:label (tr "workspace.branches.compare.facts.contents")
+                        :value (names-line names)}])])))
 
 (mf/defc shape-facts*
   "A new or deleted layer: where it lands (or was), what it is and, for a
@@ -193,18 +184,18 @@
                    (count (brc/usages data {:kind :component :id (:component-id shape)})))]
     (when shape
       [:*
-       [:> fact-list*
-        {:rows (into [[(if deleted?
-                         (tr "workspace.branches.compare.facts.where-was")
-                         (tr "workspace.branches.compare.facts.where-lands"))
-                       (str/join " › " (cons page (brc/shape-path objects (:id item))))]]
-                     (shape-rows shape data type-lbl))}]
-       (when (and copies (pos? copies))
-         [:> brl/notice* {:level :warning
-                          :title (tr "workspace.branches.compare.facts.copies-orphaned-title")}
-          (if incoming
-            (tr "workspace.branches.compare.facts.copies-orphaned-update" (i18n/c copies))
-            (tr "workspace.branches.compare.facts.copies-orphaned-merge" (i18n/c copies)))])
+       [:> brl/block* {:title (tr "workspace.compare.section.layer")}
+        [:> text-row* {:label (if deleted?
+                                (tr "workspace.compare.fact.was-in")
+                                (tr "workspace.compare.fact.lands-in"))
+                       :value (str/join " › " (cons page (brc/shape-path objects (:id item))))}]
+        (for [[label value] (shape-rows shape data type-lbl)]
+          [:> brl/prop-row* {:key label :label label} value])
+        (when (and copies (pos? copies))
+          [:> brl/warning-line* {:title (tr "workspace.branches.compare.facts.copies-orphaned-title")}
+           (if incoming
+             (tr "workspace.branches.compare.facts.copies-orphaned-update" (i18n/c copies))
+             (tr "workspace.branches.compare.facts.copies-orphaned-merge" (i18n/c copies)))])]
        [:> effects* {:item item :items items :objects objects
                      :inner inner :incoming incoming}]])))
 
@@ -219,25 +210,23 @@
         deleted? (= :deleted (:status item))
         kind     (:kind item)]
     (when (some? n)
-      (cond
-        (and deleted? (pos? n))
-        [:> brl/notice* {:level :warning
-                         :title (tr "workspace.branches.compare.facts.used-title" (i18n/c n))}
-         (if (= kind :component)
-           (tr "workspace.branches.compare.facts.deleted-component-used" (i18n/c n))
-           (tr "workspace.branches.compare.facts.deleted-used" (i18n/c n)))]
+      [:> brl/block* {:title (tr "workspace.branches.compare.facts.used-by")}
+       (cond
+         (and deleted? (pos? n))
+         [:> brl/warning-line* {:title (tr "workspace.branches.compare.facts.used-title" (i18n/c n))}
+          (if (= kind :component)
+            (tr "workspace.branches.compare.facts.deleted-component-used" (i18n/c n))
+            (tr "workspace.branches.compare.facts.deleted-used" (i18n/c n)))]
 
-        deleted?
-        [:> brl/notice* {:level :success
-                         :title (tr "workspace.branches.compare.facts.unused-title")}
-         (tr "workspace.branches.compare.facts.deleted-unused")]
+         deleted?
+         [:> text* {:as "p" :typography t/body-small :class (stl/css :note)}
+          (tr "workspace.branches.compare.facts.deleted-unused")]
 
-        :else
-        [:> fact-list*
-         {:rows [[(tr "workspace.branches.compare.facts.used-by")
-                  (if (= kind :component)
-                    (tr "workspace.branches.compare.facts.copies" (i18n/c n))
-                    (tr "workspace.branches.compare.facts.layers" (i18n/c n)))]]}]))))
+         :else
+         [:> brl/values* {}
+          [:> brl/field* {:label (if (= kind :component)
+                                   (tr "workspace.branches.compare.facts.copies" (i18n/c n))
+                                   (tr "workspace.branches.compare.facts.layers" (i18n/c n)))}]])])))
 
 ;; --- Component copies
 
@@ -285,80 +274,65 @@
 
 (mf/defc copies-facts*
   "The copies of a component the integration changes (`entry`, one of the
-  summary's `copies`), folded under how many follow it: each with its
-  page and what it keeps of its own. An entry with `:via` changes only
-  through a copy its main holds of another changed component, which
-  the head line names."
+  summary's `copies`), in a block folded under how many there are: how
+  many follow it and keep something of their own, then each with its
+  page and what it keeps. An entry with `:via` changes only through a
+  copy its main holds of another changed component, which a line
+  names."
   [{:keys [entry copies data]}]
   (let [open*     (mf/use-state false)
-        open?     (deref open*)
         on-toggle (mf/use-fn #(swap! open* not))
         via       (:via entry)
         own       (:copies entry)
         n         (count own)
         keeping   (count (filter keeps-own? own))]
     (when (pos? n)
-      [:div {:class (stl/css :section)}
-       [:> brl/group-head*
-        {:label (cond-> (tr "workspace.branches.compare.copies.follow" (i18n/c n))
-                  (pos? keeping)
-                  (dm/str " - " (tr "workspace.branches.compare.copies.keeping" (i18n/c keeping))))
-         :is-open open?
-         :on-toggle on-toggle}]
+      [:> brl/block* {:title (tr "workspace.compare.section.copies")
+                      :total n
+                      :is-open @open*
+                      :on-toggle on-toggle}
+       [:> text* {:as "p" :typography t/body-small :class (stl/css :note)}
+        (cond-> (tr "workspace.branches.compare.copies.follow" (i18n/c n))
+          (pos? keeping)
+          (dm/str " - " (tr "workspace.branches.compare.copies.keeping" (i18n/c keeping))))]
        (when via
-         [:> text* {:as "p" :typography t/body-small :class (stl/css :copy-via)}
+         [:> text* {:as "p" :typography t/body-small :class (stl/css :note)}
           (tr "workspace.branches.compare.copies.via"
               (:component-name entry) (component-name copies data via))])
-       (when open?
-         [:div {:class (stl/css :copy-list)}
-          (for [copy own]
-            [:div {:class (stl/css :copy) :key (str (:id copy))}
-             [:div {:class (stl/css :copy-head)}
-              [:> i/icon* {:icon-id i/component-copy :size "s" :class (stl/css :copy-icon)}]
-              [:> text* {:as "span" :typography t/body-small :class (stl/css :copy-name)}
-               (:label copy)]
-              [:> text* {:as "span" :typography t/body-small :class (stl/css :copy-page)}
-               (or (get-in data [:pages-index (:page-id copy) :name])
-                   (tr "workspace.branches.compare.unknown-page"))]]
-             (for [[idx line] (map-indexed vector (copy-lines copy))]
-               [:> text* {:key idx :as "span" :typography t/body-small
-                          :class (stl/css :copy-line)}
-                line])])])])))
-
-(mf/defc copies-affected*
-  "On a conflict about a component's main: how many copies the choice
-  also decides, since they follow the main the merge keeps."
-  [{:keys [n]}]
-  (when (pos? n)
-    [:> brl/notice* {:level :info}
-     (tr "workspace.branches.compare.copies.affected" (i18n/c n))]))
+       [:div {:class (stl/css :copy-list)}
+        (for [copy own]
+          [:div {:class (stl/css :copy) :key (str (:id copy))}
+           [:div {:class (stl/css :copy-head)}
+            [:> i/icon* {:icon-id i/component-copy :size "s" :class (stl/css :copy-icon)}]
+            [:> text* {:as "span" :typography t/body-small :class (stl/css :copy-name)}
+             (:label copy)]
+            [:> text* {:as "span" :typography t/body-small :class (stl/css :copy-page)}
+             (or (get-in data [:pages-index (:page-id copy) :name])
+                 (tr "workspace.branches.compare.unknown-page"))]]
+           (for [[idx line] (map-indexed vector (copy-lines copy))]
+             [:> text* {:key idx :as "span" :typography t/body-small
+                        :class (stl/css :copy-line)}
+              line])])]])))
 
 (mf/defc settled-facts*
   "What the copy rule decided on a copy (`settled`, the entry's
-  `:settled`): each property and token slot with the side it takes and
-  why. On a conflict (`is-conflict`), a note says the user's choice
-  decides only the open ones; on an entry the rule settled entirely,
-  that there is nothing to choose. Nothing shows when the rule decided
-  nothing: the conflict is then an ordinary one."
-  [{:keys [settled is-conflict is-settled]}]
-  (let [rows (brc/settled-rows settled)
-        open (brc/settled-open settled)]
+  `:settled`): each property and token slot with the side it takes
+  and why. On an entry the rule settled entirely, a line says there is
+  nothing to choose. Nothing shows when the rule decided nothing. A
+  conflict lists what the rule decided with what merges as it is
+  (`brc/merged-rows`)."
+  [{:keys [settled is-settled]}]
+  (let [rows (brc/settled-rows settled)]
     (when (seq rows)
-      [:div {:class (stl/css :section)}
-       [:> section-title* {}
-        (tr "workspace.branches.compare.copies.settled-title")]
+      [:> brl/block* {:title (tr "workspace.branches.compare.copies.settled-title")
+                      :total (count rows)}
        (when is-settled
-         [:> brl/notice* {:level :info}
+         [:> text* {:as "p" :typography t/body-small :class (stl/css :note)}
           (tr "workspace.branches.compare.copies.settled-notice")])
-       [:> fact-list*
-        {:rows (mapv (fn [{:keys [label side reason]}]
-                       [label
-                        (mf/html
-                         [:span {:class (stl/css :settled-value)}
-                          [:> tag* {:tone (if (= side :source) "purple" "accent")}
-                           (brc/side-label side)]
-                          [:span (brc/reason-label reason)]])])
-                     rows)}]
-       (when (and is-conflict (seq open))
-         [:> brl/notice* {:level :info}
-          (tr "workspace.branches.compare.copies.open-note" (lower-list open))])])))
+       (for [[idx {:keys [label side reason]}] (map-indexed vector rows)]
+         [:div {:key idx :class (stl/css :ruled)}
+          [:> brl/prop-row* {:label label}
+           [:> brl/field* {}
+            [:> brl/side-name* {:side side}]]]
+          [:> text* {:as "p" :typography t/body-small :class (stl/css :ruled-reason)}
+           (brc/reason-label reason)]])])))

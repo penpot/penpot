@@ -65,6 +65,32 @@
   (t/is (= :branch (brc/choose-side (assoc card :changed-attrs {} :source nil) :branch))
         "an entity that cannot be split takes the whole side"))
 
+(t/deftest what-one-side-changed-alone-merges-as-it-is
+  (t/is (= [{:label (brc/attr-label :opacity) :value 0.5 :side :source :from :source}
+            {:label (brc/attr-label :width) :value 360 :side :branch :from :branch}]
+           (brc/merged-rows card))
+        "with the value of the side that made the edit, the conflict left out"))
+
+(t/deftest what-the-copy-rule-decided-merges-as-it-is
+  (let [copy (-> card
+                 (assoc-in [:branch :y] 216)
+                 (assoc :settled {:attrs {:y {:side :branch :reason :override-branch}
+                                          :width {:side :source :reason :follows-component}}
+                                  :token-slots {:fill {:side :source :reason :follows-component}}}))
+        rows (brc/merged-rows copy)]
+    (t/is (= [(brc/attr-label :opacity)
+              (brc/attr-label :width)
+              (brc/attr-label :y)
+              (brc/token-slot-label :fill)]
+             (map :label rows))
+          "a property the rule decided shows once, as the rule's")
+    (t/is (= [:source :rule :rule :rule] (map :from rows)))
+    (t/is (= [0.5 320 216 nil] (map :value rows))
+          "the value of the side the rule gave it to; none for a token slot")))
+
+(t/deftest a-conflict-that-cannot-split-merges-only-what-the-rule-decided
+  (t/is (= [] (brc/merged-rows (assoc card :changed-attrs {} :source nil)))))
+
 (t/deftest paragraphs-say-which-edits-a-side-keeps-and-drops
   (let [text   (fn [& ps]
                  {:type "root"

@@ -1117,13 +1117,42 @@
                    {:label (token-slot-label slot) :side side :reason reason}))
             (sort-by (comp name key) (:token-slots settled)))))
 
-(defn settled-open
-  "What the user still decides on a copy conflict with `settled`: the
-  open attrs, `:applied-tokens` aside, then the open token slots, in
-  words."
-  [settled]
-  (-> []
-      (into (comp (remove #{:applied-tokens}) (map attr-label))
-            (sort-by attr-label (:open-attrs settled)))
-      (into (map token-slot-label)
-            (sort-by name (:open-token-slots settled)))))
+(defn- side-value
+  "The value side `side` of `conflict` holds for `attr`: its changed
+  value, else the one of its version of the entity."
+  [conflict attr side]
+  (let [changed (get-in conflict [:changed-attrs attr])]
+    (if (contains? changed side)
+      (get changed side)
+      (get (get conflict side) attr))))
+
+(defn merged-rows
+  "What merges as it is with `conflict`, nothing to choose: the
+  properties one side changed alone with the value of that side, then
+  the properties and token slots the copy rule decided on a copy. Each
+  row is `{:label :value :side :from}`: `:from` is the side that made
+  the edit, or `:rule`; `:value` is nil for a token slot."
+  [conflict]
+  (let [settled (:settled conflict)
+        ruled   (:attrs settled)]
+    (-> []
+        (into (comp (filter #(contains? #{:source :branch} (:origin %)))
+                    (remove #(contains? ruled (:attr %)))
+                    (map (fn [{:keys [attr origin] :as row}]
+                           {:label (attr-label attr)
+                            :value (get row origin)
+                            :side  origin
+                            :from  origin})))
+              (when (per-attr? conflict) (conflict-attr-rows conflict)))
+        (into (map (fn [[attr {:keys [side]}]]
+                     {:label (attr-label attr)
+                      :value (side-value conflict attr side)
+                      :side  side
+                      :from  :rule}))
+              (sort-by (comp attr-label key) ruled))
+        (into (map (fn [[slot {:keys [side]}]]
+                     {:label (token-slot-label slot)
+                      :value nil
+                      :side  side
+                      :from  :rule}))
+              (sort-by (comp name key) (:token-slots settled))))))

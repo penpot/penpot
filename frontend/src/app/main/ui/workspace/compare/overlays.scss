@@ -4,7 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/_borders.scss" as *;
 @use "ds/_utils.scss" as *;
 
 .overlays {
@@ -17,37 +16,6 @@
 
 .marks {
   position: absolute;
-}
-
-// beside the layer in conflict, after it; before it (`is-before`) when
-// the canvas has no room left there. Its width is `popover-width`
-.popover {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: calc(100% + var(--sp-s));
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-s);
-  inline-size: px2rem(240);
-  padding: var(--sp-m);
-  border: $b-1 solid var(--color-accent-warning);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  pointer-events: auto;
-
-  &.is-before {
-    inset-inline: auto calc(100% + var(--sp-s));
-  }
-}
-
-.popover-title {
-  margin: 0;
-  color: var(--color-foreground-primary);
-}
-
-.popover-text {
-  margin: 0;
-  color: var(--color-foreground-secondary);
 }
 
 // what the canvas says of itself, under the toolbar at the top center

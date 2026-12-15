@@ -5,12 +5,14 @@
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
 @use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
+@use "ds/_utils.scss" as *;
 @use "ds/mixins.scss" as *;
 
 .detail {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-l);
+  gap: var(--sp-m);
   min-inline-size: 0;
 }
 
@@ -51,119 +53,109 @@
   gap: var(--sp-s);
 }
 
-// a block over the whole width of the sidebar, on the background the
-// inspect tab gives each of its blocks: it undoes the padding of the
-// panel around the detail (`compare/detail.scss`)
-.section {
-  margin-inline: calc(-1 * var(--sp-m));
-  padding: var(--sp-m);
+// --- Columns
 
-  // TODO: --low-emphasis-background is not a DS token: the inspect tab
-  // defines it per theme (`inspect/styles/style_box.scss`).
-  background-color: var(--low-emphasis-background);
-}
-
-// two blocks in a row read as one: the second one takes away the gap of
-// the detail (`.detail`) and keeps a little of its top padding, so the
-// two groups stay apart on the one background
-.section + .section {
-  margin-block-start: calc(-1 * var(--sp-l));
-  padding-block-start: var(--sp-s);
-}
-
-// what can be done about the change, one button over the other
-.stacked-actions {
+// whose each column of values is, over them
+.sides {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-s);
+  gap: var(--sp-xs);
+  padding-inline-start: calc(px2rem(72) + var(--sp-s));
 }
 
-// a full-width DS button does not center its label on its own
-.wide-action {
-  inline-size: 100%;
-  justify-content: center;
+.side-column {
+  flex: 1;
 }
 
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-s);
-}
+// --- A choice
 
-// --- Property table
-
-.attrs {
+.choice {
   display: flex;
   flex-direction: column;
   gap: var(--sp-xs);
 }
 
-.attr {
-  --attr-bg-color: transparent;
-  --attr-border-color: transparent;
-
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-  padding: var(--sp-s);
-  border: $b-1 solid var(--attr-border-color);
-  border-radius: $br-8;
-  background-color: var(--attr-bg-color);
-
-  &.is-conflicting {
-    --attr-bg-color: var(--color-background-warning);
-  }
-
-  &.is-selected {
-    --attr-border-color: var(--color-accent-warning);
-  }
-}
-
-.attr-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-s);
-}
-
-.attr-name {
+.choice-name {
   @include text-ellipsis;
 
   color: var(--color-foreground-secondary);
 }
 
-.attr-values {
+// the two sides of a choice, side by side in one control
+.segmented {
   display: flex;
-  flex-wrap: wrap;
+  gap: $b-2;
+  padding: $b-2;
+  border-radius: $br-8;
+  background-color: var(--color-background-secondary);
+}
+
+.segment {
+  --segment-bg-color: transparent;
+  --segment-border-color: transparent;
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+  padding: var(--sp-xs) var(--sp-s);
+  border: $b-1 solid var(--segment-border-color);
+  border-radius: $br-6;
+  background-color: var(--segment-bg-color);
+  color: var(--color-foreground-primary);
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    --segment-bg-color: var(--color-background-quaternary);
+  }
+
+  &.is-chosen {
+    --segment-bg-color: var(--color-background-quaternary);
+    --segment-border-color: var(--color-accent-primary);
+  }
+
+  &:focus-visible {
+    outline: $b-1 solid var(--color-accent-primary);
+  }
+}
+
+.segment-value {
+  display: flex;
   align-items: center;
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+}
+
+// an outcome in words takes the lines it needs
+.segment-text {
+  overflow-wrap: anywhere;
+}
+
+// --- What can be done about a change
+
+// the verdict over the whole width, the other buttons in a row under it
+.actions-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  padding-block-start: var(--sp-s);
+}
+
+.actions-row {
+  display: flex;
   gap: var(--sp-s);
 }
 
-// the button hugs its value chip, and the selection outline sits right
-// on the chip's own border instead of around the cell
-.pick {
-  display: inline-flex;
+// a DS button that takes its share of the row does not center its
+// label on its own
+.row-action {
+  flex: 1;
   min-inline-size: 0;
-  max-inline-size: 100%;
-  padding: 0;
-  border: none;
-  border-radius: $br-4;
-  background: none;
-  cursor: pointer;
-
-  &:disabled {
-    cursor: default;
-  }
-
-  &:not(:disabled):hover,
-  &.is-chosen {
-    outline: $b-1 solid var(--color-accent-primary);
-    outline-offset: calc(#{$b-1} * -1);
-  }
+  justify-content: center;
 }
 
-// --- Choice cards
+// --- The two texts of a text conflict
 
 .options {
   display: flex;
@@ -230,26 +222,4 @@
   &.is-dropped {
     --paragraph-bg-color: var(--color-background-error);
   }
-}
-
-// --- What a choice leaves behind
-
-.outcome {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-}
-
-.outcome-line {
-  color: var(--color-foreground-primary);
-}
-
-// only the value that is lost takes the error colour
-.outcome-dropped {
-  color: var(--color-accent-error);
-}
-
-.outcome-action {
-  align-self: flex-start;
-  margin-block-start: var(--sp-xs);
 }

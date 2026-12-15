@@ -11,7 +11,6 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
-   [app.common.files.branch-merge :as bm]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
@@ -36,10 +35,6 @@
 (defn- on-resolve
   []
   (st/emit! (dwcp/start-resolve)))
-
-(defn- on-attr
-  [attr]
-  (st/emit! (dwcp/set-attr attr)))
 
 (mf/defc navigator*
   "Goes through the rows of the list one at a time: each arrow next to
@@ -123,24 +118,11 @@
      [:span {:aria-hidden true}
       [:> shortcuts-keys* {:content "r" :command :compare-mark-viewed}]]]))
 
-(mf/defc keep-verdict*
-  "Keeps main or the branch for the property in turn of the conflict
-  chosen, and goes to the next thing to decide."
-  {::mf/private true}
-  [{:keys [comparison]}]
-  (let [on-keep-main   (mf/use-fn (mf/deps comparison) #(cc/keep-side comparison :source))
-        on-keep-branch (mf/use-fn (mf/deps comparison) #(cc/keep-side comparison :branch))]
-    [:div {:class (stl/css :keep-choices)}
-     [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-keep-main}
-      (tr "workspace.compare.verdict.keep-main")]
-     [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-keep-branch}
-      (tr "workspace.compare.verdict.keep-branch")]]))
-
 (mf/defc change*
   "The change chosen while comparing, with what can be done about it."
   {::mf/private true}
-  [{:keys [comparison]}]
-  (let [{:keys [item model data copies incoming excluded]} comparison
+  [{:keys [comparison is-review]}]
+  (let [{:keys [item model data copies incoming excluded branch]} comparison
         objects     (get-in data [:pages-index (:page-id item) :objects])
         ;; only a layer the open file has can be edited
         editable?   (and (= :shape (:kind item)) (contains? objects (:id item)))
@@ -156,6 +138,8 @@
                             :open-side :branch
                             :incoming incoming
                             :excluded (and selectable? (contains? excluded (:key item)))
+                            :branch-name (:name branch)
+                            :is-review is-review
                             :navigator (mf/html [:> navigator* {:comparison comparison}])
                             :verdict (mf/html [:> viewed-verdict* {:comparison comparison}])
                             :on-edit (when editable? on-edit)
@@ -167,27 +151,18 @@
   "The conflict chosen while resolving."
   {::mf/private true}
   [{:keys [comparison is-review]}]
-  (let [{:keys [item res attr branch data copies]} comparison
-        ;; the buttons decide the property in turn; once every property
-        ;; has a choice, the outcome offers the way back instead
-        keep?     (and (brc/per-attr? item) (not (bm/conflict-resolved? item res)))
+  (let [{:keys [item res branch data copies]} comparison
         on-pick   (mf/use-fn (mf/deps comparison) #(cc/pick-attr comparison %1 %2))
-        on-choose (mf/use-fn (mf/deps comparison) #(cc/choose-side comparison %))
-        on-clear  (mf/use-fn (mf/deps comparison) #(cc/clear-choice comparison))]
+        on-choose (mf/use-fn (mf/deps comparison) #(cc/choose-side comparison %))]
     [:> brd/conflict-detail* {:conflict item
                               :res res
-                              :attr (brc/pending-attr item res attr)
                               :branch-name (:name branch)
                               :is-review is-review
                               :copies copies
                               :data data
                               :navigator (mf/html [:> navigator* {:comparison comparison}])
-                              :verdict (when keep?
-                                         (mf/html [:> keep-verdict* {:comparison comparison}]))
                               :on-pick on-pick
-                              :on-choose on-choose
-                              :on-clear on-clear
-                              :on-attr on-attr}]))
+                              :on-choose on-choose}]))
 
 (defn layer-threads
   "The comment threads of `threads` (by id) on the layer `layer-id` that
@@ -207,10 +182,11 @@
        (vec)))
 
 (mf/defc context-head*
+  "The head of a group of the layer context, as the blocks of the
+  detail head theirs."
   {::mf/private true}
-  [{:keys [icon label]}]
-  [:> heading* {:level 3 :typography t/body-small :class (stl/css :context-head)}
-   [:> i/icon* {:icon-id icon :size "s" :class (stl/css :context-icon)}]
+  [{:keys [label]}]
+  [:> heading* {:level 3 :typography t/headline-small :class (stl/css :context-head)}
    label])
 
 (mf/defc layer-context*
@@ -232,8 +208,7 @@
       [:div {:class (stl/css :context)}
        (when (seq on-layer)
          [:section {:class (stl/css :context-group)}
-          [:> context-head* {:icon i/comments
-                             :label (tr "workspace.compare.layer.comments" (count on-layer))}]
+          [:> context-head* {:label (tr "workspace.compare.layer.comments" (count on-layer))}]
           (for [thread on-layer]
             [:> thread-card* {:key (dm/str (:id thread))
                               :thread thread
@@ -242,8 +217,7 @@
                               :is-open (= (:id thread) (:open clocal))}])])
        (when (seq todo)
          [:section {:class (stl/css :context-group)}
-          [:> context-head* {:icon i/view-as-list
-                             :label (tr "workspace.compare.layer.tasks" (count todo))}]
+          [:> context-head* {:label (tr "workspace.compare.layer.tasks" (count todo))}]
           [:> task-list* {:tasks todo :show-review true}]])])))
 
 (mf/defc compare-detail*
@@ -275,5 +249,5 @@
 
       :else
       [:div {:class (stl/css :compare-detail)}
-       [:> change* {:comparison comparison}]
+       [:> change* {:comparison comparison :is-review review?}]
        [:> layer-context* {:item item :data (:data comparison)}]])))

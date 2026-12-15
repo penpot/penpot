@@ -5,12 +5,13 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.main.ui.workspace.sidebar.branch-compare.detail
-  "The detail of the entry chosen in a comparison. A change says what it
-  did, property by property, as `before → after`, and what else comes
-  with it. A conflict shows the two sides of each property: only the
-  ones really in conflict ask for a choice, the ones a single side
-  changed are filled in from that side, and the detail says what each
-  choice drops before it is applied."
+  "The detail of the entry chosen in a comparison, in blocks under a
+  line as the design tab draws its sections. A change says what it did,
+  property by property, as `before → after`, and what else comes with
+  it. A conflict shows the properties both sides changed, main's value
+  beside the branch's: while resolving each one is a segmented control
+  that keeps one value. What one side changed alone, and what the copy
+  rule decided, merges as it is, in a block of its own."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
@@ -27,7 +28,6 @@
    [app.main.ui.workspace.sidebar.branch-compare.facts :as brf]
    [app.main.ui.workspace.sidebar.branch-compare.layout :as brl]
    [app.util.clipboard :as clipboard]
-   [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -67,53 +67,150 @@
     :settled  [:> tag* {} (tr "workspace.branches.compare.copies.settled-tag")]
     [:> tag* {:tone "info"} (tr "workspace.branches.status.modified")]))
 
+;; --- Blocks
+
+(mf/defc copies-note*
+  "On a conflict about a component's main: how many copies the choice
+  also decides, since they follow the main the merge keeps."
+  {::mf/private true}
+  [{:keys [n]}]
+  (when (and (some? n) (pos? n))
+    [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
+     (tr "workspace.branches.compare.copies.affected" (i18n/c n))]))
+
+(defn- choice-rows
+  "The properties of `conflict` both sides changed, the ones a choice
+  is about. A text conflict asks for its text apart."
+  [conflict]
+  (when (brc/per-attr? conflict)
+    (filterv #(and (= :conflict (:origin %))
+                   (not (and (= :content (:attr %)) (brc/text-conflict? conflict))))
+             (brc/conflict-attr-rows conflict))))
+
+(defn- from-label
+  [from]
+  (case from
+    :source (tr "workspace.branches.compare.main")
+    :branch (tr "workspace.branches.compare.branch")
+    (tr "workspace.compare.from.copy-rule")))
+
+(mf/defc merged-block*
+  "What merges as it is with a conflict (`brc/merged-rows`): each
+  property with the value it keeps and who gave it. It opens folded
+  unless `is-open-at-start`."
+  {::mf/private true}
+  [{:keys [conflict is-open-at-start]}]
+  (let [rows      (mf/with-memo [conflict] (brc/merged-rows conflict))
+        open*     (mf/use-state (boolean is-open-at-start))
+        on-toggle (mf/use-fn #(swap! open* not))]
+    (when (seq rows)
+      [:> brl/block* {:title (tr "workspace.compare.section.merges")
+                      :total (count rows)
+                      :is-open @open*
+                      :on-toggle on-toggle}
+       (for [[index {:keys [label value side from]}] (map-indexed vector rows)]
+         [:> brl/prop-row* {:key index :label label}
+          [:> brl/field* {:value value
+                          :label (when (nil? value) (brc/side-label side))}]
+          [:> brl/from* {} (from-label from)]])])))
+
 ;; --- A change
+
+(mf/defc changed-block*
+  "What a change did, property by property, as `before → after`.
+  `incoming` says the change is the source's, going to the branch: its
+  new value is then the source's."
+  {::mf/private true}
+  [{:keys [attrs incoming]}]
+  [:> brl/block* {:title (tr "workspace.compare.section.changed")}
+   (for [[attr {:keys [source branch]}] attrs]
+     [:> brl/prop-row* {:key (str attr) :label (brc/attr-label attr)}
+      [:> brl/step* {:before (if incoming branch source)
+                     :after (if incoming source branch)}]])])
+
+(mf/defc in-conflict-block*
+  "The properties of a conflict both sides changed, main's value beside
+  the branch's, while comparing: the choice comes when resolving."
+  {::mf/private true}
+  [{:keys [conflict branch-name is-review]}]
+  (let [rows (choice-rows conflict)]
+    [:> brl/block* {:title (tr "workspace.compare.section.in-conflict")
+                    :total (max 1 (count rows))
+                    :is-strong true}
+     (if (seq rows)
+       [:*
+        [:div {:class (stl/css :sides)}
+         [:> brl/side-name* {:class (stl/css :side-column) :side :source}]
+         [:> brl/side-name* {:class (stl/css :side-column)
+                             :side :branch
+                             :branch-name branch-name
+                             :is-review is-review}]]
+        (for [{:keys [attr source branch]} rows]
+          [:> brl/prop-row* {:key (str attr) :label (brc/attr-label attr)}
+           [:> brl/values* {}
+            [:> brl/field* {:value source}]
+            [:> brl/field* {:value branch}]]])]
+       [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
+        (or (brc/conflict-reason-label (:reason conflict))
+            (tr "workspace.branches.resolve.intro-whole"))])
+     [:> copies-note* {:n (:copies-affected conflict)}]]))
+
+(defn- toggle-label
+  "What leaving the change out does, in full: the button shows the
+  short label and names the full one."
+  [excluded incoming]
+  (cond
+    (and excluded incoming) (tr "workspace.compare.action.include-update")
+    excluded                (tr "workspace.compare.action.include-merge")
+    incoming                (tr "workspace.compare.action.leave-out-update")
+    :else                   (tr "workspace.compare.action.leave-out-merge")))
 
 (mf/defc change-detail*
   "What the change `item` did. `on-edit` leaves the comparison to edit its
-  layer and `on-toggle` leaves the change out of the merge or takes it
-  back in; each button shows only with its handler, and the one of
-  `on-toggle` shows its key (`toggle-key`) when it has one. The caller
-  may put a `navigator` over the head and a `verdict` before the
-  buttons."
-  [{:keys [item items inner copies data open-side incoming excluded navigator verdict
-           toggle-key on-edit on-toggle on-resolve]}]
+  layer, `on-toggle` leaves the change out of the merge or takes it
+  back in and `on-resolve` goes to resolve the conflicts; each button
+  shows only with its handler, and the one of `on-toggle` shows its key
+  (`toggle-key`) when it has one. The caller may put a `navigator` over
+  the head and a `verdict` before the buttons."
+  [{:keys [item items inner copies data open-side incoming excluded branch-name is-review
+           navigator verdict toggle-key on-edit on-toggle on-resolve]}]
   (let [visible   (brc/visible-attrs (:changed-attrs item))
         conflict? (brc/conflict? item)
+        settled?  (bm/settled? item)
         copies-of (mf/with-memo [copies item data]
                     (brc/copies-entry copies item
                                       (get-in data [:pages-index (:page-id item) :objects])))]
     [:div {:class (stl/css :detail)}
      [:> detail-head* {:title (:label item)
                        :place (place item data)
-                       :summary (when-not (bm/settled? item) (brc/change-summary item))
+                       :summary (when-not settled? (brc/change-summary item))
                        :navigator navigator}
       [:> status-tag* {:status (:status item)}]
       (when excluded
         [:> tag* {:tone "info"} (tr "workspace.branches.compare.row.left-out")])]
 
-     (when conflict?
-       [:> brl/notice* {:level :warning}
-        (tr "workspace.branches.compare.decision.body")])
+     (cond
+       conflict?
+       [:*
+        [:> in-conflict-block* {:conflict item :branch-name branch-name :is-review is-review}]
+        [:> merged-block* {:conflict item}]]
 
-     ;; a copy the copy rule settled changes nothing: its section below
-     ;; says what the rule decided instead
-     (when-not (bm/settled? item)
-       (if (seq visible)
-         [:div {:class (stl/css :section)}
-          [:> brl/value-steps* {:attrs visible :incoming incoming}]]
-         (when (= :modified (:status item))
-           [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
-            (tr "workspace.branches.compare.no-props")])))
+       ;; a copy the copy rule settled changes nothing: its facts below
+       ;; say what the rule decided instead
+       settled?
+       nil
 
-     ;; the copy rule: what it decided on this copy, how many copies a
-     ;; choice on a main decides, and which copies follow the component
-     (when (:settled item)
-       [:> brf/settled-facts* {:settled (:settled item)
-                               :is-conflict conflict?
-                               :is-settled (bm/settled? item)}])
-     (when (and conflict? (:copies-affected item))
-       [:> brf/copies-affected* {:n (:copies-affected item)}])
+       (seq visible)
+       [:> changed-block* {:attrs visible :incoming incoming}]
+
+       (= :modified (:status item))
+       [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
+        (tr "workspace.branches.compare.no-props")])
+
+     ;; the copy rule on a change: what it decided on this copy, and
+     ;; which copies follow the component
+     (when (and (:settled item) (not conflict?))
+       [:> brf/settled-facts* {:settled (:settled item) :is-settled settled?}])
      (when copies-of
        [:> brf/copies-facts* {:entry copies-of :copies copies :data data}])
 
@@ -136,33 +233,36 @@
          nil))
 
      (when (or verdict on-edit on-toggle on-resolve)
-       [:div {:class (stl/css :section :stacked-actions)}
+       [:div {:class (stl/css :actions-block)}
         verdict
-        (when on-edit
-          [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-edit}
-           (tr "workspace.compare.action.edit-layer")])
-        (when on-toggle
-          [:> button* {:variant "secondary"
-                       :class (stl/css :wide-action)
-                       :aria-keyshortcuts (some-> toggle-key str/upper)
-                       :on-click on-toggle}
-           (cond
-             (and excluded incoming) (tr "workspace.compare.action.include-update")
-             excluded                (tr "workspace.compare.action.include-merge")
-             incoming                (tr "workspace.compare.action.leave-out-update")
-             :else                   (tr "workspace.compare.action.leave-out-merge"))
-           ;; `aria-keyshortcuts` names the key for assistive technology
-           (when toggle-key
-             [:span {:aria-hidden true}
-              [:> shortcuts-keys* {:content toggle-key :command :compare-toggle-excluded}]])])
-        (when on-resolve
-          [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-resolve}
-           (tr "workspace.branches.compare.row.choose")])])]))
+        (when (or on-edit on-toggle on-resolve)
+          [:div {:class (stl/css :actions-row)}
+           (when on-edit
+             [:> button* {:variant "secondary" :class (stl/css :row-action) :on-click on-edit}
+              (tr "workspace.compare.action.edit-layer")])
+           (when on-toggle
+             (let [label (toggle-label excluded incoming)]
+               [:> button* {:variant "secondary"
+                            :class (stl/css :row-action)
+                            :title label
+                            :aria-label label
+                            :aria-keyshortcuts (some-> toggle-key str/upper)
+                            :on-click on-toggle}
+                (if excluded
+                  (tr "workspace.compare.action.include")
+                  (tr "workspace.compare.action.leave-out"))
+                (when toggle-key
+                  [:span {:aria-hidden true}
+                   [:> shortcuts-keys* {:content toggle-key :command :compare-toggle-excluded}]])]))
+           (when on-resolve
+             [:> button* {:variant "secondary" :class (stl/css :row-action) :on-click on-resolve}
+              (tr "workspace.compare.action.resolve")])])])]))
 
 ;; --- A choice between the two sides
 
 (mf/defc side-pill*
   "The name of a side: main, or the branch by its name."
+  {::mf/private true}
   [{:keys [side branch-name is-review]}]
   (if (= side :source)
     [:> branch-pill* {:label (tr "workspace.branches.main") :is-main true}]
@@ -170,20 +270,16 @@
                       :is-review (boolean is-review)}]))
 
 (mf/defc option-card*
-  "One of the two sides of a choice, as a radio card: the side it keeps,
-  what that side holds (`children`) and what keeping it costs
-  (`warning`). `on-preview` hears when the pointer enters (with the side)
-  and leaves (with nil)."
-  [{:keys [side branch-name is-review is-chosen warning on-choose on-preview children]}]
-  (let [on-click (mf/use-fn (mf/deps side on-choose) #(on-choose side))
-        on-enter (mf/use-fn (mf/deps side on-preview) #(when on-preview (on-preview side)))
-        on-leave (mf/use-fn (mf/deps on-preview) #(when on-preview (on-preview nil)))]
+  "One of the two texts of a text conflict, as a radio card: the side
+  it keeps, what that side holds (`children`) and what keeping it costs
+  (`warning`)."
+  {::mf/private true}
+  [{:keys [side branch-name is-review is-chosen warning on-choose children]}]
+  (let [on-click (mf/use-fn (mf/deps side on-choose) #(on-choose side))]
     [:button {:class (stl/css-case :option true :is-chosen is-chosen)
               :role "radio"
               :aria-checked (boolean is-chosen)
-              :on-click on-click
-              :on-pointer-enter on-enter
-              :on-pointer-leave on-leave}
+              :on-click on-click}
      [:> side-pill* {:side side :branch-name branch-name :is-review is-review}]
      children
      (when warning
@@ -191,28 +287,12 @@
         [:> i/icon* {:icon-id i/triangle-alert :size "s"}]
         [:> text* {:as "span" :typography t/body-small} warning]])]))
 
-(mf/defc attr-options*
-  "The two values of the property `attr` of a conflict, to keep one."
-  [{:keys [conflict res attr branch-name is-review on-pick on-preview]}]
-  (let [choice    (brc/attr-choice res attr)
-        values    (get-in conflict [:changed-attrs attr])
-        on-choose (mf/use-fn (mf/deps attr on-pick) #(on-pick attr %))]
-    [:div {:class (stl/css :options) :role "radiogroup"}
-     (for [side [:source :branch]]
-       [:> option-card* {:key (name side)
-                         :side side
-                         :branch-name branch-name
-                         :is-review is-review
-                         :is-chosen (= choice side)
-                         :on-choose on-choose
-                         :on-preview on-preview}
-        [:> brl/value-chip* {:value (get values side)}]])]))
-
 (mf/defc text-options*
   "The two texts of a text conflict, to keep one whole: Penpot keeps one
-  text, so each card counts its paragraphs and says which edits of the
-  other side it drops. `show-paragraphs` lists them too."
-  [{:keys [conflict res branch-name is-review show-paragraphs on-pick on-preview]}]
+  text, so each card lists its paragraphs and says which edits of the
+  other side it drops."
+  {::mf/private true}
+  [{:keys [conflict res branch-name is-review on-pick]}]
   (let [choice    (brc/attr-choice res :content)
         on-choose (mf/use-fn (mf/deps on-pick) #(on-pick :content %))]
     [:div {:class (stl/css :options) :role "radiogroup"}
@@ -227,162 +307,93 @@
                          :warning (when (seq lost)
                                     (tr "workspace.branches.resolve.drops-paragraphs"
                                         (str/join ", " (map #(dm/str "¶" (inc (:index %))) lost))))
-                         :on-choose on-choose
-                         :on-preview on-preview}
-        (if show-paragraphs
-          [:div {:class (stl/css :paragraphs)}
-           (for [{:keys [index text status]} rows]
-             [:> text* {:key index
-                        :as "span"
-                        :typography t/body-small
-                        :class (stl/css-case :paragraph true
-                                             :is-kept (= status :kept)
-                                             :is-dropped (= status :dropped))}
-              (dm/str "¶" (inc index) " " text)])]
-          [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
-           (tr "workspace.branches.resolve.paragraphs" (i18n/c (count rows)))])])]))
+                         :on-choose on-choose}
+        [:div {:class (stl/css :paragraphs)}
+         (for [{:keys [index text status]} rows]
+           [:> text* {:key index
+                      :as "span"
+                      :typography t/body-small
+                      :class (stl/css-case :paragraph true
+                                           :is-kept (= status :kept)
+                                           :is-dropped (= status :dropped))}
+            (dm/str "¶" (inc index) " " text)])]])]))
 
-(mf/defc whole-options*
+(mf/defc segment*
+  "One side of a choice in a segmented control: the side, then what
+  keeping it gives (`children`). A click keeps it."
+  {::mf/private true}
+  [{:keys [side branch-name is-review is-chosen on-choose children]}]
+  (let [on-click (mf/use-fn (mf/deps side on-choose) #(on-choose side))]
+    [:button {:class (stl/css-case :segment true :is-chosen is-chosen)
+              :role "radio"
+              :aria-checked (boolean is-chosen)
+              :on-click on-click}
+     [:> brl/side-name* {:side side :branch-name branch-name :is-review is-review}]
+     [:span {:class (stl/css :segment-value)}
+      children]]))
+
+(mf/defc attr-choice*
+  "A property both sides changed, with its two values as a segmented
+  control: a click keeps one."
+  {::mf/private true}
+  [{:keys [row res branch-name is-review on-pick]}]
+  (let [{:keys [attr source branch]} row
+        label     (brc/attr-label attr)
+        choice    (brc/attr-choice res attr)
+        on-choose (mf/use-fn (mf/deps attr on-pick) #(on-pick attr %))]
+    [:div {:class (stl/css :choice)}
+     [:> text* {:as "span" :typography t/body-small :class (stl/css :choice-name)}
+      label]
+     [:div {:class (stl/css :segmented) :role "radiogroup" :aria-label label}
+      (for [side [:source :branch]]
+        [:> segment* {:key (name side)
+                      :side side
+                      :branch-name branch-name
+                      :is-review is-review
+                      :is-chosen (= choice side)
+                      :on-choose on-choose}
+         [:> brl/value* {:value (if (= side :source) source branch)}]])]]))
+
+(mf/defc whole-choice*
   "The choice for a conflict that cannot be split by property: one side
   deleted the entity, or both added it differently."
-  [{:keys [conflict res branch-name is-review on-choose on-preview]}]
-  [:div {:class (stl/css :options) :role "radiogroup"}
+  {::mf/private true}
+  [{:keys [conflict res branch-name is-review on-choose]}]
+  [:div {:class (stl/css :segmented) :role "radiogroup" :aria-label (:label conflict)}
    (for [side [:source :branch]]
-     [:> option-card* {:key (name side)
-                       :side side
-                       :branch-name branch-name
-                       :is-review is-review
-                       :is-chosen (= res side)
-                       :warning (when (nil? (get conflict side))
-                                  (tr "workspace.branches.resolve.deletes-it"))
-                       :on-choose on-choose
-                       :on-preview on-preview}
-      [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
-       (if (= side :source)
-         (tr "workspace.branches.resolve.keep-main-version")
-         (tr "workspace.branches.resolve.keep-branch-version"))]])])
+     [:> segment* {:key (name side)
+                   :side side
+                   :branch-name branch-name
+                   :is-review is-review
+                   :is-chosen (= res side)
+                   :on-choose on-choose}
+      [:> text* {:as "span" :typography t/body-small :class (stl/css :segment-text)}
+       (cond
+         (nil? (get conflict side)) (tr "workspace.branches.resolve.deletes-it")
+         (= side :source)           (tr "workspace.branches.resolve.keep-main-version")
+         :else                      (tr "workspace.branches.resolve.keep-branch-version"))]])])
 
 ;; --- A conflict
 
-(mf/defc pick-button*
-  "The value of one side of a property: a click keeps it."
-  {::mf/private true}
-  [{:keys [attr side value choice is-conflicting on-pick]}]
-  (let [on-click (mf/use-fn (mf/deps attr side on-pick) #(on-pick attr side))]
-    [:button {:class (stl/css-case :pick true :is-chosen (and is-conflicting (= choice side)))
-              :disabled (not is-conflicting)
-              :on-click on-click}
-     [:> brl/value-chip* {:value value :is-old (not= choice side)}]]))
-
-(mf/defc attr-table*
-  "Each property of a conflict with the value of main and of the branch,
-  and where its result comes from: a conflict, the user's choice, or the
-  only side that changed it. A `verdict` follows the property in turn
-  (`selected`)."
-  {::mf/private true}
-  [{:keys [rows res branch-name selected verdict on-pick on-select]}]
-  [:div {:class (stl/css :attrs)}
-   (for [{:keys [attr source branch origin]} rows
-         :let [choice       (brc/attr-choice res attr)
-               conflicting? (= origin :conflict)]]
-     [:* {:key (str attr)}
-      [:div {:class (stl/css-case :attr true
-                                  :is-conflicting (and conflicting? (nil? choice))
-                                  :is-selected (= attr selected))
-             :data-attr (name attr)
-             :on-click (when conflicting? on-select)}
-       [:div {:class (stl/css :attr-head)}
-        [:> text* {:as "span" :typography t/body-small :class (stl/css :attr-name)}
-         (brc/attr-label attr)]
-        (cond
-          ;; a decided conflict is done (green); an independent edit names
-          ;; the side it comes from
-          (and conflicting? choice)
-          [:> tag* {:tone "success"} (tr "workspace.branches.resolve.tag.your-choice")]
-          conflicting?
-          [:> tag* {:tone "warning"} (tr "workspace.branches.resolve.tag.conflict")]
-          (= origin :source)
-          [:> tag* {:tone "purple"}
-           (tr "workspace.branches.resolve.tag.from" (tr "workspace.branches.compare.main"))]
-          :else
-          [:> tag* {:tone "accent"}
-           (tr "workspace.branches.resolve.tag.from"
-               (or branch-name (tr "workspace.branches.compare.branch")))])]
-       [:div {:class (stl/css :attr-values)}
-        [:> pick-button* {:attr attr
-                          :side :source
-                          :value source
-                          :choice (or choice (when-not conflicting? origin))
-                          :is-conflicting conflicting?
-                          :on-pick on-pick}]
-        [:> pick-button* {:attr attr
-                          :side :branch
-                          :value branch
-                          :choice (or choice (when-not conflicting? origin))
-                          :is-conflicting conflicting?
-                          :on-pick on-pick}]]]
-      (when (= attr selected)
-        verdict)])])
-
-(mf/defc outcome*
-  "Once decided, what the merge or update leaves behind, with the way
-  back; until then, how the choice works."
-  {::mf/private true}
-  [{:keys [conflict res on-clear]}]
-  (let [drops (brc/dropped-values conflict res)]
-    (if (bm/conflict-resolved? conflict res)
-      [:div {:class (stl/css :outcome)}
-       [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
-        (tr "workspace.branches.resolve.drops.title")]
-       (if (seq drops)
-         (for [{:keys [attr side value]} drops]
-           [:> text* {:key (str attr)
-                      :as "span"
-                      :typography t/body-small
-                      :class (stl/css :outcome-line)}
-            (if (= side :source)
-              (tr "workspace.branches.resolve.drops.main-short" (str/lower (brc/attr-label attr)))
-              (tr "workspace.branches.resolve.drops.branch-short" (str/lower (brc/attr-label attr))))
-            " "
-            [:span {:class (stl/css :outcome-dropped)} (brc/display-val value)]])
-         [:> text* {:as "span" :typography t/body-small :class (stl/css :outcome-line)}
-          (tr "workspace.branches.resolve.drops.none")])
-       [:> button* {:variant "secondary" :class (stl/css :outcome-action) :on-click on-clear}
-        (tr "workspace.branches.resolve.change-choice")]]
-
-      [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
-       (cond
-         (brc/text-conflict? conflict) (tr "workspace.branches.resolve.intro-text")
-         (brc/per-attr? conflict)      (tr "workspace.branches.resolve.intro-attrs")
-         :else                         (tr "workspace.branches.resolve.intro-whole"))])))
-
 (mf/defc conflict-detail*
-  "The conflict `conflict` under resolution `res`. `attr` is the property
-  in turn; `on-pick` keeps a side for a property, `on-choose` for the
-  whole entity, `on-clear` forgets the choice and `on-attr` takes another
-  property in turn. The caller may put a `navigator` over the head and a
-  `verdict` after the property in turn."
-  [{:keys [conflict res attr branch-name is-review copies data navigator verdict
-           on-pick on-choose on-clear on-attr]}]
-  (let [rows       (brc/conflict-attr-rows conflict)
+  "The conflict `conflict` under resolution `res`: what needs a choice,
+  then what merges as it is. `on-pick` keeps a side for a property and
+  `on-choose` for the whole entity. The caller may put a `navigator`
+  over the head."
+  [{:keys [conflict res branch-name is-review copies data navigator on-pick on-choose]}]
+  (let [rows       (choice-rows conflict)
+        per-attr?  (brc/per-attr? conflict)
+        text?      (brc/text-conflict? conflict)
         copies-of  (mf/with-memo [copies conflict data]
                      (brc/copies-entry copies conflict
                                        (get-in data [:pages-index (:page-id conflict) :objects])))
-        per-attr?  (brc/per-attr? conflict)
-        text?      (brc/text-conflict? conflict)
-        table-rows (if text? (filterv #(not= :content (:attr %)) rows) rows)
-        conflict-n (count (brc/conflicting-attrs rows))
-        indep-n    (- (count rows) conflict-n)
+        conflict-n (if per-attr?
+                     (count (brc/conflicting-attrs (brc/conflict-attr-rows conflict)))
+                     1)
         resolved?  (bm/conflict-resolved? conflict res)
         lost       (when text?
                      (some->> (brc/attr-choice res :content)
                               (brc/dropped-paragraphs conflict)))
-        on-select  (mf/use-fn
-                    (mf/deps on-attr)
-                    (fn [event]
-                      (on-attr (-> (dom/get-current-target event)
-                                   (dom/get-data "attr")
-                                   (keyword)))))
         on-copy    (mf/use-fn
                     (mf/deps lost)
                     (fn []
@@ -393,56 +404,43 @@
       {:title (:label conflict)
        :place (place conflict data)
        :summary (if per-attr?
-                  (dm/str (tr "workspace.branches.resolve.tag.conflicts" (i18n/c conflict-n))
-                          (when (pos? indep-n)
-                            (dm/str ", " (tr "workspace.branches.resolve.tag.independent"
-                                             (i18n/c indep-n)))))
+                  (tr "workspace.branches.resolve.tag.conflicts" (i18n/c conflict-n))
                   (brc/conflict-reason-label (:reason conflict)))
        :navigator navigator}
       (if resolved?
         [:> tag* {:tone "success"} (tr "workspace.branches.resolve.decided")]
         [:> tag* {:tone "warning"} (tr "workspace.branches.status.conflict")])]
 
-     ;; which value is whose: main first, then the branch
-     [:div {:class (stl/css :legend)}
-      [:> side-pill* {:side :source}]
-      [:> side-pill* {:side :branch :branch-name branch-name :is-review is-review}]]
-
-     (cond
-       (not per-attr?)
-       [:> whole-options* {:conflict conflict :res res
+     [:> brl/block* {:title (tr "workspace.compare.section.needs-choice")
+                     :total conflict-n
+                     :is-strong true}
+      (cond
+        (not per-attr?)
+        [:> whole-choice* {:conflict conflict :res res
                            :branch-name branch-name :is-review is-review
                            :on-choose on-choose}]
 
-       text?
-       [:*
-        [:> text-options* {:conflict conflict :res res
-                           :branch-name branch-name :is-review is-review
-                           :show-paragraphs true
-                           :on-pick on-pick}]
-        (when (seq lost)
-          [:div {:class (stl/css :actions)}
-           [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
-            (tr "workspace.branches.resolve.keep-safe")]
-           [:> button* {:variant "secondary" :on-click on-copy}
-            (tr "workspace.branches.resolve.copy-dropped")]])])
+        text?
+        [:*
+         [:> text-options* {:conflict conflict :res res
+                            :branch-name branch-name :is-review is-review
+                            :on-pick on-pick}]
+         (when (seq lost)
+           [:div {:class (stl/css :actions)}
+            [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
+             (tr "workspace.branches.resolve.keep-safe")]
+            [:> button* {:variant "secondary" :on-click on-copy}
+             (tr "workspace.branches.resolve.copy-dropped")]])])
 
-     (when (and per-attr? (seq table-rows))
-       [:> attr-table* {:rows table-rows
-                        :res res
-                        :branch-name branch-name
-                        :selected attr
-                        :verdict verdict
-                        :on-pick on-pick
-                        :on-select on-select}])
+      (for [row rows]
+        [:> attr-choice* {:key (str (:attr row))
+                          :row row
+                          :res res
+                          :branch-name branch-name
+                          :is-review is-review
+                          :on-pick on-pick}])
+      [:> copies-note* {:n (:copies-affected conflict)}]]
 
-     ;; the copy rule: what it decided on this copy, how many copies a
-     ;; choice on a main decides, and which copies follow the component
-     (when (:settled conflict)
-       [:> brf/settled-facts* {:settled (:settled conflict) :is-conflict true}])
-     (when (:copies-affected conflict)
-       [:> brf/copies-affected* {:n (:copies-affected conflict)}])
+     [:> merged-block* {:conflict conflict :is-open-at-start true}]
      (when copies-of
-       [:> brf/copies-facts* {:entry copies-of :copies copies :data data}])
-
-     [:> outcome* {:conflict conflict :res res :on-clear on-clear}]]))
+       [:> brf/copies-facts* {:entry copies-of :copies copies :data data}])]))

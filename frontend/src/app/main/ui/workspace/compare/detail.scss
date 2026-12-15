@@ -5,45 +5,43 @@
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
 @use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
 @use "ds/mixins.scss" as *;
 
-// its blocks over the whole width undo this padding
-// (`branch_compare/detail.scss`)
 .compare-detail {
   @include custom-scrollbar;
 
   display: flex;
   flex-direction: column;
-  gap: var(--sp-xl);
+  gap: var(--sp-m);
   block-size: 100%;
   min-block-size: 0;
   padding: var(--sp-m);
   overflow-y: auto;
 }
 
-// the comments and the tasks on the layer of the change
+// the comments and the tasks on the layer of the change, each group
+// under a line as the blocks of the detail
 .context {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-l);
+  gap: var(--sp-m);
 }
 
 .context-group {
   display: flex;
   flex-direction: column;
   gap: var(--sp-s);
+  padding-block-start: var(--sp-xs);
+  border-block-start: $b-1 solid var(--color-background-quaternary);
 }
 
 .context-head {
   display: flex;
   align-items: center;
-  gap: var(--sp-xs);
+  min-block-size: $sz-32;
   margin: 0;
   color: var(--color-foreground-secondary);
-}
-
-.context-icon {
-  flex-shrink: 0;
 }
 
 .empty {
@@ -110,12 +108,6 @@
 }
 
 // --- Verdict
-
-.keep-choices {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--sp-s);
-}
 
 // a full-width DS button does not center its label on its own
 .wide-action {
