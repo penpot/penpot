@@ -15,7 +15,8 @@
   replaces it, and the SHA-256 `hash` of the target's source."
   (:require
    [clj-yaml.core :as yaml]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [kitchen.rust :as rust]))
 
 (def areas
   "Lazy frontend modules an experiment can add code to."
@@ -109,11 +110,27 @@
   [value]
   (or (not (string? value)) (str/blank? value)))
 
-(defn- get-override-problems
+(defn- get-hash-problems
+  [target hash]
+  (when-not (and (string? hash) (re-matches #"[0-9a-f]{64}" hash))
+    [(str "override of " target ": hash must be 64 hexadecimal digits, quoted")]))
+
+(defn- get-rust-override-problems
+  [id {:keys [target with hash]}]
+  (let [prefix (rust/get-version-prefix id)]
+    (cond-> []
+      (not (and (string? with) (str/starts-with? with prefix)
+                (re-matches #"[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*" with)))
+      (conj (str "override of " target ": with must be a Rust path starting with " prefix))
+
+      :always
+      (into (get-hash-problems target hash)))))
+
+(defn- get-clojure-override-problems
   [id {:keys [target with hash]}]
   (cond-> []
     (nil? (parse-qualified-name target))
-    (conj (str "override target " (pr-str target) " must be a qualified name, like app.main.ui.viewer.header/header*"))
+    (conj (str "override target " (pr-str target) " must be a qualified name, like app.main.ui.viewer.header/header*, or a Rust item, like render.rs::RenderState::render_shape"))
 
     (nil? (parse-qualified-name with))
     (conj (str "override of " target ": with " (pr-str with) " must be a qualified name"))
@@ -122,8 +139,14 @@
          (not (str/starts-with? with (get-namespace-prefix id))))
     (conj (str "override of " target ": with must start with " (get-namespace-prefix id)))
 
-    (not (and (string? hash) (re-matches #"[0-9a-f]{64}" hash)))
-    (conj (str "override of " target ": hash must be 64 hexadecimal digits, quoted"))))
+    :always
+    (into (get-hash-problems target hash))))
+
+(defn- get-override-problems
+  [id {:keys [target] :as override}]
+  (if (rust/parse-target target)
+    (get-rust-override-problems id override)
+    (get-clojure-override-problems id override)))
 
 (defn get-problems
   "Returns the problems that keep the experiment out of the build, as

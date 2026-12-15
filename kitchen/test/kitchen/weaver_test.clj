@@ -10,6 +10,7 @@
    [clojure.test :as t]
    [kitchen.helpers :as h]
    [kitchen.override :as override]
+   [kitchen.rust :as rust]
    [kitchen.weaver :as weaver]))
 
 (defn- text-of
@@ -367,3 +368,120 @@
     (t/is (str/includes? helpers "(app.common.kitchen.runtime/call-override get-name--overrides get-name--core args)"))
     (t/is (str/includes? helpers "[app.common.kitchen.runtime]"))
     (t/is (not (str/includes? helpers "app.kitchen.runtime")))))
+
+;; ---- Rust
+
+(defn- rust-hash
+  [target]
+  (let [sources (rust/get-sources (update-vals h/core-files h/to-text))]
+    (get-in (rust/get-hashes sources [target]) [target :hash])))
+
+(defn- rust-experiment
+  "An experiment named `id` that overrides `sort_z_index` in the
+  renderer, with `hash` as the manifest's, and Rust `files` of its own."
+  ([id]
+   (rust-experiment id (rust-hash "render.rs::sort_z_index")))
+  ([id hash]
+   (rust-experiment id hash {(str "render-wasm/src/exp/" (str/replace id "-" "_") "/mod.rs")
+                             "pub fn sort_z_index(ids: Vec<u32>, next: fn(Vec<u32>) -> Vec<u32>, _: u8) -> Vec<u32> {\n    next(ids)\n}\n"}))
+  ([id hash files]
+   {:id id
+    :files (h/text-files
+            (merge {"experiment.yaml"
+                    (str "id: " id "\nname: Rust\ndescription: Changes the renderer.\n"
+                         "variants:\n  - id: default\n    name: Default\n"
+                         "overrides:\n"
+                         "  - target: render.rs::sort_z_index\n"
+                         "    with: crate::exp::" (str/replace id "-" "_") "::sort_z_index\n"
+                         "    hash: \"" hash "\"\n")}
+                   files))}))
+
+(t/deftest weave-marks-a-rust-target-with-its-version
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order")])]
+    (t/is (= ["z-order"] (:included result)))
+    (t/is (str/includes? (text-of result "render-wasm/src/render.rs")
+                         (str "#[macros::overridable(target = \"render.rs::sort_z_index\", "
+                              "versions(0 => crate::exp::z_order::sort_z_index))]\n"
+                              "pub(crate) fn sort_z_index(")))))
+
+(t/deftest weave-declares-the-experiment-rust-modules
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order")])]
+    (t/is (= "mod kitchen;\nmod exp;\npub(crate) mod render;\nmod shapes;\n"
+             (text-of result "render-wasm/src/main.rs")))
+    (t/is (str/includes? (text-of result "render-wasm/src/exp/mod.rs") "pub(crate) mod z_order;\n"))
+    (t/is (some? (text-of result "render-wasm/src/exp/z_order/mod.rs")))))
+
+(t/deftest weave-gives-each-installed-experiment-its-index
+  (let [result (weaver/weave h/core-files [(h/hello-kitchen) (rust-experiment "z-order")])]
+    (t/is (str/includes? (text-of result "render-wasm/src/kitchen/installed.rs")
+                         "pub const HELLO_KITCHEN: u32 = 0;\npub const Z_ORDER: u32 = 1;\n"))
+    (t/is (str/includes? (text-of result "render-wasm/src/render.rs")
+                         "versions(1 => crate::exp::z_order::sort_z_index)"))))
+
+(t/deftest weave-adds-the-kitchen-field-for-rust-experiments
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order")])]
+    (t/is (str/includes? (text-of result "render-wasm/src/shapes.rs")
+                         "pub struct Shape { pub(crate) kitchen: crate::kitchen::Extension,"))
+    (t/is (str/includes? (text-of result "render-wasm/src/shapes.rs")
+                         "Self { kitchen: ::core::default::Default::default(), id }"))
+    (t/is (str/includes? (text-of result "render-wasm/src/shapes/text.rs")
+                         "pub struct TextContent { pub(crate) kitchen: crate::kitchen::Extension,"))))
+
+(t/deftest weave-without-rust-experiments-keeps-the-renderer
+  (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
+    (t/is (= h/render-rs (text-of result "render-wasm/src/render.rs")))
+    (t/is (= "mod kitchen;\nmod render;\nmod shapes;\n" (text-of result "render-wasm/src/main.rs")))
+    (t/is (nil? (text-of result "render-wasm/src/exp/mod.rs")))
+    (t/is (str/includes? (text-of result "render-wasm/src/kitchen/installed.rs")
+                         "pub const HELLO_KITCHEN: u32 = 0;\n"))))
+
+(t/deftest two-experiments-on-one-rust-target-chain-in-registry-order
+  (let [result (weaver/weave h/core-files [(rust-experiment "first") (rust-experiment "second")])]
+    (t/is (= ["first" "second"] (:included result)))
+    (t/is (str/includes? (text-of result "render-wasm/src/render.rs")
+                         "versions(0 => crate::exp::first::sort_z_index, 1 => crate::exp::second::sort_z_index)"))))
+
+(t/deftest a-changed-rust-target-leaves-the-experiment-out
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order" (apply str (repeat 64 "0")))])]
+    (t/is (= [] (:included result)))
+    (t/is (= [(str "override target render.rs::sort_z_index changed in core; its hash is now "
+                   (rust-hash "render.rs::sort_z_index"))]
+             (problems-of result "z-order")))
+    (t/is (= h/render-rs (text-of result "render-wasm/src/render.rs")))))
+
+(t/deftest a-changed-rust-target-only-warns-while-developing
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order" (apply str (repeat 64 "0")))]
+                             {:hashes :warn})]
+    (t/is (= ["z-order"] (:included result)))
+    (t/is (= 1 (count (get-in result [:warnings 0 :warnings]))))))
+
+(t/deftest a-missing-rust-target-leaves-the-experiment-out
+  (let [experiment (update (rust-experiment "z-order") :files assoc "experiment.yaml"
+                           (h/to-bytes (str "id: z-order\nname: Rust\ndescription: Changes the renderer.\n"
+                                            "variants:\n  - id: default\n    name: Default\n"
+                                            "overrides:\n"
+                                            "  - target: render.rs::RenderState::render_frame\n"
+                                            "    with: crate::exp::z_order::render_frame\n"
+                                            "    hash: \"" (apply str (repeat 64 "0")) "\"\n")))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (= ["override target render.rs::RenderState::render_frame: render.rs has no RenderState::render_frame"]
+             (problems-of result "z-order")))))
+
+(t/deftest rust-without-its-module-file-is-left-out
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order" (rust-hash "render.rs::sort_z_index")
+                                                            {"render-wasm/src/exp/z_order/paint.rs" "pub fn paint() {}\n"})])]
+    (t/is (= ["render-wasm/src/exp/z_order/mod.rs is missing: it declares the experiment's Rust module"]
+             (problems-of result "z-order")))))
+
+(t/deftest rust-exports-must-carry-the-experiment-prefix
+  (let [module     "#[no_mangle]\n#[wasm_error]\npub extern \"C\" fn set_skew(x: f32) -> Result<()> {\n    Ok(())\n}\n\n#[no_mangle]\npub extern \"C\" fn exp_z_order_clear() {}\n"
+        result     (weaver/weave h/core-files [(rust-experiment "z-order" (rust-hash "render.rs::sort_z_index")
+                                                                {"render-wasm/src/exp/z_order/mod.rs" module})])]
+    (t/is (= ["render-wasm/src/exp/z_order/mod.rs: export set_skew must start with exp_z_order_"]
+             (problems-of result "z-order")))))
+
+(t/deftest rust-outside-the-experiment-module-is-left-out
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order" (rust-hash "render.rs::sort_z_index")
+                                                            {"render-wasm/src/exp/z_order/mod.rs" "\n"
+                                                             "render-wasm/src/render/extra.rs" "\n"})])]
+    (t/is (some #(str/includes? % "render-wasm/src/render/extra.rs is outside") (problems-of result "z-order")))))

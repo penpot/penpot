@@ -19,14 +19,15 @@
    [kitchen.manifest :as manifest]
    [kitchen.open-sets :as open-sets]
    [kitchen.override :as override]
-   [kitchen.po :as po])
+   [kitchen.po :as po]
+   [kitchen.rust :as rust])
   (:import
    java.io.PushbackReader
    java.io.StringReader))
 
 (def core-paths
   "Folders of the core repository that go into the woven tree."
-  ["frontend" "common" "backend"])
+  ["frontend" "common" "backend" "render-wasm"])
 
 (def ^:private manifest-path
   "experiment.yaml")
@@ -43,8 +44,9 @@
   "Returns the folders, one per source and test root, that may hold the
   experiment's namespaces."
   [id]
-  (mapv #(str % "/" (manifest/get-source-dir id))
-        (concat manifest/source-roots manifest/test-roots)))
+  (conj (mapv #(str % "/" (manifest/get-source-dir id))
+              (concat manifest/source-roots manifest/test-roots))
+        (rust/get-module-dir id)))
 
 (defn- in-module?
   [path]
@@ -165,6 +167,16 @@
   (let [{ns-name :ns} (manifest/parse-qualified-name target)]
     (manifest/find-namespace-path core-files ns-name)))
 
+(defn- get-rust-override-problem
+  [rust-hashes hashes {:keys [target hash]}]
+  (let [{found :hash problem :problem} (get rust-hashes target)]
+    (cond
+      (some? problem)
+      (str "override target " target ": " problem)
+
+      (and (= hashes :strict) (not= hash found))
+      (str "override target " target " changed in core; its hash is now " found))))
+
 (defn- get-override-problem
   [files core-files hashes {:keys [target with hash]}]
   (let [path      (get-target-path core-files target)
@@ -190,19 +202,48 @@
       (nil? (manifest/find-namespace-path files with-ns))
       (str "override of " target ": namespace " with-ns " has no source file"))))
 
+(defn- rust-override?
+  [{:keys [target]}]
+  (some? (rust/parse-target target)))
+
 (defn- get-override-problems
-  [{:keys [overrides]} files core-files hashes]
-  (keep #(get-override-problem files core-files hashes %) overrides))
+  [{:keys [overrides]} files core-files hashes rust-hashes]
+  (keep (fn [override]
+          (if (rust-override? override)
+            (get-rust-override-problem rust-hashes hashes override)
+            (get-override-problem files core-files hashes override)))
+        overrides))
 
 (defn- get-stale-hash-warnings
-  [{:keys [overrides]} core-files]
-  (for [{:keys [target hash]} overrides
-        :let [found (some-> (get-target-path core-files target)
-                            (core-files)
-                            (to-text)
-                            (override/inspect (:name (manifest/parse-qualified-name target))))]
-        :when (not= hash (:hash found))]
-    (str "override target " target " changed in core; its hash is now " (:hash found))))
+  [{:keys [overrides]} core-files rust-hashes]
+  (for [{:keys [target hash] :as override} overrides
+        :let [found (if (rust-override? override)
+                      (get-in rust-hashes [target :hash])
+                      (some-> (get-target-path core-files target)
+                              (core-files)
+                              (to-text)
+                              (override/inspect (:name (manifest/parse-qualified-name target)))
+                              (:hash)))]
+        :when (not= hash found)]
+    (str "override target " target " changed in core; its hash is now " found)))
+
+(defn- has-rust?
+  "Whether the experiment brings Rust: its own module or overrides of
+  the renderer."
+  [{:keys [id files manifest]}]
+  (or (some rust-override? (:overrides manifest))
+      (some #(str/starts-with? % (rust/get-module-dir id)) (keys files))))
+
+(defn- get-rust-problems
+  [{:keys [id files] :as experiment}]
+  (when (has-rust? experiment)
+    (cond-> (vec (rust/get-export-problems id (into {}
+                                                    (keep (fn [[path data]]
+                                                            (when (str/starts-with? path rust/src-root)
+                                                              [path (to-text data)])))
+                                                    files)))
+      (not (contains? files (rust/get-module-path id)))
+      (conj (str (rust/get-module-path id) " is missing: it declares the experiment's Rust module")))))
 
 (defn- parse-manifest
   [files]
@@ -226,7 +267,7 @@
 (defn- check-experiment
   "Adds `:manifest`, `:problems` and `:warnings` to the experiment; any
   problem keeps it out of the build."
-  [{:keys [id files problems] :as experiment} core-files included-ids hashes]
+  [{:keys [id files problems] :as experiment} core-files included-ids hashes rust-hashes]
   (let [parsed  (parse-manifest files)
         checked (assoc experiment
                        :manifest parsed
@@ -245,10 +286,11 @@
                                           (get-translation-problems id files)
                                           (get-entry-problems parsed files)
                                           (get-data-problems id parsed files)
-                                          (get-override-problems parsed files core-files hashes)))))))]
+                                          (get-rust-problems (assoc experiment :manifest parsed))
+                                          (get-override-problems parsed files core-files hashes rust-hashes)))))))]
     (cond-> checked
       (and (= hashes :warn) (empty? (:problems checked)))
-      (assoc :warnings (vec (get-stale-hash-warnings parsed core-files))))))
+      (assoc :warnings (vec (get-stale-hash-warnings parsed core-files rust-hashes))))))
 
 (defn- leave-out-unmet-requires
   "Leaves out every experiment that requires one that is not in the
@@ -266,14 +308,38 @@
       checked
       (recur next))))
 
+(defn- get-rust-sources
+  [core-files]
+  (rust/get-sources (into {}
+                          (keep (fn [[path data]]
+                                  (when (str/starts-with? path rust/src-root)
+                                    [path (to-text data)])))
+                          core-files)))
+
+(defn- get-rust-hashes
+  "Hashes every Rust target the experiments' manifests name, in one run
+  of the Rust helper."
+  [experiments core-files]
+  (let [targets (into (sorted-set)
+                      (comp (keep (comp parse-manifest :files))
+                            (remove ::error)
+                            (mapcat :overrides)
+                            (filter rust-override?)
+                            (map :target))
+                      experiments)]
+    (if (empty? targets)
+      {}
+      (rust/get-hashes (get-rust-sources core-files) (vec targets)))))
+
 (defn- check-experiments
   [experiments core-files hashes]
-  (->> experiments
-       (reduce (fn [checked experiment]
-                 (let [included-ids (into #{} (comp (filter (comp empty? :problems)) (map :id)) checked)]
-                   (conj checked (check-experiment experiment core-files included-ids hashes))))
-               [])
-       (leave-out-unmet-requires)))
+  (let [rust-hashes (get-rust-hashes experiments core-files)]
+    (->> experiments
+         (reduce (fn [checked experiment]
+                   (let [included-ids (into #{} (comp (filter (comp empty? :problems)) (map :id)) checked)]
+                     (conj checked (check-experiment experiment core-files included-ids hashes rust-hashes))))
+                 [])
+         (leave-out-unmet-requires))))
 
 (defn- get-translations
   [core-files experiments]
@@ -301,7 +367,7 @@
                                                (fnil conj [])
                                                [id with]))
                                   targets
-                                  (:overrides manifest)))
+                                  (remove rust-override? (:overrides manifest))))
                         {}
                         included)]
     (into {}
@@ -316,6 +382,65 @@
                                  (override/apply-overrides text targets (override/get-runtime path))))
                               (to-bytes))])))
           targets)))
+
+(def ^:private extended-structs
+  "The renderer's structs that keep experiment data, in a `kitchen`
+  field the Rust weave adds."
+  [{:file "shapes.rs" :name "Shape"}
+   {:file "shapes/text.rs" :name "TextContent"}])
+
+(def ^:private main-path
+  (str rust/src-root "main.rs"))
+
+(defn- declare-exp-module
+  [text]
+  (let [anchor "mod kitchen;\n"]
+    (when-not (str/includes? text anchor)
+      (throw (ex-info (str main-path " has no `mod kitchen;` to declare `mod exp;` after") {})))
+    (str/replace-first text anchor (str anchor "mod exp;\n"))))
+
+(defn- get-rust-overrides
+  "Groups the Rust overrides of `included` by target, with the
+  versions in registry order."
+  [included index-of]
+  (->> included
+       (mapcat (fn [{:keys [id manifest]}]
+                 (for [{:keys [target with] :as override} (:overrides manifest)
+                       :when (rust-override? override)]
+                   [target {:index (index-of id) :path with}])))
+       (reduce (fn [targets [target version]]
+                 (update targets target (fnil conj []) version))
+               (sorted-map))
+       (mapv (fn [[target versions]]
+               {:target target :versions versions}))))
+
+(defn- get-rust-woven
+  "Returns the renderer's files the weave writes: the index of each
+  installed experiment always, and when an experiment brings Rust, its
+  modules, the overridden files and the `kitchen` field."
+  [core-files included]
+  (let [ids       (mapv :id included)
+        index-of  (zipmap ids (range))
+        installed {rust/installed-path (to-bytes (rust/generate-installed ids))}
+        with-rust (filterv has-rust? included)]
+    (if (empty? with-rust)
+      installed
+      (let [too-far (filter #(>= (index-of (:id %)) 64) with-rust)
+            _       (when (seq too-far)
+                      (throw (ex-info (str "the renderer's active set holds 64 experiments; "
+                                           (str/join ", " (map :id too-far)) " come after")
+                                      {})))
+            sources (get-rust-sources core-files)
+            {:keys [files problems]}
+            (rust/weave sources (get-rust-overrides with-rust index-of) extended-structs)]
+        (when (seq problems)
+          (throw (ex-info (str "the Rust weave failed: " (str/join "; " problems)) {})))
+        (-> installed
+            (into (map (fn [[path text]] [(str rust/src-root path) (to-bytes text)])) files)
+            (assoc main-path (-> (or (get files "main.rs") (get sources "main.rs"))
+                                 (declare-exp-module)
+                                 (to-bytes)))
+            (assoc rust/mod-path (to-bytes (rust/generate-mod (mapv :id with-rust)))))))))
 
 (defn- get-opened
   "Returns the files Kitchen extends for the open sets, rewritten over
@@ -357,7 +482,8 @@
                              (get-translations core-files included)
                              (get-generated (mapv :manifest included)
                                             (mapv :id checked)
-                                            (into [] (keep :manifest) excluded))))]
+                                            (into [] (keep :manifest) excluded))
+                             (get-rust-woven core-files included)))]
     {:files    (merge woven (get-opened woven included))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)

@@ -89,10 +89,20 @@
        "  [shape]\n"
        "  (:name shape))\n"))
 
+(def render-rs
+  "The renderer's file with a function to override."
+  (str "pub struct RenderState {\n"
+       "    pub scale: f32,\n"
+       "}\n"
+       "\n"
+       "fn sort_z_index(ids: Vec<u32>) -> Vec<u32> {\n"
+       "    ids\n"
+       "}\n"))
+
 (def core-files
   "A minimal core: the Kitchen namespaces core ships empty, an English
-  catalog, namespaces to override, the namespaces Kitchen opens and an
-  unrelated source file."
+  catalog, namespaces to override, the namespaces Kitchen opens, a
+  small renderer and an unrelated source file."
   (text-files
    {"common/src/app/common/files/changes.cljc" changes
     "common/src/app/common/files/helpers.cljc" common-helpers
@@ -104,7 +114,13 @@
     "frontend/src/app/main.cljs" "(ns app.main)\n"
     "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"
     "frontend/src/app/main/ui/viewer/header.cljs" viewer-header
-    "common/src/app/common/data.cljc" "(ns app.common.data)\n"}))
+    "common/src/app/common/data.cljc" "(ns app.common.data)\n"
+    "render-wasm/src/main.rs" "mod kitchen;\nmod render;\nmod shapes;\n"
+    "render-wasm/src/kitchen.rs" "pub mod installed;\n"
+    "render-wasm/src/kitchen/installed.rs" "//! Empty in core.\n"
+    "render-wasm/src/render.rs" render-rs
+    "render-wasm/src/shapes.rs" "pub mod text;\n\npub struct Shape {\n    pub id: u32,\n}\n\nimpl Shape {\n    pub fn new(id: u32) -> Self {\n        Self { id }\n    }\n}\n"
+    "render-wasm/src/shapes/text.rs" "pub struct TextContent {\n    pub size: f32,\n}\n"}))
 
 (defn temp-dir
   []

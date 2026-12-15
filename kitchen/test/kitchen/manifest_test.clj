@@ -95,6 +95,26 @@
   (t/is (problems-mention? (assoc-in valid [:overrides 0 :hash] "123")
                            "64 hexadecimal digits")))
 
+(def ^:private rust-override
+  {:target "render.rs::RenderState::render_shape_enter"
+   :with "crate::exp::viewer_board_link::render_shape_enter"
+   :hash (apply str (repeat 64 "b"))})
+
+(t/deftest a-rust-item-is-a-target
+  (t/is (empty? (manifest/get-problems (update valid :overrides conj rust-override) "viewer-board-link"))))
+
+(t/deftest a-rust-version-belongs-to-the-experiment-module
+  (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :with "crate::render::other")])
+                           "with must be a Rust path starting with crate::exp::viewer_board_link::")))
+
+(t/deftest a-rust-version-is-a-rust-path
+  (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :with "crate::exp::viewer_board_link::a-b")])
+                           "with must be a Rust path")))
+
+(t/deftest a-rust-override-hash-is-a-sha-256
+  (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :hash "123")])
+                           "64 hexadecimal digits")))
+
 (t/deftest a-form-is-overridden-once
   (t/is (problems-mention? (update valid :overrides conj (first (:overrides valid)))
                            "only once")))

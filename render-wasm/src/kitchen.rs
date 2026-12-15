@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use macros::wasm_error;
 
+pub mod installed;
+
 pub const MAX_EXPERIMENTS: u32 = 64;
 
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
