@@ -178,6 +178,12 @@ function getPairs() {
 if (!options["skip-own"]) {
   check("own: weaver tests", "clojure", ["-M:test"], kitchenDir);
   check(
+    "own: Rust helper tests",
+    "cargo",
+    ["test", "--quiet"],
+    path.join(kitchenDir, "rust"),
+  );
+  check(
     "own: common property tests",
     "clojure",
     ["-J-Xmx2g", "-M:dev:test", "--focus", "common-tests.kitchen-test"],

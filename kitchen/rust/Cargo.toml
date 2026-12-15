@@ -1,0 +1,18 @@
+[package]
+name = "kitchen-rust"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+description = "Reads and weaves the Rust of the Penpot renderer for the Kitchen weaver"
+publish = false
+
+[[bin]]
+name = "kitchen-rust"
+path = "src/main.rs"
+
+[dependencies]
+proc-macro2 = { version = "1.0", features = ["span-locations"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+syn = { version = "2.0", features = ["full", "visit", "extra-traits"] }
