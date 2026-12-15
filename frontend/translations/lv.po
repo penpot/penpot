@@ -1,7 +1,8 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-03 23:09+0000\n"
-"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-16 22:51+0000\n"
+"Last-Translator: Edgars Andersons "
+"<edgarsons@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Latvian <https://hosted.weblate.org/projects/penpot/frontend/"
 "lv/>\n"
 "Language: lv\n"
@@ -10,7 +11,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n % 10 == 0 || n % 100 >= 11 && n % 100 <= "
 "19) ? 0 : ((n % 10 == 1 && n % 100 != 11) ? 1 : 2);\n"
-"X-Generator: Weblate 2026.12.1.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -640,13 +641,12 @@ msgid "dashboard.num-of-members"
 msgstr "Dalībieki: %s"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
-#, fuzzy
 msgid "dashboard.open-in-new-tab"
-msgstr "Atvērt datni jaunā cilnē"
+msgstr "Atvērt jaunā cilnē"
 
 #: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
-msgstr "Opcijas"
+msgstr "Iespējas"
 
 #: src/app/main/ui/dashboard/team.cljs:1225
 msgid "dashboard.order-invitations-by-role"
