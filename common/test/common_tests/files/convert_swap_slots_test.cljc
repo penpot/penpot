@@ -227,7 +227,7 @@
                  (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
                  (update :features disj "components/swap-group")
                  (assoc :migrations (disj fmg/available-migrations
-                                          "0041-convert-swap-slots-to-swap-groups")))
+                                          "0042-convert-swap-slots-to-swap-groups")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (contains? (:features file) "components/swap-group"))
     (t/is (not (contains? (:features old) "components/swap-group")))
