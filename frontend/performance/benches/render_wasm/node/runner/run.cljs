@@ -47,7 +47,7 @@
 (defn get-execution-options
   "Returns resolved settings for executing a prepared run."
   [options]
-  (select-keys options [:seed :filter :warmups :repetitions :timeout-ms
+  (select-keys options [:seed :filter :case-ids :warmups :repetitions :timeout-ms
                         :startup-timeout-ms :screenshots :memory :require-gpu :remove :browser-engine]))
 
 (defn- cause-evidence
@@ -753,6 +753,7 @@
                          :runtime-helper-identity :unverified
                          :screenshots {}
                          :failures []}
+                  (:case-ids opts) (assoc :case-ids (:case-ids opts))
                   (:build-timeout-ms opts) (assoc :build-timeout-ms (:build-timeout-ms opts)))})
 
 (defn- create-run-record
@@ -901,7 +902,7 @@
 (defn- ^:async get-cases
   [selected-build opts]
   (try
-    (await (catalog/collect selected-build {:master-seed (:seed opts) :filter (:filter opts)}))
+    (await (catalog/collect selected-build (catalog/get-selection opts)))
     (catch :default cause
       (throw (ex-info (errors/message-of cause)
                       (assoc (ex-data cause) :build-id (:id selected-build)

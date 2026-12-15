@@ -32,6 +32,7 @@
      {:id :rects/pan ...}
      {:id :rects/zoom ...}]"
   (:require
+   [app.common.data :as d]
    [app.common.schema :as sm]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.random :as random]
@@ -130,8 +131,22 @@
         (throw (ex-info (str "duplicate " kind " id: " id)
                         {:type error-type :id id :locations locations}))))))
 
+(defn- select-cases
+  [cases {:keys [filter case-ids]}]
+  (cond
+    (seq case-ids)
+    (let [by-id (d/index-by :id cases)]
+      (mapv (fn [id]
+              (or (get by-id (keyword id))
+                  (throw (ex-info (str "Unknown benchmark case: " id)
+                                  {:type ::unknown-case :case-id id}))))
+            case-ids))
+
+    (str/blank? filter) cases
+    :else (filterv #(str/includes? (str (:id %)) filter) cases)))
+
 (defn- collect
-  [{:keys [master-seed] pattern :filter}]
+  [{:keys [master-seed] :as options}]
   (check-master-seed! master-seed)
   (let [scenes        (decl/scenes)
         registrations (decl/cases)]
@@ -139,21 +154,18 @@
     (check-duplicates registrations "case" ::decl/duplicate-case)
     (doseq [scene scenes]
       (decl/check-registered-scene! scene))
-    (let [scene-by-id (into {} (map (juxt :id identity)) scenes)]
+    (let [scene-by-id (d/index-by :id scenes)
+          cases       (mapv #(validate-case! % scene-by-id) registrations)]
       {:scenes scenes
-       :cases  (into []
-                     (comp (map #(validate-case! % scene-by-id))
-                           (filter #(or (str/blank? pattern)
-                                        (str/includes? (str (:id %)) pattern)))
-                           (map (fn [{:keys [description scene] :as entry}]
-                                  {:descriptor (describe-case master-seed entry (get scene-by-id scene))
-                                   :description description})))
-                     registrations)})))
+       :cases  (mapv (fn [{:keys [description scene] :as entry}]
+                       {:descriptor (describe-case master-seed entry (get scene-by-id scene))
+                        :description description})
+                     (select-cases cases options))})))
 
 (defn collect-cases
   "Selected benchmark cases as plain data.
-  Validates scenes, cases and parameters before any browser work. `:filter`
-  is a substring match on the case id; an empty selection throws ::no-cases."
+  Validates all declarations, then selects by substring (`:filter`) or
+  exact IDs in request order (`:case-ids`). An empty selection throws ::no-cases."
   [{:keys [filter] :as options}]
   (let [cases (:cases (collect options))]
     (when (empty? cases)

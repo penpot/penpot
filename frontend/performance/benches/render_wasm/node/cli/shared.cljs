@@ -48,6 +48,7 @@
    [:browsers {:default [settings/default-browser]} schema:browsers]
    [:seed {:default 42} schema:seed]
    [:filter {:default nil} [:maybe :string]]
+   [:case-ids {:optional true} [:vector {:min 1} ::sm/text]]
    [:warmups {:default (:warmups result/default-run-plan)} schema:nonnegative-count]
    [:repetitions {:default (:repetitions result/default-run-plan)} schema:positive-count]
    [:timeout-ms {:default (get-in result/default-run-plan [:timeout-policy :case-ms])} schema:timeout-ms]
@@ -90,7 +91,10 @@
     :validate [(sm/validator schema:browser) "must be chromium or firefox"]]
    (number-option "--seed N" "Master scene seed" schema:seed
                   "must be a uint32 integer")
-   [nil "--filter SUBSTR" "Select cases whose id contains SUBSTR"]
+   [nil "--filter SUBSTR" "Select cases whose ID contains SUBSTR"]
+   [nil "--case SCENE/NAME" "Select an exact ID; repeat in execution order instead of --filter"
+    :id :case-ids :update-fn (fnil conj []) :multi true
+    :validate [sm/valid-text? "expected a nonblank case ID"]]
    (number-option "--warmups N" "Warmup attempts per case" schema:nonnegative-count
                   "must be a nonnegative JavaScript-safe integer")
    (number-option "--repetitions N" "Measured attempts per case" schema:positive-count
@@ -114,6 +118,15 @@
   [description]
   (number-option "--build-timeout-ms MS" description schema:timeout-ms
                  "must be a positive integer within Node's timer range"))
+
+(defn check-case-selection
+  "Rejects duplicate exact IDs and combinations of exact and substring selectors."
+  [{:keys [filter case-ids]}]
+  (when (seq case-ids)
+    (when (some? filter)
+      (throw (ex-info "--case cannot be combined with --filter" {:type ::invalid-args})))
+    (when-not (apply distinct? case-ids)
+      (throw (ex-info "pass each --case ID at most once" {:type ::invalid-args})))))
 
 (defn check-arguments
   "Checks the number of positional arguments."
