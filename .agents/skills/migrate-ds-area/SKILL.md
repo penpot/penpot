@@ -1,6 +1,6 @@
 ---
 name: migrate-ds-area
-description: Migrate one Penpot UI area to the Design System components for one group of the DS migration epic (#12375): buttons and icons (icon-button*, button*, icon*), selects (select*) and later groups. Moves the area's SCSS off the deprecated styles, proves every change with a zero-tolerance visual test, then opens the draft PR and updates the group issue (PRs table row, QA comment). Use when the user asks to migrate an area or module to the DS, continue a DS migration group, or names an area of a group issue.
+description: Migrate one Penpot UI area to the Design System components for one group of the DS migration epic (#12375): buttons and icons (icon-button*, button*, icon*), selects (select*) and later groups. Moves the area's SCSS off the deprecated styles, proves every change with a temporary zero-tolerance visual test (never committed), then opens the draft PR and updates the group issue (PRs table row, QA comment). Use when the user asks to migrate an area or module to the DS, continue a DS migration group, or names an area of a group issue.
 ---
 
 # Skill: migrate-ds-area
@@ -94,8 +94,11 @@ When the app does not behave as the code says, check the build first:
 
 Add a `test.describe("<Area> controls", …)` block to the matching spec
 in `frontend/playwright/ui/visual-specs/` (project `ds`, dark theme).
-Put it next to the blocks of the same screen, not always at the end of
-the file: two PRs that both append at the end conflict.
+
+**The block is temporary.** It only makes the before/after image for the
+PR: never commit it, nor a fixture only it uses. Keep a copy in
+`<scratch>/diffs/<area>/visual.spec.js` for review fixes, and delete it
+from the spec once the SCSS commit is compared (step 4).
 
 - Every shot: `toHaveScreenshot({ maxDiffPixelRatio: 0, threshold: 0 })`.
 - Show every changed control at rest, on hover and open or pressed.
@@ -108,7 +111,8 @@ the file: two PRs that both append at the end conflict.
   `Control` (`keyboard.press("ControlOrMeta+d")`,
   `click({ modifiers: ["ControlOrMeta"] })`): on macOS Penpot binds its
   shortcuts to Command, so `Control` fails there.
-- Missing data? Add a fixture under `frontend/playwright/data/` and mock
+- Missing data? Add a fixture under `frontend/playwright/data/` (not
+  committed either) and mock
   it (`dashboardPage.mockRPC(...)`, `DashboardPage.mockConfigFlags` for
   flags). Watch for expired or inconsistent fixtures (dates in the past,
   wrong file for a mock).
@@ -244,13 +248,12 @@ menu trigger.
 Lint, then commit (read `mem:workflow/creating-commits` first):
 
 ```bash
-npx prettier --check <spec> <fixtures>; npx stylelint <scss>; clj-kondo --lint <cljs>; cljfmt check <cljs>
-git add -f <cljs> <scss> <po> <spec> <fixtures>   # -f: visual-specs/ is gitignored
+npx stylelint <scss>; clj-kondo --lint <cljs>; cljfmt check <cljs>
+git add <cljs> <scss> <po>
 ./scripts/check-commit
 ```
 
-A plain `git add` with an ignored path in the list adds nothing; always
-`-f`, and check `git show --stat`. Never commit the screenshots.
+Check `git show --stat`: no spec, fixture or screenshot.
 Subject: `:recycle: Use DS <controls> in <area>`. A pre-existing bug
 found and fixed on the way goes in its own `:bug:` commit.
 
@@ -266,6 +269,7 @@ exact match uses the closest DS typography. Run the skill's
 classes in the `.cljs`), no copied properties that do nothing, z-index
 tokens by purpose. Compare against the controls commit: it should be
 0 px; explain anything else (typically a typography or border change).
+Then delete the visual block (and its fixtures) from the working tree.
 For files that several modules share or that are huge, stop and propose
 a separate PR instead.
 
@@ -306,7 +310,9 @@ When the reviewer comments on a PR:
 1. Fix each comment in a new commit on the branch (never amend pushed
    commits). A comment you do not apply gets a short reason the user can
    post, with an image when it is visual.
-2. Rerun the area's visual spec before and after the fix with `=all`.
+2. Put the area's visual block back from
+   `<scratch>/diffs/<area>/visual.spec.js` (do not commit it), run it
+   before and after the fix with `=all`, then delete it again.
    Build a compare image for every visible change and give the user its
    full path, saying which PR it goes to.
 3. Update everything the fix makes stale, in the same turn: the QA
@@ -329,6 +335,7 @@ Merged / In review / Draft. The table drifts when other people merge.
 ## Output
 
 - Branch with 2 commits (controls, SCSS) plus any `:bug:` commit.
-- Visual spec block with zero-tolerance shots.
+- Visual block with zero-tolerance shots, run locally and deleted (a
+  copy stays in the scratch folder).
 - Compare image in the scratch folder.
 - After the push: draft PR, row and QA comment in the group issue.
