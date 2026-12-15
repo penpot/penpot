@@ -15,6 +15,8 @@
    ;; applied locally.
    ^{:clj-kondo/ignore [:unused-namespace]}
    [app.common.files.validate]
+   [app.common.kitchen :as kitchen]
+   [app.common.kitchen.installed :as installed]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -367,6 +369,19 @@
                 (:undo-group item)
                 (some groups (:undo-groups item))))))))))
 
+(defn- remove-unaccepted-data
+  "Returns `changes` without data of Kitchen experiments the file
+  `file-id` doesn't take (not installed, turned off, or excluded), which
+  the backend would reject: a paste or a library sync can bring it."
+  [state file-id changes]
+  (let [ids (kitchen/get-unaccepted-ids installed/experiments
+                                        (dm/get-in state [:files file-id :kitchen])
+                                        changes
+                                        (dm/get-in state [:kitchen :status :disabled]))]
+    (if (empty? ids)
+      changes
+      (kitchen/remove-experiment-changes changes ids))))
+
 (defn commit-changes
   "Schedules a list of changes to execute now, and add the corresponding undo changes to
    the undo stack.
@@ -396,8 +411,8 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-id     (or file-id (:current-file-id state))
-            uchg        (vec undo-changes)
-            rchg        (vec redo-changes)
+            uchg        (remove-unaccepted-data state file-id (vec undo-changes))
+            rchg        (remove-unaccepted-data state file-id (vec redo-changes))
             features    (get state :features)
             permissions (get state :permissions)]
 

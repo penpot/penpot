@@ -462,3 +462,25 @@
 (t/deftest an-exclusion-can-be-lifted
   (t/is (= {:excluded #{:rival}}
            (kitchen/include-experiment {:excluded #{:notes :rival}} :notes))))
+
+;; ---- Keeping data out of a file
+
+(t/deftest removed-changes-lose-the-experiment-data
+  (let [changes [{:type :exp.notes/add-note :id 1}
+                 {:type :mod-obj :id 2
+                  :operations [{:type :set :attr :exp.notes/note :val "a"}
+                               {:type :set :attr :name :val "b"}
+                               {:type :set-touched :touched #{:exp.notes/group :geometry-group}}]}
+                 {:type :add-obj :id 3 :obj {:name "c" :exp.notes/note "d" :exp.other/keep 1}}]]
+    (t/is (= [{:type :mod-obj :id 2
+               :operations [{:type :set :attr :name :val "b"}
+                            {:type :set-touched :touched #{:geometry-group}}]}
+              {:type :add-obj :id 3 :obj {:name "c" :exp.other/keep 1}}]
+             (kitchen/remove-experiment-changes changes #{:notes})))))
+
+(t/deftest unaccepted-ids-are-unknown-disabled-or-excluded
+  (t/is (= #{:gone :rival :two-variants}
+           (kitchen/get-unaccepted-ids installed {:excluded #{:rival}}
+                                       [{:obj {:exp.gone/a 1 :exp.rival/b 2
+                                               :exp.two-variants/c 3 :exp.notes/d 4}}]
+                                       #{:two-variants}))))

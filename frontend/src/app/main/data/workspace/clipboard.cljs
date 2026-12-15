@@ -17,6 +17,7 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.grid-layout :as gslg]
+   [app.common.kitchen :as kitchen]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
@@ -39,6 +40,7 @@
    [app.main.data.exports.assets :as de]
    [app.main.data.exports.wasm :as wasm.exports]
    [app.main.data.helpers :as dsh]
+   [app.main.data.kitchen :as dkit]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.workspace.media :as dwm]
@@ -633,6 +635,21 @@
 (def paste-data-valid?
   (sm/lazy-validator schema:paste-data))
 
+(defn- remove-inactive-data
+  "Returns the paste data `pdata` without data of Kitchen experiments
+  that aren't active for the user in the open file: a paste carries an
+  experiment's data only when it is on."
+  [state pdata]
+  (let [active (dkit/get-active-experiments state)
+        ids    (into #{}
+                     (remove #(contains? active %))
+                     (kitchen/get-experiment-ids (select-keys pdata [:objects :props])))]
+    (if (empty? ids)
+      pdata
+      (-> pdata
+          (d/update-when :objects kitchen/remove-experiment-data ids)
+          (d/update-when :props kitchen/remove-experiment-data ids)))))
+
 (defn- paste-transit-shapes
   [{:keys [images] :as pdata}]
   (letfn [(upload-media [file-id imgpart]
@@ -653,7 +670,8 @@
       ptk/WatchEvent
       (watch [_ state _]
         (let [file-id  (:current-file-id state)
-              features (get state :features)]
+              features (get state :features)
+              pdata    (remove-inactive-data state pdata)]
 
           (when-not (paste-data-valid? pdata)
             (ex/raise :type :validation
@@ -726,7 +744,8 @@
     (ptk/reify ::paste-transit-props
       ptk/WatchEvent
       (watch [_ state _]
-        (let [features (get state :features)
+        (let [pdata    (remove-inactive-data state pdata)
+              features (get state :features)
               objects  (dsh/lookup-page-objects state)
               selected (dsh/lookup-selected state)
 

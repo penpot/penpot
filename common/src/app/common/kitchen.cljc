@@ -371,3 +371,37 @@
   "Returns the file's Kitchen data without the exclusion of `id`."
   [kitchen id]
   (update (or kitchen {}) :excluded (fnil disj #{}) id))
+
+;; ---- Keeping data out of a file
+
+(defn remove-experiment-changes
+  "Returns `changes` without data of the experiments `ids`: changes of
+  their types go, `:set` operations on their attributes go, and their
+  data inside the other changes is removed as
+  `remove-experiment-data` removes it."
+  [changes ids]
+  (let [ids    (set ids)
+        owned? (fn [value]
+                 (contains? ids (get-experiment-id value)))]
+    (into []
+          (comp (remove (comp owned? :type))
+                (map (fn [change]
+                       (cond-> change
+                         (contains? change :operations)
+                         (update :operations
+                                 (fn [operations]
+                                   (into []
+                                         (remove #(and (= :set (:type %))
+                                                       (owned? (:attr %))))
+                                         operations))))))
+                (map #(remove-experiment-data % ids)))
+          changes)))
+
+(defn get-unaccepted-ids
+  "Returns the set of experiments whose data in `data` a file with the
+  Kitchen data `kitchen` doesn't take: not installed, turned off by the
+  set `disabled`, or excluded by the file."
+  [installed kitchen data disabled]
+  (into #{}
+        (map :id)
+        (get-requirement-problems installed kitchen (get-experiment-ids data) disabled)))

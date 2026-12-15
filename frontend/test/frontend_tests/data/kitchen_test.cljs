@@ -8,8 +8,11 @@
   "Turning Kitchen experiments on and off writes the user's
   `:experiments` profile prop."
   (:require
+   [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.kitchen :as dk]
    [app.main.data.profile :as du]
+   [app.main.data.workspace.clipboard :as dwcp]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -146,3 +149,49 @@
                                                          :gone {:variant :default}
                                                          :viewer-board-link {:variant :default}}}}
                                    {:disabled #{:font-change} :removed #{:gone}}))))))
+
+;; ---- Keeping data out of a file
+
+(defn- ^:async commit-of
+  "Returns the commit `commit-changes` makes of `changes` in a file with
+  the Kitchen data `kitchen`."
+  [kitchen changes]
+  (let [file-id (uuid/next)
+        state   {:current-file-id file-id
+                 :permissions {:can-edit true}
+                 :files {file-id {:id file-id :revn 0 :vern 0 :kitchen kitchen}}}
+        events  (atom [])]
+    (await (async/observe (ptk/watch (dch/commit-changes {:redo-changes changes :undo-changes []})
+                                     state (rx/empty))
+                          :on-next #(swap! events conj %)))
+    (deref (first @events))))
+
+(defn- note-change
+  []
+  {:type :mod-obj
+   :id (uuid/next)
+   :page-id (uuid/next)
+   :operations [{:type :set :attr :exp.font-change/note :val "a"}
+                {:type :set :attr :name :val "b"}]})
+
+(t/deftest ^:async a-commit-drops-data-of-an-excluded-experiment
+  (let [commit (await (kitchen/with-installed
+                        #(commit-of {:excluded #{:font-change}} [(note-change)])))]
+    (t/is (= [{:type :set :attr :name :val "b"}]
+             (-> commit :redo-changes first :operations)))))
+
+(t/deftest ^:async a-commit-keeps-data-of-an-accepted-experiment
+  (let [commit (await (kitchen/with-installed
+                        #(commit-of nil [(note-change)])))]
+    (t/is (= 2 (count (-> commit :redo-changes first :operations))))))
+
+(t/deftest a-paste-drops-data-of-experiments-not-on
+  (kitchen/with-installed
+    (fn []
+      (let [state (state-with-file {:font-change {}} nil)
+            pdata {:type :copied-shapes
+                   :objects {1 {:name "a"
+                                :exp.font-change/note "kept"
+                                :exp.viewer-board-link/link "dropped"}}}]
+        (t/is (= {1 {:name "a" :exp.font-change/note "kept"}}
+                 (:objects (#'dwcp/remove-inactive-data state pdata))))))))
