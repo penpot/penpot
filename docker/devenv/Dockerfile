@@ -551,6 +551,8 @@ RUN set -ex; \
 
 FROM devenv-base AS devenv
 LABEL maintainer="Penpot <docker@penpot.app>"
+# The branch start script version that files/start-tmux.sh runs.
+LABEL penpot.devenv.start-version="1"
 
 ENV LANG='C.UTF-8' \
     LC_ALL='C.UTF-8' \
