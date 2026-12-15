@@ -15,6 +15,7 @@
   [{:experiment :notes
     :data {:shape-attrs {:exp.notes/note {:schema :string :sync-group :exp.notes/note-group}
                          :exp.notes/color {:schema :string}
+                         :exp.notes/pin {:schema :any :geometry true}
                          :exp.other/stolen {:schema :string}
                          :name {:schema :string :sync-group :hijacked}}
            :text-attrs {:exp.notes/role {:level :span :kind :style :schema :string}
@@ -36,7 +37,7 @@
 ;; ---- Contributions
 
 (t/deftest contributions-drop-keys-outside-the-experiment-namespace
-  (t/is (= #{:exp.notes/note :exp.notes/color}
+  (t/is (= #{:exp.notes/note :exp.notes/color :exp.notes/pin}
            (set (keys (open/get-shape-attrs (open/get-contributions contributions)))))))
 
 (t/deftest core-ships-no-contributions
@@ -82,10 +83,15 @@
            (open/extend-sync-attrs {:name :name-group} (open/get-contributions contributions)))))
 
 (t/deftest token-kept-attrs-gain-every-experiment-shape-attribute
-  (t/is (= #{:name :exp.notes/note :exp.notes/color}
+  (t/is (= #{:name :exp.notes/note :exp.notes/color :exp.notes/pin}
            (open/extend-token-kept-attrs #{:name} (open/get-contributions contributions)))))
 
 ;; ---- Text attributes
+
+(t/deftest geometry-attrs-gain-the-geometry-attributes
+  (let [contributions (open/get-contributions contributions)]
+    (t/is (= #{:selrect :exp.notes/pin} (open/extend-geometry-attrs #{:selrect} contributions)))
+    (t/is (= [:x :exp.notes/pin] (open/extend-geometry-attrs [:x] contributions)))))
 
 (t/deftest span-style-attrs-gain-style-attributes-only
   (t/is (= [:font-id :exp.notes/role]

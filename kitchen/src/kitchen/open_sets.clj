@@ -28,6 +28,18 @@
                    :extend "app.common.kitchen.open/extend-token-kept-attrs %"}]
     :forms ["(defmethod process-change :default\n  [data change]\n  (app.common.kitchen.open/process-change data change))"]}
 
+   "common/src/app/common/types/path/shape_to_path.cljc"
+   {:definitions [{:name "dissoc-attrs"
+                   :extend "app.common.kitchen.open/extend-geometry-attrs %"}]}
+
+   "frontend/src/app/main/data/workspace/path/shapes_to_path.cljs"
+   {:definitions [{:name "dissoc-attrs"
+                   :extend "app.common.kitchen.open/extend-geometry-attrs %"}]}
+
+   "frontend/src/app/main/data/workspace/modifiers.cljs"
+   {:definitions [{:name "transform-attrs"
+                   :extend "app.common.kitchen.open/extend-geometry-attrs %"}]}
+
    "common/src/app/common/types/component.cljc"
    {:definitions [{:name "sync-attrs"
                    :extend "app.common.kitchen.open/extend-sync-attrs %"}]}

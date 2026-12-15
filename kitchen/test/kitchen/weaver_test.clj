@@ -302,7 +302,13 @@
     (t/is (str/includes? (text-of result "common/src/app/common/types/component.cljc")
                          "(app.common.kitchen.open/extend-sync-attrs sync-attrs--core)"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/text.cljc")
-                         "(app.common.kitchen.open/extend-text-attrs :span text-node-attrs--core)"))))
+                         "(app.common.kitchen.open/extend-text-attrs :span text-node-attrs--core)"))
+    (doseq [[path name] [["common/src/app/common/types/path/shape_to_path.cljc" "dissoc-attrs"]
+                         ["frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "dissoc-attrs"]
+                         ["frontend/src/app/main/data/workspace/modifiers.cljs" "transform-attrs"]]]
+      (t/is (str/includes? (text-of result path)
+                           (str "(def ^:private " name "\n  (app.common.kitchen.open/extend-geometry-attrs " name "--core))"))
+            path))))
 
 (t/deftest weave-keeps-core-sets-closed-without-data-experiments
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]

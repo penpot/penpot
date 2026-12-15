@@ -138,6 +138,9 @@
    {"common/src/app/common/files/changes.cljc" changes
     "common/src/app/common/files/helpers.cljc" common-helpers
     "common/src/app/common/types/component.cljc" "(ns app.common.types.component)\n\n(def sync-attrs\n  {:name :name-group})\n"
+    "common/src/app/common/types/path/shape_to_path.cljc" "(ns app.common.types.path.shape-to-path)\n\n(def ^:private dissoc-attrs\n  [:x :y])\n"
+    "frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "(ns app.main.data.workspace.path.shapes-to-path)\n\n(def ^:private dissoc-attrs\n  [:x :y])\n"
+    "frontend/src/app/main/data/workspace/modifiers.cljs" "(ns app.main.data.workspace.modifiers)\n\n(def ^:private transform-attrs\n  #{:selrect})\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
     "common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"

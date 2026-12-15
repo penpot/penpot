@@ -15,7 +15,9 @@
   Each experiment's data namespace defines a `contribution`:
 
       {:shape-attrs  {:exp.notes/note {:schema [:maybe :string]
-                                       :sync-group :exp.notes/note-group}}
+                                       :sync-group :exp.notes/note-group}
+                      :exp.notes/pin  {:schema ...
+                                       :geometry true}}
        :page-attrs   {:exp.notes/pinned {:schema ...}}
        :file-attrs   {:exp.notes/settings {:schema ...}}
        :text-attrs   {:exp.notes/role {:level :span      ; :root, :paragraph
@@ -23,6 +25,11 @@
                                        :schema ...}}
        :change-types {:exp.notes/add-note {:schema [:map ...]
                                            :process (fn [data change] ...)}}}
+
+  A shape attribute with `:geometry true` holds coordinates that follow
+  the shape: modifiers keep its transformed value, and a shape turned
+  into a path drops it. The experiment moves and transforms it itself,
+  by overriding core's `move` and `apply-transform`.
 
   Every key must be in the experiment's namespace, `exp.<id>`; others
   are ignored. A data namespace may only require low-level namespaces
@@ -142,6 +149,18 @@
   ([core] (extend-token-kept-attrs core (get-contributions)))
   ([core contributions]
    (into core (keys (get-shape-attrs contributions)))))
+
+(defn extend-geometry-attrs
+  "Returns core's collection of shape attributes that follow the
+  shape's geometry with the shape attributes experiments add with
+  `:geometry true`. It extends the attributes modifiers keep and the
+  ones a shape turned into a path drops."
+  ([core] (extend-geometry-attrs core (get-contributions)))
+  ([core contributions]
+   (into core
+         (keep (fn [[attr {:keys [geometry]}]]
+                 (when (true? geometry) attr)))
+         (get-shape-attrs contributions))))
 
 (defn extend-text-attrs
   "Returns core's list of text style attributes for `level` (`:root`,
