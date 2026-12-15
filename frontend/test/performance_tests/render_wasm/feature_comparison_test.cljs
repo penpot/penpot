@@ -183,6 +183,13 @@
      (let [ready (await (feature-comparison/prepare (frontend-root) (planning-options) nil))]
        (t/is (= ["a" "b"] (get-in ready [:plan :features])))))))
 
+(t/deftest ^:async feature-plans-use-exact-case-ids-in-request-order
+  (write-cargo-fixture)
+  (let [opts  (assoc (planning-options) :filter nil :dry-run false
+                     :case-ids ["flex/resize-column" "flex/resize-row"])
+        ready (await (feature-comparison/prepare (frontend-root) opts nil))]
+    (t/is (= [:flex/resize-column :flex/resize-row] (mapv :id (:cases ready))))))
+
 (t/deftest ^:async collected-custom-case-data-and-order-survive-planning
   (write-cargo-fixture)
   (decl/register-scene! {:id :feature-plan-fixture :ns "feature-comparison-test"

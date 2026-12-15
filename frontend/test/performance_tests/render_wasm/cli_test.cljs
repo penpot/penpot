@@ -103,6 +103,18 @@
              "--startup-timeout-ms" "2000" "--output-dir" " ./runs "
              "--screenshots" "--remove" "--require-gpu" "--memory" "--no-color"]))))
 
+(t/deftest run-selects-exact-cases-in-flag-order
+  (let [request (cli/parse-resolve ["run" "--case=flex/resize-column" "--case" "flex/resize-row"])]
+    (t/is (= ["flex/resize-column" "flex/resize-row"] (get-in request [:options :case-ids])))))
+
+(t/deftest exact-cases-cannot-mix-with-a-filter
+  (let [error (failure ["ab" "--features" "cache" "--case" "rects/load" "--filter" "rects"])]
+    (t/is (= ::cli/invalid-args (:type (ex-data error))))))
+
+(t/deftest repeated-case-ids-are-invalid
+  (let [error (failure ["run" "--case" "rects/load" "--case" "rects/load"])]
+    (t/is (= ::cli/invalid-args (:type (ex-data error))))))
+
 (t/deftest measurement-commands-select-browsers-in-flag-order
   (doseq [base [["run"] ["ab" "--features" "cache" "--filter" "rects"]]]
     (t/is (= [:firefox :chromium]
@@ -234,6 +246,7 @@
       (t/is (str/includes? (ex-message error) message))))
   (doseq [argv [["ab"] ["ab" "--features" "cache"]
                 ["ab" "--features" "cache" "--filter" " "]
+                ["ab" "--features" "cache" "--case" " " "--dry-run"]
                 ["ab" "--features" "a,b,c,d" "--dry-run"]
                 ["ab" "--features" "a,b,c,d" "--max-features" "4" "--filter" "rects"]]]
     (t/is (= ::cli/invalid-args (:type (ex-data (failure argv))))))
@@ -241,7 +254,7 @@
     (t/is (= ::cli/invalid-args
              (:type (ex-data (failure ["ab" "--features" "cache" "--dry-run"
                                        "--max-features" limit]))))))
-  (doseq [flags [["--confirm"] ["--dry-run"] ["--filter" "rects"]]]
+  (doseq [flags [["--confirm"] ["--dry-run"] ["--filter" "rects"] ["--case" "rects/load"]]]
     (t/is (= ["a" "b" "c"]
              (get-in (cli/parse-resolve (into ["ab" "--features" "c,b,a,c"] flags))
                      [:options :features]))))
@@ -263,10 +276,10 @@
   (doseq [[topic flags]
           [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"}]
            ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"
-                    "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
+                    "--seed" "--filter" "--case" "--warmups" "--repetitions" "--timeout-ms"
                     "--startup-timeout-ms" "--output-dir" "--screenshots" "--memory" "--require-gpu" "--browser" "--remove"}]
            ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms" "--font-dir"
-                   "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
+                   "--seed" "--filter" "--case" "--warmups" "--repetitions" "--timeout-ms"
                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--memory" "--require-gpu" "--browser"
                    "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"}]
            ["compare" #{"--cases" "--allow-build-differences" "--allow-browser-differences"

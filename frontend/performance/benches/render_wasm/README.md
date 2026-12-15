@@ -473,8 +473,9 @@ parameters. These inputs give load, pan, and zoom cases the same starting
 content across case bodies, collection orders, attempt counts, and feature
 configurations. They also give A/B configurations matching scene content.
 
-A filter selects cases by a substring of the case id. An empty selection is an
-error. Declarations outside the filter are still validated.
+`run` and `ab` accept either a substring (`--filter`) or exact IDs
+(`--case`). Repeat `--case` to choose the order. The collector validates
+all declarations and rejects an unknown ID or an empty result.
 
 ### Snapshots and upload order
 
@@ -1489,7 +1490,7 @@ compares each edge once, in the direction from off to on. For features
 
 `--max-features` accepts 1 through 6 and defaults to 3. When `--dry-run`
 is absent, the command requires `--confirm` for more than 8 configurations
-or a filter that is absent, empty, or contains only whitespace. `--dry-run`
+or when you supply neither `--case` nor a nonblank `--filter`. `--dry-run`
 checks the requested features using Cargo metadata, selects cases from their
 declarations, and prints the browsers, build and run counts, features,
 configurations, edges, selected case count, and time limits. It creates no
@@ -1714,7 +1715,17 @@ Run a selection with the default sampling:
 pnpm run render-bench run --filter rects
 ```
 
-Require hardware rendering for rectangle load, pan, and zoom in a GPU container:
+For example, `--filter flex/resize-row` also selects
+`flex/resize-row-round-trip`. Use the full IDs from `list` to run just
+the column resize followed by the row resize:
+
+```bash
+pnpm run render-bench run --case flex/resize-column --case flex/resize-row
+```
+
+Give each ID once. Use `--repetitions` for repeated measurements.
+
+Require hardware rendering for the rectangle cases in a GPU container:
 
 ```bash
 pnpm run render-bench run --filter rects --require-gpu
@@ -1850,8 +1861,7 @@ deadline) to 120000, and `--startup-timeout-ms` (host and initial browser
 readiness) to 30000. `build`, a run that prepares its build, and an A/B
 experiment use a default `--build-timeout-ms` of 300000; a run with `--build`
 uses the retained build's recorded provenance. The master seed defaults to 42
-and accepts a 32-bit unsigned integer. A filter matches a substring of the case
-id.
+and accepts a 32-bit unsigned integer.
 
 Memory sampling is off by default. The [memory example](#wasm-memory-snapshots)
 shows how to enable it with `--memory`.
