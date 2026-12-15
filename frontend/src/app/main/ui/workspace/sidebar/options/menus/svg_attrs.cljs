@@ -12,6 +12,7 @@
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.util.dom :as dom]
    [app.util.functions :as uf]
@@ -46,9 +47,13 @@
      (if (string? value)
        [:div {:class (stl/css :attr-content)}
         [:span {:class (stl/css :attr-name)} label]
-        [:div  {:class (stl/css :attr-input)}
-         [:input {:value @last-value
-                  :on-change handle-change}]]
+        [:> input* {:class (stl/css :attr-input)
+                    :aria-label label
+                    ;; Values such as path data are longer than the DS
+                    ;; default limit.
+                    :max-length 100000
+                    :value @last-value
+                    :on-change handle-change}]
         [:> icon-button* {:variant "ghost"
                           :aria-label (tr "workspace.sidebar.options.svg-attrs.remove")
                           :on-click handle-delete

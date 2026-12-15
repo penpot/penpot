@@ -44,9 +44,6 @@
 }
 
 .attr-input {
-  @extend %input-element;
-  @include use-typography("body-small");
-
   inline-size: px2rem(124);
 }
 
