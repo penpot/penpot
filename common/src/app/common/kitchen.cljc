@@ -260,6 +260,34 @@
               result))]
     (walk #{} data)))
 
+(defn get-mark-type
+  "Returns the change type that marks a file as drawn with the marker
+  experiment `id`: `:exp.<id>/mark`."
+  [id]
+  (keyword (str namespace-prefix (name id)) "mark"))
+
+(defn get-marks
+  "Returns the changes that mark a file with the marker experiments in
+  `active` (a map from id to variant) the file's Kitchen data `kitchen`
+  doesn't require yet. A marker experiment stores no data, so without
+  the mark the file wouldn't require it, and pages without the user's
+  set (thumbnails, the render page, exports) would draw the file
+  without it."
+  [installed active kitchen]
+  (into []
+        (comp (filter :marker)
+              (map :id)
+              (filter #(contains? active %))
+              (remove #(contains? (:required kitchen) %))
+              (map (fn [id] {:type (get-mark-type id)})))
+        installed))
+
+(defn needs-wasm-renderer?
+  "True when an experiment in `active` (a map from id to variant)
+  changes how files draw, which only the wasm renderer does."
+  [installed active]
+  (boolean (some #(and (:renders %) (contains? active (:id %))) installed)))
+
 (defn get-requirement-problems
   "Returns the experiments among `ids` whose data a file can't take, as
   `{:id :reason}` maps: `:unknown` when it is not installed in this

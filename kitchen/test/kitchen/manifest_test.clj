@@ -18,6 +18,8 @@
    :requires ["shape-notes"]
    :incompatible-with ["file-sort"]
    :data nil
+   :marker false
+   :renders false
    :entries {:viewer "exp.viewer-board-link.viewer"}
    :feeds []
    :overrides [{:target "app.main.ui.viewer.header/header-options"
@@ -168,3 +170,17 @@
 
 (t/deftest data-namespace-must-be-the-experiment-s
   (t/is (problems-mention? (assoc valid :data "exp.other.data") "data namespace must start with")))
+
+(t/deftest parse-reads-marker-and-renders
+  (let [manifest (manifest/parse "id: joins\nmarker: true\nrenders: true\n")]
+    (t/is (true? (:marker manifest)))
+    (t/is (true? (:renders manifest)))))
+
+(t/deftest marker-and-renders-are-off-by-default
+  (let [manifest (manifest/parse "id: joins\n")]
+    (t/is (false? (:marker manifest)))
+    (t/is (false? (:renders manifest)))))
+
+(t/deftest marker-and-renders-are-true-or-false
+  (t/is (problems-mention? (assoc valid :marker "yes") "marker must be true or false"))
+  (t/is (problems-mention? (assoc valid :renders 1) "renders must be true or false")))

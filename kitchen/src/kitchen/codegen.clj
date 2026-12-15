@@ -57,13 +57,16 @@
   (str "[" (str/join " " (map keyword ids)) "]"))
 
 (defn- format-experiment
-  [{:keys [id name description variants requires incompatible-with]}]
+  [{:keys [id name description variants requires incompatible-with marker renders]}]
   (str "{:id " (keyword id) "\n"
        "    :name " (pr-str name) "\n"
        "    :description " (pr-str description) "\n"
        "    :variants [" (str/join "\n               " (map format-variant variants)) "]\n"
        "    :requires " (format-ids requires) "\n"
-       "    :incompatible-with " (format-ids incompatible-with) "}"))
+       "    :incompatible-with " (format-ids incompatible-with)
+       (when (true? marker) "\n    :marker true")
+       (when (true? renders) "\n    :renders true")
+       "}"))
 
 (defn- format-left-out
   [{:keys [id name requires]}]

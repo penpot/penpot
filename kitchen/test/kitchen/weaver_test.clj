@@ -308,6 +308,14 @@
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/changes (text-of result changes-path)))))
 
+(t/deftest weave-opens-the-sets-for-marker-experiments
+  (let [marker (update (h/hello-kitchen) :files update "experiment.yaml"
+                       #(h/to-bytes (str (h/to-text %) "marker: true\n")))
+        result (weaver/weave h/core-files [marker])]
+    (t/is (= ["hello-kitchen"] (:included result)))
+    (t/is (str/includes? (text-of result changes-path) "(defmethod process-change :default"))
+    (t/is (str/includes? (text-of result "common/src/app/common/kitchen/installed.cljc") ":marker true"))))
+
 (t/deftest data-namespace-with-a-core-require-is-left-out
   (let [source (str/replace notes-data "[app.common.schema :as sm]" "[app.common.files.changes :as ch]")
         result (weaver/weave h/core-files [(with-data "notes" source)])]

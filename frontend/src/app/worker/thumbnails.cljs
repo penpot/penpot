@@ -9,6 +9,8 @@
    ["react-dom/server" :as rds]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.bounds :as gsb]
+   [app.common.kitchen :as ckit]
+   [app.common.kitchen.installed :as installed]
    [app.common.logging :as log]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as cc]
@@ -103,7 +105,12 @@
 (defmethod impl/handler :thumbnails/generate-for-file
   [{:keys [file-id revn] :as message} _]
   (->> (request-data-for-thumbnail file-id revn true)
-       (rx/map render-thumbnail)))
+       (rx/map (fn [{:keys [experiments] :as params}]
+                 ;; A file drawn with a rendering experiment needs the
+                 ;; wasm renderer: the caller asks for it instead
+                 (if (ckit/needs-wasm-renderer? installed/experiments experiments)
+                   {:needs-wasm true :file-id file-id :revn revn}
+                   (render-thumbnail params))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; WASM RENDERING

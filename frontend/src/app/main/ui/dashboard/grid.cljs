@@ -71,21 +71,29 @@
                  :width wasm-thumbnail-width})
        (rx/map :blob)))
 
+(defn- render-svg-result
+  [{:keys [fonts] :as result}]
+  (->> (fonts/render-font-styles fonts)
+       (rx/map (fn [styles]
+                 (-> result
+                     (assoc :styles styles
+                            :width thumbnail-width))))
+       (rx/mapcat thr/render)))
+
 (defn- render-thumbnail-with-svg
-  "Returns a stream with the PNG blob of the file thumbnail."
+  "Returns a stream with the PNG blob of the file thumbnail. A file
+  drawn with a Kitchen experiment that needs the wasm renderer gets
+  the wasm thumbnail."
   [file-id revn]
   (->> (mw/ask! {:cmd :thumbnails/generate-for-file
                  :revn revn
                  :file-id file-id
                  :width thumbnail-width})
        (rx/mapcat
-        (fn [{:keys [fonts] :as result}]
-          (->> (fonts/render-font-styles fonts)
-               (rx/map (fn [styles]
-                         (-> result
-                             (assoc :styles styles
-                                    :width thumbnail-width)))))))
-       (rx/mapcat thr/render)))
+        (fn [result]
+          (if (:needs-wasm result)
+            (render-thumbnail-with-wasm file-id revn)
+            (render-svg-result result))))))
 
 (defn render-thumbnail
   "Returns a stream with the PNG blob of the file thumbnail."

@@ -14,6 +14,7 @@
    [app.main.data.kitchen :as dk]
    [app.main.data.profile :as du]
    [app.main.data.workspace.clipboard :as dwcp]
+   [app.main.features :as features]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -185,6 +186,63 @@
   (let [commit (await (kitchen/with-installed
                         #(commit-of nil [(note-change)])))]
     (t/is (= 2 (count (-> commit :redo-changes first :operations))))))
+
+(def ^:private with-marker
+  (conj kitchen/experiments
+        {:id :round-joins
+         :name "Round joins"
+         :description "Test experiment that marks files and draws them."
+         :variants [{:id :default :name "Default"}]
+         :marker true
+         :renders true}))
+
+(defn- marks-of
+  "Returns the changes a commit of `changes` sends in a file with the
+  Kitchen data `kitchen`, for a user with `experiments`. Core's change
+  schema has no mark types, only the woven one does, so this tests the
+  marks without a commit."
+  [kitchen experiments changes]
+  (let [file-id (uuid/next)
+        state   {:current-file-id file-id
+                 :profile {:props {:experiments experiments}}
+                 :files {file-id {:id file-id :kitchen kitchen}}}]
+    (with-redefs [installed/experiments with-marker]
+      (#'dch/add-marks state file-id changes))))
+
+(t/deftest a-commit-marks-the-file-with-the-user-marker-experiment
+  (t/is (= [:mod-obj :exp.round-joins/mark]
+           (map :type (marks-of nil {:round-joins {}} [(note-change)])))))
+
+(t/deftest a-file-that-requires-the-marker-gets-no-mark
+  (t/is (= [:mod-obj]
+           (map :type (marks-of {:required {:round-joins {:variant :default}}}
+                                {:round-joins {}}
+                                [(note-change)])))))
+
+(t/deftest an-empty-commit-gets-no-mark
+  (t/is (= [] (marks-of nil {:round-joins {}} []))))
+
+(t/deftest a-rendering-experiment-forces-the-wasm-renderer
+  (with-redefs [installed/experiments with-marker]
+    (let [state (ptk/update (features/use-file-experiments {:required {:round-joins {:variant :default}}})
+                            {:features #{"components/v2"}})]
+      (t/is (= #{"components/v2" "render-wasm/v1" "text-editor-wasm/v1"} (:features state)))
+      (t/testing "and outside the file the user's own choice is back"
+        (t/is (= #{"components/v2"}
+                 (:features (ptk/update (features/use-file-experiments nil) state))))))))
+
+(t/deftest a-user-rendering-experiment-forces-the-wasm-renderer
+  (with-redefs [installed/experiments with-marker]
+    (t/is (contains? (:features (ptk/update (features/use-file-experiments nil)
+                                            {:features #{}
+                                             :profile {:props {:experiments {:round-joins {}}}}}))
+                     "render-wasm/v1"))))
+
+(t/deftest the-wasm-renderer-the-user-chose-stays-on
+  (with-redefs [installed/experiments with-marker]
+    (let [state (ptk/update (features/use-file-experiments nil)
+                            {:features #{"render-wasm/v1" "text-editor-wasm/v1"}})]
+      (t/is (contains? (:features state) "render-wasm/v1")))))
 
 (t/deftest a-paste-drops-data-of-experiments-not-on
   (kitchen/with-installed

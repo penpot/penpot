@@ -96,6 +96,8 @@
      :requires          (mapv str (:requires data))
      :incompatible-with (mapv str (:incompatible-with data))
      :data              (some-> (get-in data [:common :data]) str)
+     :marker            (get data :marker false)
+     :renders           (get data :renders false)
      :entries     (into (sorted-map)
                         (map (fn [[area ns-name]]
                                [(keyword (name area)) (str ns-name)]))
@@ -167,7 +169,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data entries overrides feeds]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data entries overrides feeds marker renders]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -203,6 +205,12 @@
 
       (some (set requires) incompatible-with)
       (conj "an experiment can't require one it is incompatible with")
+
+      (not (boolean? marker))
+      (conj "marker must be true or false")
+
+      (not (boolean? renders))
+      (conj "renders must be true or false")
 
       (some (complement areas) (keys entries))
       (conj (str "entries can only use the areas "

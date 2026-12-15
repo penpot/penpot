@@ -460,9 +460,9 @@
 (defn- get-opened
   "Returns the files Kitchen extends for the open sets, rewritten over
   `files` (the woven files so far), or nothing when no experiment in
-  `included` contributes data."
+  `included` contributes data or marks files."
   [files included]
-  (if (some (comp :data :manifest) included)
+  (if (some (comp (some-fn :data :marker) :manifest) included)
     (into {}
           (map (fn [[path text]] [path (to-bytes text)]))
           (open-sets/open (into {}

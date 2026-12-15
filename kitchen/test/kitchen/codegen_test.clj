@@ -47,6 +47,12 @@
                :incompatible-with [:beta]}]
              (nth def-form 2)))))
 
+(t/deftest installed-carries-marker-and-renders-when-set
+  (let [manifest           (assoc (second manifests) :marker true :renders true)
+        [_ def-form]       (read-forms (codegen/generate-installed [manifest]))]
+    (t/is (= {:marker true :renders true}
+             (select-keys (first (nth def-form 2)) [:marker :renders])))))
+
 (t/deftest installed-is-empty-without-experiments
   (let [[_ def-form registered-form left-out-form] (read-forms (codegen/generate-installed []))]
     (t/is (= '(def experiments []) def-form))

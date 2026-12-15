@@ -61,6 +61,12 @@
         (vreset! last-active [installed input output])
         output))))
 
+(defn get-state-active-experiments
+  "Returns the active set `state` gives: the user's experiments and
+  those the open file requires."
+  [state]
+  (resolve-active-experiments (get-input state)))
+
 (defonce ^:private fixed
   ;; The active set of a page or worker without a user, when set
   (volatile! nil))

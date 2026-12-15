@@ -10,6 +10,8 @@
   (:require
    [app.common.data.macros :as dm]
    [app.common.features :as cfeat]
+   [app.common.kitchen :as kitchen]
+   [app.common.kitchen.installed :as installed]
    [app.common.logging :as log]
    [app.config :as cf]
    [app.main.data.helpers :as dsh]
@@ -62,6 +64,72 @@
     (if (contains? features "render-wasm/v1")
       (conj features "text-editor-wasm/v1")
       (disj features "text-editor-wasm/v1"))))
+
+;; ---- Kitchen: the wasm renderer for rendering experiments
+;;
+;; A Kitchen experiment that changes how files draw (`:renders`) only
+;; works with the wasm renderer. While one is active, the wasm renderer
+;; is on, whatever the user and the team chose. Switching renderers
+;; needs a reload once a file is open, so the workspace and the viewer
+;; force it with the file's Kitchen data before the file loads.
+
+(def ^:private wasm-features
+  #{"render-wasm/v1" "text-editor-wasm/v1"})
+
+(defn- needs-wasm-renderer?
+  "True when the active set needs the wasm renderer, given the user's
+  experiments in `state` and the Kitchen data of the file, `kitchen`."
+  [state kitchen]
+  (kitchen/needs-wasm-renderer?
+   installed/experiments
+   (kitchen/get-active-experiments installed/experiments
+                                   {:user (dm/get-in state [:profile :props :experiments])
+                                    :file kitchen
+                                    :disabled (dm/get-in state [:kitchen :status :disabled])})))
+
+(defn- set-features
+  "Stores `features` in `state`, with the wasm renderer forced on when
+  the active set needs it. `kitchen` is the file's Kitchen data."
+  [state features kitchen]
+  (let [added (if (and (not (contains? features "render-wasm/v1"))
+                       (needs-wasm-renderer? state kitchen))
+                (set/difference wasm-features features)
+                #{})]
+    (assoc state
+           :features (set/union features added)
+           ::kitchen-added added)))
+
+(defn- get-unforced-features
+  "Returns the features of `state` without those Kitchen forced on."
+  [state]
+  (set/difference (or (get state :features) #{})
+                  (get state ::kitchen-added #{})))
+
+(defn- get-current-kitchen
+  [state]
+  (dm/get-in state [:files (:current-file-id state) :kitchen]))
+
+(defn- initialize-renderer
+  [state]
+  (if (contains? (get state :features) "render-wasm/v1")
+    (wasm/initialize true)
+    (wasm/initialize false)))
+
+(defn use-file-experiments
+  "Turns the wasm renderer on before the file with the Kitchen data
+  `kitchen` loads, when an experiment active in it needs it. With nil,
+  outside a file, only the user's experiments count."
+  [kitchen]
+  (ptk/reify ::use-file-experiments
+    ptk/UpdateEvent
+    (update [_ state]
+      (set-features state (get-unforced-features state) kitchen))
+
+    ptk/EffectEvent
+    (effect [_ state _]
+      (when (seq (::kitchen-added state))
+        (log/inf :hint "wasm renderer on for a rendering experiment"))
+      (initialize-renderer state))))
 
 (defn get-enabled-features
   "An explicit lookup of enabled features for the current team"
@@ -163,7 +231,7 @@
                          (set/union (get state :features-runtime #{}))
                          (set/union features)
                          (setup-wasm-features state))]
-        (assoc state :features features)))
+        (set-features state features (get-current-kitchen state))))
 
     ptk/EffectEvent
     (effect [_ state _]
@@ -180,11 +248,9 @@
   (ptk/reify ::recompute-features
     ptk/UpdateEvent
     (update [_ state]
-      (let [previous (or (get state :features) #{})
-            features (setup-wasm-features previous state)]
-        (if (= previous features)
-          state
-          (assoc state :features features))))
+      (set-features state
+                    (setup-wasm-features (get-unforced-features state) state)
+                    (get-current-kitchen state)))
 
     ptk/EffectEvent
     (effect [_ state _]

@@ -195,6 +195,7 @@
                             (rx/of (dkit/status-fetched status)
                                    (df/fonts-fetched fonts)
                                    (features/initialize (:features team))
+                                   (features/use-file-experiments (:kitchen file))
                                    (bundle-fetched (merge bundle params)))))))))))))))
 
 (declare go-to-frame)

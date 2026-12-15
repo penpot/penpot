@@ -436,7 +436,12 @@
                                       (load-s))))
 
                      :else
-                     (load-s))))))
+                     (rx/concat
+                      ;; A rendering experiment needs the wasm
+                      ;; renderer, which must be on before the shapes
+                      ;; load
+                      (rx/of (features/use-file-experiments (:kitchen file)))
+                      (load-s)))))))
              (rx/take-until stopper-s))))))
 
 (defn initialize-file
@@ -691,7 +696,10 @@
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
-               (ntf/hide))))))
+               (ntf/hide)
+               ;; Outside the file, its experiments no longer force
+               ;; the wasm renderer
+               (features/use-file-experiments nil))))))
 
 (defn- reload-current-file
   []

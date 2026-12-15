@@ -22,6 +22,7 @@
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen-runtime]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.commits :as pcm]
@@ -382,6 +383,18 @@
       changes
       (kitchen/remove-experiment-changes changes ids))))
 
+(defn- add-marks
+  "Returns `changes` with the marks of the marker experiments active
+  here that the file `file-id` doesn't require yet, so the backend
+  records that it does. Changes that are empty stay empty."
+  [state file-id changes]
+  (if (empty? changes)
+    changes
+    (into changes
+          (kitchen/get-marks installed/experiments
+                             (kitchen-runtime/get-state-active-experiments state)
+                             (dm/get-in state [:files file-id :kitchen])))))
+
 (defn commit-changes
   "Schedules a list of changes to execute now, and add the corresponding undo changes to
    the undo stack.
@@ -412,7 +425,9 @@
     (watch [_ state _]
       (let [file-id     (or file-id (:current-file-id state))
             uchg        (remove-unaccepted-data state file-id (vec undo-changes))
-            rchg        (remove-unaccepted-data state file-id (vec redo-changes))
+            rchg        (->> (vec redo-changes)
+                             (remove-unaccepted-data state file-id)
+                             (add-marks state file-id))
             features    (get state :features)
             permissions (get state :permissions)]
 

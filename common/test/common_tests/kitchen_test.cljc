@@ -524,3 +524,26 @@
   (let [many (mapv (fn [i] {:id (keyword (str "e" i)) :variants [{:id :default}]}) (range 70))]
     (t/is (= {:low 0 :high 0 :variants []}
              (kitchen/get-renderer-set many {:e64 :default :e69 :default})))))
+
+;; ---- Marker experiments and the wasm renderer
+
+(def ^:private with-marker
+  (conj installed
+        {:id :joins :variants [{:id :round} {:id :bevel}] :marker true :renders true}))
+
+(t/deftest a-marker-experiment-the-file-lacks-gets-a-mark
+  (t/is (= [{:type :exp.joins/mark}]
+           (kitchen/get-marks with-marker {:joins :round :notes :default} {}))))
+
+(t/deftest a-file-that-requires-the-marker-gets-no-mark
+  (t/is (empty? (kitchen/get-marks with-marker {:joins :round} {:required {:joins {:variant :round}}}))))
+
+(t/deftest an-inactive-marker-gets-no-mark
+  (t/is (empty? (kitchen/get-marks with-marker {:notes :default} {}))))
+
+(t/deftest a-mark-makes-the-file-require-the-experiment
+  (t/is (= #{:joins} (kitchen/get-experiment-ids [{:type (kitchen/get-mark-type :joins)}]))))
+
+(t/deftest a-rendering-experiment-needs-the-wasm-renderer
+  (t/is (true? (kitchen/needs-wasm-renderer? with-marker {:joins :bevel})))
+  (t/is (false? (kitchen/needs-wasm-renderer? with-marker {:notes :default}))))

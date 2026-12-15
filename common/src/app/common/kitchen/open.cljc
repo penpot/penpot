@@ -27,10 +27,16 @@
   Every key must be in the experiment's namespace, `exp.<id>`; others
   are ignored. A data namespace may only require low-level namespaces
   (the weaver checks it), because core namespaces that hold open sets
-  load it."
+  load it.
+
+  Kitchen adds a contribution of its own for each installed marker
+  experiment: the change type `:exp.<id>/mark`, which leaves the file
+  data as it is. The backend sees the experiment's keyword in it and
+  records that the file requires the experiment."
   (:require
    [app.common.exceptions :as ex]
-   [app.common.kitchen.data :as data]))
+   [app.common.kitchen.data :as data]
+   [app.common.kitchen.installed :as installed]))
 
 (def ^:private sections
   [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types])
@@ -50,12 +56,27 @@
           {:experiment experiment}
           sections))
 
+(defn- get-mark-contribution
+  [{:keys [id]}]
+  (let [type (keyword (str "exp." (name id)) "mark")]
+    {:experiment id
+     :data {:change-types {type {:schema [:map [:type [:= type]]]
+                                 :process (fn [data _] data)}}}}))
+
+(defn get-mark-contributions
+  "Returns Kitchen's own contribution for each marker experiment of
+  `installed`: its mark change type."
+  [installed]
+  (into [] (comp (filter :marker) (map get-mark-contribution)) installed))
+
 (defn get-contributions
   "Returns the contributions of the installed experiments, in registry
   order, as `{:experiment <id> <section> {...}}` maps without the keys
-  that are outside each experiment's namespace."
+  that are outside each experiment's namespace, then the marks of the
+  marker experiments."
   ([]
-   (get-contributions data/contributions))
+   (get-contributions (into data/contributions
+                            (get-mark-contributions installed/experiments))))
   ([contributions]
    (mapv clean-contribution contributions)))
 

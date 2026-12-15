@@ -62,6 +62,19 @@
                  (open/process-change {} {:type :exp.unknown/change}
                                       (open/get-contributions contributions)))))
 
+;; ---- Marks
+
+(def ^:private marked
+  (open/get-contributions (open/get-mark-contributions [{:id :notes} {:id :joins :marker true}])))
+
+(t/deftest a-marker-experiment-has-a-mark-change-type
+  (let [schema (open/extend-change-schema core-schema marked)]
+    (t/is (sm/validate schema {:type :exp.joins/mark}))
+    (t/is (not (sm/validate schema {:type :exp.notes/mark})))))
+
+(t/deftest a-mark-leaves-the-file-data-as-it-is
+  (t/is (= {:pages []} (open/process-change {:pages []} {:type :exp.joins/mark} marked))))
+
 ;; ---- Sync attributes and tokens
 
 (t/deftest sync-attrs-gain-attributes-with-a-sync-group
