@@ -10732,7 +10732,7 @@
   (cthi/reset-idmap!)
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
-        old-migs   (disj fmg/available-migrations "0041-convert-swap-slots-to-swap-groups")
+        old-migs   (disj fmg/available-migrations "0042-convert-swap-slots-to-swap-groups")
         library    (swap-slot-library)
         ;; a file with a copy of :page whose star is swapped for :badge
         file       (-> (cthf/sample-file :file1)
@@ -10777,7 +10777,7 @@
   (cthi/reset-idmap!)
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
-        old-migs   (disj fmg/available-migrations "0042-recompute-text-overrides")
+        old-migs   (disj fmg/available-migrations "0043-recompute-text-overrides")
         main       [[["Price: "] ["$10" {:weight 700}]]]
         library    (-> (cthf/sample-file :library)
                        (cthtx/add-text-component-with-copy main))
