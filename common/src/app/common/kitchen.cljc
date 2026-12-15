@@ -119,9 +119,12 @@
     (into {}
           (comp (filter #(or (contains? file-ids %) (contains? user-ids %)))
                 (map (fn [id]
+                       ;; What the file brings in runs with the file's
+                       ;; variant, or the default: never the user's
                        (let [experiment (get by-id id)
-                             variant    (or (get-in required [id :variant])
-                                            (get-in user [id :variant]))]
+                             variant    (if (contains? file-ids id)
+                                          (get-in required [id :variant])
+                                          (get-in user [id :variant]))]
                          [id (resolve-variant experiment variant)]))))
           (map :id installed))))
 

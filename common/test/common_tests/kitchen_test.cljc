@@ -128,6 +128,11 @@
 (t/deftest blockers-list-the-incompatible-experiments
   (t/is (= [:rival] (kitchen/get-blockers installed {:rival {}} :notes-panel))))
 
+(t/deftest file-requirement-without-variant-runs-the-default
+  (t/is (= {:two-variants :first}
+           (kitchen/get-active-experiments installed {:user {:two-variants {:variant :second}}
+                                                      :file {:required {:two-variants {}}}}))))
+
 (t/deftest disable-removes-the-experiment
   (t/is (= {:one-variant {}}
            (kitchen/disable installed {:one-variant {} :two-variants {}} :two-variants))))
