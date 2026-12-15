@@ -16,6 +16,9 @@
 (def installed-path
   "common/src/app/common/kitchen/installed.cljc")
 
+(def data-path
+  "common/src/app/common/kitchen/data.cljc")
+
 (defn get-registry-path
   [area]
   (str "frontend/src/app/kitchen/registry/" (name area) ".cljs"))
@@ -71,5 +74,31 @@
                    (map (fn [[id ns-name]]
                           (str "{:experiment " (keyword id) "\n"
                                "    :contribution " ns-name "/contribution}"))
+                        entries))
+         "])\n")))
+
+(defn generate-data
+  "Returns the source of `app.common.kitchen.data`, which loads the data
+  namespace of each of `manifests` that has one, in registry order, and
+  lists their contributions."
+  [manifests]
+  (let [entries (keep (fn [{:keys [id data]}]
+                        (when data [id data]))
+                      manifests)]
+    (str header
+         "(ns app.common.kitchen.data\n"
+         "  \"Data contributions of the Kitchen experiments installed in this\n"
+         "  build, in registry order.\""
+         (if (seq entries)
+           (str "\n  (:require\n"
+                (str/join "\n" (map (fn [[_ ns-name]] (str "   [" ns-name "]")) entries))
+                "))\n\n")
+           ")\n\n")
+         "(def contributions\n"
+         "  ["
+         (str/join "\n   "
+                   (map (fn [[id ns-name]]
+                          (str "{:experiment " (keyword id) "\n"
+                               "    :data " ns-name "/contribution}"))
                         entries))
          "])\n")))

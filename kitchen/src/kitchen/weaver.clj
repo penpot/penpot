@@ -7,8 +7,8 @@
 (ns kitchen.weaver
   "Builds the woven tree in memory: core's files plus every installed
   experiment that passes its checks, core's files rewritten for their
-  overrides, the generated Kitchen namespaces and the merged
-  translations.
+  overrides and, when an experiment contributes data, for Kitchen's open
+  sets, the generated Kitchen namespaces and the merged translations.
 
   An experiment that fails a check is left out and reported; the
   others are woven as if it were not in the registry."
@@ -16,12 +16,16 @@
    [clojure.string :as str]
    [kitchen.codegen :as codegen]
    [kitchen.manifest :as manifest]
+   [kitchen.open-sets :as open-sets]
    [kitchen.override :as override]
-   [kitchen.po :as po]))
+   [kitchen.po :as po])
+  (:import
+   java.io.PushbackReader
+   java.io.StringReader))
 
 (def core-paths
   "Folders of the core repository that go into the woven tree."
-  ["frontend" "common"])
+  ["frontend" "common" "backend"])
 
 (def ^:private manifest-path
   "experiment.yaml")
@@ -34,9 +38,15 @@
   [^String text]
   (.getBytes text "UTF-8"))
 
-(defn- get-source-prefix
+(defn- get-source-prefixes
+  "Returns the folders, one per source root, that may hold the
+  experiment's namespaces."
   [id]
-  (str "frontend/src/" (manifest/get-source-dir id)))
+  (mapv #(str % "/" (manifest/get-source-dir id)) manifest/source-roots))
+
+(defn- in-module?
+  [path]
+  (some #(str/starts-with? path (str % "/")) core-paths))
 
 (defn- translation?
   [path]
@@ -44,13 +54,13 @@
 
 (defn- get-file-problems
   [id files core-files]
-  (let [source-prefix (get-source-prefix id)]
+  (let [prefixes (get-source-prefixes id)]
     (reduce-kv (fn [problems path _]
                  (cond
-                   (not (str/starts-with? path "frontend/"))
+                   (not (in-module? path))
                    problems
 
-                   (str/starts-with? path source-prefix)
+                   (some #(str/starts-with? path %) prefixes)
                    problems
 
                    (translation? path)
@@ -59,7 +69,7 @@
                      (conj problems (str path " has no core catalog to join")))
 
                    :else
-                   (conj problems (str path " is outside " source-prefix))))
+                   (conj problems (str path " is outside " (str/join ", " prefixes)))))
                []
                files)))
 
@@ -79,20 +89,89 @@
                         (manifest/get-namespace-paths ns-name))]
     (str "the " (name area) " entry namespace " ns-name " has no source file")))
 
+;; ---- Data namespaces
+
+(def ^:private data-allowed-requires
+  "Namespaces a data namespace may require, besides the experiment's
+  own: core namespaces that hold open sets load it, so it can't
+  require anything that loads them back."
+  #{"app.common.data" "app.common.data.macros" "app.common.exceptions"
+    "app.common.math" "app.common.schema" "app.common.schema.generators"
+    "app.common.uuid" "clojure.set" "clojure.string" "cuerdas.core"})
+
+(defn- read-ns-form
+  [text feature]
+  (let [reader (PushbackReader. (StringReader. text))]
+    (binding [*read-eval* false]
+      (read {:read-cond :allow :features #{feature} :eof nil} reader))))
+
+(defn- get-required-namespaces
+  "Returns the namespaces the `ns` form of `text` requires, for both
+  the JVM and JS."
+  [text]
+  (into #{}
+        (comp (mapcat #(rest (read-ns-form text %)))
+              (filter #(and (seq? %) (= :require (first %))))
+              (mapcat rest)
+              (keep (fn [entry]
+                      (let [name (if (sequential? entry) (first entry) entry)]
+                        (when (symbol? name) (str name))))))
+        [:clj :cljs]))
+
+(defn- get-data-problems
+  "Checks the data namespace and the experiment namespaces it loads:
+  they must be `.cljc` files under the experiment's common folder that
+  require only allowed namespaces."
+  [id {:keys [data]} files]
+  (when data
+    (let [prefix (manifest/get-namespace-prefix id)]
+      (loop [pending  [data]
+             seen     #{}
+             problems []]
+        (if-let [ns-name (first pending)]
+          (if (contains? seen ns-name)
+            (recur (rest pending) seen problems)
+            (let [path (str "common/src/" (second (manifest/get-namespace-paths ns-name)))
+                  text (some-> (get files path) to-text)]
+              (if (nil? text)
+                (recur (rest pending)
+                       (conj seen ns-name)
+                       (conj problems (str "data namespace " ns-name " has no " path)))
+                (let [required (try
+                                 (get-required-namespaces text)
+                                 (catch Exception cause
+                                   (ex-message cause)))]
+                  (if (string? required)
+                    (recur (rest pending)
+                           (conj seen ns-name)
+                           (conj problems (str "data namespace " ns-name " can't be read: " required)))
+                    (let [own (filter #(str/starts-with? % prefix) required)
+                          bad (remove #(or (contains? data-allowed-requires %)
+                                           (str/starts-with? % prefix))
+                                      required)]
+                      (recur (concat (rest pending) own)
+                             (conj seen ns-name)
+                             (into problems
+                                   (map #(str "data namespace " ns-name " can't require " %))
+                                   (sort bad)))))))))
+          problems)))))
+
+;; ---- Overrides
+
 (defn- get-target-path
-  [target]
+  [core-files target]
   (let [{ns-name :ns} (manifest/parse-qualified-name target)]
-    (str "frontend/src/" (first (manifest/get-namespace-paths ns-name)))))
+    (manifest/find-namespace-path core-files ns-name)))
 
 (defn- get-override-problem
   [files core-files hashes {:keys [target with hash]}]
-  (let [path      (get-target-path target)
-        core-text (some-> (get core-files path) to-text)
+  (let [path      (get-target-path core-files target)
+        core-text (some-> path core-files to-text)
         found     (some-> core-text (override/inspect (:name (manifest/parse-qualified-name target))))
         with-ns   (:ns (manifest/parse-qualified-name with))]
     (cond
       (nil? core-text)
-      (str "override target " target ": core has no " path)
+      (str "override target " target ": core has no namespace " (:ns (manifest/parse-qualified-name target)))
 
       (nil? found)
       (str "override target " target " is not defined in core")
@@ -100,10 +179,13 @@
       (nil? (:kind found))
       (str "override target " target " is not a defn, defn- or mf/defc")
 
+      (and (= :component (:kind found)) (not (str/ends-with? path ".cljs")))
+      (str "override target " target ": only components in .cljs files can be overridden")
+
       (and (= hashes :strict) (not= hash (:hash found)))
       (str "override target " target " changed in core; its hash is now " (:hash found))
 
-      (not-any? #(contains? files (str "frontend/src/" %)) (manifest/get-namespace-paths with-ns))
+      (nil? (manifest/find-namespace-path files with-ns))
       (str "override of " target ": namespace " with-ns " has no source file"))))
 
 (defn- get-override-problems
@@ -113,7 +195,8 @@
 (defn- get-stale-hash-warnings
   [{:keys [overrides]} core-files]
   (for [{:keys [target hash]} overrides
-        :let [found (some-> (get core-files (get-target-path target))
+        :let [found (some-> (get-target-path core-files target)
+                            (core-files)
                             (to-text)
                             (override/inspect (:name (manifest/parse-qualified-name target))))]
         :when (not= hash (:hash found))]
@@ -148,6 +231,7 @@
                              (vec (concat (get-file-problems id files core-files)
                                           (get-translation-problems id files)
                                           (get-entry-problems parsed files)
+                                          (get-data-problems id parsed files)
                                           (get-override-problems parsed files core-files hashes)))))))]
     (cond-> checked
       (and (= hashes :warn) (empty? (:problems checked)))
@@ -199,7 +283,7 @@
   (let [targets (reduce (fn [targets {:keys [id manifest]}]
                           (reduce (fn [targets {:keys [target with]}]
                                     (update-in targets
-                                               [(get-target-path target)
+                                               [(get-target-path core-files target)
                                                 (:name (manifest/parse-qualified-name target))]
                                                (fnil conj [])
                                                [id with]))
@@ -215,13 +299,28 @@
                                       {:name      var-name
                                        :kind      (:kind (override/inspect text var-name))
                                        :overrides overrides}))
-                              (override/apply-overrides text)
+                              ((fn [targets]
+                                 (override/apply-overrides text targets (override/get-runtime path))))
                               (to-bytes))])))
           targets)))
 
+(defn- get-opened
+  "Returns the files Kitchen extends for the open sets, rewritten over
+  `files` (the woven files so far), or nothing when no experiment in
+  `included` contributes data."
+  [files included]
+  (if (some (comp :data :manifest) included)
+    (into {}
+          (map (fn [[path text]] [path (to-bytes text)]))
+          (open-sets/open (into {}
+                                (map (fn [path] [path (to-text (get files path))]))
+                                (keys open-sets/files))))
+    {}))
+
 (defn- get-generated
   [manifests]
-  (into {codegen/installed-path (to-bytes (codegen/generate-installed manifests))}
+  (into {codegen/installed-path (to-bytes (codegen/generate-installed manifests))
+         codegen/data-path      (to-bytes (codegen/generate-data manifests))}
         (map (fn [area]
                [(codegen/get-registry-path area)
                 (to-bytes (codegen/generate-registry area manifests))]))
@@ -232,15 +331,17 @@
   (let [checked   (check-experiments experiments core-files hashes)
         included  (filterv (comp empty? :problems) checked)
         excluded  (filterv (comp seq :problems) checked)
-        sources   (for [{:keys [files]} included
-                        [path data]     files
-                        :when (str/starts-with? path "frontend/src/")]
-                    [path data])]
-    {:files    (-> (into (sorted-map) core-files)
-                   (into sources)
-                   (merge (get-overridden core-files included)
-                          (get-translations core-files included)
-                          (get-generated (mapv :manifest included))))
+        sources   (for [{:keys [id files]} included
+                        :let [prefixes (get-source-prefixes id)]
+                        [path data]       files
+                        :when (some #(str/starts-with? path %) prefixes)]
+                    [path data])
+        woven     (-> (into (sorted-map) core-files)
+                      (into sources)
+                      (merge (get-overridden core-files included)
+                             (get-translations core-files included)
+                             (get-generated (mapv :manifest included))))]
+    {:files    (merge woven (get-opened woven included))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)
      :warnings (into []

@@ -1,0 +1,136 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns app.common.kitchen.open
+  "Open sets: sets core keeps closed that Kitchen experiments extend.
+
+  In the woven tree, the weaver renames each of these core definitions
+  to `<name>--core` and defines the original name as the value one of
+  the `extend-*` functions returns for it. Core never calls this
+  namespace: it only exists for the woven tree.
+
+  Each experiment's data namespace defines a `contribution`:
+
+      {:shape-attrs  {:exp.notes/note {:schema [:maybe :string]
+                                       :sync-group :exp.notes/note-group}}
+       :page-attrs   {:exp.notes/pinned {:schema ...}}
+       :file-attrs   {:exp.notes/settings {:schema ...}}
+       :text-attrs   {:exp.notes/role {:level :span      ; :root, :paragraph
+                                       :kind :style      ; or :content
+                                       :schema ...}}
+       :change-types {:exp.notes/add-note {:schema [:map ...]
+                                           :process (fn [data change] ...)}}}
+
+  Every key must be in the experiment's namespace, `exp.<id>`; others
+  are ignored. A data namespace may only require low-level namespaces
+  (the weaver checks it), because core namespaces that hold open sets
+  load it."
+  (:require
+   [app.common.exceptions :as ex]
+   [app.common.kitchen.data :as data]))
+
+(def ^:private sections
+  [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types])
+
+(defn- own-key?
+  [experiment key]
+  (and (keyword? key)
+       (= (namespace key) (str "exp." (name experiment)))))
+
+(defn- clean-contribution
+  [{:keys [experiment data]}]
+  (reduce (fn [result section]
+            (assoc result section
+                   (into {}
+                         (filter #(own-key? experiment (key %)))
+                         (get data section))))
+          {:experiment experiment}
+          sections))
+
+(defn get-contributions
+  "Returns the contributions of the installed experiments, in registry
+  order, as `{:experiment <id> <section> {...}}` maps without the keys
+  that are outside each experiment's namespace."
+  ([]
+   (get-contributions data/contributions))
+  ([contributions]
+   (mapv clean-contribution contributions)))
+
+(defn- get-section
+  [contributions section]
+  (into {} (mapcat section) contributions))
+
+(defn get-change-types
+  "Returns the change types experiments add: type to `{:schema
+  :process}`."
+  ([] (get-change-types (get-contributions)))
+  ([contributions] (get-section contributions :change-types)))
+
+(defn get-shape-attrs
+  "Returns the shape attributes experiments add: attribute to `{:schema
+  :sync-group}`."
+  ([] (get-shape-attrs (get-contributions)))
+  ([contributions] (get-section contributions :shape-attrs)))
+
+(defn get-text-attrs
+  "Returns the text content attributes experiments add: attribute to
+  `{:level :kind :schema}`."
+  ([] (get-text-attrs (get-contributions)))
+  ([contributions] (get-section contributions :text-attrs)))
+
+;; ---- Extensions of core definitions
+
+(defn extend-change-schema
+  "Returns core's change `:multi` schema with an entry for each change
+  type experiments add."
+  ([core] (extend-change-schema core (get-contributions)))
+  ([core contributions]
+   (into core
+         (map (fn [[type {:keys [schema]}]] [type schema]))
+         (get-change-types contributions))))
+
+(defn process-change
+  "Applies a change of a type an experiment adds to the file `data`.
+  The weaver makes it the `:default` method of core's
+  `process-change`, so it raises for a type nobody adds."
+  ([data change] (process-change data change (get-contributions)))
+  ([data {:keys [type] :as change} contributions]
+   (if-let [process (get-in (get-change-types contributions) [type :process])]
+     (process data change)
+     (ex/raise :type :internal
+               :code :unknown-change-type
+               :hint (str "no method for change type " type)))))
+
+(defn extend-sync-attrs
+  "Returns core's `sync-attrs` with the shape attributes experiments add
+  in a sync group."
+  ([core] (extend-sync-attrs core (get-contributions)))
+  ([core contributions]
+   (into core
+         (keep (fn [[attr {:keys [sync-group]}]]
+                 (when sync-group [attr sync-group])))
+         (get-shape-attrs contributions))))
+
+(defn extend-token-kept-attrs
+  "Returns core's set of shape attributes whose writes keep token
+  values, with every shape attribute experiments add: none of them is
+  one a token sets."
+  ([core] (extend-token-kept-attrs core (get-contributions)))
+  ([core contributions]
+   (into core (keys (get-shape-attrs contributions)))))
+
+(defn extend-text-attrs
+  "Returns core's list of text style attributes for `level` (`:root`,
+  `:paragraph` or `:span`) with the style attributes experiments add at
+  that level. Content attributes stay out, so they stay with the
+  characters they annotate."
+  ([level core] (extend-text-attrs level core (get-contributions)))
+  ([level core contributions]
+   (into core
+         (keep (fn [[attr {attr-level :level kind :kind}]]
+                 (when (and (= level attr-level) (= :style kind))
+                   attr)))
+         (get-text-attrs contributions))))

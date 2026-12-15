@@ -12,6 +12,7 @@
    [app.common.transit :as t]
    [app.common.types.objects-map]
    [app.config :as cf]
+   [app.kitchen.runtime]
    [app.main.data.auth :as da]
    [app.main.data.event :as ev]
    [app.main.data.profile :as dp]

@@ -45,12 +45,27 @@
   [id]
   (str "exp." id "."))
 
+(def source-roots
+  "Source folders of core an experiment adds code to, mirrored by the
+  experiment's own folders."
+  ["frontend/src" "common/src" "backend/src"])
+
 (defn get-namespace-paths
   "Returns the source paths, relative to a source root, where the
   namespace `ns-name` can live."
   [ns-name]
   (let [base (-> ns-name (str/replace "-" "_") (str/replace "." "/"))]
-    [(str base ".cljs") (str base ".cljc")]))
+    [(str base ".cljs") (str base ".cljc") (str base ".clj")]))
+
+(defn find-namespace-path
+  "Returns the path, under one of the `source-roots`, of the file in
+  `files` (a map keyed by path) that holds `ns-name`, or nil."
+  [files ns-name]
+  (first (for [root   source-roots
+               path   (get-namespace-paths ns-name)
+               :let   [full (str root "/" path)]
+               :when  (contains? files full)]
+           full)))
 
 (defn parse-qualified-name
   "Returns `{:ns :name}` for a qualified name such as
@@ -73,6 +88,7 @@
                         (:variants data))
      :requires          (mapv str (:requires data))
      :incompatible-with (mapv str (:incompatible-with data))
+     :data              (some-> (get-in data [:common :data]) str)
      :entries     (into (sorted-map)
                         (map (fn [[area ns-name]]
                                [(keyword (name area)) (str ns-name)]))
@@ -107,7 +123,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with entries overrides]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data entries overrides]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -151,6 +167,10 @@
       (and (valid-id? id)
            (some #(not (str/starts-with? % (get-namespace-prefix id))) (vals entries)))
       (conj (str "entry namespaces must start with " (get-namespace-prefix id)))
+
+      (and (valid-id? id) (some? data)
+           (not (str/starts-with? data (get-namespace-prefix id))))
+      (conj (str "the data namespace must start with " (get-namespace-prefix id)))
 
       (not= (count targets) (count (distinct targets)))
       (conj "each core form can be overridden only once")

@@ -112,13 +112,28 @@
                                     overrides))
        "])"))
 
+(def frontend-runtime
+  "The runtime dispatchers in `.cljs` files call: it handles components
+  and functions."
+  "app.kitchen.runtime")
+
+(def common-runtime
+  "The runtime dispatchers in `.clj` and `.cljc` files call: functions
+  only."
+  "app.common.kitchen.runtime")
+
+(defn get-runtime
+  "Returns the runtime namespace for a core file at `path`."
+  [path]
+  (if (str/ends-with? path ".cljs") frontend-runtime common-runtime))
+
 (defn- generate-dispatcher
-  [var-name kind]
+  [var-name kind runtime]
   (case kind
     :function
     (str "(defn " var-name "\n"
          "  [& args]\n"
-         "  (app.kitchen.runtime/call-override " (get-overrides-name var-name)
+         "  (" runtime "/call-override " (get-overrides-name var-name)
          " " (get-core-name var-name) " args))")
 
     :component
@@ -131,14 +146,14 @@
   (p/parse-string text))
 
 (defn- rewrite-form
-  [text {:keys [name kind overrides]}]
+  [runtime text {:keys [name kind overrides]}]
   (let [zloc (find-form (z/of-string text) name)
         zloc (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol (get-core-name name)))))
         zloc (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
     (-> zloc
         (z/insert-left* (parse-form (str "(declare " name ")")))
         (z/insert-left* (n/newlines 2))
-        (z/insert-right* (parse-form (generate-dispatcher name kind)))
+        (z/insert-right* (parse-form (generate-dispatcher name kind runtime)))
         (z/insert-right* (n/newlines 2))
         (z/insert-right* (parse-form (generate-overrides name overrides)))
         (z/insert-right* (n/newlines 2))
@@ -168,17 +183,27 @@
     (when (symbol? name)
       (str name))))
 
+(defn- get-require-indent
+  "Returns the column, from 0, of the first entry of the `:require` list
+  at `req-loc`, or 3, the usual one, when it has none."
+  [req-loc]
+  (if-let [entry (z/right (z/down req-loc))]
+    (dec (second (z/position entry)))
+    3))
+
 (defn- insert-require
   "Adds `[ns-name]` to the `:require` list at `req-loc`, before the first
-  entry that sorts after it, as core's linter and formatter expect."
+  entry that sorts after it, as core's linter and formatter expect, with
+  the indentation of the list's first entry."
   [req-loc ns-name]
-  (let [entry (n/vector-node [(n/token-node (symbol ns-name))])]
+  (let [entry  (n/vector-node [(n/token-node (symbol ns-name))])
+        indent (get-require-indent req-loc)]
     (loop [loc (z/right (z/down req-loc))]
       (cond
         (nil? loc)
         (-> req-loc
             (z/append-child* (n/newlines 1))
-            (z/append-child* (n/spaces 3))
+            (z/append-child* (n/spaces indent))
             (z/append-child* entry))
 
         (when-let [name (get-required-name loc)]
@@ -186,7 +211,7 @@
         (-> loc
             (z/insert-left* entry)
             (z/insert-left* (n/newlines 1))
-            (z/insert-left* (n/spaces 3))
+            (z/insert-left* (n/spaces indent))
             (z/up))
 
         :else
@@ -194,7 +219,7 @@
 
 (defn- add-requires
   [text namespaces]
-  (let [ns-loc  (find-ns-form (z/of-string text))
+  (let [ns-loc  (find-ns-form (z/of-string text {:track-position? true}))
         req-loc (or (find-require ns-loc)
                     (-> ns-loc
                         (z/append-child* (n/newlines 1))
@@ -206,14 +231,54 @@
 
 (defn apply-overrides
   "Rewrites the source `text` of a core namespace so each of `targets`
-  dispatches to its overrides, and requires the runtime and the
+  dispatches to its overrides, and requires `runtime` and the
   replacement namespaces. Each target is `{:name :kind :overrides}`,
   with `overrides` as `[experiment-id replacement]` pairs in registry
-  order and `replacement` a qualified name."
-  [text targets]
-  (let [namespaces (->> targets
-                        (mapcat :overrides)
-                        (map (fn [[_ replacement]] (namespace (symbol replacement))))
-                        (distinct)
-                        (cons "app.kitchen.runtime"))]
-    (add-requires (reduce rewrite-form text targets) namespaces)))
+  order and `replacement` a qualified name. `runtime` is the namespace
+  the dispatchers call (see `get-runtime`)."
+  ([text targets]
+   (apply-overrides text targets frontend-runtime))
+  ([text targets runtime]
+   (let [namespaces (->> targets
+                         (mapcat :overrides)
+                         (map (fn [[_ replacement]] (namespace (symbol replacement))))
+                         (distinct)
+                         (cons runtime))]
+     (add-requires (reduce (partial rewrite-form runtime) text targets) namespaces))))
+
+;; ---- Definitions Kitchen extends
+
+(defn- private-def?
+  [zloc]
+  (let [name-loc (-> zloc z/down z/right)]
+    (and (= :meta (z/tag name-loc))
+         (contains? #{:private {:private true}} (-> name-loc z/down z/sexpr)))))
+
+(defn- extend-form
+  [text {:keys [name extend]}]
+  (let [zloc     (find-form (z/of-string text) name)
+        _        (when (or (nil? zloc) (not= 'def (get-head zloc)))
+                   (throw (ex-info (str "core has no (def " name " ...) to extend") {:name name})))
+        private  (private-def? zloc)
+        core     (get-core-name name)
+        zloc     (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol core))))
+        zloc     (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
+    (-> zloc
+        (z/insert-right* (parse-form (str "(def " (when private "^:private ") name "\n"
+                                          "  (" (str/replace extend "%" core) "))")))
+        (z/insert-right* (n/newlines 2))
+        (z/root-string))))
+
+(defn extend-definitions
+  "Rewrites the source `text` of a core namespace so each `(def name
+  ...)` in `definitions` becomes `name--core`, and `name` the value of
+  its `extend` expression, where `%` stands for the core value. Appends
+  the `forms` (source strings) at the end and requires `namespaces`.
+  Throws when a definition is missing: core changed what Kitchen
+  extends."
+  [text definitions forms namespaces]
+  (let [text (reduce extend-form text definitions)
+        text (if (seq forms)
+               (str (str/trimr text) "\n\n" (str/join "\n\n" forms) "\n")
+               text)]
+    (add-requires text namespaces)))

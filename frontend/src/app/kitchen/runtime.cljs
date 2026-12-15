@@ -28,6 +28,7 @@
    [app.common.data.macros :as dm]
    [app.common.kitchen :as kitchen]
    [app.common.kitchen.installed :as installed]
+   [app.common.kitchen.runtime :as common]
    [app.main.store :as st]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
@@ -71,25 +72,15 @@
 
 ;; ---- Functions and events
 
-(defn- chain-function
-  [overrides core active]
-  (reduce (fn [next [id replacement]]
-            (if-let [variant (get active id)]
-              (let [options {:next next :variant variant}]
-                (fn [& args]
-                  (apply replacement options args)))
-              next))
-          core
-          (rseq overrides)))
+;; Overrides of common functions dispatch through the common runtime;
+;; in the frontend it reads the same active set.
+(common/set-source get-active-experiments)
 
 (defn call-override
   "Calls the version of an overridden function or event the user's
   active experiments select, with `args`."
   [overrides core args]
-  (let [active (get-active-experiments)]
-    (if (empty? active)
-      (apply core args)
-      (apply (chain-function overrides core active) args))))
+  (common/call-override overrides core args))
 
 ;; ---- Components
 

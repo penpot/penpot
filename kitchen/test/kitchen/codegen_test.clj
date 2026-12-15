@@ -62,3 +62,17 @@
   (let [[ns-form def-form] (read-forms (codegen/generate-registry :workspace manifests))]
     (t/is (= 3 (count ns-form)))
     (t/is (= '(def contributions []) def-form))))
+
+(t/deftest data-requires-the-data-namespaces-in-order
+  (let [[ns-form def-form] (read-forms (codegen/generate-data [{:id "zeta" :data "exp.zeta.data"}
+                                                               {:id "beta"}
+                                                               {:id "alpha" :data "exp.alpha.data"}]))]
+    (t/is (= 'app.common.kitchen.data (second ns-form)))
+    (t/is (= '(:require [exp.zeta.data] [exp.alpha.data]) (last ns-form)))
+    (t/is (= '[{:experiment :zeta :data exp.zeta.data/contribution}
+               {:experiment :alpha :data exp.alpha.data/contribution}]
+             (nth def-form 2)))))
+
+(t/deftest data-is-empty-without-data-namespaces
+  (let [[_ def-form] (read-forms (codegen/generate-data []))]
+    (t/is (= '(def contributions []) def-form))))

@@ -192,9 +192,12 @@
 (defn- get-target-hash
   [core target]
   (when-let [{ns-name :ns var-name :name} (manifest/parse-qualified-name target)]
-    (let [file (io/file core "frontend/src" (first (manifest/get-namespace-paths ns-name)))]
-      (when (.isFile file)
-        (override/inspect (slurp file) var-name)))))
+    (when-let [file (first (for [root manifest/source-roots
+                                 path (manifest/get-namespace-paths ns-name)
+                                 :let [file (io/file core root path)]
+                                 :when (.isFile file)]
+                             file))]
+      (override/inspect (slurp file) var-name))))
 
 (defn- run-hash
   [{:keys [core]} targets]

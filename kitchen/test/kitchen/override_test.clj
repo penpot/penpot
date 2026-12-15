@@ -119,3 +119,46 @@
                                "   [app.kitchen.runtime]\n"
                                "   [exp.x.a]\n"
                                "   [potok.v2.core :as ptk]))\n"))))
+
+;; ---- Definitions Kitchen extends
+
+(def ^:private sets
+  (str "(ns app.common.sets\n"
+       "  (:require\n"
+       "   [app.common.data :as d]))\n"
+       "\n"
+       "(def ^:private kept\n"
+       "  #{:name})\n"
+       "\n"
+       "(def groups {:name :name-group})\n"))
+
+(t/deftest extend-definitions-renames-core-and-defines-the-extension
+  (let [text (override/extend-definitions sets [{:name "groups" :extend "ext/groups %"}] [] ["ext"])]
+    (t/is (str/includes? text "(def groups--core {:name :name-group})"))
+    (t/is (str/includes? text "(def groups\n  (ext/groups groups--core))"))
+    (t/is (str/includes? text "[ext]"))))
+
+(t/deftest extend-definitions-keeps-a-private-definition-private
+  (let [text (override/extend-definitions sets [{:name "kept" :extend "ext/kept %"}] [] ["ext"])]
+    (t/is (str/includes? text "(def ^:private kept--core\n  #{:name})"))
+    (t/is (str/includes? text "(def ^:private kept\n  (ext/kept kept--core))"))))
+
+(t/deftest extend-definitions-appends-forms
+  (let [text (override/extend-definitions sets [] ["(defmethod m :default [x] x)"] ["ext"])]
+    (t/is (str/ends-with? text "(def groups {:name :name-group})\n\n(defmethod m :default [x] x)\n"))))
+
+(t/deftest extend-definitions-throws-when-core-lacks-the-definition
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"core has no \(def missing"
+                          (override/extend-definitions sets [{:name "missing" :extend "ext/x %"}] [] ["ext"]))))
+
+(t/deftest added-requires-keep-the-indentation-of-the-file
+  (let [text (override/extend-definitions (str " (ns a\n"
+                                               "   (:require\n"
+                                               "    [app.common.data :as d]\n"
+                                               "    [app.common.math :as mth]))\n"
+                                               "\n"
+                                               "(def groups {})\n")
+                                          [] [] ["app.common.kitchen.open"])]
+    (t/is (str/includes? text (str "    [app.common.data :as d]\n"
+                                   "    [app.common.kitchen.open]\n"
+                                   "    [app.common.math :as mth]))")))))

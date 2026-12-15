@@ -17,6 +17,7 @@
    :variants [{:id "default" :name "Default"}]
    :requires ["shape-notes"]
    :incompatible-with ["file-sort"]
+   :data nil
    :entries {:viewer "exp.viewer-board-link.viewer"}
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
@@ -74,9 +75,13 @@
 (t/deftest source-dir-replaces-hyphens
   (t/is (= "exp/viewer_board_link/" (manifest/get-source-dir "viewer-board-link"))))
 
-(t/deftest namespace-paths-cover-cljs-and-cljc
-  (t/is (= ["exp/viewer_board_link/viewer.cljs" "exp/viewer_board_link/viewer.cljc"]
+(t/deftest namespace-paths-cover-cljs-cljc-and-clj
+  (t/is (= ["exp/viewer_board_link/viewer.cljs" "exp/viewer_board_link/viewer.cljc" "exp/viewer_board_link/viewer.clj"]
            (manifest/get-namespace-paths "exp.viewer-board-link.viewer"))))
+
+(t/deftest find-namespace-path-looks-in-every-source-root
+  (t/is (= "backend/src/app/rpc.clj"
+           (manifest/find-namespace-path {"backend/src/app/rpc.clj" ""} "app.rpc"))))
 
 (t/deftest override-target-must-be-qualified
   (t/is (problems-mention? (assoc-in valid [:overrides 0 :target] "header-options")
@@ -110,3 +115,10 @@
 
 (t/deftest an-experiment-cannot-require-one-it-is-incompatible-with
   (t/is (problems-mention? (assoc valid :requires ["file-sort"]) "require one it is incompatible with")))
+
+(t/deftest parse-reads-the-data-namespace
+  (t/is (= "exp.a.data"
+           (:data (manifest/parse "id: a\nname: A\ndescription: D\nvariants:\n  - id: default\n    name: Default\ncommon:\n  data: exp.a.data\n")))))
+
+(t/deftest data-namespace-must-be-the-experiment-s
+  (t/is (problems-mention? (assoc valid :data "exp.other.data") "data namespace must start with")))

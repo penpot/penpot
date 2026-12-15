@@ -74,6 +74,7 @@
    [common-tests.geom-snap-test]
    [common-tests.geom-test]
    [common-tests.helpers-test]
+   [common-tests.kitchen-open-test]
    [common-tests.kitchen-test]
    [common-tests.logging-test]
    [common-tests.logic.chained-propagation-test]
@@ -216,6 +217,7 @@
    'common-tests.geom-snap-test
    'common-tests.geom-test
    'common-tests.helpers-test
+   'common-tests.kitchen-open-test
    'common-tests.kitchen-test
    'common-tests.logging-test
    'common-tests.logic.chained-propagation-test

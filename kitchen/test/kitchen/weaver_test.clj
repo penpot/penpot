@@ -233,3 +233,112 @@
 
 (t/deftest a-current-override-has-no-warnings-in-development
   (t/is (= [] (:warnings (weaver/weave h/core-files [(board-link "board-link")] {:hashes :warn})))))
+
+;; ---- Common and backend
+
+(defn- with-data
+  "An experiment named `id` with a data namespace whose source is
+  `data-source`."
+  [id data-source]
+  {:id id
+   :files (h/text-files
+           {"experiment.yaml"
+            (str "id: " id "\n"
+                 "name: Notes\n"
+                 "description: Adds notes.\n"
+                 "variants:\n"
+                 "  - id: default\n"
+                 "    name: Default\n"
+                 "common:\n"
+                 "  data: exp." id ".data\n")
+            (str "common/src/exp/" (str/replace id "-" "_") "/data.cljc")
+            data-source})})
+
+(def ^:private notes-data
+  (str "(ns exp.notes.data\n"
+       "  (:require\n"
+       "   [app.common.schema :as sm]))\n"
+       "\n"
+       "(def contribution\n"
+       "  {:shape-attrs {:exp.notes/note {:schema :string}}})\n"))
+
+(def ^:private changes-path
+  "common/src/app/common/files/changes.cljc")
+
+(t/deftest weave-copies-backend-sources
+  (t/is (= "(ns app.main)\n" (text-of (weaver/weave h/core-files []) "backend/src/app/main.clj"))))
+
+(t/deftest weave-adds-common-experiment-sources
+  (let [result (weaver/weave h/core-files [(with-data "notes" notes-data)])]
+    (t/is (= ["notes"] (:included result)))
+    (t/is (= notes-data (text-of result "common/src/exp/notes/data.cljc")))))
+
+(t/deftest weave-lists-the-data-namespaces
+  (let [data (text-of (weaver/weave h/core-files [(with-data "notes" notes-data)])
+                      "common/src/app/common/kitchen/data.cljc")]
+    (t/is (str/includes? data "[exp.notes.data]"))
+    (t/is (str/includes? data ":data exp.notes.data/contribution"))))
+
+(t/deftest weave-opens-the-sets-for-data-experiments
+  (let [result  (weaver/weave h/core-files [(with-data "notes" notes-data)])
+        changes (text-of result changes-path)]
+    (t/is (str/includes? changes "(def schema:change--core"))
+    (t/is (str/includes? changes "(def schema:change\n  (app.common.kitchen.open/extend-change-schema schema:change--core))"))
+    (t/is (str/includes? changes "(def ^:private token-values-kept-attrs\n  (app.common.kitchen.open/extend-token-kept-attrs token-values-kept-attrs--core))"))
+    (t/is (str/includes? changes "(defmethod process-change :default"))
+    (t/is (str/includes? changes "[app.common.kitchen.open]"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/component.cljc")
+                         "(app.common.kitchen.open/extend-sync-attrs sync-attrs--core)"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/text.cljc")
+                         "(app.common.kitchen.open/extend-text-attrs :span text-node-attrs--core)"))))
+
+(t/deftest weave-keeps-core-sets-closed-without-data-experiments
+  (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
+    (t/is (= h/changes (text-of result changes-path)))))
+
+(t/deftest data-namespace-with-a-core-require-is-left-out
+  (let [source (str/replace notes-data "[app.common.schema :as sm]" "[app.common.files.changes :as ch]")
+        result (weaver/weave h/core-files [(with-data "notes" source)])]
+    (t/is (= [] (:included result)))
+    (t/is (= ["data namespace exp.notes.data can't require app.common.files.changes"]
+             (problems-of result "notes")))))
+
+(t/deftest data-namespace-may-require-its-own-namespaces
+  (let [source     (str/replace notes-data "[app.common.schema :as sm]" "[exp.notes.schemas :as schemas]")
+        experiment (update (with-data "notes" source) :files merge
+                           (h/text-files {"common/src/exp/notes/schemas.cljc"
+                                          "(ns exp.notes.schemas\n  (:require\n   [app.main.store :as st]))\n"}))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (= ["data namespace exp.notes.schemas can't require app.main.store"]
+             (problems-of result "notes")))))
+
+(t/deftest data-namespace-without-a-source-is-left-out
+  (let [experiment (update (with-data "notes" notes-data) :files dissoc "common/src/exp/notes/data.cljc")
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (= ["data namespace exp.notes.data has no common/src/exp/notes/data.cljc"]
+             (problems-of result "notes")))))
+
+(t/deftest experiment-files-in-another-experiment-folder-are-left-out
+  (let [experiment (update (with-data "notes" notes-data) :files merge
+                           (h/text-files {"backend/src/exp/other/rpc.clj" "(ns exp.other.rpc)\n"}))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (some #(str/includes? % "backend/src/exp/other/rpc.clj is outside") (problems-of result "notes")))))
+
+(t/deftest an-override-of-a-common-function-uses-the-common-runtime
+  (let [hash       (:hash (override/inspect h/common-helpers "get-name"))
+        experiment {:id "names"
+                    :files (h/text-files
+                            {"experiment.yaml"
+                             (str "id: names\nname: Names\ndescription: Names.\n"
+                                  "variants:\n  - id: default\n    name: Default\n"
+                                  "overrides:\n"
+                                  "  - target: app.common.files.helpers/get-name\n"
+                                  "    with: exp.names.helpers/get-name\n"
+                                  "    hash: \"" hash "\"\n")
+                             "common/src/exp/names/helpers.cljc" "(ns exp.names.helpers)\n"})}
+        result     (weaver/weave h/core-files [experiment])
+        helpers    (text-of result "common/src/app/common/files/helpers.cljc")]
+    (t/is (= ["names"] (:included result)))
+    (t/is (str/includes? helpers "(app.common.kitchen.runtime/call-override get-name--overrides get-name--core args)"))
+    (t/is (str/includes? helpers "[app.common.kitchen.runtime]"))
+    (t/is (not (str/includes? helpers "app.kitchen.runtime")))))

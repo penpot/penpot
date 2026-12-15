@@ -65,11 +65,41 @@
        "\n"
        "(def zoom-levels [1 2])\n"))
 
+(def changes
+  "A fake core changes namespace with the definitions Kitchen opens."
+  (str "(ns app.common.files.changes\n"
+       "  (:require\n"
+       "   [app.common.data :as d]))\n"
+       "\n"
+       "(def schema:change\n"
+       "  [:multi {:dispatch :type}\n"
+       "   [:add-obj [:map]]])\n"
+       "\n"
+       "(def ^:private token-values-kept-attrs\n"
+       "  \"Kept.\"\n"
+       "  #{:name})\n"
+       "\n"
+       "(defmulti process-change (fn [_ change] (:type change)))\n"))
+
+(def common-helpers
+  "A fake core common namespace with a function to override."
+  (str "(ns app.common.files.helpers)\n"
+       "\n"
+       "(defn get-name\n"
+       "  [shape]\n"
+       "  (:name shape))\n"))
+
 (def core-files
   "A minimal core: the Kitchen namespaces core ships empty, an English
-  catalog, a namespace to override and an unrelated source file."
+  catalog, namespaces to override, the namespaces Kitchen opens and an
+  unrelated source file."
   (text-files
-   {"common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
+   {"common/src/app/common/files/changes.cljc" changes
+    "common/src/app/common/files/helpers.cljc" common-helpers
+    "common/src/app/common/types/component.cljc" "(ns app.common.types.component)\n\n(def sync-attrs\n  {:name :name-group})\n"
+    "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
+    "backend/src/app/main.clj" "(ns app.main)\n"
+    "common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
     "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
     "frontend/src/app/main.cljs" "(ns app.main)\n"
     "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"

@@ -1,0 +1,117 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns common-tests.kitchen-open-test
+  (:require
+   [app.common.kitchen.open :as open]
+   [app.common.kitchen.runtime :as runtime]
+   [app.common.schema :as sm]
+   [clojure.test :as t]))
+
+(def ^:private contributions
+  [{:experiment :notes
+    :data {:shape-attrs {:exp.notes/note {:schema :string :sync-group :exp.notes/note-group}
+                         :exp.notes/color {:schema :string}
+                         :exp.other/stolen {:schema :string}
+                         :name {:schema :string :sync-group :hijacked}}
+           :text-attrs {:exp.notes/role {:level :span :kind :style :schema :string}
+                        :exp.notes/reading {:level :span :kind :content :schema :string}
+                        :exp.notes/direction {:level :paragraph :kind :style :schema :string}}
+           :change-types {:exp.notes/add-note
+                          {:schema [:map [:type [:= :exp.notes/add-note]] [:text :string]]
+                           :process (fn [data {:keys [text]}]
+                                      (update data :exp.notes/notes (fnil conj []) text))}}}}
+   {:experiment :bookmarks
+    :data {:change-types {:exp.bookmarks/clear
+                          {:schema [:map [:type [:= :exp.bookmarks/clear]]]
+                           :process (fn [data _] (dissoc data :exp.bookmarks/list))}}}}])
+
+(def ^:private core-schema
+  [:multi {:dispatch :type}
+   [:add-obj [:map [:type [:= :add-obj]]]]])
+
+;; ---- Contributions
+
+(t/deftest contributions-drop-keys-outside-the-experiment-namespace
+  (t/is (= #{:exp.notes/note :exp.notes/color}
+           (set (keys (open/get-shape-attrs (open/get-contributions contributions)))))))
+
+(t/deftest core-ships-no-contributions
+  (t/is (= [] (open/get-contributions))))
+
+;; ---- Change types
+
+(t/deftest change-schema-accepts-experiment-change-types
+  (let [schema (open/extend-change-schema core-schema (open/get-contributions contributions))]
+    (t/is (sm/validate schema {:type :add-obj}))
+    (t/is (sm/validate schema {:type :exp.notes/add-note :text "hi"}))
+    (t/is (sm/validate schema {:type :exp.bookmarks/clear}))
+    (t/is (not (sm/validate schema {:type :exp.notes/add-note})))
+    (t/is (not (sm/validate schema {:type :exp.unknown/change})))))
+
+(t/deftest process-change-runs-the-experiment-process
+  (t/is (= {:exp.notes/notes ["hi"]}
+           (open/process-change {} {:type :exp.notes/add-note :text "hi"}
+                                (open/get-contributions contributions)))))
+
+(t/deftest process-change-raises-for-a-type-nobody-adds
+  (t/is (thrown? #?(:clj Exception :cljs :default)
+                 (open/process-change {} {:type :exp.unknown/change}
+                                      (open/get-contributions contributions)))))
+
+;; ---- Sync attributes and tokens
+
+(t/deftest sync-attrs-gain-attributes-with-a-sync-group
+  (t/is (= {:name :name-group :exp.notes/note :exp.notes/note-group}
+           (open/extend-sync-attrs {:name :name-group} (open/get-contributions contributions)))))
+
+(t/deftest token-kept-attrs-gain-every-experiment-shape-attribute
+  (t/is (= #{:name :exp.notes/note :exp.notes/color}
+           (open/extend-token-kept-attrs #{:name} (open/get-contributions contributions)))))
+
+;; ---- Text attributes
+
+(t/deftest span-style-attrs-gain-style-attributes-only
+  (t/is (= [:font-id :exp.notes/role]
+           (open/extend-text-attrs :span [:font-id] (open/get-contributions contributions)))))
+
+(t/deftest paragraph-style-attrs-gain-their-level-only
+  (t/is (= [:text-align :exp.notes/direction]
+           (open/extend-text-attrs :paragraph [:text-align] (open/get-contributions contributions)))))
+
+(t/deftest root-style-attrs-stay-as-core-without-root-attributes
+  (t/is (= [:vertical-align]
+           (open/extend-text-attrs :root [:vertical-align] (open/get-contributions contributions)))))
+
+;; ---- Function overrides
+
+(defn- core-greet
+  [name]
+  (str "hello " name))
+
+(defn- loud-greet
+  [{:keys [next variant]} name]
+  (str (next name) (if (= :loud variant) "!!" "!")))
+
+(defn- polite-greet
+  [{:keys [next]} name]
+  (str "dear " (next name)))
+
+(def ^:private greet-overrides
+  [[:loud loud-greet]
+   [:polite polite-greet]])
+
+(t/deftest call-override-calls-core-with-no-experiment-on
+  (binding [runtime/*active* nil]
+    (t/is (= "hello ana" (runtime/call-override greet-overrides core-greet ["ana"])))))
+
+(t/deftest call-override-calls-the-active-experiment
+  (binding [runtime/*active* {:loud :loud}]
+    (t/is (= "hello ana!!" (runtime/call-override greet-overrides core-greet ["ana"])))))
+
+(t/deftest call-override-chains-active-experiments-in-registry-order
+  (binding [runtime/*active* {:loud :default :polite :default}]
+    (t/is (= "dear hello ana!" (runtime/call-override greet-overrides core-greet ["ana"])))))
