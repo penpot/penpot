@@ -27,12 +27,14 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.variants :as thv]
+   [app.common.time :as ct]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
-   [clojure.test :as t]))
+   [clojure.test :as t]
+   [cuerdas.core :as str]))
 
 (t/use-fixtures :each thi/test-fixture)
 
@@ -2321,6 +2323,28 @@
                                           :copy-root
                                           :copy-root-params {:children-labels [:copy-child]})))
 
+(defn- library-component-with-untracked-copy
+  "Build a library with a simple component and a file with a copy of that
+   component whose fill override is not marked in :touched. Set the
+   component's :modified-at and the library's :synced-at to the given
+   instants."
+  [{:keys [modified-at synced-at]}]
+  (let [library      (-> (thf/sample-file :library :is-shared true)
+                         (tho/add-simple-component :component1 :main-root :main-rect))
+        component-id (thi/id :component1)
+        library      (ctf/update-file-data
+                      library
+                      #(assoc-in % [:components component-id :modified-at] modified-at))
+        library      (cond-> library
+                       (some? synced-at) (assoc :synced-at synced-at))
+        file         (-> (thf/sample-file :file :page-label :page1)
+                         (thc/instantiate-component :component1 :copy-root
+                                                    :library library
+                                                    :children-labels [:copy-rect])
+                         (tho/update-color :copy-rect "#ff0000")
+                         (remove-touched :copy-rect))]
+    {:library library :file file}))
+
 (defn- sample-fill-image
   [id & {:keys [keep-aspect-ratio] :or {keep-aspect-ratio true}}]
   {:fill-opacity 1
@@ -2601,3 +2625,33 @@
                                     #(assoc-in % [:selrect :x] :invalid))
           errors (validate-touched file)]
       (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-pending-library-update
+  (t/testing "the check is skipped when the library component changed after the last sync"
+    (let [{:keys [library file]}
+          (library-component-with-untracked-copy
+           {:modified-at (ct/inst "2026-01-02T00:00:00Z")
+            :synced-at   (ct/inst "2026-01-01T00:00:00Z")})
+          out    (with-out-str
+                   (t/is (nil? (cfv/validate-file file {(:id library) library}
+                                                  {:validate-touched true}))))]
+      (t/is (str/includes? out "pending updates")))))
+
+(t/deftest validate-missing-touched-groups-checks-after-library-sync
+  (t/testing "the check runs when the component is not newer than the last sync"
+    (let [{:keys [library file]}
+          (library-component-with-untracked-copy
+           {:modified-at (ct/inst "2026-01-01T00:00:00Z")
+            :synced-at   (ct/inst "2026-01-02T00:00:00Z")})
+          errors (cfv/validate-file file {(:id library) library}
+                                    {:validate-touched true})]
+      (t/is (= [:missing-touched-groups] (mapv :code errors))))))
+
+(t/deftest validate-missing-touched-groups-checks-without-library-sync
+  (t/testing "the check runs when the library has no sync date"
+    (let [{:keys [library file]}
+          (library-component-with-untracked-copy
+           {:modified-at (ct/inst "2026-01-02T00:00:00Z")})
+          errors (cfv/validate-file file {(:id library) library}
+                                    {:validate-touched true})]
+      (t/is (= [:missing-touched-groups] (mapv :code errors))))))
