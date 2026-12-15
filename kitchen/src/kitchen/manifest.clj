@@ -106,6 +106,7 @@
                           {:attr (some-> (:attr feed) str)
                            :with (some-> (:with feed) str)})
                         (get-in data [:wasm :feeds]))
+     :opens       (mapv str (get-in data [:wasm :opens]))
      :overrides   (mapv (fn [override]
                           {:target (some-> (:target override) str)
                            :with   (some-> (:with override) str)
@@ -169,7 +170,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data entries overrides feeds marker renders]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data entries overrides feeds opens marker renders]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -234,4 +235,9 @@
       (into (mapcat #(get-override-problems id %)) overrides)
 
       (valid-id? id)
-      (into (mapcat #(get-feed-problems id %)) feeds))))
+      (into (mapcat #(get-feed-problems id %)) feeds)
+
+      :always
+      (into (comp (remove rust/parse-target)
+                  (map #(str "wasm.opens: " % " isn't a Rust item as file.rs::path")))
+            opens))))

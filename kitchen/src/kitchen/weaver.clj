@@ -446,8 +446,9 @@
                                            (str/join ", " (map :id too-far)) " come after")
                                       {})))
             sources (get-rust-sources core-files)
+            opens   (into [] (comp (mapcat (comp :opens :manifest)) (distinct)) with-rust)
             {:keys [files problems]}
-            (rust/weave sources (get-rust-overrides with-rust index-of) extended-structs)]
+            (rust/weave sources (get-rust-overrides with-rust index-of) extended-structs opens)]
         (when (seq problems)
           (throw (ex-info (str "the Rust weave failed: " (str/join "; " problems)) {})))
         (-> installed

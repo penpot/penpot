@@ -57,6 +57,10 @@ pub struct WeaveInput {
     pub files: BTreeMap<String, String>,
     pub overrides: Vec<Override>,
     pub extensions: Vec<Extension>,
+    /// Items experiments read that core keeps to its module: each is
+    /// opened to the crate, a struct with its fields.
+    #[serde(default)]
+    pub opens: Vec<Target>,
     /// The name of the field the extensions add.
     #[serde(default = "default_field")]
     pub field: String,
@@ -546,6 +550,127 @@ fn extension_edit(
     }
 }
 
+// ---- Opening items to the crate
+
+/// The edit that makes an item with `vis`, whose first token after its
+/// attributes starts at `head`, visible to the crate; none when it is.
+fn open_edit(
+    text: &str,
+    lines: &Lines,
+    vis: &syn::Visibility,
+    head: proc_macro2::Span,
+) -> Option<Edit> {
+    match vis {
+        syn::Visibility::Inherited => {
+            let start = lines.offset(text, head.start());
+            Some(Edit {
+                start,
+                end: start,
+                text: "pub(crate) ".to_string(),
+            })
+        }
+        vis if is_crate_visible(vis) => None,
+        vis => Some(Edit {
+            start: lines.offset(text, vis.span().start()),
+            end: lines.offset(text, vis.span().end()),
+            text: "pub(crate)".to_string(),
+        }),
+    }
+}
+
+/// The visibility of an item an open can name, and the span of its
+/// first token after its attributes.
+fn item_head(item: &syn::Item) -> Option<(&syn::Ident, &syn::Visibility, proc_macro2::Span)> {
+    use syn::Item;
+    match item {
+        Item::Fn(f) => Some((&f.sig.ident, &f.vis, head_span(&f.vis, &f.sig))),
+        Item::Struct(s) => Some((&s.ident, &s.vis, s.struct_token.span)),
+        Item::Enum(e) => Some((&e.ident, &e.vis, e.enum_token.span)),
+        Item::Mod(m) => Some((&m.ident, &m.vis, m.mod_token.span)),
+        Item::Const(c) => Some((&c.ident, &c.vis, c.const_token.span)),
+        Item::Static(s) => Some((&s.ident, &s.vis, s.static_token.span)),
+        Item::Type(t) => Some((&t.ident, &t.vis, t.type_token.span)),
+        _ => None,
+    }
+}
+
+fn open_in(
+    text: &str,
+    lines: &Lines,
+    items: &[syn::Item],
+    path: &[&str],
+    edits: &mut Vec<Edit>,
+) -> usize {
+    let mut count = 0;
+    match path {
+        [name] => {
+            for item in items {
+                let Some((ident, vis, head)) = item_head(item) else {
+                    continue;
+                };
+                if ident != name {
+                    continue;
+                }
+                count += 1;
+                let head = match vis {
+                    syn::Visibility::Inherited => head,
+                    _ => vis.span(),
+                };
+                edits.extend(open_edit(text, lines, vis, head));
+                if let syn::Item::Struct(item) = item {
+                    for field in &item.fields {
+                        let head = field.ident.as_ref().map_or(field.ty.span(), |i| i.span());
+                        edits.extend(open_edit(text, lines, &field.vis, head));
+                    }
+                }
+            }
+        }
+        [first, rest @ ..] => {
+            for item in items {
+                match item {
+                    syn::Item::Mod(module) if module.ident == first => {
+                        if let Some((_, items)) = &module.content {
+                            count += open_in(text, lines, items, rest, edits);
+                        }
+                    }
+                    syn::Item::Impl(block)
+                        if rest.len() == 1
+                            && block.trait_.is_none()
+                            && type_name(&block.self_ty).as_deref() == Some(first) =>
+                    {
+                        for member in &block.items {
+                            if let syn::ImplItem::Fn(method) = member {
+                                if method.sig.ident == rest[0] {
+                                    count += 1;
+                                    let head = head_span(&method.vis, &method.sig);
+                                    edits.extend(open_edit(text, lines, &method.vis, head));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        [] => {}
+    }
+    count
+}
+
+/// The edits that open `open` to the crate.
+fn open_edits(text: &str, ast: &syn::File, open: &Target) -> Result<Vec<Edit>, String> {
+    let path: Vec<&str> = open.item.split("::").collect();
+    let mut edits = Vec::new();
+    match open_in(text, &Lines::new(text), &ast.items, &path, &mut edits) {
+        0 => Err(format!("{} has no {} to open", open.file, open.item)),
+        1 => Ok(edits),
+        many => Err(format!(
+            "{} has {} items named {}",
+            open.file, many, open.item
+        )),
+    }
+}
+
 /// Weaves the overrides and extensions into `input.files`. Returns the
 /// files that changed. Any problem leaves every file as it was.
 pub fn weave(input: &WeaveInput) -> WeaveOutput {
@@ -590,6 +715,24 @@ pub fn weave(input: &WeaveInput) -> WeaveOutput {
                 module_edits(&target.file, &input.files, &mut edits, &mut seen);
             }
             Err(problem) => problems.push(problem),
+        }
+    }
+
+    for open in &input.opens {
+        // An override already opens its target.
+        if targets.contains(open) {
+            continue;
+        }
+        match (input.files.get(&open.file), asts.get(&open.file)) {
+            (Some(text), Some(ast)) => match open_edits(text, ast, open) {
+                Ok(open_edits) => edits
+                    .entry(open.file.clone())
+                    .or_default()
+                    .extend(open_edits),
+                Err(problem) => problems.push(problem),
+            },
+            (None, _) => problems.push(format!("{} doesn't exist", open.file)),
+            _ => {}
         }
     }
 

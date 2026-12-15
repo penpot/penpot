@@ -435,6 +435,15 @@
     (t/is (str/includes? (text-of result "render-wasm/src/shapes/text.rs")
                          "pub struct TextContent { #[allow(dead_code)] pub(crate) kitchen: crate::kitchen::Extension,"))))
 
+(t/deftest weave-opens-the-items-an-experiment-reads
+  (let [experiment (update-in (rust-experiment "z-order") [:files "experiment.yaml"]
+                              (fn [yaml]
+                                (h/to-bytes (str (h/to-text yaml)
+                                                 "wasm:\n  opens:\n    - render.rs::RenderState\n"))))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (str/includes? (text-of result "render-wasm/src/render.rs")
+                         "    pub scale: f32,\n    pub(crate) cache: u32,\n"))))
+
 (t/deftest weave-without-rust-experiments-keeps-the-renderer
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/render-rs (text-of result "render-wasm/src/render.rs")))

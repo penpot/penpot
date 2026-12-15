@@ -443,3 +443,93 @@ fn woven_files_still_parse() {
         );
     }
 }
+
+const TEXT: &str = "\
+/// A text.
+#[derive(Clone)]
+pub struct TextContent {
+    pub size: f32,
+    #[allow(dead_code)]
+    layout: Vec<u8>,
+    pub(super) version: u64,
+}
+
+mod presentation;
+
+const LIMIT: f32 = 1.0;
+
+impl TextContent {
+    fn top(&self) -> f32 {
+        0.0
+    }
+}
+";
+
+fn open(file: &str, item: &str) -> Target {
+    target(file, item)
+}
+
+#[test]
+fn an_open_struct_opens_its_fields_to_the_crate() {
+    let input = WeaveInput {
+        files: files(&[("text.rs", TEXT)]),
+        opens: vec![open("text.rs", "TextContent")],
+        ..Default::default()
+    };
+    let output = weave(&input);
+    assert_eq!(Vec::<String>::new(), output.problems);
+    let text = &output.files["text.rs"];
+    assert!(text.contains("    pub size: f32,"));
+    assert!(text.contains("    #[allow(dead_code)]\n    pub(crate) layout: Vec<u8>,"));
+    assert!(text.contains("    pub(crate) version: u64,"));
+}
+
+#[test]
+fn an_open_opens_modules_consts_and_methods() {
+    let input = WeaveInput {
+        files: files(&[("text.rs", TEXT)]),
+        opens: vec![
+            open("text.rs", "presentation"),
+            open("text.rs", "LIMIT"),
+            open("text.rs", "TextContent::top"),
+        ],
+        ..Default::default()
+    };
+    let output = weave(&input);
+    assert_eq!(Vec::<String>::new(), output.problems);
+    let text = &output.files["text.rs"];
+    assert!(text.contains("\npub(crate) mod presentation;"));
+    assert!(text.contains("\npub(crate) const LIMIT"));
+    assert!(text.contains("    pub(crate) fn top(&self)"));
+}
+
+#[test]
+fn an_open_of_a_missing_item_is_a_problem() {
+    let input = WeaveInput {
+        files: files(&[("text.rs", TEXT)]),
+        opens: vec![open("text.rs", "Missing")],
+        ..Default::default()
+    };
+    assert_eq!(
+        vec!["text.rs has no Missing to open".to_string()],
+        weave(&input).problems
+    );
+}
+
+#[test]
+fn an_open_of_an_override_target_adds_nothing() {
+    let input = WeaveInput {
+        files: files(&[("text.rs", TEXT)]),
+        overrides: vec![override_of(
+            "text.rs",
+            "TextContent::top",
+            vec![version(0, "crate::exp::warp::top")],
+        )],
+        opens: vec![open("text.rs", "TextContent::top")],
+        ..Default::default()
+    };
+    let output = weave(&input);
+    assert_eq!(Vec::<String>::new(), output.problems);
+    assert!(output.files["text.rs"]
+        .contains("versions(0 => crate::exp::warp::top))]\n    pub(crate) fn top("));
+}

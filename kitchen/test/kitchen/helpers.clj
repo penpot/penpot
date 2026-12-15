@@ -93,6 +93,7 @@
   "The renderer's file with a function to override."
   (str "pub struct RenderState {\n"
        "    pub scale: f32,\n"
+       "    cache: u32,\n"
        "}\n"
        "\n"
        "fn sort_z_index(ids: Vec<u32>) -> Vec<u32> {\n"

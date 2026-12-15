@@ -22,6 +22,7 @@
    :renders false
    :entries {:viewer "exp.viewer-board-link.viewer"}
    :feeds []
+   :opens []
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -184,3 +185,13 @@
 (t/deftest marker-and-renders-are-true-or-false
   (t/is (problems-mention? (assoc valid :marker "yes") "marker must be true or false"))
   (t/is (problems-mention? (assoc valid :renders 1) "renders must be true or false")))
+
+(t/deftest parse-reads-the-wasm-opens
+  (t/is (= ["shapes/text.rs::TextContent"]
+           (:opens (manifest/parse (str "id: text-on-path\n"
+                                        "wasm:\n"
+                                        "  opens:\n"
+                                        "    - shapes/text.rs::TextContent\n"))))))
+
+(t/deftest an-open-names-a-rust-item
+  (t/is (problems-mention? (assoc valid :opens ["app.main/thing"]) "isn't a Rust item")))

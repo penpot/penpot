@@ -105,10 +105,11 @@
 (defn weave
   "Weaves `overrides` (`{:target :versions}`, with versions as
   `{:index :path}` in registry order) into `sources`, and the `kitchen`
-  field into the structs in `extensions` (`{:file :name}`). Returns
+  field into the structs in `extensions` (`{:file :name}`), and opens
+  the items of `opens` (targets) to the crate. Returns
   `{:files :problems}`, with the changed files by path under
   `render-wasm/src`."
-  [sources overrides extensions]
+  [sources overrides extensions opens]
   (let [result (run-helper "weave"
                            {"files" sources
                             "overrides" (mapv (fn [{:keys [target versions]}]
@@ -120,7 +121,11 @@
                                               overrides)
                             "extensions" (mapv (fn [{:keys [file name]}]
                                                  {"file" file "name" name})
-                                               extensions)})]
+                                               extensions)
+                            "opens" (mapv (fn [open]
+                                            (let [{:keys [file item]} (parse-target open)]
+                                              {"file" file "item" item}))
+                                          opens)})]
     {:files    (into (sorted-map) (get result "files"))
      :problems (vec (get result "problems"))}))
 
