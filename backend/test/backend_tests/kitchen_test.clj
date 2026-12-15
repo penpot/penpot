@@ -12,7 +12,9 @@
    [app.common.features :as cfeat]
    [app.common.kitchen.installed :as installed]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
+   [app.kitchen :as kitchen]
    [app.rpc :as-alias rpc]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -121,6 +123,13 @@
     (t/is (nil? (get-kitchen ctx)))
     (t/is (= 0 (:revn (th/db-get :file {:id (get-in ctx [:file :id])}))))))
 
+(t/deftest data-of-a-disabled-experiment-is-rejected
+  (let [ctx (setup)]
+    (with-redefs [cf/config (assoc cf/config :disabled-experiments #{"notes"})]
+      (let [out (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])]
+        (t/is (= :kitchen-experiment-not-allowed (th/ex-code (:error out))))))
+    (t/is (nil? (get-kitchen ctx)))))
+
 (t/deftest data-of-an-excluded-experiment-is-rejected
   (let [ctx (setup)]
     (set-kitchen ctx {:excluded #{:notes}})
@@ -191,3 +200,61 @@
                  :features #{}
                  :kitchen kitchen}]
     (t/is (= kitchen (:kitchen (v3/decode-file (v3/encode-file file)))))))
+
+;; ---- Installed experiments
+
+(t/deftest the-comparison-tells-new-restored-and-removed-apart
+  (t/is (= {:added #{:fresh}
+            :restored #{:back}
+            :removed #{:dropped}}
+           (kitchen/compare-experiments {:kept :installed
+                                         :back :removed
+                                         :dropped :installed
+                                         :long-gone :removed}
+                                        [:kept :back :fresh]))))
+
+(defn- get-stored
+  []
+  (into {}
+        (map (fn [{:keys [id state]}] [(keyword id) state]))
+        (db/exec! th/*pool* ["SELECT id, state FROM kitchen_experiment"])))
+
+(defn- sync-with
+  [registered]
+  (db/tx-run! th/*system* kitchen/sync-experiments registered))
+
+(t/deftest startup-records-the-registry
+  (sync-with [:notes :notes-list])
+  (t/is (= {:notes "installed" :notes-list "installed"} (get-stored)))
+  (sync-with [:notes])
+  (t/is (= {:notes "installed" :notes-list "removed"} (get-stored)))
+  (sync-with [:notes :notes-list])
+  (t/is (= {:notes "installed" :notes-list "installed"} (get-stored))))
+
+(t/deftest a-removed-experiment-is-turned-off-for-users
+  (let [profile (th/create-profile* 1 {:is-active true})
+        other   (th/create-profile* 2 {:is-active true})
+        set-props
+        (fn [profile props]
+          (db/update! th/*pool* :profile
+                      {:props (db/tjson props)}
+                      {:id (:id profile)}))
+        get-props
+        (fn [profile]
+          (-> (db/get th/*pool* :profile {:id (:id profile)})
+              (:props)
+              (db/decode-transit-pgobject)))]
+    (set-props profile {:experiments {:notes {} :notes-list {:variant :default}}})
+    (set-props other {:experiments {:notes {}}})
+    (sync-with [:notes :notes-list])
+    (sync-with [:notes])
+    (t/is (= {:experiments {:notes {}}} (get-props profile)))
+    (t/is (= {:experiments {:notes {}}} (get-props other)))))
+
+(t/deftest the-status-lists-disabled-and-removed-experiments
+  (sync-with [:notes :notes-list])
+  (sync-with [:notes])
+  (with-redefs [cf/config (assoc cf/config :disabled-experiments #{"notes"})]
+    (let [out (th/command! {::th/type :get-kitchen-status})]
+      (t/is (nil? (:error out)))
+      (t/is (= {:disabled #{:notes} :removed #{:notes-list}} (:result out))))))

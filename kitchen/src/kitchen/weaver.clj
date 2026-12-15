@@ -318,8 +318,8 @@
     {}))
 
 (defn- get-generated
-  [manifests]
-  (into {codegen/installed-path (to-bytes (codegen/generate-installed manifests))
+  [manifests registered]
+  (into {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered))
          codegen/data-path      (to-bytes (codegen/generate-data manifests))}
         (map (fn [area]
                [(codegen/get-registry-path area)
@@ -340,7 +340,8 @@
                       (into sources)
                       (merge (get-overridden core-files included)
                              (get-translations core-files included)
-                             (get-generated (mapv :manifest included))))]
+                             (get-generated (mapv :manifest included)
+                                            (mapv :id checked))))]
     {:files    (merge woven (get-opened woven included))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)

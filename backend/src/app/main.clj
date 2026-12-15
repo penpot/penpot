@@ -807,6 +807,11 @@
     ;; module requires the migrations to run before initialize.
     ::migrations (ig/ref :app.migrations/migrations)}
 
+   :app.kitchen/experiments
+   {::db/pool    (ig/ref ::db/pool)
+    ;; Only for ordering: the table comes from a migration
+    ::migrations (ig/ref :app.migrations/migrations)}
+
    ::setup/shared-keys
    {::setup/props    (ig/ref ::setup/props)
     :nexus           (cf/get :nexus-shared-key)

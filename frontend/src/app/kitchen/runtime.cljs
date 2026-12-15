@@ -34,27 +34,31 @@
    [rumext.v2 :as mf]))
 
 (defn- get-input
-  "Returns what the active set comes from: the user's experiments and
-  the Kitchen data of the open file."
+  "Returns what the active set comes from: the user's experiments, the
+  Kitchen data of the open file and the experiments the kill switch
+  turns off."
   [state]
   [(dm/get-in state [:profile :props :experiments])
-   (dm/get-in state [:files (:current-file-id state) :kitchen])])
+   (dm/get-in state [:files (:current-file-id state) :kitchen])
+   (dm/get-in state [:kitchen :status :disabled])])
 
 (defonce ^:private last-active
   ;; The installed list, the input and the active set computed from
   ;; them, so dispatchers recompute it only when one of them changes.
-  (volatile! [nil nil nil {}]))
+  (volatile! [nil nil {}]))
 
 (defn- resolve-active-experiments
-  [[user file]]
-  (let [installed                       installed/experiments
-        [installed* user* file* output] @last-active]
+  [input]
+  (let [installed                 installed/experiments
+        [installed* input* output] @last-active]
     (if (and (identical? installed* installed)
-             (identical? user* user)
-             (identical? file* file))
+             (= input* input))
       output
-      (let [output (kitchen/get-active-experiments installed {:user user :file file})]
-        (vreset! last-active [installed user file output])
+      (let [[user file disabled] input
+            output (kitchen/get-active-experiments installed {:user user
+                                                              :file file
+                                                              :disabled disabled})]
+        (vreset! last-active [installed input output])
         output))))
 
 (defn get-active-experiments

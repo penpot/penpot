@@ -42,14 +42,20 @@
 
 (defn generate-installed
   "Returns the source of `app.common.kitchen.installed` listing
-  `manifests`, in registry order."
-  [manifests]
-  (str header
-       "(ns app.common.kitchen.installed\n"
-       "  \"Manifests of the Kitchen experiments installed in this build, in\n"
-       "  registry order.\")\n\n"
-       "(def experiments\n"
-       "  [" (str/join "\n\n   " (map format-experiment manifests)) "])\n"))
+  `manifests`, in registry order, and `registered`, the ids of every
+  experiment in the registry, those left out of the build included."
+  ([manifests]
+   (generate-installed manifests (map :id manifests)))
+  ([manifests registered]
+   (str header
+        "(ns app.common.kitchen.installed\n"
+        "  \"Manifests of the Kitchen experiments installed in this build, in\n"
+        "  registry order, and the ids of every experiment the registry\n"
+        "  lists.\")\n\n"
+        "(def experiments\n"
+        "  [" (str/join "\n\n   " (map format-experiment manifests)) "])\n\n"
+        "(def registered\n"
+        "  #{" (str/join " " (sort (map keyword registered))) "})\n")))
 
 (defn generate-registry
   "Returns the source of `app.kitchen.registry.<area>`, which loads the

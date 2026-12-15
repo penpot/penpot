@@ -3017,6 +3017,34 @@ msgstr "Subiendo archivo…"
 msgid "jobs.queued"
 msgstr "Esperando hueco para el job"
 
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.broken"
+msgstr "%s no funciona en esta versión de Penpot"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.disabled"
+msgstr "%s está desactivado en esta instancia de Penpot"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.leave"
+msgstr "Volver al panel"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.message"
+msgstr "Usa experimentos que no pueden funcionar aquí:"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.title"
+msgstr "Este archivo no se puede abrir"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.unknown"
+msgstr "%s es desconocido en esta instancia de Penpot"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.wait"
+msgstr "El archivo se queda como está. Se podrá abrir de nuevo cuando los experimentos funcionen."
+
 #: src/app/main/ui/dashboard/comments.cljs:90
 msgid "label.mark-all-as-read"
 msgstr "Marcar todo como leído"

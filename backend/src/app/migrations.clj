@@ -559,7 +559,10 @@
     :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}
 
    {:name "0163-add-kitchen-to-file"
-    :fn (mg/resource "app/migrations/sql/0163-add-kitchen-to-file.sql")}])
+    :fn (mg/resource "app/migrations/sql/0163-add-kitchen-to-file.sql")}
+
+   {:name "0164-add-kitchen-experiment-table"
+    :fn (mg/resource "app/migrations/sql/0164-add-kitchen-experiment-table.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

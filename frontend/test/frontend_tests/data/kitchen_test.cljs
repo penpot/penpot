@@ -111,3 +111,38 @@
 (t/deftest file-kitchen-changed-ignores-a-file-not-loaded
   (let [state (state-with-file nil nil)]
     (t/is (= state (ptk/update (dk/file-kitchen-changed :other {:required {}}) state)))))
+
+;; ---- Instance status
+
+(t/deftest a-disabled-experiment-is-not-active
+  (kitchen/with-installed
+    (fn []
+      (t/is (= {:font-change :default}
+               (dk/get-active-experiments
+                (-> (state-with-file {:font-change {} :viewer-board-link {}}
+                                     {:required {:double-click-last-shape {:variant :default-size}}})
+                    (assoc-in [:kitchen :status] {:disabled #{:viewer-board-link
+                                                              :double-click-last-shape}
+                                                  :removed #{}}))))))))
+
+(t/deftest status-fetched-stores-the-status
+  (let [status {:disabled #{:font-change} :removed #{:gone}}]
+    (t/is (= status (dk/get-status (ptk/update (dk/status-fetched status) {}))))))
+
+(t/deftest ^:async the-stored-status-is-used-without-a-request
+  (let [status {:disabled #{} :removed #{:gone}}
+        values (atom [])]
+    (await (async/observe (dk/get-status-s {:kitchen {:status status}})
+                          :on-next #(swap! values conj %)))
+    (t/is (= [status] @values))))
+
+(t/deftest file-states-use-the-status
+  (kitchen/with-installed
+    (fn []
+      (t/is (= [{:id :font-change :state :disabled}
+                {:id :gone :state :removed}
+                {:id :viewer-board-link :state :active}]
+               (dk/get-file-states {:kitchen {:required {:font-change {:variant :default}
+                                                         :gone {:variant :default}
+                                                         :viewer-board-link {:variant :default}}}}
+                                   {:disabled #{:font-change} :removed #{:gone}}))))))

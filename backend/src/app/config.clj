@@ -149,6 +149,8 @@
    [:map {:title "config"}
     [:flags {:optional true} [::sm/set :string]]
     [:admins {:optional true} [::sm/set ::sm/email]]
+    ;; Kitchen kill switch: ids of experiments turned off everywhere
+    [:disabled-experiments {:optional true} [::sm/set :string]]
     [:secret-key {:optional true} :string]
     [:secret-key-file {:optional true} :string]
 

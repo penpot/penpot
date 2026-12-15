@@ -17,6 +17,7 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.proportions :as gpp]
    [app.common.geom.shapes :as gsh]
+   [app.common.kitchen :as kitchen]
    [app.common.logging :as log]
    [app.common.math :as mth]
    [app.common.path-names :as cpn]
@@ -36,6 +37,7 @@
    [app.main.data.event :as ev]
    [app.main.data.fonts :as df]
    [app.main.data.helpers :as dsh]
+   [app.main.data.kitchen :as dkit]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
@@ -387,27 +389,35 @@
 
 ;; FIXME: rename to `fetch-file`
 (defn- fetch-bundle
-  "Multi-stage file bundle fetch coordinator"
+  "Multi-stage file bundle fetch coordinator. A file that requires a
+  Kitchen experiment that can't run doesn't load: a dialog says why."
   [file-id features]
   (ptk/reify ::fetch-bundle
     ptk/WatchEvent
-    (watch [_ _ stream]
+    (watch [_ state stream]
       (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
 
       (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
         (->> (rx/zip (rp/cmd! :get-file {:id file-id :features features})
-                     (get-file-object-thumbnails file-id))
+                     (get-file-object-thumbnails file-id)
+                     (dkit/get-status-s state))
              (rx/take 1)
              (rx/mapcat
-              (fn [[file thumbnails]]
-                (->> (resolve-file file)
-                     (rx/map (fn [file]
-                               (log/trace :hint "file resolved" :file-id file-id)
-                               {:file file
-                                :file-id file-id
-                                :features features
-                                :thumbnails thumbnails})))))
-             (rx/map bundle-fetched)
+              (fn [[file thumbnails status]]
+                (let [blocking (kitchen/get-blocking-states (dkit/get-file-states file status))]
+                  (rx/concat
+                   (rx/of (dkit/status-fetched status))
+                   (if (seq blocking)
+                     (rx/of (dkit/show-blocked-file (:current-team-id state) blocking
+                                                    (dm/get-in (dsh/lookup-team state)
+                                                               [:permissions :can-edit])))
+                     (->> (resolve-file file)
+                          (rx/map (fn [file]
+                                    (log/trace :hint "file resolved" :file-id file-id)
+                                    (bundle-fetched {:file file
+                                                     :file-id file-id
+                                                     :features features
+                                                     :thumbnails thumbnails})))))))))
              (rx/take-until stopper-s))))))
 
 (defn initialize-file

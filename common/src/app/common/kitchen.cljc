@@ -260,3 +260,53 @@
                   (comp (filter #(contains? by-id %))
                         (mapcat #(get-closure by-id %)))
                   ids))))
+
+;; ---- Opening a file
+
+(def blocking-states
+  "The states of a required experiment that keep a file from opening."
+  #{:broken :disabled :unknown})
+
+(defn get-file-states
+  "Returns the state of each experiment the file's Kitchen data
+  `kitchen` requires, as `{:id :state}` maps sorted by id:
+
+  - `:active`: installed in this build and not disabled;
+  - `:disabled`: installed, but the kill switch, the set `disabled`,
+    turns it off;
+  - `:broken`: the registry lists it (`registered`) but the build left
+    it out, or something it requires is in one of these states;
+  - `:removed`: the instance knew it and the registry dropped it, as
+    the set `removed` says;
+  - `:unknown`: none of the above, as for a file from another instance.
+
+  An experiment the file also excludes is left out: it is off."
+  [installed registered kitchen disabled removed]
+  (let [by-id    (d/index-by :id installed)
+        excluded (set (:excluded kitchen))
+        disabled (set disabled)
+        removed  (set removed)
+        get-own  (fn [id]
+                   (cond
+                     (contains? disabled id)    :disabled
+                     (contains? by-id id)       :active
+                     (contains? registered id)  :broken
+                     (contains? removed id)     :removed
+                     :else                      :unknown))
+        get-state
+        (fn [id]
+          (let [state (get-own id)]
+            (if (and (= :active state)
+                     (some #(not= :active (get-own %))
+                           (get-closure by-id id)))
+              :broken
+              state)))]
+    (into []
+          (comp (remove #(contains? excluded %))
+                (map (fn [id] {:id id :state (get-state id)})))
+          (sort (keys (:required kitchen))))))
+
+(defn get-blocking-states
+  "Returns the states of `states` that keep the file from opening."
+  [states]
+  (filterv #(contains? blocking-states (:state %)) states))

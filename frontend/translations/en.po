@@ -2965,6 +2965,34 @@ msgstr "Uploading file…"
 msgid "jobs.queued"
 msgstr "Waiting job slot"
 
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.broken"
+msgstr "%s doesn't work in this version of Penpot"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.disabled"
+msgstr "%s is turned off on this Penpot instance"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.leave"
+msgstr "Back to the dashboard"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.message"
+msgstr "It uses experiments that can't run here:"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.title"
+msgstr "This file can't open"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.unknown"
+msgstr "%s is unknown to this Penpot instance"
+
+#: src/app/main/ui/kitchen/blocked_file_modal.cljs
+msgid "kitchen.blocked-file.wait"
+msgstr "The file stays as it is. It will open again once the experiments can run."
+
 #: src/app/main/ui/dashboard/comments.cljs:90
 msgid "label.mark-all-as-read"
 msgstr "Mark all as read"

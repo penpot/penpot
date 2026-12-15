@@ -15,6 +15,7 @@
    [app.kitchen.runtime]
    [app.main.data.auth :as da]
    [app.main.data.event :as ev]
+   [app.main.data.kitchen :as dkit]
    [app.main.data.profile :as dp]
    [app.main.data.websocket :as ws]
    [app.main.data.workspace.mcp :as mcp]
@@ -85,7 +86,8 @@
       (rx/merge
        (rx/of (ev/initialize)
               (mcp/initialize)
-              (dp/refresh-profile))
+              (dp/refresh-profile)
+              (dkit/fetch-status))
 
        ;; Watch for profile deletion events
        (->> stream

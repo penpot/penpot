@@ -48,8 +48,13 @@
              (nth def-form 2)))))
 
 (t/deftest installed-is-empty-without-experiments
-  (let [[_ def-form] (read-forms (codegen/generate-installed []))]
-    (t/is (= '(def experiments []) def-form))))
+  (let [[_ def-form registered-form] (read-forms (codegen/generate-installed []))]
+    (t/is (= '(def experiments []) def-form))
+    (t/is (= '(def registered #{}) registered-form))))
+
+(t/deftest registered-lists-every-registry-id
+  (let [[_ _ registered-form] (read-forms (codegen/generate-installed manifests ["zeta" "alpha" "broken"]))]
+    (t/is (= '(def registered #{:alpha :broken :zeta}) registered-form))))
 
 (t/deftest registry-requires-the-entries-of-its-area-in-order
   (let [[ns-form def-form] (read-forms (codegen/generate-registry :viewer manifests))]

@@ -6,18 +6,130 @@
 
 (ns app.kitchen
   "Kitchen on the backend: which experiments a file requires, kept up to
-  date on save, and the checks that keep data of experiments a file
-  can't take out of it."
+  date on save, the checks that keep data of experiments a file can't
+  take out of it, the kill switch, and the experiments the instance has
+  run, compared with the build's registry at startup."
   (:require
    [app.common.exceptions :as ex]
    [app.common.kitchen :as ckit]
    [app.common.kitchen.installed :as installed]
-   [app.msgbus :as mbus]))
+   [app.common.logging :as l]
+   [app.common.time :as ct]
+   [app.config :as cf]
+   [app.db :as db]
+   [app.msgbus :as mbus]
+   [integrant.core :as ig]))
+
+;; ---- Kill switch
 
 (defn get-disabled
-  "Returns the set of experiment ids the kill switch turns off."
+  "Returns the set of experiment ids the kill switch
+  (`disabled-experiments` in the instance config) turns off."
   [_cfg]
-  #{})
+  (into #{} (map keyword) (cf/get :disabled-experiments)))
+
+;; ---- Installed experiments
+
+(def ^:private sql:get-removed
+  "SELECT id FROM kitchen_experiment WHERE state = 'removed'")
+
+(defn get-removed
+  "Returns the set of ids of the experiments the registry dropped."
+  [cfg]
+  (into #{}
+        (map (comp keyword :id))
+        (db/exec! cfg [sql:get-removed])))
+
+(defn compare-experiments
+  "Compares `known`, a map from experiment id to the state the instance
+  stored (`:installed` or `:removed`), with `registered`, the ids the
+  build's registry lists. Returns `{:added :restored :removed}`: ids new
+  to the instance, ids the registry lists again, and installed ids the
+  registry no longer lists."
+  [known registered]
+  (let [registered (set registered)]
+    {:added    (into (sorted-set) (remove #(contains? known %)) registered)
+     :restored (into (sorted-set) (filter #(= :removed (get known %))) registered)
+     :removed  (into (sorted-set)
+                     (keep (fn [[id state]]
+                             (when (and (= :installed state)
+                                        (not (contains? registered id)))
+                               id)))
+                     known)}))
+
+(def ^:private sql:get-known
+  "SELECT id, state FROM kitchen_experiment")
+
+(def ^:private sql:get-profiles-mentioning
+  ;; A first filter: transit writes a keyword key as `~:<id>`. The
+  ;; decoded props decide.
+  "SELECT id, props FROM profile WHERE props::text LIKE ?")
+
+(defn- drop-from-profiles
+  "Turns the experiment `id` off in every profile that has it on."
+  [conn id]
+  (let [rows (db/exec! conn [sql:get-profiles-mentioning (str "%~:" (name id) "%")])]
+    (doseq [{profile-id :id props :props} rows]
+      (let [props (db/decode-transit-pgobject props)]
+        (when (contains? (:experiments props) id)
+          (db/update! conn :profile
+                      {:props (db/tjson (update props :experiments dissoc id))}
+                      {:id profile-id}
+                      {::db/return-keys false}))))))
+
+(def ^:private lock-id
+  ;; Advisory lock that keeps two instances starting at once from
+  ;; comparing at the same time.
+  7023114911)
+
+(defn sync-experiments
+  "Compares the experiments the instance stored with `registered`, the
+  ids of the build's registry, and records the result: new ids are
+  installed, listed ids that were removed are installed again, and
+  installed ids the registry dropped are removed and turned off for
+  every user. Removed ids stay. Returns the comparison."
+  [{:keys [::db/conn]} registered]
+  (db/xact-lock! conn lock-id)
+  (let [known  (into {}
+                     (map (fn [{:keys [id state]}] [(keyword id) (keyword state)]))
+                     (db/exec! conn [sql:get-known]))
+        result (compare-experiments known registered)
+        now    (ct/now)]
+    (doseq [id (:added result)]
+      (db/insert! conn :kitchen-experiment
+                  {:id (name id) :state "installed"}
+                  {::db/return-keys false}))
+    (doseq [id (:restored result)]
+      (db/update! conn :kitchen-experiment
+                  {:state "installed" :removed-at nil :modified-at now}
+                  {:id (name id)}
+                  {::db/return-keys false}))
+    (doseq [id (:removed result)]
+      (db/update! conn :kitchen-experiment
+                  {:state "removed" :removed-at now :modified-at now}
+                  {:id (name id)}
+                  {::db/return-keys false})
+      (drop-from-profiles conn id))
+    result))
+
+(defmethod ig/assert-key ::experiments
+  [_ params]
+  (assert (db/pool? (::db/pool params)) "expected valid database pool"))
+
+(defmethod ig/init-key ::experiments
+  [_ cfg]
+  ;; Core's build lists no experiment: comparing would mark every one
+  ;; removed when core runs against a database a woven build used.
+  (if (empty? installed/registered)
+    (l/inf :hint "kitchen: no registry in this build, experiments left as stored")
+    (let [result (db/tx-run! cfg sync-experiments installed/registered)]
+      (l/inf :hint "kitchen: experiments compared with the registry"
+             :added (count (:added result))
+             :restored (count (:restored result))
+             :removed (count (:removed result)))))
+  nil)
+
+;; ---- Files
 
 (defn get-file-active-experiments
   "Returns the active set inside `file`: the experiments the file

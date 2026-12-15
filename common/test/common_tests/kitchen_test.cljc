@@ -320,3 +320,44 @@
 
 (t/deftest add-requirements-ignores-experiments-not-installed
   (t/is (= {} (kitchen/add-requirements installed nil #{:gone} {}))))
+
+;; ---- Opening a file
+
+(def ^:private registered
+  (into #{:left-out} (map :id) installed))
+
+(defn- get-states
+  [required & {:keys [excluded disabled removed]}]
+  (kitchen/get-file-states installed registered
+                           {:required (zipmap required (repeat {:variant :default}))
+                            :excluded (set excluded)}
+                           (set disabled) (set removed)))
+
+(t/deftest an-installed-experiment-is-active
+  (t/is (= [{:id :notes :state :active}] (get-states [:notes]))))
+
+(t/deftest a-registered-experiment-left-out-is-broken
+  (t/is (= [{:id :left-out :state :broken}] (get-states [:left-out]))))
+
+(t/deftest a-disabled-experiment-is-disabled
+  (t/is (= [{:id :notes :state :disabled}] (get-states [:notes] :disabled [:notes]))))
+
+(t/deftest an-experiment-whose-requirement-is-disabled-is-broken
+  (t/is (= [{:id :notes :state :disabled}
+            {:id :notes-list :state :broken}]
+           (get-states [:notes :notes-list] :disabled [:notes]))))
+
+(t/deftest a-removed-experiment-is-removed
+  (t/is (= [{:id :gone :state :removed}] (get-states [:gone] :removed [:gone]))))
+
+(t/deftest an-experiment-nobody-knows-is-unknown
+  (t/is (= [{:id :elsewhere :state :unknown}] (get-states [:elsewhere]))))
+
+(t/deftest an-excluded-experiment-has-no-state
+  (t/is (= [] (get-states [:left-out] :excluded [:left-out]))))
+
+(t/deftest blocking-states-are-broken-disabled-and-unknown
+  (t/is (= [{:id :elsewhere :state :unknown}
+            {:id :left-out :state :broken}]
+           (kitchen/get-blocking-states
+            (get-states [:notes :left-out :elsewhere :gone] :removed [:gone])))))
