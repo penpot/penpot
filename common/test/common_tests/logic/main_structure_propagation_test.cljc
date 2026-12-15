@@ -25,7 +25,7 @@
 
 ;; A move, a group or a new board inside a component main changes its
 ;; structure. The copies of that main must follow in the same change set,
-;; otherwise validation reports `:missing-slot` on their sub-heads.
+;; otherwise validation reports `:ref-not-in-near-main` on their sub-heads.
 
 (defn- setup
   "Component :icon. Main :row holds two :icon copies and an empty board; main
@@ -135,13 +135,13 @@
   (let [file    (setup)
         changes (relocate-changes file [:icon-1] :board-in)
         file'   (thf/apply-changes file changes :validate? false)]
-    (t/is (contains? (validation-codes file') :missing-slot))))
+    (t/is (contains? (validation-codes file') :ref-not-in-near-main))))
 
 (t/deftest artboard-in-main-without-propagation-leaves-copies-stale
   (let [file    (setup)
         changes (artboard-changes file [:icon-1] :row-main)
         file'   (thf/apply-changes file changes :validate? false)]
-    (t/is (contains? (validation-codes file') :missing-slot))))
+    (t/is (contains? (validation-codes file') :ref-not-in-near-main))))
 
 (t/deftest relocate-in-main-syncs-copies-in-same-changes
   (let [file    (setup)
