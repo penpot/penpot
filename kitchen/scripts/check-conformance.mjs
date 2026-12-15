@@ -1,0 +1,201 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+// Kitchen conformance checks. Run it inside the devenv:
+//
+//   node kitchen/scripts/check-conformance.mjs [--registry FILE]
+//     [--out DIR] [--compile] [--skip-own]
+//
+// - Kitchen's own tests, in core: the weaver's tests, the common
+//   property tests (`common-tests.kitchen-test`) and the backend tests
+//   (`backend-tests.kitchen-test`: save checks, removal, the
+//   installed-experiments table and the kill switch). --skip-own skips
+//   them.
+// - All on: weaves every experiment of the registry and runs every
+//   conformance suite the weaver generated
+//   (`common/test/kitchen_conformance/`).
+// - Pairs: for each pair `kitchen pairs` prints (experiments that
+//   override the same form, or one that requires the other), weaves
+//   only the pair and what it requires, and runs their suites.
+// - With --compile, each woven tree's frontend `main` and `worker`
+//   builds are compiled too, which checks that overrides of one form
+//   chain.
+//
+// Each run weaves into its own folder under --out, so the development
+// tree (`tmp/kitchen/woven`) is left alone. Runs go one at a time,
+// with capped heaps: the devenv has little memory. The script runs
+// every check, then prints a summary and exits 1 when any failed.
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+
+const { values: options } = parseArgs({
+  options: {
+    registry: {
+      type: "string",
+      default: "tmp/kitchen/penpot-kitchen-registry/registry.yaml",
+    },
+    out: { type: "string", default: "tmp/kitchen/check" },
+    compile: { type: "boolean", default: false },
+    "skip-own": { type: "boolean", default: false },
+  },
+});
+
+const repoDir = path.resolve(import.meta.dirname, "../..");
+const kitchenDir = path.join(repoDir, "kitchen");
+const registry = path.resolve(repoDir, options.registry);
+const outDir = path.resolve(repoDir, options.out);
+const suitesFolder = "common/test/kitchen_conformance";
+const results = [];
+
+function log(line) {
+  console.log(`[kitchen conformance] ${line}`);
+}
+
+function run(command, args, { cwd, capture = false } = {}) {
+  log(`${path.relative(repoDir, cwd) || "."}: ${command} ${args.join(" ")}`);
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+  });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function check(name, command, args, cwd) {
+  const { status } = run(command, args, { cwd });
+  results.push({ name, ok: status === 0 });
+  return status === 0;
+}
+
+function weave(name, ids) {
+  const out = path.join(outDir, name);
+  const args = [
+    "-M",
+    "-m",
+    "kitchen.main",
+    "weave",
+    "--registry",
+    registry,
+    "--out",
+    out,
+  ];
+  if (ids) args.push("--only", ids.join(","));
+  return check(`${name}: weave`, "clojure", args, kitchenDir) ? out : null;
+}
+
+// The conformance test namespaces of the experiments `ids` in the woven
+// tree `out`, or all of them.
+function getSuites(out, ids) {
+  const folder = path.join(out, suitesFolder);
+  if (!fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder)
+    .filter((file) => file.endsWith("_test.cljc"))
+    .map((file) => file.replace(/_test\.cljc$/, "").replaceAll("_", "-"))
+    .filter((id) => !ids || ids.includes(id))
+    .map((id) => `kitchen-conformance.${id}-test`);
+}
+
+function runSuites(name, out, ids) {
+  const suites = getSuites(out, ids);
+  if (suites.length === 0) {
+    log(`${name}: no experiment with data, no suite to run`);
+    return;
+  }
+  check(
+    `${name}: ${suites.join(", ")}`,
+    "clojure",
+    [
+      "-J-Xmx2g",
+      "-M:dev:test",
+      ...suites.flatMap((suite) => ["--focus", suite]),
+    ],
+    path.join(out, "common"),
+  );
+}
+
+function compile(name, out) {
+  if (!options.compile) return;
+  check(
+    `${name}: compile main and worker`,
+    "npx",
+    ["shadow-cljs", "compile", "main", "worker"],
+    path.join(out, "frontend"),
+  );
+}
+
+function getPairs() {
+  const { status, stdout } = run(
+    "clojure",
+    ["-M", "-m", "kitchen.main", "pairs", "--registry", registry],
+    { cwd: kitchenDir, capture: true },
+  );
+  if (status !== 0) {
+    results.push({ name: "pairs", ok: false });
+    return [];
+  }
+  return stdout
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => {
+      const [ids, closure, reasons] = line.split("\t");
+      return {
+        ids: ids.split(" "),
+        closure: closure.split(" "),
+        reasons,
+      };
+    });
+}
+
+if (!options["skip-own"]) {
+  check("own: weaver tests", "clojure", ["-M:test"], kitchenDir);
+  check(
+    "own: common property tests",
+    "clojure",
+    ["-J-Xmx2g", "-M:dev:test", "--focus", "common-tests.kitchen-test"],
+    path.join(repoDir, "common"),
+  );
+  check(
+    "own: backend tests",
+    "../scripts/run-isolated",
+    [
+      "run",
+      "--",
+      "clojure",
+      "-J-Xmx2g",
+      "-M:dev:test",
+      "--focus",
+      "backend-tests.kitchen-test",
+    ],
+    path.join(repoDir, "backend"),
+  );
+}
+
+const allOut = weave("all");
+if (allOut) {
+  runSuites("all", allOut, null);
+  compile("all", allOut);
+}
+
+for (const { ids, closure, reasons } of getPairs()) {
+  const name = `pair-${ids.join("--")}`;
+  log(`${name}: ${reasons}`);
+  const out = weave(name, closure);
+  if (out) {
+    runSuites(name, out, closure);
+    compile(name, out);
+  }
+}
+
+console.log("\nKitchen conformance summary:");
+for (const { name, ok } of results) {
+  console.log(`  ${ok ? "pass" : "FAIL"}  ${name}`);
+}
+process.exit(results.every(({ ok }) => ok) ? 0 : 1);

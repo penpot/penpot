@@ -279,6 +279,12 @@
     (t/is (str/includes? data "[exp.notes.data]"))
     (t/is (str/includes? data ":data exp.notes.data/contribution"))))
 
+(t/deftest weave-writes-a-conformance-suite-for-data-experiments
+  (let [result (weaver/weave h/core-files [(with-data "notes" notes-data) (h/hello-kitchen)])
+        suites (filter #(str/starts-with? % "common/test/kitchen_conformance/") (keys (:files result)))]
+    (t/is (= ["common/test/kitchen_conformance/notes_test.cljc"] suites))
+    (t/is (str/includes? (text-of result (first suites)) "(conformance/check-shape-attrs :notes)"))))
+
 (t/deftest weave-opens-the-sets-for-data-experiments
   (let [result  (weaver/weave h/core-files [(with-data "notes" notes-data)])
         changes (text-of result changes-path)]

@@ -10,11 +10,16 @@
       clojure -M -m kitchen.main weave [options]
       clojure -M -m kitchen.main watch [options]
       clojure -M -m kitchen.main hash [options] TARGET...
+      clojure -M -m kitchen.main pairs [options]
 
   `watch` weaves, then weaves again each time core's working tree, the
   registry or a local experiment changes. It
   keeps experiments whose override hashes are stale, with a warning,
   so editing core doesn't drop them while developing.
+
+  `pairs` prints the pairs of the registry's experiments whose
+  conformance suites run together, a line each: the two ids, a tab,
+  the ids to install, a tab, and why they pair.
 
   `hash` prints, for each core form named as a target (such as
   app.main.ui.viewer.header/header-options), the override entry an
@@ -24,6 +29,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.tools.cli :as cli]
+   [kitchen.conformance :as conformance]
    [kitchen.manifest :as manifest]
    [kitchen.override :as override]
    [kitchen.registry :as registry]
@@ -46,7 +52,15 @@
     :default "../tmp/kitchen/woven"]
    [nil "--own-public" "Give the woven frontend its own resources/public instead of linking core's (release builds)"]
    [nil "--pinned-only" "Leave out local entries: weave only experiments pinned to a commit (release builds)"]
+   [nil "--only IDS" "Weave only these experiments of the registry, comma-separated (pair runs)"
+    :parse-fn #(set (str/split % #","))]
    ["-h" "--help"]])
+
+(defn- get-entries
+  "Returns the registry's entries, only those `only` names when given."
+  [{:keys [registry only]}]
+  (cond->> (registry/get-entries registry)
+    (some? only) (filterv #(contains? only (:id %)))))
 
 (defn- get-entry-source
   "Returns where `entry` reads from, for reports."
@@ -119,8 +133,8 @@
                    (:written counts) (:deleted counts) (:unchanged counts))))
 
 (defn- weave-tree
-  [{:keys [core core-commit registry cache out own-public pinned-only]} hashes]
-  (let [entries     (registry/get-entries registry)
+  [{:keys [core core-commit cache out own-public pinned-only] :as options} hashes]
+  (let [entries     (get-entries options)
         ;; The woven tree links these folders or builds into them, so
         ;; core's content there, a link included, never comes along.
         core-files  (-> (source/get-files core core-commit weaver/core-paths)
@@ -215,6 +229,17 @@
                       "    with: exp.<id>.<module>/" (:name (manifest/parse-qualified-name target)) "\n"
                       "    hash: \"" hash "\""))))))
 
+(defn- run-pairs
+  "Prints the pairs of the registry's experiments whose conformance
+  suites run together, as `kitchen.conformance/format-pairs` formats
+  them."
+  [{:keys [cache pinned-only] :as options}]
+  (let [experiments (mapv #(read-experiment (io/file cache) pinned-only %)
+                          (get-entries options))]
+    (print (conformance/format-pairs
+            (conformance/get-pairs (weaver/get-manifests experiments))))
+    (flush)))
+
 (defn -main
   [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
@@ -230,12 +255,16 @@
       (= command "watch")
       (run-watch options)
 
+      (= command "pairs")
+      (run-pairs options)
+
       (and (= command "hash") (seq (rest arguments)))
       (run-hash options (rest arguments))
 
       :else
       (do (println "Usage: kitchen weave [options]")
           (println "       kitchen watch [options]")
+          (println "       kitchen pairs [options]")
           (println "       kitchen hash [options] TARGET...")
           (println summary)))
     (shutdown-agents)))

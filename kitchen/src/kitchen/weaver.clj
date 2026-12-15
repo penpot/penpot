@@ -15,6 +15,7 @@
   (:require
    [clojure.string :as str]
    [kitchen.codegen :as codegen]
+   [kitchen.conformance :as conformance]
    [kitchen.manifest :as manifest]
    [kitchen.open-sets :as open-sets]
    [kitchen.override :as override]
@@ -210,6 +211,17 @@
       (catch Exception cause
         {::error (ex-message cause)}))))
 
+(defn get-manifests
+  "Returns the manifests of `experiments` (`{:id :files}` maps) that
+  can be read, in their order, without checking them against core."
+  [experiments]
+  (into []
+        (keep (fn [{:keys [files]}]
+                (let [parsed (parse-manifest files)]
+                  (when (and (some? parsed) (not (::error parsed)))
+                    parsed))))
+        experiments))
+
 (defn- check-experiment
   "Adds `:manifest`, `:problems` and `:warnings` to the experiment; any
   problem keeps it out of the build."
@@ -319,12 +331,14 @@
 
 (defn- get-generated
   [manifests registered]
-  (into {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered))
-         codegen/data-path      (to-bytes (codegen/generate-data manifests))}
-        (map (fn [area]
-               [(codegen/get-registry-path area)
-                (to-bytes (codegen/generate-registry area manifests))]))
-        manifest/areas))
+  (-> {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered))
+       codegen/data-path      (to-bytes (codegen/generate-data manifests))}
+      (into (map (fn [area]
+                   [(codegen/get-registry-path area)
+                    (to-bytes (codegen/generate-registry area manifests))]))
+            manifest/areas)
+      (into (map (fn [[path text]] [path (to-bytes text)]))
+            (conformance/generate-tests manifests))))
 
 (defn- weave*
   [core-files experiments hashes]
