@@ -2971,7 +2971,7 @@
   "Ids of the components whose main `changes` modify, checked against the
   file `data` as it was before the changes."
   [data changes]
-  (into #{} (mapcat (partial cfc/components-changed data)) changes))
+  (into #{} (mapcat (partial cfc/mains-changed data)) changes))
 
 (defn generate-main-propagation
   "When `changes` modify a component main (a swap, a move, a group or a new

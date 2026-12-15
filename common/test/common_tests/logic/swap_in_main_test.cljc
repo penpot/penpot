@@ -71,16 +71,16 @@
 
         [_new-shape _all-parents changes]
         (clsw/generate-component-swap (pcb/empty-changes nil (:id page))
-                                     (:objects page)
-                                     shape
-                                     (:data file)
-                                     page
-                                     libraries
-                                     (thi/id component-label)
-                                     0
-                                     nil
-                                     (select-keys shape ctk/swap-keep-attrs)
-                                     false)]
+                                      (:objects page)
+                                      shape
+                                      (:data file)
+                                      page
+                                      libraries
+                                      (thi/id component-label)
+                                      0
+                                      nil
+                                      (select-keys shape ctk/swap-keep-attrs)
+                                      false)]
     changes))
 
 (defn- propagate
@@ -172,16 +172,16 @@
 
         [_new-shape _all-parents changes]
         (clsw/generate-component-swap (pcb/empty-changes nil (:id page))
-                                     (:objects page)
-                                     shape
-                                     (:data library)
-                                     page
-                                     libraries
-                                     (thi/id :lib-comp-b)
-                                     0
-                                     nil
-                                     (select-keys shape ctk/swap-keep-attrs)
-                                     false)
+                                      (:objects page)
+                                      shape
+                                      (:data library)
+                                      page
+                                      libraries
+                                      (thi/id :lib-comp-b)
+                                      0
+                                      nil
+                                      (select-keys shape ctk/swap-keep-attrs)
+                                      false)
         changes   (cll/generate-main-propagation changes (:id file) libraries)
         file'     (thf/apply-changes file changes :validate? false)
         file''    (thf/apply-undo-changes file' changes)
