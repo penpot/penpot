@@ -1062,6 +1062,64 @@ test.describe("Form selects", () => {
 
     await pick(page, formSelect(page), "2 - 100");
   });
+
+  test("Onboarding role placeholder and keyboard", async ({ page }) => {
+    await DashboardPage.mockConfigFlags(page, ["enable-onboarding"]);
+    const dashboardPage = new DashboardPage(page);
+    await dashboardPage.goToDashboard();
+    await page.getByText("Work", { exact: true }).click();
+
+    const select = formSelect(page).getByRole("combobox");
+    await expect(select).toHaveText("Select option");
+
+    // The placeholder is not an option of the list.
+    await select.click();
+    await expect(page.getByRole("option")).toHaveCount(7);
+    await expect(
+      page.getByRole("option", { name: "Select option" }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(select).toHaveAttribute("aria-expanded", "false");
+
+    const options = page.getByRole("option");
+    const focusedLabel = async () => {
+      const id = await select.getAttribute("aria-activedescendant");
+      return page.locator(`[role='option'][id='${id}']`).innerText();
+    };
+
+    // Arrow Down opens the list with the focus on the first option.
+    await page.keyboard.press("ArrowDown");
+    await expect(select).toHaveAttribute("aria-expanded", "true");
+    const first = await options.nth(0).innerText();
+    const second = await options.nth(1).innerText();
+    const last = await options.last().innerText();
+    expect(await focusedLabel()).toBe(first);
+
+    await page.keyboard.press("ArrowDown");
+    expect(await focusedLabel()).toBe(second);
+    await page.keyboard.press("End");
+    expect(await focusedLabel()).toBe(last);
+    await page.keyboard.press("ArrowDown");
+    expect(await focusedLabel()).toBe(first);
+    await page.keyboard.press("ArrowUp");
+    expect(await focusedLabel()).toBe(last);
+    await page.keyboard.press("Home");
+    expect(await focusedLabel()).toBe(first);
+    await page.keyboard.press("ArrowDown");
+
+    await page.keyboard.press("Enter");
+    await expect(select).toHaveAttribute("aria-expanded", "false");
+    await expect(select).toHaveText(second);
+
+    // Space opens the list again on the selected option and picks.
+    await page.keyboard.press("Space");
+    await expect(select).toHaveAttribute("aria-expanded", "true");
+    expect(await focusedLabel()).toBe(second);
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Space");
+    await expect(select).toHaveAttribute("aria-expanded", "false");
+    await expect(select).toHaveText(first);
+  });
 });
 
 test.describe("Profile page controls", () => {

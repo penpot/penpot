@@ -267,7 +267,7 @@
        [:span {:class (stl/css :hint)} hint])]))
 
 ;; The DS select needs non-blank option ids: the empty form value, used
-;; by placeholders and "Auto", gets its own id.
+;; by "Auto", gets its own id.
 (def ^:private empty-value-id "empty-value")
 
 (defn- value->option-id
@@ -279,7 +279,7 @@
   (if (= id empty-value-id) "" id))
 
 (mf/defc select
-  [{:keys [options disabled form default] :as props
+  [{:keys [options disabled form default placeholder] :as props
     :or {default ""}}]
   (let [input-name (get props :name)
         form       (or form (mf/use-ctx form-ctx))
@@ -287,9 +287,8 @@
 
         options
         (mf/with-memo [options]
-          (mapv (fn [{:keys [value label disabled]}]
-                  (cond-> {:id (value->option-id value) :label label}
-                    (true? disabled) (assoc :disabled true)))
+          (mapv (fn [{:keys [value label]}]
+                  {:id (value->option-id value) :label label})
                 options))
 
         handle-change
@@ -300,6 +299,7 @@
 
     [:div {:class (stl/css :select-wrapper)}
      [:> select* {:default-selected (value->option-id value)
+                  :placeholder placeholder
                   :disabled (boolean disabled)
                   :has-portal true
                   :options options
