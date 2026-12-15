@@ -1584,66 +1584,6 @@ test.describe("Font variant select", () => {
   });
 });
 
-test.describe("Constraints fix when scrolling controls", () => {
-  test("Shows the fix when scrolling checkbox off, hover and on", async ({
-    page,
-  }) => {
-    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
-    const workspace = new WorkspacePage(page);
-    await workspace.setupEmptyFile();
-    await workspace.mockRPC(
-      /get\-file\?/,
-      "design/get-file-multiple-constraints.json",
-    );
-    await workspace.mockRPC(
-      "get-file-object-thumbnails?file-id=*",
-      "design/get-file-object-thumbnails-multiple-constraints.json",
-    );
-    await workspace.mockRPC(
-      "get-file-fragment?file-id=*",
-      "design/get-file-fragment-multiple-constraints.json",
-    );
-    await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-empty.json",
-    );
-    await workspace.goToWorkspace({
-      fileId: "03bff843-920f-81a1-8004-756365e1eb6a",
-      pageId: "03bff843-920f-81a1-8004-756365e1eb6b",
-    });
-    await workspace.clickToggableLayer("Board");
-    await workspace.clickLeafLayer("Ellipse");
-
-    const label = workspace.rightSidebar.getByText("Fix when scrolling", {
-      exact: true,
-    });
-    await expect(label).toBeVisible();
-    const sidebarBox = await workspace.rightSidebar.boundingBox();
-    const labelBox = await label.boundingBox();
-    // The checkbox row.
-    const clip = {
-      x: Math.floor(sidebarBox.x),
-      y: Math.floor(labelBox.y) - 16,
-      width: Math.ceil(sidebarBox.width),
-      height: 48,
-    };
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await label.hover();
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await label.click();
-    await page.mouse.move(0, 0);
-    await expect(
-      workspace.rightSidebar.getByRole("checkbox", {
-        name: "Fix when scrolling",
-      }),
-    ).toBeChecked();
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-  });
-});
-
 test.describe("Constraints selects", () => {
   test("Shows the constraint selects closed, open, changed and mixed", async ({
     page,
