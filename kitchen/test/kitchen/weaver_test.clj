@@ -354,9 +354,9 @@
 
 (t/deftest experiment-tests-elsewhere-are-left-out
   (let [experiment (update (with-data "notes" notes-data) :files merge
-                           (h/text-files {"frontend/test/exp/notes/ui_test.cljs" "(ns exp.notes.ui-test)\n"}))
+                           (h/text-files {"backend/test/exp/notes/rpc_test.clj" "(ns exp.notes.rpc-test)\n"}))
         result     (weaver/weave h/core-files [experiment])]
-    (t/is (some #(str/includes? % "frontend/test/exp/notes/ui_test.cljs is outside") (problems-of result "notes")))))
+    (t/is (some #(str/includes? % "backend/test/exp/notes/rpc_test.clj is outside") (problems-of result "notes")))))
 
 (t/deftest an-override-of-a-common-function-uses-the-common-runtime
   (let [hash       (:hash (override/inspect h/common-helpers "get-name"))
@@ -558,3 +558,22 @@
   (let [result (weaver/weave h/core-files [(feed-experiment (dissoc feed-files "render-wasm/src/exp/skew/mod.rs"))])]
     (t/is (= ["feeds send to the experiment's Rust, but render-wasm/src/exp/skew/mod.rs is missing"]
              (problems-of result "skew")))))
+
+;; ---- Frontend tests
+
+(defn- with-frontend-test
+  [experiment]
+  (assoc-in experiment [:files "frontend/test/exp/hello_kitchen/greeting_test.cljs"]
+            (h/to-bytes "(ns exp.hello-kitchen.greeting-test)\n")))
+
+(t/deftest weave-runs-the-experiments-frontend-tests
+  (let [result (weaver/weave h/core-files [(with-frontend-test (h/hello-kitchen))])
+        runner (text-of result "frontend/test/frontend_tests/runner.cljs")]
+    (t/is (some? (text-of result "frontend/test/exp/hello_kitchen/greeting_test.cljs")))
+    (t/is (str/includes? runner "   [cljs.test :as t]\n   [exp.hello-kitchen.greeting-test]\n"))
+    (t/is (str/includes? runner (str "  ['frontend-tests.basic-test\n"
+                                     "   'exp.hello-kitchen.greeting-test])")))))
+
+(t/deftest weave-without-frontend-tests-keeps-the-runner
+  (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
+    (t/is (= h/frontend-runner (text-of result "frontend/test/frontend_tests/runner.cljs")))))

@@ -17,7 +17,8 @@
 // - All on: weaves every experiment of the registry and runs every
 //   conformance suite the weaver generated
 //   (`common/test/kitchen_conformance/`) and the experiments' own
-//   common tests (`common/test/exp/<id>/`).
+//   common tests (`common/test/exp/<id>/`), and their frontend tests
+//   (`frontend/test/exp/<id>/`), built with the frontend's test build.
 // - Pairs: for each pair `kitchen pairs` prints (experiments that
 //   override the same form, or one that requires the other), weaves
 //   only the pair and what it requires, and runs their suites.
@@ -56,6 +57,7 @@ const registry = path.resolve(repoDir, options.registry);
 const outDir = path.resolve(repoDir, options.out);
 const suitesFolder = "common/test/kitchen_conformance";
 const testsFolder = "common/test/exp";
+const frontendTestsFolder = "frontend/test/exp";
 const results = [];
 
 function log(line) {
@@ -145,6 +147,52 @@ function runSuites(name, out, ids) {
   );
 }
 
+// The namespaces of the experiments' own frontend tests in the woven
+// tree `out`, those of `ids` or all.
+function getFrontendTests(out, ids) {
+  const folder = path.join(out, frontendTestsFolder);
+  if (!fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder, { recursive: true })
+    .filter((file) => /_test\.clj[cs]$/.test(file))
+    .filter((file) => {
+      const id = file.split(path.sep)[0].replaceAll("_", "-");
+      return !ids || ids.includes(id);
+    })
+    .map((file) =>
+      `exp.${file.replace(/\.clj[cs]$/, "")}`
+        .replaceAll(path.sep, ".")
+        .replaceAll("_", "-"),
+    );
+}
+
+// Builds the frontend's tests, with the experiments' that the weaver
+// added to its runner, and runs those one namespace at a time: the
+// runner focuses on one.
+function testFrontend(name, out, ids) {
+  const namespaces = getFrontendTests(out, ids);
+  if (namespaces.length === 0) return;
+  const frontendDir = path.join(out, "frontend");
+  if (
+    !check(
+      `${name}: compile frontend tests`,
+      "npx",
+      ["shadow-cljs", "compile", "test"],
+      frontendDir,
+    )
+  ) {
+    return;
+  }
+  for (const namespace of namespaces) {
+    check(
+      `${name}: ${namespace}`,
+      "node",
+      ["target/tests/test.js", "--focus", namespace],
+      frontendDir,
+    );
+  }
+}
+
 function testRenderer(name, out) {
   if (!renderer.hasRust(out)) return;
   log(`${name}: renderer tests`);
@@ -217,6 +265,7 @@ if (!options["skip-own"]) {
 const allOut = weave("all");
 if (allOut) {
   runSuites("all", allOut, null);
+  testFrontend("all", allOut, null);
   testRenderer("all", allOut);
   compile("all", allOut);
 }
@@ -227,6 +276,7 @@ for (const { ids, closure, reasons } of getPairs()) {
   const out = weave(name, closure);
   if (out) {
     runSuites(name, out, closure);
+    testFrontend(name, out, closure);
     testRenderer(name, out);
     compile(name, out);
   }

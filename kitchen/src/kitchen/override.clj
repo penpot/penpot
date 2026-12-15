@@ -217,7 +217,8 @@
         :else
         (recur (z/right loc))))))
 
-(defn- add-requires
+(defn add-requires
+  "Returns `text`, a namespace's source, requiring `namespaces` too."
   [text namespaces]
   (let [ns-loc  (find-ns-form (z/of-string text {:track-position? true}))
         req-loc (or (find-require ns-loc)

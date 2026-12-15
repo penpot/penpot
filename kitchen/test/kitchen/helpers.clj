@@ -48,6 +48,16 @@
   []
   {:id "hello-kitchen" :files (read-dir hello-kitchen-dir)})
 
+(def frontend-runner
+  "The frontend's test runner, which lists its namespaces."
+  (str "(ns frontend-tests.runner\n"
+       "  (:require\n"
+       "   [cljs.test :as t]\n"
+       "   [frontend-tests.basic-test]))\n"
+       "\n"
+       "(def test-namespaces\n"
+       "  ['frontend-tests.basic-test])\n"))
+
 (def viewer-header
   "A core namespace with a function and a component to override."
   (str "(ns app.main.ui.viewer.header\n"
@@ -133,6 +143,7 @@
     "common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
     "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
     "frontend/src/app/main.cljs" "(ns app.main)\n"
+    "frontend/test/frontend_tests/runner.cljs" frontend-runner
     "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"
     "frontend/src/app/main/ui/viewer/header.cljs" viewer-header
     "common/src/app/common/data.cljc" "(ns app.common.data)\n"

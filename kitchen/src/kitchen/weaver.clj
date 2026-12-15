@@ -20,6 +20,7 @@
    [kitchen.open-sets :as open-sets]
    [kitchen.override :as override]
    [kitchen.po :as po]
+   [kitchen.runner :as runner]
    [kitchen.rust :as rust])
   (:import
    java.io.PushbackReader
@@ -484,6 +485,17 @@
                                      (keys open-sets/wasm-files))))
     {}))
 
+(defn- get-runner
+  "Returns the frontend's test runner running the experiments' frontend
+  tests among `sources`, or nothing when they bring none."
+  [files sources]
+  (let [namespaces (into (sorted-set) (keep (comp runner/get-test-namespace first)) sources)]
+    (if (and (seq namespaces) (contains? files runner/runner-path))
+      {runner/runner-path (to-bytes (runner/add-test-namespaces
+                                     (to-text (get files runner/runner-path))
+                                     namespaces))}
+      {})))
+
 (defn- get-generated
   [manifests registered left-out]
   (-> {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered left-out))
@@ -514,7 +526,10 @@
                                             (mapv :id checked)
                                             (into [] (keep :manifest) excluded))
                              (get-rust-woven core-files included)))]
-    {:files    (merge woven (get-opened woven included) (get-fed woven included))
+    {:files    (merge woven
+                      (get-opened woven included)
+                      (get-fed woven included)
+                      (get-runner woven sources))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)
      :warnings (into []

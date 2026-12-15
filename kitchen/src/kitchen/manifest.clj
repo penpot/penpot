@@ -53,9 +53,10 @@
 
 (def test-roots
   "Test folders of core an experiment adds its own tests to, mirrored by
-  the experiment's own folders. Only common's for now: the JVM runner
-  finds tests by folder, while the ClojureScript runners list theirs."
-  ["common/test"])
+  the experiment's own folders. Common's JVM runner finds tests by
+  folder; the weaver lists the frontend's in its runner (see
+  `kitchen.runner`)."
+  ["common/test" "frontend/test"])
 
 (defn get-namespace-paths
   "Returns the source paths, relative to a source root, where the
