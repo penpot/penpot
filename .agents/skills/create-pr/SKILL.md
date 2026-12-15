@@ -32,13 +32,7 @@ the user agrees.
 
 ## Open mode
 
-1. Write the title and the body following `mem:workflow/creating-prs`:
-   `:emoji:` title, the `**Note:**` line, and the `## What` / `## Why` /
-   `## How` sections. Derive them from the commits and the issue body when
-   there is one. Repeat the `AI-assisted-by:` trailer once per model that
-   worked on the branch, using the bare canonical model ID under the rules in
-   `mem:workflow/creating-commits` (for example, `gpt-6.1-terra`). Put the
-   body in a temp file to avoid shell quoting.
+1. Follow `mem:workflow/creating-prs` for the title and body: use a `:emoji:` title, the `**Note:**` line, and sections for **Context and problem**, **Behavioral change**, **Rationale**, and **Implications**. Explain semantically how the implemented behavior change solves the problem and why the approach was chosen; do not repeat the code diff. Use short, structured prose and add a diagram when it explains a flow or decision more clearly. Keep the issue's need distinct from the PR's implementation rationale. Repeat the `AI-assisted-by:` trailer once per model that worked on the branch, using the bare canonical model ID under `mem:workflow/creating-commits` (for example, `gpt-6.1-terra`). Put the body in a temp file to avoid shell quoting.
 2. Decide whether the PR resolves an issue. If it does, include `Closes
    #NNNN` in the body for human readers and pass `--issue NNNN` so the
    command creates the GitHub link. If the user's invocation says `no issue`

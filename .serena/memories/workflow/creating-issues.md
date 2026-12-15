@@ -42,28 +42,14 @@ Command what should be built. Format: `[Imperative verb] [what] in/on [where]`.
 
 ## Breaking changes
 
-When the issue introduces a breaking change or a deprecation, it is the unit
-`mem:workflow/updating-changelog` turns into a block under
-`### :boom: Breaking changes & Deprecations`. The section is generated from
-the issue (`scripts/changelog.py boom`), so the issue must carry both:
+When the issue introduces a breaking change or a deprecation, it is the unit `mem:workflow/updating-changelog` turns into a block under `### :boom: Breaking changes & Deprecations`. The section is generated from the issue (`scripts/changelog.py boom`), so the issue must carry both:
 
 1. The `breaking change` label.
-2. A `## Breaking change note` **comment** (not a body section). Everything
-   after that marker line is copied to the changelog: paragraphs, bullet
-   lists, code blocks and headings are kept (headings are demoted to level 5
-   in `CHANGES.md`). Write it for self-hosters: what changes, what they must
-   do, and what breaks if they do nothing. Keep it short: explain the
-   implications and link the runbook or docs for the detail, never paste the
-   runbook itself. Links must point to a long-lived branch (`staging` or
-   `main`), never to a feature branch.
+2. A `## Breaking change note` **comment** (not a body section). Everything after that marker line is copied to the changelog: paragraphs, bullet lists, code blocks and headings are kept (headings are demoted to level 5 in `CHANGES.md`). Write it for self-hosters: what changes, what they must do, and what breaks if they do nothing. Keep it short: explain the implications and link the runbook or docs for the detail, never paste the runbook itself. Links must point to a long-lived branch (`staging` or `main`), never to a feature branch.
 
-Post the note as a new comment. Do not add a breaking-change section to the
-issue body and do not hand-write the changelog block. When the issue comes
-from a PR, reuse the text of the PR's breaking-change section.
-Do not hard-wrap the note: one line per paragraph or bullet.
+Post the note as a new comment. Do not add a breaking-change section to the issue body and do not hand-write the changelog block. When the issue comes from a PR, reuse the text of the PR's breaking-change section. Do not hard-wrap the note: one line per paragraph or bullet.
 
-The full changelog rules (sections, exclusions, `:rocket:`, pre-flight and
-anomaly report) live in `mem:workflow/updating-changelog`.
+The full changelog rules (sections, exclusions, `:rocket:`, pre-flight and anomaly report) live in `mem:workflow/updating-changelog`.
 
 ## Issue Body Template
 
@@ -71,9 +57,9 @@ Write the body to a temp file to avoid shell quoting issues:
 
 **Bug template:**
 ```markdown
-### Description
+### Context and problem
 
-<what breaks, what the user experiences>
+<what breaks, how it affects the user or workflow, and who or what is affected>
 
 ### Steps to reproduce
 
@@ -84,27 +70,37 @@ Write the body to a temp file to avoid shell quoting issues:
 
 <what should happen instead>
 
-### Affected versions
+### Impact and scope
 
-<version>
+<how often it happens and any relevant limits or conditions>
+
+### Environment
+
+<affected version, browser, host, and other relevant environment details>
 ```
 
 **Enhancement template:**
 ```markdown
-### Description
+### Context and problem
 
-<what the user can now do that they couldn't before>
+<how things work now, what limitation or need exists, and who it affects>
 
-### Use case
+### Desired outcome
 
-<why this is useful, who benefits>
+<what should become possible or how behavior should change, without prescribing code-level implementation>
 
-### Affected versions
+### Why it matters and alternatives
 
-<version>
+<who benefits and any relevant alternatives or constraints, if known>
+
+### Implications
+
+<relevant effects on users, compatibility, workflows, or related work, if known>
 ```
 
-Note: do not soft-wrap paragraphs in the body. Each paragraph is a single line in the source; newlines are reserved for structural breaks (section headers, list items, code-block fences, blank-line separators). List items stay on a single line each. GitHub renders single-line paragraphs correctly, and wrapping makes diffs noisy on every small wording change. Same rule applies to PR bodies.
+Task issues should explain the context and rationale, the desired semantic outcome and how completion can be recognized, plus relevant scope, dependencies, compatibility, or rollout concerns. EPIC issues should describe the broader need, intended outcomes, scope and exclusions, and important reasoning or dependencies. An issue describes the need and desired outcome; it does not describe the implementation approach or the PR's design rationale.
+
+Use short, clear sections rather than long lists. Do not soft-wrap paragraphs in the body. Each paragraph is a single line in the source; newlines are reserved for structural breaks (section headers, list items, code-block fences, blank-line separators). GitHub renders single-line paragraphs correctly, and wrapping makes diffs noisy on every small wording change. Same rule applies to PR bodies.
 
 ## Creating the Issue
 
@@ -188,9 +184,7 @@ rm -f /tmp/issue-body.md
 
 ## Adding an Issue as a Sub-issue
 
-Sub-issues group work under an umbrella/EPIC issue. `gh issue create` cannot
-link a sub-issue at creation time: create the issue first (normal flow above),
-then link it.
+Sub-issues group work under an umbrella/EPIC issue. `gh issue create` cannot link a sub-issue at creation time: create the issue first (normal flow above), then link it.
 
 **1. Create the sub-issue** as usual and note its number (`NNNN`).
 
@@ -207,8 +201,7 @@ gh api --method POST repos/penpot/penpot/issues/PARENT/sub_issues \
   -F sub_issue_id=$SUB_ID
 ```
 
-Use `-F` (typed field), never `-f`: with `-f` the value is sent as a string
-and the API rejects it with `422 ... /sub_issue_id ... is not of type integer`.
+Use `-F` (typed field), never `-f`: with `-f` the value is sent as a string and the API rejects it with `422 ... /sub_issue_id ... is not of type integer`.
 
 **4. Verify both directions:**
 
@@ -219,19 +212,13 @@ gh api repos/penpot/penpot/issues/PARENT/sub_issues --jq '.[] | {number, title}'
 
 Notes:
 
-- The `POST` response is the parent issue and includes `sub_issues_summary`
-  with `total`, `completed` and `percent_completed`, useful to track EPIC
-  progress.
+- The `POST` response is the parent issue and includes `sub_issues_summary` with `total`, `completed` and `percent_completed`, useful to track EPIC progress.
 - A sub-issue has a single parent.
-- Issue Type is independent of the parent relationship: choose it with the
-  normal mapping above (an EPIC child that fixes broken behavior is a Bug,
-  not a Task).
+- Issue Type is independent of the parent relationship: choose it with the normal mapping above (an EPIC child that fixes broken behavior is a Bug, not a Task).
 
 ## Creating Issues from PRs
 
-Used when the project board needs an issue as the primary changelog/release
-unit and the PR describes the implementation. The issue is the **WHAT**
-(user-facing), the PR is the **HOW** (implementation).
+Used when the project board needs an issue as the primary changelog/release unit and the PR describes the implementation. The issue describes the user- or system-facing need and desired outcome. The PR explains the implemented behavior change, its rationale, and its implications.
 
 ### Fetch the PR
 
@@ -240,17 +227,11 @@ gh pr view <PR_NUMBER> --repo penpot/penpot \
   --json title,body,author,labels,baseRefName,mergedAt,state,milestone
 ```
 
-Identify:
-
-- **WHAT** — user-facing problem or feature. Goes into the issue.
-  Describe symptoms and impact, not internal mechanisms.
-- **HOW** — implementation details. These belong in the PR, not the issue.
+Identify the user- or system-facing problem, impact, and desired outcome for the issue. Keep the implementation details and design rationale in the PR; describe its semantic behavior change and relevant implications there.
 
 ### Determine metadata
 
-- **Title:** rewrite from user perspective using the title rules above. Strip
-  leading emoji prefixes (`:bug:`, `:sparkles:`, `:tada:`). Focus on
-  observable behavior.
+- **Title:** rewrite from user perspective using the title rules above. Strip leading emoji prefixes (`:bug:`, `:sparkles:`, `:tada:`). Focus on observable behavior.
 - **Labels:** copy `community contribution` if present on the PR.
 - **Milestone:** always copy what's on the PR.
 
@@ -260,13 +241,9 @@ Identify:
 
   If the PR has no milestone, create the issue without one.
 - **Project:** `Main`.
-- **Body:** extract the user-facing section (steps to reproduce or feature
-  description). Omit internal details. Use the templates above.
-- **Issue Type:** use the mapping table above (also handles `:bug:` /
-  `:sparkles:` / `:tada:` title prefixes).
-- **Breaking changes:** when the PR body has a breaking-change section, post
-  its user-facing text as a `## Breaking change note` comment on the issue and
-  add the `breaking change` label (see **Breaking changes** above).
+- **Body:** describe the need, user-facing problem or feature, and desired outcome. Omit implementation details and design rationale; use the relevant issue template above.
+- **Issue Type:** use the mapping table above (also handles `:bug:` / `:sparkles:` / `:tada:` title prefixes).
+- **Breaking changes:** when the PR body has a breaking-change section, post its user-facing text as a `## Breaking change note` comment on the issue and add the `breaking change` label (see **Breaking changes** above).
 
 ### Create the issue
 
@@ -293,11 +270,7 @@ AUTHOR=$(gh pr view <PR_NUMBER> --repo penpot/penpot --json author --jq '.author
 gh issue edit <ISSUE_NUMBER> --repo penpot/penpot --add-assignee "$AUTHOR"
 ```
 
-GitHub only allows assigning users with write permission, org members, or
-users who have already commented on the issue. Assigning an outside
-contributor fails with `422 ... assignees ... invalid`, and `gh issue edit`
-still exits 0 and prints the issue URL. Verify the result and, when the list
-stays empty, skip the assignment:
+GitHub only allows assigning users with write permission, org members, or users who have already commented on the issue. Assigning an outside contributor fails with `422 ... assignees ... invalid`, and `gh issue edit` still exits 0 and prints the issue URL. Verify the result and, when the list stays empty, skip the assignment:
 
 ```bash
 gh api repos/penpot/penpot/issues/<ISSUE_NUMBER> --jq '[.assignees[].login]'
@@ -305,9 +278,7 @@ gh api repos/penpot/penpot/issues/<ISSUE_NUMBER> --jq '[.assignees[].login]'
 
 ### Set Issue Type and verify
 
-See the **Setting the Issue Type** and **Verification** sections above — the
-GraphQL mutations and `gh issue view` calls are identical regardless of how
-the issue was sourced.
+See the **Setting the Issue Type** and **Verification** sections above — the GraphQL mutations and `gh issue view` calls are identical regardless of how the issue was sourced.
 
 ### Link the PR to the issue
 
@@ -327,48 +298,36 @@ rm -f /tmp/issue-body.md /tmp/pr-body.md
 
 ### Rules for this flow
 
-- **One issue per PR** — even if a PR fixes multiple things, create a single
-  issue that summarizes the overall change.
-- **Community attribution:** if the PR has the `community contribution`
-  label or the author is not a core team member, add the label to the issue.
-- **Don't put implementation details in the issue body** — the issue is for
-  users, QA, and changelog readers.
-- **Drop the PR's `no issue required` label** once the issue exists: it only
-  marks PRs that need no changelog unit, and it is stale from then on.
+- **One issue per PR** — even if a PR fixes multiple things, create a single issue that summarizes the overall change.
+- **Community attribution:** if the PR has the `community contribution` label or the author is not a core team member, add the label to the issue.
+- **Don't put implementation details or PR design rationale in the issue body** — the issue is for users, QA, and changelog readers; describe the need and desired outcome.
+- **Drop the PR's `no issue required` label** once the issue exists: it only marks PRs that need no changelog unit, and it is stale from then on.
 
 ## Creating Issues from Draft Body
 
-Used when the user provides a draft body from elsewhere (Taiga story, user
-report, discussion transcript) and there is no PR yet.
+Used when the user provides a draft body from elsewhere (Taiga story, user report, discussion transcript) and there is no PR yet.
 
 ### Get the body
 
-Read the draft body from wherever it was provided. If the user gives only a
-vague one-liner, ask them to expand it (steps to reproduce, expected vs.
-actual, use case) before proceeding.
+Read the draft body from wherever it was provided. If the user gives only a vague one-liner, ask them to expand it (steps to reproduce, expected vs. actual, use case) before proceeding.
 
 ### Derive the title
 
-Apply the title rules in the **Title Derivation** section above. Distinguish
-bug vs. feature from the body content:
+Apply the title rules in the **Title Derivation** section above. Distinguish bug vs. feature from the body content:
 
 - Steps to reproduce + expected vs. actual → bug
 - "would be nice", "add support for", "allow users to" → feature / enhancement
 
 ### Choose a body template
 
-Use the bug or enhancement template from the **Issue Body Template** section
-above. Fill in placeholders with the user-provided details. If the body
-doesn't fit either, ask the user which template to use.
+Use the bug or enhancement template from the **Issue Body Template** section above. Fill in placeholders with the user-provided details. If the body doesn't fit either, ask the user which template to use.
 
 ### Determine metadata
 
 - **Project:** `Main` (always).
 - **Milestone:** ask the user if not obvious; otherwise omit.
-- **Labels:** usually none for new user-reported issues. Add
-  `community contribution` if the user is a non-team contributor.
-- **Issue Type:** use the mapping table above (bug description → Bug; feature
-  request → Enhancement or Feature).
+- **Labels:** usually none for new user-reported issues. Add `community contribution` if the user is a non-team contributor.
+- **Issue Type:** use the mapping table above (bug description → Bug; feature request → Enhancement or Feature).
 
 ### Create the issue
 
@@ -388,8 +347,7 @@ gh issue create \
 
 ### Set Issue Type and verify
 
-Same GraphQL mutation and `gh issue view` commands as in the
-**Setting the Issue Type** and **Verification** sections above.
+Same GraphQL mutation and `gh issue view` commands as in the **Setting the Issue Type** and **Verification** sections above.
 
 ### Clean up
 
@@ -399,8 +357,7 @@ rm -f /tmp/issue-body.md
 
 ## Retitling an Existing Issue
 
-Used when an issue's current title is vague, prefixed, or no longer matches
-the body (e.g. `[PENPOT FEEDBACK]: ...`, `feature: ...`).
+Used when an issue's current title is vague, prefixed, or no longer matches the body (e.g. `[PENPOT FEEDBACK]: ...`, `feature: ...`).
 
 ### Fetch the issue
 
@@ -410,8 +367,7 @@ gh issue view <NUMBER> --repo penpot/penpot --json title,body
 
 ### Derive a new title
 
-Read the body (not the current title) and apply the title rules in the
-**Title Derivation** section above.
+Read the body (not the current title) and apply the title rules in the **Title Derivation** section above.
 
 ### Apply the new title
 
@@ -427,6 +383,4 @@ gh issue view <NUMBER> --repo penpot/penpot --json title
 
 ## See Also
 
-- End-to-end orchestration entry point: the `create-issue` skill at
-  `.agents/skills/create-issue/SKILL.md`. The skill is a thin entry
-  point; this memory is the canonical home for all issue-creation rules.
+- End-to-end orchestration entry point: the `create-issue` skill at `.agents/skills/create-issue/SKILL.md`. The skill is a thin entry point; this memory is the canonical home for all issue-creation rules.
