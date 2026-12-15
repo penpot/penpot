@@ -93,11 +93,14 @@
         (let [objects (dsh/lookup-page-objects state)
               shapes
               (into []
-                    (keep (fn [{:keys [type id parent-id]}]
-                            (when (contains? wasm-structural-change-types type)
-                              (get objects (case type
-                                             :add-obj id
-                                             :mov-objects parent-id)))))
+                    (comp
+                     (keep (fn [{:keys [type id parent-id]}]
+                             (when (contains? wasm-structural-change-types type)
+                               (case type
+                                 :add-obj id
+                                 :mov-objects parent-id))))
+                     (distinct)
+                     (keep #(wasm.api/get-render-shape objects %)))
                     redo-changes)]
 
           (wasm.api/process-objects shapes objects)

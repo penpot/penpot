@@ -11,6 +11,7 @@
    [frontend-tests.config-test]
    [frontend-tests.copy-as-svg-test]
    [frontend-tests.data.auth-test]
+   [frontend-tests.data.changes-wasm-sync-test]
    [frontend-tests.data.clipboard-test]
    [frontend-tests.data.comments-batches-test]
    [frontend-tests.data.comments-filters-test]
@@ -294,6 +295,7 @@
    'frontend-tests.config-test
    'frontend-tests.copy-as-svg-test
    'frontend-tests.data.auth-test
+   'frontend-tests.data.changes-wasm-sync-test
    'frontend-tests.data.clipboard-test
    'frontend-tests.data.comments-batches-test
    'frontend-tests.data.comments-filters-test

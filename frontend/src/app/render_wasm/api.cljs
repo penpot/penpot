@@ -30,6 +30,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as clr]
    [app.common.types.fills :as types.fills]
+   [app.common.types.page :as ctp]
    [app.common.types.path :as path]
    [app.common.types.path.impl :as path.impl]
    [app.common.types.shape.layout :as ctl]
@@ -2059,6 +2060,16 @@
                          (ug/dispatch! (ug/event "penpot:wasm:set-objects"))))
       (sync-loaded-text-selrects shapes text-font-state))))
 
+(defn get-render-shape
+  "Return the shape `id` of `objects` to send to the renderer, or nil
+  when it has no id. A page that lost its root keeps an id-less stub
+  `{:shapes [...]}` under `uuid/zero` (#13243): rebuild the root for it."
+  [objects id]
+  (let [shape (get objects id)]
+    (cond
+      (some? (:id shape))                  shape
+      (and (some? shape) (= uuid/zero id)) (ctp/make-root-shape objects))))
+
 (defn- shapes-in-tree-order
   "Returns shapes sorted in tree order (parents before children).
    This ensures parent shapes are processed before their children,
@@ -2068,25 +2079,18 @@
   ;; If root doesn't exist (e.g., filtered thumbnail data), fall back to
   ;; finding top-level shapes (those without a parent in objects) and
   ;; traversing from there.
-  (if (contains? objects uuid/zero)
-    ;; Normal case: traverse from root
-    (let [ordered-ids (cfh/get-children-ids-with-self objects uuid/zero)]
-      (into []
-            (keep #(get objects %))
-            ordered-ids))
-    ;; Fallback for filtered data (thumbnails): find top-level shapes and traverse
-    (let [;; Find shapes whose parent is not in the objects map (top-level in this subset)
-          top-level-ids (->> (vals objects)
-                             (filter (fn [shape]
-                                       (not (contains? objects (:parent-id shape)))))
-                             (map :id))
-          ;; Get all children in order for each top-level shape
-          all-ordered-ids (into []
-                                (mapcat #(cfh/get-children-ids-with-self objects %))
-                                top-level-ids)]
-      (into []
-            (keep #(get objects %))
-            all-ordered-ids))))
+  (let [root    (get-render-shape objects uuid/zero)
+        objects (cond-> objects (some? root) (assoc uuid/zero root))
+
+        ordered-ids
+        (if (contains? objects uuid/zero)
+          (cfh/get-children-ids-with-self objects uuid/zero)
+          (->> objects
+               (remove (fn [[_ shape]] (contains? objects (:parent-id shape))))
+               (mapcat (fn [[id _]] (cfh/get-children-ids-with-self objects id)))))]
+    (into []
+          (keep #(get-render-shape objects %))
+          ordered-ids)))
 
 (defn set-objects
   "Set all shape objects for rendering.
