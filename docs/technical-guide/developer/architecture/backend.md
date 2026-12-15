@@ -115,21 +115,103 @@ to expose clojure functions as an HTTP endpoint. We take advantage of being
 using Clojure at both front and back ends, to avoid needing complex data
 conversions.
 
-  1. Frontend initiates a "query" or "mutation" call to <code class="language-text">:xxx</code> method, and
-     passes a Clojure object as params.
+  1. Frontend calls the <code class="language-text">xxx</code> method and passes a Clojure object as
+     params.
   2. Params are string-encoded using
      [transit](https://github.com/cognitect/transit-clj), a format similar to
      JSON but more powerful.
-  3. The call is mapped to <code class="language-text"><backend-host>/api/rpc/query/xxx</code> or
-     <code class="language-text"><backend-host>/api/rpc/mutation/xxx</code>.
-  4. The <code class="language-text">rpc</code> module receives the call, decode the parameters and executes the
-     corresponding method inside <code class="language-text">src/app/rpc/queries/</code> or <code class="language-text">src/app/rpc/mutations/</code>.
-     We have created a <code class="language-text">defmethod</code> macro to declare an RPC method and its
-     parameter specs.
+  3. The call is mapped to <code class="language-text">&lt;backend-host&gt;/api/main/methods/xxx</code>, with
+     a GET request for <code class="language-text">get-</code> methods and a POST request for the others.
+  4. The <code class="language-text">rpc</code> module receives the call, decodes the parameters and executes
+     the corresponding method in one of the <code class="language-text">app.rpc.commands</code> namespaces
+     (<code class="language-text">src/app/rpc/commands/</code>). The
+     <code class="language-text">sv/defmethod</code> macro declares an RPC method, and its metadata
+     declares the parameter schema and the controls that apply to it.
   5. The result value is also transit-encoded and returned to the frontend.
 
 This way, frontend can execute backend calls like it was calling an async function,
 with all the power of Clojure data structures.
+
+#### Order of the controls
+
+<code class="language-text">app.rpc/wrap</code> wraps every method in a fixed order of controls. A request
+goes through them from the outside in:
+
+  1. Authentication: a logged-in profile, and the access token type and
+     permissions some methods require.
+  2. Validation of the params against the method schema.
+  3. Audit.
+  4. Rate limit.
+  5. Metrics.
+  6. Concurrency limit.
+  7. Organization SSO gate (only with the <code class="language-text">admin-console</code> flag).
+  8. Retry, for the methods that enable it.
+  9. Conditional response (ETag).
+  10. Database transaction, when the method asks for one.
+
+The SSO gate sits inside the limits, so a refused request never calls the
+admin console (Nitrate) and the concurrency permit covers its calls. It runs
+before the conditional response, so a cached response never skips it, and
+outside the transaction, so no transaction waits on Nitrate. Management
+methods have no rate limit or conditional response, and check the shared key
+before anything else.
+
+The SSO gate checks the organization that owns each team, project and file
+the request reaches, and any organization it names. It takes them only from
+params the method schema declares and from the references the method
+metadata lists, and checks that the profile may reach each one before it asks
+Nitrate. When the profile cannot reach a resource, the gate skips it and the
+method answers with its own error, so the answer says nothing about the
+organization. Right before the method runs, the gate checks again whether the
+profile can reach the resources it skipped, and checks the organization of
+any it now reaches. A method that acts on several resources at once, such as an
+export or a move of files, runs its own checks in the gate before it asks
+Nitrate: when one resource is out of reach, the gate refuses the request with
+the method's own error, and otherwise it checks the organization of every
+resource. A method that chooses a resource the request leaves out, such as
+the team of a font family, makes that choice in the gate, and then acts on the
+resource the gate checked. The gate does not replace the method's own
+permission checks.
+
+#### SSO policy and session
+
+The gate keeps two things apart:
+
+* **Policy.** Whether the organization has SSO active, and whether the profile
+  is on its SSO exceptions list. The backend reads it from Nitrate and keeps it
+  in memory for 15 minutes, per profile and team or organization. It holds no
+  provider credentials.
+* **Session.** Whether the session that authenticated this request holds an
+  unexpired SSO grant for the organization. The gate decides this on every
+  request and never caches it, so a grant never passes to another session or
+  to an access token.
+
+A cached policy can only let a request through: when it refuses one, the gate
+reads it again before it refuses. A team that joins or leaves an organization,
+a change of the organization's SSO, and a profile that leaves the exceptions
+list or the organization drop the cached policies on the instance that gets
+the notice. A change of an organization's SSO also drops the teams that
+Nitrate reported in no organization with SSO, since its first SSO
+configuration can make them teams of that organization. A read that overlaps
+one of those changes, and whose policy the change affects, is read again
+before it is cached or used, and the request fails when changes affect three
+reads of it in a row; a change that affects other policies leaves it alone.
+The read of a team in no organization with SSO that only the change of
+another organization overlaps is served once, uncached, because it was
+correct when the request began; the next request reads it again. Other
+instances keep their entries until they expire.
+
+#### When the policy lookup fails
+
+The policy counts only when Nitrate answers with a valid policy, or confirms
+that there is none with the 404 error the endpoint documents. Any other answer
+(a timeout, another error status, an invalid body) fails the request with
+<code class="language-text">:nitrate-unavailable</code> as a temporary error, and nothing is cached. All the
+Nitrate calls of one request share one time budget, the default timeout of
+the HTTP client, retries included; when it runs out, the request fails the same
+way, as it does when the policy keeps changing while the gate reads it, or
+when a resource the request reaches moves to another team while the gate
+checks it. The method never runs after a failed lookup.
 
 ### PubSub
 
