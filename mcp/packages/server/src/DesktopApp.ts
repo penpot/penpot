@@ -104,22 +104,26 @@ export class DesktopApp {
 
     /** Reports app health separately from plugin readiness and document availability. */
     getStatus() {
-        return {
-            state: this.launchError
-                ? "launch-failed"
-                : this.receivedAt === 0
-                  ? this.launched
-                      ? "starting"
-                      : "not-started"
-                  : Date.now() - this.receivedAt > 15000
-                    ? "unreachable"
-                    : "running",
-            error: this.launchError,
-            ...this.report,
-            guidance: this.launchError
-                ? "Electron failed to start. Inspect the MCP server console for desktop diagnostics; authentication state is not known."
-                : `Login-required: ask the user to log in and confirm when finished, then retry ${DesktopOpenTabTool.TOOL_NAME}. A ready app is not necessarily a connected plugin or an open document.`,
-        };
+        const state = this.launchError
+            ? "launch-failed"
+            : this.receivedAt === 0
+              ? this.launched
+                  ? "starting"
+                  : "not-started"
+              : Date.now() - this.receivedAt > 15000
+                ? "unreachable"
+                : "running";
+        let guidance: string | undefined;
+        if (this.launchError) {
+            guidance =
+                "Electron failed to start. Inspect the MCP server console for desktop diagnostics; authentication state is not known.";
+        } else if (
+            state === "running" &&
+            this.report.tabs.some((tab) => tab.status?.authentication === "login-required")
+        ) {
+            guidance = `Ask the user to log in and confirm when finished, then retry ${DesktopOpenTabTool.TOOL_NAME} if needed.`;
+        }
+        return { state, error: this.launchError, ...this.report, guidance };
     }
 
     /** Starts or reattaches the app without requesting an agent tab or waiting for login. */

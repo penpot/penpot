@@ -67,7 +67,7 @@ test("unconfirmed connections time out and launch failures propagate", async (t)
     );
     assert.equal(desktop.getStatus().state, "launch-failed");
     assert.match(desktop.getStatus().error!, /Cannot start Electron/);
-    assert.match(desktop.getStatus().guidance, /console.*authentication state is not known/);
+    assert.match(desktop.getStatus().guidance!, /console.*authentication state is not known/);
 });
 
 test("desktop mode rejects remote/multi-user mode and unsupported endpoints", () => {
@@ -120,5 +120,9 @@ test("native status requires the current launch token and exposes login before p
     assert.equal(desktop.receive(desktop.token, report), true);
     assert.equal(desktop.getStatus().state, "running");
     assert.equal(desktop.getStatus().tabs[0].status?.authentication, "login-required");
+    assert.match(desktop.getStatus().guidance!, /log in/);
+    report.tabs[0].status.authentication = "authenticated";
+    desktop.receive(desktop.token, report);
+    assert.equal(desktop.getStatus().guidance, undefined);
     assert.throws(() => desktop.receive(desktop.token, { tabs: [{}] }));
 });
