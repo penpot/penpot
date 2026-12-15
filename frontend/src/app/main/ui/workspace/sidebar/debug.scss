@@ -28,15 +28,6 @@
   padding: var(--sp-l) var(--sp-s);
 }
 
-.checkbox-wrapper {
-  @extend %input-checkbox;
-
+.checkbox {
   block-size: $sz-32;
-  padding: 0;
-}
-
-.checkbox-icon {
-  @extend %checkbox-icon;
-
-  cursor: pointer;
 }
