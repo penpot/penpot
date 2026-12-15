@@ -1337,8 +1337,11 @@
         (when component-id
           #{component-id})))))
 
-(defmethod components-changed :mov-objects
-  [file-data {:keys [page-id component-id parent-id shapes] :as change}]
+(defn- mov-objects-components-changed
+  "Ids of the components a `:mov-objects` change needs to sync: those of the
+  mains it moves shapes into or out of and, with `moved-copies?`, those of
+  the copies it moves, whose new parent may need their settled geometry."
+  [file-data {:keys [page-id component-id parent-id shapes]} moved-copies?]
   (if page-id
     (let [page  (ctpl/get-page file-data page-id)
           xform (comp (filter :main-instance)
@@ -1351,10 +1354,15 @@
               (into #{} xform all-parents)))]
 
       (reduce #(set/union %1 (check-shape %2 []))
-              (into (check-shape parent-id [parent-id])
-                    (keep #(get-in page [:objects % :component-id])) shapes)
+              (cond-> (check-shape parent-id [parent-id])
+                moved-copies?
+                (into (keep #(get-in page [:objects % :component-id])) shapes))
               shapes))
     (when component-id #{component-id})))
+
+(defmethod components-changed :mov-objects
+  [file-data change]
+  (mov-objects-components-changed file-data change true))
 
 (defmethod components-changed :add-obj
   [file-data {:keys [parent-id page-id component-id] :as change}]
@@ -1398,6 +1406,15 @@
 (defmethod components-changed :default
   [_ _]
   nil)
+
+(defn mains-changed
+  "Ids of the components whose main `change` modifies, checked against
+  `file-data` as it was before the change: as `components-changed`, but a
+  moved copy does not count as a change of its own component."
+  [file-data change]
+  (if (= :mov-objects (:type change))
+    (mov-objects-components-changed file-data change false)
+    (components-changed file-data change)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Copies changes detection
