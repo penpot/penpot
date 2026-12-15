@@ -21,6 +21,8 @@
 // - Pairs: for each pair `kitchen pairs` prints (experiments that
 //   override the same form, or one that requires the other), weaves
 //   only the pair and what it requires, and runs their suites.
+// - Each woven tree where an experiment brings Rust runs the
+//   renderer's native tests, the experiments' own Rust tests included.
 // - With --compile, each woven tree's frontend `main` and `worker`
 //   builds are compiled too, which checks that overrides of one form
 //   chain.
@@ -34,6 +36,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import * as renderer from "./renderer.mjs";
 
 const { values: options } = parseArgs({
   options: {
@@ -142,6 +145,12 @@ function runSuites(name, out, ids) {
   );
 }
 
+function testRenderer(name, out) {
+  if (!renderer.hasRust(out)) return;
+  log(`${name}: renderer tests`);
+  results.push({ name: `${name}: renderer tests`, ok: renderer.test(out) });
+}
+
 function compile(name, out) {
   if (!options.compile) return;
   check(
@@ -208,6 +217,7 @@ if (!options["skip-own"]) {
 const allOut = weave("all");
 if (allOut) {
   runSuites("all", allOut, null);
+  testRenderer("all", allOut);
   compile("all", allOut);
 }
 
@@ -217,6 +227,7 @@ for (const { ids, closure, reasons } of getPairs()) {
   const out = weave(name, closure);
   if (out) {
     runSuites(name, out, closure);
+    testRenderer(name, out);
     compile(name, out);
   }
 }

@@ -26,6 +26,12 @@
 //   an experiment's backend or common code. With --core-backend the
 //   tool leaves the backend alone.
 //
+// - when an experiment brings Rust, the woven renderer, built in debug
+//   mode after every weave that changes it (see renderer.mjs, which
+//   caches each build). It goes into core's public folder, in place of
+//   core's renderer: run `render-wasm/build frontend` after stopping
+//   the tool to put core's back.
+//
 // The woven tree links `frontend/resources/public` to core's, so the
 // woven build writes where nginx serves from. Ctrl-C stops everything;
 // then start the normal watch again, which rebuilds core.
@@ -34,6 +40,7 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import * as renderer from "./renderer.mjs";
 
 const { values: options } = parseArgs({
   options: {
@@ -49,6 +56,8 @@ const repoDir = path.resolve(import.meta.dirname, "../..");
 const kitchenDir = path.join(repoDir, "kitchen");
 const wovenFrontendDir = path.join(repoDir, "tmp/kitchen/woven/frontend");
 const wovenBackendDir = path.join(repoDir, "tmp/kitchen/woven/backend");
+const wovenDir = path.join(repoDir, "tmp/kitchen/woven");
+const publicJsDir = path.join(repoDir, "frontend/resources/public/js");
 
 // shadow-cljs's nREPL and HTTP ports, from frontend/shadow-cljs.edn.
 const shadowPorts = [3447, 3448];
@@ -108,12 +117,22 @@ function stop(code = 0) {
       // already gone
     }
   }
+  if (rendererBuild.child) {
+    try {
+      process.kill(-rendererBuild.child.pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+  }
   log(
     "kitchen",
     "stopped. Start the normal watch again: ./scripts/watch app in tmux window 'frontend watch'" +
       (options["core-backend"]
         ? ""
-        : ", and the backend: ./scripts/start-dev in tmux window 'backend'"),
+        : ", and the backend: ./scripts/start-dev in tmux window 'backend'") +
+      (rendererBuild.placed
+        ? ". The woven renderer replaced core's: run render-wasm/build frontend"
+        : ""),
   );
   setTimeout(() => process.exit(code), 500);
 }
@@ -152,6 +171,44 @@ if (!options["core-backend"] && !(await isPortFree(backendPort))) {
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
+// The woven renderer's build: the process running, the hash last
+// placed, and whether one was placed at all.
+const rendererBuild = { child: null, running: false, again: false, hash: null, placed: false };
+
+async function buildRenderer() {
+  if (rendererBuild.running) {
+    rendererBuild.again = true;
+    return;
+  }
+  if (!renderer.hasRust(wovenDir)) return;
+  const hash = renderer.getHash(wovenDir);
+  if (hash === rendererBuild.hash) return;
+  rendererBuild.running = true;
+  const builtDir = await renderer.buildAsync(wovenDir, "frontend", "debug", {
+    log: (line) => log("renderer", line),
+    onLine: (line) => log("renderer", line),
+    onStart: (child) => {
+      rendererBuild.child = child;
+    },
+  });
+  rendererBuild.child = null;
+  rendererBuild.running = false;
+  if (stopping) return;
+  if (!builtDir) {
+    log("renderer", "build failed: the app keeps the renderer it had");
+  } else if (!renderer.hasCoreShared(builtDir)) {
+    log("renderer", "the woven renderer changes the constants it shares with the frontend: experiments may not");
+  } else if (renderer.placeFrontend(builtDir, publicJsDir, `render-wasm.wasm?version=${process.env.VERSION_TAG ?? "develop"}`)) {
+    rendererBuild.hash = hash;
+    rendererBuild.placed = true;
+    log("renderer", "woven renderer in place: reload the page");
+  }
+  if (rendererBuild.again) {
+    rendererBuild.again = false;
+    buildRenderer();
+  }
+}
+
 let builds = false;
 
 function startBuilds() {
@@ -187,7 +244,10 @@ start(
     cwd: kitchenDir,
     // The builds need the woven tree, so they start after the first weave.
     onLine: (line) => {
-      if (line.startsWith("Files:")) startBuilds();
+      if (line.startsWith("Files:")) {
+        startBuilds();
+        buildRenderer();
+      }
     },
   },
 );

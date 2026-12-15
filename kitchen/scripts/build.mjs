@@ -8,7 +8,7 @@
 // into a release tree and builds the frontend bundle from it, and with
 // --backend the backend jar too. Run it inside the devenv:
 //
-//   node kitchen/scripts/build.mjs [--registry FILE] [--out DIR] [--version develop] [--backend]
+//   node kitchen/scripts/build.mjs [--registry FILE] [--out DIR] [--version develop] [--backend] [--exporter]
 //
 // The bundle lands in <out>/frontend/target/dist, as core's
 // `frontend/scripts/build` leaves it, and the jar in
@@ -21,9 +21,12 @@
 //
 // It runs the frontend steps of core's `scripts/build` and nothing that
 // installs: the release tree links core's node_modules, so `pnpm`
-// there would change core's packages. v0 weaves no Rust, so the
-// renderer comes from core's last `render-wasm/build frontend`, the
-// design system's styles from core's last `packages/ui` build, and
+// there would change core's packages. When an experiment brings Rust,
+// the renderer is built from the woven tree in release mode (see
+// renderer.mjs, which caches it); otherwise it comes from core's last
+// `render-wasm/build frontend`. With --exporter the woven exporter gets
+// its renderer the same way, in exporter/resources/wasm. The design
+// system's styles come from core's last `packages/ui` build, and
 // plugins from core's last plugin build, when there is one.
 // `manage.sh build-frontend-bundle --kitchen REGISTRY` runs core's
 // build first, which installs and builds all of them.
@@ -36,6 +39,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import * as renderer from "./renderer.mjs";
 
 const { values: options } = parseArgs({
   options: {
@@ -47,6 +51,7 @@ const { values: options } = parseArgs({
     version: { type: "string", default: "develop" },
     "max-heap": { type: "string", default: "3g" },
     backend: { type: "boolean", default: false },
+    exporter: { type: "boolean", default: false },
   },
 });
 
@@ -145,46 +150,62 @@ removeOwnFolder(publicDir);
 fs.mkdirSync(path.join(publicDir, "css"), { recursive: true });
 fs.mkdirSync(distDir, { recursive: true });
 
-// The renderer, from the output of core's last
-// `render-wasm/build frontend`, placed as that build's
-// `copy_artifacts` (render-wasm/_build_env) places it for a versioned
-// release: the module, its wasm, and the bundle the worker imports.
-const renderInfoFile = path.join(
-  repoDir,
-  "render-wasm/target/frontend/build-info.json",
-);
-if (!fs.existsSync(renderInfoFile)) {
-  log("no renderer in core: run render-wasm/build frontend first");
+// The renderer: the woven one when an experiment brings Rust, else
+// the output of core's last `render-wasm/build frontend`. Placed as
+// that build's `copy_artifacts` (render-wasm/_build_env) places it for
+// a versioned release: the module, its wasm, and the bundle the worker
+// imports.
+function getCoreRenderDir() {
+  const renderInfoFile = path.join(
+    repoDir,
+    "render-wasm/target/frontend/build-info.json",
+  );
+  if (!fs.existsSync(renderInfoFile)) {
+    log("no renderer in core: run render-wasm/build frontend first");
+    process.exit(1);
+  }
+  return JSON.parse(fs.readFileSync(renderInfoFile, "utf8")).artifact_dir;
+}
+
+function buildWovenRenderer(target) {
+  const builtDir = renderer.build(outDir, target, "release", log);
+  if (!builtDir) {
+    log(`failed: the woven renderer for ${target}`);
+    process.exit(1);
+  }
+  if (!renderer.hasCoreShared(builtDir)) {
+    log("the woven renderer changes the constants it shares with the frontend: experiments may not");
+    process.exit(1);
+  }
+  return builtDir;
+}
+
+const wovenRust = renderer.hasRust(outDir);
+const renderDir = wovenRust ? buildWovenRenderer("frontend") : getCoreRenderDir();
+if (!renderer.placeFrontend(renderDir, path.join(publicDir, "js", versionTag), "render-wasm.wasm")) {
+  log("failed: placing the renderer");
   process.exit(1);
 }
-const renderDir = JSON.parse(
-  fs.readFileSync(renderInfoFile, "utf8"),
-).artifact_dir;
-const rendererDir = path.join(publicDir, "js", versionTag);
-fs.mkdirSync(path.join(rendererDir, "worker"), { recursive: true });
-fs.writeFileSync(
-  path.join(rendererDir, "render-wasm.js"),
-  fs
-    .readFileSync(path.join(renderDir, "render_wasm.js"), "utf8")
-    .replaceAll("render_wasm.wasm", "render-wasm.wasm"),
-);
-fs.copyFileSync(
-  path.join(renderDir, "render_wasm.wasm"),
-  path.join(rendererDir, "render-wasm.wasm"),
-);
-run(
-  "node_modules/.bin/esbuild",
-  [
-    path.join(renderDir, "render_wasm.js"),
-    "--log-level=error",
-    `--outfile=${path.join(rendererDir, "worker/render.js")}`,
-    "--platform=neutral",
-    "--format=iife",
-    "--global-name=WasmModule",
-  ],
-  { cwd: path.join(repoDir, "render-wasm") },
-);
 log(`renderer from ${path.relative(repoDir, renderDir)}`);
+
+if (options.exporter) {
+  if (wovenRust) {
+    renderer.placeExporter(
+      buildWovenRenderer("exporter"),
+      path.join(outDir, "exporter/resources/wasm"),
+      `render-wasm.wasm?version=${versionTag}`,
+    );
+    log("exporter renderer in exporter/resources/wasm");
+  } else if (
+    !copyIfPresent(
+      path.join(repoDir, "exporter/resources/wasm"),
+      path.join(outDir, "exporter/resources/wasm"),
+    )
+  ) {
+    log("run render-wasm/build exporter in core first");
+    process.exit(1);
+  }
+}
 
 // The design system's styles, which the `packages/ui` build copies
 // into the public folder.
