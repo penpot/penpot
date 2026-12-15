@@ -10,6 +10,8 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.logging :as log]
+   [app.common.uri :as u]
+   [app.config :as cf]
    [app.main.data.clipboard :as dclp]
    [app.main.data.common :as dc]
    [app.main.data.event :as ev]
@@ -46,8 +48,19 @@
                     (assoc :index "0"))
         params  (if (nil? zoom-type)
                   (dissoc params :zoom)
-                  (assoc params :zoom zoom-type))]
-    (rt/resolve-uri router :viewer params)))
+                  (assoc params :zoom zoom-type))
+        section (rt/get-query-param params :section)]
+    (if (some? section)
+      ;; A `&section=` that follows another query param is decoded as
+      ;; `§ion=` by tools that decode HTML entities, which breaks the
+      ;; copied link (#13632, #13742). Leading with `section` keeps that
+      ;; sequence out of the URL; the viewer reads query params by name,
+      ;; so their order is irrelevant to it.
+      (dm/str cf/public-uri
+              "?section=" (name section)
+              "&" (u/map->query-string
+                   (into {:screen "viewer"} (dissoc params :screen :section))))
+      (rt/resolve-uri router :viewer params))))
 
 (defn- copy-url-to-clipboard
   [url]
