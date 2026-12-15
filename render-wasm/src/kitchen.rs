@@ -1,0 +1,154 @@
+//! Kitchen's runtime in the renderer: which experiments are active, and
+//! the data they keep on shapes and texts.
+//!
+//! Core never calls it. In the tree the Kitchen weaver builds, the
+//! dispatchers of `#[macros::overridable]` read the active set here, and
+//! `Shape` and `TextContent` get a `kitchen` field of type `Extension`.
+//! An experiment is known by its index in the registry, at most 64.
+#![allow(dead_code)]
+
+use std::any::Any;
+use std::fmt::Debug;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+
+use macros::wasm_error;
+
+pub const MAX_EXPERIMENTS: u32 = 64;
+
+static ACTIVE: AtomicU64 = AtomicU64::new(0);
+static VARIANTS: [AtomicU8; MAX_EXPERIMENTS as usize] =
+    [const { AtomicU8::new(0) }; MAX_EXPERIMENTS as usize];
+
+/// Whether any experiment in `mask`, a bit per registry index, is active.
+#[inline]
+pub fn is_any_active(mask: u64) -> bool {
+    ACTIVE.load(Ordering::Relaxed) & mask != 0
+}
+
+#[inline]
+pub fn is_active(index: u32) -> bool {
+    is_any_active(1 << index)
+}
+
+/// The variant of the experiment at `index`: its position in the
+/// manifest's variants, 0 for the default.
+#[inline]
+pub fn get_variant(index: u32) -> u8 {
+    VARIANTS[index as usize].load(Ordering::Relaxed)
+}
+
+pub fn set_active(active: u64) {
+    ACTIVE.store(active, Ordering::Relaxed);
+}
+
+pub fn set_variant(index: u32, variant: u8) {
+    VARIANTS[index as usize].store(variant, Ordering::Relaxed);
+}
+
+/// Sets the active experiments, a bit per registry index split in two
+/// halves, as JavaScript numbers can't hold 64 bits.
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn kitchen_set_active(low: u32, high: u32) -> crate::error::Result<()> {
+    set_active(((high as u64) << 32) | low as u64);
+    Ok(())
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn kitchen_set_variant(index: u32, variant: u8) -> crate::error::Result<()> {
+    if index < MAX_EXPERIMENTS {
+        set_variant(index, variant);
+    }
+    Ok(())
+}
+
+/// What an experiment keeps in an `Extension`.
+pub trait Data: Any + Debug {
+    fn clone_box(&self) -> Box<dyn Data>;
+    fn equals(&self, other: &dyn Data) -> bool;
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+impl<T: Any + Debug + Clone + PartialEq> Data for T {
+    fn clone_box(&self) -> Box<dyn Data> {
+        Box::new(self.clone())
+    }
+
+    fn equals(&self, other: &dyn Data) -> bool {
+        other.as_any().downcast_ref::<T>() == Some(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The data experiments keep on a shape or a text, by registry index.
+/// Empty, it allocates nothing, so cloning a shape without experiment
+/// data costs nothing more.
+#[derive(Debug, Default)]
+pub struct Extension {
+    entries: Vec<(u32, Box<dyn Data>)>,
+}
+
+impl Extension {
+    pub fn get<T: Any>(&self, index: u32) -> Option<&T> {
+        self.entries
+            .iter()
+            .find(|(i, _)| *i == index)
+            .and_then(|(_, data)| data.as_any().downcast_ref())
+    }
+
+    pub fn get_mut<T: Any>(&mut self, index: u32) -> Option<&mut T> {
+        self.entries
+            .iter_mut()
+            .find(|(i, _)| *i == index)
+            .and_then(|(_, data)| data.as_any_mut().downcast_mut())
+    }
+
+    pub fn set<T: Data>(&mut self, index: u32, data: T) {
+        self.remove(index);
+        self.entries.push((index, Box::new(data)));
+    }
+
+    pub fn remove(&mut self, index: u32) {
+        self.entries.retain(|(i, _)| *i != index);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Clone for Extension {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self
+                .entries
+                .iter()
+                .map(|(index, data)| (*index, data.clone_box()))
+                .collect(),
+        }
+    }
+}
+
+impl PartialEq for Extension {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries.len() == other.entries.len()
+            && self.entries.iter().all(|(index, data)| {
+                other
+                    .entries
+                    .iter()
+                    .any(|(i, other)| i == index && data.equals(other.as_ref()))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,6 +2,7 @@
 mod emscripten;
 mod error;
 mod globals;
+mod kitchen;
 mod math;
 mod mem;
 mod performance;

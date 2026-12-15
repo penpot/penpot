@@ -9,7 +9,19 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, Block, GenericArgument, ItemFn, ReturnType, Type};
 
+mod overridable;
+
 type Result<T> = std::result::Result<T, String>;
+
+/// Kitchen's dispatch for a function or method that experiments
+/// override. The Kitchen weaver adds it in the woven tree; core's
+/// sources never use it. See `overridable.rs`.
+#[proc_macro_attribute]
+pub fn overridable(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as overridable::Args);
+    let item = parse_macro_input!(item as ItemFn);
+    overridable::expand(args, item).into()
+}
 
 /// Attribute macro for WASM-exported functions. The function **must** return
 /// `std::result::Result<T, E>` where T is a C ABI type and E implements
