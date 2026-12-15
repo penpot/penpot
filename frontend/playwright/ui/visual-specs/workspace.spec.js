@@ -219,6 +219,56 @@ test.describe("Design tab", () => {
     });
   });
 
+  test("Shows the fill show in exports checkbox on, hover, off and mixed", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.goToWorkspace();
+
+    await page.keyboard.press("B");
+    await workspace.clickWithDragViewportAt(128, 128, 200, 100);
+    await workspace.clickLeafLayer("Board");
+    await page.keyboard.press("ControlOrMeta+D");
+    await expect(workspace.layers.getByText("Board")).toHaveCount(2);
+
+    const section = workspace.rightSidebar.getByRole("region", {
+      name: "Fill section",
+    });
+    const label = section.getByText("Show in exports", { exact: true });
+    await expect(label).toBeVisible();
+    const sectionBox = await section.boundingBox();
+    const labelBox = await label.boundingBox();
+    // The checkbox row.
+    const clip = {
+      x: Math.floor(sectionBox.x),
+      y: Math.floor(labelBox.y) - 12,
+      width: Math.ceil(sectionBox.width),
+      height: 40,
+    };
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await label.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await label.click();
+    await page.mouse.move(0, 0);
+    await expect(
+      section.getByRole("checkbox", { name: "Show in exports" }),
+    ).not.toBeChecked();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // One board shows its fill in exports and the other does not.
+    await page.keyboard.press("ControlOrMeta+A");
+    await expect(
+      workspace.rightSidebar.getByText("Show in exports", { exact: true }),
+    ).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+  });
+
   test("Shows the design tab when selecting a shape", async ({ page }) => {
     const workspace = new WorkspacePage(page);
     await workspace.setupEmptyFile();
