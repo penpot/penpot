@@ -1301,6 +1301,60 @@ test.describe("Grid cell options", () => {
       threshold: 0,
     });
   });
+
+  test("Shows the cell mode and align self buttons hovered and toggled", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+    await workspace.mockRPC(
+      "get-file-fragment?file-id=*&fragment-id=*",
+      "workspace/get-file-fragment-9042.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+      pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+    });
+
+    await workspace.clickLeafLayer("Board");
+    await page
+      .getByTestId("inspect-layout")
+      .getByRole("button", { name: "Edit grid" })
+      .click();
+    const cell = page.locator("g.cell-editor > rect").first();
+    const box = await cell.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+    const menu = workspace.rightSidebar.locator(
+      "[class*='grid_cell__grid-cell-menu-container']",
+    );
+    await expect(menu).toBeVisible();
+    // The data-testid sits on the label that wraps each button, before and
+    // after; the legacy cell mode ids were keywords (":manual").
+    const manual = menu.getByTestId(/^:?manual$/);
+    const alignStart = menu.getByTestId("align-self-start-row");
+
+    await manual.hover();
+    await expect(menu).toHaveScreenshot("grid-cell-mode-hover.png", shot);
+
+    await manual.click();
+    await page.mouse.move(0, 0);
+    await expect(menu).toHaveScreenshot("grid-cell-mode-manual.png", shot);
+
+    await alignStart.hover();
+    await expect(menu).toHaveScreenshot("grid-cell-align-hover.png", shot);
+
+    await alignStart.click();
+    await page.mouse.move(0, 0);
+    await expect(menu).toHaveScreenshot("grid-cell-align-start.png", shot);
+
+    // Pressing the selected alignment again clears it.
+    await alignStart.click();
+    await page.mouse.move(0, 0);
+    await expect(menu).toHaveScreenshot("grid-cell-align-cleared.png", shot);
+  });
 });
 
 test.describe("Export modal", () => {

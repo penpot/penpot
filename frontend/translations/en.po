@@ -7828,13 +7828,21 @@ msgstr ""
 "The font used by this text (%s) is no longer available. Reupload the font "
 "to create a typography style"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "Area"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34, src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:181
 msgid "workspace.options.grid.auto"
 msgstr "Auto"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:207
 msgid "workspace.options.grid.column"
 msgstr "Columns"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "Manual"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:249, src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:283
 msgid "workspace.options.grid.params.color"

@@ -7909,13 +7909,21 @@ msgstr ""
 "La fuente utilizada por este texto (%s) ya no está disponible. Vuelve a "
 "subir la fuente para crear un estilo de tipografía"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "Área"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34, src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:181
 msgid "workspace.options.grid.auto"
 msgstr "Automático"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:207
 msgid "workspace.options.grid.column"
 msgstr "Columnas"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "Manual"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:249, src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:283
 msgid "workspace.options.grid.params.color"

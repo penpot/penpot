@@ -35,10 +35,6 @@
   gap: var(--sp-xs);
 }
 
-.cell-mode :global(label) {
-  padding: 0 var(--sp-m);
-}
-
 .edit-grid-btn {
   justify-content: center;
   inline-size: 100%;
