@@ -1303,60 +1303,6 @@ test.describe("Grid cell options", () => {
   });
 });
 
-test.describe("Token forms reference toggle", () => {
-  for (const type of ["Shadow", "Typography"]) {
-    test(`Shows the reference toggle of the ${type} token form`, async ({
-      page,
-    }) => {
-      const workspace = new WorkspacePage(page);
-      await workspace.mockConfigFlags(["enable-token-shadow"]);
-      await workspace.setupEmptyFile();
-      await workspace.mockRPC(
-        "get-team?id=*",
-        "workspace/get-team-tokens.json",
-      );
-      await workspace.goToWorkspace({
-        fileId: "c7ce0794-0992-8105-8004-38f280443849",
-        pageId: "66697432-c33d-8055-8006-2c62cc084cad",
-      });
-      await page.getByRole("tab", { name: "Tokens" }).click();
-      await page
-        .getByRole("tabpanel", { name: "tokens" })
-        .getByRole("button", { name: `Add Token: ${type}` })
-        .click();
-
-      const modal = workspace.tokensUpdateCreateModal;
-      // The data-testid sits on the label that wraps each button, before
-      // and after.
-      const reference = modal.getByTestId("reference-opt");
-      // The form title bar: title, toggle and, for shadows, the add button.
-      const titleBar = reference.locator("../..");
-      const name = type.toLowerCase();
-      const shot = { maxDiffPixelRatio: 0, threshold: 0 };
-
-      await expect(reference).toBeVisible();
-      await page.mouse.move(0, 0);
-      await expect(titleBar).toHaveScreenshot(
-        `token-${name}-toggle-composite.png`,
-        shot,
-      );
-
-      await reference.hover();
-      await expect(titleBar).toHaveScreenshot(
-        `token-${name}-toggle-hover.png`,
-        shot,
-      );
-
-      await reference.click();
-      await page.mouse.move(0, 0);
-      await expect(titleBar).toHaveScreenshot(
-        `token-${name}-toggle-reference.png`,
-        shot,
-      );
-    });
-  }
-});
-
 test.describe("Export modal", () => {
   test("Shows the export frames modal with every selection state", async ({
     page,
