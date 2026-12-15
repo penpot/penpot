@@ -2300,7 +2300,17 @@
   ;; `-v3`, so every file runs the walk again, including the ones that applied the `-v2`.
   ;; The walk also keeps the ids it has visited: a shape listed inside its own subtree (a cycle
   ;; in `:shapes`) made it recurse forever and fail with a StackOverflowError.
-  (letfn [(update-shape [[container visited :as state] shape-id]
+  ;; A page stub is replaced by a real root before the walk: the stub is not a shape, so the
+  ;; file schema check at the end of `migrate` would reject the file. A component has no
+  ;; `uuid/zero` root and its schema accepts the stub, so it is only walked.
+  (letfn [(repair-page-root [page]
+            (let [objects (:objects page)
+                  root    (get objects uuid/zero)]
+              (if (and (some? root) (not (uuid? (:id root))))
+                (assoc-in page [:objects uuid/zero] (ctp/make-root-shape objects))
+                page)))
+
+          (update-shape [[container visited :as state] shape-id]
             (if (contains? visited shape-id)
               state
               (update-new-shape [container (conj visited shape-id)] shape-id)))
@@ -2368,7 +2378,7 @@
                 container)))]
 
     (-> data
-        (update :pages-index d/update-vals update-container)
+        (update :pages-index d/update-vals (comp update-container repair-page-root))
         (d/update-when :components d/update-vals update-container))))
 
 (defmethod migrate-data "0034-fix-path-content-offset"
