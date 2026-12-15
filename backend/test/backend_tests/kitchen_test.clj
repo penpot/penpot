@@ -1,0 +1,193 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns backend-tests.kitchen-test
+  "Files require the Kitchen experiments whose data they hold."
+  (:require
+   [app.binfile.common :as bfc]
+   [app.binfile.v3 :as v3]
+   [app.common.features :as cfeat]
+   [app.common.kitchen.installed :as installed]
+   [app.common.uuid :as uuid]
+   [app.db :as db]
+   [app.rpc :as-alias rpc]
+   [backend-tests.helpers :as th]
+   [clojure.test :as t]))
+
+(t/use-fixtures :once th/state-init)
+
+(def ^:private experiments
+  [{:id :notes
+    :variants [{:id :plain} {:id :rich}]}
+   {:id :notes-list
+    :variants [{:id :default}]
+    :requires [:notes]}])
+
+(defn- with-installed
+  [f]
+  (with-redefs [installed/experiments experiments]
+    (f)))
+
+(t/use-fixtures :each (fn [f] (th/database-reset #(with-installed f))))
+
+(defn- setup
+  "A profile and a file of theirs, with the id of its first page."
+  []
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        data    (-> (th/command! {::th/type :get-file
+                                  ::rpc/profile-id (:id profile)
+                                  :id (:id file)})
+                    (get-in [:result :data]))]
+    {:profile profile
+     :file    file
+     :page-id (first (:pages data))}))
+
+(defn- rect-with
+  "A change that adds a rect carrying `attrs`."
+  [page-id attrs]
+  (-> (th/add-rect-change page-id (uuid/next))
+      (update :obj merge attrs)))
+
+(defn- save
+  [{:keys [profile file]} changes & {:as params}]
+  (th/command! (merge {::th/type :update-file
+                       ::rpc/profile-id (:id profile)
+                       :id (:id file)
+                       :session-id (uuid/next)
+                       :revn 0
+                       :vern 0
+                       :features cfeat/supported-features
+                       :changes changes}
+                      params)))
+
+(defn- get-kitchen
+  [{:keys [profile file]}]
+  (-> (th/command! {::th/type :get-file
+                    ::rpc/profile-id (:id profile)
+                    :id (:id file)})
+      (get-in [:result :kitchen])))
+
+(defn- set-kitchen
+  [{:keys [file]} kitchen]
+  (db/update! th/*pool* :file
+              {:kitchen (bfc/encode-kitchen kitchen)}
+              {:id (:id file)}))
+
+;; ---- Requirements on save
+
+(t/deftest saving-core-data-requires-nothing
+  (let [ctx (setup)
+        out (save ctx [(th/add-rect-change (:page-id ctx) (uuid/next))])]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (get-kitchen ctx)))))
+
+(t/deftest saving-experiment-data-requires-the-experiment
+  (let [ctx (setup)
+        out (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])]
+    (t/is (nil? (:error out)))
+    (t/is (= {:required {:notes {:variant :plain}}} (get-kitchen ctx)))))
+
+(t/deftest the-requirement-records-the-client-variant
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})]
+          :experiments {:notes :rich})
+    (t/is (= {:required {:notes {:variant :rich}}} (get-kitchen ctx)))))
+
+(t/deftest the-requirement-keeps-its-first-variant
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})]
+          :experiments {:notes :rich})
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Again"})]
+          :revn 1 :experiments {:notes :plain})
+    (t/is (= {:required {:notes {:variant :rich}}} (get-kitchen ctx)))))
+
+(t/deftest the-requirement-includes-what-the-experiment-requires
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes-list/pinned true})])
+    (t/is (= {:required {:notes {:variant :plain}
+                         :notes-list {:variant :default}}}
+             (get-kitchen ctx)))))
+
+(t/deftest data-of-an-unknown-experiment-is-rejected
+  (let [ctx (setup)
+        out (save ctx [(rect-with (:page-id ctx) {:exp.gone/note "Hello"})])]
+    (t/is (= :restriction (th/ex-type (:error out))))
+    (t/is (= :kitchen-experiment-not-allowed (th/ex-code (:error out))))
+    (t/is (nil? (get-kitchen ctx)))
+    (t/is (= 0 (:revn (th/db-get :file {:id (get-in ctx [:file :id])}))))))
+
+(t/deftest data-of-an-excluded-experiment-is-rejected
+  (let [ctx (setup)]
+    (set-kitchen ctx {:excluded #{:notes}})
+    (let [out (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])]
+      (t/is (= :kitchen-experiment-not-allowed (th/ex-code (:error out))))
+      (t/is (= {:excluded #{:notes}} (get-kitchen ctx))))))
+
+;; ---- Versions and export
+
+(defn- create-snapshot
+  [{:keys [profile file]} label]
+  (th/command! {::th/type :create-file-snapshot
+                ::rpc/profile-id (:id profile)
+                :file-id (:id file)
+                :label label}))
+
+(defn- get-snapshot-id
+  [{:keys [profile file]} label]
+  (->> (:result (th/command! {::th/type :get-file-snapshots
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)}))
+       (filter #(= label (:label %)))
+       (first)
+       (:id)))
+
+(defn- restore-snapshot
+  [{:keys [profile file]} id]
+  (th/command! {::th/type :restore-file-snapshot
+                ::rpc/profile-id (:id profile)
+                :file-id (:id file)
+                :id id}))
+
+(t/deftest restoring-a-version-restores-its-requirements
+  (let [ctx (setup)]
+    (create-snapshot ctx "before")
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])
+    (t/is (some? (get-kitchen ctx)))
+    (t/is (nil? (:error (restore-snapshot ctx (get-snapshot-id ctx "before")))))
+    (t/is (nil? (get-kitchen ctx)))))
+
+(t/deftest a-version-keeps-the-requirements-it-was-taken-with
+  (let [ctx (setup)]
+    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])
+    (create-snapshot ctx "with-notes")
+    (set-kitchen ctx {:excluded #{:notes}})
+    (t/is (nil? (:error (restore-snapshot ctx (get-snapshot-id ctx "with-notes")))))
+    (t/is (= {:required {:notes {:variant :plain}}} (get-kitchen ctx)))))
+
+(t/deftest a-duplicate-keeps-the-requirements
+  (let [ctx  (setup)
+        _    (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})]
+                   :experiments {:notes :rich})
+        out  (th/command! {::th/type :duplicate-file
+                           ::rpc/profile-id (get-in ctx [:profile :id])
+                           :file-id (get-in ctx [:file :id])
+                           :name "copy"})
+        copy (assoc ctx :file (:result out))]
+    (t/is (nil? (:error out)))
+    (t/is (= {:required {:notes {:variant :rich}}} (get-kitchen copy)))))
+
+(t/deftest binfile-keeps-the-kitchen-data
+  (let [kitchen {:required {:notes {:variant :rich}} :excluded #{:notes-list}}
+        file    {:id (uuid/next)
+                 :name "file"
+                 :revn 1
+                 :vern 0
+                 :version 1
+                 :features #{}
+                 :kitchen kitchen}]
+    (t/is (= kitchen (:kitchen (v3/decode-file (v3/encode-file file)))))))

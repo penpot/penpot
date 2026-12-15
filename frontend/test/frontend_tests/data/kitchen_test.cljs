@@ -78,3 +78,36 @@
 (t/deftest no-experiment-is-active-when-none-is-installed
   (t/is (= {} (dk/get-active-experiments
                (state-with-experiments {:double-click-last-shape {:variant :last-size}})))))
+
+(defn- state-with-file
+  [experiments kitchen]
+  (-> (state-with-experiments experiments)
+      (assoc :current-file-id :file)
+      (assoc-in [:files :file] {:id :file :kitchen kitchen})))
+
+(t/deftest active-experiments-include-what-the-open-file-requires
+  (kitchen/with-installed
+    (fn []
+      (t/is (= {:font-change :default
+                :double-click-last-shape :default-size}
+               (dk/get-active-experiments
+                (state-with-file {:font-change {}}
+                                 {:required {:double-click-last-shape {:variant :default-size}}})))))))
+
+(t/deftest the-file-variant-wins-over-the-user-variant
+  (kitchen/with-installed
+    (fn []
+      (t/is (= {:double-click-last-shape :default-size}
+               (dk/get-active-experiments
+                (state-with-file {:double-click-last-shape {:variant :last-size}}
+                                 {:required {:double-click-last-shape {:variant :default-size}}})))))))
+
+(t/deftest file-kitchen-changed-stores-the-new-data
+  (let [kitchen {:required {:font-change {:variant :default}}}
+        state   (ptk/update (dk/file-kitchen-changed :file kitchen)
+                            (state-with-file nil nil))]
+    (t/is (= kitchen (get-in state [:files :file :kitchen])))))
+
+(t/deftest file-kitchen-changed-ignores-a-file-not-loaded
+  (let [state (state-with-file nil nil)]
+    (t/is (= state (ptk/update (dk/file-kitchen-changed :other {:required {}}) state)))))

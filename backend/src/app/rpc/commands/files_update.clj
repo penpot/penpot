@@ -14,6 +14,8 @@
    [app.common.files.migrations :as fmg]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as val]
+   [app.common.kitchen :as ckit]
+   [app.common.kitchen.runtime :as ckr]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
@@ -25,6 +27,7 @@
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
    [app.http.errors :as errors]
+   [app.kitchen :as kitchen]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
    [app.metrics :as mtx]
@@ -67,6 +70,8 @@
    [:revn {:min 0} ::sm/int]
    [:vern {:min 0} ::sm/int]
    [:features {:optional true} ::cfeat/features]
+   ;; The Kitchen experiments active in the client, with their variant
+   [:experiments {:optional true} ckit/schema:active-experiments]
    [:changes {:optional true} [:vector cpc/schema:change]]
    [:changes-with-metadata {:optional true}
     [:vector [:map
@@ -210,7 +215,14 @@
                             (every? :commit-id changes-with-metadata))
                    changes-with-metadata)
 
+        ;; The experiments the file requires after this save
+        kitchen  (kitchen/update-requirements cfg file changes (:experiments params))
+        kitchen? (not= kitchen (:kitchen file))
+        file     (cond-> file
+                   kitchen? (assoc :kitchen kitchen))
+
         params   (-> params
+                     (assoc ::kitchen-changed kitchen?)
                      (assoc :profile-id profile-id)
                      (assoc :features (set/difference features cfeat/frontend-only-features))
                      (assoc :team team)
@@ -259,7 +271,8 @@
 
     (binding [l/*context* (some-> (meta params)
                                   (get :app.http/request)
-                                  (errors/request->context))]
+                                  (errors/request->context))
+              ckr/*active* (kitchen/get-file-active-experiments cfg file (:experiments params))]
       (try
         (-> (update-file* cfg params)
             (rph/with-defer #(let [elapsed (tpoint)
@@ -424,7 +437,9 @@
         ;; Send asynchronous notifications
         (when repair
           (send-repair-notifications cfg params file repair))
-        (send-notifications! cfg params file))
+        (send-notifications! cfg params file)
+        (when (::kitchen-changed params)
+          (kitchen/send-kitchen-change cfg file session-id)))
 
       (with-meta (cond-> {:revn revn :lagged (get-lagged-changes conn params)}
                    (some? rejected)

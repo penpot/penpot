@@ -17,6 +17,7 @@
    [app.main.data.common :as-alias dc]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
+   [app.main.data.kitchen :as dkit]
    [app.main.data.modal :as-alias modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence.commits :as pcm]
@@ -960,8 +961,10 @@
                  (persistence-failed commit-id cause)))))))
 
 (defn- send-queued-commit
-  "Sends one queued commit and maps its outcome to persistence events."
-  [request-id session-id {:keys [id file-id file-revn file-vern features] :as commit}]
+  "Sends one queued commit and maps its outcome to persistence events.
+  `experiments` is the Kitchen active set: the backend records the
+  variant of each experiment the commit's data starts to require."
+  [request-id session-id experiments {:keys [id file-id file-revn file-vern features] :as commit}]
   (let [sent-at (inst-ms (ct/now))
         params  (-> {:id file-id
                      :revn (max file-revn (get @revn-data file-id 0))
@@ -971,6 +974,8 @@
                      :created-at (:created-at commit)
                      :commit-id id
                      :features features}
+                    (cond-> (seq experiments)
+                      (assoc :experiments experiments))
                     (with-changes commit))]
     ;; UI read-only mode does not invalidate already queued edits.
     (->> (update-file-request request-id params)
@@ -1045,7 +1050,9 @@
               ;; Made on a version a restore replaced: never sent
               :stale             (rx/of (commit-persisted commit))
               :permission-denied (fail :save-permission-denied "Edit permission was lost before changes could be saved")
-              :ready             (send-queued-commit request-id (:session-id state) commit))))))))
+              :ready             (send-queued-commit request-id (:session-id state)
+                                                     (dkit/get-active-experiments state)
+                                                     commit))))))))
 
 
 (defn- run-persistence-task

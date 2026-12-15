@@ -19,6 +19,7 @@
    [app.common.files.migrations :as-alias fmg]
    [app.common.files.tokens :as cfo]
    [app.common.json :as json]
+   [app.common.kitchen :as ckit]
    [app.common.logging :as l]
    [app.common.media :as cmedia]
    [app.common.schema :as sm]
@@ -108,7 +109,8 @@
    ctf/schema:file
    [:map
     [:options {:optional true} ctf/schema:options]
-    [:tokens-source {:optional true} ::sm/uuid]]))
+    [:tokens-source {:optional true} ::sm/uuid]
+    [:kitchen {:optional true} ckit/schema:file-kitchen]]))
 
 ;; --- HELPERS
 
@@ -375,7 +377,10 @@
                  (assoc :options (:options data))
 
                  (:tokens-source data)
-                 (assoc :tokens-source (:tokens-source data)))
+                 (assoc :tokens-source (:tokens-source data))
+
+                 (:kitchen file)
+                 (assoc :kitchen (:kitchen file)))
 
           file (-> file
                    (dissoc :data)
@@ -1084,6 +1089,8 @@
                    (assoc :metadata (d/without-nils
                                      {:generated-by (get manifest :generated-by)
                                       :referer (or (get manifest :referer) (get manifest :refer))}))
+                   (cond-> (:kitchen file)
+                     (assoc :kitchen (:kitchen file)))
                    (dissoc :options)
                    (dissoc :tokens-source))
           file  (bfc/process-file cfg file)

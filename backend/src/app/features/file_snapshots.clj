@@ -36,6 +36,7 @@
           c.locked_by,
           c.revn,
           c.features,
+          c.kitchen,
           c.migrations,
           c.version,
           c.file_id,
@@ -63,7 +64,8 @@
   (some-> snapshot
           (-> (d/update-when :metadata fdata/decode-metadata)
               (d/update-when :migrations decode-migrations)
-              (d/update-when :features db/decode-pgarray #{}))))
+              (d/update-when :features db/decode-pgarray #{})
+              (bfc/decode-kitchen))))
 
 (def ^:private sql:get-minimal-file
   ;; `fd.storage_object_id` is load-bearing: `restore!` hands this map to
@@ -289,6 +291,7 @@
                 (-> snapshot
                     (update :features into-array)
                     (update :migrations into-array)
+                    (assoc :kitchen (bfc/encode-kitchen (:kitchen file)))
                     (assoc :kind fchanges/snapshot-kind)
                     (assoc :updated-at created-at)
                     (assoc :profile-id profile-id)
@@ -418,7 +421,10 @@
                 (assoc :version (:version snapshot))
                 (assoc :has-media-trimmed false)
                 (assoc :modified-at (:modified-at snapshot))
-                (assoc :features (:features snapshot)))
+                (assoc :features (:features snapshot))
+                ;; The requirements the version was saved with; nil
+                ;; clears the file's
+                (assoc :kitchen (:kitchen snapshot)))
 
             file
             (if pointer-enabled?

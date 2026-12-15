@@ -5,13 +5,16 @@
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
 // Kitchen release build: weaves core and the registry's experiments
-// into a release tree and builds the frontend bundle from it. Run it
-// inside the devenv:
+// into a release tree and builds the frontend bundle from it, and with
+// --backend the backend jar too. Run it inside the devenv:
 //
-//   node kitchen/scripts/build.mjs [--registry FILE] [--out DIR] [--version develop]
+//   node kitchen/scripts/build.mjs [--registry FILE] [--out DIR] [--version develop] [--backend]
 //
 // The bundle lands in <out>/frontend/target/dist, as core's
-// `frontend/scripts/build` leaves it. A registry with no experiments
+// `frontend/scripts/build` leaves it, and the jar in
+// <out>/backend/target/penpot.jar. The woven backend knows the
+// experiments: core's backend rejects the changes that carry their
+// data, so a release with experiments that store data needs it. A registry with no experiments
 // gives core's own bundle, which the checks use as their baseline.
 // Only experiments pinned to a commit of their repository are woven:
 // `local` entries are for development and are left out, with a report.
@@ -43,6 +46,7 @@ const { values: options } = parseArgs({
     out: { type: "string", default: "tmp/kitchen/release" },
     version: { type: "string", default: "develop" },
     "max-heap": { type: "string", default: "3g" },
+    backend: { type: "boolean", default: false },
   },
 });
 
@@ -212,3 +216,18 @@ copyIfPresent(
 );
 
 log(`bundle ${versionTag} in ${path.relative(repoDir, distDir)}`);
+
+// ---- Backend, as backend/scripts/build makes its jar
+
+if (options.backend) {
+  const backendDir = path.join(outDir, "backend");
+  const classesDir = path.join(backendDir, "target/classes");
+  removeOwnFolder(path.join(backendDir, "target"));
+  fs.mkdirSync(classesDir, { recursive: true });
+  fs.writeFileSync(path.join(classesDir, "version.txt"), `${options.version}\n`);
+  run("clojure", ["-T:build", "jar"], {
+    cwd: backendDir,
+    env: { JAVA_TOOL_OPTIONS: `-Xmx${options["max-heap"]}` },
+  });
+  log(`backend jar in ${path.relative(repoDir, path.join(backendDir, "target/penpot.jar"))}`);
+}

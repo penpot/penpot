@@ -16,7 +16,21 @@
   #{<id>}}`. A missing or unknown variant means the default one, the
   first."
   (:require
-   [app.common.data :as d]))
+   [app.common.data :as d]
+   [app.common.schema :as sm]
+   [cuerdas.core :as str]))
+
+(def schema:file-kitchen
+  "A file's Kitchen data: the experiments it requires, with the variant
+  each was first written with, and the experiments it excludes."
+  [:map {:title "FileKitchen"}
+   [:required {:optional true}
+    [:map-of :keyword [:map [:variant {:optional true} :keyword]]]]
+   [:excluded {:optional true} [::sm/set :keyword]]])
+
+(def schema:active-experiments
+  "A map from experiment id to variant id."
+  [:map-of :keyword :keyword])
 
 (defn get-experiment
   "Returns the manifest of the installed experiment `id`, or nil."
@@ -168,3 +182,81 @@
     (if (contains? user id)
       (assoc user id {:variant variant})
       user)))
+
+;; ---- Experiment data
+
+(def ^:private namespace-prefix
+  "exp.")
+
+(defn get-experiment-id
+  "Returns the id of the experiment that owns the keyword `k`, as a
+  keyword: `:exp.shape-notes/note` belongs to `:shape-notes`. Returns nil
+  for any other value."
+  [k]
+  (when (keyword? k)
+    (when-let [ns (namespace k)]
+      (when (and (str/starts-with? ns namespace-prefix)
+                 (> (count ns) (count namespace-prefix)))
+        (keyword (subs ns (count namespace-prefix)))))))
+
+(defn get-experiment-ids
+  "Returns the set of experiments that own a keyword anywhere in `data`:
+  map keys, values, and the elements of collections, at any depth. It
+  needs no experiment code, so it works for experiments that are
+  broken, unknown or removed."
+  [data]
+  (letfn [(walk [result value]
+            (cond
+              (keyword? value)
+              (if-let [id (get-experiment-id value)]
+                (conj result id)
+                result)
+
+              (map? value)
+              (reduce-kv (fn [result k v]
+                           (walk (walk result k) v))
+                         result
+                         value)
+
+              (or (sequential? value) (set? value))
+              (reduce walk result value)
+
+              :else
+              result))]
+    (walk #{} data)))
+
+(defn get-requirement-problems
+  "Returns the experiments among `ids` whose data a file can't take, as
+  `{:id :reason}` maps: `:unknown` when it is not installed in this
+  build (unknown, removed or left out), `:disabled` when the kill switch
+  turns it off and `:excluded` when the file excludes it. Empty when the
+  file can take them all."
+  [installed kitchen ids disabled]
+  (let [by-id    (d/index-by :id installed)
+        excluded (set (:excluded kitchen))]
+    (into []
+          (keep (fn [id]
+                  (cond
+                    (not (contains? by-id id))  {:id id :reason :unknown}
+                    (contains? disabled id)     {:id id :reason :disabled}
+                    (contains? excluded id)     {:id id :reason :excluded})))
+          (sort ids))))
+
+(defn add-requirements
+  "Returns the file's Kitchen data requiring the experiments `ids` and
+  what they require. A new requirement records the variant `variants`
+  (a map from id to variant, the client's active set) gives it, or the
+  default one; an existing one keeps its variant."
+  [installed kitchen ids variants]
+  (let [by-id (d/index-by :id installed)]
+    (reduce (fn [kitchen id]
+              (if (contains? (:required kitchen) id)
+                kitchen
+                (let [experiment (get by-id id)
+                      variant    (resolve-variant experiment (get variants id))]
+                  (assoc-in kitchen [:required id] {:variant variant}))))
+            (or kitchen {})
+            (into (sorted-set)
+                  (comp (filter #(contains? by-id %))
+                        (mapcat #(get-closure by-id %)))
+                  ids))))

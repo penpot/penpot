@@ -311,6 +311,20 @@
   ([index coll attr]
    (reduce #(index-object %1 %2 attr) index coll)))
 
+(defn decode-kitchen
+  "Decodes the `:kitchen` column of a file or snapshot row: the
+  experiments the file requires and excludes. A row without Kitchen
+  data has no `:kitchen` key."
+  [row]
+  (if-let [value (:kitchen row)]
+    (assoc row :kitchen (db/decode-transit-pgobject value))
+    (dissoc row :kitchen)))
+
+(defn encode-kitchen
+  "Returns the database value of a file's Kitchen data."
+  [kitchen]
+  (some-> kitchen db/tjson))
+
 (defn- decode-row-features
   [{:keys [features] :as row}]
   (when row
@@ -343,6 +357,7 @@
           f.ignore_sync_until,
           f.comment_thread_seqn,
           f.features,
+          f.kitchen,
           f.version,
           f.vern,
           p.team_id,
@@ -370,6 +385,7 @@
           f.ignore_sync_until,
           f.comment_thread_seqn,
           f.features,
+          f.kitchen,
           f.version,
           f.vern,
           p.team_id
@@ -451,6 +467,7 @@
                                              ::db/remove-deleted (not include-deleted?)})
         file (some-> file
                      (d/update-when :features db/decode-pgarray #{})
+                     (decode-kitchen)
                      (d/update-when :metadata fdata/decode-metadata))
         file (if (and file load-migrations?)
                (fmigr/resolve-applied-migrations cfg file)
@@ -1020,6 +1037,8 @@
 (defn- file->params
   [file]
   (-> (select-keys file file-attrs)
+      (cond-> (contains? file :kitchen)
+        (assoc :kitchen (encode-kitchen (:kitchen file))))
       (assoc :data nil)
       (dissoc :team-id)
       (dissoc :metadata)

@@ -33,32 +33,35 @@
    [okulary.core :as l]
    [rumext.v2 :as mf]))
 
-(defn- get-user-experiments
+(defn- get-input
+  "Returns what the active set comes from: the user's experiments and
+  the Kitchen data of the open file."
   [state]
-  (dm/get-in state [:profile :props :experiments]))
+  [(dm/get-in state [:profile :props :experiments])
+   (dm/get-in state [:files (:current-file-id state) :kitchen])])
 
 (defonce ^:private last-active
-  ;; The installed list, the user's experiments and the active set
-  ;; computed from them, so dispatchers recompute it only when one of
-  ;; them changes.
-  (volatile! [nil nil {}]))
+  ;; The installed list, the input and the active set computed from
+  ;; them, so dispatchers recompute it only when one of them changes.
+  (volatile! [nil nil nil {}]))
 
 (defn- resolve-active-experiments
-  [user-experiments]
-  (let [installed                 installed/experiments
-        [installed* input output] @last-active]
+  [[user file]]
+  (let [installed                       installed/experiments
+        [installed* user* file* output] @last-active]
     (if (and (identical? installed* installed)
-             (identical? input user-experiments))
+             (identical? user* user)
+             (identical? file* file))
       output
-      (let [output (kitchen/get-active-experiments installed {:user user-experiments})]
-        (vreset! last-active [installed user-experiments output])
+      (let [output (kitchen/get-active-experiments installed {:user user :file file})]
+        (vreset! last-active [installed user file output])
         output))))
 
 (defn get-active-experiments
   "Returns the map from experiment id to variant id with the installed
-  experiments the user turned on."
+  experiments the user turned on and those the open file requires."
   []
-  (resolve-active-experiments (get-user-experiments @st/state)))
+  (resolve-active-experiments (get-input @st/state)))
 
 (defn- get-active-key
   "Returns the `[id variant]` pairs of the active experiments among
@@ -105,8 +108,8 @@
           core
           (rseq overrides)))
 
-(def ^:private user-experiments-ref
-  (l/derived get-user-experiments st/state))
+(def ^:private input-ref
+  (l/derived get-input st/state =))
 
 (defn override-component
   "Returns the dispatcher component of an overridden component: it
@@ -126,7 +129,7 @@
 
         dispatcher
         (fn [props]
-          (let [active (resolve-active-experiments (mf/deref user-experiments-ref))]
+          (let [active (resolve-active-experiments (mf/deref input-ref))]
             (react/createElement (get-version active) props)))]
     (set! (.-displayName dispatcher) display-name)
     dispatcher))

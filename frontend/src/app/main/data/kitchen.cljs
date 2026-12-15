@@ -21,10 +21,21 @@
 
 (defn get-active-experiments
   "Returns a map from experiment id to variant id with the installed
-  experiments the user turned on."
+  experiments the user turned on and those the open file requires."
   [state]
   (kitchen/get-active-experiments installed/experiments
-                                  {:user (get-user-experiments state)}))
+                                  {:user (get-user-experiments state)
+                                   :file (dm/get-in state [:files (:current-file-id state) :kitchen])}))
+
+(defn file-kitchen-changed
+  "Stores the new Kitchen data of the file `file-id`."
+  [file-id kitchen]
+  (ptk/reify ::file-kitchen-changed
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (contains? (:files state) file-id)
+        (update-in state [:files file-id] assoc :kitchen kitchen)
+        state))))
 
 (defn- persist-user-experiments
   [state f]

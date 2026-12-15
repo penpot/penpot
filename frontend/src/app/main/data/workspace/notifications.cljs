@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
+   [app.common.kitchen :as ckit]
    [app.common.logging :as log]
    [app.common.schema :as sm]
    [app.common.time :as ct]
@@ -16,6 +17,7 @@
    [app.main.data.changes :as dch]
    [app.main.data.common :as dc]
    [app.main.data.helpers :as dsh]
+   [app.main.data.kitchen :as dkit]
    [app.main.data.modal :as modal]
    [app.main.data.persistence :as dps]
    [app.main.data.plugins :as dpl]
@@ -44,6 +46,7 @@
 (declare handle-file-change)
 (declare handle-file-deleted)
 (declare handle-file-restored)
+(declare handle-file-kitchen-change)
 (declare handle-library-change)
 (declare handle-pointer-send)
 (declare handle-export-update)
@@ -233,6 +236,7 @@
     :file-change             (handle-file-change msg)
     :file-deleted            (handle-file-deleted msg)
     :file-restored           (handle-file-restored msg)
+    :file-kitchen-change     (handle-file-kitchen-change msg)
     :library-change          (handle-library-change msg)
     :notification            (dc/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
@@ -439,6 +443,37 @@
                               ;; Made on the replaced version, so the reload drops them
                               :unsaved    (boolean (seq (dps/pending-file-changes state file)))}))
           (rx/empty))))))
+
+(def ^:private
+  schema:handle-file-kitchen-change
+  [:map {:title "handle-file-kitchen-change"}
+   [:type :keyword]
+   [:file-id ::sm/uuid]
+   [:session-id ::sm/uuid]
+   [:kitchen {:optional true} [:maybe ckit/schema:file-kitchen]]])
+
+(def ^:private check-file-kitchen-change-params
+  (sm/check-fn schema:handle-file-kitchen-change))
+
+(defn handle-file-kitchen-change
+  "Stores the new Kitchen data of the open file. A peer's save changed
+  the experiments the file requires, so the other sessions reload the
+  file to run with them; the session that saved already does."
+  [{:keys [file-id session-id kitchen] :as msg}]
+
+  (assert (check-file-kitchen-change-params msg)
+          "expected valid parameters")
+
+  (ptk/reify ::handle-file-kitchen-change
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if (= file-id (:current-file-id state))
+        (rx/concat
+         (rx/of (dkit/file-kitchen-changed file-id kitchen))
+         (if (= session-id (:session-id state))
+           (rx/empty)
+           (rx/of (ptk/event ::dw/reload-current-file))))
+        (rx/empty)))))
 
 (def ^:private schema:handle-library-change
   [:map {:title "handle-library-change"}

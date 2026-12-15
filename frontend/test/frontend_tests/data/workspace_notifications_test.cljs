@@ -13,6 +13,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.common :as dc]
+   [app.main.data.kitchen :as dkit]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
@@ -385,3 +386,52 @@
                                          team-id
                                          editor-flags))]
     (t/is (empty? events))))
+
+(defn- kitchen-change-events
+  "Events the watch of `handle-file-kitchen-change` emits for `msg` on
+  `state`."
+  [state msg]
+  (let [events (atom [])]
+    (-> (async/observe (ptk/watch (dwntf/handle-file-kitchen-change msg) state nil)
+                       :on-next #(swap! events conj %))
+        (.then (fn [_] @events)))))
+
+;; Scenario: a peer's save makes the open file require an experiment.
+;; Proves: this session stores the new data and reloads the file.
+(t/deftest ^:async a-peer-kitchen-change-reloads-the-file
+  (let [file-id (uuid/next)
+        state   {:current-file-id file-id
+                 :session-id (uuid/next)
+                 :files {file-id {:id file-id}}}
+        kitchen {:required {:notes {:variant :default}}}
+        events  (await (kitchen-change-events state {:type :file-kitchen-change
+                                                     :file-id file-id
+                                                     :session-id (uuid/next)
+                                                     :kitchen kitchen}))]
+    (t/is (= [::dkit/file-kitchen-changed ::dw/reload-current-file]
+             (mapv ptk/type events)))
+    (t/is (= kitchen (get-in (ptk/update (first events) state)
+                             [:files file-id :kitchen])))))
+
+;; Scenario: this session's own save makes the file require an experiment.
+;; Proves: it stores the new data without reloading.
+(t/deftest ^:async an-own-kitchen-change-does-not-reload
+  (let [file-id    (uuid/next)
+        session-id (uuid/next)
+        state      {:current-file-id file-id
+                    :session-id session-id
+                    :files {file-id {:id file-id}}}
+        events     (await (kitchen-change-events state {:type :file-kitchen-change
+                                                        :file-id file-id
+                                                        :session-id session-id
+                                                        :kitchen {:required {}}}))]
+    (t/is (= [::dkit/file-kitchen-changed] (mapv ptk/type events)))))
+
+;; Scenario: the change is about a file this session doesn't have open.
+;; Proves: nothing happens.
+(t/deftest ^:async a-kitchen-change-of-another-file-is-ignored
+  (let [state  {:current-file-id (uuid/next) :session-id (uuid/next)}
+        events (await (kitchen-change-events state {:type :file-kitchen-change
+                                                    :file-id (uuid/next)
+                                                    :session-id (uuid/next)}))]
+    (t/is (= [] events))))

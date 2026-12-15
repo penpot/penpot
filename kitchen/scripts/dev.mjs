@@ -5,19 +5,26 @@
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
 // Kitchen developer tool: runs the woven build in place of core's
-// frontend watch, with hot reload, on the devenv's usual address
-// (https://localhost:3449). Run it inside the devenv:
+// frontend watch and backend, with hot reload of the frontend, on the
+// devenv's usual address (https://localhost:3449). Run it inside the
+// devenv:
 //
-//   node kitchen/scripts/dev.mjs
+//   node kitchen/scripts/dev.mjs [--core-backend]
 //
-// Stop the normal frontend watch first (tmux window "frontend watch",
-// `./scripts/watch app`): both use the same shadow-cljs ports and
-// write the same files. The tool starts:
+// Stop the normal frontend watch (tmux window "frontend watch",
+// `./scripts/watch app`) and the backend (tmux window "backend") first:
+// they use the same ports and write the same files. The tool starts:
 //
 // - the weaver in watch mode, which weaves core and the registry's
 //   experiments into tmp/kitchen/woven again on every change;
 // - shadow-cljs watch of the woven frontend's `main` and `worker`;
-// - the woven asset watcher (styles, translations, templates).
+// - the woven asset watcher (styles, translations, templates);
+// - the woven backend, which knows the experiments: it accepts the
+//   changes that carry their data and records what each file
+//   requires. Core's backend rejects that data. It does not reload
+//   when the weaver weaves again: restart the tool after a change to
+//   an experiment's backend or common code. With --core-backend the
+//   tool leaves the backend alone.
 //
 // The woven tree links `frontend/resources/public` to core's, so the
 // woven build writes where nginx serves from. Ctrl-C stops everything;
@@ -34,15 +41,20 @@ const { values: options } = parseArgs({
       type: "string",
       default: "tmp/kitchen/penpot-kitchen-registry/registry.yaml",
     },
+    "core-backend": { type: "boolean", default: false },
   },
 });
 
 const repoDir = path.resolve(import.meta.dirname, "../..");
 const kitchenDir = path.join(repoDir, "kitchen");
 const wovenFrontendDir = path.join(repoDir, "tmp/kitchen/woven/frontend");
+const wovenBackendDir = path.join(repoDir, "tmp/kitchen/woven/backend");
 
 // shadow-cljs's nREPL and HTTP ports, from frontend/shadow-cljs.edn.
 const shadowPorts = [3447, 3448];
+
+// The backend's HTTP port (PENPOT_HTTP_SERVER_PORT's default).
+const backendPort = 6060;
 
 const children = new Map();
 let stopping = false;
@@ -98,7 +110,10 @@ function stop(code = 0) {
   }
   log(
     "kitchen",
-    "stopped. Start the normal watch again: ./scripts/watch app in tmux window 'frontend watch'",
+    "stopped. Start the normal watch again: ./scripts/watch app in tmux window 'frontend watch'" +
+      (options["core-backend"]
+        ? ""
+        : ", and the backend: ./scripts/start-dev in tmux window 'backend'"),
   );
   setTimeout(() => process.exit(code), 500);
 }
@@ -125,6 +140,15 @@ if (busy.length > 0) {
   process.exit(1);
 }
 
+if (!options["core-backend"] && !(await isPortFree(backendPort))) {
+  log(
+    "kitchen",
+    `port ${backendPort} is in use: core's backend is running. ` +
+      "Stop it first (Ctrl-C in tmux window 'backend'), or pass --core-backend to keep it.",
+  );
+  process.exit(1);
+}
+
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
@@ -142,6 +166,9 @@ function startBuilds() {
       cwd: wovenFrontendDir,
     },
   );
+  if (!options["core-backend"]) {
+    start("backend", "./scripts/start-dev", [], { cwd: wovenBackendDir });
+  }
 }
 
 start(

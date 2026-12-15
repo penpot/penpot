@@ -259,3 +259,64 @@
      (let [active (kitchen/get-active-experiments installed {:user (kitchen/disable installed user id)})]
        (not (contains? active id))))
    {:num 500}))
+
+;; ---- Experiment data
+
+(t/deftest experiment-id-comes-from-the-keyword-namespace
+  (t/is (= :shape-notes (kitchen/get-experiment-id :exp.shape-notes/note)))
+  (t/is (nil? (kitchen/get-experiment-id :name)))
+  (t/is (nil? (kitchen/get-experiment-id :app.main/note)))
+  (t/is (nil? (kitchen/get-experiment-id :exp/note)))
+  (t/is (nil? (kitchen/get-experiment-id "exp.shape-notes/note"))))
+
+(t/deftest experiment-ids-are-found-at-any-depth
+  (let [changes [{:type :add-obj
+                  :obj {:id 1 :name "Rect" :exp.shape-notes/note "Hello"}}
+                 {:type :mod-obj
+                  :operations [{:type :set :attr :exp.tilt/angle :val 10}]}
+                 {:type :exp.layer-bookmarks/add-bookmark :id 2}
+                 {:type :mod-obj
+                  :operations [{:type :set :attr :touched :val #{:exp.marks/role-group}}]}
+                 {:type :mod-obj
+                  :operations [{:type :set :attr :content
+                                :val {:type "root"
+                                      :children [{:type "paragraph"
+                                                  :children [{:text "a" :exp.text-marks/role "quote"}]}]}}]}]]
+    (t/is (= #{:shape-notes :tilt :layer-bookmarks :marks :text-marks}
+             (kitchen/get-experiment-ids changes)))))
+
+(t/deftest core-data-has-no-experiment-ids
+  (t/is (= #{} (kitchen/get-experiment-ids [{:type :add-obj :obj {:id 1 :name "a" :type :rect}}]))))
+
+(t/deftest requirement-problems-name-unknown-disabled-and-excluded-experiments
+  (t/is (= [{:id :gone :reason :unknown}
+            {:id :notes :reason :excluded}
+            {:id :two-variants :reason :disabled}]
+           (kitchen/get-requirement-problems installed {:excluded #{:notes}}
+                                             #{:notes :gone :two-variants :one-variant}
+                                             #{:two-variants}))))
+
+(t/deftest requirement-problems-are-empty-for-installed-experiments
+  (t/is (= [] (kitchen/get-requirement-problems installed nil #{:notes} #{}))))
+
+(t/deftest add-requirements-records-the-client-variant
+  (t/is (= {:required {:two-variants {:variant :second}}}
+           (kitchen/add-requirements installed nil #{:two-variants} {:two-variants :second}))))
+
+(t/deftest add-requirements-uses-the-default-variant-without-one
+  (t/is (= {:required {:two-variants {:variant :first}}}
+           (kitchen/add-requirements installed {} #{:two-variants} {}))))
+
+(t/deftest add-requirements-keeps-an-existing-variant
+  (t/is (= {:required {:two-variants {:variant :second}}}
+           (kitchen/add-requirements installed {:required {:two-variants {:variant :second}}}
+                                     #{:two-variants} {:two-variants :first}))))
+
+(t/deftest add-requirements-adds-what-the-experiment-requires
+  (t/is (= {:required {:notes {:variant :default}
+                       :notes-list {:variant :default}}
+            :excluded #{:rival}}
+           (kitchen/add-requirements installed {:excluded #{:rival}} #{:notes-list} {}))))
+
+(t/deftest add-requirements-ignores-experiments-not-installed
+  (t/is (= {} (kitchen/add-requirements installed nil #{:gone} {}))))
