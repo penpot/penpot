@@ -120,3 +120,44 @@
       ;; - Change color of the copy you duplicated from, and check that it's NOT PROPAGATED.
       (tho/update-bottom-color :group-3 "#333333" :propagate-fn propagate-all-component-changes)
       (validate #(t/is (= (count-shapes % "rect-simple-1" "#333333") 2)))))
+
+;; ---------------------------------------------------------------------------
+;; Flows are duplicated with their frames, but a flow cannot exist without a
+;; starting frame. When the copy id is unknown, the flow is omitted.
+;; ---------------------------------------------------------------------------
+
+(t/deftest duplicate-frame-with-flow-starts-the-new-flow-at-the-copy
+  (let [file     (-> (thf/sample-file :file1)
+                     (tho/add-frame :frame1 :name "Frame 1"))
+        page     (thf/current-page file)
+        frame    (ths/get-shape file :frame1)
+        flow-id  (uuid/next)
+        file     (assoc-in file
+                           [:data :pages-index (:id page) :flows flow-id]
+                           {:id flow-id
+                            :name "Flow 1"
+                            :starting-frame (:id frame)})
+        file'    (tho/duplicate-shape file :frame1)
+        page'    (thf/current-page file')
+        flows    (vals (:flows page'))
+        new-flow (first (remove #(= flow-id (:id %)) flows))
+        copy-id  (:starting-frame new-flow)]
+    (t/is (= 2 (count flows)))
+    (t/is (= (:id frame) (:starting-frame (get (:flows page') flow-id))))
+    (t/is (contains? (:objects page') copy-id))
+    (t/is (not= (:id frame) copy-id))
+    (t/is (= :frame (get-in page' [:objects copy-id :type])))))
+
+(t/deftest generate-duplicate-flows-skips-frames-missing-from-the-ids-map
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-frame :frame1 :name "Frame 1"))
+        page    (thf/current-page file)
+        frame   (ths/get-shape file :frame1)
+        flow-id (uuid/next)
+        page    (assoc-in page [:flows flow-id]
+                          {:id flow-id
+                           :name "Flow 1"
+                           :starting-frame (:id frame)})
+        changes (cll/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
+    (t/is (empty? (:redo-changes changes)))
+    (t/is (empty? (:undo-changes changes)))))
