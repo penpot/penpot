@@ -1355,6 +1355,24 @@ test.describe("Interaction selects", () => {
     await pick("Position", "Top left");
     await pick("Animation", "Dissolve");
     await pick("Easing", "Ease in");
+
+    // The ids that map back to nil: "Auto" relative to and no animation,
+    // which hides the easing row.
+    await pick("Relative to", "auto");
+    await pick("Animation", "None");
+    await expect(selectOf("Easing")).toHaveCount(0);
+
+    // At the default window height the easing list of the last row opens
+    // upwards instead of past the bottom of the window.
+    await pick("Animation", "Dissolve");
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const easing = selectOf("Easing");
+    await easing.scrollIntoViewIfNeeded();
+    await easing.click();
+    const listbox = page.getByRole("listbox");
+    await expect(listbox).toBeVisible();
+    const listBox = await listbox.boundingBox();
+    expect(listBox.y + listBox.height).toBeLessThanOrEqual(720);
   });
 });
 

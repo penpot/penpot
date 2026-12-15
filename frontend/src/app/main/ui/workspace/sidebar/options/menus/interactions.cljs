@@ -425,6 +425,7 @@
            (tr "workspace.options.interaction-trigger")]]
          [:div {:class (stl/css :interaction-row-select)}
           [:> select* {:default-selected (d/name (:event-type interaction))
+                       :has-portal true
                        :options event-type-options
                        :on-change change-event-type}]]]
 
@@ -448,6 +449,7 @@
            (tr "workspace.options.interaction-action")]]
          [:div {:class (stl/css :interaction-row-select)}
           [:> select* {:default-selected (d/name (:action-type interaction))
+                       :has-portal true
                        :options action-type-options
                        :on-change change-action-type}]]]
 
@@ -493,7 +495,10 @@
              [:div {:class (stl/css :interaction-row-name)}
               (tr "workspace.options.interaction-position")]]
             [:div {:class (stl/css :interaction-row-select)}
-             [:> select* {:default-selected (d/name overlay-pos-type)
+             ;; The position is optional in the schema; the viewer
+             ;; centers the overlay when it is missing.
+             [:> select* {:default-selected (d/name (d/nilv overlay-pos-type :center))
+                          :has-portal true
                           :options overlay-position-opts
                           :on-change change-overlay-pos-type}]]]
 
@@ -504,6 +509,7 @@
               (tr "workspace.options.interaction-relative-to")]]
             [:div {:class (stl/css :interaction-row-select)}
              [:> select* {:default-selected (d/nilv (some-> (:position-relative-to interaction) str) "auto")
+                          :has-portal true
                           :options relative-to-opts
                           :on-change change-position-relative-to}]]]
 
@@ -590,6 +596,7 @@
               (tr "workspace.options.interaction-animation")]]
             [:div {:class (stl/css :interaction-row-select)}
              [:> select* {:default-selected (d/nilv (some-> interaction :animation :animation-type d/name) "none")
+                          :has-portal true
                           :options animation-opts
                           :on-change change-animation-type}]]]
 
@@ -650,6 +657,7 @@
                 (tr "workspace.options.interaction-easing")]]
               [:div {:class (stl/css :interaction-row-select)}
                [:> select* {:default-selected (d/name (-> interaction :animation :easing))
+                            :has-portal true
                             :options easing-options
                             :on-change change-easing}]]])
 
