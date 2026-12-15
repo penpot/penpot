@@ -179,7 +179,7 @@
                      (rx/map (fn [data]
                                (update bundle :file assoc :data data))))))
              (rx/mapcat
-              (fn [{:keys [fonts team file] :as bundle}]
+              (fn [{:keys [fonts team file permissions] :as bundle}]
                 (->> (dkit/get-status-s state)
                      (rx/mapcat
                       (fn [status]
@@ -187,9 +187,11 @@
                           (if (seq blocking)
                             ;; A file that requires an experiment that
                             ;; can't run doesn't open: viewers only get
-                            ;; the dialog
+                            ;; the dialog, and team members a way back
+                            ;; to their dashboard
                             (rx/of (dkit/status-fetched status)
-                                   (dkit/show-blocked-file nil file-id blocking false))
+                                   (dkit/show-blocked-file (when (:in-team permissions) (:id team))
+                                                           file-id blocking false))
                             (rx/of (dkit/status-fetched status)
                                    (df/fonts-fetched fonts)
                                    (features/initialize (:features team))

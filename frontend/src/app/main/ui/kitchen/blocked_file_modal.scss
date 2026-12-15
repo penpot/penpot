@@ -9,6 +9,9 @@
 
 .modal-overlay {
   @extend %modal-overlay-base;
+
+  // The file never loads, so the workspace loader stays: show above it
+  z-index: calc(var(--z-index-loaders) + 1);
 }
 
 .modal-dialog {

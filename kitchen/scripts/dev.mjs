@@ -167,7 +167,8 @@ function startBuilds() {
     },
   );
   if (!options["core-backend"]) {
-    start("backend", "./scripts/start-dev", [], { cwd: wovenBackendDir });
+    // Through bash: the woven copy of the script isn't executable.
+    start("backend", "bash", ["./scripts/start-dev"], { cwd: wovenBackendDir });
   }
 }
 

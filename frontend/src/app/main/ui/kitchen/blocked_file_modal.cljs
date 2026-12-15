@@ -40,7 +40,7 @@
   run here: left out of the build, turned off by the kill switch, or
   unknown to the instance. An editor can remove them from the file,
   which deletes their data, or leave the file as it is. Without `team`
-  (the viewer) it has no action."
+  (a share-link visitor in the viewer) it has no action."
   {::mf/register modal/components
    ::mf/register-as :kitchen-blocked-file}
   ;; The modal wrapper passes the props map without camelCasing its keys,
