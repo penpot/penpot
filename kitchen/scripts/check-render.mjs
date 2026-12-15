@@ -155,7 +155,8 @@ function checkParity(coreRun, wovenRun) {
     if (fs.existsSync(woven)) {
       const a = readPixels(path.join(coreRun, shot));
       const b = readPixels(woven);
-      same = a.width === b.width && a.height === b.height && a.data.equals(b.data);
+      same =
+        a.width === b.width && a.height === b.height && a.data.equals(b.data);
     }
     results.push({ name: `parity: ${shot}`, ok: same });
   }
@@ -208,7 +209,10 @@ if (
   const coreRun = runCases("core", path.join(repoDir, "frontend"));
   // cargo builds the woven renderer apart from core's, as renderer.mjs does
   const wovenRun = runCases("woven", path.join(wovenDir, "frontend"), {
-    CARGO_TARGET_DIR: path.join(repoDir, "tmp/kitchen/renderer-target/frontend"),
+    CARGO_TARGET_DIR: path.join(
+      repoDir,
+      "tmp/kitchen/renderer-target/frontend",
+    ),
   });
   if (coreRun && wovenRun) {
     checkParity(coreRun, wovenRun);

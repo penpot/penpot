@@ -173,7 +173,13 @@ process.on("SIGTERM", () => stop(0));
 
 // The woven renderer's build: the process running, the hash last
 // placed, and whether one was placed at all.
-const rendererBuild = { child: null, running: false, again: false, hash: null, placed: false };
+const rendererBuild = {
+  child: null,
+  running: false,
+  again: false,
+  hash: null,
+  placed: false,
+};
 
 async function buildRenderer() {
   if (rendererBuild.running) {
@@ -197,8 +203,17 @@ async function buildRenderer() {
   if (!builtDir) {
     log("renderer", "build failed: the app keeps the renderer it had");
   } else if (!renderer.hasCoreShared(builtDir)) {
-    log("renderer", "the woven renderer changes the constants it shares with the frontend: experiments may not");
-  } else if (renderer.placeFrontend(builtDir, publicJsDir, `render-wasm.wasm?version=${process.env.VERSION_TAG ?? "develop"}`)) {
+    log(
+      "renderer",
+      "the woven renderer changes the constants it shares with the frontend: experiments may not",
+    );
+  } else if (
+    renderer.placeFrontend(
+      builtDir,
+      publicJsDir,
+      `render-wasm.wasm?version=${process.env.VERSION_TAG ?? "develop"}`,
+    )
+  ) {
     rendererBuild.hash = hash;
     rendererBuild.placed = true;
     log("renderer", "woven renderer in place: reload the page");

@@ -174,15 +174,25 @@ function buildWovenRenderer(target) {
     process.exit(1);
   }
   if (!renderer.hasCoreShared(builtDir)) {
-    log("the woven renderer changes the constants it shares with the frontend: experiments may not");
+    log(
+      "the woven renderer changes the constants it shares with the frontend: experiments may not",
+    );
     process.exit(1);
   }
   return builtDir;
 }
 
 const wovenRust = renderer.hasRust(outDir);
-const renderDir = wovenRust ? buildWovenRenderer("frontend") : getCoreRenderDir();
-if (!renderer.placeFrontend(renderDir, path.join(publicDir, "js", versionTag), "render-wasm.wasm")) {
+const renderDir = wovenRust
+  ? buildWovenRenderer("frontend")
+  : getCoreRenderDir();
+if (
+  !renderer.placeFrontend(
+    renderDir,
+    path.join(publicDir, "js", versionTag),
+    "render-wasm.wasm",
+  )
+) {
   log("failed: placing the renderer");
   process.exit(1);
 }
@@ -245,10 +255,15 @@ if (options.backend) {
   const classesDir = path.join(backendDir, "target/classes");
   removeOwnFolder(path.join(backendDir, "target"));
   fs.mkdirSync(classesDir, { recursive: true });
-  fs.writeFileSync(path.join(classesDir, "version.txt"), `${options.version}\n`);
+  fs.writeFileSync(
+    path.join(classesDir, "version.txt"),
+    `${options.version}\n`,
+  );
   run("clojure", ["-T:build", "jar"], {
     cwd: backendDir,
     env: { JAVA_TOOL_OPTIONS: `-Xmx${options["max-heap"]}` },
   });
-  log(`backend jar in ${path.relative(repoDir, path.join(backendDir, "target/penpot.jar"))}`);
+  log(
+    `backend jar in ${path.relative(repoDir, path.join(backendDir, "target/penpot.jar"))}`,
+  );
 }
