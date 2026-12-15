@@ -52,9 +52,10 @@
         viewed    (or (:viewed diff-st) #{})
         active    (:filter mode)
 
-        model     (mf/with-memo [diff active excluded data]
+        model     (mf/with-memo [diff active excluded viewed data]
                     (brc/change-model diff {:filter active
                                             :excluded excluded
+                                            :viewed viewed
                                             :pages-index (:pages-index data)
                                             :pages (:pages data)}))
         conflicts (mf/with-memo [attempt diff-st branch resolutions]

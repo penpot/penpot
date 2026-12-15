@@ -58,6 +58,17 @@
   gap: var(--sp-xs);
 }
 
+.filter-empty {
+  display: flex;
+  flex-direction: column;
+  padding-block: var(--sp-xxl);
+}
+
+.show-all {
+  align-self: center;
+  margin-block-start: var(--sp-l);
+}
+
 .rows {
   display: flex;
   flex-direction: column;

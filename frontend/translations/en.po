@@ -12762,8 +12762,37 @@ msgstr "In main"
 msgid "workspace.compare.empty-main"
 msgstr "main has no changes this branch is missing"
 
-msgid "workspace.compare.filter.layers"
-msgstr "Layers"
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.added"
+msgstr "Added"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.conflicts"
+msgstr "Conflicts"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.deleted"
+msgstr "Deleted"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.empty"
+msgstr "No change matches this filter"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.empty-not-viewed"
+msgstr "Every change is viewed"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.modified"
+msgstr "Modified"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.not-viewed"
+msgstr "Not viewed"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.show-all"
+msgstr "Show all changes"
 
 #: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.layer.comments"

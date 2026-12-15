@@ -276,18 +276,42 @@
           "the conflict first; the path goes under the icon deleted with it")
     (t/is (= [:path] (map :id (get cascades (dwcp/item-key (change :icon :deleted))))))
     (t/is (= 1 decisions))
-    (t/is (= {:all 4 :layers 3 :library 1 :left-out 0} counts))
+    (t/is (= {:all 4 :added 0 :modified 2 :deleted 1 :conflict 1 :not-viewed 4 :left-out 0}
+             counts)
+          "the folded path counts with its container")
     (t/is (= 3 kept) "a conflict is decided, not selected")
     (t/is (= 0 left-out))))
 
-(t/deftest the-filters-keep-layers-library-or-what-is-left-out
-  (t/is (= ["clash" "title" "icon"] (map :label (:rows (model {:filter :layers})))))
-  (t/is (= ["Red"] (map :label (:rows (model {:filter :library})))))
+(t/deftest the-filters-keep-a-status-what-is-not-viewed-or-what-is-left-out
+  (t/is (= ["title" "Red"] (map :label (:rows (model {:filter :modified})))))
+  (t/is (= ["icon"] (map :label (:rows (model {:filter :deleted}))))
+        "the path folded under the icon goes with it")
+  (t/is (= ["clash"] (map :label (:rows (model {:filter :conflict})))))
+  (t/is (= [] (:rows (model {:filter :added}))))
+  (let [seen (model {:filter :not-viewed
+                     :viewed #{(dwcp/item-key (change :title :modified))}})]
+    (t/is (= ["clash" "icon" "Red"] (map :label (:rows seen))))
+    (t/is (= 3 (get-in seen [:counts :not-viewed]))))
   (let [out (model {:filter :left-out :excluded #{(:key red)}})]
     (t/is (= ["Red"] (map :label (:rows out))))
     (t/is (= 1 (:left-out out)))
     (t/is (= 2 (:kept out)))
     (t/is (= 4 (get-in out [:counts :all])) "a filter changes what shows, not what there is")))
+
+(t/deftest without-a-filter-the-list-keeps-everything
+  (t/is (= ["clash" "title" "icon" "Red"]
+           (map :label (:rows (brc/change-model diff {:pages-index {} :pages []}))))))
+
+(t/deftest a-chip-shows-only-when-it-tells-the-changes-apart
+  (let [counts {:all 4 :added 0 :modified 2 :deleted 1 :conflict 1 :not-viewed 4 :left-out 0}]
+    (t/is (= [:all :modified :deleted :conflict] (brc/shown-filters counts :all))
+          "none keeps nothing, none keeps everything"))
+  (t/is (= [] (brc/shown-filters {:all 12 :modified 12 :not-viewed 12} :all))
+        "with every change alike there are no chips at all")
+  (t/is (= [:all :not-viewed] (brc/shown-filters {:all 12 :modified 12 :not-viewed 0} :not-viewed))
+        "the chip in use stays, even once it keeps nothing")
+  (t/is (= [:all :not-viewed] (brc/shown-filters {:all 12 :modified 12 :not-viewed 11} :all))
+        "the first change viewed brings the chips"))
 
 (t/deftest a-row-takes-its-folded-layers-along
   (let [icon (change :icon :deleted)]

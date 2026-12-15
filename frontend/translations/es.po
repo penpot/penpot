@@ -12913,8 +12913,37 @@ msgstr "En main"
 msgid "workspace.compare.empty-main"
 msgstr "main no tiene cambios que le falten a esta rama"
 
-msgid "workspace.compare.filter.layers"
-msgstr "Capas"
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.added"
+msgstr "Añadidos"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.conflicts"
+msgstr "Conflictos"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.deleted"
+msgstr "Eliminados"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.empty"
+msgstr "Ningún cambio coincide con este filtro"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.empty-not-viewed"
+msgstr "Todos los cambios están vistos"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.modified"
+msgstr "Modificados"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.not-viewed"
+msgstr "No vistos"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.show-all"
+msgstr "Ver todos los cambios"
 
 #: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.layer.comments"

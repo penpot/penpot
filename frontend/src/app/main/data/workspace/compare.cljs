@@ -33,7 +33,7 @@
      :preview   the side (`:source`, `:branch`) of that property the canvas
                 tries out while the pointer is on its option
      :peek      true while the canvas shows main in place of the branch
-     :filter    :all | :layers | :library | :left-out
+     :filter    the filter of the list, one of `filters`
      :collapsed the ids of the groups folded in the list
      :counts    how many changes each direction lists, once it loaded
      :other-changes the changes of the direction the diff does not list,
@@ -74,7 +74,7 @@
   #{:linked :aligned})
 
 (def filters
-  #{:all :layers :library :left-out})
+  #{:all :added :modified :deleted :conflict :not-viewed :left-out})
 
 (def ^:private side-mode-storage-key
   ::side-mode)

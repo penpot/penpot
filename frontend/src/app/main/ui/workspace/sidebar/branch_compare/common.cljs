@@ -266,10 +266,9 @@
   #{:page :page-order})
 
 (defn scope
-  "Where a diff entry belongs, as the filters of the list tell them
-  apart: `:layers` for what lives on a page (layers, and the pages
-  themselves), `:library` for what the whole file shares (components,
-  colours, typographies, tokens, file options)."
+  "Where a diff entry belongs: `:layers` for what lives on a page
+  (layers, and the pages themselves), `:library` for what the whole file
+  shares (components, colours, typographies, tokens, file options)."
   [item]
   (if (or (some? (:page-id item)) (contains? page-kinds (:kind item)))
     :layers
@@ -560,18 +559,39 @@
   [item inner]
   (into #{(:key item)} (map :key) inner))
 
+(def filter-order
+  "The filters of the list of a comparison, in the order their chips
+  show: everything, a status of the change, the changes not viewed yet
+  and the ones left out of the merge."
+  [:all :added :modified :deleted :conflict :not-viewed :left-out])
+
+(defn shown-filters
+  "The filters whose chips the list shows, from the `counts` of a
+  `change-model` and the filter `active`: `:all` and then the ones that
+  keep some of the changes but not all of them, with `active` whatever
+  it keeps. Empty when no filter tells the changes apart."
+  [counts active]
+  (let [total  (:all counts)
+        useful (fn [id]
+                 (let [n (get counts id 0)]
+                   (or (= id active) (and (pos? n) (< n total)))))
+        shown  (filterv useful (rest filter-order))]
+    (if (seq shown)
+      (into [:all] shown)
+      [])))
+
 (defn change-model
   "What the list of a comparison shows, from its `diff` and the open
-  file (`pages-index`, `pages`), with the filter in use (`:filter`) and
-  the per-change selection `excluded` applied:
+  file (`pages-index`, `pages`), with the filter in use (`:filter`, one
+  of `filter-order`; nil keeps everything), the review marks `viewed`
+  and the per-change selection `excluded` applied:
 
     `:items`     every change and conflict of the diff;
     `:cascades`  the entries folded under another one (`fold-cascades`);
     `:listed`    the entries the list shows, the folded ones left out;
     `:counted`   the listed ones that count as changes: a copy the copy
                  rule settled is shown, never counted;
-    `:counts`    how many each filter keeps (`:all`, `:layers`,
-                 `:library`, `:left-out`);
+    `:counts`    how many each filter of `filter-order` keeps;
     `:conflicts` the conflicts the filter keeps;
     `:groups`    the clean changes it keeps, by place (`group-by-place`);
     `:rows`      the entries it keeps, in the order the list shows them;
@@ -579,19 +599,23 @@
     `:kept`      how many clean changes travel, and `:left-out` how many
                  stay: a folded layer goes with its container, so both
                  count the rows the list shows."
-  [diff {:keys [excluded pages-index pages] active-filter :filter}]
+  [diff {:keys [excluded viewed pages-index pages] active-filter :filter}]
   (let [items      (into (vec (:changes diff)) (:conflicts diff))
         excluded   (or excluded #{})
+        viewed     (or viewed #{})
         cascades   (fold-cascades items)
         folded     (into #{} (comp (mapcat val) (map dwcp/item-key)) cascades)
         listed     (filterv #(not (contains? folded (dwcp/item-key %))) items)
         left-out?  #(and (selectable-item? %) (contains? excluded (:key %)))
+        ;; a copy the copy rule settled is no change to review
+        unviewed?  #(and (not (bm/settled? %))
+                         (not (contains? viewed (dwcp/item-key %))))
         visible    (filterv (fn [item]
                               (case active-filter
-                                :left-out (left-out? item)
-                                :layers   (= :layers (scope item))
-                                :library  (= :library (scope item))
-                                true))
+                                (nil :all)  true
+                                :left-out   (left-out? item)
+                                :not-viewed (unviewed? item)
+                                (= active-filter (:status item))))
                             listed)
         conflicts  (filterv conflict? visible)
         groups     (group-by-place (filterv (complement conflict?) visible) pages-index pages)
@@ -602,10 +626,13 @@
      :cascades  cascades
      :listed    listed
      :counted   counted
-     :counts    {:all      (count counted)
-                 :layers   (count (filter #(= :layers (scope %)) counted))
-                 :library  (count (filter #(= :library (scope %)) counted))
-                 :left-out left-out}
+     :counts    {:all        (count counted)
+                 :added      (count (filter #(= :added (:status %)) counted))
+                 :modified   (count (filter #(= :modified (:status %)) counted))
+                 :deleted    (count (filter #(= :deleted (:status %)) counted))
+                 :conflict   (count (filter conflict? counted))
+                 :not-viewed (count (filter unviewed? counted))
+                 :left-out   left-out}
      :conflicts conflicts
      :groups    groups
      :rows      (into conflicts
