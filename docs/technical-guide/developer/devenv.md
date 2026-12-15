@@ -363,6 +363,10 @@ current window.
 
 For more info: https://tmuxcheatsheet.com/
 
+The container's `~/.tmux.conf` is replaced at every start. Personal tmux
+settings, such as `set -g mouse on`, go in `~/.tmux.conf.local` inside the
+container: it lives in the workspace's home volume and is loaded last.
+
 It may take a minute or so, but once all of the services have started, you can
 connect to penpot by browsing to https://localhost:3449 .
 
