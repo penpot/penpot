@@ -358,6 +358,20 @@
       (with-redefs [mbus/pub! (fn [& _] (throw ::unexpected-publish))]
         (t/is (nil? (ws/close-file-subscription th/*system* wsp (:id file))))))))
 
+(t/deftest unsubscribe-file-sends-nothing-to-the-client
+  ;; The connection loop sends any map a handler returns to the client.
+  ;; The connection state holds channels, which can't be encoded: sending
+  ;; it ended the loop.
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        conn    (-> (open-registered-connection (:id profile))
+                    (subscribe :subscribe-file {:file-id (:id file)}))
+        reply   ((get-method ws/handle-message :unsubscribe-file)
+                 th/*system* (:wsp conn) {:file-id (:id file)})]
+    (t/is (nil? (subscribed-file conn)))
+    (t/is (not (map? reply)))))
+
 (t/deftest revoked-member-stops-receiving-file-changes
   (let [owner   (th/create-profile* 1 {:is-active true})
         editor  (th/create-profile* 2 {:is-active true})

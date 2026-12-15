@@ -216,7 +216,9 @@
   channel returns nil) and removes the subscription from the bus.
 
   Does nothing when the connection is subscribed to a different file,
-  so it is safe to call for a subscription that is already gone."
+  so it is safe to call for a subscription that is already gone. Returns
+  nil: `:unsubscribe-file` returns it, and the connection sends any map
+  a handler returns to the client."
   [{:keys [::mbus/msgbus]} {:keys [::ws/state ::session-id ::profile-id]} file-id]
   (let [subs (::file-subscription @state)]
     (when (= (:file-id subs) file-id)
@@ -229,7 +231,8 @@
       (let [ch (:channel subs)]
         (sp/close! ch)
         (mbus/purge! msgbus [ch])
-        (swap! state dissoc ::file-subscription)))))
+        (swap! state dissoc ::file-subscription)
+        nil))))
 
 (defn close-team-subscription
   "Tears down the team subscription held by the connection `wsp`, if it
@@ -239,14 +242,16 @@
   organization traffic reaches this connection.
 
   Does nothing when the connection is subscribed to a different team,
-  so it is safe to call for a subscription that is already gone."
+  so it is safe to call for a subscription that is already gone. Returns
+  nil, as `close-file-subscription` does."
   [{:keys [::mbus/msgbus]} {:keys [::ws/state]} team-id]
   (let [subs (::team-subscription @state)]
     (when (= (:team-id subs) team-id)
       (let [ch (:channel subs)]
         (sp/close! ch)
         (mbus/purge! msgbus [ch])
-        (swap! state dissoc ::team-subscription)))))
+        (swap! state dissoc ::team-subscription)
+        nil))))
 
 
 (defn- start-relay
