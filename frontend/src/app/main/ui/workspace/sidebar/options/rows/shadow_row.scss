@@ -83,25 +83,6 @@
   grid-template-columns: subgrid;
 }
 
-.shadow-advanced-offset-x,
-.shadow-advanced-blur,
-.shadow-advanced-spread,
-.shadow-advanced-offset-y {
-  // TODO remove this input by changing the input to DS component
-  @extend %input-element;
-  @include t.use-typography("body-small");
-
-  .shadow-advanced-label {
-    @include text-ellipsis;
-
-    padding-inline-start: var(--sp-s);
-    flex-shrink: 0;
-    inline-size: auto;
-    max-inline-size: calc(100% - #{px2rem(36)});
-    line-height: $sz-32;
-  }
-}
-
 .shadow-advanced-offset-x {
   grid-column: span 2;
 }

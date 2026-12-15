@@ -1726,6 +1726,63 @@ test.describe("Shadow type select", () => {
   });
 });
 
+test.describe("Shadow advanced options controls", () => {
+  test("Shows the shadow offset, blur and spread inputs", async ({ page }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(/get\-file\?/, "workspace/get-file-not-empty.json");
+    await workspace.mockRPC(
+      "update-file?id=*",
+      "workspace/update-file-empty.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "6191cd35-bb1f-81f7-8004-7cc63d087374",
+      pageId: "6191cd35-bb1f-81f7-8004-7cc63d087375",
+    });
+    await workspace.clickLeafLayer("Rectangle");
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Add shadow" })
+      .click();
+    await workspace.rightSidebar
+      .getByRole("button", { name: "open more options" })
+      .click();
+
+    // Offset X, blur, spread, offset Y, then the color row inputs.
+    const inputs = workspace.rightSidebar.locator(
+      "[class*='shadow-advanced'] input",
+    );
+    const blur = inputs.nth(1);
+    await expect(blur).toBeVisible();
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const typeBox = await workspace.rightSidebar
+      .getByText("Drop shadow", { exact: true })
+      .boundingBox();
+    // The shadow row and its advanced options.
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(typeBox.y) - 16,
+      width: Math.ceil(sidebarBox.width),
+      height: 140,
+    };
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await blur.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await blur.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await blur.fill("12");
+    await blur.press("Enter");
+    await page.mouse.move(0, 0);
+    await expect(blur).toHaveValue("12");
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+  });
+});
+
 test.describe("Color mode select", () => {
   test("Shows the color mode select closed, open and changed", async ({
     page,
