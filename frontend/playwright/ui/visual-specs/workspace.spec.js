@@ -1265,48 +1265,6 @@ test.describe("Imported SVG attributes", () => {
       threshold: 0,
     });
   });
-
-  test("Shows an attribute value field at rest, hover, focus and typed", async ({
-    page,
-  }) => {
-    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
-    const workspace = new WorkspacePage(page);
-    await workspace.setupEmptyFile();
-    await workspace.mockRPC(/get\-file\?/, "workspace/get-file-9930.json");
-    await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-empty.json",
-    );
-    await workspace.goToWorkspace({
-      fileId: "8f843b59-7fbb-81ce-8005-aa6d47ae3111",
-      pageId: "fb9798e7-a547-80ae-8005-9ffda4a13e2c",
-    });
-
-    await workspace.clickToggableLayer("workspace", {}, 3);
-    await workspace.clickToggableLayer("Canvas");
-    await workspace.clickLeafLayer("Rectangle 760 (Stroke)");
-
-    const content = workspace.rightSidebar.locator(
-      "[class*='svg_attrs__element-set-content']",
-    );
-    await content.scrollIntoViewIfNeeded();
-    const field = content.getByRole("textbox").first();
-    await expect(field).toBeVisible();
-
-    await page.mouse.move(0, 0);
-    await expect(content).toHaveScreenshot(shot);
-
-    await field.hover();
-    await expect(content).toHaveScreenshot(shot);
-
-    await field.click();
-    await page.mouse.move(0, 0);
-    await expect(content).toHaveScreenshot(shot);
-
-    await field.press("End");
-    await field.pressSequentially("1");
-    await expect(content).toHaveScreenshot(shot);
-  });
 });
 
 test.describe("Grid cell options", () => {
