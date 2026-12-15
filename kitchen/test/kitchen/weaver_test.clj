@@ -419,6 +419,10 @@
     (t/is (str/includes? (text-of result "render-wasm/src/exp/mod.rs") "pub(crate) mod z_order;\n"))
     (t/is (some? (text-of result "render-wasm/src/exp/z_order/mod.rs")))))
 
+(t/deftest the-rust-modules-are-declared-as-rustfmt-sorts-them
+  (t/is (str/includes? (rust/generate-mod ["z-order" "mask-modes"])
+                       "pub(crate) mod mask_modes;\npub(crate) mod z_order;\n")))
+
 (t/deftest weave-gives-each-installed-experiment-its-index
   (let [result (weaver/weave h/core-files [(h/hello-kitchen) (rust-experiment "z-order")])]
     (t/is (str/includes? (text-of result "render-wasm/src/kitchen/installed.rs")

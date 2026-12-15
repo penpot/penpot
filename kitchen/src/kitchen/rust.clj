@@ -171,11 +171,12 @@
        "}\n"))
 
 (defn generate-mod
-  "Declares the Rust modules of the experiments `ids`, and Kitchen's
-  export that clears a shape's experiment data."
+  "Declares the Rust modules of the experiments `ids`, sorted as
+  rustfmt keeps them, and Kitchen's export that clears a shape's
+  experiment data."
   [ids]
   (str header
-       (str/join (map #(str "pub(crate) mod " (get-module-name %) ";\n") ids))
+       (str/join (map #(str "pub(crate) mod " % ";\n") (sort (map get-module-name ids))))
        clear-shape))
 
 (defn generate-installed
