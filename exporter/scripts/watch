@@ -4,4 +4,17 @@ TARGET=${1:-app};
 
 set -ex
 
+# The heap limit of the shadow-cljs JVM, when PENPOT_DEVENV_EXPORTER_HEAP sets
+# one, goes before the caller's JAVA_OPTS, so an -Xmx the caller set wins.
+if [ -n "${PENPOT_DEVENV_EXPORTER_HEAP:-}" ]; then
+    export JAVA_OPTS="-Xmx$PENPOT_DEVENV_EXPORTER_HEAP${JAVA_OPTS:+ $JAVA_OPTS}"
+fi
+
+# More options for the shadow-cljs JVM, such as its collector, when
+# PENPOT_DEVENV_EXPORTER_JVM_OPTS sets them. They go before the caller's
+# JAVA_OPTS, which stay last.
+if [ -n "${PENPOT_DEVENV_EXPORTER_JVM_OPTS:-}" ]; then
+    export JAVA_OPTS="$PENPOT_DEVENV_EXPORTER_JVM_OPTS${JAVA_OPTS:+ $JAVA_OPTS}"
+fi
+
 exec pnpm run watch:$TARGET

@@ -2,7 +2,11 @@
 
 EMSDK_QUIET=1 . /opt/emsdk/emsdk_env.sh;
 
-export JAVA_OPTS="-Djava.net.preferIPv4Stack=true"
+# Adds to the caller's JAVA_OPTS: options after this one win.
+case " ${JAVA_OPTS:-} " in
+    *" -Djava.net.preferIPv4Stack=true "*) ;;
+    *) export JAVA_OPTS="-Djava.net.preferIPv4Stack=true${JAVA_OPTS:+ $JAVA_OPTS}" ;;
+esac
 export PATH="/home/penpot/.cargo/bin:/opt/jdk/bin:/opt/gh/bin:/opt/utils/bin:/opt/clojure/bin:/opt/node/bin:/opt/imagick/bin:/opt/cargo/bin:$PATH"
 export CARGO_HOME="/home/penpot/.cargo"
 

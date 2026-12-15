@@ -191,8 +191,17 @@ run_task() {
     echo -e "${BLUE}  cmd: $cmd${NC}"
   fi
 
+  # The heap limit of a test task's JVMs, when PENPOT_DEVENV_TEST_HEAP sets one,
+  # goes before the caller's JAVA_OPTS, so an -Xmx the caller set wins.
+  local heap=""
+  if [[ "$task" == "test" ]]; then
+    heap=${PENPOT_DEVENV_TEST_HEAP:-}
+  fi
+
   local exit_code=0
-  (cd "$PROJECT_ROOT/$module" && eval "$cmd") > "$logfile" 2>&1 || exit_code=$?
+  (cd "$PROJECT_ROOT/$module" &&
+     if [[ -n "$heap" ]]; then export JAVA_OPTS="-Xmx$heap${JAVA_OPTS:+ $JAVA_OPTS}"; fi &&
+     eval "$cmd") > "$logfile" 2>&1 || exit_code=$?
 
   local end_time
   end_time=$(date +%s)

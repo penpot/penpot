@@ -275,16 +275,28 @@ Each workspace can be started and stopped independently; the shutdown rules for 
 
 ### Start-up variables
 
-The start script (`docker/devenv/files/start-workspace.sh`) and the watch
-scripts read these variables. Each has a default in the script that reads
-it, so an unset variable keeps the default start. `./manage.sh run-devenv`
-sets none of them; a launcher that does passes them in the start script's
-environment (`docker exec -e`).
+The start script (`docker/devenv/files/start-workspace.sh`), the watch
+scripts, `backend/scripts/_env` and `scripts/ci` read these variables. An
+unset variable keeps the default start. `./manage.sh run-devenv` sets none
+of them; a launcher that does passes them in the start script's environment
+(`docker exec -e`).
 
 | Variable | Read by | Values | Unset means |
 |---|---|---|---|
 | `PENPOT_DEVENV_SERVICES` | `start-workspace.sh`, `frontend/scripts/watch` | comma list of `frontend`, `storybook`, `exporter`, `backend`, `mcp`, `serena`; empty for no service at all. `storybook` brings `frontend`, whose watch compiles its build | frontend, storybook, exporter and backend, plus mcp and serena in agentic mode |
+| `PENPOT_DEVENV_FRONTEND_HEAP` | `frontend/scripts/watch` | the `-Xmx` of the frontend's shadow-cljs JVM, such as `1152m` | no limit |
+| `PENPOT_DEVENV_EXPORTER_HEAP` | `exporter/scripts/watch` | the `-Xmx` of the exporter's shadow-cljs JVM | no limit |
+| `PENPOT_DEVENV_BACKEND_HEAP` | `backend/scripts/_env` | the `-Xmx` of the backend JVM | no limit |
+| `PENPOT_DEVENV_BACKEND_JVM_OPTS` | `backend/scripts/_env` | more options for the backend JVM, after its own; `_env` sets `JAVA_OPTS` and does not read the one it finds | none |
+| `PENPOT_DEVENV_TEST_HEAP` | `scripts/ci` | the `-Xmx` of the JVMs of a `--test` run | no limit |
 | `PENPOT_DEVENV_WATCH_INSTALL` | `frontend/scripts/watch` | `false` skips the `pnpm install` the watch runs first; then run `./scripts/setup` after a dependency change | the watch installs |
+| `PENPOT_DEVENV_FRONTEND_JVM_OPTS` | `frontend/scripts/watch` | more options for the frontend's shadow-cljs JVM, such as `-XX:+UseShenandoahGC` | none |
+| `PENPOT_DEVENV_EXPORTER_JVM_OPTS` | `exporter/scripts/watch` | more options for the exporter's shadow-cljs JVM | none |
+
+For the frontend's and the exporter's JVMs, a heap limit and the JVM
+options go before `JAVA_OPTS`, so an option in `JAVA_OPTS` wins over
+theirs. The backend's `_env` replaces `JAVA_OPTS`: its own options go
+after the heap limit, and `PENPOT_DEVENV_BACKEND_JVM_OPTS` after both.
 
 The script runs only on an image whose `/home/start-tmux.sh` supports its
 version: `docker inspect -f '{{index .Config.Labels "penpot.devenv.start-version"}}' penpotapp/devenv:latest`
