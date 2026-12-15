@@ -174,7 +174,25 @@
 
     (t/testing "any-layout-descent? true for flex"
       (let [objects {(:id flex-frame) flex-frame (:id child) child}]
-        (t/is (layout/any-layout-descent? objects child))))))
+        (t/is (layout/any-layout-descent? objects child))))
+
+    (t/testing "any-layout-descent-id? by id with flex"
+      (let [objects {(:id flex-frame) flex-frame (:id child) child}]
+        (t/is (layout/any-layout-descent-id? objects (:id child)))))
+
+    (t/testing "any-layout-descent-id? by id with grid"
+      (let [child-g (make-shape :frame-id (:id grid-frame))
+            objects {(:id grid-frame) grid-frame (:id child-g) child-g}]
+        (t/is (layout/any-layout-descent-id? objects (:id child-g)))))
+
+    (t/testing "any-layout-descent-id? false when frame has no layout"
+      (let [frame   (make-frame)
+            child-p (make-shape :frame-id (:id frame))
+            objects {(:id frame) frame (:id child-p) child-p}]
+        (t/is (not (layout/any-layout-descent-id? objects (:id child-p))))))
+
+    (t/testing "any-layout-descent-id? false for a missing id"
+      (t/is (not (layout/any-layout-descent-id? {} (uuid/next)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; inside-layout?

@@ -38,6 +38,7 @@
    [frontend-tests.data.team-test]
    [frontend-tests.data.uploads-test]
    [frontend-tests.data.viewer-test]
+   [frontend-tests.data.workspace-align-test]
    [frontend-tests.data.workspace-board-link-test]
    [frontend-tests.data.workspace-clipboard-copy-test]
    [frontend-tests.data.workspace-clipboard-text-test]
@@ -327,6 +328,7 @@
    'frontend-tests.data.team-test
    'frontend-tests.data.uploads-test
    'frontend-tests.data.viewer-test
+   'frontend-tests.data.workspace-align-test
    'frontend-tests.data.workspace-board-link-test
    'frontend-tests.data.workspace-clipboard-copy-test
    'frontend-tests.data.workspace-clipboard-text-test
