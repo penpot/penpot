@@ -42,7 +42,7 @@
 
 ## Comments, webhooks, and audit
 
-- Comment thread queries join file/project/profile state and exclude deleted files/projects. Unread comment counts depend on `comment_thread_status.modified-at` and profile notification preferences.
+- Comment thread queries join file/project/profile state and exclude deleted files/projects. They aggregate comment counts per thread and retrieve the earliest comment with lateral joins; threads without comments are excluded. Unread counts use `created_at >= coalesce(comment_thread_status.modified_at, comment_thread.created_at)` and the unread list honors profile notification preferences. Index `comment__thread_id__created_at__idx` covers thread lookup and first-comment ordering; large instances can prepare its migration using `operations/2.20.1-comment-thread-created-at-index.md`.
 - Webhook edits are allowed for team editors/admins or the webhook creator. Webhook validation performs a synchronous HEAD request with a short timeout; validation errors are mapped through `app.loggers.webhooks`.
 - Audit events are prepared from RPC metadata, result metadata, params, request context, and selected auth identifiers. Webhook event batching can be controlled through audit/webhook metadata on commands or results.
 - Webhook and audit logging are cross-cutting side effects of product commands; when adding a command, check nearby command metadata and result metadata patterns before inventing a new event shape.
