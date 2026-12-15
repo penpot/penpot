@@ -125,7 +125,7 @@
 .count {
   --count-foreground-color: var(--color-foreground-secondary);
 
-  @include use-typography("code-font");
+  @include use-typography("body-small");
 
   display: inline-flex;
   align-items: center;
@@ -208,7 +208,7 @@
 // a change left out goes nowhere, so its figure does not take the
 // accent of the changes that go in
 .change-count-left-out {
-  @include use-typography("code-font");
+  @include use-typography("body-small");
 
   display: flex;
   align-items: center;

@@ -23,8 +23,8 @@
    [:variant {:optional true} [:maybe [:enum "label" "pill"]]]])
 
 (mf/defc tag*
-  "A short, static status word. The `label` variant is a small code-font
-  tag that names what something is (Board, Verified, Conflict);
+  "A short, static status word. The `label` variant is a small tag in
+  the body font that names what something is (Board, Verified, Conflict);
   the `pill` variant is a rounded word or count that sits at the end of a
   row (Choose, Decided, 3 edits). The tone colours both; `icon` goes
   before the text."

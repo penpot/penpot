@@ -6,14 +6,13 @@
 
 @use "ds/_borders.scss" as *;
 @use "ds/_sizes.scss" as *;
-@use "ds/_utils.scss" as *;
 @use "ds/typography.scss" as *;
 
 .tag {
   --tag-fg-color: var(--color-foreground-secondary);
   --tag-bg-color: var(--color-background-quaternary);
 
-  @include use-typography("code-font");
+  @include use-typography("body-small");
 
   display: inline-flex;
   flex-shrink: 0;
@@ -27,9 +26,6 @@
   border-radius: $br-4;
   background-color: var(--tag-bg-color);
   color: var(--tag-fg-color);
-
-  // TODO: 10px is not a size of the DS typographies.
-  font-size: px2rem(10);
   white-space: nowrap;
 
   &.is-pill {
