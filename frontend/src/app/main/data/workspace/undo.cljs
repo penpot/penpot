@@ -175,14 +175,17 @@
   [operations]
   (every? #(= :set (:type %)) operations))
 
-(defn- split-set-touched
-  "The leading :set-touched operation of `change` (which `pcb/update-shapes`
-   adds to every undo change) or nil, and the rest of its operations."
+(def ^:private copy-state-operation?
+  "Operations that restore the copy state of a shape, which `pcb/update-shapes`
+   adds after the :set operations of every undo change."
+  #(contains? #{:set-touched :set-remote-synced} (:type %)))
+
+(defn- split-copy-state
+  "The operations of `change` that are not copy state ones, and those that are."
   [change]
-  (let [[head & tail :as operations] (:operations change)]
-    (if (= :set-touched (:type head))
-      [head tail]
-      [nil operations])))
+  (let [operations (:operations change)]
+    [(filterv (complement copy-state-operation?) operations)
+     (filterv copy-state-operation? operations)]))
 
 (defn- same-target?
   [a b]
@@ -222,18 +225,22 @@
 
 (defn- merge-undo-change
   "`older` undo change also restoring the attributes only `newer` sets, to
-   their values from before both changes; nil when they cannot be merged."
+   their values from before both changes; nil when they cannot be merged.
+   The copy state of `older`, the oldest, is restored last."
   [older newer]
-  (let [[older-touched older-ops] (split-set-touched older)
-        [newer-touched newer-ops] (split-set-touched newer)]
+  (let [[older-ops older-state] (split-copy-state older)
+        [newer-ops newer-state] (split-copy-state newer)]
     (when (and (same-target? older newer)
-               (= (some? older-touched) (some? newer-touched))
+               ;; only the copy state of the older change is restored
+               (= (empty? older-state) (empty? newer-state))
                (set-operations? older-ops)
                (set-operations? newer-ops)
                (same-flags? older-ops newer-ops))
       (let [older-attrs (into #{} (map :attr) older-ops)]
-        (update older :operations
-                #(into (vec %) (remove (fn [op] (contains? older-attrs (:attr op)))) newer-ops))))))
+        (assoc older :operations
+               (-> older-ops
+                   (into (remove #(contains? older-attrs (:attr %))) newer-ops)
+                   (into older-state)))))))
 
 (defn- merge-transaction-changes
   "`tx` with the new change pair merged into its adjacent ones when all only set
