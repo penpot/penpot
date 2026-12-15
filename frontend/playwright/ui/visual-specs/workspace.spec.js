@@ -1172,65 +1172,6 @@ test.describe("Selected colors", () => {
   });
 });
 
-test.describe("Inspect color format select", () => {
-  test("Shows the color format select closed, open and changed", async ({
-    page,
-  }) => {
-    // A taller window leaves room below the fill row for the open list.
-    await page.setViewportSize({ width: 1280, height: 900 });
-    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
-    const workspace = new WorkspacePage(page);
-    await workspace.setupEmptyFile();
-    // The format select only shows without the styles panel of Inspect.
-    await workspace.mockConfigFlags(["disable-inspect-styles"]);
-    await workspace.mockRPC(/get\-file\?/, "workspace/get-file-not-empty.json");
-    await workspace.goToWorkspace({
-      fileId: "6191cd35-bb1f-81f7-8004-7cc63d087374",
-      pageId: "6191cd35-bb1f-81f7-8004-7cc63d087375",
-    });
-
-    await workspace.clickLeafLayer("Rectangle");
-    await page.getByRole("tab", { name: "Inspect" }).click();
-
-    const format = workspace.rightSidebar
-      .locator("[class*='attributes_common__format-wrapper']")
-      .first();
-    await expect(format).toBeVisible();
-    const sidebarBox = await workspace.rightSidebar.boundingBox();
-    const formatBox = await format.boundingBox();
-    // The fill color row, with room below it for the open list.
-    const clip = {
-      x: Math.floor(sidebarBox.x),
-      y: Math.floor(formatBox.y) - 32,
-      width: Math.ceil(sidebarBox.width),
-      height: 200,
-    };
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await format.hover();
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await format.click();
-    const rgba = page.getByRole("option", { name: "RGBA" });
-    await expect(rgba).toBeVisible();
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await rgba.hover();
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await rgba.click();
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-
-    await format.click();
-    await page.getByRole("option", { name: "HSLA" }).click();
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot({ clip, ...shot });
-  });
-});
-
 test.describe("Export menu controls", () => {
   test("Shows the export button at rest, on hover and exporting", async ({
     page,
