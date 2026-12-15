@@ -16,7 +16,8 @@
 //   them.
 // - All on: weaves every experiment of the registry and runs every
 //   conformance suite the weaver generated
-//   (`common/test/kitchen_conformance/`).
+//   (`common/test/kitchen_conformance/`) and the experiments' own
+//   common tests (`common/test/exp/<id>/`).
 // - Pairs: for each pair `kitchen pairs` prints (experiments that
 //   override the same form, or one that requires the other), weaves
 //   only the pair and what it requires, and runs their suites.
@@ -51,6 +52,7 @@ const kitchenDir = path.join(repoDir, "kitchen");
 const registry = path.resolve(repoDir, options.registry);
 const outDir = path.resolve(repoDir, options.out);
 const suitesFolder = "common/test/kitchen_conformance";
+const testsFolder = "common/test/exp";
 const results = [];
 
 function log(line) {
@@ -103,10 +105,29 @@ function getSuites(out, ids) {
     .map((id) => `kitchen-conformance.${id}-test`);
 }
 
+// The namespaces of the experiments' own tests in the woven tree `out`,
+// those of `ids` or all.
+function getOwnTests(out, ids) {
+  const folder = path.join(out, testsFolder);
+  if (!fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder, { recursive: true })
+    .filter((file) => file.endsWith("_test.cljc"))
+    .filter((file) => {
+      const id = file.split(path.sep)[0].replaceAll("_", "-");
+      return !ids || ids.includes(id);
+    })
+    .map((file) =>
+      `exp.${file.replace(/\.cljc$/, "")}`
+        .replaceAll(path.sep, ".")
+        .replaceAll("_", "-"),
+    );
+}
+
 function runSuites(name, out, ids) {
-  const suites = getSuites(out, ids);
+  const suites = [...getSuites(out, ids), ...getOwnTests(out, ids)];
   if (suites.length === 0) {
-    log(`${name}: no experiment with data, no suite to run`);
+    log(`${name}: no experiment with data or tests, nothing to run`);
     return;
   }
   check(

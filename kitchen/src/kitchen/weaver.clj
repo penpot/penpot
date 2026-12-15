@@ -40,10 +40,11 @@
   (.getBytes text "UTF-8"))
 
 (defn- get-source-prefixes
-  "Returns the folders, one per source root, that may hold the
+  "Returns the folders, one per source and test root, that may hold the
   experiment's namespaces."
   [id]
-  (mapv #(str % "/" (manifest/get-source-dir id)) manifest/source-roots))
+  (mapv #(str % "/" (manifest/get-source-dir id))
+        (concat manifest/source-roots manifest/test-roots)))
 
 (defn- in-module?
   [path]

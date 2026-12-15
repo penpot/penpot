@@ -50,6 +50,12 @@
   experiment's own folders."
   ["frontend/src" "common/src" "backend/src"])
 
+(def test-roots
+  "Test folders of core an experiment adds its own tests to, mirrored by
+  the experiment's own folders. Only common's for now: the JVM runner
+  finds tests by folder, while the ClojureScript runners list theirs."
+  ["common/test"])
+
 (defn get-namespace-paths
   "Returns the source paths, relative to a source root, where the
   namespace `ns-name` can live."

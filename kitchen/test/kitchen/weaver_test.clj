@@ -330,6 +330,20 @@
         result     (weaver/weave h/core-files [experiment])]
     (t/is (some #(str/includes? % "backend/src/exp/other/rpc.clj is outside") (problems-of result "notes")))))
 
+(t/deftest weave-adds-the-experiment-common-tests
+  (let [test-path  "common/test/exp/notes/data_test.cljc"
+        experiment (update (with-data "notes" notes-data) :files merge
+                           (h/text-files {test-path "(ns exp.notes.data-test)\n"}))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (= ["notes"] (:included result)))
+    (t/is (= "(ns exp.notes.data-test)\n" (text-of result test-path)))))
+
+(t/deftest experiment-tests-elsewhere-are-left-out
+  (let [experiment (update (with-data "notes" notes-data) :files merge
+                           (h/text-files {"frontend/test/exp/notes/ui_test.cljs" "(ns exp.notes.ui-test)\n"}))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (some #(str/includes? % "frontend/test/exp/notes/ui_test.cljs is outside") (problems-of result "notes")))))
+
 (t/deftest an-override-of-a-common-function-uses-the-common-runtime
   (let [hash       (:hash (override/inspect h/common-helpers "get-name"))
         experiment {:id "names"
