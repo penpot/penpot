@@ -87,15 +87,26 @@
   [rtx]
   (render/to-full* rtx))
 
-(decl/defcase :large-board/drag
-  (assoc case-opts
-         :description "Drags the whole swatch board, commits the move and draws it through Full."
-         :context :reuse
-         :reset scene/reset)
-  [rtx]
+(def ^:private move-opts
+  (assoc case-opts :context :reuse :reset scene/reset))
+
+(defn- move-board
+  [rtx preview]
   (let [board (snapshot/ref-id (:scene rtx) :board)]
     (-> rtx
         (mod/sequence
-          (mod/drag* board 8 120 80)
+          (preview board 8 120 80)
           mod/commit*)
         render/to-full*)))
+
+(decl/defcase :large-board/drag
+  (assoc move-opts
+         :description "Drags the whole swatch board, commits the move and draws it through Full.")
+  [rtx]
+  (move-board rtx mod/drag*))
+
+(decl/defcase :large-board/move
+  (assoc move-opts
+         :description "Moves the board by sending one translation per preview, then commits.")
+  [rtx]
+  (move-board rtx mod/translate*))
