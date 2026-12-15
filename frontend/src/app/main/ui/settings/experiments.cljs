@@ -8,9 +8,11 @@
   "Kitchen activation panel: the user turns installed experiments on
   or off and picks their variant. Turning one on turns on what it
   requires; one that is incompatible with an experiment the user has
-  on can't be turned on."
+  on can't be turned on, nor one the kill switch turns off, with what
+  requires it."
   (:require-macros [app.main.style :as stl])
   (:require
+   [app.common.data.macros :as dm]
    [app.common.kitchen :as kitchen]
    [app.common.kitchen.installed :as installed]
    [app.main.data.kitchen :as dk]
@@ -24,7 +26,11 @@
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [cuerdas.core :as str]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
+
+(def ^:private ref:disabled
+  (l/derived #(dm/get-in % [:kitchen :status :disabled]) st/state))
 
 (defn- get-names
   [ids]
@@ -34,10 +40,11 @@
 
 (mf/defc experiment*
   {::mf/private true}
-  [{:keys [experiment variant blockers]}]
+  [{:keys [experiment variant blockers turned-off]}]
   (let [id       (:id experiment)
         variants (:variants experiment)
         enabled  (some? variant)
+        off      (seq turned-off)
         blocked  (and (not enabled) (seq blockers))
 
         options
@@ -82,7 +89,13 @@
                    :typography t/body-small
                    :class (stl/css :experiment-note)
                    :data-testid "experiment-blockers"}
-         (tr "settings.experiments.blocked" (get-names blockers))])]
+         (tr "settings.experiments.blocked" (get-names blockers))])
+      (when off
+        [:> text* {:as "p"
+                   :typography t/body-small
+                   :class (stl/css :experiment-note)
+                   :data-testid "experiment-turned-off"}
+         (tr "settings.experiments.turned-off" (get-names turned-off))])]
 
      [:div {:class (stl/css :experiment-controls)}
       (when (> (count variants) 1)
@@ -97,15 +110,17 @@
       [:> switch* {:key (if enabled "on" "off")
                    :aria-label (:name experiment)
                    :default-checked enabled
-                   :disabled (boolean blocked)
+                   :disabled (boolean (or blocked off))
                    :on-change on-toggle}]]]))
 
 (mf/defc experiments-page*
   []
   (let [profile (mf/deref refs/profile)
-        user    (-> profile :props :experiments)
-        active  (mf/with-memo [user]
-                  (kitchen/get-active-experiments installed/experiments {:user user}))]
+        user     (-> profile :props :experiments)
+        disabled (mf/deref ref:disabled)
+        active   (mf/with-memo [user disabled]
+                   (kitchen/get-active-experiments installed/experiments {:user user
+                                                                          :disabled disabled}))]
 
     (mf/with-effect []
       (dom/set-html-title (tr "title.settings.experiments")))
@@ -128,4 +143,5 @@
          [:> experiment* {:key (name (:id experiment))
                           :experiment experiment
                           :variant (get active (:id experiment))
-                          :blockers (kitchen/get-blockers installed/experiments user (:id experiment))}])]]]))
+                          :blockers (kitchen/get-blockers installed/experiments user (:id experiment))
+                          :turned-off (kitchen/get-turned-off installed/experiments disabled (:id experiment))}])]]]))

@@ -133,6 +133,15 @@
            (kitchen/get-active-experiments installed {:user {:two-variants {:variant :second}}
                                                       :file {:required {:two-variants {}}}}))))
 
+(t/deftest get-turned-off-lists-the-experiment-when-disabled
+  (t/is (= [:notes] (kitchen/get-turned-off installed #{:notes} :notes))))
+
+(t/deftest get-turned-off-lists-what-it-requires-when-disabled
+  (t/is (= [:notes] (kitchen/get-turned-off installed #{:notes} :notes-list))))
+
+(t/deftest get-turned-off-is-empty-without-disabled-experiments
+  (t/is (= [] (kitchen/get-turned-off installed #{:rival} :notes-list))))
+
 (t/deftest disable-removes-the-experiment
   (t/is (= {:one-variant {}}
            (kitchen/disable installed {:one-variant {} :two-variants {}} :two-variants))))

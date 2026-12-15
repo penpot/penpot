@@ -142,6 +142,13 @@
                          (any-incompatible? by-id closure [other]))))
           active)))
 
+(defn get-turned-off
+  "Returns the ids, among `id` and what it requires, that the kill switch
+  turns off: those in `disabled`. While any is, `id` can't be on."
+  [installed disabled id]
+  (let [by-id (d/index-by :id installed)]
+    (into [] (filter #(contains? disabled %)) (get-closure by-id id))))
+
 (defn- consistent-closure?
   "True when everything in the closure is installed and nothing in it is
   incompatible with another part of it."

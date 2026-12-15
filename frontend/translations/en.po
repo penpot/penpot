@@ -5222,6 +5222,10 @@ msgid "settings.experiments.requires"
 msgstr "Requires %s"
 
 #: src/app/main/ui/settings/experiments.cljs
+msgid "settings.experiments.turned-off"
+msgstr "Turned off on this Penpot instance: %s"
+
+#: src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.variant"
 msgstr "Variant"
 
