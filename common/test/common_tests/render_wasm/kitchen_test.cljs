@@ -43,7 +43,7 @@
 
 (defn- record-feed
   [calls attr]
-  (fn [value] (swap! calls conj [:feed attr value])))
+  (fn [value shape] (swap! calls conj [:feed attr value (:name shape)])))
 
 (t/deftest a-shape-with-a-fed-attribute-needs-the-tail
   (let [needs? (wkitchen/extend-needs-shape-tail (constantly false) [[:exp.one/a identity]])]
@@ -60,17 +60,17 @@
                                                 [[:exp.one/a (record-feed calls :a)]
                                                  [:exp.one/b (record-feed calls :b)]])]
     (with-redefs [wasm/internal-module (create-module calls)]
-      (write {:exp.one/a 1})
-      (t/is (= [[:core {:exp.one/a 1}] [:clear] [:feed :a 1]] @calls)))))
+      (write {:name "r" :exp.one/a 1})
+      (t/is (= [[:core {:name "r" :exp.one/a 1}] [:clear] [:feed :a 1 "r"]] @calls)))))
 
 (t/deftest a-changed-fed-attribute-goes-to-its-feed
   (let [calls (atom [])
         set-attr (wkitchen/extend-set-wasm-attr (fn [_ attr] [attr])
                                                 [[:exp.one/a (record-feed calls :a)]])]
     (with-redefs [wasm/context-initialized? true]
-      (t/is (nil? (set-attr {:exp.one/a 2} :exp.one/a)))
-      (t/is (nil? (set-attr {} :exp.one/a)))
-      (t/is (= [[:feed :a 2] [:feed :a nil]] @calls))
+      (t/is (nil? (set-attr {:name "r" :exp.one/a 2} :exp.one/a)))
+      (t/is (nil? (set-attr {:name "r"} :exp.one/a)))
+      (t/is (= [[:feed :a 2 "r"] [:feed :a nil "r"]] @calls))
       (t/is (= [:name] (set-attr {} :name))))))
 
 (t/deftest a-renderer-not-ready-gets-no-feed

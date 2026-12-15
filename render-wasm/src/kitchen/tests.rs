@@ -1,18 +1,4 @@
-use std::sync::{Mutex, MutexGuard};
-
 use super::*;
-
-/// The active set is global: tests that change it take turns.
-static LOCK: Mutex<()> = Mutex::new(());
-
-fn with_active(active: &[u32]) -> MutexGuard<'static, ()> {
-    let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    set_active(active.iter().fold(0, |bits, index| bits | (1 << index)));
-    for index in 0..MAX_EXPERIMENTS {
-        set_variant(index, 0);
-    }
-    guard
-}
 
 // ---- A free function with two versions, at registry indexes 3 and 7
 

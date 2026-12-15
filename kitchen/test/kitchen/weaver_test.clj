@@ -512,7 +512,7 @@
                   files))})
 
 (def ^:private feed-files
-  {"common/src/exp/skew/wasm.cljs" "(ns exp.skew.wasm)\n\n(defn feed-skew [value] value)\n"
+  {"common/src/exp/skew/wasm.cljs" "(ns exp.skew.wasm)\n\n(defn feed-skew [value _shape] value)\n"
    "render-wasm/src/exp/skew/mod.rs" "#[no_mangle]\npub extern \"C\" fn exp_skew_set_skew(x: f32) {}\n"})
 
 (t/deftest weave-lists-the-feeds

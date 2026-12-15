@@ -34,6 +34,7 @@
    [kitchen.override :as override]
    [kitchen.registry :as registry]
    [kitchen.repository :as repository]
+   [kitchen.rust :as rust]
    [kitchen.source :as source]
    [kitchen.tree :as tree]
    [kitchen.weaver :as weaver])
@@ -213,21 +214,44 @@
                              file))]
       (override/inspect (slurp file) var-name))))
 
+(defn- get-rust-hash
+  "Returns `{:hash}` or `{:problem}` for the renderer item `target`."
+  [core target]
+  (let [file (io/file core rust/src-root (:file (rust/parse-target target)))]
+    (if (.isFile file)
+      (get (rust/get-hashes {(:file (rust/parse-target target)) (slurp file)} [target]) target)
+      {:problem (str (.getPath file) " doesn't exist")})))
+
+(defn- run-rust-hash
+  [core target]
+  (let [{:keys [hash problem]} (get-rust-hash core target)]
+    (if (some? problem)
+      (println "#" target problem)
+      (println (str "  - target: " target "\n"
+                    "    with: crate::exp::<id>::" (last (str/split target #"::")) "\n"
+                    "    hash: \"" hash "\"")))))
+
+(defn- run-clojure-hash
+  [core target]
+  (let [{:keys [kind hash]} (get-target-hash core target)]
+    (cond
+      (nil? hash)
+      (println "#" target "is not defined in core")
+
+      (nil? kind)
+      (println "#" target "is not a defn, defn- or mf/defc")
+
+      :else
+      (println (str "  - target: " target "\n"
+                    "    with: exp.<id>.<module>/" (:name (manifest/parse-qualified-name target)) "\n"
+                    "    hash: \"" hash "\"")))))
+
 (defn- run-hash
   [{:keys [core]} targets]
   (doseq [target targets]
-    (let [{:keys [kind hash]} (get-target-hash core target)]
-      (cond
-        (nil? hash)
-        (println "#" target "is not defined in core")
-
-        (nil? kind)
-        (println "#" target "is not a defn, defn- or mf/defc")
-
-        :else
-        (println (str "  - target: " target "\n"
-                      "    with: exp.<id>.<module>/" (:name (manifest/parse-qualified-name target)) "\n"
-                      "    hash: \"" hash "\""))))))
+    (if (rust/parse-target target)
+      (run-rust-hash core target)
+      (run-clojure-hash core target))))
 
 (defn- run-pairs
   "Prints the pairs of the registry's experiments whose conformance

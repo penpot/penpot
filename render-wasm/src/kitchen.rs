@@ -177,5 +177,25 @@ impl PartialEq for Extension {
     }
 }
 
+/// The active set is global: tests that change it, the experiments'
+/// own included, take turns.
+#[cfg(test)]
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// For tests: makes the experiments at the registry indexes `active`
+/// the active set, each with its first variant, until the returned
+/// guard drops. Tests that hold it take turns.
+#[cfg(test)]
+pub fn with_active(active: &[u32]) -> std::sync::MutexGuard<'static, ()> {
+    let guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    set_active(active.iter().fold(0, |bits, index| bits | (1 << index)));
+    for index in 0..MAX_EXPERIMENTS {
+        set_variant(index, 0);
+    }
+    guard
+}
+
 #[cfg(test)]
 mod tests;

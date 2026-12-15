@@ -15,8 +15,10 @@
   here only when an experiment feeds attributes, so core's uploads stay
   as they are otherwise.
 
-  A feed is a function of the attribute's value that sends it to the
-  current shape in the renderer, and removes it when the value is nil.
+  A feed is a function of the attribute's value and the shape that
+  sends it to the current shape in the renderer, and removes it when
+  the value is nil. The shape gives what else the renderer needs with
+  it, such as the transform the value applies to.
   It runs whether or not its experiment is active: the data sits unused
   in the renderer until it is."
   (:require
@@ -67,7 +69,7 @@
   (doseq [[attr feed] feeds
           :let [value (get shape attr)]
           :when (some? value)]
-    (feed value)))
+    (feed value shape)))
 
 (defn extend-needs-shape-tail
   "Extends core's `needs-shape-tail?`: a shape with an attribute an
@@ -103,6 +105,6 @@
      (fn [shape attr]
        (if-let [feed (get feeds attr)]
          (do (when (and (wasm/live?) (not @wasm/reloading?))
-               (feed (get shape attr)))
+               (feed (get shape attr) shape))
              nil)
          (core shape attr))))))
