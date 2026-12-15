@@ -2595,7 +2595,7 @@
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
 
-(defmethod migrate-data "0041-convert-swap-slots-to-swap-groups"
+(defmethod migrate-data "0042-convert-swap-slots-to-swap-groups"
   [data _]
   (some-> cfeat/*new* (swap! conj "components/swap-group"))
   (let [libraries (if (:libs data)
@@ -2603,7 +2603,7 @@
                     {})]
     (cfcp/convert-swap-slots data libraries)))
 
-(defmethod migrate-data "0042-recompute-text-overrides"
+(defmethod migrate-data "0043-recompute-text-overrides"
   [data _]
   (some-> cfeat/*new* (swap! conj "components/text-overrides"))
   (let [libraries (if (:libs data)
@@ -2611,7 +2611,7 @@
                     {})]
     (cfcp/convert-text-overrides data libraries)))
 
-(defmethod migrate-data "0043-recompute-content-group-alone"
+(defmethod migrate-data "0044-recompute-content-group-alone"
   [data _]
   ;; copy texts that older files mark with `:content-group` alone, which
   ;; 0042 left; it converts nothing else again
@@ -2620,7 +2620,7 @@
                     {})]
     (cfcp/convert-text-overrides data libraries)))
 
-(defmethod migrate-data "0044-repair-svg-attr-maps"
+(defmethod migrate-data "0045-repair-svg-attr-maps"
   ;; Some imported files hold an svg attribute other than `:style` as a map
   ;; an old reader split out of its text, as `{:url(#filter_2) nil}` for
   ;; `filter: url(#filter_2)`, which the attribute schema, taking only
@@ -2755,7 +2755,7 @@
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"
          "0041-reset-out-of-range-geometry"
-         "0041-convert-swap-slots-to-swap-groups"
-         "0042-recompute-text-overrides"
-         "0043-recompute-content-group-alone"
-         "0044-repair-svg-attr-maps"]))
+         "0042-convert-swap-slots-to-swap-groups"
+         "0043-recompute-text-overrides"
+         "0044-recompute-content-group-alone"
+         "0045-repair-svg-attr-maps"]))
