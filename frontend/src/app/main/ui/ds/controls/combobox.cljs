@@ -181,7 +181,7 @@
 
         on-input-key-down
         (mf/use-fn
-         (mf/deps is-open focused-id disabled select-only)
+         (mf/deps is-open focused-id disabled select-only strict)
          (fn [event]
            (dom/stop-propagation event)
            (when-not disabled
@@ -216,6 +216,12 @@
                                      0
                                      (mod (+ index 1) len))]
                      (handle-focus-change options focused-id* new-index nodes))
+
+                   ;; In strict mode, Enter with no focused option only
+                   ;; drops the search: the text is not a value.
+                   (and strict (kbd/enter? event) (nil? focused-id))
+                   (do (reset! is-open* false)
+                       (dom/blur! (mf/ref-val input-ref)))
 
                    (kbd/enter? event)
                    (let [focused-option (d/seek #(= focused-id (get % :id)) options)]
@@ -296,6 +302,15 @@
         (when-let [value (mf/ref-val value-ref)]
           (mf/set-ref-val! value-ref nil)
           (on-change value))))
+
+    ;; Every way of closing the list in strict mode (option, toggle,
+    ;; Escape, outside click) drops the search, so the list opens again
+    ;; unfiltered with the selected option in the input.
+    (mf/with-effect [is-open strict]
+      (when (and strict (not is-open))
+        (reset! query* nil)
+        (reset! filter-id* "")
+        (reset! focused-id* nil)))
 
     (mf/with-effect [is-open]
       (when is-open

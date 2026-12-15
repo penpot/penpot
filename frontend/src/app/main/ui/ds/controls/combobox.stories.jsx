@@ -152,6 +152,29 @@ export const Strict = {
       expect(input).toHaveValue("Wednesday");
       expect(strictChanges).toEqual(["Wednesday"]);
     });
+
+    await step("Enter with no focused option keeps the value", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "Fri");
+      await userEvent.keyboard("{Enter}");
+
+      expect(input).toHaveValue("Wednesday");
+      expect(strictChanges).toEqual(["Wednesday"]);
+    });
+
+    await step("Closing with the toggle drops the search", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "Fri");
+      await userEvent.click(canvas.getByTestId("combobox-open-button"));
+
+      expect(input).toHaveValue("Wednesday");
+
+      await userEvent.click(input);
+      const options = await canvas.findAllByTestId("dropdown-option");
+      expect(options).toHaveLength(8);
+    });
   },
 };
 
