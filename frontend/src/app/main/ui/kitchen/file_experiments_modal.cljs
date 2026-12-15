@@ -20,15 +20,9 @@
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
-(defn- get-name
-  "The experiment's name when this build has it, else its id."
-  [id]
-  (or (:name (kitchen/get-experiment installed/experiments id))
-      (name id)))
-
 (defn- get-names
   [ids]
-  (str/join ", " (map get-name (sort ids))))
+  (str/join ", " (map dkit/get-experiment-name (sort ids))))
 
 (defn- state-label
   [state]
@@ -124,7 +118,7 @@
             [:li {:key (name id) :class (stl/css :experiment)}
              [:div {:class (stl/css :experiment-info)}
               [:> text* {:as "span" :typography t/body-medium :class (stl/css :experiment-name)}
-               (get-name id)]
+               (dkit/get-experiment-name id)]
               [:> text* {:as "span" :typography t/body-small}
                (str (state-label state)
                     (when-let [variant (get-in variants [id :variant])]
@@ -143,7 +137,7 @@
           (for [id excluded]
             [:li {:key (name id) :class (stl/css :experiment)}
              [:> text* {:as "span" :typography t/body-medium :class (stl/css :experiment-name)}
-              (get-name id)]
+              (dkit/get-experiment-name id)]
              (when editor
                [:> button* {:on-click #(st/emit! (dkit/include-file-experiment file id :on-success load))
                             :disabled busy

@@ -6,8 +6,9 @@
 
 (ns app.common.kitchen.installed
   "Manifests of the Kitchen experiments installed in this build, in
-  registry order, and the ids of every experiment the registry lists,
-  those left out of the build included. Core ships it empty; the weaver
+  registry order, the ids of every experiment the registry lists,
+  those left out of the build included, and the id, name and requires
+  of those left out. Core ships it empty; the weaver
   rewrites this namespace in the woven tree from the registry and each
   experiment's `experiment.yaml`.")
 
@@ -16,3 +17,6 @@
 
 (def registered
   #{})
+
+(def left-out
+  [])

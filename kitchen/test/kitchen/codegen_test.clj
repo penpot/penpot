@@ -48,9 +48,14 @@
              (nth def-form 2)))))
 
 (t/deftest installed-is-empty-without-experiments
-  (let [[_ def-form registered-form] (read-forms (codegen/generate-installed []))]
+  (let [[_ def-form registered-form left-out-form] (read-forms (codegen/generate-installed []))]
     (t/is (= '(def experiments []) def-form))
-    (t/is (= '(def registered #{}) registered-form))))
+    (t/is (= '(def registered #{}) registered-form))
+    (t/is (= '(def left-out []) left-out-form))))
+
+(t/deftest left-out-lists-their-names-and-requires
+  (let [[_ _ _ left-out-form] (read-forms (codegen/generate-installed [] ["zeta"] [(first manifests)]))]
+    (t/is (= '(def left-out [{:id :zeta :name "Zeta" :requires [:alpha]}]) left-out-form))))
 
 (t/deftest registered-lists-every-registry-id
   (let [[_ _ registered-form] (read-forms (codegen/generate-installed manifests ["zeta" "alpha" "broken"]))]

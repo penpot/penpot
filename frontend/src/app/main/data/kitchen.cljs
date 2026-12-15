@@ -22,6 +22,16 @@
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
+;; ---- Names
+
+(defn get-experiment-name
+  "Returns the name of the experiment `id`: from this build, also when
+  the build left it out, or else its id."
+  [id]
+  (or (:name (kitchen/get-experiment installed/experiments id))
+      (:name (kitchen/get-experiment installed/left-out id))
+      (name id)))
+
 ;; ---- Instance status
 
 (def ^:private empty-status

@@ -40,22 +40,33 @@
        "    :requires " (format-ids requires) "\n"
        "    :incompatible-with " (format-ids incompatible-with) "}"))
 
+(defn- format-left-out
+  [{:keys [id name requires]}]
+  (str "{:id " (keyword id) " :name " (pr-str name) " :requires " (format-ids requires) "}"))
+
 (defn generate-installed
   "Returns the source of `app.common.kitchen.installed` listing
-  `manifests`, in registry order, and `registered`, the ids of every
-  experiment in the registry, those left out of the build included."
+  `manifests`, in registry order; `registered`, the ids of every
+  experiment in the registry, those left out of the build included;
+  and `left-out`, the id, name and requires of the manifests of those
+  left out, so a file that requires one can name it and removing an
+  experiment can find the ones that require it."
   ([manifests]
-   (generate-installed manifests (map :id manifests)))
+   (generate-installed manifests (map :id manifests) []))
   ([manifests registered]
+   (generate-installed manifests registered []))
+  ([manifests registered left-out]
    (str header
         "(ns app.common.kitchen.installed\n"
         "  \"Manifests of the Kitchen experiments installed in this build, in\n"
-        "  registry order, and the ids of every experiment the registry\n"
-        "  lists.\")\n\n"
+        "  registry order, the ids of every experiment the registry lists,\n"
+        "  and the id, name and requires of those left out of the build.\")\n\n"
         "(def experiments\n"
         "  [" (str/join "\n\n   " (map format-experiment manifests)) "])\n\n"
         "(def registered\n"
-        "  #{" (str/join " " (sort (map keyword registered))) "})\n")))
+        "  #{" (str/join " " (sort (map keyword registered))) "})\n\n"
+        "(def left-out\n"
+        "  [" (str/join "\n   " (map format-left-out left-out)) "])\n")))
 
 (defn generate-registry
   "Returns the source of `app.kitchen.registry.<area>`, which loads the

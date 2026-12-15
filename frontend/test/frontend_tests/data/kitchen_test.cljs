@@ -8,6 +8,7 @@
   "Turning Kitchen experiments on and off writes the user's
   `:experiments` profile prop."
   (:require
+   [app.common.kitchen.installed :as installed]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.kitchen :as dk]
@@ -195,3 +196,14 @@
                                 :exp.viewer-board-link/link "dropped"}}}]
         (t/is (= {1 {:name "a" :exp.font-change/note "kept"}}
                  (:objects (#'dwcp/remove-inactive-data state pdata))))))))
+
+(t/deftest experiment-names-come-from-the-build
+  (with-redefs [installed/left-out [{:id :layer-bookmarks :name "Layer bookmarks" :requires []}]]
+    (kitchen/with-installed
+      (fn []
+        (t/testing "an installed experiment"
+          (t/is (= "Notes list" (dk/get-experiment-name :notes-list))))
+        (t/testing "an experiment the build left out"
+          (t/is (= "Layer bookmarks" (dk/get-experiment-name :layer-bookmarks))))
+        (t/testing "an experiment the build doesn't know"
+          (t/is (= "imported" (dk/get-experiment-name :imported))))))))

@@ -139,6 +139,11 @@
     (t/is (= ["it requires shape-notes, which is not in the build"]
              (problems-of result "notes-list")))))
 
+(t/deftest the-installed-namespace-describes-the-experiments-left-out
+  (let [result (weaver/weave h/core-files [(requiring "notes-list" "shape-notes")])]
+    (t/is (str/includes? (text-of result "common/src/app/common/kitchen/installed.cljc")
+                         "(def left-out\n  [{:id :notes-list :name \"Requiring\" :requires [:shape-notes]}])"))))
+
 (t/deftest experiments-requiring-a-left-out-one-are-left-out-in-turn
   (let [broken (-> (h/hello-kitchen) (update :files dissoc "experiment.yaml"))
         result (weaver/weave h/core-files [broken

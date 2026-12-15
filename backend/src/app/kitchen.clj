@@ -70,14 +70,18 @@
   "SELECT id, props FROM profile WHERE props::text LIKE ?")
 
 (defn- drop-from-profiles
-  "Turns the experiment `id` off in every profile that has it on."
+  "Turns the experiment `id` off in every profile that has it on, with
+  every experiment that requires it, as turning it off by hand does.
+  Those are left out of the build too, so `left-out` tells which."
   [conn id]
-  (let [rows (db/exec! conn [sql:get-profiles-mentioning (str "%~:" (name id) "%")])]
+  (let [known (into installed/experiments installed/left-out)
+        rows  (db/exec! conn [sql:get-profiles-mentioning (str "%~:" (name id) "%")])]
     (doseq [{profile-id :id props :props} rows]
       (let [props (db/decode-transit-pgobject props)]
         (when (contains? (:experiments props) id)
           (db/update! conn :profile
-                      {:props (db/tjson (update props :experiments dissoc id))}
+                      {:props (db/tjson (update props :experiments
+                                                #(ckit/disable known % id)))}
                       {:id profile-id}
                       {::db/return-keys false}))))))
 

@@ -251,6 +251,22 @@
     (t/is (= {:experiments {:notes {}}} (get-props profile)))
     (t/is (= {:experiments {:notes {}}} (get-props other)))))
 
+(t/deftest a-removed-experiment-is-turned-off-with-what-requires-it
+  ;; The registry drops :notes, so the build leaves :notes-list out
+  ;; too: only `left-out` says it requires :notes
+  (with-redefs [installed/experiments [{:id :other :variants [{:id :default}]}]
+                installed/left-out    [{:id :notes-list :name "Notes list" :requires [:notes]}]]
+    (let [profile (th/create-profile* 1 {:is-active true})]
+      (db/update! th/*pool* :profile
+                  {:props (db/tjson {:experiments {:notes {} :notes-list {} :other {}}})}
+                  {:id (:id profile)})
+      (sync-with [:notes :notes-list :other])
+      (sync-with [:notes-list :other])
+      (t/is (= {:experiments {:other {}}}
+               (-> (db/get th/*pool* :profile {:id (:id profile)})
+                   (:props)
+                   (db/decode-transit-pgobject)))))))
+
 (t/deftest the-status-lists-disabled-and-removed-experiments
   (sync-with [:notes :notes-list])
   (sync-with [:notes])
