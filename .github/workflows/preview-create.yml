@@ -176,6 +176,7 @@ jobs:
           BUILD_KEY: ${{ needs.build.outputs.build_key }}
           ADMIN_CONSOLE_BUILD_KEY: ${{ needs.build.outputs.admin_console_build_key }}
           GH_REF: ${{ inputs.gh_ref }}
+          NITRATE_REF: ${{ inputs.nitrate_ref }}
           ACTOR: ${{ github.actor }}
           REQUESTED_BY: ${{ inputs.requested_by }}
           SETTINGS: ${{ inputs.settings }}
@@ -303,9 +304,12 @@ jobs:
 
           cat > "$target/config.yaml" <<EOF
           # Where this environment came from. Argo CD does not read this file;
-          # the lifecycle tooling does.
+          # the lifecycle tooling does. admin_console_ref holds what was
+          # built and not what was asked for, so a redeploy that says nothing
+          # about it can put the same branch back instead of develop.
           name: ${NAME}
           ref: "${GH_REF}"
+          admin_console_ref: "${NITRATE_REF:-develop}"
           public_uri: ${PREVIEW_PUBLIC_URI}
           build_key: ${BUILD_KEY}
           created_by: ${created_by}
