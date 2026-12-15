@@ -1,0 +1,32 @@
+{
+  "~:teams-to-delete": 0,
+  "~:teams-to-transfer": 1,
+  "~:teams-to-exit": 0,
+  "~:teams-to-detach": 0,
+  "~:team-ids-to-delete": [],
+  "~:transferable-teams": [
+    {
+      "~:id": "~u55555555-5555-4555-8555-555555555555",
+      "~:name": "Brand Studio",
+      "~:members": [
+        {
+          "~:id": "~uc7ce0794-0992-8105-8004-38e630f29a9b",
+          "~:name": "Princesa Leia",
+          "~:email": "foo@example.com",
+          "~:is-owner": true
+        },
+        {
+          "~:id": "~u66666666-6666-4666-8666-666666666666",
+          "~:name": "Han Solo",
+          "~:email": "han@example.com",
+          "~:is-admin": true
+        },
+        {
+          "~:id": "~u77777777-7777-4777-8777-777777777777",
+          "~:name": "Luke Skywalker",
+          "~:email": "luke@example.com"
+        }
+      ]
+    }
+  ]
+}

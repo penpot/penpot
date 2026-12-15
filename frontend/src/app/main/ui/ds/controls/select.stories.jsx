@@ -82,3 +82,10 @@ export const OnlyWithIcons = {
     variant: variants[2],
   },
 };
+
+export const WithPlaceholder = {
+  args: {
+    placeholder: "Select an option",
+    defaultSelected: "",
+  },
+};
