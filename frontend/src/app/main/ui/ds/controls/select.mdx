@@ -58,6 +58,27 @@ Each option can have an optional parameter `dimmed` with value `true` to show th
                ]}]
 ```
 
+### Placeholder
+
+With `placeholder`, a `default-selected` that matches no option selects
+nothing: the select shows the placeholder, dimmed, and the placeholder is
+not an option of the list.
+
+```clj
+[:> select* {:placeholder "Select an option"
+             :default-selected ""
+             :options [{:label "Code" :id "option-code"}
+                       {:label "Design" :id "option-design"}]}]
+```
+
+### Keyboard
+
+- Closed: Arrow Down, Arrow Up, Enter and Space open the list with the
+  focus on the selected option (or the first enabled one).
+- Open: Arrow Down and Arrow Up move the focus and skip disabled options;
+  Home and End go to the first and last enabled options; Enter and Space
+  pick the focused option; Escape and Tab close the list.
+
 ## Usage guidelines (design)
 
 ### Where to use
