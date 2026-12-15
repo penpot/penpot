@@ -53,6 +53,15 @@ export default {
 
 export const Default = {};
 
+export const WithTextIcon = {
+  args: {
+    icon: undefined,
+    textIcon: "Blur",
+    property: "Blur",
+    value: 4,
+  },
+};
+
 export const WithTokens = {
   args: {
     placeholder: "--",
@@ -379,5 +388,48 @@ export const TestTokenApplyAlwaysEmits = {
         expect(tokenCalls.length).toBe(1);
       },
     );
+  },
+};
+
+export const TestLongTextIconIsCut = {
+  args: {
+    icon: undefined,
+    textIcon: "Weichzeichnen",
+    property: "Weichzeichnen",
+    value: 12,
+  },
+  render: ({ ...args }) => (
+    <div style={{ inlineSize: "100px" }}>
+      <NumericInput {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement, step }) => {
+    const canvas = within(canvasElement);
+    const label = canvas.getByText("Weichzeichnen");
+    const input = canvas.getByRole("textbox");
+
+    await step(
+      "A label too long for the field ends in an ellipsis",
+      async () => {
+        expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+        expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
+      },
+    );
+
+    await step("The value starts after the label", async () => {
+      const labelBox = label.getBoundingClientRect();
+      const inputBox = input.getBoundingClientRect();
+      expect(inputBox.left).toBeGreaterThanOrEqual(labelBox.right);
+    });
+
+    await step("Hovering the label shows it whole in a tooltip", async () => {
+      await userEvent.hover(label);
+      const tooltip = await within(document.body).findByRole(
+        "tooltip",
+        {},
+        { timeout: 2000 },
+      );
+      expect(tooltip).toHaveTextContent("Weichzeichnen");
+    });
   },
 };

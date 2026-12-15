@@ -20,6 +20,7 @@
    [app.main.ui.ds.controls.utilities.input-field :refer [input-field*]]
    [app.main.ui.ds.controls.utilities.token-field :refer [token-field*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon* icon-list] :as i]
+   [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.formats :as fmt]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.tokens.management.forms.controls.utils :as csu]
@@ -170,6 +171,15 @@
    [:tooltip-placement {:optional true}
     [:maybe [:enum "top" "bottom" "left" "right" "top-right" "bottom-right" "bottom-left" "top-left"]]]
    [:align {:optional true} [:maybe [:enum :left :right]]]])
+
+(mf/defc ^:private text-icon*
+  "Text label at the start of the field. A label too long for the
+  field is cut with an ellipsis; the tooltip shows it whole."
+  [{:keys [text]}]
+  [:> tooltip* {:content text
+                :class (stl/css :text-icon-wrapper)}
+   [:div {:class (stl/css :text-icon)}
+    text]])
 
 (mf/defc numeric-input*
   {::mf/schema schema:numeric-input}
@@ -754,8 +764,7 @@
                                 :aria-label property
                                 :slot-start (when text-icon
                                               (mf/html
-                                               [:div {:class (stl/css :text-icon)}
-                                                text-icon]))
+                                               [:> text-icon* {:text text-icon}]))
                                 :slot-end (when-not disabled
                                             (when (some? tokens)
                                               (mf/html [:> icon-button* {:variant "ghost"
@@ -805,8 +814,7 @@
                                                  :class (stl/css :icon)}]
 
                                                text-icon
-                                               [:div {:class (stl/css :text-icon)}
-                                                text-icon])))
+                                               [:> text-icon* {:text text-icon}])))
                               :token-wrapper-ref token-wrapper-ref
                               :token-detach-btn-ref token-detach-btn-ref
                               :detach-token detach-token})))]
