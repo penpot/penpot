@@ -4,8 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for the shared modal and labeled input placeholders, which move to
-// the DS with the modals and the inputs.
+// Only for the shared modal placeholders, which move to the DS with the
+// modals.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_utils.scss" as *;
 @use "ds/typography.scss" as *;
