@@ -482,6 +482,13 @@ fn text_in_view(shape: &Shape) -> bool {
 fn update_text_layout(shape: &mut Shape, force: bool) -> bool {
     // Layout even under the glyph floor so overview marks can use real metrics.
     let lay_out = text_in_view(shape);
+    update_text_layout_when(shape, force, lay_out)
+}
+
+/// A text out of view skips the Skia layout but still takes its batch
+/// fills and strokes, or a viewport that never reaches it would drop them.
+fn update_text_layout_when(shape: &mut Shape, force: bool, lay_out: bool) -> bool {
+    shape.apply_deferred_batch_paint();
     if let Type::Text(text_content) = &mut shape.shape_type {
         if force {
             text_content.force_next_layout_update();
@@ -490,7 +497,6 @@ fn update_text_layout(shape: &mut Shape, force: bool) -> bool {
             return false;
         }
         text_content.update_layout(shape.selrect);
-        shape.apply_deferred_batch_paint();
         shape.invalidate_extrect();
         return true;
     }
@@ -615,4 +621,29 @@ pub extern "C" fn calculate_position_data() -> *mut u8 {
         }
     });
     mem::write_vec(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::{Stroke, StrokeStyle, TextContent};
+    use skia_safe::Rect;
+
+    #[test]
+    fn a_text_out_of_view_keeps_its_batch_strokes() {
+        let mut shape = Shape::new(Uuid::new_v4());
+        let selrect = Rect::from_xywh(1590.0, 633.0, 196.0, 146.0);
+        shape.set_shape_type(Type::Text(TextContent::new(selrect, GrowType::Fixed)));
+        shape.set_deferred_batch_strokes(vec![Stroke::new_center_stroke(
+            1.0,
+            StrokeStyle::Solid,
+            None,
+            None,
+            None,
+            None,
+        )]);
+
+        assert!(!update_text_layout_when(&mut shape, false, false));
+        assert!(shape.has_visible_strokes());
+    }
 }
