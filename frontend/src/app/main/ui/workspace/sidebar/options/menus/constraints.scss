@@ -6,8 +6,7 @@
 
 @use "ds/_utils.scss" as *;
 
-// Only for the constraints widget (raw buttons) and the "Fix when
-// scrolling" checkbox, which moves to the DS with the checkboxes group.
+// Only for the constraints widget (raw buttons).
 @use "refactor/common-refactor.scss" as deprecated;
 
 .element-set {
@@ -144,5 +143,5 @@
 }
 
 .checkbox {
-  margin-block: deprecated.$s-8;
+  margin-block: var(--sp-s);
 }
