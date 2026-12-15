@@ -4,6 +4,9 @@
 //
 // Copyright (c) KALEIDOS INC
 
+@use "ds/_sizes.scss" as *;
+@use "ds/_borders.scss" as *;
+@use "ds/_utils.scss" as *;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 
 .element-set {
@@ -22,13 +25,47 @@
   margin-block-end: var(--sp-s);
 }
 
-.actions,
-.options {
-  @include sidebar.option-grid-structure;
+.title-actions {
+  position: relative;
+  display: flex;
+  block-size: $sz-32;
 }
 
-.action {
-  grid-column: span 4;
+.add-options {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  inset-block-start: $sz-32;
+  inset-inline-end: 0;
+  inline-size: fit-content;
+  padding: var(--sp-xxs);
+  margin-block-start: px2rem(1);
+  border: $b-2 solid var(--color-background-quaternary);
+  border-radius: $br-8;
+  box-shadow: 0 0 $sz-12 0 var(--color-shadow-dark);
+  z-index: var(--z-index-dropdown);
+  background-color: var(--color-background-tertiary);
+  color: var(--color-foreground-primary);
+}
+
+.add-option {
+  padding: var(--sp-s);
+  border: none;
+  border-radius: $br-6;
+  background: none;
+  color: var(--color-foreground-primary);
+  white-space: nowrap;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--color-background-quaternary);
+  }
+}
+
+.options {
+  @include sidebar.option-grid-structure;
 }
 
 .offset-input {
