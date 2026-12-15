@@ -19,6 +19,7 @@
    :incompatible-with ["file-sort"]
    :data nil
    :entries {:viewer "exp.viewer-board-link.viewer"}
+   :feeds []
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -114,6 +115,31 @@
 (t/deftest a-rust-override-hash-is-a-sha-256
   (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :hash "123")])
                            "64 hexadecimal digits")))
+
+(t/deftest parse-reads-the-wasm-feeds
+  (t/is (= [{:attr "exp.skew/skew" :with "exp.skew.wasm/feed-skew"}]
+           (:feeds (manifest/parse (str "id: skew\n"
+                                        "wasm:\n"
+                                        "  feeds:\n"
+                                        "    - attr: exp.skew/skew\n"
+                                        "      with: exp.skew.wasm/feed-skew\n"))))))
+
+(def ^:private feed
+  {:attr "exp.viewer-board-link/link" :with "exp.viewer-board-link.wasm/feed-link"})
+
+(t/deftest a-feed-of-the-experiment-attribute-is-valid
+  (t/is (empty? (manifest/get-problems (assoc valid :feeds [feed]) "viewer-board-link"))))
+
+(t/deftest a-feed-attribute-belongs-to-the-experiment
+  (t/is (problems-mention? (assoc valid :feeds [(assoc feed :attr "exp.other/link")])
+                           "attr must be a shape attribute of the experiment")))
+
+(t/deftest a-feed-function-belongs-to-the-experiment
+  (t/is (problems-mention? (assoc valid :feeds [(assoc feed :with "app.main/feed")])
+                           "with must be a function of the experiment")))
+
+(t/deftest an-attribute-has-one-feed
+  (t/is (problems-mention? (assoc valid :feeds [feed feed]) "only one feed")))
 
 (t/deftest a-form-is-overridden-once
   (t/is (problems-mention? (update valid :overrides conj (first (:overrides valid)))

@@ -100,6 +100,10 @@
                         (map (fn [[area ns-name]]
                                [(keyword (name area)) (str ns-name)]))
                         (get-in data [:frontend :entries]))
+     :feeds       (mapv (fn [feed]
+                          {:attr (some-> (:attr feed) str)
+                           :with (some-> (:with feed) str)})
+                        (get-in data [:wasm :feeds]))
      :overrides   (mapv (fn [override]
                           {:target (some-> (:target override) str)
                            :with   (some-> (:with override) str)
@@ -148,11 +152,22 @@
     (get-rust-override-problems id override)
     (get-clojure-override-problems id override)))
 
+(defn- get-feed-problems
+  [id {:keys [attr with]}]
+  (let [attr-ns (some-> attr parse-qualified-name :ns)]
+    (cond-> []
+      (not= attr-ns (str "exp." id))
+      (conj (str "feed of " (pr-str attr) ": attr must be a shape attribute of the experiment, like exp." id "/name"))
+
+      (not (and (some? (parse-qualified-name with))
+                (str/starts-with? with (get-namespace-prefix id))))
+      (conj (str "feed of " attr ": with must be a function of the experiment, starting with " (get-namespace-prefix id))))))
+
 (defn get-problems
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data entries overrides]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data entries overrides feeds]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -204,5 +219,11 @@
       (not= (count targets) (count (distinct targets)))
       (conj "each core form can be overridden only once")
 
+      (not= (count (map :attr feeds)) (count (distinct (map :attr feeds))))
+      (conj "each attribute can have only one feed")
+
       (valid-id? id)
-      (into (mapcat #(get-override-problems id %)) overrides))))
+      (into (mapcat #(get-override-problems id %)) overrides)
+
+      (valid-id? id)
+      (into (mapcat #(get-feed-problems id %)) feeds))))

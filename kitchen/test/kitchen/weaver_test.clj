@@ -421,11 +421,11 @@
 (t/deftest weave-adds-the-kitchen-field-for-rust-experiments
   (let [result (weaver/weave h/core-files [(rust-experiment "z-order")])]
     (t/is (str/includes? (text-of result "render-wasm/src/shapes.rs")
-                         "pub struct Shape { pub(crate) kitchen: crate::kitchen::Extension,"))
+                         "pub struct Shape { #[allow(dead_code)] pub(crate) kitchen: crate::kitchen::Extension,"))
     (t/is (str/includes? (text-of result "render-wasm/src/shapes.rs")
                          "Self { kitchen: ::core::default::Default::default(), id }"))
     (t/is (str/includes? (text-of result "render-wasm/src/shapes/text.rs")
-                         "pub struct TextContent { pub(crate) kitchen: crate::kitchen::Extension,"))))
+                         "pub struct TextContent { #[allow(dead_code)] pub(crate) kitchen: crate::kitchen::Extension,"))))
 
 (t/deftest weave-without-rust-experiments-keeps-the-renderer
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
@@ -485,3 +485,59 @@
                                                             {"render-wasm/src/exp/z_order/mod.rs" "\n"
                                                              "render-wasm/src/render/extra.rs" "\n"})])]
     (t/is (some #(str/includes? % "render-wasm/src/render/extra.rs is outside") (problems-of result "z-order")))))
+
+;; ---- Feeds
+
+(defn- feed-experiment
+  "An experiment that feeds `exp.skew/skew` to the renderer, with
+  `files` of its own besides its manifest."
+  [files]
+  {:id "skew"
+   :files (h/text-files
+           (merge {"experiment.yaml"
+                   (str "id: skew\nname: Skew\ndescription: Skews shapes.\n"
+                        "variants:\n  - id: default\n    name: Default\n"
+                        "wasm:\n"
+                        "  feeds:\n"
+                        "    - attr: exp.skew/skew\n"
+                        "      with: exp.skew.wasm/feed-skew\n")}
+                  files))})
+
+(def ^:private feed-files
+  {"common/src/exp/skew/wasm.cljs" "(ns exp.skew.wasm)\n\n(defn feed-skew [value] value)\n"
+   "render-wasm/src/exp/skew/mod.rs" "#[no_mangle]\npub extern \"C\" fn exp_skew_set_skew(x: f32) {}\n"})
+
+(t/deftest weave-lists-the-feeds
+  (let [result (weaver/weave h/core-files [(feed-experiment feed-files)])
+        feeds  (text-of result "common/src/app/common/render_wasm/kitchen/feeds.cljs")]
+    (t/is (= ["skew"] (:included result)))
+    (t/is (str/includes? feeds "[exp.skew.wasm]"))
+    (t/is (str/includes? feeds "[[:exp.skew/skew exp.skew.wasm/feed-skew]]"))))
+
+(t/deftest weave-extends-the-shape-uploads-for-feeds
+  (let [result (weaver/weave h/core-files [(feed-experiment feed-files)])
+        upload (text-of result "common/src/app/common/render_wasm/serialize_shape.cljs")
+        shape  (text-of result "frontend/src/app/render_wasm/shape.cljs")]
+    (t/is (str/includes? upload "(def needs-shape-tail?\n  (app.common.render-wasm.kitchen/extend-needs-shape-tail needs-shape-tail?--core))"))
+    (t/is (str/includes? upload "(def ^:private write-shape-tail!\n  (app.common.render-wasm.kitchen/extend-write-shape-tail write-shape-tail!--core))"))
+    (t/is (str/includes? shape "(def ^:private set-wasm-attr!\n  (app.common.render-wasm.kitchen/extend-set-wasm-attr set-wasm-attr!--core))"))))
+
+(t/deftest weave-declares-the-clear-export-with-feeds
+  (let [result (weaver/weave h/core-files [(feed-experiment feed-files)])]
+    (t/is (str/includes? (text-of result "render-wasm/src/exp/mod.rs") "pub extern \"C\" fn kitchen_clear_shape()"))))
+
+(t/deftest weave-without-feeds-keeps-the-shape-uploads
+  (let [result (weaver/weave h/core-files [(rust-experiment "z-order")])]
+    (t/is (= h/serialize-shape (text-of result "common/src/app/common/render_wasm/serialize_shape.cljs")))
+    (t/is (= h/wasm-shape (text-of result "frontend/src/app/render_wasm/shape.cljs")))
+    (t/is (str/includes? (text-of result "common/src/app/common/render_wasm/kitchen/feeds.cljs") "(def feeds\n  [])"))))
+
+(t/deftest a-feed-needs-its-function-in-common
+  (let [result (weaver/weave h/core-files [(feed-experiment (dissoc feed-files "common/src/exp/skew/wasm.cljs"))])]
+    (t/is (= ["feed of exp.skew/skew: namespace exp.skew.wasm has no .cljs or .cljc file in common/src"]
+             (problems-of result "skew")))))
+
+(t/deftest a-feed-needs-the-experiment-rust
+  (let [result (weaver/weave h/core-files [(feed-experiment (dissoc feed-files "render-wasm/src/exp/skew/mod.rs"))])]
+    (t/is (= ["feeds send to the experiment's Rust, but render-wasm/src/exp/skew/mod.rs is missing"]
+             (problems-of result "skew")))))

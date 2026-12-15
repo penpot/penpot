@@ -525,7 +525,7 @@ fn extension_edit(
                 Ok(Edit {
                     start: offset,
                     end: offset,
-                    text: format!(" pub(crate) {field}: {field_type},"),
+                    text: format!(" #[allow(dead_code)] pub(crate) {field}: {field_type},"),
                 })
             }
             _ => Err(format!(

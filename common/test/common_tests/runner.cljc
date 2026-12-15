@@ -12,6 +12,7 @@
    #?(:cljs [clojure.string :as str])
    #?(:cljs [clojure.tools.cli :refer [parse-opts]])
    #?(:cljs [common-tests.fonts-test])
+   #?(:cljs [common-tests.render-wasm.kitchen-test])
    #?(:cljs [common-tests.render-wasm.modifiers-test])
    #?(:cljs [goog.object :as gobj])
    [clojure.test :as t]
@@ -165,6 +166,7 @@
    'common-tests.features-test
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
+   #?(:cljs 'common-tests.render-wasm.kitchen-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
    'common-tests.files-changes-test
    'common-tests.files-migrations-0025-test

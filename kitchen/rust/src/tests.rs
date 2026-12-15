@@ -367,8 +367,9 @@ fn extension_input(files: BTreeMap<String, String>) -> WeaveInput {
 fn extension_adds_the_field_to_the_struct() {
     let output = weave(&extension_input(files(&[("shapes.rs", SHAPES)])));
     assert_eq!(Vec::<String>::new(), output.problems);
-    assert!(output.files["shapes.rs"]
-        .starts_with("pub struct Shape { pub(crate) kitchen: crate::kitchen::Extension,\n"));
+    assert!(output.files["shapes.rs"].starts_with(
+        "pub struct Shape { #[allow(dead_code)] pub(crate) kitchen: crate::kitchen::Extension,\n"
+    ));
 }
 
 #[test]

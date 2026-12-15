@@ -254,12 +254,18 @@
     (and (= :meta (z/tag name-loc))
          (contains? #{:private {:private true}} (-> name-loc z/down z/sexpr)))))
 
+(def ^:private extendable
+  "Heads of the forms Kitchen can extend."
+  #{'def 'defn 'defn-})
+
 (defn- extend-form
   [text {:keys [name extend]}]
   (let [zloc     (find-form (z/of-string text) name)
-        _        (when (or (nil? zloc) (not= 'def (get-head zloc)))
-                   (throw (ex-info (str "core has no (def " name " ...) to extend") {:name name})))
-        private  (private-def? zloc)
+        head     (some-> zloc get-head)
+        _        (when-not (contains? extendable head)
+                   (throw (ex-info (str "core has no (def " name " ...) or (defn " name " ...) to extend")
+                                   {:name name})))
+        private  (or (= 'defn- head) (private-def? zloc))
         core     (get-core-name name)
         zloc     (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol core))))
         zloc     (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
@@ -271,8 +277,9 @@
 
 (defn extend-definitions
   "Rewrites the source `text` of a core namespace so each `(def name
-  ...)` in `definitions` becomes `name--core`, and `name` the value of
-  its `extend` expression, where `%` stands for the core value. Appends
+  ...)` or `(defn name ...)` in `definitions` becomes `name--core`, and
+  `name` the value of its `extend` expression, where `%` stands for the
+  core value or function. Appends
   the `forms` (source strings) at the end and requires `namespaces`.
   Throws when a definition is missing: core changed what Kitchen
   extends."

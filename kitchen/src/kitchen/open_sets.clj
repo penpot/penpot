@@ -10,7 +10,8 @@
   contributions (see `app.common.kitchen.open`).
 
   They are woven only when an experiment in the build contributes data,
-  so a build without such experiments keeps core's files as they are."
+  or feeds shape attributes to the renderer, so a build without such
+  experiments keeps core's files as they are."
   (:require
    [kitchen.override :as override]))
 
@@ -38,6 +39,38 @@
                    :extend "app.common.kitchen.open/extend-text-attrs :paragraph %"}
                   {:name "text-node-attrs"
                    :extend "app.common.kitchen.open/extend-text-attrs :span %"}]}})
+
+;; ---- Feeding experiment attributes to the renderer
+
+(def ^:private feed-namespace
+  "app.common.render-wasm.kitchen")
+
+(def wasm-files
+  "Core files whose shape uploads Kitchen extends, so experiment
+  attributes reach the renderer: the full upload of a shape and the
+  incremental one of a changed attribute."
+  {"common/src/app/common/render_wasm/serialize_shape.cljs"
+   {:definitions [{:name "needs-shape-tail?"
+                   :extend "app.common.render-wasm.kitchen/extend-needs-shape-tail %"}
+                  {:name "write-shape-tail!"
+                   :extend "app.common.render-wasm.kitchen/extend-write-shape-tail %"}]}
+
+   "frontend/src/app/render_wasm/shape.cljs"
+   {:definitions [{:name "set-wasm-attr!"
+                   :extend "app.common.render-wasm.kitchen/extend-set-wasm-attr %"}]}})
+
+(defn open-wasm
+  "Returns the files of `core-files` (path to text) whose shape uploads
+  Kitchen extends, rewritten. Throws when core no longer has one of the
+  functions."
+  [core-files]
+  (into {}
+        (map (fn [[path {:keys [definitions]}]]
+               [path (override/extend-definitions (get core-files path)
+                                                  definitions
+                                                  []
+                                                  [feed-namespace])]))
+        wasm-files))
 
 (defn open
   "Returns the files of `core-files` (path to text) that Kitchen

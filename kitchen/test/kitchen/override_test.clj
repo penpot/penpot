@@ -147,6 +147,27 @@
   (let [text (override/extend-definitions sets [] ["(defmethod m :default [x] x)"] ["ext"])]
     (t/is (str/ends-with? text "(def groups {:name :name-group})\n\n(defmethod m :default [x] x)\n"))))
 
+(def ^:private upload
+  (str "(ns app.common.upload)\n"
+       "\n"
+       "(defn- write-tail!\n"
+       "  [shape]\n"
+       "  (send shape))\n"
+       "\n"
+       "(defn needs-tail?\n"
+       "  [shape]\n"
+       "  (some? shape))\n"))
+
+(t/deftest extend-definitions-wraps-a-function
+  (let [text (override/extend-definitions upload [{:name "needs-tail?" :extend "ext/needs-tail %"}] [] ["ext"])]
+    (t/is (str/includes? text "(defn needs-tail?--core\n  [shape]"))
+    (t/is (str/includes? text "(def needs-tail?\n  (ext/needs-tail needs-tail?--core))"))))
+
+(t/deftest extend-definitions-keeps-a-private-function-private
+  (let [text (override/extend-definitions upload [{:name "write-tail!" :extend "ext/write-tail %"}] [] ["ext"])]
+    (t/is (str/includes? text "(defn- write-tail!--core\n"))
+    (t/is (str/includes? text "(def ^:private write-tail!\n  (ext/write-tail write-tail!--core))"))))
+
 (t/deftest extend-definitions-throws-when-core-lacks-the-definition
   (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"core has no \(def missing"
                           (override/extend-definitions sets [{:name "missing" :extend "ext/x %"}] [] ["ext"]))))

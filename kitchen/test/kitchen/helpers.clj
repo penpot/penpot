@@ -99,6 +99,26 @@
        "    ids\n"
        "}\n"))
 
+(def serialize-shape
+  "The shape upload, with the tail Kitchen extends to feed attributes."
+  (str "(ns app.common.render-wasm.serialize-shape)\n"
+       "\n"
+       "(defn needs-shape-tail?\n"
+       "  [shape]\n"
+       "  (some? (:svg-attrs shape)))\n"
+       "\n"
+       "(defn- write-shape-tail!\n"
+       "  [shape]\n"
+       "  (send shape))\n"))
+
+(def wasm-shape
+  "The frontend's upload of a changed attribute."
+  (str "(ns app.render-wasm.shape)\n"
+       "\n"
+       "(defn- set-wasm-attr!\n"
+       "  [shape k]\n"
+       "  (send shape k))\n"))
+
 (def core-files
   "A minimal core: the Kitchen namespaces core ships empty, an English
   catalog, namespaces to override, the namespaces Kitchen opens, a
@@ -115,6 +135,9 @@
     "frontend/translations/en.po" "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\nmsgid \"labels.ok\"\nmsgstr \"OK\"\n"
     "frontend/src/app/main/ui/viewer/header.cljs" viewer-header
     "common/src/app/common/data.cljc" "(ns app.common.data)\n"
+    "common/src/app/common/render_wasm/serialize_shape.cljs" serialize-shape
+    "common/src/app/common/render_wasm/kitchen/feeds.cljs" "(ns app.common.render-wasm.kitchen.feeds)\n\n(def feeds\n  [])\n"
+    "frontend/src/app/render_wasm/shape.cljs" wasm-shape
     "render-wasm/src/main.rs" "mod kitchen;\nmod render;\nmod shapes;\n"
     "render-wasm/src/kitchen.rs" "pub mod installed;\n"
     "render-wasm/src/kitchen/installed.rs" "//! Empty in core.\n"

@@ -234,6 +234,20 @@
   (or (some rust-override? (:overrides manifest))
       (some #(str/starts-with? % (rust/get-module-dir id)) (keys files))))
 
+(defn- get-feed-problems
+  "A feed's function must be in the experiment's common code, which the
+  frontend and the exporter both load, and sends to the experiment's
+  Rust, which must exist."
+  [{:keys [id files manifest]}]
+  (let [feeds (:feeds manifest)]
+    (cond-> (vec (for [{:keys [attr with]} feeds
+                       :let [ns-name (:ns (manifest/parse-qualified-name with))]
+                       :when (not-any? #(contains? files (str "common/src/" %))
+                                       (take 2 (manifest/get-namespace-paths ns-name)))]
+                   (str "feed of " attr ": namespace " ns-name " has no .cljs or .cljc file in common/src")))
+      (and (seq feeds) (not (contains? files (rust/get-module-path id))))
+      (conj (str "feeds send to the experiment's Rust, but " (rust/get-module-path id) " is missing")))))
+
 (defn- get-rust-problems
   [{:keys [id files] :as experiment}]
   (when (has-rust? experiment)
@@ -287,6 +301,7 @@
                                           (get-entry-problems parsed files)
                                           (get-data-problems id parsed files)
                                           (get-rust-problems (assoc experiment :manifest parsed))
+                                          (get-feed-problems (assoc experiment :manifest parsed))
                                           (get-override-problems parsed files core-files hashes rust-hashes)))))))]
     (cond-> checked
       (and (= hashes :warn) (empty? (:problems checked)))
@@ -455,10 +470,24 @@
                                 (keys open-sets/files))))
     {}))
 
+(defn- get-fed
+  "Returns the files Kitchen extends so experiment attributes reach the
+  renderer, rewritten over `files`, or nothing when no experiment in
+  `included` feeds any."
+  [files included]
+  (if (some (comp seq :feeds :manifest) included)
+    (into {}
+          (map (fn [[path text]] [path (to-bytes text)]))
+          (open-sets/open-wasm (into {}
+                                     (map (fn [path] [path (to-text (get files path))]))
+                                     (keys open-sets/wasm-files))))
+    {}))
+
 (defn- get-generated
   [manifests registered left-out]
   (-> {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered left-out))
-       codegen/data-path      (to-bytes (codegen/generate-data manifests))}
+       codegen/data-path      (to-bytes (codegen/generate-data manifests))
+       codegen/feeds-path     (to-bytes (codegen/generate-feeds manifests))}
       (into (map (fn [area]
                    [(codegen/get-registry-path area)
                     (to-bytes (codegen/generate-registry area manifests))]))
@@ -484,7 +513,7 @@
                                             (mapv :id checked)
                                             (into [] (keep :manifest) excluded))
                              (get-rust-woven core-files included)))]
-    {:files    (merge woven (get-opened woven included))
+    {:files    (merge woven (get-opened woven included) (get-fed woven included))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)
      :warnings (into []

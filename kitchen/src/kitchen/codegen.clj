@@ -19,6 +19,31 @@
 (def data-path
   "common/src/app/common/kitchen/data.cljc")
 
+(def feeds-path
+  "common/src/app/common/render_wasm/kitchen/feeds.cljs")
+
+(defn generate-feeds
+  "Returns the source of `app.common.render-wasm.kitchen.feeds`: each
+  shape attribute an experiment sends to the renderer, with the
+  function that sends it, in registry order."
+  [manifests]
+  (let [feeds      (mapcat :feeds manifests)
+        namespaces (distinct (map #(namespace (symbol (:with %))) feeds))]
+    (str header
+         "(ns app.common.render-wasm.kitchen.feeds\n"
+         "  \"Shape attributes experiments send to the renderer, with the function\n"
+         "  that sends each.\""
+         (if (seq namespaces)
+           (str "\n  (:require\n"
+                (str/join "\n" (map #(str "   [" % "]") namespaces))
+                "))\n\n")
+           ")\n\n")
+         "(def feeds\n"
+         "  [" (str/join "\n   " (map (fn [{:keys [attr with]}]
+                                        (str "[" (keyword attr) " " with "]"))
+                                      feeds))
+         "])\n")))
+
 (defn get-registry-path
   [area]
   (str "frontend/src/app/kitchen/registry/" (name area) ".cljs"))
