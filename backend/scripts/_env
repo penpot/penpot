@@ -83,7 +83,9 @@ export PENPOT_USER_FEEDBACK_DESTINATION="support@example.com"
 
 export PENPOT_ADMIN_CONSOLE_URI=http://localhost:3000/admin-console
 
-export JAVA_OPTS="\
+# The heap limit, when PENPOT_DEVENV_BACKEND_HEAP sets one, goes first, and
+# the options of PENPOT_DEVENV_BACKEND_JVM_OPTS go last, so an -Xmx set there wins.
+export JAVA_OPTS="${PENPOT_DEVENV_BACKEND_HEAP:+-Xmx$PENPOT_DEVENV_BACKEND_HEAP }\
        -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager \
        -Djdk.attach.allowAttachSelf \
        -Dlog4j2.configurationFile=log4j2-devenv.xml \
@@ -97,7 +99,8 @@ export JAVA_OPTS="\
        --sun-misc-unsafe-memory-access=allow \
        --enable-preview \
        --enable-native-access=ALL-UNNAMED \
-       --add-opens=java.base/java.nio=ALL-UNNAMED";
+       --add-opens=java.base/java.nio=ALL-UNNAMED \
+       ${PENPOT_DEVENV_BACKEND_JVM_OPTS:-}";
 
 function setup_s3_bucket() {
     if [ "${PENPOT_OBJECTS_STORAGE_BACKEND}" != "s3" ]; then

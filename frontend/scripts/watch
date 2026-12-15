@@ -13,6 +13,19 @@ if [ -z "${PENPOT_DEVENV_SERVICES+set}" ] \
 fi
 export PENPOT_FRONTEND_WATCH_BUILDS
 
+# The heap limit of the shadow-cljs JVM, when PENPOT_DEVENV_FRONTEND_HEAP sets
+# one, goes before the caller's JAVA_OPTS, so an -Xmx the caller set wins.
+if [ -n "${PENPOT_DEVENV_FRONTEND_HEAP:-}" ]; then
+    export JAVA_OPTS="-Xmx$PENPOT_DEVENV_FRONTEND_HEAP${JAVA_OPTS:+ $JAVA_OPTS}"
+fi
+
+# More options for the shadow-cljs JVM, such as its collector, when
+# PENPOT_DEVENV_FRONTEND_JVM_OPTS sets them. They go before the caller's
+# JAVA_OPTS, which stay last.
+if [ -n "${PENPOT_DEVENV_FRONTEND_JVM_OPTS:-}" ]; then
+    export JAVA_OPTS="$PENPOT_DEVENV_FRONTEND_JVM_OPTS${JAVA_OPTS:+ $JAVA_OPTS}"
+fi
+
 # The dependencies are installed first unless PENPOT_DEVENV_WATCH_INSTALL is
 # "false", which a start that has just run ./scripts/setup can set.
 if [ "${PENPOT_DEVENV_WATCH_INSTALL:-true}" != "false" ]; then
