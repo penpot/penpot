@@ -113,6 +113,9 @@
     {:view (:view descriptor)
      :scene (scene/build recipe descriptor)}))
 
+(t/deftest large-board-moves-start-from-the-same-scene-and-view
+  (t/is (= (build-case :large-board/drag) (build-case :large-board/move))))
+
 (defn- check-mosaic
   [instance label left side]
   (let [id       (snapshot/ref-id instance label)

@@ -668,6 +668,11 @@ case moves one board by (48, 32) in eight steps, commits, then draws through
 Compare builds within each case, then subtract the coarse change from the
 fine change. Report elapsed time for the whole main phase separately.
 
+The `large-board/drag` and `large-board/move` cases move a board with
+20 groups and 5,000 swatches by (120, 80) in eight steps. The drag sends
+5,021 transforms per preview. The move sends one. Compare preview application
+as for the mosaics, then check the commit and final draw separately.
+
 The flex cases resize a row or column with one fill item between two fixed
 items. `flex/resize-row` and `flex/resize-column` measure one 12-pose resize.
 Their round-trip cases expand, contract and expand again in 12, 12 and 24
