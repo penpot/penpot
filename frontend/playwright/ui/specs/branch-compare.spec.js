@@ -101,6 +101,34 @@ test("a change left out stays out of the merge", async ({ page }) => {
   await merge;
 });
 
+test("a change marked as viewed can lose the mark", async ({ page }) => {
+  const workspacePage = new WorkspacePage(page);
+  await setupBranch(workspacePage, "get-file-branch-diff-changes.json");
+  await workspacePage.goToWorkspace();
+  await enterCompare(page);
+
+  // marking goes to the next change not viewed yet
+  await expect(detail(page).getByText("1 / 2")).toBeVisible();
+  await detail(page).getByRole("button", { name: "Mark as viewed" }).click();
+  await expect(detail(page).getByText("2 / 2")).toBeVisible();
+  await expect(
+    changes(page).getByText("Viewed", { exact: true }),
+  ).toBeVisible();
+
+  // back on it, the same key clears the mark and stays
+  await page.keyboard.press("k");
+  await expect(detail(page).getByText("1 / 2")).toBeVisible();
+  await expect(
+    detail(page).getByRole("button", { name: "Mark as not viewed" }),
+  ).toBeVisible();
+  await page.keyboard.press("r");
+  await expect(
+    detail(page).getByRole("button", { name: "Mark as viewed" }),
+  ).toBeVisible();
+  await expect(detail(page).getByText("1 / 2")).toBeVisible();
+  await expect(changes(page).getByText("Viewed", { exact: true })).toBeHidden();
+});
+
 test("main's changes are listed apart and update the branch", async ({
   page,
 }) => {

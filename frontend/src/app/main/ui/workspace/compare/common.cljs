@@ -239,14 +239,30 @@
                     #(or (bm/settled? %)
                          (contains? viewed (dwcp/item-key %)))))
 
-(defn mark-viewed
+(defn viewed?
+  "Whether the change chosen is marked as viewed."
+  [{:keys [selected viewed]}]
+  (contains? viewed selected))
+
+(defn viewed-target
+  "What the viewed key does to the change chosen. One not viewed yet
+  gets the mark, `:mark` true, and `:key` names the next change not
+  viewed to go to, nil when there is none. One viewed loses the mark,
+  `:mark` false, and stays chosen."
+  [comparison]
+  (if (viewed? comparison)
+    {:mark false}
+    {:mark true :key (next-unviewed comparison)}))
+
+(defn toggle-viewed
   "Mark the change chosen as viewed and go to the next one not viewed
-  yet."
+  yet, or, when it is viewed already, clear the mark and stay on it."
   [{:keys [selected item] :as comparison}]
-  (when (some? item)
-    (st/emit! (dwb/toggle-diff-viewed selected true)))
-  (when-let [item-key (next-unviewed comparison)]
-    (st/emit! (dwcp/select item-key))))
+  (let [{:keys [mark] :as target} (viewed-target comparison)]
+    (when (some? item)
+      (st/emit! (dwb/toggle-diff-viewed selected mark)))
+    (when-let [item-key (:key target)]
+      (st/emit! (dwcp/select item-key)))))
 
 (defn toggle-excluded
   "Leave the change chosen out of the merge or update, or take it back

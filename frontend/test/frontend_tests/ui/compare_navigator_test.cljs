@@ -6,7 +6,8 @@
 
 (ns frontend-tests.ui.compare-navigator-test
   "Where the navigator of the compare mode goes next: after a change is
-  marked as viewed, and after a side is kept for the conflict in turn."
+  marked as viewed or loses the mark, and after a side is kept for the
+  conflict in turn."
   (:require
    [app.main.data.workspace.compare :as dwcp]
    [app.main.ui.workspace.compare.common :as cc]
@@ -48,6 +49,19 @@
   (t/is (nil? (cc/next-unviewed {:rows changes
                                  :selected (k :title)
                                  :viewed #{(k :icon) (k :path) (k :card)}}))))
+
+(t/deftest the-viewed-key-marks-a-change-and-goes-to-the-next-one
+  (t/is (= {:mark true :key (k :card)}
+           (cc/viewed-target {:rows changes
+                              :selected (k :path)
+                              :viewed #{(k :icon)}}))))
+
+(t/deftest the-viewed-key-clears-the-mark-and-stays
+  (let [comparison {:rows changes
+                    :selected (k :icon)
+                    :viewed #{(k :icon) (k :path)}}]
+    (t/is (cc/viewed? comparison))
+    (t/is (= {:mark false} (cc/viewed-target comparison)))))
 
 ;; --- Conflicts
 

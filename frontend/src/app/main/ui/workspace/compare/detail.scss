@@ -69,19 +69,23 @@
   background-color: var(--color-background-secondary);
 }
 
+// the place in the list stays in the middle whatever the sides hold
 .navigator-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: var(--sp-s);
 }
 
-// the arrows and the place in the list between them
-.navigator-steps {
+// a key and its arrow
+.navigator-side {
   display: flex;
-  flex-shrink: 0;
   align-items: center;
   gap: var(--sp-xs);
+}
+
+.navigator-side-end {
+  justify-content: flex-end;
 }
 
 .navigator-count {
@@ -89,11 +93,10 @@
   white-space: nowrap;
 }
 
-.navigator-keys {
+.navigator-pending-key {
   display: flex;
   align-items: center;
   gap: var(--sp-xs);
-  min-inline-size: 0;
 }
 
 .navigator-key-label {

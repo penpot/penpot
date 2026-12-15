@@ -203,7 +203,7 @@
                     (previous-key? event) (cc/select-step comparison -1)
 
                     (and (viewed-key? event) (not resolving?))
-                    (cc/mark-viewed comparison)
+                    (cc/toggle-viewed comparison)
 
                     (and (exclude-key? event) (not resolving?))
                     (cc/toggle-excluded comparison)

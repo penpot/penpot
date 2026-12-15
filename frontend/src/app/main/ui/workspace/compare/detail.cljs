@@ -42,9 +42,9 @@
   (st/emit! (dwcp/set-attr attr)))
 
 (mf/defc navigator*
-  "Goes through the rows of the list one at a time: the arrows with the
-  place of the row chosen between them, the keys that do the same (and,
-  while resolving, the key that goes to the next thing to decide) and,
+  "Goes through the rows of the list one at a time: each arrow next to
+  the key that does the same, the place of the row chosen between them,
+  while resolving the key that goes to the next thing to decide and,
   under them, how far the review or the decisions are."
   {::mf/private true}
   [{:keys [comparison]}]
@@ -64,31 +64,34 @@
            :aria-label (if resolving?
                          (tr "workspace.compare.navigator.decisions")
                          (tr "workspace.compare.navigator.changes"))}
+     ;; each arrow sits next to its key, the place in the list between
+     ;; them; the buttons name their keys for assistive technology
      [:div {:class (stl/css :navigator-row)}
-      ;; the arrows hold the place in the list between them
-      [:div {:class (stl/css :navigator-steps)}
+      [:div {:class (stl/css :navigator-side)}
+       [:span {:aria-hidden true}
+        [:> shortcuts-keys* {:content "k" :command :compare-step}]]
        [:> icon-button* {:variant "ghost"
                          :icon i/arrow-left
                          :aria-label (tr "workspace.review.changes.previous")
                          :aria-keyshortcuts "K"
                          :disabled (zero? total)
-                         :on-click on-previous}]
-       [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-count)}
-        (tr "workspace.review.changes.position" (inc index) total)]
+                         :on-click on-previous}]]
+      [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-count)}
+       (tr "workspace.review.changes.position" (inc index) total)]
+      [:div {:class (stl/css :navigator-side :navigator-side-end)}
        [:> icon-button* {:variant "ghost"
                          :icon i/arrow-right
                          :aria-label (tr "workspace.review.changes.next")
                          :aria-keyshortcuts "J"
                          :disabled (zero? total)
-                         :on-click on-next}]]
-      ;; the buttons name their keys for assistive technology
-      [:div {:class (stl/css :navigator-keys) :aria-hidden true}
-       [:> shortcuts-keys* {:content "k j" :command :compare-step}]
-       (when resolving?
-         [:*
-          [:> shortcuts-keys* {:content "n" :command :compare-next-pending}]
-          [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-key-label)}
-           (tr "workspace.compare.navigator.next-key")]])]]
+                         :on-click on-next}]
+       [:span {:aria-hidden true}
+        [:> shortcuts-keys* {:content "j" :command :compare-step}]]]]
+     (when resolving?
+       [:div {:class (stl/css :navigator-pending-key) :aria-hidden true}
+        [:> shortcuts-keys* {:content "n" :command :compare-next-pending}]
+        [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-key-label)}
+         (tr "workspace.compare.navigator.next-key")]])
      [:> progress-bar* {:value done
                         :total goal
                         :class (stl/css :navigator-progress)
@@ -99,17 +102,23 @@
 
 (mf/defc viewed-verdict*
   "Marks the change chosen as viewed and goes to the next one not viewed
-  yet. The button shows its key."
+  yet; on a change viewed already it clears the mark. The button shows
+  its key."
   {::mf/private true}
   [{:keys [comparison]}]
   (let [{:keys [item]} comparison
-        on-mark (mf/use-fn (mf/deps comparison) #(cc/mark-viewed comparison))]
-    [:> button* {:variant "primary"
+        viewed?   (cc/viewed? comparison)
+        on-toggle (mf/use-fn (mf/deps comparison) #(cc/toggle-viewed comparison))]
+    ;; once viewed the button steps back: the mark is done, clearing it
+    ;; is the rare way back
+    [:> button* {:variant (if viewed? "secondary" "primary")
                  :class (stl/css :wide-action)
                  :aria-keyshortcuts "R"
                  :disabled (nil? item)
-                 :on-click on-mark}
-     (tr "workspace.compare.navigator.mark-viewed")
+                 :on-click on-toggle}
+     (if viewed?
+       (tr "workspace.compare.navigator.mark-not-viewed")
+       (tr "workspace.compare.navigator.mark-viewed"))
      ;; `aria-keyshortcuts` names the key for assistive technology
      [:span {:aria-hidden true}
       [:> shortcuts-keys* {:content "r" :command :compare-mark-viewed}]]]))

@@ -12782,6 +12782,10 @@ msgid "workspace.compare.navigator.decisions"
 msgstr "Conflicts to resolve"
 
 #: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.mark-not-viewed"
+msgstr "Mark as not viewed"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.mark-viewed"
 msgstr "Mark as viewed"
 

@@ -12933,6 +12933,10 @@ msgid "workspace.compare.navigator.decisions"
 msgstr "Conflictos por resolver"
 
 #: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.mark-not-viewed"
+msgstr "Marcar como no visto"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.mark-viewed"
 msgstr "Marcar como visto"
 
