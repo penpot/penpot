@@ -134,3 +134,4 @@ For parallel devenvs, prefer same-origin MCP routing: each Penpot instance shoul
 ## Extra tools
 
 - `PENPOT_MCP_EXTRA_TOOLS_DIR` names a folder of `.yaml` tools (`tools/ExtraTool.ts`): name, description, typed params and plugin-API code, run through `ExecuteCodePluginTask` with the params bound as `args`. Loading skips a bad file or a taken name with a logged error; it never stops the server. Penpot Kitchen puts experiments' tools there.
+- `PENPOT_MCP_EXTRA_DOCS_DIR` names a folder of extra documentation (`ExtraDocs.ts`): `.md` files join the high-level overview, `.yml` files add API types to `ApiDocs` (core's types win a name clash). Bad files are skipped with a logged error. Penpot Kitchen writes one of each per experiment.

@@ -1,6 +1,7 @@
 import * as yaml from "js-yaml";
 import * as fs from "fs";
 import * as path from "path";
+import { createLogger } from "./logger.js";
 
 /**
  * Represents a single type/interface defined in the Penpot API
@@ -79,11 +80,18 @@ export class ApiType {
 export class ApiDocs {
     private readonly apiTypes: Map<string, ApiType> = new Map();
 
+    private readonly logger = createLogger("ApiDocs");
+
     /**
-     * Creates a new ApiDocs instance and loads the API types from the YAML file.
+     * Creates a new ApiDocs instance and loads the API types from the YAML file, then those of
+     * `extraTypes` (see `ExtraDocs`). A type keeps its first definition: an extra type with the
+     * name of one already loaded is skipped.
      */
-    constructor() {
+    constructor(extraTypes: Record<string, any>[] = []) {
         this.loadApiTypes();
+        for (const types of extraTypes) {
+            this.addTypes(types);
+        }
     }
 
     /**
@@ -93,10 +101,17 @@ export class ApiDocs {
         const yamlPath = path.join(process.cwd(), "data", "api_types.yml");
         const yamlContent = fs.readFileSync(yamlPath, "utf8");
         const data = yaml.load(yamlContent) as Record<string, any>;
+        this.addTypes(data);
+    }
 
+    private addTypes(data: Record<string, any>): void {
         for (const [typeName, typeData] of Object.entries(data)) {
-            const overview = typeData.overview || "";
-            const members = typeData.members || {};
+            if (this.apiTypes.has(typeName.toLowerCase())) {
+                this.logger.error("Skipping API type %s: it is defined already", typeName);
+                continue;
+            }
+            const overview = typeData?.overview || "";
+            const members = typeData?.members || {};
 
             const apiType = new ApiType(typeName, overview, members);
 

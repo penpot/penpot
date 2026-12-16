@@ -27,6 +27,7 @@ import { ReadTaigaIssueTool } from "./tools/dev/ReadTaigaIssueTool";
 import { NreplClient } from "./NreplClient";
 import { ReplServer } from "./ReplServer";
 import { ApiDocs } from "./ApiDocs";
+import { ExtraDocs } from "./ExtraDocs";
 import { McpAuthentication } from "./McpAuthentication";
 import { RequestGuard } from "./RequestGuard";
 
@@ -197,10 +198,11 @@ export class PenpotMcpServer {
         this.requestGuard = RequestGuard.fromEnvironment(process.env, this.isMultiUserMode());
 
         this.configLoader = new ConfigurationLoader(process.cwd());
-        this.apiDocs = new ApiDocs();
+        const extraDocs = ExtraDocs.load(process.env.PENPOT_MCP_EXTRA_DOCS_DIR?.trim() || undefined);
+        this.apiDocs = new ApiDocs(extraDocs.apiTypes);
 
         // prepare instructions
-        let instructions = this.configLoader.getInitialInstructions();
+        let instructions = extraDocs.extendOverview(this.configLoader.getInitialInstructions());
         instructions = instructions.replace("$api_types", this.apiDocs.getTypeNames().join(", "));
         this.penpotHighLevelOverview = instructions;
         this.connectionInstructions = this.configLoader.getBaseInstructions();
