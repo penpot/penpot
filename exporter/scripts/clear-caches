@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Clears the exporter watch's compile cache before it starts, when
+# ../scripts/watch-cache says so (PENPOT_DEVENV_CLEAN_CACHE; unset, always).
+set -euo pipefail
+
+shadow=(deps.edn ../common/deps.edn shadow-cljs.edn pnpm-lock.yaml ../pnpm-lock.yaml)
+
+decision=$(../scripts/watch-cache check exporter-shadow "${shadow[@]}")
+if [[ "$decision" == clear ]]; then
+    pnpm run clear:shadow-cache
+    ../scripts/watch-cache record exporter-shadow "${shadow[@]}"
+fi
