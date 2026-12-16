@@ -30,7 +30,6 @@
    [app.common.types.component :as ctc]
    [app.common.types.file :as ctf]
    [app.common.types.page :as ctp]
-   [app.common.types.plugins :as ctpg]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
@@ -151,9 +150,6 @@
 (def encode-tokens-status
   (sm/encoder ctos/schema:tokens-status sm/json-transformer))
 
-(def encode-plugin-data
-  (sm/encoder ctpg/schema:plugin-data sm/json-transformer))
-
 (def encode-storage-object
   (sm/encoder schema:storage-object sm/json-transformer))
 
@@ -192,9 +188,6 @@
 (def decode-tokens-status
   (sm/decoder ctos/schema:tokens-status sm/json-transformer))
 
-(def decode-plugin-data
-  (sm/decoder ctpg/schema:plugin-data sm/json-transformer))
-
 (def decode-storage-object
   (sm/decoder schema:import-storage-object sm/json-transformer))
 
@@ -226,9 +219,6 @@
 
 (def validate-tokens-status
   (sm/check-fn ctos/schema:tokens-status))
-
-(def validate-plugin-data
-  (sm/check-fn ctpg/schema:plugin-data))
 
 (def validate-storage-object
   (sm/check-fn schema:import-storage-object))
@@ -495,7 +485,7 @@
                        (fn [index] (chunk-path file-id page-id index))
                        write-chunk!
                        (fn [id shape]
-                         (serialize-shape id (fsc/compact-object id shape)))))
+                         (serialize-shape id (fsc/compact-object id (dissoc shape :plugin-data))))))
 
 (defn- write-packed-collection
   "Writes a family of objects as a `{:chunks n}` header plus one JSONL chunk per
@@ -675,7 +665,7 @@
   the entries of the file and is only used by the layouts with a codec."
   [cfg ^ZipOutputStream output ^ZstdCompressCtx ctx file-id pages-index index page-id total]
   (let [{:keys [codec compact? budget]} (variant->layout (::bfc/variant cfg))
-        page     (get pages-index page-id)
+        page     (dissoc (get pages-index page-id) :plugin-data)
         objects  (:objects page)]
     (if compact?
       (let [chunk-path   (fn [file-id page-id index]
@@ -701,6 +691,7 @@
         (doseq [[shape-id shape] objects]
           (let [path  (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
                 shape (-> shape
+                          (dissoc :plugin-data)
                           (assoc :page-id page-id)
                           (encode-shape))]
             (write-entry! output path shape)))))))
@@ -709,7 +700,8 @@
   "The color as it goes into the package: encoded, without the file id and
   without an empty path."
   [color]
-  (let [color (-> (encode-color color)
+  (let [color (-> (dissoc color :plugin-data)
+                  (encode-color)
                   (dissoc :file-id))]
     (cond-> color
       (and (contains? color :path)
@@ -836,7 +828,7 @@
      (str "files/" file-id "/components.json")
      (fn [id] (str "files/" file-id "/components/" id ".json"))
      components
-     encode-component
+     (comp encode-component bfl/remove-container-plugin-data)
      (progress :component))
 
     (export-collection
@@ -852,7 +844,7 @@
      (str "files/" file-id "/typographies.json")
      (fn [id] (str "files/" file-id "/typographies/" id ".json"))
      typographies
-     encode-typography
+     (comp encode-typography #(dissoc % :plugin-data))
      (progress :typography))
 
     (when (and tokens-lib
@@ -1262,6 +1254,7 @@
   (let [path  (str "files/" file-id ".json")
         entry (get-zip-entry input path)]
     (-> (read-entry cfg input entry)
+        (dissoc :plugin-data)
         (decode-file)
         (update :revn d/nilv 1)
         (update :created-at d/nilv timestamp)
@@ -1276,9 +1269,8 @@
   (let [path  (str "files/" file-id "/plugin-data.json")
         entry (get-zip-entry* input path)]
     (when entry
-      (-> (read-entry cfg input entry)
-          (decode-plugin-data)
-          (validate-plugin-data)))))
+      (read-entry cfg input entry))
+    nil))
 
 (defn- read-decoded-entry
   "Read, decode and validate a bundle entry."
@@ -1576,7 +1568,7 @@
 (defn- read-file-colors
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
   (let [prepare (fn [object]
-                  (-> object (decode-color) (validate-color)))
+                  (-> object (dissoc :plugin-data) (decode-color) (validate-color)))
         packed  (get-in entries-index [:colors-packed (str file-id)])
         chunks  (get-in entries-index [:colors-chunks (str file-id)])
         entries (get-in entries-index [:colors (str file-id)])]
@@ -1616,6 +1608,7 @@
                                       objects))))
         prepare (fn [component]
                   (-> component
+                      (bfl/remove-container-plugin-data)
                       (clean-component-pre-decode)
                       (decode-component)
                       (clean-component-post-decode)
@@ -1643,7 +1636,7 @@
 (defn- read-file-typographies
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
   (let [prepare (fn [object]
-                  (-> object (decode-typography) (validate-typography)))
+                  (-> object (dissoc :plugin-data) (decode-typography) (validate-typography)))
         packed  (get-in entries-index [:typographies-packed (str file-id)])
         chunks  (get-in entries-index [:typographies-chunks (str file-id)])
         entries (get-in entries-index [:typographies (str file-id)])]
@@ -1698,6 +1691,7 @@
   (->> (get-in entries-index [:shapes (str file-id) (str page-id)])
        (reduce (fn [result {:keys [id entry]}]
                  (let [object (->> (read-entry cfg input entry)
+                                   (#(dissoc % :plugin-data))
                                    (bfl/clean-shape-pre-decode)
                                    (decode-shape)
                                    (bfl/clean-shape-post-decode))]
@@ -1770,6 +1764,7 @@
                                 (and compact? (some? chunks))
                                 (assoc :objects (read-page-chunks cfg file-id id chunks)))
                          page (-> page
+                                  (bfl/remove-container-plugin-data)
                                   (decode-page)
                                   (dissoc :options :chunks))]
                      (tap-progress cfg {:section :page :id id :file-id file-id
@@ -1897,7 +1892,7 @@
                                tokens-lib)
         tokens-status        (read-file-tokens-status cfg file-id effective-tokens-lib)
         components           (read-file-components cfg file-id)
-        plugin-data          (read-file-plugin-data cfg file-id)
+        _                    (read-file-plugin-data cfg file-id)
         pages                (read-file-pages cfg file-id)]
     {:pages (-> pages keys vec)
      :pages-index (into {} pages)
@@ -1905,8 +1900,7 @@
      :typographies typographies
      :tokens-lib tokens-lib
      :tokens-status tokens-status
-     :components components
-     :plugin-data plugin-data}))
+     :components components}))
 
 (defn- read-storage-references
   "Pre-scan the bundle references and return a map that associates every

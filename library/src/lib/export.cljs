@@ -36,22 +36,22 @@
 (def ^:private encode-file
   (sm/encoder schema:file sm/json-transformer))
 
-(def ^:private encode-page
+(def ^:private encode-page-data
   (sm/encoder types.page/schema:page sm/json-transformer))
 
-(def ^:private encode-shape
+(def ^:private encode-shape-data
   (sm/encoder types.shape/schema:shape sm/json-transformer))
 
-(def ^:private encode-component
+(def ^:private encode-component-data
   (sm/encoder types.component/schema:component sm/json-transformer))
 
 (def encode-file-media
   (sm/encoder types.file/schema:media sm/json-transformer))
 
-(def encode-color
+(def ^:private encode-color-data
   (sm/encoder types.color/schema:color sm/json-transformer))
 
-(def encode-typography
+(def ^:private encode-typography-data
   (sm/encoder types.typography/schema:typography sm/json-transformer))
 
 (def encode-tokens-lib
@@ -100,6 +100,29 @@
     :features
     :is-shared
     :version})
+
+(defn- encode-page
+  [page]
+  (encode-page-data (dissoc page :plugin-data)))
+
+(defn- encode-shape
+  [shape]
+  (encode-shape-data (dissoc shape :plugin-data)))
+
+(defn- encode-component
+  [component]
+  (-> component
+      (dissoc :plugin-data)
+      (d/update-when :objects d/update-vals #(dissoc % :plugin-data))
+      encode-component-data))
+
+(defn- encode-color
+  [color]
+  (encode-color-data (dissoc color :plugin-data)))
+
+(defn- encode-typography
+  [typography]
+  (encode-typography-data (dissoc typography :plugin-data)))
 
 (defn- encode-shape*
   [{:keys [type] :as shape}]
@@ -198,7 +221,7 @@
               (lazy-seq
                (list [(str "files/" file-id "/pages/" page-id ".json")
                       (-> page
-                          (dissoc :objects)
+                          (dissoc :objects :plugin-data)
                           (assoc :index index :chunks @n)
                           json/encode)]))))))))
 

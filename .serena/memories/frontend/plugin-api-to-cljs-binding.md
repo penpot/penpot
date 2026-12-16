@@ -1,5 +1,7 @@
 # Frontend Plugin API Runtime Subtleties
 
+- Plugin-data setters accept nonempty ASCII letters, digits, `.`, `_` and `-` for keys and shared namespaces when writing a value. Getters and null deletion still accept legacy names; File also supports null deletion. Preserve existing permission and locality checks.
+
 ## Type declarations vs runtime
 
 - The Plugin API is a public facade over internal frontend/common data. Do not expect Plugin API property names, value shapes, or behavior boundaries to match internal CLJS attrs or helper APIs; inspect the relevant proxy and internal code path before using Plugin API observations in production internals or tests.

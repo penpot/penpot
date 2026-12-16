@@ -69,15 +69,37 @@ describe('Plugin data', () => {
   // rejected; "success" tests cover multi-key listing, overwrite, large values,
   // missing keys and local/shared isolation.
   // ---------------------------------------------------------------------------
-  test('setPluginData with an empty key is accepted (currently unvalidated)', (ctx) => {
-    // An empty key is not rejected; this pins the current lenient behaviour
-    // (a candidate for future hardening): the value is stored and retrievable
-    // under the empty key like any other.
+  test('plugin data setters validate names', (ctx) => {
     const rect = ctx.penpot.createRectangle();
     ctx.board.appendChild(rect);
-    expect(() => rect.setPluginData('', 'value')).not.toThrow();
-    expect(rect.getPluginData('')).toBe('value');
-    expect(rect.getPluginDataKeys()).toContain('');
+    rect.setPluginData('Az09._-', 'value');
+    rect.setSharedPluginData('Az09._-', 'Az09._-', 'value');
+    for (const name of ['', 'a/b', 'a b', 'é', 'a!', 'a\n', 'a\r', 'a\nb']) {
+      expect(() => rect.setPluginData(name, 'value')).toThrow();
+      expect(() => rect.setSharedPluginData(name, 'key', 'value')).toThrow();
+      expect(() => rect.setSharedPluginData('ns', name, 'value')).toThrow();
+    }
+  });
+
+  test('file and page setters validate names and delete entries', (ctx) => {
+    const file = ctx.penpot.currentFile;
+    const page = ctx.penpot.currentPage;
+    if (!file || !page) throw new Error('Expected an open file and page');
+    for (const target of [file, page]) {
+      target.setPluginData('valid.key', 'value');
+      target.setSharedPluginData('valid-ns', 'valid_key', 'value');
+      expect(() => target.setPluginData('invalid/key', 'value')).toThrow();
+      expect(() =>
+        target.setSharedPluginData('invalid/ns', 'key', 'value'),
+      ).toThrow();
+      expect(() =>
+        target.setPluginData(123 as unknown as string, null),
+      ).toThrow();
+      target.setPluginData('valid.key', null);
+      target.setSharedPluginData('valid-ns', 'valid_key', null);
+      expect(target.getPluginData('valid.key')).toBeFalsy();
+      expect(target.getSharedPluginData('valid-ns', 'valid_key')).toBeFalsy();
+    }
   });
 
   // Keys are opaque strings: no case normalization is applied. A camelCase key

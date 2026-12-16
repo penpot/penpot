@@ -317,7 +317,6 @@ Optional attributes available on all shapes:
 | `exports` | array | Export settings |
 | `grids` | array | Grid configurations |
 | `appliedTokens` | object | Applied design tokens |
-| `pluginData` | object | Plugin-specific data |
 
 #### Type-Specific Attributes
 
@@ -572,22 +571,9 @@ Page thumbnails are stored at `files/{file-id}/thumbnails/{tag}/{page-id}/{frame
 
 ## Plugin Data
 
-Plugins can store custom data on files, pages, shapes, components, colors, and typographies using the `pluginData` field.
+Plugins can store custom data on files, pages, shapes, components, colors, and typographies in Penpot.
 
-### Structure
-
-```json
-{
-  "pluginData": {
-    "plugin-id": {
-      "key1": "value1",
-      "key2": "value2"
-    }
-  }
-}
-```
-
-The plugin ID is a keyword (e.g., `"my-plugin"`), and the values are string key-value pairs.
+Penpot excludes this data when it exports a `.penpot` file and discards it when it imports a package, including an older package that contains plugin data. The original file remains unchanged, but plugins cannot access that data in the imported copy.
 
 ## Inspecting a .penpot File
 

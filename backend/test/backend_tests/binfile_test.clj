@@ -7,6 +7,7 @@
 (ns backend-tests.binfile-test
   "Internal binfile test, no RPC involved"
   (:require
+   [app.binfile.cleaner :as cleaner]
    [app.binfile.common :as bfc]
    [app.binfile.v1 :as v1]
    [app.binfile.v3 :as v3]
@@ -43,6 +44,7 @@
    [backend-tests.storage-test :as stt]
    [clojure.data.json :as json]
    [clojure.java.io :as jio]
+   [clojure.string :as cstr]
    [clojure.test :as t]
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
@@ -50,6 +52,7 @@
    [yetti.response :as yres])
   (:import
    com.github.luben.zstd.ZstdInputStream
+   com.github.luben.zstd.ZstdOutputStream
    java.io.ByteArrayInputStream
    java.io.ByteArrayOutputStream
    java.io.DataInputStream
@@ -64,6 +67,26 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(t/deftest plugin-data-cleaning-preserves-unrelated-content
+  (let [plugin-data {:shared/test {"key" "secret"}}
+        shape       {:plugin-data plugin-data
+                     :content {:plugin-data "ordinary content"}}
+        data        {:plugin-data plugin-data
+                     :pages-index {1 {:plugin-data plugin-data :objects {2 shape}}}
+                     :components {3 {:plugin-data plugin-data :objects {4 shape}}}
+                     :colors {5 {:plugin-data plugin-data :name "color"}}
+                     :typographies {6 {:plugin-data plugin-data :name "type"}}}
+        cleaned     (cleaner/remove-file-plugin-data data)]
+    (t/is (not (contains? cleaned :plugin-data)))
+    (t/is (not (contains? (get-in cleaned [:pages-index 1]) :plugin-data)))
+    (t/is (not (contains? (get-in cleaned [:pages-index 1 :objects 2]) :plugin-data)))
+    (t/is (not (contains? (get-in cleaned [:components 3]) :plugin-data)))
+    (t/is (not (contains? (get-in cleaned [:components 3 :objects 4]) :plugin-data)))
+    (t/is (not (contains? (get-in cleaned [:colors 5]) :plugin-data)))
+    (t/is (not (contains? (get-in cleaned [:typographies 6]) :plugin-data)))
+    (t/is (= "ordinary content" (get-in cleaned [:pages-index 1 :objects 2 :content :plugin-data])))
+    (t/is (= plugin-data (:plugin-data data)))))
 
 (defn- update-file!
   [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
@@ -254,6 +277,352 @@
       (assoc ::bfc/input path)
       (v3/import-files!)
       (:file-ids)))
+
+(defn- add-plugin-data-to-simple-file
+  [profile file]
+  (update-file!
+   :profile-id (:id profile)
+   :file-id (:id file)
+   :changes [{:type :add-color :color {:id (uuid/custom 5 1) :name "color" :color "#FF0000"}}
+             {:type :add-typography
+              :typography {:id (uuid/custom 5 2) :name "type" :font-id "source-sans-pro"
+                           :font-family "Source Sans Pro" :font-variant-id "regular"
+                           :font-size "16" :font-weight "400" :font-style "normal"
+                           :line-height "1.4" :letter-spacing "0" :text-transform "none"}}
+             {:type :add-component :id (uuid/custom 5 3) :name "component" :path ""
+              :main-instance-id (uuid/custom 2 1) :main-instance-page (uuid/custom 1 1)}
+             {:type :set-plugin-data :object-type :file
+              :namespace :shared/test :key "key" :value "file-secret"}
+             {:type :set-plugin-data :object-type :page :object-id (uuid/custom 1 1)
+              :namespace :shared/test :key "key" :value "page-secret"}
+             {:type :set-plugin-data :object-type :shape :page-id (uuid/custom 1 1)
+              :object-id (uuid/custom 2 1)
+              :namespace :shared/test :key "key" :value "shape-secret"}
+             {:type :set-plugin-data :object-type :color :object-id (uuid/custom 5 1)
+              :namespace :shared/test :key "key" :value "color-secret"}
+             {:type :set-plugin-data :object-type :typography :object-id (uuid/custom 5 2)
+              :namespace :shared/test :key "key" :value "typography-secret"}
+             {:type :set-plugin-data :object-type :component :object-id (uuid/custom 5 3)
+              :namespace :shared/test :key "key" :value "component-secret"}])
+  (update-file!
+   :profile-id (:id profile)
+   :file-id (:id file)
+   :changes (mapv #(assoc % :type :set-plugin-data
+                          :namespace (keyword "plugin" "12345678-1234-8123-8123-123456789abc")
+                          :key "key" :value "private-secret")
+                  [{:object-type :file}
+                   {:object-type :page :object-id (uuid/custom 1 1)}
+                   {:object-type :shape :page-id (uuid/custom 1 1) :object-id (uuid/custom 2 1)}
+                   {:object-type :color :object-id (uuid/custom 5 1)}
+                   {:object-type :typography :object-id (uuid/custom 5 2)}
+                   {:object-type :component :object-id (uuid/custom 5 3)}])))
+
+(defn- prepare-linked-plugin-data-files
+  [profile]
+  (let [file    (prepare-simple-file profile 1)
+        library (prepare-simple-file profile 2)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (doseq [item [file library]]
+      (add-plugin-data-to-simple-file profile item)
+      ;; Deleted components retain their main-instance shapes in :objects.
+      (update-file! :profile-id (:id profile)
+                    :file-id (:id item)
+                    :changes [{:type :del-component :id (uuid/custom 5 3)}]))
+    [file library]))
+
+(defn- assert-simple-file-without-plugin-data
+  [file-id]
+  (let [data      (:data (bfc/get-file th/*system* file-id {:realize? true}))
+        component (get-in data [:components (uuid/custom 5 3)])
+        shape     (get-in component [:objects (uuid/custom 2 1)])]
+    (t/is (not (contains? data :plugin-data)))
+    (t/is (not (contains? (get-in data [:pages-index (uuid/custom 1 1)]) :plugin-data)))
+    (t/is (not (contains? (get-in data [:pages-index (uuid/custom 1 1)
+                                        :objects (uuid/custom 2 1)]) :plugin-data)))
+    (t/is (= "image" (get-in data [:pages-index (uuid/custom 1 1)
+                                   :objects (uuid/custom 2 1) :name])))
+    (t/is (some? (get-in data [:colors (uuid/custom 5 1)])))
+    (t/is (some? (get-in data [:typographies (uuid/custom 5 2)])))
+    (t/is (some? component))
+    (doseq [family [:colors :typographies :components]
+            object (vals (get data family))]
+      (t/is (not (contains? object :plugin-data))))
+    (t/is (some? shape))
+    (t/is (= "image" (:name shape)))
+    (t/is (not (contains? shape :plugin-data)))))
+
+(defn- assert-imported-library-relation
+  [file-ids]
+  (let [ids  (set file-ids)
+        rels (mapcat #(db/query th/*system* :file-library-rel {:file-id %}) file-ids)
+        names (into {} (map (fn [id] [id (:name (th/db-get :file {:id id}))])) file-ids)]
+    (t/is (= 2 (count ids)))
+    (t/is (= 1 (count rels)))
+    (t/is (= ids (set (mapcat (juxt :file-id :library-file-id) rels))))
+    (t/is (= #{"file1"} (set (map (comp names :file-id) rels))))
+    (t/is (= #{"file2"} (set (map (comp names :library-file-id) rels))))))
+
+(defn- check-plugin-data-export
+  [variant]
+  (let [profile (th/create-profile* 1)
+        [file library] (prepare-linked-plugin-data-files profile)
+        component-payloads (atom 0)
+        output  (tmp/tempfile :suffix ".zip")]
+    (v3/export-files! (-> th/*system*
+                          (assoc ::bfc/file-ids #{(:id file)})
+                          (assoc ::bfc/export-type :include-libraries)
+                          (assoc ::bfc/variant variant)
+                          (assoc ::bfc/output (io/output-stream output))))
+    (with-open [zip (ZipFile. (fs/file output))]
+      (doseq [entry (enumeration-seq (.entries zip))]
+        (let [name (.getName ^ZipEntry entry)]
+          (when (or (str/ends-with? name ".json") (str/ends-with? name ".json.zstd"))
+            (with-open [raw (.getInputStream zip entry)
+                        input (if (str/ends-with? name ".zstd") (ZstdInputStream. raw) raw)]
+              (let [text (slurp input)]
+                (when (and (str/includes? name "/components/")
+                           (str/includes? text "\"objects\"")
+                           (str/includes? text "\"image\""))
+                  (swap! component-payloads inc))
+                (t/is (not (str/includes? text "page-secret")))
+                (t/is (not (str/includes? text "shape-secret")))
+                (t/is (not (str/includes? text "file-secret")))
+                (t/is (not (str/includes? text "color-secret")))
+                (t/is (not (str/includes? text "typography-secret")))
+                (t/is (not (str/includes? text "component-secret")))
+                (t/is (not (str/includes? text "private-secret")))))))))
+    (t/is (= 2 @component-payloads))
+    (doseq [item [file library]]
+      (let [original (:data (bfc/get-file th/*system* (:id item) {:realize? true}))]
+        (t/is (= "page-secret" (get-in original [:pages-index (uuid/custom 1 1)
+                                                 :plugin-data :shared/test "key"])))
+        (t/is (= "shape-secret" (get-in original [:components (uuid/custom 5 3)
+                                                  :objects (uuid/custom 2 1)
+                                                  :plugin-data :shared/test "key"])))
+        (t/is (= "private-secret" (get-in original [:components (uuid/custom 5 3)
+                                                    :objects (uuid/custom 2 1)
+                                                    :plugin-data (keyword "plugin" "12345678-1234-8123-8123-123456789abc") "key"])))))))
+
+(t/deftest export-verbose-excludes-plugin-data
+  (check-plugin-data-export :verbose))
+
+(t/deftest export-compact-excludes-plugin-data
+  (check-plugin-data-export :compact))
+
+(t/deftest export-compact-zstd-excludes-plugin-data
+  (check-plugin-data-export :compact-zstd))
+
+(t/deftest import-v1-excludes-plugin-data
+  (let [profile (th/create-profile* 1)
+        [file _library] (prepare-linked-plugin-data-files profile)
+        output  (tmp/tempfile :suffix ".penpot")]
+    (v1/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)} ::bfc/include-libraries true)
+                      (io/output-stream output))
+    (let [result (v1/import-files! (assoc th/*system*
+                                          ::bfc/project-id (:default-project-id profile)
+                                          ::bfc/profile-id (:id profile)
+                                          ::bfc/input output))]
+      (t/is (= 2 (count (:file-ids result))))
+      (assert-imported-library-relation (:file-ids result))
+      (doseq [file-id (:file-ids result)]
+        (assert-simple-file-without-plugin-data file-id)))))
+
+(defn- add-malformed-component-plugin-data
+  [component]
+  (-> component
+      (assoc "pluginData" ["invalid"])
+      (update "objects"
+              (fn [objects]
+                (into {} (map (fn [[id shape]]
+                                [id (assoc shape "pluginData" ["invalid"])]))
+                      objects)))))
+
+(defn- add-legacy-plugin-data
+  [source target file-id legacy-json]
+  (with-open [zip (ZipFile. (fs/file source))
+              out (ZipOutputStream. (io/output-stream target))]
+    (doseq [entry (enumeration-seq (.entries zip))]
+      (let [path (.getName ^ZipEntry entry)]
+        (.putNextEntry out (ZipEntry. path))
+        (if (or (re-matches #"files/[^/]+/pages/[^/]+(?:/[^/]+)?\.json" path)
+                (re-matches #"files/[^/]+/components/[^/]+\.json" path))
+          (let [object (-> (slurp (.getInputStream zip entry))
+                           (json/read-str)
+                           (cond-> (str/includes? path "/components/")
+                             (add-malformed-component-plugin-data))
+                           (assoc "pluginData" ["invalid" "plugin data"]))]
+            (.write out (.getBytes (json/write-str object) "UTF-8")))
+          (with-open [input (.getInputStream zip entry)]
+            (io/copy input out)))
+        (.closeEntry out)))
+    (.putNextEntry out (ZipEntry. (str "files/" file-id "/plugin-data.json")))
+    (.write out (.getBytes ^String legacy-json "UTF-8"))
+    (.closeEntry out)))
+
+(t/deftest import-v3-discards-malformed-entity-and-legacy-plugin-data
+  (let [profile  (th/create-profile* 1)
+        [file _library] (prepare-linked-plugin-data-files profile)
+        exported (export-file file :include-libraries true)
+        crafted  (tmp/tempfile :suffix ".zip")]
+    (add-legacy-plugin-data exported crafted (:id file) "[\"invalid\"]")
+    (let [file-ids (import-bundle profile crafted)]
+      (t/is (= 2 (count file-ids)))
+      (assert-imported-library-relation file-ids)
+      (doseq [file-id file-ids]
+        (assert-simple-file-without-plugin-data file-id)))))
+
+(t/deftest import-v3-enforces-limits-on-discarded-plugin-data
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        exported (export-file file)
+        crafted  (tmp/tempfile :suffix ".zip")]
+    (add-legacy-plugin-data exported crafted (:id file) (json/write-str (apply str (repeat 10000 "x"))))
+    (let [cfg (assoc th/*system*
+                     ::bfc/project-id (:default-project-id profile)
+                     ::bfc/team-id (:default-team-id profile)
+                     ::bfc/profile-id (:id profile)
+                     ::bfc/input crafted
+                     ::bfc/import-max-text-entry-size 5000)
+          result (try
+                   (v3/import-files! cfg)
+                   nil
+                   (catch Throwable cause
+                     (or (ex-data cause) (some-> cause ex-cause ex-data))))]
+      (t/is (= :binfile-text-entry-too-large (:code result))))))
+
+(t/deftest import-v3-counts-discarded-plugin-data-toward-total-limit
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        exported (export-file file)
+        crafted  (tmp/tempfile :suffix ".zip")
+        path     (str "files/" (:id file) "/plugin-data.json")
+        cfg      (assoc th/*system*
+                        ::bfc/project-id (:default-project-id profile)
+                        ::bfc/team-id (:default-team-id profile)
+                        ::bfc/profile-id (:id profile)
+                        ::bfc/import-max-text-entry-size 20000
+                        ::bfc/import-max-text-total-size 9000)]
+    (add-legacy-plugin-data exported crafted (:id file) (json/write-str (apply str (repeat 10000 "x"))))
+    (t/is (= 1 (count (:file-ids (v3/import-files! (assoc cfg ::bfc/input exported))))))
+    (let [result (try
+                   (v3/import-files! (assoc cfg ::bfc/input crafted))
+                   nil
+                   (catch Throwable cause
+                     (or (ex-data cause) (some-> cause ex-cause ex-data))))]
+      (t/is (= :binfile-text-total-too-large (:code result)))
+      (t/is (= path (:path result))))))
+
+(t/deftest import-v3-rejects-invalid-json-in-discarded-plugin-data
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        exported (export-file file)
+        crafted  (tmp/tempfile :suffix ".zip")]
+    (add-legacy-plugin-data exported crafted (:id file) "{invalid")
+    (t/is (thrown? Exception (import-bundle profile crafted)))))
+
+(defn- add-compact-plugin-data
+  [source target]
+  (with-open [zip (ZipFile. (fs/file source))
+              out (ZipOutputStream. (io/output-stream target))]
+    (doseq [entry (enumeration-seq (.entries zip))]
+      (let [path       (.getName ^ZipEntry entry)
+            page?      (re-matches #"files/[^/]+/pages/[^/]+\.json" path)
+            component? (str/includes? path "/components/chunks/")
+            chunk?     (or (re-matches #"files/[^/]+/pages/[^/]+/chunks/[0-9]+\.json(?:\.zstd)?" path)
+                           (re-matches #"files/[^/]+/(?:colors|typographies|components)/chunks/[0-9]+\.json(?:\.zstd)?" path))
+            compressed (str/ends-with? path ".zstd")]
+        (.putNextEntry out (ZipEntry. path))
+        (if (or page? chunk?)
+          (let [text (with-open [raw (.getInputStream zip entry)
+                                 input (if compressed (ZstdInputStream. raw) raw)]
+                       (slurp input))
+                text (if page?
+                       (json/write-str (assoc (json/read-str text) "pluginData" ["invalid"]))
+                       (->> (cstr/split-lines text)
+                            (map (fn [line]
+                                   (let [[id shape] (json/read-str line)]
+                                     (json/write-str [id (if component?
+                                                           (add-malformed-component-plugin-data shape)
+                                                           (assoc shape "pluginData" ["invalid"]))]))))
+                            (cstr/join "\n")))
+                bytes (.getBytes ^String text "UTF-8")]
+            (if compressed
+              (let [buffer (ByteArrayOutputStream.)]
+                (with-open [zstd (ZstdOutputStream. buffer)]
+                  (.write zstd bytes))
+                (.write out (.toByteArray buffer)))
+              (.write out bytes)))
+          (with-open [input (.getInputStream zip entry)]
+            (io/copy input out)))
+        (.closeEntry out)))))
+
+(defn- check-compact-plugin-data-import
+  [variant]
+  (let [profile  (th/create-profile* 1)
+        [file _library] (prepare-linked-plugin-data-files profile)
+        exported (tmp/tempfile :suffix ".zip")
+        crafted  (tmp/tempfile :suffix ".zip")]
+    (v3/export-files! (assoc th/*system*
+                             ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :include-libraries
+                             ::bfc/variant variant
+                             ::bfc/output (io/output-stream exported)))
+    (add-compact-plugin-data exported crafted)
+    (let [file-ids (import-bundle profile crafted)]
+      (t/is (= 2 (count file-ids)))
+      (assert-imported-library-relation file-ids)
+      (doseq [file-id file-ids]
+        (assert-simple-file-without-plugin-data file-id)))))
+
+(t/deftest import-compact-discards-malformed-plugin-data
+  (check-compact-plugin-data-import :compact))
+
+(t/deftest import-compact-zstd-discards-malformed-plugin-data
+  (check-compact-plugin-data-import :compact-zstd))
+
+(defn- inline-compact-page-objects
+  [source target]
+  (with-open [zip (ZipFile. (fs/file source))
+              out (ZipOutputStream. (io/output-stream target))]
+    (doseq [entry (enumeration-seq (.entries zip))]
+      (let [path (.getName ^ZipEntry entry)]
+        (when-not (re-matches #"files/[^/]+/pages/[^/]+/chunks/[0-9]+\.json" path)
+          (.putNextEntry out (ZipEntry. path))
+          (if (re-matches #"files/[^/]+/pages/[^/]+\.json" path)
+            (let [page       (json/read-str (slurp (.getInputStream zip entry)))
+                  chunk-path (str (subs path 0 (- (count path) 5)) "/chunks/0.json")
+                  chunk      (.getEntry zip chunk-path)
+                  objects    (if chunk
+                               (->> (slurp (.getInputStream zip chunk))
+                                    cstr/split-lines
+                                    (map json/read-str)
+                                    (map (fn [[id shape]]
+                                           [id (assoc shape "pluginData" ["invalid"])]))
+                                    (into {}))
+                               {})
+                  page       (-> page
+                                 (dissoc "chunks")
+                                 (assoc "objects" objects "pluginData" ["invalid"]))]
+              (.write out (.getBytes (json/write-str page) "UTF-8")))
+            (with-open [input (.getInputStream zip entry)]
+              (io/copy input out)))
+          (.closeEntry out))))))
+
+(t/deftest import-compact-inline-objects-discards-malformed-plugin-data
+  (let [profile  (th/create-profile* 1)
+        [file _library] (prepare-linked-plugin-data-files profile)
+        exported (tmp/tempfile :suffix ".zip")
+        crafted  (tmp/tempfile :suffix ".zip")]
+    (v3/export-files! (assoc th/*system*
+                             ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :include-libraries
+                             ::bfc/variant :compact
+                             ::bfc/output (io/output-stream exported)))
+    (inline-compact-page-objects exported crafted)
+    (let [file-ids (import-bundle profile crafted)]
+      (assert-imported-library-relation file-ids)
+      (doseq [file-id file-ids]
+        (assert-simple-file-without-plugin-data file-id)))))
 
 (defn- read-manifest
   [path]

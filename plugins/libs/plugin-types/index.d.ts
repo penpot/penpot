@@ -3901,15 +3901,18 @@ export interface PluginData {
   /**
    * Sets the plugin-specific data for the given key.
    *
+   * Non-null writes require a non-empty key containing only ASCII letters,
+   * digits, `.`, `_` or `-`. Existing keys remain readable and can be deleted.
+   *
    * @param key The key for which to set the data.
-   * @param value The data to set for the key.
+   * @param value The data to set, or null to delete the entry.
    *
    * @example
    * ```js
    * shape.setPluginData('exampleKey', 'exampleValue');
    * ```
    */
-  setPluginData(key: string, value: string): void;
+  setPluginData(key: string, value: string | null): void;
 
   /**
    * Retrieves all the keys for the plugin-specific data.
@@ -3942,16 +3945,23 @@ export interface PluginData {
   /**
    * Sets the shared plugin-specific data for the given namespace and key.
    *
+   * Non-null writes require a non-empty namespace and key containing only ASCII
+   * letters, digits, `.`, `_` or `-`. Existing names remain readable and can be deleted.
+   *
    * @param namespace The namespace for the shared data.
    * @param key The key for which to set the data.
-   * @param value The data to set for the key.
+   * @param value The data to set, or null to delete the entry.
    *
    * @example
    * ```js
    * shape.setSharedPluginData('exampleNamespace', 'exampleKey', 'exampleValue');
    * ```
    */
-  setSharedPluginData(namespace: string, key: string, value: string): void;
+  setSharedPluginData(
+    namespace: string,
+    key: string,
+    value: string | null,
+  ): void;
 
   /**
    * Retrieves all the keys for the shared plugin-specific data in the given namespace.

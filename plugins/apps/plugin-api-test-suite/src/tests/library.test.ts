@@ -45,6 +45,30 @@ describe('Library', () => {
     expect(lib.getPluginDataKeys()).toContain('k');
   });
 
+  test('library assets validate plugin data names and delete entries', (ctx) => {
+    const lib = ctx.penpot.library.local;
+    const color = lib.createColor();
+    const typography = lib.createTypography();
+    const rect = ctx.penpot.createRectangle();
+    ctx.board.appendChild(rect);
+    const component = lib.createComponent([rect]);
+    for (const target of [lib, color, typography, component]) {
+      target.setPluginData('valid.key', 'value');
+      target.setSharedPluginData('valid-ns', 'valid_key', 'value');
+      expect(() => target.setPluginData('invalid/key', 'value')).toThrow();
+      expect(() =>
+        target.setSharedPluginData('invalid/ns', 'key', 'value'),
+      ).toThrow();
+      target.setPluginData('valid.key', null);
+      target.setSharedPluginData('valid-ns', 'valid_key', null);
+      expect(target.getPluginData('valid.key')).toBeFalsy();
+      expect(target.getSharedPluginData('valid-ns', 'valid_key')).toBeFalsy();
+    }
+    color.remove();
+    typography.remove();
+    component.remove();
+  });
+
   test('local library stores shared plugin data', (ctx) => {
     const lib = ctx.penpot.library.local;
     lib.setSharedPluginData('ns', 'k', 'v');
