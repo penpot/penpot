@@ -10,7 +10,8 @@
   With render-wasm/v1, other-page `:layout/update` goes through the worker
   WASM path only (no CLJS `apply-modifiers` fallback). Without a worker the
   shapes stay unchanged. The SVG renderer still lays out other pages via
-  CLJS `apply-modifiers`."
+  CLJS `apply-modifiers`. Layout tokens applied to shapes on another page
+  reach it through the same update."
   (:require
    [app.common.geom.matrix :as gmt]
    [app.common.test-helpers.compositions :as ctho]
@@ -20,9 +21,11 @@
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
+   [app.main.data.workspace.tokens.application :as dwta]
    [app.main.worker :as mw]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
@@ -277,3 +280,43 @@
              (t/is (= 400 (child-width new-state))
                    "the buffered transforms are committed"))))
         done))))
+
+;; ---- Layout tokens on another page
+
+(defn- ^:async check-token-on-page-b
+  "Applies the layout token value of `make-event` to page B while page A
+  is open, and waits until `laid-out?` holds for page B's child.
+  `make-event` runs once the file is built, so the ids it reads are its
+  shapes."
+  [make-event laid-out? msg]
+  (let [store (ths/setup-store (setup-file) {:renderer :svg})
+        child #(-> (ths/get-file-from-state @store)
+                   (cths/get-shape :child :page-label :page-b))]
+    (ptk/emit! store (dwsl/initialize-shape-layout))
+    (ptk/emit! store (make-event))
+    (await (async/wait-for-store store #(laid-out? (child)) msg))
+    (ptk/emit! store (dwsl/finalize-shape-layout))
+    (rx/dispose! store)))
+
+(t/deftest ^:async margin-token-on-another-page-moves-the-child
+  (await (check-token-on-page-b
+          #(dwta/update-layout-item-margin 10 #{(cthi/id :child)} #{:m1}
+                                           (cthi/id :page-b))
+          #(and (= 10 (get-in % [:layout-item-margin :m1]))
+                (= 60 (:y %)))
+          "the child takes the margin and moves below it")))
+
+(t/deftest ^:async padding-token-on-another-page-moves-the-child
+  (await (check-token-on-page-b
+          #(dwta/update-layout-padding 70 #{(cthi/id :board)} #{:p1}
+                                       (cthi/id :page-b))
+          #(= 70 (:y %))
+          "the child moves below the new padding")))
+
+(t/deftest ^:async sizing-token-on-another-page-resizes-the-child
+  (await (check-token-on-page-b
+          #(dwta/update-layout-sizing-limits 200 #{(cthi/id :child)}
+                                             #{:layout-item-max-w}
+                                             (cthi/id :page-b))
+          #(= 200 (:width %))
+          "the fill child stops at its maximum width")))
