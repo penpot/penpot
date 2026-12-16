@@ -113,7 +113,6 @@
         ;; Only validate changes on a page (not on a component container)
         page-id (when (pcb/has-page-id? changes)
                   (pcb/get-page-id changes))
-        modified-components (ctn/get-all-instance-roots objects ids)
 
         ;; Only validate when the update actually produced changes: an
         ;; otherwise no-op update would add a commit of its own.
@@ -122,8 +121,12 @@
         ;; skip-validation? is for updates that can't break the references
         ;; between components (e.g. geometry only). The validation covers
         ;; the whole instance, so it could stop on copies that other
-        ;; changes have not synced yet.
-        changes (if (and changed? page-id (seq modified-components) (not skip-validation?))
+        ;; changes have not synced yet. Computing the instance roots is only
+        ;; worth it when the validation is going to run.
+        modified-components (when (and changed? page-id (not skip-validation?))
+                              (ctn/get-all-instance-roots objects ids))
+
+        changes (if (seq modified-components)
                   (pcb/validate-shapes changes
                                        page-id
                                        modified-components

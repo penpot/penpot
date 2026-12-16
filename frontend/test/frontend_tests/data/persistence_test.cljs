@@ -137,6 +137,37 @@
     (t/is (identical? data (get-in loaded [:files file-id :data])))
     (t/is (identical? pstate (:persistence loaded)))))
 
+;; Scenario: a queued edit carries the frontend-only :validate-shapes change
+;; and the loaded data would fail it (the root lists a missing child). The
+;; pending replay has no libraries, so the validation is skipped and the edit
+;; still shows in the loaded data.
+(t/deftest reopening-restores-a-pending-edit-without-validating-it
+  (let [file-id   (uuid/next)
+        page-id   (uuid/next)
+        shape-id  (uuid/next)
+        commit-id (uuid/next)
+        data      {:pages [page-id]
+                   :pages-index {page-id {:id page-id :name "Page"
+                                          :objects {uuid/zero
+                                                    (cts/setup-shape {:id uuid/zero :type :frame
+                                                                      :shapes [shape-id (uuid/next)]})
+                                                    shape-id
+                                                    (cts/setup-shape {:id shape-id :type :rect :name "Original"
+                                                                      :parent-id uuid/zero :frame-id uuid/zero})}}}}
+        file      {:id file-id :vern 0 :data data}
+        pstate    {:status :saving
+                   :queue (into #queue [] [commit-id])
+                   :index {commit-id {:file-id file-id :file-vern 0
+                                      :commits [{:redo-changes [(thp/rename page-id shape-id "Edited")
+                                                                {:type :validate-shapes
+                                                                 :page-id page-id
+                                                                 :shape-ids [uuid/zero]
+                                                                 :context "test"}]}]}}}
+        loaded    (ptk/update (#'dw/bundle-fetched {:file file :file-id file-id :thumbnails {}})
+                              {:persistence pstate})]
+    (t/is (= "Edited"
+             (get-in loaded [:files file-id :data :pages-index page-id :objects shape-id :name])))))
+
 (defn- ^:async run-read-only-phases
   "Drives the read-only save scenario presuming asynchronous APIs: every
   phase emits its triggers, awaits the transport round-trip, and only

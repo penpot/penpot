@@ -6,11 +6,14 @@
 
 (ns common-tests.logic.copying-and-duplicating-test
   (:require
+   [app.common.files.changes-builder :as pcb]
+   [app.common.logic.libraries :as cll]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)

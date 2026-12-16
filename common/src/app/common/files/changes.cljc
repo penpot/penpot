@@ -544,10 +544,10 @@
 
 (defn process-changes
   ([data items]
-   (process-changes data items true {}))
+   (process-changes data items true nil))
 
   ([data items verify?]
-   (process-changes data items verify? {}))
+   (process-changes data items verify? nil))
 
   ([data items verify? libraries]
    ;; When verify? false we spec the schema validation. Currently used

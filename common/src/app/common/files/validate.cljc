@@ -1313,8 +1313,7 @@
        (when-let [page (ctpl/get-page data page-id)]
          (let [file   {:id (:id data) :data data}
                errors (binding [*errors* (volatile! [])
-                                *ref-shape-cache* (volatile! {})
-                                *children-sets* (build-children-sets (:objects page))]
+                                *ref-shape-cache* (volatile! {})]
                         (run! #(check-shape % file page libraries) shape-ids)
                         (deref *errors*))]
            (when (seq errors)
