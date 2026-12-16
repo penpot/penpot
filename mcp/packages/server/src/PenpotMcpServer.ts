@@ -15,6 +15,7 @@ import { Tool } from "./Tool";
 import { HighLevelOverviewTool } from "./tools/HighLevelOverviewTool";
 import { PenpotApiInfoTool } from "./tools/PenpotApiInfoTool";
 import { ExportShapeTool } from "./tools/ExportShapeTool";
+import { ExtraTool } from "./tools/ExtraTool";
 import { ImportImageTool } from "./tools/ImportImageTool";
 import { CljsReplTool } from "./tools/dev/CljsReplTool";
 import { ImportPenpotFileTool } from "./tools/dev/ImportPenpotFileTool";
@@ -318,6 +319,11 @@ export class PenpotMcpServer {
             toolInstances.push(new CljTestTool(this));
             toolInstances.push(new CljEvalTool(this));
             toolInstances.push(new ReadTaigaIssueTool(this));
+        }
+        const taken = new Set(toolInstances.map((instance) => instance.getToolName()));
+        const extraToolsDir = process.env.PENPOT_MCP_EXTRA_TOOLS_DIR?.trim() || undefined;
+        for (const definition of ExtraTool.loadDefinitions(extraToolsDir, taken)) {
+            toolInstances.push(new ExtraTool(this, definition));
         }
 
         return toolInstances.map((instance) => {
