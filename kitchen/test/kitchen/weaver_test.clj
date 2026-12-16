@@ -749,7 +749,11 @@
                               "app.kitchen.registry.plugins/contributions)")))
     (t/is (str/includes? (text-of result "plugins/libs/plugin-types/experiments.d.ts")
                          "// ---- notes\n\ndeclare module '@penpot/plugin-types' {"))
-    (t/is (nil? (get-in result [:files "plugin/notes.d.ts"])))))
+    (t/is (nil? (get-in result [:files "plugin/notes.d.ts"])))
+    (t/is (str/includes? (text-of result "frontend/test/kitchen_conformance/notes_plugin_test.cljs")
+                         "(conformance/check-plugin-api :notes)"))
+    (t/is (str/includes? (text-of result "frontend/test/frontend_tests/runner.cljs")
+                         "[kitchen-conformance.notes-plugin-test]"))))
 
 (t/deftest weave-keeps-the-plugin-api-without-plugin-entries
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]

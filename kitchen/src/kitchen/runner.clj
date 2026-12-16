@@ -24,9 +24,10 @@
 
 (defn get-test-namespace
   "The namespace of the test file at `path`, or nil when it isn't one of
-  the experiments' frontend tests."
+  the experiments' frontend tests or their generated conformance
+  suites."
   [path]
-  (when-let [[_ base] (re-matches #"frontend/test/(exp/.+_test)\.clj[cs]" path)]
+  (when-let [[_ base] (re-matches #"frontend/test/((?:exp|kitchen_conformance)/.+_test)\.clj[cs]" path)]
     (-> base (str/replace "/" ".") (str/replace "_" "-"))))
 
 (defn- find-test-namespaces

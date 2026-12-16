@@ -49,6 +49,31 @@
                (t/deftest other-users (conformance/check-other-users :shape-notes))]
              tests))))
 
+(t/deftest only-experiments-with-commands-or-migrations-get-a-backend-suite
+  (let [labels    {:id "comment-labels" :backend-entries ["exp.comment-labels.rpc"]}
+        reactions {:id "reactions" :backend-entries [] :migrations "backend/src/exp/reactions/migrations"}
+        plain     {:id "plain" :backend-entries []}]
+    (t/is (= ["backend/test/kitchen_conformance/comment_labels_backend_test.clj"
+              "backend/test/kitchen_conformance/reactions_backend_test.clj"]
+             (keys (conformance/generate-backend-tests [labels reactions plain]))))))
+
+(t/deftest a-backend-suite-calls-every-backend-check
+  (let [forms (read-forms (conformance/generate-backend-test {:id "comment-labels"}))]
+    (t/is (= 'kitchen-conformance.comment-labels-backend-test (second (first forms))))
+    (t/is (= '[(t/deftest commands (conformance/check-commands :comment-labels))
+               (t/deftest params (conformance/check-params :comment-labels))
+               (t/deftest migrations (conformance/check-migrations :comment-labels))]
+             (filterv #(= 't/deftest (first %)) forms)))))
+
+(t/deftest experiments-with-a-plugin-entry-get-a-plugin-suite
+  (t/is (= ["frontend/test/kitchen_conformance/notes_in_plugins_plugin_test.cljs"]
+           (keys (conformance/generate-plugin-tests [{:id "notes-in-plugins" :plugin-entry "exp.notes-in-plugins.plugin"}
+                                                     {:id "plain"}]))))
+  (let [forms (read-forms (conformance/generate-plugin-test {:id "notes-in-plugins"}))]
+    (t/is (= 'kitchen-conformance.notes-in-plugins-plugin-test (second (first forms))))
+    (t/is (= '(t/deftest plugin-api (conformance/check-plugin-api :notes-in-plugins))
+             (last forms)))))
+
 (t/deftest a-suite-path-uses-underscores
   (t/is (= "common/test/kitchen_conformance/layer_bookmarks_test.cljc"
            (conformance/get-test-path "layer-bookmarks"))))

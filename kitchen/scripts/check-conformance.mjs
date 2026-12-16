@@ -18,7 +18,11 @@
 //   conformance suite the weaver generated
 //   (`common/test/kitchen_conformance/`) and the experiments' own
 //   common tests (`common/test/exp/<id>/`), and their frontend tests
-//   (`frontend/test/exp/<id>/`), built with the frontend's test build.
+//   (`frontend/test/exp/<id>/`), built with the frontend's test build,
+//   with the plugin API suites (`frontend/test/kitchen_conformance/`).
+//   The backend suites (`backend/test/kitchen_conformance/`) and the
+//   experiments' own backend tests (`backend/test/exp/<id>/`) run
+//   against isolated services.
 // - Pairs: for each pair `kitchen pairs` prints (experiments that
 //   override the same form, or one that requires the other), weaves
 //   only the pair and what it requires, and runs their suites.
@@ -58,6 +62,9 @@ const outDir = path.resolve(repoDir, options.out);
 const suitesFolder = "common/test/kitchen_conformance";
 const testsFolder = "common/test/exp";
 const frontendTestsFolder = "frontend/test/exp";
+const pluginSuitesFolder = "frontend/test/kitchen_conformance";
+const backendSuitesFolder = "backend/test/kitchen_conformance";
+const backendTestsFolder = "backend/test/exp";
 const results = [];
 
 function log(line) {
@@ -148,22 +155,85 @@ function runSuites(name, out, ids) {
 }
 
 // The namespaces of the experiments' own frontend tests in the woven
-// tree `out`, those of `ids` or all.
+// tree `out`, those of `ids` or all, and their plugin API suites.
 function getFrontendTests(out, ids) {
   const folder = path.join(out, frontendTestsFolder);
+  const own = !fs.existsSync(folder)
+    ? []
+    : fs
+        .readdirSync(folder, { recursive: true })
+        .filter((file) => /_test\.clj[cs]$/.test(file))
+        .filter((file) => {
+          const id = file.split(path.sep)[0].replaceAll("_", "-");
+          return !ids || ids.includes(id);
+        })
+        .map((file) =>
+          `exp.${file.replace(/\.clj[cs]$/, "")}`
+            .replaceAll(path.sep, ".")
+            .replaceAll("_", "-"),
+        );
+  return [
+    ...own,
+    ...getGenerated(out, pluginSuitesFolder, "_plugin_test", ids),
+  ];
+}
+
+// The generated suites in `folder` of the woven tree `out`, files named
+// <id><suffix>.clj[cs], of the experiments `ids` or all.
+function getGenerated(out, folder, suffix, ids) {
+  const dir = path.join(out, folder);
+  if (!fs.existsSync(dir)) return [];
+  const pattern = new RegExp(`^(.+)${suffix}\\.clj[cs]?$`);
+  return fs
+    .readdirSync(dir)
+    .map((file) => file.match(pattern))
+    .filter(Boolean)
+    .map(([, base]) => base.replaceAll("_", "-"))
+    .filter((id) => !ids || ids.includes(id))
+    .map((id) => `kitchen-conformance.${id}${suffix.replaceAll("_", "-")}`);
+}
+
+// The namespaces of the experiments' own backend tests in the woven
+// tree `out`, those of `ids` or all.
+function getBackendTests(out, ids) {
+  const folder = path.join(out, backendTestsFolder);
   if (!fs.existsSync(folder)) return [];
   return fs
     .readdirSync(folder, { recursive: true })
-    .filter((file) => /_test\.clj[cs]$/.test(file))
+    .filter((file) => file.endsWith("_test.clj"))
     .filter((file) => {
       const id = file.split(path.sep)[0].replaceAll("_", "-");
       return !ids || ids.includes(id);
     })
     .map((file) =>
-      `exp.${file.replace(/\.clj[cs]$/, "")}`
+      `exp.${file.replace(/\.clj$/, "")}`
         .replaceAll(path.sep, ".")
         .replaceAll("_", "-"),
     );
+}
+
+// Runs the backend suites and the experiments' own backend tests of the
+// woven tree `out` against isolated services: `run-isolated` starts
+// them for core's backend folder, so the command changes to the tree's.
+function testBackend(name, out, ids) {
+  const namespaces = [
+    ...getGenerated(out, backendSuitesFolder, "_backend_test", ids),
+    ...getBackendTests(out, ids),
+  ];
+  if (namespaces.length === 0) return;
+  const focus = namespaces.map((namespace) => `--focus ${namespace}`);
+  check(
+    `${name}: ${namespaces.join(", ")}`,
+    "./scripts/run-isolated",
+    [
+      "run",
+      "--",
+      "bash",
+      "-c",
+      `cd ${path.join(out, "backend")} && clojure -J-Xmx2g -M:dev:test ${focus.join(" ")}`,
+    ],
+    repoDir,
+  );
 }
 
 // Builds the frontend's tests, with the experiments' that the weaver
@@ -278,6 +348,7 @@ if (!options["skip-own"]) {
 const allOut = weave("all");
 if (allOut) {
   runSuites("all", allOut, null);
+  testBackend("all", allOut, null);
   testFrontend("all", allOut, null);
   testRenderer("all", allOut);
   compile("all", allOut);
@@ -289,6 +360,7 @@ for (const { ids, closure, reasons } of getPairs()) {
   const out = weave(name, closure);
   if (out) {
     runSuites(name, out, closure);
+    testBackend(name, out, closure);
     testFrontend(name, out, closure);
     testRenderer(name, out);
     compile(name, out);

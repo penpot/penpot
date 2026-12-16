@@ -780,9 +780,10 @@
 
 (defn- get-runner
   "Returns the frontend's test runner running the experiments' frontend
-  tests among `sources`, or nothing when they bring none."
-  [files sources]
-  (let [namespaces (into (sorted-set) (keep (comp runner/get-test-namespace first)) sources)]
+  tests and their generated plugin suites among `files`, or nothing
+  when there are none."
+  [files]
+  (let [namespaces (into (sorted-set) (keep runner/get-test-namespace) (keys files))]
     (if (and (seq namespaces) (contains? files runner/runner-path))
       {runner/runner-path (to-bytes (runner/add-test-namespaces
                                      (to-text (get files runner/runner-path))
@@ -802,7 +803,11 @@
                     (to-bytes (codegen/generate-registry area manifests))]))
             manifest/areas)
       (into (map (fn [[path text]] [path (to-bytes text)]))
-            (conformance/generate-tests manifests))))
+            (conformance/generate-tests manifests))
+      (into (map (fn [[path text]] [path (to-bytes text)]))
+            (conformance/generate-backend-tests manifests))
+      (into (map (fn [[path text]] [path (to-bytes text)]))
+            (conformance/generate-plugin-tests manifests))))
 
 (defn- weave*
   [core-files experiments hashes]
@@ -830,7 +835,7 @@
                       (get-fed woven included)
                       (get-rpc woven included)
                       (get-plugins woven included)
-                      (get-runner woven sources))
+                      (get-runner woven))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)
      :warnings (into []
