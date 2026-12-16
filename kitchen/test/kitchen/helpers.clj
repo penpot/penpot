@@ -149,6 +149,10 @@
     "frontend/src/app/main/data/workspace/colors.cljs" "(ns app.main.data.workspace.colors)\n\n(defn assoc-shape-fill\n  [shape position fill]\n  shape)\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
+    "backend/src/app/rpc.clj" (str "(ns app.rpc\n  (:require\n   [app.db :as db]))\n\n"
+                                   "(defn- wrap [cfg f mdata] f)\n\n"
+                                   "(defn- process-method [cfg wrap-fn [f mdata]])\n\n"
+                                   "(defn- resolve-methods\n  [cfg]\n  {})\n")
     "common/src/app/common/types/file.cljc" (str "(ns app.common.types.file)\n\n"
                                                  "(defn used-assets-changed-since [file-data library since-date])\n\n"
                                                  "(defn absorb-assets [file-data library-data])\n\n"

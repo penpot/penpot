@@ -172,3 +172,31 @@
                                "    :data " ns-name "/contribution}"))
                         entries))
          "])\n")))
+
+(def backend-path
+  "backend/src/app/kitchen/backend.clj")
+
+(defn generate-backend
+  "Returns the source of `app.kitchen.backend`, which loads the backend
+  entry namespaces of `manifests`, in registry order, and lists them
+  with their experiment."
+  [manifests]
+  (let [entries (for [{:keys [id backend-entries]} manifests
+                      ns-name backend-entries]
+                  [id ns-name])]
+    (str header
+         "(ns app.kitchen.backend\n"
+         "  \"Backend parts of the Kitchen experiments installed in this build:\n"
+         "  the namespaces that hold their RPC commands, in registry order.\""
+         (if (seq entries)
+           (str "\n  (:require\n"
+                (str/join "\n" (map (fn [[_ ns-name]] (str "   [" ns-name "]")) entries))
+                "))\n\n")
+           ")\n\n")
+         "(def commands\n"
+         "  ["
+         (str/join "\n   "
+                   (map (fn [[id ns-name]]
+                          (str "{:experiment " (keyword id) " :namespace '" ns-name "}"))
+                        entries))
+         "])\n")))

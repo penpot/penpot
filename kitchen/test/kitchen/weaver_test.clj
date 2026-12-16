@@ -642,3 +642,54 @@
 (t/deftest weave-without-frontend-tests-keeps-the-runner
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/frontend-runner (text-of result "frontend/test/frontend_tests/runner.cljs")))))
+
+;; ---- Experiment commands
+
+(defn- with-commands
+  "An experiment `reactions` whose backend entry namespace holds
+  `source`."
+  [source]
+  {:id "reactions"
+   :files (h/text-files
+           {"experiment.yaml"
+            (str "id: reactions\nname: Reactions\ndescription: Reactions.\n"
+                 "variants:\n  - id: default\n    name: Default\n"
+                 "backend:\n  entries: [exp.reactions.rpc]\n")
+            "backend/src/exp/reactions/rpc.clj" source})})
+
+(def ^:private reactions-rpc
+  (str "(ns exp.reactions.rpc\n  (:require\n   [app.util.services :as sv]))\n\n"
+       "(sv/defmethod ::reactions-add\n  {}\n  [cfg params])\n"))
+
+(t/deftest weave-lists-the-experiment-commands-and-serves-them
+  (let [result (weaver/weave h/core-files [(with-commands reactions-rpc)])
+        rpc    (text-of result "backend/src/app/rpc.clj")]
+    (t/is (= ["reactions"] (:included result)))
+    (t/is (str/includes? (text-of result "backend/src/app/kitchen/backend.clj")
+                         "{:experiment :reactions :namespace 'exp.reactions.rpc}"))
+    (t/is (str/includes? (text-of result "backend/src/app/kitchen/backend.clj")
+                         "[exp.reactions.rpc]"))
+    (t/is (str/includes? rpc "(defn- resolve-methods--core"))
+    (t/is (str/includes? rpc (str "(app.kitchen.rpc/extend-resolve-methods resolve-methods--core "
+                                  "app.kitchen.backend/commands process-method wrap)")))
+    (t/is (str/includes? rpc "[app.kitchen.rpc]"))))
+
+(t/deftest weave-keeps-the-rpc-layer-without-experiment-commands
+  (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
+    (t/is (= (h/to-text (get h/core-files "backend/src/app/rpc.clj"))
+             (text-of result "backend/src/app/rpc.clj")))
+    (t/is (str/includes? (text-of result "backend/src/app/kitchen/backend.clj")
+                         "(def commands\n  [])"))))
+
+(t/deftest a-command-without-the-experiment-prefix-leaves-the-experiment-out
+  (let [result (weaver/weave h/core-files
+                             [(with-commands (str/replace reactions-rpc "::reactions-add" "::add-reaction"))])]
+    (t/is (= [] (:included result)))
+    (t/is (some #(str/includes? % "command add-reaction in exp.reactions.rpc must start with reactions-")
+                (problems-of result "reactions")))))
+
+(t/deftest a-backend-entry-namespace-must-exist
+  (let [experiment (update (with-commands reactions-rpc) :files dissoc "backend/src/exp/reactions/rpc.clj")
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (some #(str/includes? % "the backend entry namespace exp.reactions.rpc has no backend/src/exp/reactions/rpc.clj")
+                (problems-of result "reactions")))))

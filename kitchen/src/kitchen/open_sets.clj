@@ -115,6 +115,26 @@
                   {:name "text-node-attrs"
                    :extend "app.common.kitchen.open/extend-text-attrs :span %"}]}})
 
+;; ---- The RPC layer
+
+(def rpc-files
+  "Core files Kitchen extends so the RPC layer serves the experiments'
+  commands."
+  {"backend/src/app/rpc.clj"
+   {:namespaces ["app.kitchen.backend" "app.kitchen.rpc"]
+    :definitions [{:name "resolve-methods"
+                   :extend "app.kitchen.rpc/extend-resolve-methods % app.kitchen.backend/commands process-method wrap"}]}})
+
+(defn open-rpc
+  "Returns the files of `core-files` (path to text) Kitchen extends in
+  the RPC layer, rewritten. Throws when core no longer has one of the
+  definitions."
+  [core-files]
+  (into {}
+        (map (fn [[path {:keys [definitions namespaces]}]]
+               [path (override/extend-definitions (get core-files path) definitions [] namespaces)]))
+        rpc-files))
+
 ;; ---- Feeding experiment attributes to the renderer
 
 (def ^:private feed-namespace

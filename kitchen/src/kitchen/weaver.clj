@@ -115,6 +115,26 @@
         :when problem]
     (str "the " (name area) " entry namespace " ns-name " " problem)))
 
+(def ^:private command-pattern
+  "A command a namespace defines, `(sv/defmethod ::name`."
+  #"\(sv/defmethod\s+::([^\s)]+)")
+
+(defn- get-backend-entry-problems
+  "Each backend entry namespace must exist in the experiment's backend
+  sources, and the name of each command it defines must start with the
+  experiment's id."
+  [id {:keys [backend-entries]} files]
+  (let [prefix (str id "-")]
+    (mapcat (fn [ns-name]
+              (let [path (str "backend/src/" (last (manifest/get-namespace-paths ns-name)))
+                    text (some-> (get files path) to-text)]
+                (if (nil? text)
+                  [(str "the backend entry namespace " ns-name " has no " path)]
+                  (for [[_ command] (re-seq command-pattern text)
+                        :when (not (str/starts-with? command prefix))]
+                    (str "command " command " in " ns-name " must start with " prefix)))))
+            backend-entries)))
+
 ;; ---- Data namespaces
 
 (def ^:private data-allowed-requires
@@ -331,6 +351,7 @@
                              (vec (concat (get-file-problems id files core-files)
                                           (get-translation-problems id files)
                                           (get-entry-problems parsed files)
+                                          (get-backend-entry-problems id parsed files)
                                           (get-data-problems id parsed files)
                                           (get-data-contribution-problems parsed files)
                                           (get-rust-problems (assoc experiment :manifest parsed))
@@ -537,6 +558,19 @@
                                      (keys open-sets/wasm-files))))
     {}))
 
+(defn- get-rpc
+  "Returns the files Kitchen extends in the RPC layer, rewritten over
+  `files`, or nothing when no experiment in `included` has a backend
+  part."
+  [files included]
+  (if (some (comp seq :backend-entries :manifest) included)
+    (into {}
+          (map (fn [[path text]] [path (to-bytes text)]))
+          (open-sets/open-rpc (into {}
+                                    (map (fn [path] [path (to-text (get files path))]))
+                                    (keys open-sets/rpc-files))))
+    {}))
+
 (defn- get-runner
   "Returns the frontend's test runner running the experiments' frontend
   tests among `sources`, or nothing when they bring none."
@@ -553,7 +587,8 @@
   (-> {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered left-out))
        codegen/data-path      (to-bytes (codegen/generate-data manifests))
        codegen/feeds-path     (to-bytes (codegen/generate-feeds manifests))
-       codegen/fallbacks-path (to-bytes (codegen/generate-fallbacks manifests))}
+       codegen/fallbacks-path (to-bytes (codegen/generate-fallbacks manifests))
+       codegen/backend-path   (to-bytes (codegen/generate-backend manifests))}
       (into (map (fn [area]
                    [(codegen/get-registry-path area)
                     (to-bytes (codegen/generate-registry area manifests))]))
@@ -582,6 +617,7 @@
     {:files    (merge woven
                       (get-opened woven included)
                       (get-fed woven included)
+                      (get-rpc woven included)
                       (get-runner woven sources))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)
