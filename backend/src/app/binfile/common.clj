@@ -30,6 +30,7 @@
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
+   [app.media.validation :as media.v]
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -1346,6 +1347,26 @@
     (ex/raise :type :validation
               :code :media-type-not-allowed
               :hint "storage object declares an unknown content-type"
+              :content-type (:content-type object))))
+
+(defn audio-object?
+  "True when the storage `object` (already normalized, see
+  `normalize-content-type`) claims an audio type."
+  [object]
+  (contains? cm/audio-types (:content-type object)))
+
+(defn check-imported-audio
+  "Checks that `head`, the leading bytes (at least
+  `media.v/audio-head-size` of them, when the object has as many) of an
+  imported storage `object` typed as audio, are of its canonical type,
+  so a crafted file can't store HTML as audio. Raises `:type
+  :validation` with `:code :media-type-mismatch` when they aren't."
+  [object ^bytes head]
+  (when (not= (cm/get-canonical-audio-type (:content-type object))
+              (media.v/get-audio-type head))
+    (ex/raise :type :validation
+              :code :media-type-mismatch
+              :hint "storage object not of its audio type"
               :content-type (:content-type object))))
 
 (defn sanitize-imported-svg

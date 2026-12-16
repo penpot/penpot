@@ -1490,3 +1490,66 @@
     (let [out (upload-avif)]
       (t/is (= :validation (th/ex-type (:error out))))
       (t/is (= :media-type-not-allowed (th/ex-code (:error out)))))))
+
+(defn- upload-audio
+  [file mtype]
+  (let [prof (th/create-profile* 1)
+        file-row (th/create-file* 1 {:profile-id (:id prof)
+                                     :project-id (:default-project-id prof)
+                                     :is-shared false})]
+    (th/multipart-command! {::th/type :upload-file-media-object
+                            ::rpc/profile-id (:id prof)
+                            :file-id (:id file-row)
+                            :is-local true
+                            :name "beat"
+                            :content {:filename file
+                                      :path (th/tempfile (str "backend_tests/test_files/" file))
+                                      :mtype mtype
+                                      :size 620}})))
+
+(t/deftest audio-upload-with-the-flag
+  (with-redefs [cf/flags (conj cf/flags :audio-uploads)]
+    (let [out (upload-audio "sample.mp3" "audio/mp3")]
+      (t/is (nil? (:error out)))
+      (let [{:keys [media-id thumbnail-id] :as result} (:result out)]
+        (t/is (= "audio/mpeg" (:mtype result)))
+        (t/is (= 0 (:width result)))
+        (t/is (nil? thumbnail-id))
+        (t/is (= "audio/mpeg" (:content-type (meta (sto/get-object (:app.storage/storage th/*system*) media-id)))))))))
+
+(t/deftest audio-upload-without-the-flag
+  (with-redefs [cf/flags (disj cf/flags :audio-uploads)]
+    (let [out (upload-audio "sample.mp3" "audio/mpeg")]
+      (t/is (= :validation (th/ex-type (:error out))))
+      (t/is (= :media-type-not-allowed (th/ex-code (:error out)))))))
+
+(t/deftest audio-upload-of-other-bytes
+  (with-redefs [cf/flags (conj cf/flags :audio-uploads)]
+    (let [out (upload-audio "fake.mp3" "audio/mpeg")]
+      (t/is (= :validation (th/ex-type (:error out))))
+      (t/is (= :media-type-mismatch (th/ex-code (:error out)))))))
+
+(t/deftest chunked-audio-upload-with-the-flag
+  (with-redefs [cf/flags (conj cf/flags :audio-uploads)]
+    (let [prof       (th/create-profile* 1)
+          file       (th/create-file* 1 {:profile-id (:id prof)
+                                         :project-id (:default-project-id prof)
+                                         :is-shared false})
+          chunks     (split-file-into-chunks (th/tempfile "backend_tests/test_files/sample.mp3") 300)
+          session-id (create-session! prof (count chunks))]
+      (doseq [[idx chunk-data] (map-indexed vector chunks)]
+        (let [out (th/multipart-command! {::th/type        :upload-chunk
+                                          ::rpc/profile-id (:id prof)
+                                          :session-id      session-id
+                                          :index           idx
+                                          :content         (make-chunk-mfile chunk-data "audio/mpeg")})]
+          (t/is (nil? (:error out)))))
+      (let [out (th/command! {::th/type        :assemble-file-media-object
+                              ::rpc/profile-id (:id prof)
+                              :session-id      session-id
+                              :file-id         (:id file)
+                              :is-local        true
+                              :name            "beat"
+                              :mtype           "audio/mpeg"})]
+        (t/is (nil? (:error out)))
+        (t/is (= "audio/mpeg" (:mtype (:result out))))))))

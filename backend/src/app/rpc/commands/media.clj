@@ -45,6 +45,23 @@
 ;; TEMPORARILY DISABLED (2026-10-19): the media-storage-bytes-per-team
 ;; quote check that used this lookup is disabled below. Kept active
 ;; because the audit props of the upload still report the team id.
+(defn- audio-upload?
+  "True when the uploaded `content` declares an audio type and the
+  instance takes audio uploads (`:audio-uploads`)."
+  [content]
+  (and (contains? cf/flags :audio-uploads)
+       (contains? cm/audio-types (:mtype content))))
+
+(defn- check-content
+  "Checks an uploaded `content` and returns it: an audio file (see
+  `media.v/check-audio`) when `audio-upload?`, an image otherwise."
+  [content]
+  (if (audio-upload? content)
+    (media.v/check-audio content)
+    (-> content
+        (media.v/check-media-type (cm/get-upload-image-types cf/flags))
+        (media.v/check-media-size))))
+
 (def ^:private sql:get-team-id-for-file
   "SELECT p.team_id
      FROM file AS f
@@ -68,10 +85,10 @@
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id file-id content] :as params}]
   (files/check-edition-permissions! pool profile-id file-id)
   (media.v/check-upload-path content)
-  (media.v/check-media-type content (cm/get-upload-image-types cf/flags))
-  (media.v/check-media-size content)
 
-  (let [team-id (:team-id (db/exec-one! pool [sql:get-team-id-for-file file-id]))]
+  (let [content (check-content content)
+        params  (assoc params :content content)
+        team-id (:team-id (db/exec-one! pool [sql:get-team-id-for-file file-id]))]
     ;; TEMPORARILY DISABLED (2026-10-19): media-storage-bytes-per-team
     ;; quote performs a full SUM over storage_object per upload (3-12s in
     ;; prod on a 3.5TB DB, ~34 slow executions/hour). Disabled until we
@@ -174,6 +191,22 @@
       :always
       (assoc ::image (process-main-image info)))))
 
+(defn- process-audio
+  "Returns an audio `content` as it is stored: as uploaded, with no
+  thumbnail and no size, since browsers decode it."
+  [content]
+  (let [path (:path content)
+        hash (sto/calculate-hash path)]
+    {:width  0
+     :height 0
+     :mtype  (:mtype content)
+     ::image {::sto/content (-> (sto/content path)
+                                (sto/wrap-with-hash hash))
+              ::sto/deduplicate? true
+              ::sto/touched-at (ct/now)
+              :content-type (:mtype content)
+              :bucket "file-media-object"}}))
+
 (defn- create-file-media-object
   [{:keys [::sto/storage ::db/conn] :as cfg}
    {:keys [id file-id is-local name content from-url? from-chunks?]}]
@@ -196,7 +229,9 @@
            :path (str (:path content))
            :origin origin)
 
-    (let [result  (process-image cfg content)
+    (let [result  (if (contains? cm/audio-canonical-types (:mtype content))
+                    (process-audio content)
+                    (process-image cfg content))
           image   (sto/put-object! storage (::image result))
           thumb   (when-let [params (::thumb result)]
                     (sto/put-object! storage params))
@@ -588,8 +623,7 @@
                       content (-> content
                                   (assoc :filename (str "upload:" name))
                                   (assoc :mtype mtype)
-                                  (media.v/check-media-type (cm/get-upload-image-types cf/flags))
-                                  (media.v/check-media-size))
+                                  (check-content))
                       mobj    (create-file-media-object cfg (assoc params
                                                                    :from-chunks? true
                                                                    :content content))]

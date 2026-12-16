@@ -4466,3 +4466,58 @@
                        (or (ex-data e) (some-> (ex-cause e) ex-data))))]
     (t/is (= :validation (:type out)))
     (t/is (= :inconsistent-penpot-file (:code out)))))
+
+;; --- Audio storage objects
+
+(defn- prepare-file-with-audio
+  "Creates a file with a media object backed by a storage object of
+  `content` typed `audio/mpeg`."
+  [profile content]
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (stt/configure-storage-backend))
+        sobject (sto/put-object! storage {::sto/content (sto/content content)
+                                          :content-type "audio/mpeg"
+                                          :bucket "file-media-object"})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        mobj    (th/create-file-media-object* {:file-id (:id file)
+                                               :is-local true
+                                               :media-id (:id sobject)
+                                               :name "beat.mp3"
+                                               :mtype "audio/mpeg"
+                                               :width 0
+                                               :height 0})]
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 0
+     :vern 0
+     :changes
+     [{:type :add-media
+       :object mobj}])
+    (dissoc file :data)))
+
+(defn- get-import-error
+  "Returns the data of the error of importing `path`, or nil."
+  [profile path]
+  (try
+    (import-bundle profile path)
+    nil
+    (catch Throwable cause
+      (or (ex-data cause) (some-> (ex-cause cause) ex-data)))))
+
+(t/deftest import-keeps-audio-objects
+  (let [profile (th/create-profile* 1)
+        file    (prepare-file-with-audio profile "ID3 audio bytes")
+        output  (export-file file)]
+    (t/is (some #(re-matches #"objects/.*\.mp3" %) (zip-entry-names output)))
+    (t/is (nil? (get-import-error profile output)))))
+
+(t/deftest import-refuses-audio-objects-of-other-bytes
+  (let [profile (th/create-profile* 1)
+        file    (prepare-file-with-audio profile "<html><script>alert(1)</script></html>")
+        output  (export-file file)
+        error   (get-import-error profile output)]
+    (t/is (= :validation (:type error)))
+    (t/is (= :media-type-mismatch (:code error)))))

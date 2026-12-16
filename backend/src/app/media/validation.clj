@@ -324,6 +324,93 @@
                                 max-size)))
     upload))
 
+(def audio-head-size
+  "How many leading bytes tell an audio file's type (see
+  `get-audio-type`)."
+  64)
+
+(defn read-audio-head
+  "Returns at most `audio-head-size` leading bytes of the file at
+  `path`, or nil when it can't be read."
+  ^bytes [path]
+  (try
+    (with-open [in (java.io.FileInputStream. (str path))]
+      (.readNBytes in (int audio-head-size)))
+    (catch Exception _ nil)))
+
+(defn- ascii-at?
+  "True when the bytes of `head` from `offset` are the ASCII `text`."
+  [^bytes head offset ^String text]
+  (and (<= (+ offset (.length text)) (alength head))
+       (every? (fn [i]
+                 (= (int (.charAt text i)) (bit-and (aget head (+ offset i)) 0xff)))
+               (range (.length text)))))
+
+(defn get-audio-type
+  "Returns the canonical type (see `cm/audio-canonical-types`) of the
+  audio file whose leading bytes are `head`, by their magic numbers, or
+  nil when they are of no audio type uploads accept."
+  [^bytes head]
+  (let [byte-at (fn [i] (when (< i (alength head)) (bit-and (aget head i) 0xff)))]
+    (cond
+      (ascii-at? head 0 "ID3")
+      "audio/mpeg"
+
+      ;; an MPEG audio frame: 11 bits of sync, a version and a layer;
+      ;; layer 0 is ADTS (raw AAC), which is not MPEG audio
+      (and (= 0xff (byte-at 0))
+           (some? (byte-at 1))
+           (= 0xe0 (bit-and (byte-at 1) 0xe0))
+           (not= 0 (bit-and (byte-at 1) 0x06)))
+      "audio/mpeg"
+
+      (and (ascii-at? head 0 "RIFF") (ascii-at? head 8 "WAVE"))
+      "audio/wav"
+
+      (ascii-at? head 0 "OggS")
+      "audio/ogg"
+
+      ;; an ISO base media file (MP4, M4A)
+      (ascii-at? head 4 "ftyp")
+      "audio/mp4"
+
+      ;; EBML, the header of Matroska and WebM
+      (= [0x1a 0x45 0xdf 0xa3] (mapv byte-at (range 4)))
+      "audio/webm"
+
+      (ascii-at? head 0 "fLaC")
+      "audio/flac")))
+
+(defn check-audio
+  "Checks an audio `upload` and returns it with its canonical type: its
+  declared type one of `cm/audio-types`, its bytes of that type, so no
+  HTML or SVG is stored as audio, and its size within
+  `:audio-max-file-size`. The server doesn't decode it nor check its
+  duration: browsers decode audio."
+  [upload]
+  (let [mtype     (cm/get-canonical-audio-type (normalize-mtype (:mtype upload)))
+        max-size  (cf/get :audio-max-file-size)
+        disk-size (real-size (:path upload))]
+    (when (nil? mtype)
+      (ex/raise :type :validation
+                :code :media-type-not-allowed
+                :hint "seems like you are uploading an invalid media object"))
+    (when (nil? disk-size)
+      (ex/raise :type :validation
+                :code :params-validation
+                :hint "invalid upload path"))
+    (when (not= mtype (some-> (read-audio-head (:path upload)) (get-audio-type)))
+      (ex/raise :type :validation
+                :code :media-type-mismatch
+                :hint "the uploaded file content does not match its declared audio type"))
+    (when (> disk-size max-size)
+      (ex/raise :type :restriction
+                :code :media-max-file-size-reached
+                :hint (str/ffmt "the uploaded file size % is greater than the maximum %"
+                                disk-size
+                                max-size)))
+    (assoc upload :mtype mtype)))
+
 (defn check-font-size
   "Rejects when the font file bytes on disk exceed the configured
   `:font-max-file-size` limit. The declared `:size` is ignored —

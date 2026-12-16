@@ -24,6 +24,7 @@
    [app.db :as db]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
+   [app.media.validation :as media.v]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
@@ -657,6 +658,10 @@
         (l/dbg :hint "readed storage object" :id (str id) ::l/sync? true)
 
         (let [[size resource] (read-stream! input)
+              _               (when (bfc/audio-object? mdata)
+                                (with-open [istream (jio/input-stream resource)]
+                                  (bfc/check-imported-audio mdata (.readNBytes ^InputStream istream
+                                                                               (int media.v/audio-head-size)))))
               [resource size] (if (bfc/svg-object? mdata)
                                 (let [raw (if (bytes? resource)
                                             resource

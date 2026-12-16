@@ -38,11 +38,47 @@
 (def tempfile-types
   (conj image-types "application/pdf" "application/zip"))
 
+(def audio-canonical-types
+  "The audio types uploads accept with the `:audio-uploads` flag, as
+  they are stored."
+  #{"audio/mpeg"
+    "audio/wav"
+    "audio/ogg"
+    "audio/mp4"
+    "audio/webm"
+    "audio/flac"})
+
+(def audio-type-aliases
+  "Other types browsers give the same audio files, by the canonical
+  type each stands for."
+  {"audio/mp3"      "audio/mpeg"
+   "audio/x-mp3"    "audio/mpeg"
+   "audio/wave"     "audio/wav"
+   "audio/x-wav"    "audio/wav"
+   "audio/vnd.wave" "audio/wav"
+   "audio/opus"     "audio/ogg"
+   "audio/m4a"      "audio/mp4"
+   "audio/x-m4a"    "audio/mp4"
+   "audio/x-flac"   "audio/flac"})
+
+(def audio-types
+  "The types an audio file can come with: the canonical ones and their
+  aliases."
+  (into audio-canonical-types (keys audio-type-aliases)))
+
+(defn get-canonical-audio-type
+  "Returns the canonical type of the audio type `mtype`, or nil when it
+  is no audio type uploads accept."
+  [mtype]
+  (or (get audio-type-aliases mtype)
+      (get audio-canonical-types mtype)))
+
 (def storage-object-types
   "Every content-type the system stores in storage objects: uploaded
   images and fonts, generated thumbnails, temporary files and the
   `application/octet-stream` fallback used by file data and font
-  variants. Sorted for determinism. Every member must have a
+  variants, and audio (its aliases too: imports check an audio object's
+  bytes against its canonical type). Sorted for determinism. Every member must have a
   producing code path; anticipated but unproduced types (such as
   `image/apng`) stay out until some flow actually stores them.
   Import boundaries normalize the stored string (lowercase, no
@@ -52,6 +88,7 @@
         (concat image-types
                 avif-image-types
                 font-types
+                audio-types
                 ["application/octet-stream"
                  "application/pdf"
                  "application/zip"])))
@@ -107,6 +144,12 @@
     "font/woff2"               ".woff2"
     "font/ttf"                 ".ttf"
     "font/otf"                 ".otf"
+    "audio/mpeg"               ".mp3"
+    "audio/wav"                ".wav"
+    "audio/ogg"                ".ogg"
+    "audio/mp4"                ".m4a"
+    "audio/webm"               ".webm"
+    "audio/flac"               ".flac"
     "application/octet-stream" ".bin"
     nil))
 

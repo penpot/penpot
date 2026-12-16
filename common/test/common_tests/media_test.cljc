@@ -194,3 +194,17 @@
 
   (t/testing "stored variant survives even when its derived weight disagrees"
     (t/is (= "Ultra" (media/font-display-variant "Ultra" 400 "normal")))))
+
+(t/deftest audio-types-are-stored
+  (t/is (every? #(contains? media/storage-object-types %) media/audio-types)))
+
+(t/deftest an-audio-alias-has-a-canonical-type
+  (t/is (= "audio/mpeg" (media/get-canonical-audio-type "audio/mpeg")))
+  (t/is (= "audio/mpeg" (media/get-canonical-audio-type "audio/mp3")))
+  (t/is (= "audio/wav" (media/get-canonical-audio-type "audio/x-wav")))
+  (t/is (nil? (media/get-canonical-audio-type "image/png")))
+  (t/is (nil? (media/get-canonical-audio-type "audio/midi"))))
+
+(t/deftest canonical-audio-types-have-an-extension
+  (t/is (every? some? (map media/mtype->extension media/audio-canonical-types)))
+  (t/is (= ".mp3" (media/mtype->extension "audio/mpeg"))))

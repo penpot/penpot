@@ -7,6 +7,7 @@
 (ns backend-tests.media-validation-test
   (:require
    [app.common.media :as cm]
+   [app.config :as cf]
    [app.media.validation :as media.v]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
@@ -247,3 +248,39 @@
                  nil
                  (catch clojure.lang.ExceptionInfo cause cause))]
     (t/is (= :media-type-mismatch (:code (ex-data cause))))))
+
+;; --- Audio
+
+(defn- audio-upload
+  [file mtype]
+  (let [path (th/tempfile (str "backend_tests/test_files/" file))]
+    {:filename file :size 1 :path path :mtype mtype}))
+
+(t/deftest audio-types-are-sniffed-from-their-bytes
+  (doseq [[file mtype] [["sample.mp3" "audio/mpeg"]
+                        ["sample.wav" "audio/wav"]
+                        ["sample.ogg" "audio/ogg"]
+                        ["sample.m4a" "audio/mp4"]]]
+    (t/is (= mtype (media.v/get-audio-type (media.v/read-audio-head (:path (audio-upload file mtype)))))
+          file))
+  (t/is (nil? (media.v/get-audio-type (media.v/read-audio-head (:path (audio-upload "fake.mp3" "audio/mpeg")))))))
+
+(t/deftest an-audio-upload-gets-its-canonical-type
+  (t/is (= "audio/mpeg" (:mtype (media.v/check-audio (audio-upload "sample.mp3" "audio/mp3")))))
+  (t/is (= "audio/wav" (:mtype (media.v/check-audio (audio-upload "sample.wav" "audio/x-wav"))))))
+
+(t/deftest an-audio-upload-of-other-bytes-is-rejected
+  (let [error (try (media.v/check-audio (audio-upload "fake.mp3" "audio/mpeg")) nil
+                   (catch Exception cause (ex-data cause)))]
+    (t/is (= [:validation :media-type-mismatch] ((juxt :type :code) error)))))
+
+(t/deftest an-upload-of-no-audio-type-is-rejected
+  (let [error (try (media.v/check-audio (audio-upload "sample.mp3" "audio/midi")) nil
+                   (catch Exception cause (ex-data cause)))]
+    (t/is (= [:validation :media-type-not-allowed] ((juxt :type :code) error)))))
+
+(t/deftest an-audio-upload-over-the-limit-is-rejected
+  (with-redefs [cf/config (assoc cf/config :audio-max-file-size 10)]
+    (let [error (try (media.v/check-audio (audio-upload "sample.mp3" "audio/mpeg")) nil
+                     (catch Exception cause (ex-data cause)))]
+      (t/is (= [:restriction :media-max-file-size-reached] ((juxt :type :code) error))))))

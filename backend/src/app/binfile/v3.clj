@@ -38,6 +38,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.media.validation :as media.v]
    [app.storage :as sto]
    [app.storage.impl :as sto.impl]
    [app.util.events :as events]
@@ -1212,6 +1213,11 @@
                       :path path
                       :expected-hash (:hash object)
                       :found-hash (sto/get-hash content))))
+
+        (when (bfc/audio-object? object)
+          (with-open [istream (zip-entry-stream input (get-zip-entry input path))]
+            (bfc/check-imported-audio object (.readNBytes ^InputStream istream
+                                                          (int media.v/audio-head-size)))))
 
         (let [clean   (when (bfc/svg-object? object)
                         (let [limit (::max-binary-entry-size cfg)
