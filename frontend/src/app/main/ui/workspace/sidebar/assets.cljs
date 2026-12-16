@@ -89,6 +89,24 @@
 (defonce ^:private session-filters*
   (atom {}))
 
+(defn get-section-options
+  "Returns the entries of the assets section filter: all the sections,
+  then each one. Choosing one calls `on-change`, and the section's `:id`
+  is the filter's `:section`."
+  [on-change]
+  [{:name    (tr "workspace.assets.box-filter-all")
+    :id      "all"
+    :handler on-change}
+   {:name    (tr "workspace.assets.components")
+    :id      "components"
+    :handler on-change}
+   {:name    (tr "workspace.assets.colors")
+    :id      "colors"
+    :handler on-change}
+   {:name    (tr "workspace.assets.typography")
+    :id      "typographies"
+    :handler on-change}])
+
 (mf/defc assets-toolbox*
   {::mf/wrap [mf/memo]}
   [{:keys [size file-id scroll-store]}]
@@ -177,18 +195,7 @@
         ;; an infinite loop: render -> new options -> effect -> state update -> render...
         options
         (mf/with-memo [on-section-filter-change]
-          [{:name    (tr "workspace.assets.box-filter-all")
-            :id      "all"
-            :handler on-section-filter-change}
-           {:name    (tr "workspace.assets.components")
-            :id      "components"
-            :handler on-section-filter-change}
-           {:name    (tr "workspace.assets.colors")
-            :id      "colors"
-            :handler on-section-filter-change}
-           {:name    (tr "workspace.assets.typography")
-            :id      "typographies"
-            :handler on-section-filter-change}])]
+          (get-section-options on-section-filter-change))]
 
     (mf/with-effect [file-id term section]
       (swap! session-filters* assoc file-id {:term term :section section}))
