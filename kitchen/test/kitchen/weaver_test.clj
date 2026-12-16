@@ -86,6 +86,17 @@
         result     (weaver/weave h/core-files [experiment])]
     (t/is (some #(str/includes? % "has no source file") (problems-of result "hello-kitchen")))))
 
+(t/deftest experiment-whose-entry-lacks-a-contribution-is-left-out
+  (let [path       "frontend/src/exp/hello_kitchen/settings.cljs"
+        experiment (update-in (h/hello-kitchen) [:files path]
+                              #(-> (String. ^bytes % "UTF-8")
+                                   (str/replace "(def contribution" "(def other")
+                                   (.getBytes "UTF-8")))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (= [] (:included result)))
+    (t/is (some #(str/includes? % "exp.hello-kitchen.settings doesn't define contribution")
+                (problems-of result "hello-kitchen")))))
+
 (t/deftest experiment-without-manifest-is-left-out
   (let [experiment (update (h/hello-kitchen) :files dissoc "experiment.yaml")
         result     (weaver/weave h/core-files [experiment])]
@@ -371,6 +382,12 @@
   (let [experiment (update (with-data "notes" notes-data) :files dissoc "common/src/exp/notes/data.cljc")
         result     (weaver/weave h/core-files [experiment])]
     (t/is (= ["data namespace exp.notes.data has no common/src/exp/notes/data.cljc"]
+             (problems-of result "notes")))))
+
+(t/deftest data-namespace-without-a-contribution-is-left-out
+  (let [source     (str/replace notes-data "(def contribution" "(def other")
+        result     (weaver/weave h/core-files [(with-data "notes" source)])]
+    (t/is (= ["data namespace exp.notes.data doesn't define contribution"]
              (problems-of result "notes")))))
 
 (t/deftest experiment-files-in-another-experiment-folder-are-left-out

@@ -87,12 +87,33 @@
           :when (not (str/starts-with? key prefix))]
       (str path ": key " (pr-str key) " must start with " prefix))))
 
+(def ^:private contribution-pattern
+  "A top level `(def contribution`, with metadata or not. The weaver
+  reads sources as text: entry namespaces hold reader forms, as `#js`
+  and `::alias/key`, that it can't read without loading them."
+  #"(?m)^\(def\s+(?:\^\S+\s+)*contribution\b")
+
+(defn- defines-contribution?
+  [text]
+  (some? (re-find contribution-pattern text)))
+
 (defn- get-entry-problems
+  "Each entry namespace must exist and define `contribution`, which
+  the generated registry of its module lists."
   [{:keys [entries]} files]
   (for [[area ns-name] entries
-        :when (not-any? #(contains? files (str "frontend/src/" %))
-                        (manifest/get-namespace-paths ns-name))]
-    (str "the " (name area) " entry namespace " ns-name " has no source file")))
+        :let [path (->> (manifest/get-namespace-paths ns-name)
+                        (map #(str "frontend/src/" %))
+                        (filter #(contains? files %))
+                        (first))
+              problem (cond
+                        (nil? path)
+                        "has no source file"
+
+                        (not (defines-contribution? (to-text (get files path))))
+                        "doesn't define contribution (an empty map when it adds nothing)")]
+        :when problem]
+    (str "the " (name area) " entry namespace " ns-name " " problem)))
 
 ;; ---- Data namespaces
 
@@ -160,6 +181,16 @@
                                    (map #(str "data namespace " ns-name " can't require " %))
                                    (sort bad)))))))))
           problems)))))
+
+(defn- get-data-contribution-problems
+  "The data namespace must define `contribution`, which the generated
+  data registry lists."
+  [{:keys [data]} files]
+  (let [text (when data
+               (some-> (get files (str "common/src/" (second (manifest/get-namespace-paths data))))
+                       (to-text)))]
+    (when (and (some? text) (not (defines-contribution? text)))
+      [(str "data namespace " data " doesn't define contribution")])))
 
 ;; ---- Overrides
 
@@ -301,6 +332,7 @@
                                           (get-translation-problems id files)
                                           (get-entry-problems parsed files)
                                           (get-data-problems id parsed files)
+                                          (get-data-contribution-problems parsed files)
                                           (get-rust-problems (assoc experiment :manifest parsed))
                                           (get-feed-problems (assoc experiment :manifest parsed))
                                           (get-override-problems parsed files core-files hashes rust-hashes)))))))]
