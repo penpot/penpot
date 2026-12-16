@@ -368,6 +368,17 @@
     (t/is (str/includes? (text-of result "frontend/src/app/main/data/style_dictionary.cljs")
                          "(app.common.kitchen.open/extend-token-parse parse-atomic-typography-value--core (fn [value] (wte/error-with-value :error.style-dictionary/invalid-token-value value)))"))))
 
+(t/deftest weave-opens-the-interaction-sets-for-data-experiments
+  (let [result       (weaver/weave h/core-files [(with-data "notes" notes-data)])
+        interactions (text-of result "common/src/app/common/types/shape/interactions.cljc")]
+    (t/is (str/includes? interactions "(def action-types\n  (app.common.kitchen.open/extend-action-types action-types--core))"))
+    (t/is (str/includes? interactions "(app.common.kitchen.open/extend-animation-schema schema:animation--core)"))
+    (t/is (str/includes? interactions "(app.common.kitchen.open/extend-interaction-schema schema:interaction--core event-types)"))
+    (t/is (str/includes? interactions "(app.common.kitchen.open/extend-set-action-type set-action-type--core (fn [action-type animation-type] (allowed-animation? action-type animation-type)))"))
+    (t/is (str/includes? interactions "(def has-animation?\n  (app.common.kitchen.open/extend-has-animation has-animation?--core))"))
+    (t/is (str/includes? interactions "(app.common.kitchen.open/extend-allowed-animation allowed-animation?--core)"))
+    (t/is (str/includes? interactions "(app.common.kitchen.open/extend-set-animation-type set-animation-type--core)"))))
+
 (t/deftest weave-keeps-core-sets-closed-without-data-experiments
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/changes (text-of result changes-path)))))

@@ -173,6 +173,17 @@
                                           "(defn- export-file [cfg])\n\n"
                                           "(defn- read-file-data [cfg file-id tokens-source])\n")
     "common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
+    "common/src/app/common/types/shape/interactions.cljc" (str "(ns app.common.types.shape.interactions)\n\n"
+                                                               "(def event-types #{:click})\n\n"
+                                                               "(def action-types #{:navigate})\n\n"
+                                                               "(def animation-types #{:dissolve})\n\n"
+                                                               "(def schema:animation\n  [:multi {:dispatch :animation-type}\n   [:dissolve [:map]]])\n\n"
+                                                               "(def schema:interaction\n  [:schema {}\n   [:and [:map] [:multi {:dispatch :action-type}\n                 [:navigate [:map]]]]])\n\n"
+                                                               "(declare allowed-animation?)\n\n"
+                                                               "(defn set-action-type\n  [interaction action-type]\n  (assoc interaction :action-type action-type))\n\n"
+                                                               "(defn has-animation?\n  [interaction]\n  (= :navigate (:action-type interaction)))\n\n"
+                                                               "(defn allowed-animation?\n  [action-type animation-type]\n  true)\n\n"
+                                                               "(defn set-animation-type\n  [interaction animation-type]\n  (assoc-in interaction [:animation :animation-type] animation-type))\n")
     "common/src/app/common/types/token.cljc" (str "(ns app.common.types.token)\n\n"
                                                   "(def token-type->dtcg-token-type\n  {:color \"color\"})\n\n"
                                                   "(def token-types\n  (into #{} (keys token-type->dtcg-token-type)))\n\n"

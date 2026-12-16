@@ -107,6 +107,25 @@
     :definitions [{:name "valid-asset-types"
                    :extend "app.common.kitchen.assets/extend-asset-type-keys %"}]}
 
+   "common/src/app/common/types/shape/interactions.cljc"
+   {:definitions [{:name "action-types"
+                   :extend "app.common.kitchen.open/extend-action-types %"}
+                  {:name "animation-types"
+                   :extend "app.common.kitchen.open/extend-animation-types %"}
+                  {:name "schema:animation"
+                   :extend "app.common.kitchen.open/extend-animation-schema %"}
+                  {:name "schema:interaction"
+                   :extend "app.common.kitchen.open/extend-interaction-schema % event-types"}
+                  {:name "set-action-type"
+                   ;; `allowed-animation?` is only declared yet: look it up on each call
+                   :extend "app.common.kitchen.open/extend-set-action-type % (fn [action-type animation-type] (allowed-animation? action-type animation-type))"}
+                  {:name "has-animation?"
+                   :extend "app.common.kitchen.open/extend-has-animation %"}
+                  {:name "allowed-animation?"
+                   :extend "app.common.kitchen.open/extend-allowed-animation %"}
+                  {:name "set-animation-type"
+                   :extend "app.common.kitchen.open/extend-set-animation-type %"}]}
+
    "common/src/app/common/types/token.cljc"
    {:definitions [{:name "token-type->dtcg-token-type"
                    :extend "app.common.kitchen.open/extend-token-types %"}

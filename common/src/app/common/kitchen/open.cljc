@@ -56,6 +56,16 @@
   `:resolve`, and core's token sets take the attributes in (see
   `kitchen.open-sets`).
 
+  A prototype action (`:interaction-actions`) gives the `:schema` of
+  its own attributes, a `[:map ...]` without `:action-type` and
+  `:event-type`, which Kitchen adds; `:init`, a function that fills an
+  interaction switched to the action with its defaults; and
+  `:animation?`, whether it takes an animation. A prototype animation
+  (`:interaction-animations`) gives the `:schema` of its attributes
+  without `:animation-type`, its `:defaults`, and the `:actions` it is
+  allowed on, all when left out. The viewer plays them through the
+  experiment's overrides of the viewer's functions.
+
   `:rpc-params` adds keys to the params of core's RPC commands, by
   command: each key is optional and must be in the experiment's
   namespace. The backend keeps a key only while its experiment is
@@ -126,7 +136,8 @@
 
 (def ^:private sections
   [:shape-attrs :page-attrs :file-attrs :text-attrs :fill-attrs :change-types
-   :shape-types :asset-types :token-types :token-attrs])
+   :shape-types :asset-types :token-types :token-attrs :interaction-actions
+   :interaction-animations])
 
 (defn- own-key?
   [experiment key]
@@ -371,6 +382,135 @@
            core
            ;; Registry order, which a merged section loses
            (mapcat (comp sort :fill-attrs) contributions))))
+
+;; ---- Prototype interactions
+
+(defn get-interaction-actions
+  "Returns the prototype actions experiments add: type to `{:schema
+  :init :animation?}`."
+  ([] (get-interaction-actions (get-contributions)))
+  ([contributions] (get-section contributions :interaction-actions)))
+
+(defn get-interaction-animations
+  "Returns the prototype animations experiments add: type to `{:schema
+  :defaults :actions}`."
+  ([] (get-interaction-animations (get-contributions)))
+  ([contributions] (get-section contributions :interaction-animations)))
+
+(defn- get-map-entries
+  "Returns the entries of the `[:map ...]` schema `schema`, without its
+  properties."
+  [schema]
+  (let [[_ & children] schema]
+    (if (map? (first children)) (rest children) children)))
+
+(defn- with-entries
+  [title entries schema]
+  (into [:map {:title title}] (concat entries (get-map-entries schema))))
+
+(defn extend-action-types
+  "Extends core's set of prototype action types."
+  ([core] (extend-action-types core (get-interaction-actions)))
+  ([core actions] (into core (keys actions))))
+
+(defn extend-animation-types
+  "Extends core's set of prototype animation types."
+  ([core] (extend-animation-types core (get-interaction-animations)))
+  ([core animations] (into core (keys animations))))
+
+(defn extend-animation-schema
+  "Extends core's `:multi` schema of prototype animations with a branch
+  per experiment animation."
+  ([core] (extend-animation-schema core (get-interaction-animations)))
+  ([core animations]
+   (into core
+         (map (fn [[type {:keys [schema]}]]
+                [type (with-entries (str type) [[:animation-type [:= type]]] (or schema [:map]))]))
+         animations)))
+
+(defn extend-interaction-schema
+  "Extends core's interaction schema, `[:schema props [:and generic
+  [:multi ...]]]`, with a branch per experiment action in its `:multi`.
+  `event-types` is core's set of event types."
+  ([core event-types] (extend-interaction-schema core event-types (get-interaction-actions)))
+  ([core event-types actions]
+   (if (empty? actions)
+     core
+     (let [branches (for [[type {:keys [schema]}] actions]
+                      [type (with-entries (str type)
+                              [[:action-type [:= type]]
+                               [:event-type [:app.common.schema/one-of event-types]]]
+                              (or schema [:map]))])]
+       (update core 2 (fn [and-schema]
+                        (mapv (fn [child]
+                                (cond
+                                  (and (vector? child) (= :multi (first child)))
+                                  (into child branches)
+
+                                  ;; the generic attributes check the action type
+                                  ;; against the set they were built with
+                                  (and (vector? child) (= :map (first child)))
+                                  (mapv (fn [entry]
+                                          (if (and (vector? entry) (= :action-type (first entry)))
+                                            (let [[key props [one-of types]] entry]
+                                              [key props [one-of (into types (keys actions))]])
+                                            entry))
+                                        child)
+
+                                  :else
+                                  child))
+                              and-schema)))))))
+
+(defn extend-set-action-type
+  "Extends core's `set-action-type`: an experiment action takes its
+  type, then its `:init`, and drops an animation it doesn't take or
+  isn't allowed. `allowed-animation?` is core's check."
+  ([core allowed-animation?] (extend-set-action-type core allowed-animation? (get-interaction-actions)))
+  ([core allowed-animation? actions]
+   (fn [interaction action-type]
+     (if-let [{:keys [init animation?]} (get actions action-type)]
+       (let [interaction (cond-> (assoc interaction :action-type action-type)
+                           (some? init) init)]
+         (cond-> interaction
+           (or (not animation?)
+               (not (allowed-animation? action-type (get-in interaction [:animation :animation-type]))))
+           (dissoc :animation-type :animation)))
+       (core interaction action-type)))))
+
+(defn extend-has-animation
+  "Extends core's `has-animation?` with the experiment actions that take
+  an animation."
+  ([core] (extend-has-animation core (get-interaction-actions)))
+  ([core actions]
+   (fn [interaction]
+     (or (core interaction)
+         (when (get-in actions [(:action-type interaction) :animation?])
+           (:action-type interaction))))))
+
+(defn extend-allowed-animation
+  "Extends core's `allowed-animation?`: an experiment animation that
+  names its `:actions` is allowed on those only."
+  ([core] (extend-allowed-animation core (get-interaction-animations)))
+  ([core animations]
+   (fn [action-type animation-type]
+     (and (core action-type animation-type)
+          (if-let [allowed (get-in animations [animation-type :actions])]
+            (contains? (set allowed) action-type)
+            true)))))
+
+(defn extend-set-animation-type
+  "Extends core's `set-animation-type`: an experiment animation takes
+  its type and the `:defaults` the interaction's animation lacks."
+  ([core] (extend-set-animation-type core (get-interaction-animations)))
+  ([core animations]
+   (fn [interaction animation-type]
+     (if-let [{:keys [defaults]} (get animations animation-type)]
+       (if (= (get-in interaction [:animation :animation-type]) animation-type)
+         interaction
+         (update interaction :animation
+                 (fn [animation]
+                   (merge defaults (assoc animation :animation-type animation-type)))))
+       (core interaction animation-type)))))
 
 ;; ---- Tokens
 
