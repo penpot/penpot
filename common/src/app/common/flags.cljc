@@ -217,8 +217,8 @@
 
     ;; Enables file branching: isolated file copies ("branches") that
     ;; can be merged back to their source file, including branch reviews
-    ;; (review requests over the live state of a branch). Disabled by
-    ;; default.
+    ;; (review requests over the live state of a branch). Enabled by
+    ;; default on the iop-vc-preview branch, see `default`.
     :branching
 
     ;; Lets a branch be cut from another branch. A merge into the parent
@@ -267,7 +267,11 @@
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync
-   :enable-admin-console])
+   :enable-admin-console
+   ;; On by default on the iop-vc-preview branch only, so that a test
+   ;; deployment of the branch shows branching without configuration.
+   ;; Remove before the branch is proposed to develop.
+   :enable-branching])
 
 (defn parse
   [& flags]
