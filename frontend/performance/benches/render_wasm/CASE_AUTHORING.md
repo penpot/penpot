@@ -80,11 +80,20 @@ The builder consumes the same draws with either explicit or generated IDs,
 so changing one ID leaves later generated values unchanged.
 
 A case that uses `scene/reset` rebuilds the scene with the same IDs and
-hierarchy. [`large-board`](scenes/large_board.cljs) assigns rectangle IDs in
-panel and swatch order from a [fixture](fixtures/large_board_rectangle_ids.txt).
-The fixture holds 5,000 IDs in mint order from one run of Penpot's JavaScript
+hierarchy. [`large-board`](scenes/large_board.cljs) replays 5,000 rectangle IDs
+in panel and swatch order. The capture comes from one run of Penpot's JavaScript
 `uuid/next` at revision `4a19a6baf1`, using the system clock and entropy.
-The board and groups use the builder's seeded IDs.
+Each pair in `swatch-id-runs` gives the first UUID and the length of a run.
+The low 64 bits increase by one within a run. The board and groups use the
+builder's seeded IDs.
+
+After changing `uuid/next`, run `pnpm run test:renderer-benchmarks` from
+`frontend/`. The `large-board-uuid-generator-contract` test controls the clock
+and entropy to check the counter, its wraparound and the start of a new
+millisecond. If it fails, review whether the capture still represents the IDs
+that Penpot generates. The `large-board-replays-its-swatches` test checks the
+SHA-256 of the rectangle IDs in upload order, one UUID per line with a final
+newline.
 
 ## 2. Declare a case
 
