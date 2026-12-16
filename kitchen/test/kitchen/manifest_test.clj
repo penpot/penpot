@@ -8,7 +8,8 @@
   (:require
    [clojure.string :as str]
    [clojure.test :as t]
-   [kitchen.manifest :as manifest]))
+   [kitchen.manifest :as manifest]
+   [kitchen.rust :as rust]))
 
 (def ^:private valid
   {:id "viewer-board-link"
@@ -110,6 +111,11 @@
   (t/is (problems-mention? (assoc-in valid [:overrides 0 :with] "app.main.ui.other/header-options")
                            "with must start with exp.viewer-board-link.")))
 
+(t/deftest override-replacement-can-be-a-fragment-definition-in-the-target-namespace
+  (t/is (empty? (manifest/get-problems
+                 (assoc-in valid [:overrides 0 :with] "app.main.ui.viewer.header/header-options--motion")
+                 "viewer-board-link"))))
+
 (t/deftest override-hash-is-a-sha-256
   (t/is (problems-mention? (assoc-in valid [:overrides 0 :hash] "123")
                            "64 hexadecimal digits")))
@@ -123,8 +129,21 @@
   (t/is (empty? (manifest/get-problems (update valid :overrides conj rust-override) "viewer-board-link"))))
 
 (t/deftest a-rust-version-belongs-to-the-experiment-module
-  (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :with "crate::render::other")])
+  (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :with "crate::shapes::other")])
                            "with must be a Rust path starting with crate::exp::viewer_board_link::")))
+
+(t/deftest a-rust-version-can-be-a-fragment-function-in-the-target-module
+  (t/is (empty? (manifest/get-problems
+                 (assoc valid :overrides [(assoc rust-override :with "crate::render::render_shape_enter_motion")])
+                 "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :with "crate::render::inner::f")])
+                           "or a fragment's function in crate::render::")))
+
+(t/deftest a-file-names-its-module
+  (t/is (= "crate::render" (rust/get-file-module "render.rs")))
+  (t/is (= "crate::render::strokes" (rust/get-file-module "render/strokes.rs")))
+  (t/is (= "crate::shapes" (rust/get-file-module "shapes/mod.rs")))
+  (t/is (= "crate" (rust/get-file-module "main.rs"))))
 
 (t/deftest a-rust-version-is-a-rust-path
   (t/is (problems-mention? (assoc valid :overrides [(assoc rust-override :with "crate::exp::viewer_board_link::a-b")])

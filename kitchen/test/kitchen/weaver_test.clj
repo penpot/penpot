@@ -547,6 +547,21 @@
                               "versions(0 => crate::exp::z_order::sort_z_index))]\n"
                               "pub(crate) fn sort_z_index(")))))
 
+(t/deftest a-rust-fragment-holds-a-version-in-the-target-module
+  (let [experiment (-> (rust-experiment "motion" (rust-hash "render.rs::sort_z_index")
+                                        {"fragments/render-wasm/src/render.rs"
+                                         "fn sort_z_index_motion(ids: Vec<u32>, _next: fn(Vec<u32>) -> Vec<u32>, _variant: u8) -> Vec<u32> {\n    ids\n}\n"})
+                       (update-in [:files "experiment.yaml"]
+                                  #(-> (h/to-text %)
+                                       (str/replace "crate::exp::motion::sort_z_index" "crate::render::sort_z_index_motion")
+                                       (h/to-bytes))))
+        result     (weaver/weave h/core-files [experiment])
+        render     (text-of result "render-wasm/src/render.rs")]
+    (t/is (= ["motion"] (:included result)))
+    (t/is (str/includes? render "versions(0 => crate::render::sort_z_index_motion))]"))
+    (t/is (str/ends-with? render (str "// ---- Added by the experiment motion\n\n"
+                                      "fn sort_z_index_motion(ids: Vec<u32>, _next: fn(Vec<u32>) -> Vec<u32>, _variant: u8) -> Vec<u32> {\n    ids\n}\n")))))
+
 (t/deftest weave-declares-the-experiment-rust-modules
   (let [result (weaver/weave h/core-files [(rust-experiment "z-order")])]
     (t/is (= "mod kitchen;\nmod exp;\npub(crate) mod render;\nmod shapes;\n"

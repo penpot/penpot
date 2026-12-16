@@ -9,12 +9,14 @@
 //! `kitchen-rust weave` reads a `WeaveInput` and writes a `WeaveOutput`.
 //! `kitchen-rust items` reads `{"files": {..}}` and writes, for each
 //! file, `{"Ok": [..]}` with its items or `{"Err": ".."}`.
+//! `kitchen-rust replacement` reads a `ReplacementInput` and writes
+//! `{"Ok": ".."}` with the version an override takes, or `{"Err": ".."}`.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::ExitCode;
 
-use kitchen_rust::{hash, items, weave, Target, WeaveInput};
+use kitchen_rust::{hash, items, replacement, weave, ReplacementInput, Target, WeaveInput};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -43,8 +45,12 @@ fn run(command: &str, input: &str) -> Result<String, String> {
             let input: WeaveInput = serde_json::from_str(input).map_err(|e| e.to_string())?;
             to_json(serde_json::to_string(&weave(&input)))
         }
+        "replacement" => {
+            let input: ReplacementInput = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            to_json(serde_json::to_string(&replacement(&input)))
+        }
         other => Err(format!(
-            "unknown command {other:?}: use hash, items or weave"
+            "unknown command {other:?}: use hash, items, replacement or weave"
         )),
     }
 }

@@ -885,3 +885,51 @@ fn extension_of_a_clone_struct_in_another_file() {
     assert!(output.files["shapes/strokes.rs"]
         .contains("Stroke { kitchen: ::core::default::Default::default(), width: 1. }"));
 }
+
+// ---- Replacements
+
+fn replacement_of(text: &str, item: &str) -> Result<String, String> {
+    replacement(&ReplacementInput {
+        file: "render.rs".to_string(),
+        text: text.to_string(),
+        item: item.to_string(),
+        name: "draw_motion".to_string(),
+    })
+}
+
+#[test]
+fn a_method_becomes_a_function_taking_its_receiver_first() {
+    let text = "impl RenderState {\n    pub fn draw(&mut self, shape: &Shape, scale: f32) -> Rect {\n        self.cache.clear();\n        Self::measure(shape, scale)\n    }\n}\n";
+    assert_eq!(
+        replacement_of(text, "RenderState::draw"),
+        Ok("#[allow(clippy::too_many_arguments)]\npub(crate) fn draw_motion(this: &mut RenderState, shape: &Shape, scale: f32, _next: fn(&mut RenderState, &Shape, f32) -> Rect, _variant: u8) -> Rect {\n        this.cache.clear();\n        RenderState::measure(shape, scale)\n    }".to_string())
+    );
+}
+
+#[test]
+fn a_function_keeps_its_lifetimes() {
+    let text = "fn draw<'a>(shapes: &'a [Shape], self_scale: f32) -> &'a Shape {\n    use self::inner::f;\n    &shapes[0]\n}\n";
+    assert_eq!(
+        replacement_of(text, "draw"),
+        Ok("#[allow(clippy::too_many_arguments)]\npub(crate) fn draw_motion<'a>(shapes: &'a [Shape], self_scale: f32, _next: for<'a> fn(&'a [Shape], f32) -> &'a Shape, _variant: u8) -> &'a Shape {\n    use self::inner::f;\n    &shapes[0]\n}".to_string())
+    );
+}
+
+#[test]
+fn what_no_function_pointer_can_stand_for_is_refused() {
+    assert!(replacement_of("fn draw<T: Into<f32>>(x: T) {}\n", "draw")
+        .unwrap_err()
+        .contains("generic"));
+    assert!(replacement_of(
+        "impl State {\n    fn shape(&self) -> &Shape { &self.shape }\n}\n",
+        "State::shape"
+    )
+    .unwrap_err()
+    .contains("returns a borrow"));
+    assert!(replacement_of(
+        "impl Default for State {\n    fn default() -> Self { State }\n}\n",
+        "State::default"
+    )
+    .unwrap_err()
+    .contains("trait method"));
+}

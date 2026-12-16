@@ -49,6 +49,16 @@
   [id]
   (str (get-module-dir id) "mod.rs"))
 
+(defn get-file-module
+  "The crate path of the module a file under `render-wasm/src` holds:
+  `render.rs` and `render/mod.rs` are `crate::render`, `main.rs` is
+  `crate`."
+  [file]
+  (let [path (-> file (str/replace #"\.rs$" "") (str/replace #"/mod$" ""))]
+    (if (contains? #{"main" "lib"} path)
+      "crate"
+      (str "crate::" (str/replace path "/" "::")))))
+
 (defn get-index-name
   "The constant that holds the experiment's index in
   `crate::kitchen::installed`: `mask-modes` is `MASK_MODES`."
@@ -101,6 +111,16 @@
                                {:hash hash}
                                {:problem (get lookup "problem")})])))
             targets))))
+
+(defn get-replacement
+  "Returns `{:code}`, the item `item` of the file `file`, whose text is
+  `text`, written as the version an override takes and named `name`,
+  or `{:problem}` when it can't be."
+  [file text item name]
+  (let [result (run-helper "replacement" {"file" file "text" text "item" item "name" name})]
+    (if-let [code (get result "Ok")]
+      {:code code}
+      {:problem (get result "Err")})))
 
 (defn get-items
   "Returns, for each of `sources` (a map from path under

@@ -36,7 +36,7 @@
   (t/is (= #{"get-title" "header*" "zoom-levels"} (fragment/get-defined-names h/viewer-header))))
 
 (t/deftest a-fragment-joins-its-core-namespace
-  (let [text (fragment/apply-fragment h/viewer-header fragment "motion")]
+  (let [text (fragment/apply-fragment header-path h/viewer-header fragment "motion")]
     (t/is (str/includes? text "  (:require\n   [app.common.data :as d]\n   [rumext.v2 :as mf]))"))
     (t/is (= 1 (count (re-seq #"rumext\.v2" text))))
     (t/is (str/ends-with? text (str ";; ---- Added by the experiment motion\n\n"
@@ -59,3 +59,9 @@
   (t/is (= ["fragments/frontend/src/app/main/ui/viewer/header.cljs names app.x, but frontend/src/app/main/ui/viewer/header.cljs is app.main.ui.viewer.header"]
            (fragment/get-problems header-path h/viewer-header
                                   (str/replace fragment "(ns app.main.ui.viewer.header" "(ns app.x")))))
+
+(t/deftest a-rust-fragment-is-appended-as-it-is
+  (t/is (= "render-wasm/src/render.rs" (fragment/get-core-path "fragments/render-wasm/src/render.rs")))
+  (t/is (nil? (fragment/get-core-path "fragments/frontend/src/x.rs")))
+  (t/is (= "fn core() {}\n\n// ---- Added by the experiment motion\n\nfn draw_motion() {}\n"
+           (fragment/apply-fragment "render-wasm/src/render.rs" "fn core() {}\n" "\nfn draw_motion() {}\n" "motion"))))

@@ -27,7 +27,12 @@
   `app.main.ui.viewer/viewer-content--motion*`. The fragment's
   definitions stay out of core's way: a name core's file already
   defines is refused. Only `:require`, `:require-macros` and `:import`
-  may appear in the fragment's `ns` form."
+  may appear in the fragment's `ns` form.
+
+  A renderer file can take a fragment too, `fragments/render-wasm/src/
+  <file>.rs`, appended as it is: Rust items in the same module see its
+  private fields and functions. An override's `with` names a function
+  there by its module path, as `crate::render::render_shape_motion`."
   (:require
    [clojure.string :as str]
    [kitchen.override :as override]
@@ -43,8 +48,14 @@
   path is no fragment."
   [path]
   (when (and (str/starts-with? path prefix)
-             (re-find #"\.clj[sc]?$" path))
+             (or (re-find #"\.clj[sc]?$" path)
+                 (re-find #"^render-wasm/src/.*\.rs$" (subs path (count prefix)))))
     (subs path (count prefix))))
+
+(defn rust?
+  "Whether the fragment for the core file at `path` is Rust."
+  [path]
+  (str/ends-with? path ".rs"))
 
 (def ^:private clause-keys
   #{:require :require-macros :import})
@@ -189,10 +200,7 @@
                  clause-loc
                  missing))))))
 
-(defn apply-fragment
-  "Returns the core namespace `core` with the fragment `fragment` of the
-  experiment `id`: its requires merged into core's `ns` form, its forms
-  appended."
+(defn- apply-clojure-fragment
   [core fragment id]
   (let [frag-loc (find-ns-loc fragment)
         merged   (reduce (fn [core clause]
@@ -203,6 +211,22 @@
          ";; ---- Added by the experiment " id "\n\n"
          (get-body fragment)
          (when-not (str/ends-with? fragment "\n") "\n"))))
+
+(defn- apply-rust-fragment
+  [core fragment id]
+  (str (str/trimr core) "\n\n"
+       "// ---- Added by the experiment " id "\n\n"
+       (str/trim fragment) "\n"))
+
+(defn apply-fragment
+  "Returns the core file `core`, at `path`, with the fragment `fragment`
+  of the experiment `id`: a namespace gets its requires merged into
+  core's `ns` form and its forms appended; a Rust file, its text
+  appended."
+  [path core fragment id]
+  (if (rust? path)
+    (apply-rust-fragment core fragment id)
+    (apply-clojure-fragment core fragment id)))
 
 (defn get-fragments
   "Returns an experiment's fragments: core path to text."
@@ -217,7 +241,8 @@
   "Whether one of the `fragments` of an experiment, for the core
   namespace `ns-name`, defines `var-name`."
   [fragments ns-name var-name]
-  (some (fn [[_ text]]
-          (and (= ns-name (get-name text))
+  (some (fn [[path text]]
+          (and (not (rust? path))
+               (= ns-name (get-name text))
                (contains? (get-defined-names (get-body text)) var-name)))
         fragments))

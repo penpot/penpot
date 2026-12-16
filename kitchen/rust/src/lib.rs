@@ -1376,3 +1376,159 @@ pub fn weave(input: &WeaveInput) -> WeaveOutput {
 
 #[cfg(test)]
 mod tests;
+
+// ---- Replacements
+
+/// What `replacement` reads: the version of `file` that holds the item
+/// to copy, the item's path in it and the name the copy takes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplacementInput {
+    pub file: String,
+    pub text: String,
+    pub item: String,
+    pub name: String,
+}
+
+/// Returns `item` of `text` written as the version an override takes
+/// (see `macros::overridable`): a free function named `name`, with the
+/// receiver of a method first as `this`, then the arguments, then
+/// `_next`, a function pointer of the item's own signature, and
+/// `_variant`. Its body is the item's, with `self` as `this` and `Self`
+/// as the receiver's type. It doesn't call `_next`: it takes the place
+/// of core's version, as a port of a branch that changed core does.
+///
+/// A trait method, a generic function and a method whose result borrows
+/// from its receiver with an elided lifetime are refused: no function
+/// pointer can stand for the first two, and the third needs its
+/// lifetimes named by hand.
+pub fn replacement(input: &ReplacementInput) -> Result<String, String> {
+    let ReplacementInput {
+        file,
+        text,
+        item,
+        name,
+    } = input;
+    let ast = parse(file, text)?;
+    let path: Vec<&str> = item.split("::").collect();
+    let mut found = Vec::new();
+    find_in(&ast.items, &path, &mut found);
+    let (sig, block) = match found.as_slice() {
+        [] => return Err(format!("{file} has no {item}")),
+        [FoundItem::Fn(function)] => (&function.sig, &*function.block),
+        [FoundItem::Method(method)] => (&method.sig, &method.block),
+        [FoundItem::TraitMethod(..)] => {
+            return Err(format!("{item} in {file} is a trait method"));
+        }
+        many => return Err(format!("{file} has {} items named {item}", many.len())),
+    };
+    if sig.generics.type_params().next().is_some() || sig.generics.const_params().next().is_some() {
+        return Err(format!(
+            "{item} in {file} is generic, so no function pointer can be its next"
+        ));
+    }
+    let lines = Lines::new(text);
+    let slice = |span: proc_macro2::Span| {
+        &text[lines.offset(text, span.start())..lines.offset(text, span.end())]
+    };
+    let self_type = if path.len() >= 2 {
+        Some(path[path.len() - 2])
+    } else {
+        None
+    };
+    let mut params = Vec::new();
+    let mut types = Vec::new();
+    let mut borrowing = false;
+    for input in &sig.inputs {
+        match input {
+            syn::FnArg::Receiver(receiver) => {
+                let Some(self_type) = self_type else {
+                    return Err(format!("{item} in {file} has a receiver outside an impl"));
+                };
+                let ty = match &receiver.reference {
+                    Some((_, lifetime)) => {
+                        borrowing = true;
+                        let lifetime = lifetime
+                            .as_ref()
+                            .map(|l| format!("{l} "))
+                            .unwrap_or_default();
+                        let mutability = if receiver.mutability.is_some() {
+                            "mut "
+                        } else {
+                            ""
+                        };
+                        format!("&{lifetime}{mutability}{self_type}")
+                    }
+                    None => self_type.to_string(),
+                };
+                let binding = if receiver.reference.is_none() && receiver.mutability.is_some() {
+                    "mut this"
+                } else {
+                    "this"
+                };
+                params.push(format!("{binding}: {ty}"));
+                types.push(ty);
+            }
+            syn::FnArg::Typed(typed) => {
+                let ty = slice(typed.ty.span()).to_string();
+                params.push(format!("{}: {ty}", slice(typed.pat.span())));
+                types.push(ty);
+            }
+        }
+    }
+    let output = match &sig.output {
+        syn::ReturnType::Default => String::new(),
+        syn::ReturnType::Type(_, ty) => {
+            let ty = slice(ty.span());
+            if borrowing
+                && (ty.contains('&') || ty.contains("'_"))
+                && sig.generics.lifetimes().next().is_none()
+            {
+                return Err(format!(
+                    "{item} in {file} returns a borrow of its receiver: name its lifetimes by hand"
+                ));
+            }
+            format!(" -> {ty}")
+        }
+    };
+    let lifetimes: Vec<String> = sig
+        .generics
+        .lifetimes()
+        .map(|l| l.lifetime.to_string())
+        .collect();
+    let (generics, for_lifetimes) = if lifetimes.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let list = lifetimes.join(", ");
+        (format!("<{list}>"), format!("for<{list}> "))
+    };
+    let next = format!("{for_lifetimes}fn({}){output}", types.join(", "));
+    let mut body = replace_word(slice(block.span()), "self", "this", true);
+    if let Some(self_type) = self_type {
+        body = replace_word(&body, "Self", self_type, false);
+    }
+    params.push(format!("_next: {next}"));
+    params.push("_variant: u8".to_string());
+    Ok(format!(
+        "#[allow(clippy::too_many_arguments)]\npub(crate) fn {name}{generics}({}){output} {body}",
+        params.join(", ")
+    ))
+}
+
+/// Replaces `word` in `text` where it stands alone, and, with
+/// `skip_paths`, not where it starts a path (`self::module`).
+fn replace_word(text: &str, word: &str, with: &str, skip_paths: bool) -> String {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(word) {
+        let before = rest[..at].chars().next_back();
+        let after = &rest[at + word.len()..];
+        let alone = !before.is_some_and(is_ident) && !after.chars().next().is_some_and(is_ident);
+        let path = skip_paths && after.starts_with("::");
+        result.push_str(&rest[..at]);
+        result.push_str(if alone && !path { with } else { word });
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}

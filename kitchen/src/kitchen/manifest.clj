@@ -202,11 +202,17 @@
 
 (defn- get-rust-override-problems
   [id {:keys [target with hash]}]
-  (let [prefix (rust/get-version-prefix id)]
+  (let [prefix (rust/get-version-prefix id)
+        ;; a fragment's function, in the target file's own module
+        local  (some-> (rust/parse-target target) :file rust/get-file-module (str "::"))]
     (cond-> []
-      (not (and (string? with) (str/starts-with? with prefix)
-                (re-matches #"[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*" with)))
-      (conj (str "override of " target ": with must be a Rust path starting with " prefix))
+      (not (and (string? with)
+                (re-matches #"[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*" with)
+                (or (str/starts-with? with prefix)
+                    (and (some? local) (str/starts-with? with local)
+                         (not (str/includes? (subs with (count local)) "::"))))))
+      (conj (str "override of " target ": with must be a Rust path starting with " prefix
+                 ", or a fragment's function in " (or local "the target's module")))
 
       :always
       (into (get-hash-problems target hash)))))

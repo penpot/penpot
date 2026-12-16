@@ -635,6 +635,9 @@
                 (nil? core)
                 [(str fragment/prefix path ": core has no " path)]
 
+                (fragment/rust? path)
+                []
+
                 (sensitive? (fragment/get-name core))
                 [(str fragment/prefix path " adds to " (fragment/get-name core)
                       ", which experiments can't change: "
@@ -651,7 +654,7 @@
   (reduce (fn [result {:keys [id files]}]
             (reduce (fn [result [path text]]
                       (let [core (to-text (or (get result path) (get woven path)))]
-                        (assoc result path (to-bytes (fragment/apply-fragment core text id)))))
+                        (assoc result path (to-bytes (fragment/apply-fragment path core text id)))))
                     result
                     (fragment/get-fragments files)))
           {}
@@ -705,6 +708,14 @@
   (or (some rust-override? (:overrides manifest))
       (some #(str/starts-with? % (rust/get-module-dir id)) (keys files))))
 
+(defn- has-module?
+  "Whether the experiment has a Rust module of its own: files in it, or
+  versions there. One whose versions all live in fragments has none."
+  [{:keys [id files manifest]}]
+  (or (some #(str/starts-with? % (rust/get-module-dir id)) (keys files))
+      (some #(and (rust-override? %) (str/starts-with? (:with %) (rust/get-version-prefix id)))
+            (:overrides manifest))))
+
 (defn- get-feed-problems
   "A feed's function must be in the experiment's common code, which the
   frontend and the exporter both load, and sends to the experiment's
@@ -727,7 +738,7 @@
                                                             (when (str/starts-with? path rust/src-root)
                                                               [path (to-text data)])))
                                                     files)))
-      (not (contains? files (rust/get-module-path id)))
+      (and (has-module? experiment) (not (contains? files (rust/get-module-path id))))
       (conj (str (rust/get-module-path id) " is missing: it declares the experiment's Rust module")))))
 
 (defn- parse-manifest
@@ -974,7 +985,7 @@
             (assoc main-path (-> (or (get files "main.rs") (get sources "main.rs"))
                                  (declare-exp-module)
                                  (to-bytes)))
-            (assoc rust/mod-path (to-bytes (rust/generate-mod (mapv :id with-rust)))))))))
+            (assoc rust/mod-path (to-bytes (rust/generate-mod (mapv :id (filter has-module? with-rust))))))))))
 
 (defn- get-opened
   "Returns the files Kitchen extends for the open sets, rewritten over
