@@ -274,24 +274,25 @@
         (mf/set-ref-val! store {})))
 
     (mf/with-memo [ids main contents pictures zoom]
-      [:*
-       (for [id ids
-             :let [picture (get pictures id)
-                   shape   (get main id)]]
-         (if (and (some? (:uri picture))
-                  (= (:content picture) (get contents id)))
-           [:img {:key (str id)
-                  :class (stl/css :picture :is-context)
-                  :alt ""
-                  :src (:uri picture)
-                  :style (rvo/screen-rect (:rect picture) zoom)}]
-           (when-let [rect (:selrect shape)]
-             (let [style (rvo/screen-rect rect zoom)]
-               (when-let [color (placeholder-color shape)]
-                 (unchecked-set style "backgroundColor" color))
-               [:div {:key (str id)
-                      :class (stl/css :placeholder)
-                      :style style}]))))])))
+      (mf/html
+       [:*
+        (for [id ids
+              :let [picture (get pictures id)
+                    shape   (get main id)]]
+          (if (and (some? (:uri picture))
+                   (= (:content picture) (get contents id)))
+            [:img {:key (str id)
+                   :class (stl/css :picture :is-context)
+                   :alt ""
+                   :src (:uri picture)
+                   :style (rvo/screen-rect (:rect picture) zoom)}]
+            (when-let [rect (:selrect shape)]
+              (let [style (rvo/screen-rect rect zoom)]
+                (when-let [color (placeholder-color shape)]
+                  (unchecked-set style "backgroundColor" color))
+                [:div {:key (str id)
+                       :class (stl/css :placeholder)
+                       :style style}]))))]))))
 
 (mf/defc side-view*
   "`objects` is the page as the open branch has it, `canvas` as the
