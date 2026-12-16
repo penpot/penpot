@@ -13,6 +13,8 @@
   namespace that holds its contribution, and the core forms it
   overrides: each `target` (a qualified name in core), the `with` that
   replaces it, and the SHA-256 `hash` of the target's source.
+  `core-commit` names the core commit the hashes were taken on, so
+  `kitchen.main refresh` can show how a stale target changed since.
 
   The backend section names the namespaces that hold the experiment's
   RPC commands and the folder of its SQL migrations. `core-prerequisites`
@@ -139,6 +141,7 @@
      :plugin-entry (some-> (get-in data [:plugin :entry]) str)
      :plugin-types (some-> (get-in data [:plugin :types]) str)
      :mcp-tools   (some-> (get-in data [:mcp :tools]) str)
+     :core-commit (some-> (:core-commit data) str)
      :overrides   (mapv (fn [override]
                           {:target (some-> (:target override) str)
                            :with   (some-> (:with override) str)
@@ -272,10 +275,13 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites] :as manifest} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit] :as manifest} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
+      (and (some? core-commit) (not (re-matches #"[0-9a-f]{7,40}" core-commit)))
+      (conj (str "core-commit " (pr-str core-commit) " must be a commit id, 7 to 40 hexadecimal digits, quoted"))
+
       (not (valid-id? id))
       (conj (str "id " (pr-str id) " must be lowercase words separated by hyphens"))
 

@@ -88,6 +88,13 @@
   (let [digest (.digest (MessageDigest/getInstance "SHA-256") (.getBytes text "UTF-8"))]
     (apply str (map #(format "%02x" (bit-and % 0xff)) digest))))
 
+(defn get-source-hash
+  "Returns the hash an override records for a form whose source, as
+  written, is `text`: its SHA-256, in hexadecimal. Rust items are
+  hashed the same way."
+  [text]
+  (sha-256 text))
+
 (defn inspect
   "Returns `{:kind :hash}` for the top-level form that defines
   `var-name` in `text`, or nil when there is none. `kind` is

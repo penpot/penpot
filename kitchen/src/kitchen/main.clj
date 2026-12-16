@@ -12,6 +12,7 @@
       clojure -M -m kitchen.main hash [options] TARGET...
       clojure -M -m kitchen.main pairs [options]
       clojure -M -m kitchen.main survey [options] FROM TO
+      clojure -M -m kitchen.main refresh [options] EXPERIMENT-DIR
 
   `watch` weaves, then weaves again each time core's working tree, the
   registry or a local experiment changes. It
@@ -26,6 +27,11 @@
   such as a fork and its merge base, and prints a Markdown report of
   what porting it to an experiment takes; `--edn` also writes the data.
 
+  `refresh` checks the hashes of the experiment in EXPERIMENT-DIR
+  against core's working tree (`--core`) and shows how each stale
+  target changed since the manifest's `core-commit`; `--accept` writes
+  the new hashes and sets `core-commit` to core's HEAD.
+
   `hash` prints, for each core form named as a target (such as
   app.main.ui.viewer.header/header-options), the override entry an
   experiment's manifest needs, with the hash of core's current
@@ -37,6 +43,7 @@
    [kitchen.conformance :as conformance]
    [kitchen.manifest :as manifest]
    [kitchen.override :as override]
+   [kitchen.refresh :as refresh]
    [kitchen.registry :as registry]
    [kitchen.repository :as repository]
    [kitchen.rust :as rust]
@@ -64,6 +71,7 @@
    [nil "--repo DIR" "Repository of the branch to survey"
     :default ".."]
    [nil "--edn FILE" "Also write the survey's data to this file"]
+   [nil "--accept" "Refresh: write the new hashes and core-commit to the manifest"]
    ["-h" "--help"]])
 
 (defn- get-entries
@@ -287,6 +295,22 @@
     (print (survey/format-report result))
     (flush)))
 
+(defn- run-refresh
+  [{:keys [core accept]} dir]
+  (let [file     (io/file dir "experiment.yaml")
+        text     (slurp file)
+        manifest (manifest/parse text)
+        commit   (:core-commit manifest)
+        results  (refresh/check manifest
+                                #(refresh/read-core-file core source/working-tree %)
+                                (when commit #(refresh/read-core-file core commit %)))]
+    (print (refresh/format-report results commit))
+    (when accept
+      (let [head (str/trim (source/run-git core "rev-parse" "HEAD"))]
+        (spit file (refresh/accept text results head))
+        (println "Accepted: core-commit is now" head)))
+    (flush)))
+
 (defn -main
   [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
@@ -305,6 +329,9 @@
       (= command "pairs")
       (run-pairs options)
 
+      (and (= command "refresh") (= 2 (count arguments)))
+      (run-refresh options (second arguments))
+
       (and (= command "survey") (= 3 (count arguments)))
       (run-survey options (second arguments) (nth arguments 2))
 
@@ -317,5 +344,6 @@
           (println "       kitchen pairs [options]")
           (println "       kitchen hash [options] TARGET...")
           (println "       kitchen survey [options] FROM TO")
+          (println "       kitchen refresh [options] EXPERIMENT-DIR")
           (println summary)))
     (shutdown-agents)))

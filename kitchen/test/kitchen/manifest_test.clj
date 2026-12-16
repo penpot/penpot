@@ -31,6 +31,7 @@
    :plugin-entry nil
    :plugin-types nil
    :mcp-tools nil
+   :core-commit nil
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -311,3 +312,10 @@
                                        "viewer-board-link")))
   (t/is (problems-mention? (assoc valid :plugin-entry "exp.other.plugin")
                            "plugin.entry must start with exp.viewer-board-link.")))
+
+(t/deftest core-commit-is-read
+  (t/is (= "0123abc" (:core-commit (manifest/parse "id: x\ncore-commit: \"0123abc\"\n")))))
+
+(t/deftest core-commit-must-be-a-commit-id
+  (t/is (empty? (manifest/get-problems (assoc valid :core-commit "0123abc") "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :core-commit "main") "core-commit")))
