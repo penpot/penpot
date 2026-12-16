@@ -229,7 +229,8 @@
       (let [ch (:channel subs)]
         (sp/close! ch)
         (mbus/purge! msgbus [ch])
-        (swap! state dissoc ::file-subscription)))))
+        (swap! state dissoc ::file-subscription)
+        nil))))
 
 (defn close-team-subscription
   "Tears down the team subscription held by the connection `wsp`, if it
@@ -246,7 +247,8 @@
       (let [ch (:channel subs)]
         (sp/close! ch)
         (mbus/purge! msgbus [ch])
-        (swap! state dissoc ::team-subscription)))))
+        (swap! state dissoc ::team-subscription)
+        nil))))
 
 
 (defn- start-relay
