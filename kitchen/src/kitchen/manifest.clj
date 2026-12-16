@@ -97,6 +97,10 @@
      :requires          (mapv str (:requires data))
      :incompatible-with (mapv str (:incompatible-with data))
      :data              (some-> (get-in data [:common :data]) str)
+     :fallbacks         (mapv (fn [fallback]
+                                {:type (some-> (:type fallback) str)
+                                 :with (some-> (:with fallback) str)})
+                              (get-in data [:common :fallbacks]))
      :marker            (get data :marker false)
      :renders           (get data :renders false)
      :entries     (into (sorted-map)
@@ -171,6 +175,17 @@
                 (str/starts-with? with (get-namespace-prefix id))))
       (conj (str "feed of " attr ": with must be a function of the experiment, starting with " (get-namespace-prefix id))))))
 
+(defn- get-fallback-problems
+  [id {:keys [type with]}]
+  (cond-> []
+    (not= (some-> type parse-qualified-name :ns) (str "exp." id))
+    (conj (str "fallback of " (pr-str type) ": type must be a shape type of the experiment, like exp." id "/name"))
+
+    (not (and (some? (parse-qualified-name with))
+              (str/starts-with? with (get-namespace-prefix id))))
+    (conj (str "fallback of " type ": with must be a function of the experiment, starting with "
+               (get-namespace-prefix id)))))
+
 (defn- get-shape-type-problems
   [id {:keys [type data]}]
   (cond-> []
@@ -186,7 +201,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data entries overrides feeds opens shape-types marker renders]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -255,6 +270,9 @@
 
       (valid-id? id)
       (into (mapcat #(get-shape-type-problems id %)) shape-types)
+
+      (valid-id? id)
+      (into (mapcat #(get-fallback-problems id %)) fallbacks)
 
       :always
       (into (comp (remove rust/parse-target)

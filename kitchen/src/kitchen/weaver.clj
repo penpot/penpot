@@ -518,7 +518,8 @@
   [manifests registered left-out]
   (-> {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered left-out))
        codegen/data-path      (to-bytes (codegen/generate-data manifests))
-       codegen/feeds-path     (to-bytes (codegen/generate-feeds manifests))}
+       codegen/feeds-path     (to-bytes (codegen/generate-feeds manifests))
+       codegen/fallbacks-path (to-bytes (codegen/generate-fallbacks manifests))}
       (into (map (fn [area]
                    [(codegen/get-registry-path area)
                     (to-bytes (codegen/generate-registry area manifests))]))

@@ -19,6 +19,31 @@
 (def data-path
   "common/src/app/common/kitchen/data.cljc")
 
+(def fallbacks-path
+  "common/src/app/common/kitchen/fallbacks.cljc")
+
+(defn generate-fallbacks
+  "Returns the source of `app.common.kitchen.fallbacks`: each shape type
+  an experiment adds that has a fallback, with the function that turns
+  one of its shapes into a core shape, in registry order."
+  [manifests]
+  (let [fallbacks  (mapcat :fallbacks manifests)
+        namespaces (distinct (map #(namespace (symbol (:with %))) fallbacks))]
+    (str header
+         "(ns app.common.kitchen.fallbacks\n"
+         "  \"Fallbacks of the shape types experiments add: type to the function\n"
+         "  that turns one of its shapes into a core shape.\""
+         (if (seq namespaces)
+           (str "\n  (:require\n"
+                (str/join "\n" (map #(str "   [" % "]") namespaces))
+                "))\n\n")
+           ")\n\n")
+         "(def fallbacks\n"
+         "  {" (str/join "\n   " (map (fn [{:keys [type with]}]
+                                        (str (keyword type) " " with))
+                                      fallbacks))
+         "})\n")))
+
 (def feeds-path
   "common/src/app/common/render_wasm/kitchen/feeds.cljs")
 

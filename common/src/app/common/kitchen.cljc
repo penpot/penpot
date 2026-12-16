@@ -461,6 +461,29 @@
                                     components
                                     components))))))
 
+(defn apply-fallbacks
+  "Returns the file data `data` with every shape of a type of the
+  experiments `ids` that has a fallback in `fallbacks` (type to function
+  of the shape and its objects) replaced by what the fallback returns,
+  in every page and every deleted component. Shapes the fallback
+  returns keep their id and place; run it before
+  `remove-experiment-data`, which removes the shapes of types without
+  one."
+  [data fallbacks ids]
+  (let [ids      (set ids)
+        replace  (fn [objects]
+                   (reduce-kv (fn [result id shape]
+                                (if-let [fallback (and (owned-type? ids shape)
+                                                       (get fallbacks (:type shape)))]
+                                  (assoc result id (fallback shape objects))
+                                  result))
+                              objects
+                              objects))
+        replace* #(d/update-when % :objects replace)]
+    (-> data
+        (d/update-when :pages-index d/update-vals replace*)
+        (d/update-when :components d/update-vals replace*))))
+
 (defn remove-experiment-data
   "Returns `data` without any data of the experiments `ids`: every map
   entry whose key, or whose value, is a keyword of theirs, and every

@@ -73,6 +73,12 @@
     (t/is (not (sm/validate schema {:type :exp.notes/sticker :id 1})))
     (t/is (not (sm/validate schema {:type :exp.other/stolen :id 1})))))
 
+(t/deftest type-attrs-gain-the-experiment-schemas
+  (let [attrs (open/extend-type-attrs {:rect [:map [:r1 :int]]}
+                                      (open/get-contributions contributions))]
+    (t/is (= #{:rect :exp.notes/sticker} (set (keys attrs))))
+    (t/is (sm/validate (:exp.notes/sticker attrs) {:exp.notes/corners 4}))))
+
 (t/deftest process-change-runs-the-experiment-process
   (t/is (= {:exp.notes/notes ["hi"]}
            (open/process-change {} {:type :exp.notes/add-note :text "hi"}

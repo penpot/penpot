@@ -191,6 +191,16 @@
   ([core contributions]
    (into core (keys (get-shape-types contributions)))))
 
+(defn extend-type-attrs
+  "Returns core's map from shape type to the attributes of its own with
+  the schema of each shape type experiments add, so core's shape
+  generator makes shapes of them too."
+  ([core] (extend-type-attrs core (get-contributions)))
+  ([core contributions]
+   (into core
+         (map (fn [[type {:keys [schema]}]] [type schema]))
+         (get-shape-types contributions))))
+
 (defn extend-shape-schema
   "Returns core's shape `:multi` schema with a branch for each shape
   type experiments add: the type's own schema merged with `parts`, the

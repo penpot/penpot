@@ -92,3 +92,19 @@
 (t/deftest data-is-empty-without-data-namespaces
   (let [[_ def-form] (read-forms (codegen/generate-data []))]
     (t/is (= '(def contributions []) def-form))))
+
+(t/deftest fallbacks-map-shape-types-to-their-functions
+  (let [[ns-form def-form] (read-forms
+                            (codegen/generate-fallbacks
+                             [{:id "star" :fallbacks [{:type "exp.star/star" :with "exp.star.fallback/to-path"}]}
+                              {:id "beta"}
+                              {:id "dot" :fallbacks [{:type "exp.dot/dot" :with "exp.dot.data/to-circle"}]}]))]
+    (t/is (= 'app.common.kitchen.fallbacks (second ns-form)))
+    (t/is (= '(:require [exp.star.fallback] [exp.dot.data]) (last ns-form)))
+    (t/is (= '{:exp.star/star exp.star.fallback/to-path
+               :exp.dot/dot exp.dot.data/to-circle}
+             (nth def-form 2)))))
+
+(t/deftest fallbacks-are-empty-without-any
+  (let [[_ def-form] (read-forms (codegen/generate-fallbacks [{:id "beta"}]))]
+    (t/is (= '(def fallbacks {}) def-form))))

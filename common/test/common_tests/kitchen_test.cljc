@@ -523,6 +523,31 @@
                                :objects {(uuid/custom 9) {:id (uuid/custom 9) :type :exp.star/star}}}}}]
     (t/is (= {} (:components (kitchen/remove-experiment-data data #{:star}))))))
 
+(def ^:private to-rect
+  (fn [shape objects]
+    (assoc shape :type :rect :child-count (count objects))))
+
+(t/deftest a-fallback-replaces-shapes-of-the-experiment-type
+  (let [data {:pages-index {a {:objects (make-objects [[b :exp.star/star uuid/zero uuid/zero]
+                                                       [c :rect uuid/zero uuid/zero]])}}
+              :components  {e {:id e :objects {b {:id b :type :exp.star/star}}}}}
+        data (kitchen/apply-fallbacks data {:exp.star/star to-rect} #{:star})]
+    (t/is (= {:id b :type :rect :parent-id uuid/zero :frame-id uuid/zero :child-count 3}
+             (get-in data [:pages-index a :objects b])))
+    (t/is (= :rect (get-in data [:components e :objects b :type])))
+    (t/is (= :rect (get-in data [:pages-index a :objects c :type])))))
+
+(t/deftest a-fallback-leaves-experiments-not-removed
+  (let [data {:pages-index {a {:objects (make-objects [[b :exp.star/star uuid/zero uuid/zero]])}}}]
+    (t/is (= data (kitchen/apply-fallbacks data {:exp.star/star to-rect} #{:notes})))))
+
+(t/deftest removal-keeps-what-a-fallback-made
+  (let [data (-> {:pages-index {a {:objects (make-objects [[b :exp.star/star uuid/zero uuid/zero]])}}}
+                 (kitchen/apply-fallbacks {:exp.star/star to-rect} #{:star})
+                 (kitchen/remove-experiment-data #{:star}))]
+    (t/is (= :rect (get-in data [:pages-index a :objects b :type])))
+    (t/is (= [b] (get-in data [:pages-index a :objects uuid/zero :shapes])))))
+
 (def ^:private gen-tree
   ;; Rows of a shape tree: each shape is a child of the root or of an
   ;; earlier shape that holds children. `:star` shapes are of the

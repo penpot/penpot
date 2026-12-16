@@ -457,6 +457,18 @@
    [:position-data {:optional true} [:maybe ctsx/schema:position-data]]
    [:content {:optional true} [:maybe ctsx/schema:content]]])
 
+(def ^:private schema:type-attrs
+  "The attributes of each shape type besides those every shape has."
+  {:text    schema:text-attrs
+   :path    schema:path-attrs
+   :svg-raw schema:svg-raw-attrs
+   :image   schema:image-attrs
+   :circle  schema:circle-attrs
+   :rect    schema:rect-attrs
+   :bool    schema:bool-attrs
+   :group   schema:group-attrs
+   :frame   schema:frame-attrs})
+
 (defn- decode-shape
   [o]
   (if (map? o)
@@ -473,16 +485,7 @@
                                           (= type :bool))
                                     (sg/generator schema:nilable-geom-attrs)
                                     (sg/generator schema:shape-geom-attrs))
-                           attrs3 (case type
-                                    :text    (sg/generator schema:text-attrs)
-                                    :path    (sg/generator schema:path-attrs)
-                                    :svg-raw (sg/generator schema:svg-raw-attrs)
-                                    :image   (sg/generator schema:image-attrs)
-                                    :circle  (sg/generator schema:circle-attrs)
-                                    :rect    (sg/generator schema:rect-attrs)
-                                    :bool    (sg/generator schema:bool-attrs)
-                                    :group   (sg/generator schema:group-attrs)
-                                    :frame   (sg/generator schema:frame-attrs))]
+                           attrs3 (sg/generator (get schema:type-attrs type))]
                     (merge attrs1 shape attrs2 attrs3))))
        (sg/fmap create-shape)))
 

@@ -24,6 +24,7 @@
    :feeds []
    :opens []
    :shape-types []
+   :fallbacks []
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -166,6 +167,22 @@
 (t/deftest a-shape-type-holds-a-struct-of-the-experiment
   (t/is (problems-mention? (assoc valid :shape-types [(assoc shape-type :data "crate::shapes::Rect")])
                            "data must be a struct of the experiment's Rust")))
+
+(t/deftest parse-reads-the-fallbacks
+  (t/is (= [{:type "exp.star/star" :with "exp.star.fallback/to-path"}]
+           (:fallbacks (manifest/parse (str "id: star\n"
+                                            "common:\n"
+                                            "  fallbacks:\n"
+                                            "    - type: exp.star/star\n"
+                                            "      with: exp.star.fallback/to-path\n"))))))
+
+(t/deftest a-fallback-belongs-to-the-experiment
+  (t/is (problems-mention? (assoc valid :fallbacks [{:type "exp.other/sticker"
+                                                     :with "exp.viewer-board-link.data/f"}])
+                           "type must be a shape type of the experiment"))
+  (t/is (problems-mention? (assoc valid :fallbacks [{:type "exp.viewer-board-link/sticker"
+                                                     :with "app.main/f"}])
+                           "with must be a function of the experiment")))
 
 (t/deftest a-form-is-overridden-once
   (t/is (problems-mention? (update valid :overrides conj (first (:overrides valid)))

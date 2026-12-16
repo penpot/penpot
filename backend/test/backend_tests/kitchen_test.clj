@@ -10,6 +10,7 @@
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as v3]
    [app.common.features :as cfeat]
+   [app.common.kitchen.fallbacks :as fallbacks]
    [app.common.kitchen.installed :as installed]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -343,6 +344,37 @@
         (t/is (not (contains? shape :exp.notes-list/pinned))))
       (t/is (= {:required {} :excluded #{:notes :notes-list}} (get-kitchen ctx)))
       (t/is (not= vern (:vern (th/db-get :file {:id (get-in ctx [:file :id])})))))))
+
+(defn- put-shape-type
+  "Gives the shape `id` the type `type` straight in the database: core's
+  schema doesn't take a type an experiment adds."
+  [{:keys [file page-id]} id type]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (let [file (bfc/get-file cfg (:id file) :realize? true)]
+                  (bfc/update-file! cfg (update-in file [:data :pages-index page-id :objects id]
+                                                   assoc :type type))))))
+
+(t/deftest removal-turns-shapes-of-a-type-into-what-the-fallback-makes
+  (let [ctx (setup)
+        id  (uuid/next)]
+    (save ctx [(-> (th/add-rect-change (:page-id ctx) id)
+                   (update :obj assoc :exp.notes/note "Hello"))])
+    (put-shape-type ctx id :exp.notes/sticker)
+    (with-redefs [fallbacks/fallbacks {:exp.notes/sticker (fn [shape _] (assoc shape :type :rect :name "fallen back"))}]
+      (t/is (nil? (:error (remove-experiments ctx #{:notes})))))
+    (let [shape (get (get-objects ctx) id)]
+      (t/is (= :rect (:type shape)))
+      (t/is (= "fallen back" (:name shape)))
+      (t/is (not (contains? shape :exp.notes/note))))))
+
+(t/deftest removal-deletes-shapes-of-a-type-without-a-fallback
+  (let [ctx (setup)
+        id  (uuid/next)]
+    (save ctx [(th/add-rect-change (:page-id ctx) id)])
+    (put-shape-type ctx id :exp.notes/sticker)
+    (t/is (nil? (:error (remove-experiments ctx #{:notes}))))
+    (t/is (not (contains? (get-objects ctx) id)))))
 
 (t/deftest removal-takes-a-snapshot-first
   (let [ctx (setup)]

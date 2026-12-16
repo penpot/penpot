@@ -14,6 +14,7 @@
    [app.common.exceptions :as ex]
    [app.common.files.validate :as cfv]
    [app.common.kitchen :as ckit]
+   [app.common.kitchen.fallbacks :as fallbacks]
    [app.common.kitchen.installed :as installed]
    [app.common.logging :as l]
    [app.common.time :as ct]
@@ -198,25 +199,31 @@
 (defn remove-experiments
   "Removes the experiments `ids` from the file `file-id`, with every
   experiment the file requires that requires one of them: takes a
-  system snapshot, deletes all their data from the whole file, drops
-  the requirements and, with `exclude`, records the exclusions so pastes
-  and library syncs don't bring the data back. It needs no experiment
-  code, so it works for broken, unknown and removed experiments.
-  Expects a transaction. Returns the ids removed and the new Kitchen
-  data."
+  system snapshot, turns the shapes of their types into core shapes
+  where an experiment in the build has a fallback for them, deletes the
+  rest of their data from the whole file, drops the requirements and,
+  with `exclude`, records the exclusions so pastes and library syncs
+  don't bring the data back. Only the fallbacks need experiment code,
+  so it works for broken, unknown and removed experiments. Expects a
+  transaction. Returns the ids removed and the new Kitchen data."
   [cfg file-id ids profile-id & {:keys [exclude] :or {exclude true}}]
-  (let [file    (bfc/get-file cfg file-id :lock-for-update? true :realize? true)
-        kitchen (:kitchen file)
-        ids     (ckit/get-removal-ids installed/experiments kitchen ids)
-        kitchen (ckit/exclude-experiments kitchen ids exclude)
-        data    (ckit/remove-experiment-data (:data file) ids)
-        file'   (-> file
-                    (assoc :data data)
-                    (assoc :kitchen kitchen)
-                    (update :revn inc)
-                    ;; A new version: the clients' unsaved edits were
-                    ;; made on the data the removal replaced
-                    (assoc :vern (rand-int Integer/MAX_VALUE)))]
+  (let [file     (bfc/get-file cfg file-id :lock-for-update? true :realize? true)
+        kitchen  (:kitchen file)
+        ids      (ckit/get-removal-ids installed/experiments kitchen ids)
+        kitchen  (ckit/exclude-experiments kitchen ids exclude)
+        ;; An experiment in the build turns its shapes into core
+        ;; shapes; the others' shapes go
+        in-build (remove (get-disabled cfg) ids)
+        data     (-> (:data file)
+                     (ckit/apply-fallbacks fallbacks/fallbacks in-build)
+                     (ckit/remove-experiment-data ids))
+        file'    (-> file
+                     (assoc :data data)
+                     (assoc :kitchen kitchen)
+                     (update :revn inc)
+                     ;; A new version: the clients' unsaved edits were
+                     ;; made on the data the removal replaced
+                     (assoc :vern (rand-int Integer/MAX_VALUE)))]
 
     (cfv/validate-file-schema! file')
 

@@ -47,6 +47,8 @@
    "common/src/app/common/types/shape.cljc"
    {:definitions [{:name "shape-types"
                    :extend "app.common.kitchen.open/extend-shape-types %"}
+                  {:name "schema:type-attrs"
+                   :extend "app.common.kitchen.open/extend-type-attrs %"}
                   {:name "schema:shape-attrs"
                    :extend "app.common.kitchen.open/extend-shape-schema % [ctsl/schema:layout-child-attrs schema:shape-generic-attrs schema:shape-geom-attrs schema:shape-base-attrs]"}]}
 

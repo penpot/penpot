@@ -306,6 +306,8 @@
     (t/is (str/includes? (text-of result "common/src/app/common/types/shape.cljc")
                          "(def shape-types\n  (app.common.kitchen.open/extend-shape-types shape-types--core))"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/shape.cljc")
+                         "(def ^:private schema:type-attrs\n  (app.common.kitchen.open/extend-type-attrs schema:type-attrs--core))"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/shape.cljc")
                          "(app.common.kitchen.open/extend-shape-schema schema:shape-attrs--core [ctsl/schema:layout-child-attrs"))
     (doseq [[path name] [["common/src/app/common/types/path/shape_to_path.cljc" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "dissoc-attrs"]
