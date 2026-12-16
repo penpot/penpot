@@ -6,9 +6,13 @@
 
 (ns app.kitchen.backend
   "Backend parts of the Kitchen experiments installed in this build:
-  the namespaces that hold their RPC commands, in registry order. Core
-  ships it empty; the weaver rewrites it in the woven tree from each
-  experiment's `experiment.yaml`.")
+  the namespaces that hold their RPC commands and their SQL
+  migrations, in registry order. Core ships it empty; the weaver
+  rewrites it in the woven tree from each experiment's
+  `experiment.yaml`.")
 
 (def commands
+  [])
+
+(def migrations
   [])

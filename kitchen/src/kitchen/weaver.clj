@@ -21,7 +21,8 @@
    [kitchen.override :as override]
    [kitchen.po :as po]
    [kitchen.runner :as runner]
-   [kitchen.rust :as rust])
+   [kitchen.rust :as rust]
+   [kitchen.sql :as sql])
   (:import
    java.io.PushbackReader
    java.io.StringReader))
@@ -134,6 +135,45 @@
                         :when (not (str/starts-with? command prefix))]
                     (str "command " command " in " ns-name " must start with " prefix)))))
             backend-entries)))
+
+;; ---- Migrations
+
+(defn- get-migration-files
+  "Returns the `[path file-name]` of the SQL files directly in the
+  experiment's migrations folder, sorted by name."
+  [{:keys [migrations]} files]
+  (let [folder (str (str/replace migrations #"/$" "") "/")]
+    (->> (keys files)
+         (keep (fn [path]
+                 (when (str/starts-with? path folder)
+                   (let [file-name (subs path (count folder))]
+                     (when (and (not (str/includes? file-name "/"))
+                                (str/ends-with? file-name ".sql"))
+                       [path file-name])))))
+         (sort-by second))))
+
+(defn- get-migration-problems
+  [id {:keys [migrations] :as manifest} files]
+  (when migrations
+    (let [steps (get-migration-files manifest files)]
+      (if (empty? steps)
+        [(str "backend.migrations: " migrations " holds no .sql file")]
+        (sql/get-problems id (mapv (fn [[path file-name]] [file-name (to-text (get files path))]) steps))))))
+
+(defn- get-migrations
+  "Returns the migrations of the `included` experiments that have them,
+  as `{:id :steps}`, each step `{:name :resource}` with the classpath
+  resource of its file."
+  [included]
+  (into []
+        (keep (fn [{:keys [id manifest files]}]
+                (when (:migrations manifest)
+                  {:id id
+                   :steps (mapv (fn [[path file-name]]
+                                  {:name     (sql/get-step-name file-name)
+                                   :resource (subs path (count "backend/src/"))})
+                                (get-migration-files manifest files))})))
+        included))
 
 ;; ---- Data namespaces
 
@@ -352,6 +392,7 @@
                                           (get-translation-problems id files)
                                           (get-entry-problems parsed files)
                                           (get-backend-entry-problems id parsed files)
+                                          (get-migration-problems id parsed files)
                                           (get-data-problems id parsed files)
                                           (get-data-contribution-problems parsed files)
                                           (get-rust-problems (assoc experiment :manifest parsed))
@@ -593,12 +634,12 @@
       {})))
 
 (defn- get-generated
-  [manifests registered left-out]
+  [manifests registered left-out migrations]
   (-> {codegen/installed-path (to-bytes (codegen/generate-installed manifests registered left-out))
        codegen/data-path      (to-bytes (codegen/generate-data manifests))
        codegen/feeds-path     (to-bytes (codegen/generate-feeds manifests))
        codegen/fallbacks-path (to-bytes (codegen/generate-fallbacks manifests))
-       codegen/backend-path   (to-bytes (codegen/generate-backend manifests))}
+       codegen/backend-path   (to-bytes (codegen/generate-backend manifests migrations))}
       (into (map (fn [area]
                    [(codegen/get-registry-path area)
                     (to-bytes (codegen/generate-registry area manifests))]))
@@ -622,7 +663,8 @@
                              (get-translations core-files included)
                              (get-generated (mapv :manifest included)
                                             (mapv :id checked)
-                                            (into [] (keep :manifest) excluded))
+                                            (into [] (keep :manifest) excluded)
+                                            (get-migrations included))
                              (get-rust-woven core-files included)))]
     {:files    (merge woven
                       (get-opened woven included)

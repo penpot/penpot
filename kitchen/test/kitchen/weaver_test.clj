@@ -716,3 +716,37 @@
         result     (weaver/weave core-files [experiment])]
     (t/is (= ["labels"] (:included result)))
     (t/is (str/includes? (text-of result "backend/src/app/rpc.clj") "(app.kitchen.rpc/extend-wrap wrap--core)"))))
+
+;; ---- Migrations
+
+(defn- with-migrations
+  [steps]
+  {:id "reactions"
+   :files (h/text-files
+           (merge {"experiment.yaml"
+                   (str "id: reactions\nname: Reactions\ndescription: Reactions.\n"
+                        "variants:\n  - id: default\n    name: Default\n"
+                        "backend:\n  migrations: backend/src/exp/reactions/migrations\n")}
+                  (update-keys steps #(str "backend/src/exp/reactions/migrations/" %))))})
+
+(t/deftest weave-lists-the-experiment-migrations-in-order
+  (let [result (weaver/weave h/core-files
+                             [(with-migrations {"0002-add-index.sql" "CREATE INDEX i ON reaction (emoji);\n"
+                                                "0001-add-reaction.sql" "CREATE TABLE reaction (emoji text);\n"})])
+        text   (text-of result "backend/src/app/kitchen/backend.clj")]
+    (t/is (= ["reactions"] (:included result)))
+    (t/is (str/includes? text (str "{:experiment :reactions\n"
+                                   "    :steps [{:name \"0001-add-reaction\" :resource \"exp/reactions/migrations/0001-add-reaction.sql\"}\n"
+                                   "            {:name \"0002-add-index\" :resource \"exp/reactions/migrations/0002-add-index.sql\"}]}")))
+    (t/is (= "CREATE TABLE reaction (emoji text);\n"
+             (text-of result "backend/src/exp/reactions/migrations/0001-add-reaction.sql")))))
+
+(t/deftest a-migration-that-changes-a-core-table-leaves-the-experiment-out
+  (let [result (weaver/weave h/core-files
+                             [(with-migrations {"0001-add-label.sql" "ALTER TABLE comment ADD COLUMN label text;\n"})])]
+    (t/is (= [] (:included result)))
+    (t/is (some #(str/includes? % "0001-add-label.sql changes comment") (problems-of result "reactions")))))
+
+(t/deftest a-migrations-folder-needs-a-step
+  (let [result (weaver/weave h/core-files [(with-migrations {})])]
+    (t/is (some #(str/includes? % "holds no .sql file") (problems-of result "reactions")))))
