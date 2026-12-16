@@ -8006,6 +8006,22 @@ msgstr "Delay"
 msgid "workspace.options.interaction-destination"
 msgstr "Destination"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "Down"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "Left"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "Right"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "Up"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:624
 msgid "workspace.options.interaction-duration"
 msgstr "Duration"
@@ -8145,6 +8161,14 @@ msgstr "Trigger"
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:467
 msgid "workspace.options.interaction-url"
 msgstr "URL"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "In"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "Out"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:39, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:335
 msgid "workspace.options.interaction-while-hovering"

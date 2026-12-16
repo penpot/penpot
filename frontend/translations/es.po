@@ -8089,6 +8089,22 @@ msgstr "Tiempo"
 msgid "workspace.options.interaction-destination"
 msgstr "Destino"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "Abajo"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "Izquierda"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "Derecha"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "Arriba"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:624
 msgid "workspace.options.interaction-duration"
 msgstr "Duración"
@@ -8228,6 +8244,14 @@ msgstr "Disparador"
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:467
 msgid "workspace.options.interaction-url"
 msgstr "URL"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "Entrada"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "Salida"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:39, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:335
 msgid "workspace.options.interaction-while-hovering"
