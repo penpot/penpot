@@ -7,7 +7,9 @@
 (ns app.worker.component-thumbnails
   "Renders component thumbnails on the worker WASM module from the shapes
   of their mains, which the main thread sends. Sends each render back to
-  be shown, and uploads the ones asked for."
+  be shown, and uploads the ones asked for. Renders the pictures of the
+  layers of main that the side by side view of the compare mode shows
+  dimmed the same way."
   (:require
    [app.common.data.macros :as dm]
    [app.common.logging :as log]
@@ -50,49 +52,75 @@
     (when (and (some? bytes) (pos? (.-length ^js bytes)))
       (wapi/create-blob bytes "image/png"))))
 
+(defn- render-roots
+  "Loads `objects` into the worker WASM module and, once their images and
+  fonts are in, emits `(render-root objects root)` for each of `roots`
+  that answers non-nil. Run it through `wwasm/submit`. Never fails: an
+  error would end the stream of requests, and with it every later
+  render, so it is logged and the stream ends."
+  [objects roots render-root]
+  (->> (rx/from @wwasm/module)
+       (rx/mapcat
+        (fn [_]
+          (rx/create
+           (fn [subs]
+             (let [canvas (js/OffscreenCanvas. canvas-size canvas-size)
+                   vbox   {:x 0 :y 0 :width canvas-size :height canvas-size}]
+               (if (wasm.api/init-canvas-context canvas)
+                 (try
+                   (reset! wasm/disable-request-render? true)
+                   ;; `:on-render` runs once the images and fonts are in.
+                   (wasm.api/initialize-viewport
+                    objects 1 vbox
+                    :force-sync true
+                    :on-render
+                    (fn []
+                      (try
+                        (doseq [root roots]
+                          (when-let [render (render-root objects root)]
+                            (rx/push! subs render)))
+                        (rx/end! subs)
+                        (catch :default cause
+                          (rx/error! subs cause))
+                        (finally
+                          (wasm.api/clear-canvas)))))
+                   (catch :default cause
+                     (wasm.api/clear-canvas)
+                     (rx/error! subs cause)))
+                 (rx/error! subs (ex-info "unable to init wasm canvas" {:roots (count roots)})))
+               nil)))))
+       (rx/catch (fn [cause]
+                   (log/error :hint "error rendering on the worker"
+                              :roots (count roots)
+                              :cause cause)
+                   (rx/empty)))))
+
 (defn- render-batch
   "Renders each of `requests` from the shapes of its main, in `:objects`,
   to a PNG blob in one job on the worker WASM module. Emits each request
-  that rendered, with its `:blob`. Never fails: an error would end the
-  stream of requests, and with it every later render, so it is logged and
-  the batch ends."
+  that rendered, with its `:blob`."
   [requests]
-  (let [objects (into {} (mapcat :objects) requests)]
-    (->> (rx/from @wwasm/module)
-         (rx/mapcat
-          (fn [_]
-            (rx/create
-             (fn [subs]
-               (let [canvas (js/OffscreenCanvas. canvas-size canvas-size)
-                     vbox   {:x 0 :y 0 :width canvas-size :height canvas-size}]
-                 (if (wasm.api/init-canvas-context canvas)
-                   (try
-                     (reset! wasm/disable-request-render? true)
-                     ;; `:on-render` runs once the images and fonts are in.
-                     (wasm.api/initialize-viewport
-                      objects 1 vbox
-                      :force-sync true
-                      :on-render
-                      (fn []
-                        (try
-                          (doseq [{:keys [root-id] :as request} requests]
-                            (when-let [blob (render-component-root objects root-id)]
-                              (rx/push! subs (assoc request :blob blob))))
-                          (rx/end! subs)
-                          (catch :default cause
-                            (rx/error! subs cause))
-                          (finally
-                            (wasm.api/clear-canvas)))))
-                     (catch :default cause
-                       (wasm.api/clear-canvas)
-                       (rx/error! subs cause)))
-                   (rx/error! subs (ex-info "unable to init wasm canvas" {:roots (count requests)})))
-                 nil)))))
-         (rx/catch (fn [cause]
-                     (log/error :hint "error rendering component thumbnails"
-                                :roots (count requests)
-                                :cause cause)
-                     (rx/empty))))))
+  (render-roots (into {} (mapcat :objects) requests)
+                requests
+                (fn [objects {:keys [root-id] :as request}]
+                  (some->> (render-component-root objects root-id)
+                           (assoc request :blob)))))
+
+(defn- render-layer
+  "The picture of layer `id` of `objects`, as `{:id :rect :blob}`: its
+  longest side takes `size` pixels at most, and a smaller layer is not
+  enlarged. `:rect` is the box the picture covers. Nil when nothing
+  drew."
+  [objects id size]
+  (when-let [rect (or (wasm.api/get-shape-extrect id)
+                      (dm/get-in objects [id :selrect]))]
+    (let [longest (mth/max (:width rect) (:height rect))
+          scale   (if (pos? longest) (mth/min 1 (/ size longest)) 1)
+          bytes   (wasm.api/render-shape-pixels id scale :png false)]
+      (when (and (some? bytes) (pos? (.-length ^js bytes)))
+        {:id id
+         :rect (select-keys rect [:x :y :width :height])
+         :blob (wapi/create-blob bytes "image/png")}))))
 
 (defn- upload-thumbnail
   [file-id object-id blob]
@@ -139,6 +167,10 @@
   [message _]
   (rx/push! requests (select-keys message [:file-id :page-id :root-id :objects :persist?]))
   nil)
+
+(defmethod impl/handler :thumbnails/render-layers
+  [{:keys [objects ids size]} _]
+  (wwasm/submit #(render-roots objects ids (fn [objects id] (render-layer objects id size)))))
 
 (defmethod impl/handler :thumbnails/watch-components
   [_ _]
