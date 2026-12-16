@@ -853,7 +853,7 @@
             (t/testing "the branch derives the document the ordinary file holds"
               (t/is (= expected derived)))))))))
 
-(t/deftest merge-after-an-upgrade-compares-against-a-migrated-base
+(t/deftest apply-after-an-upgrade-compares-against-a-migrated-base
   ;; The branch renames a color before the upgrade and the source never
   ;; touches it. After the upgrade the source and the branch read migrated, so the base
   ;; must read migrated too, or the source's migrated path reads as an edit and
@@ -884,12 +884,12 @@
               (t/is (nil? (:error out)))
               (t/is (= 0 (-> out :result :stats :conflicts)))))
 
-          (t/testing "the merge reports no conflict and applies the rename"
-            (let [out (th/command! {::th/type :merge-file-branch
+          (t/testing "the apply reports no conflict and applies the rename"
+            (let [out (th/command! {::th/type :apply-file-branch
                                     ::rpc/profile-id (:id profile)
                                     :branch-id (:id create)})]
               (t/is (nil? (:error out)))
-              (t/is (= :merged (-> out :result :status)))
+              (t/is (= :applied (-> out :result :status)))
               (t/is (empty? (-> out :result :conflicts))))
             (t/is (= {:name "Uno" :path "Brand / One"}
                      (-> (colors-of (read-file profile (:id source)))
@@ -898,9 +898,9 @@
 
 (t/deftest steady-state-branch-reads-run-no-migration
   ;; No upgrade since the branch was cut: base, op log, source and branch
-  ;; share one data version, so reading, comparing and merging the branch
-  ;; must not run a migration, not even an empty one (the schema check at
-  ;; the end of `fmg/migrate` walks the whole document).
+  ;; share one data version, so reading, comparing, applying and ending
+  ;; the branch must not run a migration, not even an empty one (the
+  ;; schema check at the end of `fmg/migrate` walks the whole document).
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -937,16 +937,15 @@
         (t/is (nil? (:error (th/command! {::th/type :get-file-branch-diff
                                           ::rpc/profile-id (:id profile)
                                           :branch-id (:id create)}))))
-        (let [out (th/command! {::th/type :merge-file-branch
-                                ::rpc/profile-id (:id profile)
-                                :branch-id (:id create)})]
+        (let [out (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                            :branch-id (:id create)})]
           (t/is (nil? (:error out)))
           (t/is (= :merged (-> out :result :status))))
 
         (t/is (zero? @calls))))))
 
 (t/deftest update-from-source-after-an-upgrade-compares-against-a-migrated-base
-  ;; Same history as the merge case, integrated the other way: the source's
+  ;; Same history as the apply case, integrated the other way: the source's
   ;; migrated path must not read as a source-side edit of the color the
   ;; branch renamed.
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -1325,9 +1324,9 @@
           (t/is (= branch-file-id
                    (:file-id (th/db-get :file-media-object {:id copy-id})))))))))
 
-(t/deftest merge-with-recorded-pairs-equals-the-heuristic-merge
-  ;; A merge of a branch whose log carries the recorded pairs produces
-  ;; the same summary and the same merge result the heuristic produced
+(t/deftest apply-with-recorded-pairs-equals-the-heuristic-apply
+  ;; An apply of a branch whose log carries the recorded pairs produces
+  ;; the same summary and the same result the heuristic produced
   ;; on the same data: the record describes the same pairings.
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile branch-id branch-file-id source-id page-id shape-id]}
@@ -1349,13 +1348,13 @@
         (t/is (= with-stamps without-stamps)
               "same summary the heuristic produced"))
 
-      ;; merge the stamped branch and check the merged shape references
+      ;; apply the stamped branch and check the written shape references
       ;; a media row the SOURCE owns
-      (let [merge (-> (th/command! {::th/type :merge-file-branch
-                                    ::rpc/profile-id (:id profile)
-                                    :branch-id branch-id})
-                      :result)]
-        (t/is (= :merged (:status merge)))
+      (let [applied (-> (th/command! {::th/type :apply-file-branch
+                                      ::rpc/profile-id (:id profile)
+                                      :branch-id branch-id})
+                        :result)]
+        (t/is (= :applied (:status applied)))
         (let [ref (-> (derived-obj profile source-id page-id shape-id)
                       media-ref)
               row (th/db-get :file-media-object {:id ref})]
@@ -1399,8 +1398,8 @@
           (t/is (= 1 (count rows)))
           (t/is (= derived-ref (:id (first rows)))))))))
 
-(t/deftest merge-carries-the-fixed-media-into-the-source
-  ;; The fix-up's copy is owned by the branch file, so the merge must
+(t/deftest apply-carries-the-fixed-media-into-the-source
+  ;; The fix-up's copy is owned by the branch file, so the apply must
   ;; carry the row into the source and point the source's shape at a row the source owns.
   ;; With the reference left foreign, `files_branch.clj::unpaired-media-rows`
   ;; drops the row (it filters by branch ownership) and the source ends up
@@ -1410,12 +1409,12 @@
           (foreign-media-setup)
 
           out
-          (th/command! {::th/type :merge-file-branch
+          (th/command! {::th/type :apply-file-branch
                         ::rpc/profile-id (:id profile)
                         :branch-id branch-id})]
 
       (t/is (nil? (:error out)))
-      (t/is (= :merged (-> out :result :status)))
+      (t/is (= :applied (-> out :result :status)))
 
       (let [ref (-> (derived-obj profile source-id page-id shape-id) media-ref)
             row (th/db-get :file-media-object {:id ref})]

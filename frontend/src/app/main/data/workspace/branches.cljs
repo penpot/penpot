@@ -6,8 +6,8 @@
 
 (ns app.main.data.workspace.branches
   "Data layer for file branching: the branches of a file, the diff of a
-  branch against main, and merging and updating it. Mirrors the patterns
-  in `app.main.data.workspace.versions`."
+  branch against main, applying it to main, updating it from main, and
+  ending it. Mirrors the patterns in `app.main.data.workspace.versions`."
   (:require
    [app.config :as cf]
    [app.main.data.common :as dcm]
@@ -26,7 +26,7 @@
 
 (defn- reload-file-window
   "Hard-reload the browser window so the open file is re-fetched from
-  scratch. Used after merge / update-from-main, which rewrite the file
+  scratch. Used after an apply or an update from main, which rewrite the file
   server-side (including repair changes); a full reload is the most
   robust way to show the new state without local/server divergence."
   []
@@ -37,17 +37,28 @@
 
 (declare open-branch)
 
-(defn- show-merge-result
-  "After merging a branch into main, surface the merged result: if main is
-  the file currently open, hard-reload it; otherwise navigate to main."
-  [source-file-id]
-  (ptk/reify ::show-merge-result
-    ptk/WatchEvent
-    (watch [_ state _]
-      (cond
-        (nil? source-file-id)                          (rx/of (reload-file-window))
-        (= source-file-id (:current-file-id state))    (rx/of (reload-file-window))
-        :else                                          (rx/of (open-branch source-file-id))))))
+(defn- set-branch-integration
+  "Mark an update from main (`op` `:update`) or an apply (`op` `:apply`)
+  of `branch-id` as in flight, so a second one is not sent meanwhile."
+  [branch-id op]
+  (ptk/reify ::set-branch-integration
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc state :workspace-branch-integration {:branch-id branch-id :op op}))))
+
+(defn- clear-branch-integration
+  "End the in-flight mark of `set-branch-integration`: the command
+  answered, was refused, or its save failed."
+  []
+  (ptk/reify ::clear-branch-integration
+    ptk/UpdateEvent
+    (update [_ state]
+      (dissoc state :workspace-branch-integration))))
+
+(defn- integration-running?
+  "True while an update from main or an apply is in flight."
+  [state]
+  (contains? state :workspace-branch-integration))
 
 (defonce default-state
   {:status :loading
@@ -190,13 +201,24 @@
              (rx/map #(update-branches-state {:limits %}))
              (rx/catch (fn [_] (rx/empty))))))))
 
+(defn- refusal-code
+  "The code of a branching refusal `cause`, or nil when the cause is a
+  failed save of the open file before the command: the code a save
+  failure carries is the save's, never a branching refusal."
+  [cause]
+  (let [{:keys [type code]} (ex-data cause)]
+    (when (not= :persistence type)
+      code)))
+
 (defn- refusal-notification
   "The notification for a branching refusal, naming the limit it hit and
-  what to do instead, or `fallback` when the cause is not one. The number
-  comes from the refusal itself: the copy never keeps its own copy of a
-  limit, so it cannot drift from the config the gate reads."
+  what to do instead, or `fallback` when the cause is not one, as a
+  failed save before the command is not. The number comes from the
+  refusal itself: the copy never keeps its own copy of a limit, so it
+  cannot drift from the config the gate reads."
   [cause fallback]
-  (let [{:keys [code limit]} (ex-data cause)]
+  (let [code  (refusal-code cause)
+        limit (:limit (ex-data cause))]
     (case code
       :branching-shape-limit-exceeded
       (ntf/warn (tr "workspace.branches.limits.refuse-shapes" (str limit)))
@@ -218,7 +240,7 @@
       (:branch-not-found :branch-merged :branch-not-open)
       (ntf/warn (tr "workspace.branches.limits.refuse-stale"))
 
-      ;; the branch to cut from, merge into, or update from is archived
+      ;; the branch to cut from, apply to, or update from is archived
       ;; or gone (`:branch-stacking`)
       :source-branch-not-open
       (ntf/warn (tr "workspace.branches.limits.refuse-source-not-open"))
@@ -230,12 +252,12 @@
       :branch-behind-source
       (ntf/warn (tr "workspace.branches.apply.behind"))
 
-      ;; the same refusal as the `:unsupported` merge status, raised while
-      ;; squashing an update, so it reads the same to a user
+      ;; the same refusal as the `:unsupported` update status, raised
+      ;; while squashing an update, so it reads the same to a user
       :unsupported-update-squash
       (ntf/warn (tr "workspace.branches.update.unsupported"))
 
-      ;; every change of the comparison was deselected: nothing to merge
+      ;; every change of the comparison was deselected: nothing to apply
       ;; or to update, and the branch stays as it is
       :nothing-to-merge
       (ntf/warn (tr "workspace.branches.merge.nothing-selected"))
@@ -245,30 +267,32 @@
 ;; --- Dashboard popover (list a file's branches from the dashboard)
 
 (defn- set-dashboard-branches
-  [bs]
+  [file-id rows]
   (ptk/reify ::set-dashboard-branches
     ptk/UpdateEvent
     (update [_ state]
-      (assoc state :dashboard-branches bs))))
+      (assoc state :dashboard-branches {:file-id file-id :data rows}))))
 
 (defn load-file-branches
   "Load the open and archived branches of `file-id` into
-  `:dashboard-branches` (used by the dashboard branches popover). These
-  are the file's direct branches: the badge counts the whole family, so
-  the two agree only while branches of branches are off. The previous
-  list is cleared first so a popover opened on another file never shows
-  stale entries."
+  `:dashboard-branches` as `{:file-id .. :data rows}` (used by the
+  dashboard branches popover). These are the file's direct branches: the
+  badge counts the whole family, so the two agree only while branches of
+  branches are off. The previous list is cleared first, every list is
+  tagged with its file, and the next load cancels this one, so a popover
+  opened on another file never shows another file's entries."
   [file-id]
   (ptk/reify ::load-file-branches
     ptk/UpdateEvent
     (update [_ state]
-      (assoc state :dashboard-branches []))
+      (assoc state :dashboard-branches {:file-id file-id :data []}))
 
     ptk/WatchEvent
-    (watch [_ _ _]
+    (watch [_ _ stream]
       (->> (rp/cmd! :get-file-branches {:file-id file-id :include-archived true})
-           (rx/map set-dashboard-branches)
-           (rx/catch (fn [_] (rx/of (set-dashboard-branches []))))))))
+           (rx/map #(set-dashboard-branches file-id %))
+           (rx/catch (fn [_] (rx/of (set-dashboard-branches file-id []))))
+           (rx/take-until (rx/filter (ptk/type? ::load-file-branches) stream))))))
 
 (defn rename-branch
   [id name]
@@ -319,21 +343,28 @@
   "Delete a branch. Deleting the open branch takes its file away, so the
   caller passes `open-file-id` (the file it comes from) to land there once
   the branch is gone; this session is not sent away by the deletion it
-  made itself."
+  made itself. Without `open-file-id`, deleting the open branch lands on
+  the source its branch context names, as the banner does; deleting any
+  other branch stays where the user is."
   ([id] (delete-branch id nil))
   ([id open-file-id]
    (assert (uuid? id) "expected valid uuid for `id`")
    (ptk/reify ::delete-branch
      ptk/WatchEvent
-     (watch [_ _ _]
-       (->> (rp/cmd! :delete-file-branch {:branch-id id})
-            (rx/mapcat (fn [_] (rx/concat
-                                (rx/of (ntf/success (tr "workspace.branches.lifecycle.deleted"))
-                                       (fetch-branches))
-                                (if (uuid? open-file-id)
-                                  (rx/of (open-branch open-file-id))
-                                  (rx/empty)))))
-            (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error"))))))))))
+     (watch [_ state _]
+       (let [ctx     (:workspace-branch-context state)
+             land-on (or open-file-id
+                         (when (and (= (:current-file-id state) (:file-id ctx))
+                                    (= id (get-in ctx [:info :id])))
+                           (get-in ctx [:info :source-file-id])))]
+         (->> (rp/cmd! :delete-file-branch {:branch-id id})
+              (rx/mapcat (fn [_] (rx/concat
+                                  (rx/of (ntf/success (tr "workspace.branches.lifecycle.deleted"))
+                                         (fetch-branches))
+                                  (if (uuid? land-on)
+                                    (rx/of (open-branch land-on))
+                                    (rx/empty)))))
+              (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error")))))))))))
 
 (defn materialize-branch
   "Turn a branch into an ordinary file: `branch-id` is the branch row id
@@ -359,7 +390,8 @@
 (defn create-branch
   "Create a branch from the open file, force-persisting it first so the
   merge base captures the latest edits, and jump into the new branch.
-  Errors surface as a toast; the caller closes the dialog."
+  A save that fails creates no branch. Errors surface as a toast; the
+  caller closes the dialog."
   [name description]
   (assert (string? name) "expected string for `name`")
   (ptk/reify ::create-branch
@@ -371,9 +403,10 @@
          ;; the latest edits. The ::force-persist event must be dispatched
          ;; at the top level (not piped into the mapcat below).
          (rx/of ::dwp/force-persist (ev/event {::ev/name "create-branch"}))
-         ;; `wait-persisted` emits exactly one value, so the branch is
-         ;; created exactly once.
-         (->> (dwp/wait-persisted)
+         ;; `wait-persisted-or-error` emits exactly one value, so the
+         ;; branch is created exactly once, and raises when the save
+         ;; fails, so a branch never misses the edits.
+         (->> (dwp/wait-persisted-or-error)
               (rx/mapcat #(rp/cmd! :create-file-branch
                                    {:file-id file-id
                                     :name name
@@ -655,14 +688,31 @@
                                               :loaded? true
                                               :info info}))))
 
+(defn- set-branch-context-failed
+  "Record that the branch context of `file-id` could not be loaded. A
+  context of the same file stays as it was, so a network error never
+  takes the banner away. Otherwise the context is stored as not loaded
+  (`{:file-id .. :loaded? false}`), never as a loaded nil `:info`, which
+  would cache the file as not a branch and stop every later fetch."
+  [file-id]
+  (ptk/reify ::set-branch-context-failed
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (= file-id (get-in state [:workspace-branch-context :file-id]))
+        state
+        (assoc state :workspace-branch-context {:file-id file-id :loaded? false})))))
+
 (defn fetch-branch-context
   "Load branch metadata for the current file (nil when it is not a branch).
   A context belonging to ANOTHER file is dropped synchronously so the
   banner/header never show stale data while the RPC is in flight. If the
   file is already known NOT to be a branch the RPC is skipped entirely (a
   file cannot become a branch, and this event fires on every save/focus).
-  If `behind` grew since the previous value of the SAME file (main advanced
-  while working on the branch), surface a notification."
+  A failed fetch keeps the context it had (`set-branch-context-failed`),
+  and the next fetch cancels this one, so a superseded answer never lands.
+  If `behind` grew since the loaded context of the SAME file (main
+  advanced while working on the branch), surface a notification; the
+  first fetch of a file only sets that baseline."
   []
   (ptk/reify ::fetch-branch-context
     ptk/UpdateEvent
@@ -674,22 +724,25 @@
           (dissoc state :workspace-branch-context))))
 
     ptk/WatchEvent
-    (watch [_ state _]
+    (watch [_ state stream]
       (when-let [file-id (:current-file-id state)]
         (let [ctx         (:workspace-branch-context state)
               same-file?  (= file-id (:file-id ctx))
               not-branch? (and same-file? (:loaded? ctx) (nil? (:info ctx)))
-              prev-behind (if same-file? (or (:behind (:info ctx)) 0) 0)]
+              prev-behind (when (and same-file? (:loaded? ctx))
+                            (get-in ctx [:info :behind]))]
           (when-not not-branch?
             (->> (rp/cmd! :get-file-branch-info {:file-id file-id})
                  (rx/mapcat
                   (fn [info]
                     (rx/concat
                      (rx/of (set-branch-context file-id info))
-                     (if (and info (> (or (:behind info) 0) prev-behind))
+                     (if (and (number? prev-behind)
+                              (> (or (:behind info) 0) prev-behind))
                        (rx/of (ntf/info (tr "workspace.branches.main-advanced")))
                        (rx/empty)))))
-                 (rx/catch (fn [_] (rx/of (set-branch-context file-id nil)))))))))))
+                 (rx/catch (fn [_] (rx/of (set-branch-context-failed file-id))))
+                 (rx/take-until (rx/filter (ptk/type? ::fetch-branch-context) stream)))))))))
 
 (defn open-conflict-resolutions
   "Seed the store with the conflicts of `branch` with main, to resolve on
@@ -724,8 +777,8 @@
 (defn resolve-on-branch
   "Take the user to resolve the conflicts `branch` has with main, on the
   branch itself: the branch file opens first when another file is open.
-  A merge or an apply that meets conflicts sends the user here, since
-  neither resolves conflicts itself."
+  An apply that meets conflicts sends the user here, since it does not
+  resolve conflicts itself."
   [branch]
   (open-conflict-resolutions {:branch branch}))
 
@@ -754,69 +807,93 @@
       (:source-revn conflicts-st))))
 
 (defn update-branch-from-main
-  "Bring the source's changes into the branch (reverse of merge). `branch`
-  is the branch row. With conflicts and no `resolutions`, hands them over
-  to be resolved (`open-conflict-resolutions`); with resolutions, applies
-  them.
+  "Bring the source's changes into the branch (the reverse of an apply).
+  `branch` is the branch row. With conflicts and no `resolutions`, hands
+  them over to be resolved (`open-conflict-resolutions`); with
+  resolutions, applies them.
 
   Options (`opts`): `:resolutions` `{entity-id (:source|:branch)}` as
   below, and `:excluded`, the per-change selection (change keys,
   `app.common.files.branch-merge/change-key`) naming the source's changes
   the user deselected, which the branch keeps its own value for.
 
-  When the current diff in state is this branch's `:source->branch` diff,
-  its source revn is sent as `expected-source-revn` so the server refuses
-  to apply resolutions computed against a stale diff (`:file-modified`);
-  in that case the diff is re-fetched and the user is asked to review it
-  again (same as `merge-branch`). Resolutions sent before that diff has
-  loaded carry the revn of the conflict answer instead
+  The open file is saved first, and a save that fails sends nothing.
+  While an update or an apply is in flight a second one is not sent. The
+  branch file reloads when it is the open file; any other open file only
+  refreshes the listing and the branch context.
+
+  When the user resolves conflicts, or the compare mode shows this
+  branch, and the current diff in state is this branch's
+  `:source->branch` diff, its source revn is sent as
+  `expected-source-revn` so the server refuses to apply what the user
+  saw in a stale diff (`:file-modified`); in that case the diff is
+  re-fetched and the user is asked to review it again, as an apply does.
+  A diff left in state outside the comparison is not what the user is
+  looking at, so its revn does not travel. Resolutions sent before that
+  diff has loaded carry the revn of the conflict answer instead
   (`conflict-source-revn`)."
   ([branch] (update-branch-from-main branch nil))
   ([branch {:keys [resolutions excluded]}]
    (ptk/reify ::update-branch-from-main
      ptk/WatchEvent
      (watch [_ state _]
-       (let [branch-id   (:id branch)
-             diff-st     (:workspace-branch-diff state)
-             source-revn (or (when (and (= branch-id (:branch-id diff-st))
-                                        (= :source->branch (:direction diff-st)))
-                               (get-in diff-st [:diff :meta :source-revn]))
-                             (when (seq resolutions)
-                               (conflict-source-revn state branch-id)))]
-         (rx/concat
-          (rx/of (ev/event {::ev/name "update-branch-from-main"}))
-          (->> (rp/cmd! :update-file-branch-from-source
-                        (cond-> {:branch-id branch-id}
-                          (seq resolutions)   (assoc :resolutions resolutions)
-                          (seq excluded)      (assoc :excluded excluded)
-                          (some? source-revn) (assoc :expected-source-revn source-revn)))
-               (rx/mapcat
-                (fn [{:keys [status conflicts] :as answer}]
-                  (case status
-                    ;; the open branch file just changed server-side: hard-reload
-                    ;; it so the pulled changes are shown
-                    :updated     (rx/of (ntf/success (tr "workspace.branches.update.success"))
-                                        (reload-file-window))
-                    ;; the returned conflicts are authoritative: they are the very
-                    ;; ones the command computes `resolved?` against, and the diff
-                    ;; fetched to compare is computed in another id space, which
-                    ;; can disagree with them
-                    :conflicts   (rx/of (open-conflict-resolutions {:branch branch
-                                                                    :conflicts conflicts
-                                                                    :source-revn (:source-revn answer)
-                                                                    :excluded excluded}))
-                    :unsupported (rx/of (ntf/warn (tr "workspace.branches.update.unsupported")))
-                    (rx/of (ntf/error (tr "workspace.branches.update.error"))))))
-               (rx/catch
-                (fn [cause]
-                  (if (= :file-modified (:code (ex-data cause)))
-                    ;; main moved under our feet: reload the diff so the
-                    ;; user resolves against the current state (no
-                    ;; update-specific "main moved" key exists, so this
-                    ;; reuses merge's)
-                    (rx/of (ntf/warn (tr "workspace.branches.merge.main-moved"))
-                           (fetch-branch-diff branch-id :source->branch))
-                    (rx/of (refusal-notification cause (tr "workspace.branches.update.error")))))))))))))
+       (if (integration-running? state)
+         (rx/empty)
+         (let [branch-id   (:id branch)
+               diff-st     (:workspace-branch-diff state)
+               compared?   (= branch-id (get-in state [:workspace-compare :branch :id]))
+               source-revn (or (when (and (or (seq resolutions) compared?)
+                                          (= branch-id (:branch-id diff-st))
+                                          (= :source->branch (:direction diff-st)))
+                                 (get-in diff-st [:diff :meta :source-revn]))
+                               (when (seq resolutions)
+                                 (conflict-source-revn state branch-id)))
+               on-branch?  (= (:current-file-id state) (:branch-file-id branch))]
+           (rx/concat
+            (rx/of (set-branch-integration branch-id :update)
+                   ::dwp/force-persist
+                   (ev/event {::ev/name "update-branch-from-main"}))
+            (->> (dwp/wait-persisted-or-error)
+                 (rx/mapcat
+                  (fn [_]
+                    (rp/cmd! :update-file-branch-from-source
+                             (cond-> {:branch-id branch-id}
+                               (seq resolutions)   (assoc :resolutions resolutions)
+                               (seq excluded)      (assoc :excluded excluded)
+                               (some? source-revn) (assoc :expected-source-revn source-revn)))))
+                 (rx/mapcat
+                  (fn [{:keys [status conflicts] :as answer}]
+                    (case status
+                      ;; the branch file just changed server-side: hard-reload
+                      ;; it when it is open so the pulled changes are shown;
+                      ;; any other open file did not change
+                      :updated     (if on-branch?
+                                     (rx/of (ntf/success (tr "workspace.branches.update.success"))
+                                            (reload-file-window))
+                                     (rx/of (ntf/success (tr "workspace.branches.update.success"))
+                                            (fetch-branches)
+                                            (fetch-branch-context)))
+                      ;; the returned conflicts are authoritative: they are the very
+                      ;; ones the command computes `resolved?` against, and the diff
+                      ;; fetched to compare is computed in another id space, which
+                      ;; can disagree with them
+                      :conflicts   (rx/of (open-conflict-resolutions {:branch branch
+                                                                      :conflicts conflicts
+                                                                      :source-revn (:source-revn answer)
+                                                                      :excluded excluded}))
+                      :unsupported (rx/of (ntf/warn (tr "workspace.branches.update.unsupported")))
+                      (rx/of (ntf/error (tr "workspace.branches.update.error"))))))
+                 (rx/catch
+                  (fn [cause]
+                    (if (= :file-modified (refusal-code cause))
+                      ;; main moved under our feet: reload the diff so the
+                      ;; user resolves against the current state (no
+                      ;; update-specific "main moved" key exists, so this
+                      ;; reuses the apply's)
+                      (rx/of (ntf/warn (tr "workspace.branches.merge.main-moved"))
+                             (fetch-branch-diff branch-id :source->branch))
+                      (rx/of (refusal-notification cause (tr "workspace.branches.update.error")))))))
+            (rx/of (clear-branch-integration)))))))))
 
 (defn set-conflict-resolution
   "Choose `:source` or `:branch` for a whole conflicting entity (by id).
@@ -846,72 +923,6 @@
     (update [_ state]
       (update-in state [:workspace-branch-diff :resolutions] dissoc id))))
 
-(defn merge-branch
-  "Merge `branch` (a branch row/context map with at least `:id`) into main.
-  On success the server records the merge and deletes the branch and its
-  file, and open clients reload main via the `:file-merged` msgbus event.
-
-  Options:
-   - `:comment` — what the user says about the merge, kept with its
-     record and shown in the reviews dialog.
-   - `:notify-assignees` — tell the assignees of the open tasks of the
-     branch, by email, that the merge moved their tasks into the target.
-   - `:excluded` — the per-change selection (change keys,
-     `app.common.files.branch-merge/change-key`) naming the changes the
-     user deselected, which the target keeps its own value for.
-
-  A branch behind main is refused (`:branch-behind-source`): the user
-  updates it from main first, and conflicts are resolved on that update.
-
-  When the current diff in state belongs to this branch, its source revn
-  is sent as `expected-source-revn` so the server refuses a merge
-  computed against a stale diff (`:file-modified`); in that case the diff
-  is re-fetched and the user is asked to review it again."
-  ([branch] (merge-branch branch nil))
-  ([branch {:keys [comment excluded notify-assignees]}]
-   (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
-   (ptk/reify ::merge-branch
-     ptk/WatchEvent
-     (watch [_ state _]
-       (let [branch-id   (:id branch)
-             diff-st     (:workspace-branch-diff state)
-             source-revn (when (= branch-id (:branch-id diff-st))
-                           (get-in diff-st [:diff :meta :source-revn]))]
-         (rx/concat
-          (rx/of (ev/event {::ev/name "merge-branch"}))
-          (->> (rp/cmd! :merge-file-branch
-                        (cond-> {:branch-id branch-id}
-                          (seq excluded)     (assoc :excluded excluded)
-                          notify-assignees   (assoc :notify-assignees true)
-                          (not (str/blank? comment)) (assoc :comment (str/trim comment))
-                          (some? source-revn) (assoc :expected-source-revn source-revn)))
-               (rx/mapcat
-                (fn [{:keys [status source-file-id]}]
-                  (case status
-                    ;; the merged result lives in main: take the user there
-                    ;; to see it (navigate if elsewhere, hard-reload if
-                    ;; already on main). Other clients reload via the
-                    ;; `:file-merged` event; the branch deletion already
-                    ;; happened server-side.
-                    :merged      (rx/of (ntf/success (tr "workspace.branches.merge.success"))
-                                        (show-merge-result source-file-id))
-                    :unsupported (rx/of (ntf/warn (tr "workspace.branches.merge.unsupported")))
-                    (rx/of (ntf/error (tr "workspace.branches.merge.error"))))))
-               (rx/catch
-                (fn [cause]
-                  (case (:code (ex-data cause))
-                    ;; main moved under our feet: reload the diff so the
-                    ;; user reviews the current state
-                    :file-modified
-                    (rx/of (ntf/warn (tr "workspace.branches.merge.main-moved"))
-                           (fetch-branch-diff branch-id))
-
-                    ;; a merge needs the branch up to date with main
-                    :branch-behind-source
-                    (rx/of (ntf/warn (tr "workspace.branches.merge.behind")))
-
-                    (rx/of (refusal-notification cause (tr "workspace.branches.merge.error")))))))))))))
-
 (defn branch-applied
   "The marker of a branch applied to main that stays open. The compare
   mode leaves on it (`app.main.data.workspace.compare/watch-events`): the
@@ -921,37 +932,59 @@
 
 (defn end-branch
   "End `branch` (a branch row or context map with `:id`) as its state
-  decides (`end-file-branch`). With nothing left to apply it ends as a
-  merge does: its open tasks and the threads written outside a review
-  move to main, and `notify-assignees` tells their assignees. Otherwise
-  it is deleted with what main lacks. The server decides under its locks,
-  so an edit saved after the user saw the confirmation turns the end into
-  a delete, and the toast says which way it went.
+  decides (`end-file-branch`). With nothing left to apply its open tasks
+  and the threads written outside a review move to main, and
+  `notify-assignees` tells their assignees. Otherwise it is deleted with
+  what main lacks, unless `applied-only` is set: then the server writes
+  nothing, the branch stays open, and the user is told why. The server
+  decides under its locks, so an edit saved after the user saw the
+  confirmation turns the end into a delete, or keeps the branch with
+  `applied-only`, and the toast says which way it went. The open file is
+  saved first, and a save that fails ends nothing.
 
   Ending the open branch takes its file away: `land-on` is the file to
-  open once it is gone. `then` is an event to run after the end instead,
-  when the user stays where they are."
+  open once it is gone. `then` is an event to run instead when the user
+  stays where they are: after an end without `land-on`, after an end
+  that kept the branch, and after a refusal."
   ([branch] (end-branch branch nil))
-  ([branch {:keys [notify-assignees land-on then]}]
+  ([branch {:keys [notify-assignees land-on then applied-only]}]
    (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
    (ptk/reify ::end-branch
      ptk/WatchEvent
      (watch [_ _ _]
-       (->> (rp/cmd! :end-file-branch
-                     (cond-> {:branch-id (:id branch)}
-                       (some? notify-assignees) (assoc :notify-assignees (boolean notify-assignees))))
-            (rx/mapcat
-             (fn [{:keys [status]}]
-               (rx/concat
-                (rx/of (if (= :deleted status)
-                         (ntf/warn (tr "workspace.branches.end.deleted"))
-                         (ntf/success (tr "workspace.branches.end.ended")))
-                       (fetch-branches))
-                (cond
-                  (uuid? land-on) (rx/of (open-branch land-on))
-                  (some? then)    (rx/of then)
-                  :else           (rx/empty)))))
-            (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.end.error"))))))))))
+       (let [stay (if (some? then) (rx/of then) (rx/empty))]
+         (rx/concat
+          (rx/of ::dwp/force-persist)
+          (->> (dwp/wait-persisted-or-error)
+               (rx/mapcat
+                (fn [_]
+                  (rp/cmd! :end-file-branch
+                           (cond-> {:branch-id (:id branch)}
+                             (some? notify-assignees) (assoc :notify-assignees (boolean notify-assignees))
+                             applied-only             (assoc :applied-only true)))))
+               (rx/mapcat
+                (fn [{:keys [status]}]
+                  (if (= :kept status)
+                    ;; the branch holds changes main lacks: it stays open,
+                    ;; and so does the user on it
+                    (rx/concat
+                     (rx/of (ntf/warn (tr "workspace.branches.end.kept"))
+                            (fetch-branches)
+                            (fetch-branch-context))
+                     stay)
+                    (rx/concat
+                     (rx/of (if (= :deleted status)
+                              (ntf/warn (tr "workspace.branches.end.deleted"))
+                              (ntf/success (tr "workspace.branches.end.ended")))
+                            (fetch-branches))
+                     (if (uuid? land-on)
+                       (rx/of (open-branch land-on))
+                       stay)))))
+               (rx/catch
+                (fn [cause]
+                  (rx/concat
+                   (rx/of (refusal-notification cause (tr "workspace.branches.end.error")))
+                   stay))))))))))
 
 (defn- show-apply-result
   "After applying a branch to main, show the file the user is on as it
@@ -1012,56 +1045,87 @@
      user deselected, which stay on the branch.
 
   When the current diff in state belongs to this branch, its source revn
-  is sent as `expected-source-revn`, as a merge does; a refusal for a
-  stale diff re-fetches it.
+  is sent as `expected-source-revn`; a refusal for a stale diff
+  re-fetches it.
+
+  The open file is saved first, so an apply launched from the list of
+  branches while main is open carries main's edits too, and a save that
+  fails sends nothing. While an update or an apply is in flight a second
+  one is not sent.
 
   `on-success` gets the answer of an apply that went in, so the dialog
-  that asked can offer what comes next. With `end`, the branch ends right
-  after the apply (`end-branch`), which takes the user from it to main
-  when it is the open file."
+  that asked can offer what comes next. `on-error` gets the cause of
+  every other outcome (a refusal, a failed save, or an answer that is
+  not `:applied`, as an `ex-info` with its `:code`), after which a toast
+  says why. With `end`, the branch ends right after the apply
+  (`end-branch`) when nothing is left on it that main lacks; that takes
+  the user from it to main when it is the open file. An end that keeps
+  the branch or is refused leaves the user where they are, with the
+  result of the apply shown."
   ([branch] (apply-branch-to-main branch nil))
-  ([branch {:keys [comment excluded on-success end]}]
+  ([branch {:keys [comment excluded on-success on-error end]}]
    (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
    (ptk/reify ::apply-branch-to-main
      ptk/WatchEvent
      (watch [_ state _]
-       (let [branch-id   (:id branch)
-             diff-st     (:workspace-branch-diff state)
-             source-revn (when (= branch-id (:branch-id diff-st))
-                           (get-in diff-st [:diff :meta :source-revn]))]
-         (rx/concat
-          (rx/of (ev/event {::ev/name "apply-branch-to-main"}))
-          (->> (rp/cmd! :apply-file-branch
-                        (cond-> {:branch-id branch-id}
-                          (seq excluded)             (assoc :excluded excluded)
-                          (not (str/blank? comment)) (assoc :comment (str/trim comment))
-                          (some? source-revn)        (assoc :expected-source-revn source-revn)))
-               (rx/mapcat
-                (fn [{:keys [status source-file-id branch-revn]}]
-                  (case status
-                    :applied     (do
-                                   (when on-success
-                                     (on-success {:status status
-                                                  :source-file-id source-file-id
-                                                  :branch-revn branch-revn}))
-                                   (let [result (show-apply-result {:source-file-id source-file-id
-                                                                    :branch-file-id (:branch-file-id branch)
-                                                                    :branch-id branch-id
-                                                                    :branch-revn branch-revn})
-                                         on-branch? (= (:current-file-id state) (:branch-file-id branch))]
-                                     (if end
-                                       ;; the branch goes: who is on it lands on main, and
-                                       ;; anyone else sees main or their branch refreshed
-                                       (rx/of (end-branch branch {:notify-assignees true
-                                                                  :land-on (when on-branch? source-file-id)
-                                                                  :then (when-not on-branch? result)}))
+       (if (integration-running? state)
+         (rx/empty)
+         (let [branch-id   (:id branch)
+               diff-st     (:workspace-branch-diff state)
+               source-revn (when (= branch-id (:branch-id diff-st))
+                             (get-in diff-st [:diff :meta :source-revn]))
+               fail        (fn [cause]
+                             (when on-error
+                               (on-error cause)))]
+           (rx/concat
+            (rx/of (set-branch-integration branch-id :apply)
+                   ::dwp/force-persist
+                   (ev/event {::ev/name "apply-branch-to-main"}))
+            (->> (dwp/wait-persisted-or-error)
+                 (rx/mapcat
+                  (fn [_]
+                    (rp/cmd! :apply-file-branch
+                             (cond-> {:branch-id branch-id}
+                               (seq excluded)             (assoc :excluded excluded)
+                               (not (str/blank? comment)) (assoc :comment (str/trim comment))
+                               (some? source-revn)        (assoc :expected-source-revn source-revn)))))
+                 (rx/mapcat
+                  (fn [{:keys [status source-file-id branch-revn]}]
+                    (case status
+                      :applied     (do
+                                     (when on-success
+                                       (on-success {:status status
+                                                    :source-file-id source-file-id
+                                                    :branch-revn branch-revn}))
+                                     (let [result     (show-apply-result {:source-file-id source-file-id
+                                                                          :branch-file-id (:branch-file-id branch)
+                                                                          :branch-id branch-id
+                                                                          :branch-revn branch-revn})
+                                           on-branch? (= (:current-file-id state) (:branch-file-id branch))]
+                                       ;; the apply's toast comes first: an end that
+                                       ;; goes through or keeps the branch replaces it
+                                       ;; with its own
                                        (rx/of (ntf/success (tr "workspace.branches.apply.success"))
-                                              result))))
-                    :unsupported (rx/of (ntf/warn (tr "workspace.branches.merge.unsupported")))
-                    (rx/of (ntf/error (tr "workspace.branches.apply.error"))))))
-               (rx/catch
-                (fn [cause]
-                  (if (= :file-modified (:code (ex-data cause)))
-                    (rx/of (ntf/warn (tr "workspace.branches.merge.main-moved"))
-                           (fetch-branch-diff branch-id))
-                    (rx/of (refusal-notification cause (tr "workspace.branches.apply.error")))))))))))))
+                                              (if end
+                                                ;; who is on the branch lands on main once it
+                                                ;; is gone; anyone else, and anyone the end
+                                                ;; leaves on the branch, sees the apply's result
+                                                (end-branch branch {:applied-only true
+                                                                    :notify-assignees true
+                                                                    :land-on (when on-branch? source-file-id)
+                                                                    :then result})
+                                                result))))
+                      :unsupported (do
+                                     (fail (ex-info "The apply is not supported" {:code :unsupported}))
+                                     (rx/of (ntf/warn (tr "workspace.branches.merge.unsupported"))))
+                      (do
+                        (fail (ex-info "Unexpected apply answer" {:code :unexpected-answer :status status}))
+                        (rx/of (ntf/error (tr "workspace.branches.apply.error")))))))
+                 (rx/catch
+                  (fn [cause]
+                    (fail cause)
+                    (if (= :file-modified (refusal-code cause))
+                      (rx/of (ntf/warn (tr "workspace.branches.merge.main-moved"))
+                             (fetch-branch-diff branch-id))
+                      (rx/of (refusal-notification cause (tr "workspace.branches.apply.error")))))))
+            (rx/of (clear-branch-integration)))))))))

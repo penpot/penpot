@@ -129,8 +129,8 @@
           (t/is (some? (:branch-at meta)))
           (t/is (some? (:base-at meta)))))
 
-      (t/testing "merge branch into the source (clean, no-op)"
-        (let [out (th/command! {::th/type :merge-file-branch
+      (t/testing "end the branch: it holds nothing main lacks, so it merges"
+        (let [out (th/command! {::th/type :end-file-branch
                                 ::rpc/profile-id (:id profile)
                                 :branch-id @branch-meta-id})]
           (t/is (nil? (:error out)))
@@ -196,7 +196,7 @@
                          (mapv #(select-keys % [:id :name :ahead :behind :conflicts])
                                (:result warm))))))))))))
 
-(t/deftest merge-applies-branch-changes
+(t/deftest apply-brings-branch-changes
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -244,12 +244,12 @@
           (t/is (= 0 (:behind row)))
           (t/is (= 0 (:conflicts row)))))
 
-      (t/testing "merge brings the new color into the source"
-        (let [out (th/command! {::th/type :merge-file-branch
+      (t/testing "apply brings the new color into the source"
+        (let [out (th/command! {::th/type :apply-file-branch
                                 ::rpc/profile-id (:id profile)
                                 :branch-id branch-id})]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
+          (t/is (= :applied (-> out :result :status))))
 
         (let [out    (th/command! {::th/type :get-file
                                    ::rpc/profile-id (:id profile)
@@ -316,7 +316,7 @@
               mf    (th/db-get :file {:id (:id file)})]
           (t/is (= (:revn mf) (:base-source-revn row))))))))
 
-(t/deftest merge-applies-page-add
+(t/deftest apply-brings-a-page-add
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -343,12 +343,12 @@
                                 :changes [{:type :add-page :id new-page-id :name "Branch Page"}]})]
           (t/is (nil? (:error out)))))
 
-      (t/testing "merge brings the new page into the source"
-        (let [out (th/command! {::th/type :merge-file-branch
+      (t/testing "apply brings the new page into the source"
+        (let [out (th/command! {::th/type :apply-file-branch
                                 ::rpc/profile-id (:id profile)
                                 :branch-id branch-id})]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
+          (t/is (= :applied (-> out :result :status))))
 
         (let [out   (th/command! {::th/type :get-file
                                   ::rpc/profile-id (:id profile)
@@ -356,9 +356,9 @@
               pages (-> out :result :data :pages-index)]
           (t/is (contains? pages new-page-id)))))))
 
-(t/deftest merge-reparents-existing-shape
+(t/deftest apply-reparents-existing-shape
   ;; source: a rect at the page root. branch: that rect moved into a new board.
-  ;; after merge the source must have the rect INSIDE the board and NOT loose at
+  ;; after apply the source must have the rect INSIDE the board and NOT loose at
   ;; root (regression: reparenting was applied as :set parent-id, which left
   ;; the shape duplicated/loose).
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -424,12 +424,12 @@
                                              :index 0}]})]
             (t/is (nil? (:error out)))))
 
-        (t/testing "merge places the rect inside the board, not loose"
-          (let [out (th/command! {::th/type :merge-file-branch
+        (t/testing "apply places the rect inside the board, not loose"
+          (let [out (th/command! {::th/type :apply-file-branch
                                   ::rpc/profile-id (:id profile)
                                   :branch-id branch-id})]
             (t/is (nil? (:error out)))
-            (t/is (= :merged (-> out :result :status))))
+            (t/is (= :applied (-> out :result :status))))
 
           (let [objects (-> (th/command! {::th/type :get-file
                                           ::rpc/profile-id (:id profile)
@@ -443,9 +443,9 @@
             ;; and is NOT left loose at the root
             (t/is (not (contains? (set (get-in objects [uuid/zero :shapes])) rect-id)))))))))
 
-(t/deftest merge-component-stays-a-component
-  ;; create a component on a branch, merge it into the source, and verify the
-  ;; merged main instance is still a valid component head (component-id set,
+(t/deftest apply-component-stays-a-component
+  ;; create a component on a branch, apply it to the source, and verify the
+  ;; applied main instance is still a valid component head (component-id set,
   ;; component-file re-pointed to the source) — regression: it was detached.
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
@@ -496,12 +496,12 @@
                                   :main-instance-page page-id}]})]
           (t/is (nil? (:error out)))))
 
-      (t/testing "merge integrates the component into the source as a real head"
-        (let [out (th/command! {::th/type :merge-file-branch
+      (t/testing "apply integrates the component into the source as a real head"
+        (let [out (th/command! {::th/type :apply-file-branch
                                 ::rpc/profile-id (:id profile)
                                 :branch-id branch-id})]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
+          (t/is (= :applied (-> out :result :status))))
 
         (let [data    (-> (th/command! {::th/type :get-file
                                         ::rpc/profile-id (:id profile)
@@ -669,20 +669,21 @@
             (t/is (= :not-found (-> out :error ex-data :type)))))))))
 
 (t/deftest branching-disabled-raises
-  (let [profile (th/create-profile* 1 {:is-active true})
-        proj-id (:default-project-id profile)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id proj-id
-                                    :is-shared false})
-        out     (th/command! {::th/type :create-file-branch
-                              ::rpc/profile-id (:id profile)
-                              :file-id (:id file)
-                              :name "nope"})
-        error   (:error out)
-        data    (ex-data error)]
-    (t/is (th/ex-info? error))
-    (t/is (= :restriction (:type data)))
-    (t/is (= :branching-disabled (:code data)))))
+  (with-redefs [cf/flags (disj cf/flags :branching)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          proj-id (:default-project-id profile)
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id proj-id
+                                      :is-shared false})
+          out     (th/command! {::th/type :create-file-branch
+                                ::rpc/profile-id (:id profile)
+                                :file-id (:id file)
+                                :name "nope"})
+          error   (:error out)
+          data    (ex-data error)]
+      (t/is (th/ex-info? error))
+      (t/is (= :restriction (:type data)))
+      (t/is (= :branching-disabled (:code data))))))
 
 ;;; --- Regression tests for the robustness fixes ---
 
@@ -704,7 +705,7 @@
 (def ^:private base-font-size-change
   {:type :set-base-font-size :base-font-size "20px"})
 
-(t/deftest merge-applies-file-level-changes
+(t/deftest apply-brings-file-level-changes
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           file    (th/create-file* 1 {:profile-id (:id profile)
@@ -729,14 +730,14 @@
                                               ::rpc/profile-id (:id profile)
                                               :file-id (:branch-file-id create)}))]
               (t/is (= [1 0 0] ((juxt :ahead :behind :conflicts) info))))
-            (let [out (th/command! {::th/type :merge-file-branch
+            (let [out (th/command! {::th/type :apply-file-branch
                                     ::rpc/profile-id (:id profile)
                                     :branch-id (:id create)})]
               (t/is (nil? (:error out)))
-              (t/is (= :merged (-> out :result :status))))
+              (t/is (= :applied (-> out :result :status))))
             (t/is (landed? (source-data)))))))))
 
-(t/deftest merge-deletes-branch-by-default-and-releases-base
+(t/deftest ending-an-applied-branch-deletes-it-and-releases-base
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -753,9 +754,8 @@
       (apply-change* profile branch-file-id
                      {:type :add-color :color {:id cid :name "C" :color "#112233" :opacity 1}})
 
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id profile)
-                              :branch-id branch-id})]
+      (let [out (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                          :branch-id branch-id})]
         (t/is (nil? (:error out)))
         (t/is (= :merged (-> out :result :status))))
 
@@ -776,26 +776,29 @@
                              (ct/is-before? deleted-at (ct/in-future {:days 400}))))
                       rows))))))
 
-(t/deftest merge-records-itself-and-deletes-the-branch
+(t/deftest apply-and-end-record-themselves-and-end-the-branch
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          proj-id (:default-project-id profile)
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id proj-id})
-          create! (fn [name]
-                    (:result (th/command! {::th/type :create-file-branch
-                                           ::rpc/profile-id (:id profile)
-                                           :file-id (:id file)
-                                           :name name})))
-          merge!  (fn [branch-id params]
-                    (th/command! (merge {::th/type :merge-file-branch
-                                         ::rpc/profile-id (:id profile)
-                                         :branch-id branch-id}
-                                        params)))
-          first-b  (create! "first")
-          second-b (create! "second")]
+    (let [profile  (th/create-profile* 1 {:is-active true})
+          proj-id  (:default-project-id profile)
+          file     (th/create-file* 1 {:profile-id (:id profile)
+                                       :project-id proj-id})
+          create-b (fn [name]
+                     (let [branch (:result (th/command! {::th/type :create-file-branch
+                                                         ::rpc/profile-id (:id profile)
+                                                         :file-id (:id file)
+                                                         :name name}))]
+                       (apply-change* profile (:branch-file-id branch)
+                                      {:type :add-color
+                                       :color {:id (uuid/random) :name name :color "#112233" :opacity 1}})
+                       branch))
+          take-in  (fn [branch-id params]
+                     (th/apply-and-end-branch (merge {::rpc/profile-id (:id profile)
+                                                      :branch-id branch-id}
+                                                     params)))
+          first-b  (create-b "first")
+          second-b (create-b "second")]
 
-      (let [out (merge! (:id first-b) {:comment "  Ships the new header  "})]
+      (let [out (take-in (:id first-b) {:comment "  Ships the new header  "})]
         (t/is (nil? (:error out)))
         (t/is (= :merged (-> out :result :status))))
 
@@ -806,22 +809,29 @@
           (t/is (some? (:deleted-at row)))
           (t/is (some? (:deleted-at bf)))))
 
-      (let [out (merge! (:id second-b) {:comment "   "})]
+      ;; the first apply moved main, so the second branch takes it in first
+      (t/is (nil? (:error (th/command! {::th/type :update-file-branch-from-source
+                                        ::rpc/profile-id (:id profile)
+                                        :branch-id (:id second-b)}))))
+
+      (let [out (take-in (:id second-b) {:comment "   "})]
         (t/is (nil? (:error out))))
 
-      (t/testing "the merges are listed newest first, from the source or a branch"
+      (t/testing "the applies and the ends are listed newest first"
         (let [out    (th/command! {::th/type :get-file-branch-merges
                                    ::rpc/profile-id (:id profile)
                                    :file-id (:id file)})
               merges (:result out)]
           (t/is (nil? (:error out)))
-          (t/is (= ["second" "first"] (mapv :branch-name merges)))
+          (t/is (= [["second" "merge"] ["second" "apply"] ["first" "merge"] ["first" "apply"]]
+                   (mapv (juxt :branch-name :kind) merges)))
           (t/is (every? #(= (:id profile) (:merged-by %)) merges))
           (t/is (every? #(= (:id file) (:file-id %)) merges))
-          (t/is (every? #(= "merge" (:kind %)) merges))
-          (t/is (= [nil "Ships the new header"] (mapv :comment merges))
+          ;; the apply carries the comment, the end none
+          (t/is (= [nil nil nil "Ships the new header"] (mapv :comment merges))
                 "the comment is trimmed, and a blank one is no comment")
-          (t/is (every? (comp nil? :review-id) merges))))
+          ;; the apply closed the review it recorded, so the end has none
+          (t/is (every? (comp nil? :review-id) (filter #(= "merge" (:kind %)) merges)))))
 
       (t/testing "a merged branch leaves the branch listing"
         (let [out (th/command! {::th/type :get-file-branches
@@ -841,7 +851,7 @@
                                 :file-id (:id file)})]
       (t/is (th/ex-of-type? (:error out) :not-found)))))
 
-(t/deftest merge-requires-source-edition-permissions
+(t/deftest apply-requires-source-edition-permissions
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile1 (th/create-profile* 1 {:is-active true})
           profile2 (th/create-profile* 2 {:is-active true})
@@ -855,6 +865,9 @@
           branch-id      (:id create)
           branch-file-id (:branch-file-id create)]
 
+      (apply-change* profile1 branch-file-id
+                     {:type :add-color :color {:id (uuid/random) :name "C" :color "#112233" :opacity 1}})
+
       ;; profile2 is a team viewer, editor of the BRANCH file but only a
       ;; viewer of the source
       (th/create-team-role* {:team-id (:default-team-id profile1)
@@ -867,36 +880,17 @@
                              :profile-id (:id profile2)
                              :role :viewer})
 
-      (let [out (th/command! {::th/type :merge-file-branch
+      (let [out (th/command! {::th/type :apply-file-branch
                               ::rpc/profile-id (:id profile2)
                               :branch-id branch-id})]
-        (t/is (some? (:error out))))
+        (t/is (some? (:error out)))
+        (t/is (not= :nothing-to-merge (th/ex-code (:error out)))))
 
       ;; but profile2 CAN update the branch from the source (edits the branch)
       (let [out (th/command! {::th/type :update-file-branch-from-source
                               ::rpc/profile-id (:id profile2)
                               :branch-id branch-id})]
         (t/is (nil? (:error out)))))))
-
-(t/deftest merge-refuses-stale-expected-source-revn
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          proj-id (:default-project-id profile)
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id proj-id})
-          create  (:result (th/command! {::th/type :create-file-branch
-                                         ::rpc/profile-id (:id profile)
-                                         :file-id (:id file)
-                                         :name "stale"}))
-          branch-id (:id create)]
-
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id profile)
-                              :branch-id branch-id
-                              :expected-source-revn 9999})
-            error (:error out)]
-        (t/is (some? error))
-        (t/is (= :file-modified (-> error ex-data :code)))))))
 
 (t/deftest update-refuses-stale-expected-source-revn
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -1083,7 +1077,7 @@
           (t/is (= family (:family-id (th/db-get :file {:id (:branch-file-id parent)}))))
           (t/is (= family (:family-id (th/db-get :file {:id (:branch-file-id child)})))))))))
 
-(t/deftest child-merges-into-its-parent-branch
+(t/deftest child-applies-and-ends-into-its-parent-branch
   (with-redefs [cf/flags (stacking-flags)]
     (let [profile  (th/create-profile* 1 {:is-active true})
           file     (th/create-file* 1 {:profile-id (:id profile)
@@ -1099,9 +1093,8 @@
           color-id (uuid/random)]
       (t/is (nil? (:error (apply-change* profile (:branch-file-id child) (color-change color-id)))))
 
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id profile)
-                              :branch-id (:id child)})]
+      (let [out (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                          :branch-id (:id child)})]
         (t/is (nil? (:error out)))
         (t/is (= :merged (-> out :result :status))))
 
@@ -1111,17 +1104,18 @@
         (t/is (empty? (th/db-query :file-data {:file-id (:branch-file-id parent) :type "main"})))
         (t/is (not (contains? (colors-of profile (:id file)) color-id))))
 
-      (t/testing "the merge is recorded on the parent"
-        (let [[row] (th/db-query :file-branch-merge {:file-id (:branch-file-id parent)})]
-          (t/is (= "child" (:branch-name row)))))
+      (t/testing "the apply and the end are recorded on the parent"
+        (let [rows (th/db-query :file-branch-merge {:file-id (:branch-file-id parent)})]
+          (t/is (= #{"apply" "merge"} (into #{} (map :kind) rows)))
+          (t/is (every? #(= "child" (:branch-name %)) rows))))
 
-      (t/testing "merging the parent then brings the change into the root"
-        (t/is (nil? (:error (th/command! {::th/type :merge-file-branch
-                                          ::rpc/profile-id (:id profile)
-                                          :branch-id (:id parent)}))))
+      (t/testing "applying the parent then brings the change into the root"
+        (t/is (= :merged (-> (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                                       :branch-id (:id parent)})
+                             :result :status)))
         (t/is (contains? (colors-of profile (:id file)) color-id))))))
 
-(t/deftest merging-a-parent-hands-its-open-child-to-the-target
+(t/deftest ending-a-parent-hands-its-open-child-to-the-target
   (with-redefs [cf/flags (stacking-flags)]
     (let [profile   (th/create-profile* 1 {:is-active true})
           file      (th/create-file* 1 {:profile-id (:id profile)
@@ -1140,9 +1134,9 @@
           _         (apply-change* profile (:branch-file-id child) (color-change child-color))
           base-id   (:base-snapshot-id (th/db-get :file-branch {:id (:id child)}))]
 
-      (t/is (nil? (:error (th/command! {::th/type :merge-file-branch
-                                        ::rpc/profile-id (:id profile)
-                                        :branch-id (:id parent)}))))
+      (t/is (= :merged (-> (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                                     :branch-id (:id parent)})
+                           :result :status)))
 
       (t/testing "the child now branches from the root, its base with it"
         (let [row (th/db-get :file-branch {:id (:id child)})]
@@ -1161,10 +1155,11 @@
                                 :branch-id (:id child)})]
           (t/is (nil? (:error out)))))
 
-      (t/testing "the child merges into the root"
-        (t/is (nil? (:error (th/command! {::th/type :merge-file-branch
-                                          ::rpc/profile-id (:id profile)
-                                          :branch-id (:id child)}))))
+      (t/testing "the child applies to the root"
+        (t/is (= :applied (-> (th/command! {::th/type :apply-file-branch
+                                            ::rpc/profile-id (:id profile)
+                                            :branch-id (:id child)})
+                              :result :status)))
         (let [colors (colors-of profile (:id file))]
           (t/is (contains? colors parent-color))
           (t/is (contains? colors child-color)))))))
@@ -1234,29 +1229,29 @@
         (t/is (= 1 (count-of (:id file))))
         (t/is (nil? (:error (create (:branch-file-id child) "fits"))))))))
 
-(t/deftest merge-into-an-archived-branch-is-refused
-  ;; The merge checked only the merged branch: an archived parent took
-  ;; its child's changes.
+(t/deftest apply-into-an-archived-branch-is-refused
+  ;; An integration that checked only the applied branch let an archived
+  ;; parent take its child's changes.
   (with-redefs [cf/flags (stacking-flags)]
     (let [{:keys [profile branches]} (branch-chain*)
           [child grand] branches
           _           (apply-change* profile (:branch-file-id grand) (color-change (uuid/random)))
-          merge-grand (fn []
-                        (th/command! {::th/type :merge-file-branch
+          apply-grand (fn []
+                        (th/command! {::th/type :apply-file-branch
                                       ::rpc/profile-id (:id profile)
                                       :branch-id (:id grand)}))]
       (t/is (nil? (:error (archive-branch* profile child true))))
 
-      (let [data (-> (merge-grand) :error ex-data)]
+      (let [data (-> (apply-grand) :error ex-data)]
         (t/is (= :validation (:type data)))
         (t/is (= :source-branch-not-open (:code data))))
       (t/is (= "open" (:status (th/db-get :file-branch {:id (:id grand)}))))
 
-      (t/testing "the merge goes through once the parent is restored"
+      (t/testing "the apply goes through once the parent is restored"
         (t/is (nil? (:error (archive-branch* profile child false))))
-        (let [out (merge-grand)]
+        (let [out (apply-grand)]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))))))
+          (t/is (= :applied (-> out :result :status))))))))
 
 (t/deftest an-archived-branch-is-no-source
   ;; Creation checked only the stacking flag and the update checked only
@@ -1426,7 +1421,7 @@
                      (bfc/get-shared-files-for-team th/*system*
                                                     (:default-team-id profile))))))))
 
-(t/deftest merge-copies-branch-media-into-source
+(t/deftest apply-pairs-shared-media-and-copies-new-media-into-source
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -1485,12 +1480,12 @@
           (t/is (= 1 (:ahead info)))
           (t/is (= 0 (:behind info)))))
 
-      (t/testing "merging brings the new media with a source-owned row"
-        (let [out (th/command! {::th/type :merge-file-branch
+      (t/testing "applying brings the new media with a source-owned row"
+        (let [out (th/command! {::th/type :apply-file-branch
                                 ::rpc/profile-id (:id profile)
                                 :branch-id branch-id})]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
+          (t/is (= :applied (-> out :result :status))))
 
         (let [out   (th/command! {::th/type :get-file
                                   ::rpc/profile-id (:id profile)
@@ -1498,14 +1493,14 @@
               media (-> out :result :data :media)
               added (->> (vals media) (filter #(= "new.png" (:name %))) first)]
           (t/is (some? added))
-          ;; the merged entry references a row owned by the SOURCE (a copy), not
-          ;; the branch's row (which dies with the branch file)
+          ;; the applied entry references a row owned by the SOURCE (a copy),
+          ;; not the branch's row (which dies with the branch file)
           (t/is (not= (:id fmo2) (:id added)))
           (let [row (th/db-get :file-media-object {:id (:id added)})]
             (t/is (= (:id file) (:file-id row)))
             (t/is (= (:id sobj2) (:media-id row)))))))))
 
-(t/deftest merge-copies-colour-image-media-into-source
+(t/deftest apply-copies-colour-image-media-into-source
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -1543,11 +1538,11 @@
 
       (t/is (nil? (:error out)))
 
-      (let [out (th/command! {::th/type :merge-file-branch
+      (let [out (th/command! {::th/type :apply-file-branch
                               ::rpc/profile-id (:id profile)
                               :branch-id branch-id})]
         (t/is (nil? (:error out)))
-        (t/is (= :merged (-> out :result :status))))
+        (t/is (= :applied (-> out :result :status))))
 
       (let [out    (th/command! {::th/type :get-file
                                  ::rpc/profile-id (:id profile)
@@ -2136,9 +2131,10 @@
         (t/is (= 7 (-> (limits) :result :max-shapes)))))
 
     (t/testing "the query is gated like every other branching command"
-      (let [data (ex-data (:error (limits)))]
-        (t/is (= :restriction (:type data)))
-        (t/is (= :branching-disabled (:code data)))))))
+      (with-redefs [cf/flags (disj cf/flags :branching)]
+        (let [data (ex-data (:error (limits)))]
+          (t/is (= :restriction (:type data)))
+          (t/is (= :branching-disabled (:code data))))))))
 
 (t/deftest branch-operations-record-duration-and-outcome
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -2159,13 +2155,13 @@
         (t/is (= "open" (:branch-outcome props)))
         (t/is (int? (:branch-duration-ms props))))
 
-      (t/testing "a merge carries them too, with its outcome"
-        (let [out   (th/command! {::th/type :merge-file-branch
+      (t/testing "an end carries them too, with its outcome"
+        (let [out   (th/command! {::th/type :end-file-branch
                                   ::rpc/profile-id (:id profile)
                                   :branch-id (-> out :result :id)})
               props (-> out :result meta :app.loggers.audit/props)]
           (t/is (nil? (:error out)))
-          (t/is (= "merge" (:branch-operation props)))
+          (t/is (= "end-branch" (:branch-operation props)))
           (t/is (= "merged" (:branch-outcome props)))
           (t/is (int? (:branch-duration-ms props)))))
 
@@ -2211,35 +2207,32 @@
           (t/is (= "detached" (:branch-outcome props)))
           (t/is (int? (:branch-duration-ms props))))))))
 
-(t/deftest delete-serializes-against-a-concurrent-merge
-  ;; the delete must take the advisory lock the merge takes and re-read
-  ;; the branch under it: a merge that wins the race marks the branch
+(t/deftest delete-serializes-against-a-concurrent-end
+  ;; the delete must take the advisory lock the end takes and re-read
+  ;; the branch under it: an end that wins the race marks the branch
   ;; merged and deletes it, so a delete arriving afterwards must refuse
-  ;; instead of deleting the branch a second time.
+  ;; instead of deleting the branch a second time. The branch holds
+  ;; nothing main lacks, so the end merges it.
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          proj-id (:default-project-id profile)
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id proj-id})
-          create  (:result (th/command! {::th/type :create-file-branch
-                                         ::rpc/profile-id (:id profile)
-                                         :file-id (:id file)
-                                         :name "contested"}))
-          branch-id      (:id create)
-          branch-file-id (:branch-file-id create)
-          cid (uuid/random)]
-      (apply-change* profile branch-file-id
-                     {:type :add-color :color {:id cid :name "C" :color "#112233" :opacity 1}})
+    (let [profile   (th/create-profile* 1 {:is-active true})
+          proj-id   (:default-project-id profile)
+          file      (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id proj-id})
+          create    (:result (th/command! {::th/type :create-file-branch
+                                           ::rpc/profile-id (:id profile)
+                                           :file-id (:id file)
+                                           :name "contested"}))
+          branch-id (:id create)]
       (let [orig-lock db/xact-lock!
             merging?  (atom false)
             merged    (atom nil)]
         (with-redefs [db/xact-lock!
                       (fn [conn id]
                         ;; the first lock the delete takes is the signal:
-                        ;; merge the same branch through the pool in its
+                        ;; end the same branch through the pool in its
                         ;; own transaction BEFORE the delete locks
                         (when (compare-and-set! merging? false true)
-                          (reset! merged (th/command! {::th/type :merge-file-branch
+                          (reset! merged (th/command! {::th/type :end-file-branch
                                                        ::rpc/profile-id (:id profile)
                                                        :branch-id branch-id})))
                         (orig-lock conn id))]
@@ -2248,15 +2241,16 @@
                                   :branch-id branch-id})]
             (t/is (= :branch-not-found (-> out :error ex-data :code)))
             (t/is (= :merged (-> @merged :result :status)))
-            ;; the merge's deletion is the only one: the row still says
+            ;; the end's deletion is the only one: the row still says
             ;; the branch was merged
             (let [[row] (th/db-query :file-branch {:id branch-id})]
               (t/is (= "merged" (:status row)))
               (t/is (some? (:deleted-at row))))))))))
 
 (t/deftest a-merged-branch-is-gone-for-delete
-  ;; a merge deletes its branch: deleting it again finds nothing and does
-  ;; not rewrite the status that says the branch was merged
+  ;; an end that merges deletes its branch: deleting it again finds
+  ;; nothing and does not rewrite the status that says the branch was
+  ;; merged
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -2271,9 +2265,8 @@
           cid (uuid/random)]
       (apply-change* profile branch-file-id
                      {:type :add-color :color {:id cid :name "C" :color "#112233" :opacity 1}})
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id profile)
-                              :branch-id branch-id})]
+      (let [out (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                          :branch-id branch-id})]
         (t/is (= :merged (-> out :result :status))))
       (let [out (th/command! {::th/type :delete-file-branch
                               ::rpc/profile-id (:id profile)
@@ -2428,8 +2421,8 @@
        (:changes)
        (blob/decode)))
 
-(t/deftest merge-and-update-refuse-an-unrepairable-result
-  ;; the validator, not the merge, decides: what the repair cannot fix
+(t/deftest apply-and-update-refuse-an-unrepairable-result
+  ;; the validator, not the apply, decides: what the repair cannot fix
   ;; refuses the operation and the transaction rolls back instead of
   ;; being persisted as if the repair had fixed it
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -2452,14 +2445,14 @@
           unfixable (fn [file _libs] (synthetic-validation-error file))
           no-repair (fn [_file _libs _errors] [])]
 
-      (t/testing "the merge refuses and leaves the source and the branch untouched"
+      (t/testing "the apply refuses and leaves the source and the branch untouched"
         (apply-change* profile branch-file-id
                        {:type :add-color
                         :color {:id branch-color :name "B" :color "#112233" :opacity 1}})
 
         (with-redefs [cfv/validate-file unfixable
                       cfr/repair-file no-repair]
-          (let [out  (th/command! {::th/type :merge-file-branch
+          (let [out  (th/command! {::th/type :apply-file-branch
                                    ::rpc/profile-id (:id profile)
                                    :branch-id branch-id})
                 data (ex-data (:error out))]
@@ -2565,24 +2558,24 @@
 
         (t/is (some #(= (first @repairs) %) (newest-xlog branch-file-id))))
 
-      (t/testing "the merge's xlog row carries the repair changes"
+      (t/testing "the apply's xlog row carries the repair changes"
         (reset! repairs [])
         (apply-change* profile branch-file-id
                        {:type :add-page :id page-id :name "from-branch"})
 
         (with-redefs [cfv/validate-file (validate-once)
-                      cfr/repair-file (repair! "repaired-merge")]
-          (let [out (th/command! {::th/type :merge-file-branch
+                      cfr/repair-file (repair! "repaired-apply")]
+          (let [out (th/command! {::th/type :apply-file-branch
                                   ::rpc/profile-id (:id profile)
                                   :branch-id branch-id})]
             (t/is (nil? (:error out)))
-            (t/is (= :merged (-> out :result :status)))))
+            (t/is (= :applied (-> out :result :status)))))
 
         (t/is (some #(= (first @repairs) %) (newest-xlog (:id file))))))))
 
-(t/deftest merge-update-and-materialize-invalidate-the-summary-cache
+(t/deftest apply-update-and-materialize-invalidate-the-summary-cache
   ;; the file summary cache is dropped by every write path; the branch
-  ;; writes are write paths too or the summary describes the pre-merge
+  ;; writes are write paths too or the summary describes the pre-apply
   ;; file until the next ordinary save
   (with-redefs [cf/flags (conj cf/flags :branching :redis-cache)]
     (let [profile (th/create-profile* 1 {:is-active true})
@@ -2614,19 +2607,19 @@
                                            ::rpc/profile-id (:id profile)
                                            :id id})))]
 
-      (t/testing "the merge drops the cached summary of the source"
+      (t/testing "the apply drops the cached summary of the source"
         (apply-change* profile branch-file-id
                        {:type :add-color
                         :color {:id (uuid/random) :name "B" :color "#112233" :opacity 1}})
 
-        ;; the cache now describes the pre-merge source
+        ;; the cache now describes the pre-apply source
         (t/is (= 0 (-> (summary (:id file)) :colors :count)))
 
-        (let [out (th/command! {::th/type :merge-file-branch
+        (let [out (th/command! {::th/type :apply-file-branch
                                 ::rpc/profile-id (:id profile)
                                 :branch-id branch-id})]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
+          (t/is (= :applied (-> out :result :status))))
 
         (t/is (= 1 (-> (summary (:id file)) :colors :count))))
 
@@ -2687,57 +2680,49 @@
   [_limiter handler]
   (handler))
 
-(t/deftest merge-refuses-a-branch-merged-under-the-lock
-  ;; two merges of one open branch: the winner commits before the
-  ;; outer merge takes any lock. The outer merge must refuse instead of
-  ;; trusting its stale "open" row: merging the branch a second time,
-  ;; recording a second merge and deleting it again.
+(t/deftest end-refuses-a-branch-ended-under-the-lock
+  ;; two ends of one open branch that holds nothing main lacks: the
+  ;; winner commits before the outer end takes any lock. The outer end
+  ;; must refuse instead of trusting its stale "open" row: recording a
+  ;; second merge and deleting the branch again.
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          proj-id (:default-project-id profile)
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id proj-id})
-          create  (:result (th/command! {::th/type :create-file-branch
+    (let [profile   (th/create-profile* 1 {:is-active true})
+          proj-id   (:default-project-id profile)
+          file      (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id proj-id})
+          create    (:result (th/command! {::th/type :create-file-branch
+                                           ::rpc/profile-id (:id profile)
+                                           :file-id (:id file)
+                                           :name "contested"}))
+          branch-id (:id create)
+          end*      (fn [] (th/command! {::th/type :end-file-branch
                                          ::rpc/profile-id (:id profile)
-                                         :file-id (:id file)
-                                         :name "contested"}))
-          branch-id      (:id create)
-          branch-file-id (:branch-file-id create)
-          cid (uuid/random)]
-      (apply-change* profile branch-file-id
-                     {:type :add-color :color {:id cid :name "C" :color "#112233" :opacity 1}})
+                                         :branch-id branch-id}))]
       (let [orig-lock db/xact-lock!
             raced?    (atom false)
             merged    (atom nil)]
         (with-redefs [pbh/invoke! transparent-climit
                       db/xact-lock!
                       (fn [conn id]
-                        ;; the winning merge runs to completion BEFORE
+                        ;; the winning end runs to completion BEFORE
                         ;; the outer one takes any lock
                         (when (compare-and-set! raced? false true)
-                          (reset! merged (th/command! {::th/type :merge-file-branch
-                                                       ::rpc/profile-id (:id profile)
-                                                       :branch-id branch-id})))
+                          (reset! merged (end*)))
                         (orig-lock conn id))]
-          (let [out (th/command! {::th/type :merge-file-branch
-                                  ::rpc/profile-id (:id profile)
-                                  :branch-id branch-id})]
+          (let [out (end*)]
             (t/is (= :branch-not-found (-> out :error ex-data :code)))))
         (t/is (= :merged (-> @merged :result :status)))
-        (t/testing "the source holds the first merge's revn only"
-          (t/is (= (-> @merged :result :revn)
-                   (:revn (first (th/db-query :file {:id (:id file)}))))))
-        (t/testing "the winning merge is the only one recorded"
+        (t/testing "the winning end is the only one recorded"
           (t/is (= 1 (count (th/db-query :file-branch-merge {:file-branch-id branch-id})))))
         (t/testing "the branch is merged and deleted once"
           (let [[row] (th/db-query :file-branch {:id branch-id})]
             (t/is (= "merged" (:status row)))
             (t/is (some? (:deleted-at row)))))))))
 
-(t/deftest merge-releases-the-base-the-lock-shows
-  ;; the merge releases the base snapshot pin (on the delete path), and
+(t/deftest end-releases-the-base-the-lock-shows
+  ;; the end releases the base snapshot pin (on the delete path), and
   ;; the id must come from the row as it stands under the lock: an
-  ;; update-from-source that repositions the base while the merge waits
+  ;; update-from-source that repositions the base while the end waits
   ;; must not leave the new base pinned for ten years while the
   ;; superseded one is released a second time
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -2751,21 +2736,27 @@
                                          :name "base-race"}))
           branch-id      (:id create)
           branch-file-id (:branch-file-id create)
-          old-base       (:base-snapshot-id (first (th/db-query :file-branch {:id branch-id})))
           cid (uuid/random)
           mid (uuid/random)]
-      ;; the branch carries its own change and the source moves ahead, so the
-      ;; competing update really repositions the merge base
+      ;; the branch carries its own change, which main takes whole, and the
+      ;; source then moves ahead, so the competing update really
+      ;; repositions the merge base of a branch the end merges
       (apply-change* profile branch-file-id
                      {:type :add-color :color {:id cid :name "C" :color "#112233" :opacity 1}})
+      (t/is (= :applied (-> (th/command! {::th/type :apply-file-branch
+                                          ::rpc/profile-id (:id profile)
+                                          :branch-id branch-id})
+                            :result :status)))
       (apply-change* profile (:id file)
                      {:type :add-color :color {:id mid :name "M" :color "#332211" :opacity 1}})
-      (let [orig-lock  db/xact-lock!
+      (let [old-base   (:base-snapshot-id (first (th/db-query :file-branch {:id branch-id})))
+            orig-lock  db/xact-lock!
             raced?     (atom false)
             superseded (atom nil)]
-        (with-redefs [db/xact-lock!
+        (with-redefs [pbh/invoke! transparent-climit
+                      db/xact-lock!
                       (fn [conn id]
-                        ;; before the merge takes any lock, an update
+                        ;; before the end takes any lock, an update
                         ;; from the source repositions the merge base and
                         ;; releases the pin the branch carried so far
                         (when (compare-and-set! raced? false true)
@@ -2775,16 +2766,17 @@
                           (reset! superseded
                                   (:deleted-at (first (th/db-query :file-change {:id old-base})))))
                         (orig-lock conn id))]
-          (let [out (th/command! {::th/type :merge-file-branch
+          (let [out (th/command! {::th/type :end-file-branch
                                   ::rpc/profile-id (:id profile)
-                                  :branch-id branch-id})]
+                                  :branch-id branch-id
+                                  :applied-only true})]
             (t/is (nil? (:error out)))
             (t/is (= :merged (-> out :result :status)))))
         (let [brow (first (th/db-query :file-branch {:id branch-id}))
               cur  (first (th/db-query :file-change {:id (:base-snapshot-id brow)}))
               old  (first (th/db-query :file-change {:id old-base}))]
           (t/is (not= old-base (:base-snapshot-id brow)))
-          ;; the merge released the CURRENT base snapshot...
+          ;; the end released the CURRENT base snapshot...
           (t/is (some? (:deleted-at cur)))
           (t/is (ct/is-before? (:deleted-at cur) (ct/in-future {:days 400})))
           ;; ...and left the superseded one where the update left it
@@ -2879,7 +2871,10 @@
         ;; the deletion was already committed when the message left
         (t/is (some? (:deleted-at branch)))))))
 
-(t/deftest merge-notifies-only-after-the-commit
+(t/deftest end-notifies-only-after-the-commit
+  ;; the apply's `:file-merged` message is the subject of
+  ;; `apply-notifies-only-after-the-commit`; this is the end's half, the
+  ;; deletion of the branch file
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -2888,37 +2883,41 @@
           create  (:result (th/command! {::th/type :create-file-branch
                                          ::rpc/profile-id (:id profile)
                                          :file-id (:id file)
-                                         :name "notify-merge"}))
+                                         :name "notify-end"}))
           branch-id      (:id create)
           branch-file-id (:branch-file-id create)
           cid (uuid/random)
-          seen (atom [])]
+          seen (atom [])
+          end* (fn [] (th/command! {::th/type :end-file-branch
+                                    ::rpc/profile-id (:id profile)
+                                    :branch-id branch-id
+                                    :applied-only true}))]
       (t/is (nil? (:error (apply-change* profile branch-file-id
                                          {:type :add-color :color {:id cid :name "C" :color "#112233" :opacity 1}}))))
       (with-redefs [mbus/pub!
                     (fn [_ & {:keys [message]}]
                       (swap! seen conj {:message message
-                                        :source-revn (:revn (first (th/db-query :file {:id (:id file)})))}))]
-        ;; a refused merge publishes nothing
-        (let [out (th/command! {::th/type :merge-file-branch
-                                ::rpc/profile-id (:id profile)
-                                :branch-id branch-id
-                                :expected-source-revn 9999})]
-          (t/is (= :file-modified (-> out :error ex-data :code)))
-          (t/is (empty? @seen)))
-        ;; the merge deletes the branch: its file's clients hear of the
-        ;; deletion and the source's of the merge
-        (let [out (th/command! {::th/type :merge-file-branch
-                                ::rpc/profile-id (:id profile)
-                                :branch-id branch-id})]
-          (t/is (= :merged (-> out :result :status))))
-        (let [by-type (into {} (map (juxt (comp :type :message) identity)) @seen)
-              {:keys [message source-revn]} (get by-type :file-merged)]
-          (t/is (= 2 (count @seen)))
-          (t/is (= #{:file-deleted :file-merged} (set (keys by-type))))
-          (t/is (= branch-file-id (get-in by-type [:file-deleted :message :file-id])))
-          ;; the merge was already committed when the message left
-          (t/is (= (:revn message) source-revn)))))))
+                                        :branch (first (th/db-query :file-branch {:id branch-id}))}))]
+        ;; an end that keeps the branch publishes nothing
+        (t/is (= :kept (-> (end*) :result :status)))
+        (t/is (empty? @seen))
+
+        (t/is (= :applied (-> (th/command! {::th/type :apply-file-branch
+                                            ::rpc/profile-id (:id profile)
+                                            :branch-id branch-id})
+                              :result :status)))
+        (reset! seen [])
+
+        ;; the end deletes the branch: its file's clients hear of the
+        ;; deletion
+        (t/is (= :merged (-> (end*) :result :status)))
+        (let [[{:keys [message branch]}] @seen]
+          (t/is (= 1 (count @seen)))
+          (t/is (= :file-deleted (:type message)))
+          (t/is (= branch-file-id (:file-id message)))
+          ;; the end was already committed when the message left
+          (t/is (= "merged" (:status branch)))
+          (t/is (some? (:deleted-at branch))))))))
 
 (t/deftest update-notifies-only-after-the-commit
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -3352,45 +3351,9 @@
     (t/is (not= k-default k-expand))
     (t/is (not= k-ignore k-expand))))
 
-;;; --- Selective merge: the exclusion set on the wire ---
+;;; --- Selective apply and update: the exclusion set on the wire ---
 
-(t/deftest merge-with-exclusion-applies-the-rest
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          proj-id (:default-project-id profile)
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id proj-id})
-          create  (:result (th/command! {::th/type :create-file-branch
-                                         ::rpc/profile-id (:id profile)
-                                         :file-id (:id file)
-                                         :name "selective"}))
-          branch-id      (:id create)
-          branch-file-id (:branch-file-id create)
-          keep-id  (uuid/random)
-          drop-id  (uuid/random)]
-
-      (t/testing "the branch adds two colors"
-        (apply-change* profile branch-file-id
-                       {:type :add-color :color {:id keep-id :name "Keep" :color "#00ff00" :opacity 1}})
-        (apply-change* profile branch-file-id
-                       {:type :add-color :color {:id drop-id :name "Drop" :color "#0000ff" :opacity 1}}))
-
-      (t/testing "the merge takes the selected change and leaves the excluded one out"
-        (let [out (th/command! {::th/type :merge-file-branch
-                                ::rpc/profile-id (:id profile)
-                                :branch-id branch-id
-                                :excluded #{(bm/change-key {:kind :color :id drop-id})}})]
-          (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
-
-        (let [out    (th/command! {::th/type :get-file
-                                   ::rpc/profile-id (:id profile)
-                                   :id (:id file)})
-              colors (-> out :result :data :colors)]
-          (t/is (contains? colors keep-id))
-          (t/is (not (contains? colors drop-id))))))))
-
-(t/deftest merge-refuses-when-every-change-is-excluded
+(t/deftest apply-and-update-refuse-when-every-change-is-excluded
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
           proj-id (:default-project-id profile)
@@ -3407,8 +3370,8 @@
       (apply-change* profile branch-file-id
                      {:type :add-color :color {:id color-id :name "Solo" :color "#ff0000" :opacity 1}})
 
-      (t/testing "a merge whose every change is excluded refuses with :nothing-to-merge"
-        (let [out   (th/command! {::th/type :merge-file-branch
+      (t/testing "an apply whose every change is excluded refuses with :nothing-to-merge"
+        (let [out   (th/command! {::th/type :apply-file-branch
                                   ::rpc/profile-id (:id profile)
                                   :branch-id branch-id
                                   :excluded #{(bm/change-key {:kind :color :id color-id})}})
@@ -3581,8 +3544,8 @@
           (t/is (= :not-found (th/ex-type (:error out))))
           (t/is (= :branch-not-found (th/ex-code (:error out)))))))))
 
-(t/deftest merge-and-update-from-source-record-revision-rows
-  ;; the revision rows the merge and the update from the source write carry
+(t/deftest apply-and-update-from-source-record-revision-rows
+  ;; the revision rows the apply and the update from the source write carry
   ;; their kind, as the save path's do: a kind-filtered read sees them
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile        (th/create-profile* 1 {:is-active true})
@@ -3610,16 +3573,16 @@
           (t/is (nil? (:error out)))
           (t/is (= [fchanges/revision-kind] (kinds-of branch-file-id session-id)))))
 
-      (t/testing "the merge"
+      (t/testing "the apply"
         (apply-change* profile branch-file-id
                        {:type :add-color :color {:id (uuid/random) :name "Branch" :color "#0000ff" :opacity 1}})
         (let [session-id (uuid/random)
-              out        (th/command! {::th/type :merge-file-branch
+              out        (th/command! {::th/type :apply-file-branch
                                        ::rpc/profile-id (:id profile)
                                        ::rpc/session-id session-id
                                        :branch-id branch-id})]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status)))
+          (t/is (= :applied (-> out :result :status)))
           (t/is (= [fchanges/revision-kind] (kinds-of (:id file) session-id))))))))
 
 ;;; --- Apply a branch to the source and keep it open
@@ -3716,12 +3679,11 @@
         (t/is (= #{first-id second-id}
                  (into #{} (filter #{first-id second-id}) (colors-of profile (:id file))))))
 
-      (t/testing "and can still be merged"
+      (t/testing "and ends as a merge once main holds all of it"
         (let [third-id (uuid/random)]
           (apply-change* profile branch-file-id (add-color-change third-id "Third"))
-          (let [out (th/command! {::th/type :merge-file-branch
-                                  ::rpc/profile-id (:id profile)
-                                  :branch-id branch-id})]
+          (let [out (th/apply-and-end-branch {::rpc/profile-id (:id profile)
+                                              :branch-id branch-id})]
             (t/is (nil? (:error out)))
             (t/is (= :merged (-> out :result :status))))
           (t/is (contains? (colors-of profile (:id file)) third-id)))))))
@@ -3754,24 +3716,22 @@
         (t/is (contains? (colors-of profile (:id file)) branch-color))
         (t/is (empty? (oplog-rows branch-id)))))))
 
-(t/deftest merge-refuses-a-branch-behind-its-source
-  ;; a merge takes no conflict resolutions: like an apply, it needs the
-  ;; branch up to date with the source, with or without a conflict
+(t/deftest apply-refuses-a-branch-behind-its-source-with-or-without-a-conflict
+  ;; an apply takes no conflict resolutions: it needs the branch up to
+  ;; date with the source, with or without a conflict
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile file branch]} (setup-branch* "behind")
           branch-id      (:id branch)
           branch-file-id (:branch-file-id branch)
           source-color   (uuid/random)
           branch-color   (uuid/random)
-          merge*         (fn [] (th/command! {::th/type :merge-file-branch
-                                              ::rpc/profile-id (:id profile)
-                                              :branch-id branch-id}))]
+          apply*         (fn [] (apply-branch* profile branch-id))]
       (apply-change* profile (:id file) (add-color-change source-color "Main"))
       (apply-change* profile branch-file-id (add-color-change branch-color "Branch"))
 
       (t/testing "without a conflict"
         (let [source-revn (:revn (th/db-get :file {:id (:id file)}))
-              out         (merge*)]
+              out         (apply*)]
           (t/is (= :validation (th/ex-type (:error out))))
           (t/is (= :branch-behind-source (th/ex-code (:error out))))
           (t/is (= source-revn (:revn (th/db-get :file {:id (:id file)}))))
@@ -3789,17 +3749,17 @@
                        {:type :mod-color :color {:id source-color :name "Main" :color "#0000ff" :opacity 1}})
         (apply-change* profile branch-file-id
                        {:type :mod-color :color {:id source-color :name "Main" :color "#ff0000" :opacity 1}})
-        (t/is (= :branch-behind-source (th/ex-code (:error (merge*))))))
+        (t/is (= :branch-behind-source (th/ex-code (:error (apply*))))))
 
-      (t/testing "once updated from the source, the merge goes through"
+      (t/testing "once updated from the source, the apply goes through"
         (t/is (= :updated (-> (th/command! {::th/type :update-file-branch-from-source
                                             ::rpc/profile-id (:id profile)
                                             :branch-id branch-id
                                             :resolutions {source-color :branch}})
                               :result :status)))
-        (let [out (merge*)]
+        (let [out (apply*)]
           (t/is (nil? (:error out)))
-          (t/is (= :merged (-> out :result :status))))
+          (t/is (= :applied (-> out :result :status))))
         (t/is (contains? (colors-of profile (:id file)) branch-color))
         (t/is (= "#ff0000" (get-in (th/command! {::th/type :get-file
                                                  ::rpc/profile-id (:id profile)

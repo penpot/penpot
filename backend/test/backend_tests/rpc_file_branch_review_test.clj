@@ -450,14 +450,14 @@
           file   (th/create-file* 1 {:profile-id (:id author)
                                      :project-id (:default-project-id author)})]
 
-      (t/testing "merging the branch marks the branch review merged"
+      (t/testing "ending a branch main holds whole marks the branch review merged"
         (let [branch (create-branch* author file "merge-me")
-              _      (add-color* author (:branch-file-id branch) "Brand")
               pr     (:result (create-review* author (:id branch) {}))
-              out    (th/command! {::th/type :merge-file-branch
+              out    (th/command! {::th/type :end-file-branch
                                    ::rpc/profile-id (:id author)
                                    :branch-id (:id branch)})]
           (t/is (nil? (:error out)))
+          (t/is (= :merged (-> out :result :status)))
           (let [[row] (th/db-query :file-branch-review {:id (:id pr)})]
             (t/is (= "merged" (:status row)))
             (t/is (some? (:closed-at row)))
@@ -624,29 +624,28 @@
       (t/is (= ["untitled-apply"]
                (mapv :title (th/db-query :file-branch-review {:file-branch-id (:id branch)})))))))
 
-(t/deftest create-serializes-against-a-concurrent-merge
-  ;; the create must re-read the branch under the advisory lock: a merge
-  ;; that wins the race closes the branch while the create waits for the
+(t/deftest create-serializes-against-a-concurrent-end
+  ;; the create must re-read the branch under the advisory lock: an end
+  ;; that wins the race merges the branch while the create waits for the
   ;; lock, so a create arriving afterwards must refuse instead of opening
-  ;; a review over a branch that is already merged and gone.
+  ;; a review over a branch that is already merged and gone. The branch
+  ;; holds nothing main lacks, so the end merges it.
   (with-redefs [cf/flags (pr-flags)]
-    (let [author (th/create-profile* 1 {:is-active true})
-          file   (th/create-file* 1 {:profile-id (:id author)
-                                     :project-id (:default-project-id author)})
-          branch (create-branch* author file "contested")
-          branch-id      (:id branch)
-          branch-file-id (:branch-file-id branch)]
-      (add-color* author branch-file-id "Brand")
+    (let [author    (th/create-profile* 1 {:is-active true})
+          file      (th/create-file* 1 {:profile-id (:id author)
+                                        :project-id (:default-project-id author)})
+          branch    (create-branch* author file "contested")
+          branch-id (:id branch)]
       (let [orig-lock db/xact-lock!
             merging?  (atom false)
             merged    (atom nil)]
         (with-redefs [db/xact-lock!
                       (fn [conn id]
                         ;; the first lock the create takes is the signal:
-                        ;; merge the same branch through the pool in its
+                        ;; end the same branch through the pool in its
                         ;; own transaction BEFORE the create locks
                         (when (compare-and-set! merging? false true)
-                          (reset! merged (th/command! {::th/type :merge-file-branch
+                          (reset! merged (th/command! {::th/type :end-file-branch
                                                        ::rpc/profile-id (:id author)
                                                        :branch-id branch-id})))
                         (orig-lock conn id))]
@@ -658,19 +657,18 @@
             (t/is (= :branch-not-found (-> out :error ex-data :code)))
             (t/is (= [] (th/db-query :file-branch-review {:file-branch-id branch-id})))))))))
 
-(t/deftest reopen-serializes-against-a-concurrent-merge
+(t/deftest reopen-serializes-against-a-concurrent-end
   ;; the reopen must re-read the branch under the advisory lock too: the
-  ;; merge that wins the race closes the branch under the closed review's
+  ;; end that wins the race merges the branch under the closed review's
   ;; feet, so a reopen arriving afterwards must refuse instead of
   ;; reviving a review over a branch that is already merged and gone.
+  ;; The branch holds nothing main lacks, so the end merges it.
   (with-redefs [cf/flags (pr-flags)]
-    (let [author (th/create-profile* 1 {:is-active true})
-          file   (th/create-file* 1 {:profile-id (:id author)
-                                     :project-id (:default-project-id author)})
-          branch (create-branch* author file "contested")
-          branch-id      (:id branch)
-          branch-file-id (:branch-file-id branch)]
-      (add-color* author branch-file-id "Brand")
+    (let [author    (th/create-profile* 1 {:is-active true})
+          file      (th/create-file* 1 {:profile-id (:id author)
+                                        :project-id (:default-project-id author)})
+          branch    (create-branch* author file "contested")
+          branch-id (:id branch)]
       (let [pr (:result (create-review* author branch-id {}))]
         (t/is (nil? (:error (th/command! {::th/type :close-branch-review
                                           ::rpc/profile-id (:id author)
@@ -681,10 +679,10 @@
           (with-redefs [db/xact-lock!
                         (fn [conn id]
                           ;; the first lock the reopen takes is the signal:
-                          ;; merge the same branch through the pool in its
+                          ;; end the same branch through the pool in its
                           ;; own transaction BEFORE the reopen locks
                           (when (compare-and-set! merging? false true)
-                            (reset! merged (th/command! {::th/type :merge-file-branch
+                            (reset! merged (th/command! {::th/type :end-file-branch
                                                          ::rpc/profile-id (:id author)
                                                          :branch-id branch-id})))
                           (orig-lock conn id))]
@@ -771,7 +769,8 @@
                                    :project-id (:default-project-id author)})
         branch (with-redefs [cf/flags (pr-flags)]
                  (create-branch* author file "feature"))
-        out    (create-review* author (:id branch) {})
+        out    (with-redefs [cf/flags (disj (pr-flags) :branching)]
+                 (create-review* author (:id branch) {}))
         error  (:error out)]
     (t/is (some? error))
     (t/is (= :branching-disabled (-> error ex-data :code)))))

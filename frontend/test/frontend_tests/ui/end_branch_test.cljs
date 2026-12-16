@@ -7,9 +7,11 @@
 (ns frontend-tests.ui.end-branch-test
   "Ending a branch is one step, and the branch's state decides what it
   does. With nothing left to apply it ends as a merge does: open tasks
-  move to main and nothing is lost. With changes main lacks, the
-  confirmation names what goes with it and offers Apply first. A branch
-  that an apply took whole into main says so with a Fully applied badge."
+  move to main and nothing is lost. With changes main lacks, ahead of it
+  or in conflict with it, the confirmation names what goes with it and
+  offers Apply first. A branch that could not be compared with main
+  promises nothing. A branch that an apply took whole into main says so
+  with a Fully applied badge."
   (:require
    [app.main.ui.workspace.sidebar.branches :as brs]
    [cljs.test :as t :include-macros true]))
@@ -21,18 +23,44 @@
 
 (t/deftest a-branch-with-nothing-ahead-ends-without-loss
   (t/is (= {:kind :applied :changes 0 :open-tasks 2}
-           (brs/end-dialog {:ahead 0} {:open-tasks 2 :threads 3}))))
+           (brs/end-dialog {:ahead 0 :conflicts 0} {:open-tasks 2 :threads 3}))))
 
 (t/deftest a-branch-with-changes-ends-with-loss
   (t/is (= {:kind :unapplied :changes 4 :open-tasks 1}
            (brs/end-dialog {:ahead 4} {:open-tasks 1 :threads 0}))))
+
+(t/deftest a-branch-with-only-conflicts-ends-with-loss
+  (t/is (= {:kind :unapplied :changes 1 :open-tasks 0}
+           (brs/end-dialog {:ahead 0 :conflicts 1} {:open-tasks 0 :threads 0}))
+        "an end deletes the conflicting changes too"))
+
+(t/deftest the-changes-lost-count-the-conflicts
+  (t/is (= {:kind :unapplied :changes 3 :open-tasks 0}
+           (brs/end-dialog {:ahead 2 :conflicts 1} nil))))
+
+(t/deftest a-branch-that-could-not-be-compared-promises-nothing
+  (t/is (= {:kind :unknown :open-tasks 1}
+           (brs/end-dialog {:diff-error true} {:open-tasks 1 :threads 0}))))
+
+(t/deftest a-branch-without-counts-promises-nothing
+  (t/is (= {:kind :unknown :open-tasks 0}
+           (brs/end-dialog {} nil))))
 
 (t/deftest counts-that-did-not-load-read-as-none
   (t/is (= {:kind :unapplied :changes 4 :open-tasks 0}
            (brs/end-dialog {:ahead 4} nil))))
 
 (t/deftest an-applied-branch-with-nothing-ahead-is-fully-applied
-  (t/is (true? (brs/fully-applied? {:id branch-id :status "open" :ahead 0} applied))))
+  (t/is (true? (brs/fully-applied? {:id branch-id :status "open" :ahead 0 :conflicts 0} applied))))
+
+(t/deftest an-applied-branch-with-conflicts-is-not-fully-applied
+  (t/is (false? (brs/fully-applied? {:id branch-id :status "open" :ahead 0 :conflicts 1} applied))
+        "the conflicting changes are not in main"))
+
+(t/deftest a-branch-that-could-not-be-compared-is-not-fully-applied
+  (t/is (false? (brs/fully-applied? {:id branch-id :status "open" :diff-error true} applied)))
+  (t/is (false? (brs/fully-applied? {:id branch-id :status "open"} applied))
+        "counts not read yet"))
 
 (t/deftest a-new-branch-with-nothing-ahead-is-not-fully-applied
   (t/is (false? (brs/fully-applied? {:id branch-id :status "open" :ahead 0} []))

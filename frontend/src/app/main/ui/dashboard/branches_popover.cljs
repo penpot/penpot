@@ -27,21 +27,26 @@
 
 (mf/defc branches-popover*
   [{:keys [file n]}]
-  (let [show?    (mf/use-state false)
-        branches (mf/deref dashboard-branches)
+  (let [show*    (mf/use-state false)
+        show?    (deref show*)
+        listing  (mf/deref dashboard-branches)
+        ;; the list is shared by every card: show only the rows of this
+        ;; card's file, never a list another popover loaded
+        branches (when (= (:id file) (:file-id listing))
+                   (:data listing))
 
         on-toggle
         (mf/use-fn
-         (mf/deps file)
+         (mf/deps file show?)
          (fn [event]
            (dom/stop-propagation event)
-           (when-not (deref show?)
+           (when-not show?
              ;; clear the previous file's list before fetching so the
              ;; popover never flashes another card's branches
              (st/emit! (dwb/load-file-branches (:id file))))
-           (swap! show? not)))
+           (reset! show* (not show?))))
 
-        on-close (mf/use-fn #(reset! show? false))
+        on-close (mf/use-fn #(reset! show* false))
 
         on-open-branch
         (mf/use-fn
@@ -60,7 +65,7 @@
       [:span (dm/str n)]]
 
      ;; a switcher only: branches are created from inside the file
-     [:> popover* {:is-open (deref show?) :on-close on-close}
+     [:> popover* {:is-open show? :on-close on-close}
       [:div {:class (stl/css :branches-popover)
              :role "dialog"
              :aria-label (tr "dashboard.branches-badge" (dm/str n))}

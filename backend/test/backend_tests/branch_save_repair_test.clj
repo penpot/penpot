@@ -157,7 +157,7 @@
                                           [(set-attr page-id shape-b :name "again")])))
           (t/is (= 1 (count (repair-rows branch-file-id)))))
 
-        ;; the merge validates and repairs its own result, so the source ends
+        ;; the apply validates and repairs its own result, so the source ends
         ;; valid either way; the branch diff is what shows that the
         ;; repair travels with the branch
         (t/testing "the branch diff carries the repaired shape"
@@ -166,12 +166,12 @@
                                             :branch-id branch-id}))]
             (t/is (some #(= shape-a (:id %)) (:changes diff)))))
 
-        (t/testing "the merge carries the repair into the source"
-          (let [out (th/command! {::th/type :merge-file-branch
+        (t/testing "the apply carries the repair into the source"
+          (let [out (th/command! {::th/type :apply-file-branch
                                   ::rpc/profile-id (:id profile)
                                   :branch-id branch-id})]
             (t/is (nil? (:error out)))
-            (t/is (= :merged (-> out :result :status))))
+            (t/is (= :applied (-> out :result :status))))
           (let [objs  (objects profile file-id page-id)
                 frame (get-in objs [shape-a :frame-id])]
             (t/is (contains? objs frame))

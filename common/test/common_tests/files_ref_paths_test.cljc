@@ -551,6 +551,9 @@
     [:reg-objects :shapes :*]
     [:set-default-grid :page-id]
     [:restore-component :page-id]
+    ;; the shapes a commit validates, on the frontend only
+    [:validate-shapes :page-id]
+    [:validate-shapes :shape-ids :*]
     ;; component main instance and variant
     [:add-component :main-instance-id]
     [:add-component :main-instance-page]

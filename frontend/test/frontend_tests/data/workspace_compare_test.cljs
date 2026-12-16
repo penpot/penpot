@@ -42,7 +42,7 @@
 
 (defn- cmd-stub
   "Fake `rp/cmd!` that records every call into `calls` and never answers,
-  so a diff stays loading and a merge or an update stays in flight."
+  so a diff stays loading and an update stays in flight."
   [calls]
   (mock/stub (fn [cmd params]
                (swap! calls conj [cmd params])
@@ -609,7 +609,7 @@
                    :expected-source-revn 9}
                   (last-call calls :update-file-branch-from-source))
                "only the choices of its conflicts travel, with its selection")
-         (t/is (nil? (last-call calls :merge-file-branch)) "nothing is merged")
+         (t/is (nil? (last-call calls :apply-file-branch)) "nothing is applied")
          (rx/dispose! store))))))
 
 (t/deftest ^:async applying-an-update-from-the-comparison-sends-its-selection
@@ -630,5 +630,5 @@
                    :excluded #{"left-out"}
                    :expected-source-revn 9}
                   (last-call calls :update-file-branch-from-source)))
-         (t/is (nil? (last-call calls :merge-file-branch)))
+         (t/is (nil? (last-call calls :apply-file-branch)))
          (rx/dispose! store))))))

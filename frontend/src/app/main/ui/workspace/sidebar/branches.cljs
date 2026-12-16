@@ -267,6 +267,25 @@
       [:> button* {:variant "primary" :on-click on-close}
        (tr "labels.close")]]]))
 
+;; --- Diff counts: known, or honestly unknown
+;;
+;; A row whose comparison could not be made carries no counts at all (and
+;; the `:diff-error` marker), because zeros read as "in sync" and a
+;; branch that cannot be compared is not in sync. Every surface showing
+;; the counts shows the comparison warning in their place.
+
+(defn- counts-error?
+  [row]
+  (or (:diff-error row)
+      (nil? (:ahead row))))
+
+(defn- unapplied-work
+  "The changes of the branch counts `counts` that main lacks: the changes
+  ahead and the conflicts, both of which an end deletes. Only for known
+  counts (see `counts-error?`)."
+  [{:keys [ahead conflicts]}]
+  (+ ahead (or conflicts 0)))
+
 ;; --- Ending a branch
 
 (defn end-dialog
@@ -274,22 +293,29 @@
   and the threads and tasks of the branch `branch-counts`
   (`get-file-branch-counts`, nil while they load or when they could not
   be read): `:applied` when nothing is left to apply, so the end loses
-  nothing, `:unapplied` when main lacks `:changes` of it. The server
-  decides again under its locks."
-  [{:keys [ahead]} branch-counts]
-  (let [changes (or ahead 0)]
-    {:kind (if (zero? changes) :applied :unapplied)
-     :changes changes
-     :open-tasks (or (:open-tasks branch-counts) 0)}))
+  nothing, `:unapplied` when main lacks `:changes` of it (the changes
+  ahead and the conflicts), and `:unknown` when the comparison with main
+  failed, so the end can lose work nobody counted. The server decides
+  again under its locks."
+  [counts branch-counts]
+  (let [open-tasks (or (:open-tasks branch-counts) 0)]
+    (if (counts-error? counts)
+      {:kind :unknown
+       :open-tasks open-tasks}
+      (let [changes (unapplied-work counts)]
+        {:kind (if (zero? changes) :applied :unapplied)
+         :changes changes
+         :open-tasks open-tasks}))))
 
 (defn fully-applied?
   "Whether the open `branch` holds nothing main lacks after an apply took
-  its work: nothing ahead, and at least one apply of it among `merges`
-  (`get-file-branch-merges`). A new branch has nothing ahead either, but
-  none of it reached main."
-  [{:keys [id status ahead]} merges]
+  its work: known counts with nothing ahead and no conflict, and at least
+  one apply of it among `merges` (`get-file-branch-merges`). A new branch
+  has nothing ahead either, but none of it reached main."
+  [{:keys [id status] :as branch} merges]
   (boolean (and (= "open" status)
-                (zero? (or ahead 0))
+                (not (counts-error? branch))
+                (zero? (unapplied-work branch))
                 (some #(and (= id (:file-branch-id %)) (= "apply" (:kind %))) merges))))
 
 (defn offers-end?
@@ -303,9 +329,11 @@
 (mf/defc end-branch-dialog*
   "Confirm the end of a branch, as its state decides. With nothing left to
   apply, the end loses nothing: open tasks move to main and their
-  assignees can be told. With changes main lacks, the end deletes them
-  with the open tasks, so the confirmation names them and offers Apply
-  first, and its button is the destructive one."
+  assignees can be told, and the server keeps the branch if it gained
+  work meanwhile. With changes main lacks, the end deletes them with the
+  open tasks, so the confirmation names them and offers Apply first, and
+  its button is the destructive one. A branch whose comparison with main
+  failed is ended as one that can lose work."
   {::mf/register modal/components
    ::mf/register-as :end-branch}
   [{:keys [branch]}]
@@ -314,7 +342,8 @@
         counts    (if (= (:id branch) (:id context)) context branch)
 
         branch-counts* (mf/use-state nil)
-        {:keys [kind changes open-tasks]} (end-dialog counts (deref branch-counts*))
+        branch-counts  (deref branch-counts*)
+        {:keys [kind changes open-tasks]} (end-dialog counts branch-counts)
 
         notify*   (mf/use-state true)
         notify?   (deref notify*)
@@ -330,16 +359,21 @@
            (brc/open-apply-dialog branch)))
 
         ;; ending the open branch takes its file away: the user lands on
-        ;; the file it comes from
+        ;; the file it comes from. The lossless end asks the server to
+        ;; keep the branch if it gained work since the dialog read its
+        ;; counts; the other ends were confirmed as destructive. The
+        ;; server only emails the assignees of the tasks it moves.
         on-end
         (mf/use-fn
-         (mf/deps branch file-id notify? open-tasks)
+         (mf/deps branch file-id notify? kind)
          (fn [_]
            (st/emit! (modal/hide)
                      (dwb/end-branch branch
-                                     {:notify-assignees (and notify? (pos? open-tasks))
-                                      :land-on (when (= file-id (:branch-file-id branch))
-                                                 (:source-file-id branch))}))))]
+                                     (cond-> {:notify-assignees notify?
+                                              :land-on (when (= file-id (:branch-file-id branch))
+                                                         (:source-file-id branch))}
+                                       (= :applied kind)
+                                       (assoc :applied-only true))))))]
 
     (mf/with-effect [branch]
       (->> (rp/cmd! :get-file-branch-counts {:branch-id (:id branch)})
@@ -352,24 +386,34 @@
 
      [:> modal-content* {:class (stl/css :dialog-content)}
       [:p {:class (stl/css :modal-message)}
-       (if (= :applied kind)
-         (tr "workspace.branches.end.message-applied" (:name branch))
-         (tr "workspace.branches.end.message-unapplied" (:name branch)))]
+       (case kind
+         :applied   (tr "workspace.branches.end.message-applied" (:name branch))
+         :unapplied (tr "workspace.branches.end.message-unapplied" (:name branch))
+         :unknown   (tr "workspace.branches.end.message-unknown" (:name branch)))]
 
-      (if (= :applied kind)
+      (case kind
+        :applied
         [:ul {:class (stl/css :end-list)}
          (when (pos? open-tasks)
            [:li (tr "workspace.branches.end.tasks-move" (i18n/c open-tasks))])
          [:li (tr "workspace.branches.end.file-removed")]]
+
+        :unapplied
         [:*
          [:> context-notification* {:level :warning :type :context}
           (tr "workspace.branches.end.changes-lost" (i18n/c changes))
           (when (pos? open-tasks)
             (str " " (tr "workspace.branches.end.tasks-go" (i18n/c open-tasks))))]
          [:> context-notification* {:level :info :type :context}
-          (tr "workspace.branches.end.apply-first")]])
+          (tr "workspace.branches.end.apply-first")]]
 
-      (when (and (= :applied kind) (pos? open-tasks))
+        :unknown
+        nil)
+
+      ;; shown while the task count loads too: the server only emails
+      ;; the assignees of the tasks it moves
+      (when (and (= :applied kind)
+                 (or (nil? branch-counts) (pos? open-tasks)))
         [:> checkbox* {:id "end-branch-notify-assignees"
                        :checked notify?
                        :on-change on-notify
@@ -558,6 +602,12 @@
         comment*  (mf/use-state (or (:title review) ""))
         comment   (deref comment*)
 
+        ;; the dialog waits for the server: it closes on an apply that
+        ;; went in, and a refusal keeps the comment (the data event tells
+        ;; the user why)
+        sending*  (mf/use-state false)
+        sending?  (deref sending*)
+
         ;; what goes in and what stays out, when the comparison of this
         ;; branch is the one that asked for the apply. Counted as its list
         ;; shows them: the layers added or deleted with a container go
@@ -622,13 +672,20 @@
 
         on-submit
         (mf/use-fn
-         (mf/deps branch comment excluded on-applied offers-end end?)
+         (mf/deps branch comment excluded on-applied offers-end end? sending?)
          (fn [_]
-           (st/emit! (modal/hide)
-                     (dwb/apply-branch-to-main branch {:comment comment
-                                                       :excluded excluded
-                                                       :end (and offers-end end?)
-                                                       :on-success on-applied}))))]
+           (when-not sending?
+             (reset! sending* true)
+             (st/emit! (dwb/apply-branch-to-main
+                        branch
+                        {:comment    comment
+                         :excluded   excluded
+                         :end        (and offers-end end?)
+                         :on-success (fn [answer]
+                                       (st/emit! (modal/hide))
+                                       (on-applied answer))
+                         :on-error   (fn [_]
+                                       (reset! sending* false))})))))]
 
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
@@ -726,7 +783,7 @@
          [:> button* {:variant "primary"
                       :icon i/git-branch
                       ;; nothing left in the selection, or on the branch
-                      :disabled (or empty (and (some? model) (zero? going-in)))
+                      :disabled (or sending? empty (and (some? model) (zero? going-in)))
                       :on-click on-submit}
           (tr "workspace.branches.apply.apply-now")]])]]))
 
@@ -782,18 +839,6 @@
   avatar's schema refuses (it takes a string or nothing)."
   [profile]
   (select-keys profile [:id :fullname :email :photo-id :photo-url]))
-
-;; --- Diff counts: known, or honestly unknown
-;;
-;; A row whose comparison could not be made carries no counts at all (and
-;; the `:diff-error` marker), because zeros read as "in sync" and a
-;; branch that cannot be compared is not in sync. Every surface showing
-;; the counts shows the comparison warning in their place.
-
-(defn- counts-error?
-  [row]
-  (or (:diff-error row)
-      (nil? (:ahead row))))
 
 ;; --- Branch info dialog (read-only info card + editable description)
 

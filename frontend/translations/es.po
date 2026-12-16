@@ -7402,6 +7402,10 @@ msgstr "No se pudo terminar la rama"
 msgid "workspace.branches.end.file-removed"
 msgstr "La rama y su archivo se eliminan."
 
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.kept"
+msgstr "La rama no se ha terminado: tiene cambios que no están en main."
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.end.message-applied"
 msgstr "¿Terminar la rama \"%s\"? Todo lo que tiene está en main, así que no se pierde nada."
@@ -7409,6 +7413,12 @@ msgstr "¿Terminar la rama \"%s\"? Todo lo que tiene está en main, así que no 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.end.message-unapplied"
 msgstr "¿Terminar la rama \"%s\"? Tiene trabajo que no está en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unknown"
+msgstr ""
+"Penpot no ha podido comparar la rama \"%s\" con main, así que terminarla "
+"puede perder cambios que no están en main."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.end.tasks-go"
@@ -7722,12 +7732,6 @@ msgstr "Información de la rama"
 msgid "workspace.branches.menu.restore"
 msgstr "Restaurar"
 
-#: src/app/main/data/workspace/branches.cljs
-msgid "workspace.branches.merge.behind"
-msgstr ""
-"Main tiene cambios que faltan en esta rama. Actualiza la rama desde main y "
-"luego fusiónala."
-
 #. The number is drawn apart, before this text, with an arrow icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-in"
@@ -7742,10 +7746,6 @@ msgid_plural "workspace.branches.merge.count-out"
 msgstr[0] "cambio se queda fuera"
 msgstr[1] "cambios se quedan fuera"
 
-#: src/app/main/data/workspace/branches.cljs:451, src/app/main/data/workspace/branches.cljs:459
-msgid "workspace.branches.merge.error"
-msgstr "No se ha podido fusionar la rama"
-
 #: src/app/main/data/workspace/branches.cljs:457
 msgid "workspace.branches.merge.main-moved"
 msgstr ""
@@ -7755,10 +7755,6 @@ msgstr ""
 #: src/app/main/data/workspace/branches.cljs:149
 msgid "workspace.branches.merge.nothing-selected"
 msgstr "Elige al menos un cambio para fusionar"
-
-#: src/app/main/data/workspace/branches.cljs:447
-msgid "workspace.branches.merge.success"
-msgstr "Rama fusionada en main"
 
 #: src/app/main/data/workspace/branches.cljs:450
 msgid "workspace.branches.merge.unsupported"

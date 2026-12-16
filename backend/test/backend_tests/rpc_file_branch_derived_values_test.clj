@@ -5,8 +5,8 @@
 ;; Copyright (c) KALEIDOS INC Sucursal en España SL
 
 (ns backend-tests.rpc-file-branch-derived-values-test
-  "The backend cannot lay out a flex frame, so a merge, an apply, or an
-  update that leaves a layout's children where one side placed them
+  "The backend cannot lay out a flex frame, so an apply or an update
+  that leaves a layout's children where one side placed them
   names the layout in its answer, for the editor to reflow. It cannot
   measure text either, so an update whose resolution gives a text the
   words of one side and the box of the other names the text, for the
@@ -94,18 +94,6 @@
                                           (add-child page-id flex-id (uuid/random) 80)])
     #{(bm/change-key {:kind :shape :page-id page-id :id left})}))
 
-(t/deftest a-merge-names-the-layout-an-exclusion-leaves-stale
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [{:keys [profile page-id flex-id branch-id] :as setup} (setup*)
-          excluded (two-children-one-left-out setup)
-          out      (th/command! {::th/type :merge-file-branch
-                                 ::rpc/profile-id (:id profile)
-                                 :branch-id branch-id
-                                 :excluded excluded})]
-      (t/is (nil? (:error out)))
-      (t/is (= :merged (-> out :result :status)))
-      (t/is (= {page-id [flex-id]} (-> out :result :stale-layouts))))))
-
 (t/deftest an-apply-names-the-layout-an-exclusion-leaves-stale
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile page-id flex-id branch-id] :as setup} (setup*)
@@ -118,14 +106,14 @@
       (t/is (= :applied (-> out :result :status)))
       (t/is (= {page-id [flex-id]} (-> out :result :stale-layouts))))))
 
-(t/deftest a-merge-that-leaves-no-layout-stale-answers-without-the-key
+(t/deftest an-apply-that-leaves-no-layout-stale-answers-without-the-key
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile page-id flex-id branch-id branch-file-id]} (setup*)]
       (update-file* profile branch-file-id [(add-child page-id flex-id (uuid/random) 40)])
-      (let [out (th/command! {::th/type :merge-file-branch
+      (let [out (th/command! {::th/type :apply-file-branch
                               ::rpc/profile-id (:id profile)
                               :branch-id branch-id})]
-        (t/is (= :merged (-> out :result :status)))
+        (t/is (= :applied (-> out :result :status)))
         (t/is (not (contains? (:result out) :stale-layouts)))))))
 
 ;; --- a text whose words and geometry come from different sides

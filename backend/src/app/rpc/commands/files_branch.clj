@@ -730,7 +730,7 @@
                   ;; whole family, and two creators cutting from two files
                   ;; of it (the root and a branch of it) would otherwise take
                   ;; two different locks and both pass the quota for the
-                  ;; last slot. Sorted, as `merge-file-branch` takes its
+                  ;; last slot. Sorted, as `read-for-integration` takes its
                   ;; two, to avoid deadlocks. The family id is the root
                   ;; file id, so branching the root takes one lock.
                   (run! (partial db/xact-lock! conn)
@@ -1399,7 +1399,7 @@
          :synced components
          :fresh-map copied}))))
 
-;; --- Helpers: what a merge and an apply read before they write
+;; --- Helpers: what an apply reads before it writes
 
 (defn- get-open-branch
   "The row of the branch `branch-id`, which must be open: raises
@@ -1442,12 +1442,12 @@
                   :branch-id (:id branch))))))
 
 (defn- read-for-integration
-  "Lock and read what a merge or an apply (`operation`) of `branch`, the
-  row read before the transaction, integrates into its source. Must run
-  inside the transaction.
+  "Lock and read what an apply (`operation`) of `branch`, the row read
+  before the transaction, integrates into its source. Must run inside
+  the transaction.
 
   Both files are locked with the advisory lock the update-file path
-  takes, in a stable order to avoid deadlocks, so saves, merges, applies
+  takes, in a stable order to avoid deadlocks, so saves, ends, applies
   and deletes serialize against the integration: without the branch
   lock, edits saved to the branch while it runs would be lost. The row
   read before the lock is stale by then, since a competing merge, delete
@@ -1503,200 +1503,6 @@
      :new-media     new-media
      :fresh-map     fresh-map
      :branch-data   branch-data}))
-
-;; --- COMMAND: merge-file-branch
-
-(def ^:private schema:merge-file-branch
-  [:map {:title "merge-file-branch"}
-   [:branch-id ::sm/uuid]
-   ;; the compare panel's per-change selection as a set of change keys
-   ;; (`app.common.files.branch-merge/change-key`): the entities the user
-   ;; deselected, which the source keeps its own value for
-   [:excluded {:optional true} [::sm/set :string]]
-   [:expected-source-revn {:optional true} ::sm/int]
-   ;; what the user says about the merge; kept in its record
-   ;; (`file_branch_merge`), shown in the list of merges of the source
-   [:comment {:optional true} [:string {:max 4000}]]
-   ;; tell the assignees of the open tasks of the branch, by email, that
-   ;; the merge moved their tasks into the source
-   [:notify-assignees {:optional true} ::sm/boolean]])
-
-(sv/defmethod ::merge-file-branch
-  "Merge a branch into its source file and close the branch.
-
-  The branch must be up to date with the source: when the source has
-  changes the branch lacks it raises `:branch-behind-source`, and the
-  user updates the branch from the source first, which is where
-  conflicts are resolved. So a merge meets no conflict and takes no
-  resolutions. Change kinds the engine cannot translate
-  (`bm/unsupported-kinds`) make it return `{:status :unsupported}` so no
-  change is silently dropped.
-
-  Otherwise the source gets the branch's changes, the ones in `excluded`
-  left out (`integrate-into-source`): a safety snapshot of the source,
-  the changes applied through the production change pipeline, the
-  copies of every local component whose main they changed synced
-  (`bm/sync-copies`), all of it validated and logged in one `file_change`
-  row. The merge is recorded with its `comment` (`file_branch_merge`),
-  the open tasks move into the source, and the branch and its file are
-  deleted. Open clients are notified via msgbus after the commit.
-
-  The answer carries `:stale-layouts`, a map from page id to frame ids,
-  when the merge left flex or grid layouts with children laid out by one
-  side only (`bm/compute-changes`): the backend cannot lay them out, and
-  names them for the editor to reflow."
-  {::doc/added "2.16"
-   ::webhooks/event? true
-   ::sm/params schema:merge-file-branch
-   ::audit/refusal (refused :merge)
-   ::climit/id [[:merge-file-branch/by-profile ::rpc/profile-id]
-                [:file-branch-integration/global]]}
-  [{:keys [::mbus/msgbus] :as cfg}
-   {:keys [::rpc/profile-id ::rpc/session-id branch-id expected-source-revn comment excluded
-           notify-assignees]}]
-  (bp/with-policies
-    (check-branching-enabled!)
-    (let [branch         (get-open-branch cfg branch-id)
-          tpoint         (ct/tpoint)
-          source-id      (:source-file-id branch)
-          branch-file-id (:branch-file-id branch)
-          messages       (volatile! [])]
-      ;; Only editors of the source can integrate (same rule as Figma).
-      (files/check-edition-permissions! cfg profile-id source-id)
-
-      (tx-run-notify!
-       cfg
-       msgbus
-       messages
-       (fn [{:keys [::db/conn] :as cfg}]
-         (let [{:keys [branch source-stored source-file base-data new-media fresh-map branch-data]}
-               (read-for-integration cfg branch {:expected-source-revn expected-source-revn
-                                                 :operation :merge})
-
-               summary (bm/compute-merge base-data (:data source-file) branch-data :branch->source)
-
-               finish-branch!
-               (fn [ts merged-data]
-                 ;; record the merge, mark the branch merged and delete
-                 ;; it and its file in this same transaction (no
-                 ;; client-driven second call, no window where a crash
-                 ;; leaves a stale copy); delete-branch! releases the
-                 ;; pinned base snapshot. The record is written first: it
-                 ;; reads the open review the lines below close.
-                 (let [merge-id (record-merge conn branch {:kind "merge"
-                                                           :profile-id profile-id
-                                                           :comment comment
-                                                           :created-at ts})
-                       ;; the threads with an open task, and those written
-                       ;; outside any review, move to the source with their
-                       ;; tasks (on the layer the merge left them); the
-                       ;; other review threads stay with the branch as the
-                       ;; record of its review
-                       moved    (ftask/move-branch-tasks cfg {:branch-file-id branch-file-id
-                                                              :target-id source-id
-                                                              :merge-id merge-id
-                                                              :branch-name (:name branch)
-                                                              :profile-id profile-id
-                                                              :notify-assignees notify-assignees
-                                                              :merged-data merged-data
-                                                              :branch-data branch-data
-                                                              :base-data base-data})]
-                   ;; the source's open clients patch their task list
-                   (when (seq moved)
-                     (vswap! messages conj
-                             {:topic source-id
-                              :message (ftask/tasks-change-message
-                                        conn {:file-id source-id
-                                              :profile-id profile-id
-                                              :session-id session-id
-                                              :task-ids (map :id moved)})})))
-                 ;; the open branches cut from this one follow it into the
-                 ;; target (`:branch-stacking`)
-                 (reparent-child-branches conn branch-file-id source-id)
-                 (db/update! conn :file-branch
-                             {:status "merged"
-                              :merged-at ts
-                              :merged-by profile-id
-                              :updated-at ts}
-                             {:id branch-id}
-                             {::db/return-keys false})
-                 ;; an open review of this branch has served its purpose:
-                 ;; mark it merged
-                 (close-branch-reviews cfg branch
-                                       {:profile-id profile-id
-                                        :status "merged"})
-                 (vswap! messages conj
-                         (delete-branch! cfg branch {:profile-id profile-id
-                                                     :session-id session-id})))]
-
-           ;; up to date means the source moved nowhere the branch did not,
-           ;; so a conflict cannot be there; one that is refuses rather
-           ;; than drop a side
-           (when (seq (:conflicts summary))
-             (ex/raise :type :validation
-                       :code :branch-behind-source
-                       :hint "the source has changes the branch is missing; update the branch from the source first"
-                       :branch-id branch-id))
-
-           ;; the user deselected everything: refuse rather than integrate
-           ;; nothing (the PoC's check at `merge-file-branch@2feb570d3f`)
-           (when (bm/nothing-to-merge? summary excluded)
-             (ex/raise :type :validation
-                       :code :nothing-to-merge
-                       :hint "select at least one change to merge"))
-
-           (let [{:keys [changes unsupported stale-layouts]}
-                 (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
-             (cond
-               (seq unsupported)
-               (audited {:status :unsupported
-                         :kinds (vec unsupported)
-                         ;; the `:refuse` policies refuse on a named entity:
-                         ;; surface the summary entries so the response
-                         ;; names the parent or container it refuses on
-                         :entities (vec (filter #(= :unsupported (:status %))
-                                                (:changes summary)))}
-                        tpoint :merge)
-
-               (empty? changes)
-               ;; Nothing to integrate (branch matches the source): close
-               ;; the branch without touching the source.
-               (let [ts (ct/now)]
-                 (finish-branch! ts (:data source-file))
-                 (audited {:status :merged :revn (:revn source-file) :source-file-id source-id
-                           :repaired []}
-                          tpoint :merge))
-
-               :else
-               (let [team  (teams/get-team conn :profile-id profile-id :file-id source-id)
-                     delay (ldel/get-deletion-delay team)
-                     ts    (ct/now)
-
-                     {merged :file fixed :repaired}
-                     (integrate-into-source cfg {:source-id source-id
-                                                 :source-stored source-stored
-                                                 :source-file source-file
-                                                 :changes changes
-                                                 :fresh-map fresh-map
-                                                 :new-media new-media
-                                                 :label (str "pre-merge/" (:name branch))
-                                                 :deleted-at (ct/in-future delay)
-                                                 :profile-id profile-id
-                                                 :session-id session-id
-                                                 :ts ts})]
-                 (finish-branch! ts (:data merged))
-
-                 (vswap! messages conj
-                         {:topic source-id
-                          :message {:type :file-merged
-                                    :file-id source-id
-                                    :session-id session-id
-                                    :revn (:revn merged)}})
-
-                 (audited (cond-> {:status :merged :revn (:revn merged) :source-file-id source-id
-                                   :repaired fixed}
-                            (seq stale-layouts) (assoc :stale-layouts stale-layouts))
-                          tpoint :merge))))))))))
 
 ;; --- COMMAND: update-file-branch-from-source
 
@@ -2500,11 +2306,11 @@
   changes the branch lacks it raises `:branch-behind-source`, and the user
   updates the branch from the source first. So an apply meets no
   conflict and takes no resolutions. Change kinds the engine cannot
-  translate return `{:status :unsupported}`, as in a merge.
+  translate return `{:status :unsupported}`.
 
-  The source gets the branch's changes as a merge writes them
-  (`integrate-into-source`), the changes in `excluded` left out. Then the
-  branch is rebased onto the new source (`rebase-branch-onto-source`):
+  The source gets the branch's changes (`integrate-into-source`), the
+  changes in `excluded` left out. Then the branch is rebased onto the
+  new source (`rebase-branch-onto-source`):
   the source becomes its merge base and its op log holds only what was
   left out. The integration is recorded with `kind` \"apply\"
   (`file_branch_merge`), and the tasks stay on the branch. The apply
@@ -2516,7 +2322,13 @@
   branch revn moves only when the source's repair had to be replayed on
   the branch or the branch's own copy sync changed something, and only
   then are its clients told to reload. The answer carries
-  `:stale-layouts` as a merge's does."
+  `:stale-layouts`, a map from page id to frame ids, when the apply left
+  flex or grid layouts with children laid out by one side only
+  (`bm/compute-changes`): the backend cannot lay them out, and names
+  them for the editor to reflow.
+
+  The branch stays open: `end-file-branch` closes it, as a merge, once
+  main holds all of it."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:apply-file-branch
@@ -2571,8 +2383,8 @@
            (let [{:keys [changes unsupported stale-layouts]}
                  (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
 
-             ;; unlike a merge, which closes the branch, an apply of
-             ;; nothing would only record an apply and close the review
+             ;; the branch stays open, so an apply of nothing would only
+             ;; record an apply and close the review
              (when (and (empty? changes) (empty? unsupported))
                (ex/raise :type :validation
                          :code :nothing-to-merge
@@ -2601,6 +2413,13 @@
                                                  :profile-id profile-id
                                                  :session-id session-id
                                                  :ts ts})
+
+                     ;; the base the rebase pins drops the layers the branch
+                     ;; deleted: keep what the end needs to land their marks
+                     _ (ftask/keep-applied-lost-layers conn {:branch-file-id branch-file-id
+                                                             :merged-data (:data merged)
+                                                             :branch-data branch-data
+                                                             :base-data base-data})
 
                      ;; the base names the fragments the source holds NOW: the
                      ;; write gave every page it changed a new one
@@ -2643,7 +2462,7 @@
                  ;; the review accepted what went in; the branch stays
                  ;; open for the next one. Its threads and tasks stay
                  ;; with it: the branch is still where they are worked
-                 ;; on, so none moves to the source as at a merge. A
+                 ;; on, so none moves to the source as at its end. A
                  ;; session previewing the review sits on the branch
                  ;; file, which hears nothing else when its revn did
                  ;; not move, so it is told on the branch's topic
@@ -3237,8 +3056,9 @@
 ;; Ending a branch is one command, and the branch's state decides what it
 ;; does: with nothing left to apply it ends as a merge ends it, and with
 ;; changes main lacks it is deleted as `delete-file-branch` deletes it.
-;; `merge-file-branch` and `delete-file-branch` stay until the interface
-;; stops calling them.
+;; Apply is the only way into main, so a branch reaches main through
+;; `apply-file-branch` and closes through this command. The interface
+;; still deletes archived and merged branches with `delete-file-branch`.
 
 (def ^:private sql:get-open-branch-tasks
   "SELECT id, title, status, assignee_id
@@ -3287,9 +3107,9 @@
      :open-tasks  (db/exec! conn [sql:get-open-branch-tasks branch-file-id closed])}))
 
 (defn- end-applied-branch
-  "End `branch`, which holds nothing main lacks, as `merge-file-branch`
-  ends a branch after its write: record the merge, move to the source
-  the threads with an open task and those written outside a review,
+  "End `branch`, which holds nothing main lacks, as a merge: record the
+  merge (`kind` \"merge\", after the applies that wrote it), move to the
+  source the threads with an open task and those written outside a review,
   with their tasks, re-parent the child branches to the source, mark the
   branch merged, close its open review as merged, and delete the branch
   file with the team's deletion delay. `actor-id` is who the records
@@ -3349,10 +3169,17 @@
   who the records name: the same person for a user, nobody for the job
   that ends idle branches. With `idle-only` set, as the job sets it, a
   branch with a change main lacks or with an open task is kept and the
-  answer is `{:status :kept}`. The messages of the end are published
-  once the transaction has committed."
+  answer is `{:status :kept}`.
+
+  With `applied-only` set, as the end that follows an apply sets it, a
+  branch with a change main lacks is kept instead of deleted: nothing is
+  written, and the answer `{:status :kept}` names the changes left and
+  the open tasks, as the `:deleted` answer names them. So an edit saved
+  after the user saw a lossless confirmation keeps the branch rather
+  than losing the edit. The messages of the end are published once the
+  transaction has committed, and a kept branch publishes none."
   [{:keys [::mbus/msgbus] :as cfg} branch
-   {:keys [profile-id actor-id session-id notify-assignees idle-only]}]
+   {:keys [profile-id actor-id session-id notify-assignees idle-only applied-only]}]
   (let [messages (volatile! [])]
     (bp/with-policies
       (tx-run-notify!
@@ -3364,6 +3191,11 @@
            (cond
              (and idle-only (or (seq left) (seq open-tasks)))
              {:status :kept}
+
+             (and applied-only (seq left))
+             {:status :kept
+              :changes left
+              :open-tasks open-tasks}
 
              (empty? left)
              (let [moved (end-applied-branch cfg branch
@@ -3397,8 +3229,11 @@
   [:map {:title "end-file-branch"}
    [:branch-id ::sm/uuid]
    ;; tell the assignees of the open tasks a merge-like end moves to the
-   ;; source, by email, as `merge-file-branch` does
-   [:notify-assignees {:optional true} ::sm/boolean]])
+   ;; source, by email, that their tasks moved
+   [:notify-assignees {:optional true} ::sm/boolean]
+   ;; end only a branch main already holds whole: a branch with a change
+   ;; main lacks is kept, not deleted, and the answer names what is left
+   [:applied-only {:optional true} ::sm/boolean]])
 
 (sv/defmethod ::end-file-branch
   "End an open branch, as its state decides (`end-branch`): with nothing
@@ -3408,6 +3243,13 @@
   transaction, under the locks of both files, so an edit saved after the
   user saw the offer turns the end into a delete that names it.
 
+  With `applied-only`, as the interface sends it after an apply, an edit
+  saved after the user saw a lossless confirmation keeps the branch
+  instead of deleting it: nothing is written, and the answer
+  `{:status :kept}` names the changes left and the open tasks. The audit
+  event records the outcome `kept`, as it records the other answers that
+  change nothing (`:unsupported`, a detach with `:changed false`).
+
   Needs edition permissions on the source and on the branch file, the
   first for a merge-like end and the second for a delete."
   {::doc/added "2.16"
@@ -3415,7 +3257,7 @@
    ::sm/params schema:end-file-branch
    ::audit/refusal (refused :end)
    ::climit/id [[:file-branch-integration/global]]}
-  [cfg {:keys [::rpc/profile-id ::rpc/session-id branch-id notify-assignees]}]
+  [cfg {:keys [::rpc/profile-id ::rpc/session-id branch-id notify-assignees applied-only]}]
   (check-branching-enabled!)
   (let [tpoint (ct/tpoint)
         branch (get-open-branch cfg branch-id)]
@@ -3424,6 +3266,7 @@
     (-> (end-branch cfg branch {:profile-id profile-id
                                 :actor-id profile-id
                                 :session-id session-id
-                                :notify-assignees notify-assignees})
+                                :notify-assignees notify-assignees
+                                :applied-only applied-only})
         (audited tpoint :end-branch))))
 

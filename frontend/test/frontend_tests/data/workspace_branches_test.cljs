@@ -10,6 +10,7 @@
    [app.config :as cf]
    [app.main.data.common :as dcm]
    [app.main.data.modal :as modal]
+   [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
@@ -31,27 +32,21 @@
   "Fake `rp/cmd!` that records every call into `calls`. The branch diff
   fetch never answers, so the diff stays loading. An update without
   resolutions answers with one conflict computed at `conflict-revn`; one
-  with resolutions answers nothing, and so does a merge, which never
-  meets conflicts."
+  with resolutions answers nothing."
   [calls conflict-id]
   (mock/stub (fn [cmd params]
                (swap! calls conj [cmd params])
                (cond
-                 (= cmd :get-file-branch-diff)    (rx/subject)
-                 (= cmd :merge-file-branch)       (rx/empty)
-                 (seq (:resolutions params)) (rx/empty)
-                 :else                       (rx/of {:status :conflicts
-                                                     :conflicts [{:id conflict-id}]
-                                                     :source-revn conflict-revn})))))
+                 (= cmd :get-file-branch-diff) (rx/subject)
+                 (seq (:resolutions params))   (rx/empty)
+                 :else                         (rx/of {:status :conflicts
+                                                       :conflicts [{:id conflict-id}]
+                                                       :source-revn conflict-revn})))))
 
 (defn- make-store
   []
   (ptk/store {:state {}
               :on-error (fn [cause] (t/is false (str cause)))}))
-
-(defn- branch-cmd
-  [mode]
-  (if (= mode :update) :update-file-branch-from-source :merge-file-branch))
 
 (defn- open-conflicts!
   "Ask for an update of `branch` from main and let the conflict answer
@@ -72,10 +67,10 @@
     (ptk/emit! store (dwb/update-branch-from-main branch {:resolutions resolutions}))))
 
 (defn- last-params
-  "Params of the last merge or update call recorded in `calls`."
-  [calls mode]
+  "Params of the last update call recorded in `calls`."
+  [calls]
   (->> @calls
-       (filter #(= (branch-cmd mode) (first %)))
+       (filter #(= :update-file-branch-from-source (first %)))
        (last)
        (second)))
 
@@ -92,7 +87,7 @@
             (t/is (= :loading (get-in @store [:workspace-branch-diff :status]))
                   "the diff fetch has not answered")
             (apply-resolutions! store branch)
-            (let [params (last-params calls :update)]
+            (let [params (last-params calls)]
               (t/is (= {conflict-id :source} (:resolutions params)))
               (t/is (= conflict-revn (:expected-source-revn params))
                     "the resolutions carry the revn of the conflict answer"))
@@ -114,7 +109,7 @@
             (ptk/emit! store (dwb/update-branch-diff {:status :loaded
                                                       :diff {:meta {:source-revn 9}}}))
             (apply-resolutions! store branch)
-            (t/is (= 9 (:expected-source-revn (last-params calls :update))))
+            (t/is (= 9 (:expected-source-revn (last-params calls))))
             (rx/dispose! store))
           (done'))
         done))))
@@ -129,38 +124,19 @@
           (let [branch {:id (uuid/next)}
                 store  (make-store)]
             (open-conflicts! store branch)
-            (t/is (not (contains? (last-params calls :update) :expected-source-revn))
+            (t/is (not (contains? (last-params calls) :expected-source-revn))
                   "the first request has neither resolutions nor a diff")
             ;; ask again while the diff is loading, with the conflict
             ;; answer's revn already stored
             (ptk/emit! store (dwb/update-branch-from-main branch))
-            (let [params (last-params calls :update)]
-              (t/is (= 2 (count (filter #(= (branch-cmd :update) (first %)) @calls))))
+            (let [params (last-params calls)]
+              (t/is (= 2 (count (filter #(= :update-file-branch-from-source (first %)) @calls))))
               (t/is (not (contains? params :resolutions)))
               (t/is (not (contains? params :expected-source-revn))
                     "the stored revn only travels with resolutions"))
             (rx/dispose! store))
           (done'))
         done))))
-
-(t/deftest a-merge-of-a-branch-behind-its-source-says-so
-  (t/async done
-    (mock/with-mocks
-      {rp/cmd! (mock/stub (fn [_ _]
-                            (rx/throw (ex-info "behind" {:type :validation
-                                                         :code :branch-behind-source}))))}
-      (fn [done']
-        (let [branch {:id (uuid/next) :branch-file-id (uuid/next)}
-              store  (make-store)]
-          (ptk/emit! store (dwb/merge-branch branch))
-          (t/is (= :warning (get-in @store [:notification :level])))
-          (t/is (= "workspace.branches.merge.behind" (get-in @store [:notification :content]))
-                "the merge names its own refusal, not the apply's")
-          (t/is (nil? (:workspace-branch-conflicts @store))
-                "nothing waits to be resolved: the update from main does that")
-          (rx/dispose! store))
-        (done'))
-      done)))
 
 ;;; --- Selective merge: the per-change selection ---
 
@@ -222,47 +198,21 @@
           (done'))
         done))))
 
-(t/deftest the-selection-travels-with-the-merge-and-update-calls
+(t/deftest the-selection-travels-with-the-update-call
   (t/async done
     (let [calls       (atom [])
           conflict-id (uuid/next)]
       (mock/with-mocks
         {rp/cmd! (cmd-stub calls conflict-id)}
         (fn [done']
-          (doseq [mode [:merge :update]]
-            (t/testing (name mode)
-              (let [branch   {:id (uuid/next)}
-                    store    (make-store)
-                    excluded #{"color//aaaaaaaa/1"}]
-                (reset! calls [])
-                (ptk/emit! store (if (= mode :update)
-                                   (dwb/update-branch-from-main branch {:excluded excluded})
-                                   (dwb/merge-branch branch {:excluded excluded})))
-                (t/is (= excluded (:excluded (last-params calls mode))))
-                (t/testing "an empty selection sends no `:excluded` at all"
-                  (ptk/emit! store (if (= mode :update)
-                                     (dwb/update-branch-from-main branch)
-                                     (dwb/merge-branch branch)))
-                  (t/is (not (contains? (last-params calls mode) :excluded))))
-                (rx/dispose! store))))
-          (done'))
-        done))))
-
-(t/deftest the-comment-travels-with-the-merge
-  (t/async done
-    (let [calls       (atom [])
-          conflict-id (uuid/next)]
-      (mock/with-mocks
-        {rp/cmd! (cmd-stub calls conflict-id)}
-        (fn [done']
-          (let [branch {:id (uuid/next)}
-                store  (make-store)]
-            (ptk/emit! store (dwb/merge-branch branch {:comment "  Ships the header  "}))
-            (t/is (= "Ships the header" (:comment (last-params calls :merge)))
-                  "the comment is trimmed")
-            (t/testing "a blank comment sends no `:comment` at all"
-              (ptk/emit! store (dwb/merge-branch branch {:comment "   "}))
-              (t/is (not (contains? (last-params calls :merge) :comment))))
+          (let [branch   {:id (uuid/next)}
+                store    (make-store)
+                excluded #{"color//aaaaaaaa/1"}]
+            (ptk/emit! store (dwb/update-branch-from-main branch {:excluded excluded}))
+            (t/is (= excluded (:excluded (last-params calls))))
+            (t/testing "an empty selection sends no `:excluded` at all"
+              (ptk/emit! store (dwb/update-branch-from-main branch))
+              (t/is (not (contains? (last-params calls) :excluded))))
             (rx/dispose! store))
           (done'))
         done))))
@@ -500,8 +450,8 @@
   (let [waits     (atom 0)
         branch-id (uuid/next)]
     (await (mock/with-mocks*
-             {dwp/wait-persisted (mock/stub (fn [& _] (swap! waits inc) (rx/of :saved)))
-              rp/cmd!            (mock/stub (fn [_ _] (rx/empty)))}
+             {dwp/wait-persisted-or-error (mock/stub (fn [& _] (swap! waits inc) (rx/of :saved)))
+              rp/cmd!                     (mock/stub (fn [_ _] (rx/empty)))}
              ;; the bottom banner opens the dialog with the branch context;
              ;; the listing only loads with the switcher, so it is absent
              (let [store (make-store-with
@@ -990,4 +940,516 @@
                                       "the end follows the apply"))
                (t/is (= [:apply-file-branch :end-file-branch]
                         (->> @calls (map first) (filter #{:apply-file-branch :end-file-branch}))))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-end-sends-applied-only-when-asked
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (end-stub calls {:status :kept :changes [] :open-tasks []})}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/end-branch applied-branch {:applied-only true}))
+               (await (async/wait-for #(some (fn [[cmd]] (= cmd :end-file-branch)) @calls)
+                                      "the end is asked"))
+               (t/is (= [:end-file-branch {:branch-id applied-branch-id :applied-only true}]
+                        (first (filter #(= :end-file-branch (first %)) @calls))))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-kept-end-stays-on-the-branch-and-says-so
+  (let [calls  (atom [])
+        opened (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd!         (end-stub calls {:status :kept
+                                               :changes [{:id (uuid/next)}]
+                                               :open-tasks []})
+              dwb/open-branch (fn [file-id] (reset! opened file-id) (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/end-branch applied-branch {:applied-only true
+                                                                :land-on applied-main-id}))
+               (await (async/wait-for #(some (comp #{:get-file-branches} first) @calls)
+                                      "the listing is asked again"))
+               ;; once by the listing, once by the context of the open branch
+               (await (async/wait-for #(= 2 (count (filter (comp #{:get-file-branch-info} first) @calls)))
+                                      "the branch context is asked again"))
+               (await (async/settle))
+               (t/is (nil? @opened) "the user stays on the branch")
+               (t/is (= :warning (get-in @store [:notification :level])))
+               (t/is (= "workspace.branches.end.kept" (get-in @store [:notification :content])))
+               (rx/dispose! store))))))
+
+;;; --- Branch commands save the open file first, and run one at a time
+
+(def ^:private saved-stub
+  "Fake `dwp/wait-persisted-or-error` for an open file with nothing left
+  to save."
+  (mock/stub (fn [& _] (rx/of nil))))
+
+(defn- failed-save-stub
+  "Fake `dwp/wait-persisted-or-error` for a save of the open file that
+  fails with `cause`."
+  [cause]
+  (mock/stub (fn [& _] (rx/throw cause))))
+
+(defn- save-failure
+  []
+  (ex-info "x" {:type :persistence :code :save-failed}))
+
+(defn- logged-save-stub
+  "Fake `dwp/wait-persisted-or-error` that logs `:wait` into `log`."
+  [log]
+  (mock/stub (fn [& _] (swap! log conj :wait) (rx/of nil))))
+
+(defn- logged-cmd-stub
+  "Fake `rp/cmd!` that logs each command into `log` and answers nothing."
+  [log]
+  (mock/stub (fn [cmd _] (swap! log conj cmd) (rx/empty))))
+
+(defn- recording-cmd-stub
+  "Fake `rp/cmd!` that records every call into `calls` and answers
+  nothing."
+  [calls]
+  (mock/stub (fn [cmd params] (swap! calls conj [cmd params]) (rx/empty))))
+
+(defn- pending-stub
+  "Fake `rp/cmd!` that records every call into `calls` and answers each
+  with a subject of its own, kept in `answers` for the test to settle."
+  [calls answers]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (let [answer (rx/subject)]
+                 (swap! answers conj answer)
+                 answer))))
+
+(defn- count-calls
+  [calls cmd]
+  (count (filter #(= cmd (first %)) @calls)))
+
+(defn- record-notifications
+  "Records the content of every notification shown on `store`. Answers
+  the subscription and the atom."
+  [store]
+  (let [shown (atom [])
+        sub   (->> (ptk/input-stream store)
+                   (rx/filter (ptk/type? ::ntf/show))
+                   (rx/subs! (fn [_] (swap! shown conj (get-in @store [:notification :content])))))]
+    [sub shown]))
+
+(t/deftest ^:async an-apply-saves-the-open-file-first
+  (let [log (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (logged-save-stub log)
+              rp/cmd!                     (logged-cmd-stub log)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+               (await (async/wait-for #(some #{:apply-file-branch} @log) "the apply is asked"))
+               (t/is (= [:wait :apply-file-branch] @log))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-saves-the-open-file-first
+  (let [log (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (logged-save-stub log)
+              rp/cmd!                     (logged-cmd-stub log)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(some #{:update-file-branch-from-source} @log)
+                                      "the update is asked"))
+               (t/is (= [:wait :update-file-branch-from-source] @log))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-end-saves-the-open-file-first
+  (let [log (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (logged-save-stub log)
+              rp/cmd!                     (logged-cmd-stub log)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/end-branch applied-branch))
+               (await (async/wait-for #(some #{:end-file-branch} @log) "the end is asked"))
+               (t/is (= [:wait :end-file-branch] @log))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-apply-whose-save-fails-is-not-sent
+  (let [calls (atom [])
+        error (atom nil)
+        cause (save-failure)]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (failed-save-stub cause)
+              rp/cmd!                     (recording-cmd-stub calls)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:on-error #(reset! error %)}))
+               (await (async/wait-for-store store #(some? (:notification @store)) "the failure shows"))
+               (t/is (empty? @calls) "nothing is sent")
+               (t/is (= cause @error) "the dialog learns why")
+               (t/is (nil? (:workspace-branch-integration @store)) "a second press goes through")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-whose-save-fails-is-not-sent
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (failed-save-stub (save-failure))
+              rp/cmd!                     (recording-cmd-stub calls)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for-store store #(some? (:notification @store)) "the failure shows"))
+               (t/is (empty? @calls) "nothing is sent")
+               (t/is (nil? (:workspace-branch-integration @store)) "a second press goes through")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-branch-whose-save-fails-is-not-created
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (failed-save-stub (save-failure))
+              rp/cmd!                     (recording-cmd-stub calls)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/create-branch "feature-login" nil))
+               (await (async/wait-for-store store #(some? (:notification @store)) "the failure shows"))
+               (t/is (empty? @calls) "nothing is sent")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-end-whose-save-fails-is-not-sent
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error (failed-save-stub (save-failure))
+              rp/cmd!                     (recording-cmd-stub calls)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/end-branch applied-branch))
+               (await (async/wait-for-store store #(some? (:notification @store)) "the failure shows"))
+               (t/is (empty? @calls) "nothing is sent")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-second-update-in-flight-is-not-sent
+  (let [calls   (atom [])
+        answers (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error saved-stub
+              rp/cmd!                     (pending-stub calls answers)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/settle))
+               (t/is (= 1 (count-calls calls :update-file-branch-from-source)))
+               (t/is (= {:branch-id applied-branch-id :op :update}
+                        (:workspace-branch-integration @store)))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-second-apply-in-flight-is-not-sent
+  (let [calls   (atom [])
+        answers (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error saved-stub
+              rp/cmd!                     (pending-stub calls answers)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+               (await (async/settle))
+               (t/is (= 1 (count-calls calls :apply-file-branch)))
+               (t/is (= {:branch-id applied-branch-id :op :apply}
+                        (:workspace-branch-integration @store)))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-integration-runs-again-once-answered
+  (let [calls   (atom [])
+        answers (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error saved-stub
+              rp/cmd!                     (pending-stub calls answers)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (t/is (= 1 (count-calls calls :update-file-branch-from-source))
+                     "the second press is dropped while the first is in flight")
+               (let [answer (first @answers)]
+                 (rx/push! answer {:status :unsupported})
+                 (rx/end! answer))
+               (await (async/wait-for-store store #(nil? (:workspace-branch-integration @store))
+                                            "the update is over"))
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/settle))
+               (t/is (= 2 (count-calls calls :update-file-branch-from-source))
+                     "a press after the answer is sent")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-integration-runs-again-once-refused
+  (let [calls   (atom [])
+        answers (atom [])]
+    (await (mock/with-mocks*
+             {dwp/wait-persisted-or-error saved-stub
+              rp/cmd!                     (pending-stub calls answers)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+               (t/is (= 1 (count-calls calls :apply-file-branch))
+                     "the second press is dropped while the first is in flight")
+               (rx/error! (first @answers) (ex-info "behind" {:type :validation
+                                                              :code :branch-behind-source}))
+               (await (async/wait-for-store store #(nil? (:workspace-branch-integration @store))
+                                            "the apply is over"))
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+               (await (async/settle))
+               (t/is (= 2 (count-calls calls :apply-file-branch))
+                     "a press after the refusal is sent")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-of-a-branch-that-is-not-open-does-not-reload
+  (let [calls   (atom [])
+        reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd params]
+                                   (swap! calls conj [cmd params])
+                                   (case cmd
+                                     :update-file-branch-from-source (rx/of {:status :updated})
+                                     :get-file-branch-info           (rx/of nil)
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(some (comp #{:get-file-branches} first) @calls)
+                                      "the listing is asked again"))
+               (await (async/settle))
+               (t/is (= 0 @reloads) "the open file did not change")
+               (t/is (= "workspace.branches.update.success"
+                        (get-in @store [:notification :content])))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-outside-a-comparison-sends-no-diff-revn
+  (let [calls   (atom [])
+        diff-st {:branch-id applied-branch-id
+                 :status :loaded
+                 :direction :source->branch
+                 :diff {:meta {:source-revn 5}}}]
+    (await (mock/with-mocks*
+             {rp/cmd! (recording-cmd-stub calls)}
+             (let [store (make-store-with (assoc main-without-branches :workspace-branch-diff diff-st))]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(seq @calls) "the update is asked"))
+               (t/is (= [[:update-file-branch-from-source {:branch-id applied-branch-id}]] @calls)
+                     "a diff left loaded is not what the user looks at")
+               (rx/dispose! store))
+             (t/testing "the comparison of the branch sends the revn of the diff it shows"
+               (reset! calls [])
+               (let [store (make-store-with (assoc main-without-branches
+                                                   :workspace-branch-diff diff-st
+                                                   :workspace-compare {:branch applied-branch
+                                                                       :phase :compare}))]
+                 (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+                 (await (async/wait-for #(seq @calls) "the update is asked"))
+                 (t/is (= 5 (:expected-source-revn (last-params calls))))
+                 (rx/dispose! store)))))))
+
+(defn- apply-and-end-stub
+  "Fake `rp/cmd!` for an apply that went in and moved the open branch,
+  followed by an end answered by `end-answer`, an observable. Every call
+  is recorded into `calls`."
+  [calls end-answer]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (case cmd
+                 :apply-file-branch    (rx/of {:status :applied
+                                               :source-file-id applied-main-id
+                                               :branch-revn 4})
+                 :end-file-branch      end-answer
+                 :get-file-branch-info (rx/of {:id applied-branch-id :ahead 0 :behind 0})
+                 (rx/empty)))))
+
+(t/deftest ^:async an-apply-whose-end-keeps-the-branch-still-shows-the-apply
+  (let [calls   (atom [])
+        reloads (atom 0)
+        opened  (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd!                   (apply-and-end-stub calls (rx/of {:status :kept
+                                                                          :changes [{:id (uuid/next)}]
+                                                                          :open-tasks []}))
+              dom/reload-current-window (reload-stub reloads)
+              dwb/open-branch           (fn [file-id] (reset! opened file-id) (ptk/data-event ::opened))}
+             (let [store       (make-store-with (on-the-applied-branch 3))
+                   [sub shown] (record-notifications store)]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:end true}))
+               (await (async/wait-for #(pos? @reloads)
+                                      "the branch the apply moved reloads"))
+               (t/is (nil? @opened) "the user stays on the branch")
+               (t/is (= ["workspace.branches.apply.success" "workspace.branches.end.kept"] @shown)
+                     "the apply is reported before the end that did not happen")
+               (rx/dispose! sub)
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-apply-whose-end-is-refused-still-shows-the-apply
+  (let [calls   (atom [])
+        reloads (atom 0)
+        opened  (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd!                   (apply-and-end-stub calls (rx/throw (ex-info "stale" {:type :validation
+                                                                                              :code :branch-merged})))
+              dom/reload-current-window (reload-stub reloads)
+              dwb/open-branch           (fn [file-id] (reset! opened file-id) (ptk/data-event ::opened))}
+             (let [store       (make-store-with (on-the-applied-branch 3))
+                   [sub shown] (record-notifications store)]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:end true}))
+               (await (async/wait-for #(pos? @reloads)
+                                      "the branch the apply moved reloads"))
+               (t/is (nil? @opened) "the user stays on the branch")
+               (t/is (= ["workspace.branches.apply.success" "workspace.branches.limits.refuse-stale"] @shown)
+                     "the apply is reported before the refusal of the end")
+               (rx/dispose! sub)
+               (rx/dispose! store))))))
+
+;;; --- Branch context: the banner survives a network error
+
+(def ^:private context-row
+  {:id applied-branch-id :source-file-id applied-main-id :behind 0 :ahead 1})
+
+(def ^:private on-a-loaded-branch
+  {:current-file-id applied-branch-file-id
+   :workspace-branch-context {:file-id applied-branch-file-id
+                              :loaded? true
+                              :info context-row}})
+
+(defn- context-stub
+  "Fake `rp/cmd!` whose n-th branch info call answers the n-th
+  observable of `answers`; any other command answers nothing. Every call
+  is recorded into `calls`."
+  [calls answers]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (if (= cmd :get-file-branch-info)
+                 (nth answers (dec (count-calls calls :get-file-branch-info)))
+                 (rx/empty)))))
+
+(defn- context-info
+  [store]
+  (get-in @store [:workspace-branch-context :info]))
+
+(t/deftest ^:async a-failed-context-fetch-does-not-mark-the-file-as-not-a-branch
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (context-stub calls [(rx/throw (ex-info "network" {}))
+                                           (rx/of context-row)])}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for-store store #(some? (:workspace-branch-context @store))
+                                            "the failure lands"))
+               (t/is (= {:file-id applied-branch-file-id :loaded? false}
+                        (:workspace-branch-context @store))
+                     "the file is not cached as not a branch")
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for-store store #(some? (context-info store))
+                                            "the next fetch lands"))
+               (t/is (= 2 (count-calls calls :get-file-branch-info)))
+               (t/is (= context-row (context-info store)))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-failed-refetch-keeps-the-branch-context
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (context-stub calls [(rx/throw (ex-info "network" {}))])}
+             (let [store (make-store-with on-a-loaded-branch)]
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for #(= 1 (count-calls calls :get-file-branch-info))
+                                      "the context is asked again"))
+               (await (async/settle))
+               (t/is (= (:workspace-branch-context on-a-loaded-branch)
+                        (:workspace-branch-context @store))
+                     "the banner stays as it was")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async the-first-sight-of-a-behind-branch-does-not-toast
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (context-stub calls [(rx/of (assoc context-row :behind 3))])}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for-store store #(some? (context-info store))
+                                            "the context lands"))
+               (await (async/settle))
+               (t/is (= 3 (:behind (context-info store))))
+               (t/is (nil? (:notification @store)) "the first fetch only sets the baseline")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-growing-behind-count-toasts-once
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (context-stub calls [(rx/of (assoc context-row :behind 1))
+                                           (rx/of (assoc context-row :behind 2))
+                                           (rx/of (assoc context-row :behind 2))])}
+             (let [store       (make-store-with {:current-file-id applied-branch-file-id})
+                   [sub shown] (record-notifications store)]
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for-store store #(= 1 (:behind (context-info store)))
+                                            "the baseline lands"))
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for-store store #(= 2 (:behind (context-info store)))
+                                            "main advanced"))
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (await (async/wait-for #(= 3 (count-calls calls :get-file-branch-info))
+                                      "the context is asked a third time"))
+               (await (async/settle))
+               (t/is (= ["workspace.branches.main-advanced"] @shown)
+                     "only the growth from 1 to 2 is told")
+               (rx/dispose! sub)
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-superseded-context-answer-is-dropped
+  (let [calls   (atom [])
+        answers (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (pending-stub calls answers)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (ptk/emit! store (dwb/fetch-branch-context))
+               (let [[late fresh] @answers]
+                 (rx/push! late (assoc context-row :behind 5))
+                 (rx/end! late)
+                 (await (async/settle))
+                 (t/is (nil? (:workspace-branch-context @store))
+                       "the answer of the first fetch never lands")
+                 (rx/push! fresh context-row)
+                 (rx/end! fresh)
+                 (await (async/wait-for-store store #(some? (context-info store))
+                                              "the answer of the last fetch lands"))
+                 (t/is (= context-row (context-info store))))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async deleting-the-open-branch-without-a-file-lands-on-its-source
+  (let [calls  (atom [])
+        opened (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd!         (mock/stub (fn [cmd params]
+                                           (swap! calls conj [cmd params])
+                                           (if (= cmd :delete-file-branch)
+                                             (rx/of nil)
+                                             (rx/empty))))
+              dwb/open-branch (fn [file-id] (reset! opened file-id) (ptk/data-event ::opened))}
+             (let [store (make-store-with on-a-loaded-branch)]
+               (t/testing "deleting another branch stays where the user is"
+                 (ptk/emit! store (dwb/delete-branch (uuid/next)))
+                 (await (async/wait-for #(= 1 (count-calls calls :delete-file-branch))
+                                        "the other branch is deleted"))
+                 (await (async/settle))
+                 (t/is (nil? @opened)))
+               (ptk/emit! store (dwb/delete-branch applied-branch-id))
+               (await (async/wait-for #(some? @opened) "the user lands on main"))
+               (t/is (= applied-main-id @opened))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-late-branch-list-of-another-file-is-dropped
+  (let [calls   (atom [])
+        answers (atom [])
+        file-a  (uuid/next)
+        file-b  (uuid/next)
+        rows-b  [{:id (uuid/next) :name "feature-b"}]]
+    (await (mock/with-mocks*
+             {rp/cmd! (pending-stub calls answers)}
+             (let [store (make-store-with {})]
+               ;; two cards: the second popover opens before the first list answers
+               (ptk/emit! store (dwb/load-file-branches file-a))
+               (ptk/emit! store (dwb/load-file-branches file-b))
+               (let [[late fresh] @answers]
+                 (rx/push! late [{:id (uuid/next) :name "feature-a"}])
+                 (rx/end! late)
+                 (await (async/settle))
+                 (t/is (= {:file-id file-b :data []} (:dashboard-branches @store))
+                       "the list of the first card does not land on the second")
+                 (rx/push! fresh rows-b)
+                 (rx/end! fresh)
+                 (await (async/wait-for-store store #(seq (get-in @store [:dashboard-branches :data]))
+                                              "the list of the second card lands"))
+                 (t/is (= {:file-id file-b :data rows-b} (:dashboard-branches @store))))
                (rx/dispose! store))))))

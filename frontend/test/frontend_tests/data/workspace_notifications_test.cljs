@@ -22,6 +22,7 @@
    [app.main.data.workspace.layout :as dwly]
    [app.main.data.workspace.notifications :as dwntf]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.util.i18n :as i18n]
    [app.util.mouse :as mse]
    [app.util.websocket :as websocket]
@@ -177,6 +178,45 @@
                                                :file-id file-id
                                                :session-id (uuid/next)
                                                :vern 2}))]
+    (t/is (empty? events))))
+
+(defn- deleted-events
+  "Events the watch of `handle-file-deleted` emits for `msg` on `state`. A
+  watch that returns nothing counts as no events."
+  [state msg]
+  (let [events (atom [])]
+    (-> (async/observe (or (ptk/watch (dwntf/handle-file-deleted msg) state nil)
+                           (rx/empty))
+                       :on-next #(swap! events conj %))
+        (.then (fn [_] @events)))))
+
+;; Scenario: the open file is deleted, by this session or by another one.
+;; Proves: the session leaves for the recent files of the file's team.
+(t/deftest ^:async a-deletion-of-the-open-file-sends-the-session-to-the-dashboard
+  (let [file-id    (uuid/next)
+        team-id    (uuid/next)
+        session-id (uuid/next)
+        state      {:current-file-id file-id
+                    :current-team-id team-id
+                    :session-id session-id}
+        events     (await (deleted-events state {:type :file-deleted
+                                                 :file-id file-id
+                                                 :session-id session-id}))
+        nav        (some-> (first (filter #(= ::rt/navigate (ptk/type %)) events))
+                           (deref))]
+    (t/is (= 1 (count events)))
+    (t/is (= :dashboard-recent (:id nav)))
+    (t/is (= {:team-id team-id} (:params nav)))))
+
+;; Scenario: a file other than the open one is deleted. Proves: the session
+;; stays where it is.
+(t/deftest ^:async a-deletion-of-another-file-leaves-the-session-in-place
+  (let [state  {:current-file-id (uuid/next)
+                :current-team-id (uuid/next)
+                :session-id (uuid/next)}
+        events (await (deleted-events state {:type :file-deleted
+                                             :file-id (uuid/next)
+                                             :session-id (uuid/next)}))]
     (t/is (empty? events))))
 
 (defn- ^:async subscription-messages

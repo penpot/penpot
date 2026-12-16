@@ -391,20 +391,14 @@
          (rx/empty))))))
 
 (defn handle-file-deleted
-  [{:keys [file-id session-id] :as msg}]
+  [{:keys [file-id] :as msg}]
   (ptk/reify ::handle-file-deleted
     ptk/WatchEvent
     (watch [_ state _]
       (let [curr-file-id (:current-file-id state)
             team-id      (:current-team-id state)]
-        ;; If the deleted file is the currently open one, evict to the
-        ;; dashboard — EXCEPT when this session originated the deletion
-        ;; (merging a branch deletes the open branch file and the merge
-        ;; flow itself navigates to main; racing it here would land the
-        ;; user on the dashboard instead).
-        (when (and (= file-id curr-file-id)
-                   (or (nil? session-id)
-                       (not= session-id (:session-id state))))
+        ;; If the deleted file is the currently open one
+        (when (= file-id curr-file-id)
           (rx/of
            (rt/nav :dashboard-recent {:team-id team-id})))))))
 
@@ -457,8 +451,8 @@
           (rx/empty))))))
 
 (defn handle-file-merged
-  "Another session integrated changes into this file: a merge of a branch
-  into main (sent on main's topic) or an update of a branch from main
+  "Another session integrated changes into this file: an apply of a branch
+  to main (sent on main's topic) or an update of a branch from main
   (sent on the branch file's topic). Reload the current file so the
   integrated changes appear for everyone with that file open. The
   websocket drops the message for the session that made the change."

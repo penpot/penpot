@@ -720,6 +720,29 @@
   [data]
   (management-command! (with-multipart data)))
 
+(defn apply-and-end-branch
+  "Take a branch into main and close it, as the interface does now that
+  Apply is the only way into main: `apply-file-branch` with `params`,
+  then, once the apply went in, `end-file-branch` with `:applied-only`,
+  which ends the branch as a merge. `params` are those of `command!`
+  without `::type`, and each command reads the keys it knows: the apply
+  `:excluded`, `:expected-source-revn` and `:comment`, the end
+  `:notify-assignees`.
+
+  Returns the apply's result when the apply did not go in. Otherwise it
+  returns the end's result, its answer over the apply's: `:status` and
+  `:moved-task-ids` come from the end, `:revn`, `:repaired` and
+  `:stale-layouts` from the apply."
+  [params]
+  (let [applied (command! (assoc params ::type :apply-file-branch))]
+    (if (= :applied (-> applied :result :status))
+      (let [ended (command! (assoc params
+                                   ::type :end-file-branch
+                                   :applied-only true))]
+        (cond-> ended
+          (some? (:result ended)) (update :result #(merge (:result applied) %))))
+      applied)))
+
 (defn run-task!
   "Execute a job handler directly (in-process, no row): the handler gets a
   nil context, because there is no job to describe."
