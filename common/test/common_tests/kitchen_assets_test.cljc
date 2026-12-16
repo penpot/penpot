@@ -145,3 +145,88 @@
 (t/deftest the-sync-takes-the-asset-types
   (t/is (= #{:colors :exp.notes/styles}
            (assets/extend-asset-type-keys #{:colors} asset-types))))
+
+;; ---- Uses in page data
+
+(def ^:private page-asset-types
+  "An asset type whose uses live in a page attribute, `:exp.notes/uses`:
+  use id to `{:style {:id :file-id} :shape-id}`. Its sync names the page
+  after the style, with a core change, so the test can apply it."
+  {:exp.notes/styles
+   {:schema :any
+    :change-types #{:exp.notes/set-style}
+    :page-refs
+    {:uses   (fn [page]
+               (for [{:keys [style shape-id]} (vals (:exp.notes/uses page))]
+                 {:asset-id (:id style) :file-id (:file-id style) :shape-id shape-id}))
+     :sync   (fn [changes page library-data asset-id]
+               (reduce (fn [changes {:keys [style]}]
+                         (let [asset (get-in library-data [:exp.notes/styles (:id style)])]
+                           (if (and (some? asset)
+                                    (= (:file-id style) (:id library-data))
+                                    (or (nil? asset-id) (= asset-id (:id style))))
+                             (pcb/mod-page changes page {:name (:name asset)})
+                             changes)))
+                       changes
+                       (vals (:exp.notes/uses page))))
+     :relink (fn [page library-id file-id asset-ids]
+               (update page :exp.notes/uses update-vals
+                       (fn [use]
+                         (if (and (= library-id (get-in use [:style :file-id]))
+                                  (contains? asset-ids (get-in use [:style :id])))
+                           (assoc-in use [:style :file-id] file-id)
+                           use))))
+     :detach (fn [page file-id]
+               (update page :exp.notes/uses
+                       (fn [uses]
+                         (into {} (remove #(not= file-id (get-in (val %) [:style :file-id]))) uses))))}}})
+
+(defn- setup-page-uses
+  []
+  (let [{:keys [library file]} (setup)
+        page-id (thf/current-page-id file)
+        file    (assoc-in file [:data :pages-index page-id :exp.notes/uses]
+                          {(thi/new-id! :use) {:style {:id (thi/id :style) :file-id (:id library)}
+                                               :shape-id (thi/id :rect)}})]
+    {:library library :file file :page-id page-id}))
+
+(defn- get-uses
+  [file page-id]
+  (get-in file [:data :pages-index page-id :exp.notes/uses]))
+
+(t/deftest a-page-use-makes-the-file-need-sync
+  (let [{:keys [library file page-id]} (setup-page-uses)
+        changed (assets/extend-used-assets-changed-since (constantly []) page-asset-types)]
+    (t/is (= [{:shape-id (thi/id :rect)
+               :asset-id (thi/id :style)
+               :asset-type :exp.notes/styles
+               :container-id page-id}]
+             (changed (:data file) library (ct/inst "2026-01-01T00:00:00Z"))))
+    (t/is (empty? (changed (:data file) library (ct/inst "2026-03-01T00:00:00Z"))))))
+
+(t/deftest sync-runs-the-page-sync-and-undoes-it
+  (let [{:keys [library file page-id]} (setup-page-uses)
+        sync      (asset-sync/extend-sync-file-changes cll/generate-sync-file-changes page-asset-types)
+        libraries {(:id file) file (:id library) library}
+        changes   (sync (pcb/empty-changes) nil nil (:id file) nil (:id library) libraries (:id file))
+        synced    (thf/apply-changes file changes)]
+    (t/is (= "Styled" (get-in synced [:data :pages-index page-id :name])))
+    (t/is (= (get-in file [:data :pages-index page-id :name])
+             (get-in (thf/apply-undo-changes synced changes) [:data :pages-index page-id :name])))
+    (t/is (= 1 (count (:redo-changes (sync (pcb/empty-changes) nil nil (:id file) nil (:id library)
+                                           libraries (:id file) true)))))))
+
+(t/deftest absorb-relinks-page-uses
+  (let [{:keys [library file page-id]} (setup-page-uses)
+        absorb (assets/extend-absorb-assets ctf/absorb-assets page-asset-types)
+        data   (absorb (:data file) (:data library))]
+    (t/is (= (get-in library [:data :exp.notes/styles (thi/id :style)])
+             (get-in data [:exp.notes/styles (thi/id :style)])))
+    (t/is (= [(:id file)]
+             (map #(get-in % [:style :file-id]) (vals (get-uses {:data data} page-id)))))))
+
+(t/deftest detach-drops-page-uses-of-other-files
+  (let [{:keys [file page-id]} (setup-page-uses)
+        detach (assets/extend-detach-external-references ctf/detach-external-references page-asset-types)]
+    (t/is (seq (get-uses file page-id)))
+    (t/is (empty? (get-uses (detach file (:id file)) page-id)))))

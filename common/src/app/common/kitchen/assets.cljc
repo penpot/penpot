@@ -39,18 +39,44 @@
   [date]
   (if (number? date) date (inst-ms date)))
 
-(defn get-used-assets
-  "Returns `[shape key asset]` for each shape of the file data `data`
-  that uses an asset of `library-data` of one of `asset-types`."
+(defn- get-shape-uses
   [data library-data asset-types]
   (for [container  (get-containers data)
         shape      (vals (:objects container))
         [key spec] asset-types
+        :when (some? (:ref spec))
         :let [{:keys [id file-id]} (get shape (:ref spec))
               asset (when (= file-id (:id library-data))
                       (get-in library-data [key id]))]
         :when (some? asset)]
     [container shape key asset]))
+
+(defn- get-page-uses
+  [data library-data asset-types]
+  (for [page       (vals (:pages-index data))
+        [key spec] asset-types
+        :let [uses (get-in spec [:page-refs :uses])]
+        :when (some? uses)
+        {:keys [asset-id file-id shape-id]} (uses page)
+        :let [asset (when (= file-id (:id library-data))
+                      (get-in library-data [key asset-id]))]
+        :when (some? asset)]
+    [page {:id shape-id} key asset]))
+
+(defn get-used-assets
+  "Returns `[container shape key asset]` for each use, in the file data
+  `data`, of an asset of `library-data` of one of `asset-types`: by a
+  shape's `:ref` attribute, or listed by the asset type's
+  `[:page-refs :uses]` for a page, where the container is the page and
+  the shape only has the `:id` the use gives."
+  [data library-data asset-types]
+  (concat (get-shape-uses data library-data asset-types)
+          (get-page-uses data library-data asset-types)))
+
+(defn- update-pages
+  "Returns the file data `data` with `f` applied to each of its pages."
+  [data f]
+  (d/update-when data :pages-index d/update-vals f))
 
 (defn extend-used-assets-changed-since
   "Extends `app.common.types.file/used-assets-changed-since`: adds the
@@ -81,15 +107,27 @@
                                (assoc-in data [key (:id asset)] asset))
                              file-data
                              used)
-           refs      (into #{} (map (fn [[_ _ key]] (get-in asset-types [key :ref]))) used)]
-       (update-shapes absorbed
-                      (fn [shape]
-                        (reduce (fn [shape ref]
-                                  (if (= (:id library-data) (get-in shape [ref :file-id]))
-                                    (assoc-in shape [ref :file-id] (:id file-data))
-                                    shape))
-                                shape
-                                refs)))))))
+           refs      (into #{} (keep (fn [[_ _ key]] (get-in asset-types [key :ref]))) used)
+           relinks   (for [[key ids] (update-vals (group-by #(nth % 2) used)
+                                                  #(into #{} (map (comp :id last)) %))
+                           :let [relink (get-in asset-types [key :page-refs :relink])]
+                           :when (some? relink)]
+                       [relink ids])]
+       (-> absorbed
+           (update-shapes
+            (fn [shape]
+              (reduce (fn [shape ref]
+                        (if (= (:id library-data) (get-in shape [ref :file-id]))
+                          (assoc-in shape [ref :file-id] (:id file-data))
+                          shape))
+                      shape
+                      refs)))
+           (update-pages
+            (fn [page]
+              (reduce (fn [page [relink ids]]
+                        (relink page (:id library-data) (:id file-data) ids))
+                      page
+                      relinks))))))))
 
 (defn extend-detach-external-references
   "Extends `app.common.types.file/detach-external-references`: drops the
@@ -98,17 +136,24 @@
   ([core]
    (extend-detach-external-references core (open/get-asset-types)))
   ([core asset-types]
-   (let [refs (into #{} (map :ref) (vals asset-types))]
+   (let [refs    (into #{} (keep :ref) (vals asset-types))
+         detachs (into [] (keep #(get-in % [:page-refs :detach])) (vals asset-types))]
      (fn [file file-id]
-       (update (core file file-id) :data update-shapes
-               (fn [shape]
-                 (reduce (fn [shape ref]
-                           (let [file-ref (get-in shape [ref :file-id])]
-                             (if (and (some? file-ref) (not= file-id file-ref))
-                               (dissoc shape ref)
-                               shape)))
-                         shape
-                         refs)))))))
+       (update (core file file-id) :data
+               (fn [data]
+                 (-> data
+                     (update-shapes
+                      (fn [shape]
+                        (reduce (fn [shape ref]
+                                  (let [file-ref (get-in shape [ref :file-id])]
+                                    (if (and (some? file-ref) (not= file-id file-ref))
+                                      (dissoc shape ref)
+                                      shape)))
+                                shape
+                                refs)))
+                     (update-pages
+                      (fn [page]
+                        (reduce (fn [page detach] (detach page file-id)) page detachs))))))))))
 
 (defn extend-library-change
   "Extends the backend's check of the changes a library's users hear

@@ -60,6 +60,22 @@
   file data attribute. Core's binfile import already gives a `:file-id`
   the new id of its file.
 
+  An asset type whose uses live in page data, not in shapes, declares
+  `:page-refs` instead of, or besides, `:ref` and `:sync`. Kitchen calls
+  each function once per page:
+
+      {:uses   (fn [page] [{:asset-id :file-id :shape-id} ...])
+       :sync   (fn [changes page library-data asset-id] changes)
+       :relink (fn [page library-id file-id asset-ids] page)
+       :detach (fn [page file-id] page)}
+
+  `:uses` lists the page's references, which tell a file it needs to
+  sync; `:sync` adds the experiment's own changes that sync the page
+  with the library's assets (all of them, or only `asset-id` when it
+  is given); `:relink` points the uses of `asset-ids` of the library at
+  the file that absorbed them; `:detach` drops the references to files
+  other than `file-id`.
+
   A fill attribute lives in a fill map, next to its color, gradient or
   image. Core's fill schema accepts it, and a fill edit that replaces
   the fill, such as a new color, keeps it. A boolean fill attribute the
@@ -154,7 +170,7 @@
 
 (defn get-asset-types
   "Returns the asset types experiments add: the file data attribute that
-  holds them to `{:schema :ref :sync :change-types}`."
+  holds them to `{:schema :ref :sync :page-refs :change-types}`."
   ([] (get-asset-types (get-contributions)))
   ([contributions] (get-section contributions :asset-types)))
 

@@ -37,6 +37,15 @@
                    (pcb/with-objects objects))
                used)))))
 
+(defn- sync-page
+  "Adds to `changes` the sync, by the asset type's own
+  `[:page-refs :sync]`, of the page's uses of assets of
+  `library-data`, or only of `asset-id` when given."
+  [changes page {:keys [page-refs]} asset-id library-data]
+  (if-let [sync (:sync page-refs)]
+    (sync changes page library-data asset-id)
+    changes))
+
 (defn extend-sync-file-changes
   "Extends `generate-sync-file-changes`: after core's assets, syncs the
   shapes of the file that use experiment assets of the library. An
@@ -53,13 +62,22 @@
             library-data (get-in libraries [library-id :data])
             containers   (->> (get-in libraries [file-id :data])
                               (ctf/object-containers-seq))
+            pages        (vals (get-in libraries [file-id :data :pages-index]))
             done?        #(and early-return? (seq (:redo-changes %)))]
         (reduce (fn [changes [key spec]]
                   (if (or (done? changes)
                           (not (or (nil? asset-type) (= asset-type key))))
                     changes
-                    (reduce #(sync-container %1 %2 key spec asset-id library-data)
-                            changes
-                            containers)))
+                    (let [changes (if (:ref spec)
+                                    (reduce #(sync-container %1 %2 key spec asset-id library-data)
+                                            changes
+                                            containers)
+                                    changes)]
+                      (reduce (fn [changes page]
+                                (if (done? changes)
+                                  changes
+                                  (sync-page changes page spec asset-id library-data)))
+                              changes
+                              pages))))
                 changes
                 asset-types))))))
