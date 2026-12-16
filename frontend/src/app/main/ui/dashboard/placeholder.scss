@@ -111,6 +111,13 @@
   margin-top: deprecated.$s-12;
 }
 
+// The tooltip wraps a card: it fills the grid cell so the card keeps its
+// size.
+.empty-project-container .empty-project-card-tooltip {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
 .empty-project-card {
   @include t.use-typography("body-small");
 

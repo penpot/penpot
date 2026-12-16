@@ -1539,9 +1539,9 @@
          [:li {:on-click on-delete
                :class (stl/css :webhook-dropdown-item)} (tr "labels.delete")]]]]
 
-      [:span {:title (tr "dashboard.webhooks.cant-edit")
-              :class (stl/css :menu-disabled)}
-       [:> icon* {:icon-id i/menu}]])))
+      [:> tooltip* {:content (tr "dashboard.webhooks.cant-edit")}
+       [:span {:class (stl/css :menu-disabled)}
+        [:> icon* {:icon-id i/menu}]]])))
 
 (mf/defc webhook-item*
   {::mf/wrap [mf/memo]
@@ -1594,13 +1594,13 @@
                     (dm/str " " (tr "errors.webhooks.unexpected")))))]
 
     [:div {:class (stl/css :table-row :webhook-row)}
-     [:div {:class (stl/css :table-field :last-delivery)
-            :title last-delivery-text}
-      (if (nil? error-code)
-        [:> icon* {:icon-id i/msg-success
-                   :class (stl/css :success-icon)}]
-        [:> icon* {:icon-id i/msg-warning
-                   :class (stl/css :warning-icon)}])]
+     [:div {:class (stl/css :table-field :last-delivery)}
+      [:> tooltip* {:content last-delivery-text}
+       (if (nil? error-code)
+         [:> icon* {:icon-id i/msg-success
+                    :class (stl/css :success-icon)}]
+         [:> icon* {:icon-id i/msg-warning
+                    :class (stl/css :warning-icon)}])]]
      [:div {:class (stl/css :table-field :uri)}
       [:div (dm/str (:uri webhook))]]
      [:div {:class (stl/css :table-field :active)}
