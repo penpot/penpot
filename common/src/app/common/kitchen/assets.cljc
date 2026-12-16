@@ -157,11 +157,17 @@
 
 (defn extend-library-change
   "Extends the backend's check of the changes a library's users hear
-  about: the experiments' changes to their assets count too."
+  about: the experiments' changes to their assets count too, and so do
+  their change types declared with `:library-change true`."
   ([core]
-   (extend-library-change core (open/get-asset-types)))
+   (extend-library-change core (open/get-asset-types) (open/get-change-types)))
   ([core asset-types]
-   (let [types (into #{} (mapcat :change-types) (vals asset-types))]
+   (extend-library-change core asset-types {}))
+  ([core asset-types change-types]
+   (let [types (into (into #{} (mapcat :change-types) (vals asset-types))
+                     (keep (fn [[type {:keys [library-change]}]]
+                             (when (true? library-change) type)))
+                     change-types)]
      (fn [change]
        (or (core change)
            (contains? types (:type change)))))))

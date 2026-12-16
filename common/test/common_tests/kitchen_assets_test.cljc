@@ -230,3 +230,11 @@
         detach (assets/extend-detach-external-references ctf/detach-external-references page-asset-types)]
     (t/is (seq (get-uses file page-id)))
     (t/is (empty? (get-uses (detach file (:id file)) page-id)))))
+
+(t/deftest library-changes-include-change-types-that-ask-for-it
+  (let [library-change? (assets/extend-library-change (constantly false) asset-types
+                                                      {:exp.notes/set-track {:library-change true}
+                                                       :exp.notes/set-view  {}})]
+    (t/is (library-change? {:type :exp.notes/set-track}))
+    (t/is (library-change? {:type :exp.notes/set-style}))
+    (t/is (not (library-change? {:type :exp.notes/set-view})))))

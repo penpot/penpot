@@ -26,7 +26,8 @@
        :fill-attrs   {:exp.notes/faded {:schema :boolean
                                         :fill-bit 0}}
        :change-types {:exp.notes/add-note {:schema [:map ...]
-                                           :process (fn [data change] ...)}}
+                                           :process (fn [data change] ...)
+                                           :library-change true}}
        :shape-types  {:exp.notes/sticker {:schema [:map ...]
                                           :editable-attrs #{:x :y ...}
                                           :read-mode {:measure :shape ...}}}
@@ -35,6 +36,11 @@
                                          :sync (fn [shape style] ...)
                                          :change-types #{:exp.notes/set-style}}}
        :rpc-params   {:create-comment-thread {:exp.notes/label [:enum :question :to-do]}}}
+
+  A change type with `:library-change true` reaches the files that use
+  the file it changes as a library, as core's changes to shapes and
+  library assets do: an experiment whose data follows components, such
+  as a main's animation, needs its users to hear of it.
 
   `:rpc-params` adds keys to the params of core's RPC commands, by
   command: each key is optional and must be in the experiment's
@@ -153,7 +159,7 @@
 
 (defn get-change-types
   "Returns the change types experiments add: type to `{:schema
-  :process}`."
+  :process :library-change}`."
   ([] (get-change-types (get-contributions)))
   ([contributions] (get-section contributions :change-types)))
 
