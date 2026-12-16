@@ -49,6 +49,7 @@
            (await (next-immediate))
            classes)))
       (finally
+        (.close window)
         (set! (.-window js/globalThis) prev-win)
         (set! (.-document js/globalThis) prev-doc)))))
 
