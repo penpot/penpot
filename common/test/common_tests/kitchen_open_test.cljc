@@ -18,6 +18,8 @@
                          :exp.notes/pin {:schema :any :geometry true}
                          :exp.other/stolen {:schema :string}
                          :name {:schema :string :sync-group :hijacked}}
+           :fill-attrs {:exp.notes/faded {:schema :boolean}
+                        :exp.other/stolen {:schema :any}}
            :text-attrs {:exp.notes/role {:level :span :kind :style :schema :string}
                         :exp.notes/reading {:level :span :kind :content :schema :string}
                         :exp.notes/direction {:level :paragraph :kind :style :schema :string}}
@@ -54,6 +56,52 @@
 
 (t/deftest core-ships-no-contributions
   (t/is (= [] (open/get-contributions))))
+
+;; ---- Fill attributes
+
+(def ^:private core-fill-schema
+  [:map {:closed true}
+   [:fill-color {:optional true} :string]])
+
+;; Scenario: an experiment adds a fill attribute, and so does a key
+;; outside its namespace.
+;; Proves: core's closed fill schema accepts the experiment's attribute
+;; only, and a fill without it stays valid.
+(t/deftest fill-schema-gains-the-experiment-fill-attributes
+  (let [schema (open/extend-fill-schema core-fill-schema (open/get-contributions contributions))]
+    (t/is (sm/validate schema {:fill-color "#fff" :exp.notes/faded true}))
+    (t/is (sm/validate schema {:fill-color "#fff"}))
+    (t/is (not (sm/validate schema {:fill-color "#fff" :exp.notes/faded "yes"})))
+    (t/is (not (sm/validate schema {:fill-color "#fff" :exp.other/stolen 1})))))
+
+(defn- core-assoc-shape-fill
+  [shape position fill]
+  (assoc-in shape [:fills position] fill))
+
+;; Scenario: a new color replaces a fill that carries an experiment's
+;; fill attribute.
+;; Proves: the new fill keeps the attribute, and nothing else of the
+;; old fill.
+(t/deftest a-replaced-fill-keeps-the-experiment-fill-attributes
+  (let [assoc-fill (open/extend-assoc-shape-fill core-assoc-shape-fill
+                                                 (open/get-contributions contributions))
+        shape      {:fills [{:fill-color "#000" :fill-opacity 0.5 :exp.notes/faded true}]}]
+    (t/is (= {:fills [{:fill-color "#fff" :exp.notes/faded true}]}
+             (assoc-fill shape 0 {:fill-color "#fff"})))))
+
+;; Scenario: a fill is added at a position past the last one.
+;; Proves: there is nothing to keep, and the fill goes in as core puts it.
+(t/deftest a-new-fill-keeps-nothing
+  (let [assoc-fill (open/extend-assoc-shape-fill core-assoc-shape-fill
+                                                 (open/get-contributions contributions))]
+    (t/is (= {:fills [{:fill-color "#fff"}]}
+             (assoc-fill {:fills []} 0 {:fill-color "#fff"})))))
+
+;; Scenario: no experiment adds fill attributes.
+;; Proves: core's function is used as it is.
+(t/deftest assoc-shape-fill-stays-core-without-fill-attributes
+  (t/is (identical? core-assoc-shape-fill
+                    (open/extend-assoc-shape-fill core-assoc-shape-fill []))))
 
 ;; ---- Change types
 

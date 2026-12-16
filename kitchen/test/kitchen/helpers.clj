@@ -144,6 +144,8 @@
     "frontend/src/app/main/ui/workspace/sidebar/options/shapes/multiple.cljs" "(ns app.main.ui.workspace.sidebar.options.shapes.multiple)\n\n(def type->read-mode\n  {:rect {}})\n"
     "frontend/src/app/main/data/workspace/modifiers.cljs" "(ns app.main.data.workspace.modifiers)\n\n(def ^:private transform-attrs\n  #{:selrect})\n"
     "common/src/app/common/types/shape.cljc" "(ns app.common.types.shape)\n\n(def shape-types\n  #{:rect})\n\n(def ^:private schema:type-attrs\n  {:rect [:map]})\n\n(def schema:shape-attrs\n  [:multi {:dispatch :type}])\n"
+    "common/src/app/common/types/fills.cljc" "(ns app.common.types.fills)\n\n(def schema:fill-attrs\n  [:map {:closed true}])\n"
+    "frontend/src/app/main/data/workspace/colors.cljs" "(ns app.main.data.workspace.colors)\n\n(defn assoc-shape-fill\n  [shape position fill]\n  shape)\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
     "common/src/app/common/types/file.cljc" (str "(ns app.common.types.file)\n\n"

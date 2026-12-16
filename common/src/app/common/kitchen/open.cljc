@@ -23,6 +23,7 @@
        :text-attrs   {:exp.notes/role {:level :span      ; :root, :paragraph
                                        :kind :style      ; or :content
                                        :schema ...}}
+       :fill-attrs   {:exp.notes/faded {:schema :boolean}}
        :change-types {:exp.notes/add-note {:schema [:map ...]
                                            :process (fn [data change] ...)}}
        :shape-types  {:exp.notes/sticker {:schema [:map ...]
@@ -52,6 +53,12 @@
   file data attribute. Core's binfile import already gives a `:file-id`
   the new id of its file.
 
+  A fill attribute lives in a fill map, next to its color, gradient or
+  image. Core's fill schema accepts it, and a fill edit that replaces
+  the fill, such as a new color, keeps it. A fill attribute that the
+  renderer needs travels in the fill's bytes: see
+  `app.common.types.fills.impl`.
+
   A shape attribute with `:geometry true` holds coordinates that follow
   the shape: modifiers keep its transformed value, and a shape turned
   into a path drops it. The experiment moves and transforms it itself,
@@ -72,8 +79,8 @@
    [app.common.kitchen.installed :as installed]))
 
 (def ^:private sections
-  [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types :shape-types
-   :asset-types])
+  [:shape-attrs :page-attrs :file-attrs :text-attrs :fill-attrs :change-types
+   :shape-types :asset-types])
 
 (defn- own-key?
   [experiment key]
@@ -154,6 +161,12 @@
   `{:level :kind :schema}`."
   ([] (get-text-attrs (get-contributions)))
   ([contributions] (get-section contributions :text-attrs)))
+
+(defn get-fill-attrs
+  "Returns the fill attributes experiments add: attribute to
+  `{:schema}`."
+  ([] (get-fill-attrs (get-contributions)))
+  ([contributions] (get-section contributions :fill-attrs)))
 
 ;; ---- Extensions of core definitions
 
@@ -260,3 +273,28 @@
                 [type (into [:merge {:title (str (namespace type) "/" (name type))}]
                             (conj (vec parts) schema))]))
          (get-shape-types contributions))))
+
+(defn extend-fill-schema
+  "Returns core's closed fill `:map` schema with an optional entry for
+  each fill attribute experiments add."
+  ([core] (extend-fill-schema core (get-contributions)))
+  ([core contributions]
+   (into core
+         (map (fn [[attr {:keys [schema]}]] [attr {:optional true} schema]))
+         (get-fill-attrs contributions))))
+
+(defn extend-assoc-shape-fill
+  "Returns a version of core's `assoc-shape-fill`, which replaces the
+  fill at `position` of `shape` with `fill`, that keeps the fill
+  attributes experiments add from the fill it replaces. Core builds the
+  new fill from a color, which knows nothing of them."
+  ([core] (extend-assoc-shape-fill core (get-contributions)))
+  ([core contributions]
+   (let [attrs (vec (keys (get-fill-attrs contributions)))]
+     (if (empty? attrs)
+       core
+       (fn [shape position fill]
+         (let [kept (-> (vec (:fills shape))
+                        (get position)
+                        (select-keys attrs))]
+           (core shape position (merge kept fill))))))))

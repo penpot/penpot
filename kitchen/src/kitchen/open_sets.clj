@@ -54,6 +54,14 @@
                   {:name "schema:shape-attrs"
                    :extend "app.common.kitchen.open/extend-shape-schema % [ctsl/schema:layout-child-attrs schema:shape-generic-attrs schema:shape-geom-attrs schema:shape-base-attrs]"}]}
 
+   "common/src/app/common/types/fills.cljc"
+   {:definitions [{:name "schema:fill-attrs"
+                   :extend "app.common.kitchen.open/extend-fill-schema %"}]}
+
+   "frontend/src/app/main/data/workspace/colors.cljs"
+   {:definitions [{:name "assoc-shape-fill"
+                   :extend "app.common.kitchen.open/extend-assoc-shape-fill %"}]}
+
    "common/src/app/common/types/shape/attrs.cljc"
    {:definitions [{:name "editable-attrs"
                    :extend "app.common.kitchen.open/extend-type-table % :editable-attrs"}]}

@@ -218,6 +218,51 @@
     (t/testing (str attr)
       (check-shape-attr id attr spec))))
 
+;; ---- Fill attributes
+
+(defn- check-fill-attr
+  [id attr {:keys [schema]}]
+  (let [value   (gen-value schema)
+        fills   [{:fill-color "#000000" :fill-opacity 1}
+                 {:fill-color "#ffffff" :fill-opacity 0.5}]
+        file    (-> (thf/sample-file :file)
+                    (tho/add-rect :rect :fills fills))
+        changes (update-shapes file [:rect] #(assoc-in % [:fills 0 attr] value))
+        file'   (thf/apply-changes file changes {:validate? false})
+        fill    #(-> (ths/get-shape % :rect) :fills (nth %2))]
+
+    (t/testing "a change sets it on the fill and the file stays valid"
+      (t/is (= value (get (fill file' 0) attr)))
+      (t/is (nil? (get-validation-error file'))))
+
+    (t/testing "the encodings files travel in keep it"
+      (t/is (= (ths/get-shape file' :rect)
+               (round-trip (ths/get-shape file' :rect)))))
+
+    (t/testing "moving the fill carries it"
+      (let [file'' (thf/apply-changes
+                    file'
+                    (update-shapes file' [:rect] #(update % :fills (fn [fills] (vec (reverse fills)))))
+                    {:validate? false})]
+        (t/is (= value (get (fill file'' 1) attr)))
+        (t/is (not (contains? (fill file'' 0) attr)))))
+
+    (t/testing "undo takes it away"
+      (let [undone (thf/apply-undo-changes file' changes)]
+        (t/is (not (contains? (fill undone 0) attr)))))
+
+    (t/testing "removal"
+      (check-removal file' id))))
+
+(defn check-fill-attrs
+  "Runs the fill attribute checks for every fill attribute the
+  experiment `id` declares."
+  [id]
+  (check-contribution id)
+  (doseq [[attr spec] (:fill-attrs (get-contribution id))]
+    (t/testing (str attr)
+      (check-fill-attr id attr spec))))
+
 ;; ---- Page attributes
 
 (defn- check-page-attr

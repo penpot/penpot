@@ -25,6 +25,7 @@
    ["page-attrs"   "check-page-attrs"]
    ["change-types" "check-change-types"]
    ["text-attrs"   "check-text-attrs"]
+   ["fill-attrs"   "check-fill-attrs"]
    ["shape-types"  "check-shape-types"]
    ["asset-types"  "check-asset-types"]
    ["other-users"  "check-other-users"]])
