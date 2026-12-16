@@ -136,7 +136,9 @@ test.describe("Assets tab", () => {
 
     await expect(workspace.page).toHaveScreenshot();
 
-    await workspace.sidebar.getByTitle("List view").click();
+    // The data-testid sits on the label that wraps each button, before and
+    // after.
+    await workspace.sidebar.getByTestId("opt-list").click();
 
     await expect(workspace.page).toHaveScreenshot();
   });
