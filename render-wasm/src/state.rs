@@ -144,6 +144,9 @@ impl State {
     }
 
     pub fn render_shapes_svg(&mut self, ids: &[Uuid], scale: f32) -> Result<Vec<u8>> {
+        for id in ids {
+            self.shapes.lay_out_texts(id);
+        }
         crate::render::svg::render_to_svg_multi(get_resources(), ids, &self.shapes, scale)
     }
 
