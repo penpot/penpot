@@ -1554,13 +1554,8 @@
                                                     (tap-progress cfg {:section :manifest}))
                                            object (-> (read-decoded-entry cfg entry decode-media validate-media)
                                                       (prepare))]
-                                       ;; The pre-scan accepts only the metadata
-                                       ;; whose id matches its path; an entry
-                                       ;; that disagrees is discarded, not
-                                       ;; imported under either id.
-                                       (if (= id (:id object))
-                                         (conj result object)
-                                         result)))
+                                       (check-entry-id id object entry)
+                                       (conj result object)))
                                    [])
                            (not-empty))))]
       media)))
@@ -1751,6 +1746,11 @@
                                :hint "the page carries its shapes inline and in chunks"
                                :path (zip-entry-name entry)
                                :chunks chunks))
+                   (when (and compact? (seq (get-in entries-index [:shapes (str file-id) (str id)])))
+                     (ex/raise :type :validation
+                               :code :inconsistent-penpot-file
+                               :hint "a compact page carries individual shape entries"
+                               :path (zip-entry-name entry)))
                    ;; The page entry is what declares its chunks. A package that
                    ;; carries them without the count would lose every one of
                    ;; them in silence, whatever layout it claims.
@@ -1762,7 +1762,9 @@
                                :chunks (count page-chunks)))
                    (let [page (cond-> page
                                 (and compact? (some? chunks))
-                                (assoc :objects (read-page-chunks cfg file-id id chunks)))
+                                (assoc :objects (read-page-chunks cfg file-id id chunks))
+                                compact?
+                                (update :objects #(d/update-vals % bfl/clean-shape-pre-decode)))
                          page (-> page
                                   (bfl/remove-container-plugin-data)
                                   (decode-page)
@@ -1771,15 +1773,7 @@
                                         :current (inc index) :total (count entries)})
                      (check-entry-id id page entry)
                      (let [page (if compact?
-                                  (let [page (-> page
-                                                 (update :objects
-                                                         (fn [objects]
-                                                           (d/update-vals objects
-                                                                          (fn [shape]
-                                                                            (-> shape
-                                                                                (bfl/clean-shape-pre-decode)
-                                                                                (decode-shape))))))
-                                                 (fsc/expand-page))]
+                                  (let [page (fsc/expand-page page)]
                                     (update page :objects
                                             (fn [objects]
                                               (d/update-vals objects bfl/clean-shape-post-decode))))

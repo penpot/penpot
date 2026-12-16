@@ -5956,6 +5956,58 @@
       (.flush writer))
     (.closeEntry out)))
 
+(defn- assert-compact-rejects-individual-shape
+  [variant]
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id]} (add-page-with-rects profile 1)
+        input (tmp/tempfile :suffix ".zip")
+        crafted (tmp/tempfile :suffix ".zip")
+        path (str "files/" file-id "/pages/" page-id "/" (uuid/next) ".json")
+        files-before (count (th/db-query :file {:project-id (:default-project-id profile)}))
+        storage-before (count-storage-objects)]
+    (if (= variant :compact)
+      (export-compact! file-id input nil)
+      (export-compact-zstd! file-id input nil))
+    (add-json-entry input crafted path {})
+    (let [error (try (import-package profile crafted)
+                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (t/is (= :inconsistent-penpot-file (:code error)))
+      (t/is (= files-before (count (th/db-query :file {:project-id (:default-project-id profile)}))))
+      (t/is (= storage-before (count-storage-objects))))))
+
+(t/deftest compact-package-rejects-individual-shape-entry
+  (assert-compact-rejects-individual-shape :compact))
+
+(t/deftest compact-zstd-package-rejects-individual-shape-entry
+  (assert-compact-rejects-individual-shape :compact-zstd))
+
+(t/deftest import-v3-rejects-media-path-id-mismatch-before-writes
+  (let [profile (th/create-profile* 1)
+        {:keys [file]} (prepare-file-with-media-object profile)
+        input (export-to-zip (:id file))
+        bundle (prepare-bundle input media-entry? #(assoc % :id (uuid/next)) {})
+        files-before (count (th/db-query :file {:project-id (:default-project-id profile)}))
+        storage-before (count-storage-objects)
+        error (try (import-zip profile bundle)
+                   (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= :inconsistent-penpot-file (:code error)))
+    (t/is (= files-before (count (th/db-query :file {:project-id (:default-project-id profile)}))))
+    (t/is (= storage-before (count-storage-objects)))))
+
+(t/deftest import-v3-associates-media-from-another-file
+  (let [profile (th/create-profile* 1)
+        {:keys [file storage sobject]} (prepare-file-with-media-object profile)
+        input (export-to-zip (:id file))
+        bundle (prepare-bundle input media-entry? #(assoc % :file-id (uuid/next)) {})
+        result (import-zip profile bundle)
+        imported-id (first (:file-ids result))
+        media (first (th/db-query :file-media-object {:file-id imported-id}))
+        object (sto/get-object storage (:media-id media))]
+    (t/is (= imported-id (:file-id media)))
+    (t/is (some? object))
+    (t/is (= (sto/calculate-hash (sto/get-object-bytes storage sobject))
+             (sto/calculate-hash (sto/get-object-bytes storage object))))))
+
 (defn- zip-entry-bytes
   [path entry-name]
   (with-open [zip (ZipFile. (fs/file path))
@@ -5995,6 +6047,74 @@
   [^bytes bytes]
   (with-open [in (ZstdInputStream. (java.io.ByteArrayInputStream. bytes))]
     (.readAllBytes in)))
+
+(defn- assert-compact-imports-legacy-bool
+  [variant inline?]
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id rect-ids]} (add-page-with-rects profile 2)
+        shape-id (first rect-ids)
+        shadow-shape-id (second rect-ids)
+        shadow-id (uuid/next)
+        input (tmp/tempfile :suffix ".zip")
+        crafted (tmp/tempfile :suffix ".zip")
+        compressed? (= variant :compact-zstd)
+        path (if compressed?
+               (pc/compressed-chunk-path file-id page-id 0)
+               (pc/chunk-path file-id page-id 0))
+        content [{:command "move-to" :params {:x 0 :y 0}}
+                 {:command "close-path"}]
+        shadow {:id shadow-id :style "drop-shadow" :offset-x 4 :offset-y 5
+                :blur 6 :spread 1 :hidden false
+                :color {:color "#123456" :opacity 0.5}}]
+    (if compressed?
+      (export-compact-zstd! file-id input nil)
+      (export-compact! file-id input nil))
+    (let [pairs (with-open [zip (ZipFile. (fs/file input))]
+                  (if compressed? (read-zstd-zip-lines zip path) (read-zip-lines zip path)))
+          pairs (mapv (fn [[id shape]]
+                        [id (cond
+                              (= (name id) (str shape-id))
+                              (assoc shape :type "bool" :bool-type "union"
+                                     :shapes [] :bool-content content)
+
+                              (= (name id) (str shadow-shape-id))
+                              (assoc shape :shadow [shadow])
+
+                              :else shape)])
+                      pairs)
+          bytes (lines-bytes pairs)
+          bytes (if compressed?
+                  (let [buffer (ByteArrayOutputStream.)]
+                    (with-open [out (ZstdOutputStream. buffer)]
+                      (.write out bytes))
+                    (.toByteArray buffer))
+                  bytes)]
+      (if inline?
+        (let [chunked (tmp/tempfile :suffix ".zip")]
+          (rewrite-entry input chunked path path bytes)
+          (inline-compact-page-objects chunked crafted))
+        (rewrite-entry input crafted path path bytes)))
+    (let [result (import-package profile crafted)
+          objects (-> (bfc/get-file th/*system* (first (:file-ids result)) {:realize? true})
+                      :data :pages-index (get page-id) :objects)
+          shape (get objects shape-id)
+          shadow-shape (get objects shadow-shape-id)]
+      (t/is (= :bool (:type shape)))
+      (t/is (= [:move-to :close-path] (mapv :command (:content shape))))
+      (t/is (== 0 (get-in (first (:content shape)) [:params :x])))
+      (t/is (== 0 (get-in (first (:content shape)) [:params :y])))
+      (t/is (not (contains? shape :bool-content)))
+      (t/is (= :rect (:type shadow-shape)))
+      (t/is (= [(assoc shadow :style :drop-shadow)] (:shadow shadow-shape))))))
+
+(t/deftest compact-imports-legacy-bool
+  (assert-compact-imports-legacy-bool :compact false))
+
+(t/deftest compact-zstd-imports-legacy-bool
+  (assert-compact-imports-legacy-bool :compact-zstd false))
+
+(t/deftest compact-inline-imports-legacy-bool
+  (assert-compact-imports-legacy-bool :compact true))
 
 (defn- chunk-sizes
   [^ZipFile zip file-id page-id chunks]
