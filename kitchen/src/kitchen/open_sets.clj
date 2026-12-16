@@ -107,6 +107,28 @@
     :definitions [{:name "valid-asset-types"
                    :extend "app.common.kitchen.assets/extend-asset-type-keys %"}]}
 
+   "common/src/app/common/types/token.cljc"
+   {:definitions [{:name "token-type->dtcg-token-type"
+                   :extend "app.common.kitchen.open/extend-token-types %"}
+                  {:name "all-keys"
+                   :extend "app.common.kitchen.open/extend-token-attr-keys %"}
+                  {:name "schema:applied-tokens"
+                   :extend "app.common.kitchen.open/extend-applied-tokens-schema % schema:token-name"}
+                  {:name "shape-attr->token-attrs*"
+                   :extend "app.common.kitchen.open/extend-shape-attr->token-attrs %"}
+                  {:name "shape-type->attributes"
+                   :extend "app.common.kitchen.open/extend-shape-type->attributes %"}
+                  {:name "tokens-by-input"
+                   :extend "app.common.kitchen.open/extend-tokens-by-input %"}]}
+
+   "frontend/src/app/main/data/tokenscript.cljs"
+   {:definitions [{:name "convert-value"
+                   :extend "app.common.kitchen.open/extend-token-convert % symbol->value"}]}
+
+   "frontend/src/app/main/data/style_dictionary.cljs"
+   {:definitions [{:name "parse-atomic-typography-value"
+                   :extend "app.common.kitchen.open/extend-token-parse % (fn [value] (wte/error-with-value :error.style-dictionary/invalid-token-value value))"}]}
+
    "common/src/app/common/types/text.cljc"
    {:definitions [{:name "root-attrs"
                    :extend "app.common.kitchen.open/extend-text-attrs :root %"}

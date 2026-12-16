@@ -353,6 +353,21 @@
                            (str "(def ^:private " name "\n  (app.common.kitchen.open/extend-geometry-attrs " name "--core))"))
             path))))
 
+(t/deftest weave-opens-the-token-sets-for-data-experiments
+  (let [result (weaver/weave h/core-files [(with-data "notes" notes-data)])
+        token  (text-of result "common/src/app/common/types/token.cljc")]
+    (t/is (str/includes? token "(def token-type->dtcg-token-type\n  (app.common.kitchen.open/extend-token-types token-type->dtcg-token-type--core))\n\n(def token-types"))
+    (t/is (str/includes? token "(app.common.kitchen.open/extend-applied-tokens-schema schema:applied-tokens--core schema:token-name)"))
+    (t/is (str/includes? token "(declare shape-attr->token-attrs*)"))
+    (t/is (str/includes? token "(def ^:private shape-attr->token-attrs*\n  (app.common.kitchen.open/extend-shape-attr->token-attrs shape-attr->token-attrs--core*))"))
+    (t/is (str/includes? token "(app.common.kitchen.open/extend-shape-type->attributes shape-type->attributes--core)"))
+    (t/is (str/includes? token "(app.common.kitchen.open/extend-tokens-by-input tokens-by-input--core)"))
+    (t/is (str/includes? token "(app.common.kitchen.open/extend-token-attr-keys all-keys--core)"))
+    (t/is (str/includes? (text-of result "frontend/src/app/main/data/tokenscript.cljs")
+                         "(def ^:private convert-value\n  (app.common.kitchen.open/extend-token-convert convert-value--core symbol->value))"))
+    (t/is (str/includes? (text-of result "frontend/src/app/main/data/style_dictionary.cljs")
+                         "(app.common.kitchen.open/extend-token-parse parse-atomic-typography-value--core (fn [value] (wte/error-with-value :error.style-dictionary/invalid-token-value value)))"))))
+
 (t/deftest weave-keeps-core-sets-closed-without-data-experiments
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/changes (text-of result changes-path)))))

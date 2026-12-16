@@ -173,6 +173,20 @@
                                           "(defn- export-file [cfg])\n\n"
                                           "(defn- read-file-data [cfg file-id tokens-source])\n")
     "common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
+    "common/src/app/common/types/token.cljc" (str "(ns app.common.types.token)\n\n"
+                                                  "(def token-type->dtcg-token-type\n  {:color \"color\"})\n\n"
+                                                  "(def token-types\n  (into #{} (keys token-type->dtcg-token-type)))\n\n"
+                                                  "(def schema:token-name :string)\n\n"
+                                                  "(def all-keys #{:fill})\n\n"
+                                                  "(def schema:applied-tokens\n  [:merge [:map [:fill {:optional true} schema:token-name]]])\n\n"
+                                                  "(defn- shape-attr->token-attrs*\n  ([shape-attr] (shape-attr->token-attrs* shape-attr nil))\n  ([shape-attr _] (when (= :fills shape-attr) #{:fill})))\n\n"
+                                                  "(defn shape-type->attributes\n  [type _]\n  (case type :rect #{:fill} nil))\n\n"
+                                                  "(def tokens-by-input\n  {:fill [:color]})\n")
+    "frontend/src/app/main/data/tokenscript.cljs" (str "(ns app.main.data.tokenscript)\n\n"
+                                                       "(defn- symbol->value [s] s)\n\n"
+                                                       "(defn- convert-value\n  ([type s] (convert-value type s nil))\n  ([_ s _] {:value (symbol->value s)}))\n")
+    "frontend/src/app/main/data/style_dictionary.cljs" (str "(ns app.main.data.style-dictionary\n  (:require\n   [app.main.data.workspace.tokens.errors :as wte]))\n\n"
+                                                            "(defn parse-atomic-typography-value [token-type token-value]\n  nil)\n")
     "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
     "frontend/src/app/main.cljs" "(ns app.main)\n"
     "frontend/test/frontend_tests/runner.cljs" frontend-runner

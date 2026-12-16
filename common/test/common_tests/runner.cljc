@@ -79,6 +79,7 @@
    [common-tests.kitchen-assets-test]
    [common-tests.kitchen-open-test]
    [common-tests.kitchen-test]
+   [common-tests.kitchen-tokens-test]
    [common-tests.logging-test]
    [common-tests.logic.chained-propagation-test]
    [common-tests.logic.collapsed-layout-test]
@@ -225,6 +226,7 @@
    'common-tests.kitchen-assets-test
    'common-tests.kitchen-open-test
    'common-tests.kitchen-test
+   'common-tests.kitchen-tokens-test
    'common-tests.logging-test
    'common-tests.logic.chained-propagation-test
    'common-tests.logic.collapsed-layout-test

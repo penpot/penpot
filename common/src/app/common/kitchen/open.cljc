@@ -35,12 +35,26 @@
                                          :ref :exp.notes/style
                                          :sync (fn [shape style] ...)
                                          :change-types #{:exp.notes/set-style}}}
+       :token-types  {:exp.notes/duration {:dtcg \"duration\"
+                                           :resolve (fn [value] ...)}}
+       :token-attrs  {:exp.notes/delay {:token-types #{:exp.notes/duration}
+                                        :shape-types #{:rect :frame}}}
        :rpc-params   {:create-comment-thread {:exp.notes/label [:enum :question :to-do]}}}
 
   A change type with `:library-change true` reaches the files that use
   the file it changes as a library, as core's changes to shapes and
   library assets do: an experiment whose data follows components, such
   as a main's animation, needs its users to hear of it.
+
+  A token type has its `:dtcg` name, used in DTCG files and by the
+  token resolver, and `:resolve`, a pure function from a token's
+  resolved value (a string, number, vector or map) to the value Penpot
+  uses, or nil when the value isn't valid for the type. A token
+  attribute is a shape attribute a token can be applied to: it lists
+  the `:token-types` that apply to it and the `:shape-types` that have
+  it. Both resolvers (tokenscript and Style Dictionary) use
+  `:resolve`, and core's token sets take the attributes in (see
+  `kitchen.open-sets`).
 
   `:rpc-params` adds keys to the params of core's RPC commands, by
   command: each key is optional and must be in the experiment's
@@ -112,7 +126,7 @@
 
 (def ^:private sections
   [:shape-attrs :page-attrs :file-attrs :text-attrs :fill-attrs :change-types
-   :shape-types :asset-types])
+   :shape-types :asset-types :token-types :token-attrs])
 
 (defn- own-key?
   [experiment key]
@@ -199,6 +213,17 @@
   `{:schema}`."
   ([] (get-fill-attrs (get-contributions)))
   ([contributions] (get-section contributions :fill-attrs)))
+
+(defn get-token-types
+  "Returns the token types experiments add: type to `{:dtcg :resolve}`."
+  ([] (get-token-types (get-contributions)))
+  ([contributions] (get-section contributions :token-types)))
+
+(defn get-token-attrs
+  "Returns the shape attributes experiments let tokens apply to:
+  attribute to `{:token-types :shape-types}`."
+  ([] (get-token-attrs (get-contributions)))
+  ([contributions] (get-section contributions :token-attrs)))
 
 ;; ---- Extensions of core definitions
 
@@ -346,3 +371,113 @@
            core
            ;; Registry order, which a merged section loses
            (mapcat (comp sort :fill-attrs) contributions))))
+
+;; ---- Tokens
+
+(defn extend-token-types
+  "Extends core's map of token types to their DTCG names with the token
+  types experiments add."
+  ([core] (extend-token-types core (get-token-types)))
+  ([core token-types]
+   (into core (map (fn [[type {:keys [dtcg]}]] [type dtcg])) token-types)))
+
+(defn extend-token-attr-keys
+  "Extends core's set of the attributes tokens apply to."
+  ([core] (extend-token-attr-keys core (get-token-attrs)))
+  ([core token-attrs]
+   (into core (keys token-attrs))))
+
+(defn extend-applied-tokens-schema
+  "Extends the `:merge` schema of a shape's applied tokens with the
+  attributes experiments add, each holding a token name."
+  ([core token-name] (extend-applied-tokens-schema core token-name (get-token-attrs)))
+  ([core token-name token-attrs]
+   (if (empty? token-attrs)
+     core
+     (conj core (into [:map {:title "ExperimentTokenAttrs"}]
+                      (map (fn [attr] [attr {:optional true} token-name]))
+                      (keys token-attrs))))))
+
+(defn extend-shape-attr->token-attrs
+  "Extends core's function from a changed shape attribute to the token
+  attributes it affects: an attribute experiments add affects itself."
+  ([core] (extend-shape-attr->token-attrs core (get-token-attrs)))
+  ([core token-attrs]
+   (fn
+     ([shape-attr]
+      (or (core shape-attr)
+          (when (contains? token-attrs shape-attr) #{shape-attr})))
+     ([shape-attr changed-sub-attr]
+      (or (core shape-attr changed-sub-attr)
+          (when (contains? token-attrs shape-attr) #{shape-attr}))))))
+
+(defn extend-shape-type->attributes
+  "Extends core's function from a shape type to the token attributes
+  its shapes take with the attributes experiments add for that type."
+  ([core] (extend-shape-type->attributes core (get-token-attrs)))
+  ([core token-attrs]
+   (fn [type is-layout]
+     (let [attributes (core type is-layout)
+           added      (for [[attr {:keys [shape-types]}] token-attrs
+                            :when (contains? (set shape-types) type)]
+                        attr)]
+       (if (seq added)
+         (into (set attributes) added)
+         attributes)))))
+
+(defn extend-tokens-by-input
+  "Extends core's map of inputs to the token types they take with the
+  attributes experiments add."
+  ([core] (extend-tokens-by-input core (get-token-attrs)))
+  ([core token-attrs]
+   (into core
+         (keep (fn [[attr {:keys [token-types]}]]
+                 (when (seq token-types) [attr (vec token-types)])))
+         token-attrs)))
+
+(defn resolve-token-value
+  "Returns `{:value v}`, the value Penpot uses for the resolved `value`
+  of a token of an experiment's `type`; `{:invalid true}` when the type
+  rejects it; nil when no experiment adds the type."
+  ([type value] (resolve-token-value type value (get-token-types)))
+  ([type value token-types]
+   (when-let [resolve (get-in token-types [type :resolve])]
+     (let [resolved (resolve value)]
+       (if (some? resolved)
+         {:value resolved}
+         {:invalid true})))))
+
+(defn extend-token-convert
+  "Extends tokenscript's `convert-value`, which turns a resolved symbol
+  into a token's value: an experiment's token type goes through its
+  `:resolve`, and a value it rejects throws, which makes the token
+  invalid. `symbol->value` turns the symbol into a value."
+  ([core symbol->value] (extend-token-convert core symbol->value (get-token-types)))
+  ([core symbol->value token-types]
+   (fn convert
+     ([type s] (convert type s nil))
+     ([type s options]
+      (if-let [{:keys [value invalid]} (resolve-token-value type (symbol->value s) token-types)]
+        (if invalid
+          (throw (ex-info "the token's value isn't valid for its type" {:type type}))
+          {:value value})
+        (core type s options))))))
+
+(defn extend-token-parse
+  "Extends Style Dictionary's first parse of a resolved token value
+  (`parse-atomic-typography-value`, which returns nil for the types it
+  doesn't parse): an experiment's token type goes through its
+  `:resolve`, with JS values turned into Clojure ones with keyword keys,
+  and a value it rejects gives `{:errors [(invalid-error value)]}`."
+  ([core invalid-error] (extend-token-parse core invalid-error (get-token-types)))
+  ([core invalid-error token-types]
+   (fn [type value]
+     (let [value' #?(:cljs (if (or (array? value) (object? value))
+                             (js->clj value :keywordize-keys true)
+                             value)
+                     :clj value)]
+       (if-let [{resolved :value :keys [invalid]} (resolve-token-value type value' token-types)]
+         (if invalid
+           {:errors [(invalid-error value)]}
+           {:value resolved})
+         (core type value))))))
