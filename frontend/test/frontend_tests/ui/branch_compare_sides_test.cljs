@@ -274,6 +274,57 @@
     (t/is (= [] (side/picture-roots [{:kind :color :status :modified :id (uuid/next)}]
                                     main branch-objects)))))
 
+;; --- The layers of main without changes
+
+(def ^:private card-id (uuid/next))
+(def ^:private label-id (uuid/next))
+(def ^:private hidden-id (uuid/next))
+
+(def ^:private page-objects
+  "A page with the button, a card that holds a label, and a hidden board."
+  (-> branch-objects
+      (assoc-in [uuid/zero :shapes] [board-id card-id hidden-id])
+      (assoc card-id (cts/setup-rect {:id card-id :type :frame :name "Card"
+                                      :parent-id uuid/zero :frame-id uuid/zero
+                                      :x 200 :y 0 :width 100 :height 50
+                                      :shapes [label-id]})
+             label-id (cts/setup-rect {:id label-id :type :rect :name "label"
+                                       :parent-id card-id :frame-id card-id
+                                       :x 210 :y 10 :width 20 :height 10})
+             hidden-id (cts/setup-rect {:id hidden-id :type :frame :name "Draft"
+                                        :parent-id uuid/zero :frame-id uuid/zero
+                                        :x 400 :y 0 :width 100 :height 50
+                                        :hidden true :shapes []}))))
+
+(t/deftest the-layers-without-changes-are-the-rest-of-the-page
+  (t/is (= [card-id] (side/context-roots page-objects [board-id]))
+        "every top layer in sight but the ones with changes")
+  (t/is (= [board-id card-id] (side/context-roots page-objects [])))
+  (t/is (= [] (side/context-roots {} [])) "no page"))
+
+(t/deftest a-layer-that-differs-from-the-canvas-is-drawn-as-main-has-it
+  (let [main (assoc-in page-objects [label-id :name] "title")]
+    (t/is (= #{card-id} (side/differing-roots [board-id card-id] page-objects main))
+          "a change inside the board counts for the board")
+    (t/is (= #{} (side/differing-roots [board-id] page-objects main)))
+    (t/is (= #{} (side/differing-roots [board-id card-id] main main)))
+    (t/is (= #{card-id}
+             (side/differing-roots [card-id] (dissoc page-objects label-id) page-objects))
+          "a layer the canvas lacks counts where main has it")))
+
+(t/deftest a-layer-without-changes-is-drawn-small
+  (t/is (= 1 (side/context-scale {:width 300 :height 200})) "never enlarged")
+  (t/is (= 0.5 (side/context-scale {:width 1024 :height 200})))
+  (t/is (= 0.25 (side/context-scale {:width 100 :height 2048})))
+  (t/is (= 1 (side/context-scale {:width 0 :height 0}))))
+
+(t/deftest the-layer-closest-to-the-view-is-drawn-first
+  (let [vbox {:x 180 :y 0 :width 100 :height 100}]
+    (t/is (= card-id (side/closest-root page-objects [board-id card-id] vbox)))
+    (t/is (= board-id (side/closest-root page-objects [board-id card-id]
+                                         (assoc vbox :x -50))))
+    (t/is (nil? (side/closest-root page-objects [] vbox)))))
+
 ;; --- Main lined up with the change chosen
 
 (defn- box
