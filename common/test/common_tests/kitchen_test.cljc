@@ -733,3 +733,13 @@
 (t/deftest a-rendering-experiment-needs-the-wasm-renderer
   (t/is (true? (kitchen/needs-wasm-renderer? with-marker {:joins :bevel})))
   (t/is (false? (kitchen/needs-wasm-renderer? with-marker {:notes :default}))))
+
+(t/deftest the-active-set-round-trips-through-the-request-header
+  (let [active {:notes :default :two-variants :second}]
+    (t/is (= "notes:default,two-variants:second" (kitchen/encode-active-experiments active)))
+    (t/is (= active (kitchen/decode-active-experiments (kitchen/encode-active-experiments active))))))
+
+(t/deftest a-malformed-header-pair-is-left-out
+  (t/is (= {:notes :default}
+           (kitchen/decode-active-experiments "notes:default, bad, :x,Up:Per")))
+  (t/is (= {} (kitchen/decode-active-experiments nil))))

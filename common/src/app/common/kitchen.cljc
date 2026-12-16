@@ -128,6 +128,32 @@
                          [id (resolve-variant experiment variant)]))))
           (map :id installed))))
 
+;; ---- The active set in requests
+
+(def experiments-header
+  "The request header that carries the client's active set to the
+  backend, written by `encode-active-experiments`."
+  "x-penpot-experiments")
+
+(defn encode-active-experiments
+  "Returns `active`, a map from experiment id to variant id, as the
+  value of `experiments-header`: `id:variant` pairs separated by commas,
+  sorted by id."
+  [active]
+  (->> (sort-by key active)
+       (map (fn [[id variant]] (str (name id) ":" (name variant))))
+       (str/join ",")))
+
+(defn decode-active-experiments
+  "Returns the map from experiment id to variant id the header `value`
+  holds. Malformed pairs are left out."
+  [value]
+  (into {}
+        (keep (fn [pair]
+                (when-let [[_ id variant] (re-matches #"([a-z0-9-]+):([a-z0-9-]+)" (str/trim pair))]
+                  [(keyword id) (keyword variant)])))
+        (str/split (or value "") #",")))
+
 (defn get-blockers
   "Returns the ids of the user's experiments that keep the user from
   turning `id` on, because they are incompatible with it or with

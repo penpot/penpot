@@ -670,6 +670,7 @@
     (t/is (str/includes? (text-of result "backend/src/app/kitchen/backend.clj")
                          "[exp.reactions.rpc]"))
     (t/is (str/includes? rpc "(defn- resolve-methods--core"))
+    (t/is (str/includes? rpc "(app.kitchen.rpc/extend-wrap wrap--core)"))
     (t/is (str/includes? rpc (str "(app.kitchen.rpc/extend-resolve-methods resolve-methods--core "
                                   "app.kitchen.backend/commands process-method wrap)")))
     (t/is (str/includes? rpc "[app.kitchen.rpc]"))))
@@ -693,3 +694,23 @@
         result     (weaver/weave h/core-files [experiment])]
     (t/is (some #(str/includes? % "the backend entry namespace exp.reactions.rpc has no backend/src/exp/reactions/rpc.clj")
                 (problems-of result "reactions")))))
+
+(t/deftest an-override-of-a-backend-form-binds-the-request-s-active-set
+  (let [core-files (assoc h/core-files "backend/src/app/rpc/commands/comments.clj"
+                          (h/to-bytes "(ns app.rpc.commands.comments)\n\n(defn- create-thread\n  [cfg params]\n  params)\n"))
+        target     "app.rpc.commands.comments/create-thread"
+        hash       (:hash (override/inspect (h/to-text (get core-files "backend/src/app/rpc/commands/comments.clj"))
+                                            "create-thread"))
+        experiment {:id "labels"
+                    :files (h/text-files
+                            {"experiment.yaml"
+                             (str "id: labels\nname: Labels\ndescription: Labels.\n"
+                                  "variants:\n  - id: default\n    name: Default\n"
+                                  "overrides:\n  - target: " target "\n"
+                                  "    with: exp.labels.backend/create-thread\n"
+                                  "    hash: \"" hash "\"\n")
+                             "backend/src/exp/labels/backend.clj"
+                             "(ns exp.labels.backend)\n\n(defn create-thread [{:keys [next]} cfg params] (next cfg params))\n"})}
+        result     (weaver/weave core-files [experiment])]
+    (t/is (= ["labels"] (:included result)))
+    (t/is (str/includes? (text-of result "backend/src/app/rpc.clj") "(app.kitchen.rpc/extend-wrap wrap--core)"))))

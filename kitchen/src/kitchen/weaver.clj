@@ -558,12 +558,22 @@
                                      (keys open-sets/wasm-files))))
     {}))
 
+(defn- has-backend?
+  "Whether the experiment has commands or overrides a backend form,
+  which needs the request's active set."
+  [files {:keys [manifest]}]
+  (or (seq (:backend-entries manifest))
+      (some (fn [{:keys [target] :as override}]
+              (and (not (rust-override? override))
+                   (some-> (get-target-path files target) (str/starts-with? "backend/"))))
+            (:overrides manifest))))
+
 (defn- get-rpc
   "Returns the files Kitchen extends in the RPC layer, rewritten over
-  `files`, or nothing when no experiment in `included` has a backend
-  part."
+  `files`, or nothing when no experiment in `included` has commands or
+  overrides a backend form."
   [files included]
-  (if (some (comp seq :backend-entries :manifest) included)
+  (if (some #(has-backend? files %) included)
     (into {}
           (map (fn [[path text]] [path (to-bytes text)]))
           (open-sets/open-rpc (into {}

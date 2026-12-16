@@ -6,6 +6,7 @@
 
 (ns frontend-tests.data.repo-test
   (:require
+   [app.common.kitchen.runtime :as ckr]
    [app.common.transit :as transit]
    [app.common.uri :as u]
    [app.config :as cf]
@@ -486,3 +487,15 @@
                        (t/is (= :internal (:type data)))
                        (t/is (= :unable-to-process-repository-response (:code data)))
                        (done))))))
+
+(t/deftest ^:async requests-carry-the-active-experiments
+  (await (mock/with-mocks*
+           {ckr/get-active-experiments (fn [] {:shape-notes :default :comment-labels :plain})}
+           (let [[_ ^js options] (await (capture-request :get-profile {}))
+                 headers         (js/Headers. (.-headers options))]
+             (t/is (= "comment-labels:plain,shape-notes:default" (.get headers "x-penpot-experiments"))))))
+  (await (mock/with-mocks*
+           {ckr/get-active-experiments (fn [] {})}
+           (let [[_ ^js options] (await (capture-request :get-profile {}))
+                 headers         (js/Headers. (.-headers options))]
+             (t/is (not (.has headers "x-penpot-experiments")))))))

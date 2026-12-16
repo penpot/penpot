@@ -8,6 +8,8 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.kitchen :as ckit]
+   [app.common.kitchen.runtime :as ckr]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.transit :as t]
@@ -249,11 +251,17 @@
   [params]
   ;; RPC and OIDC select a public base on the backend. The backend validates
   ;; the page origin, which is needed even for GETs without an Origin header.
-  (let [origin (.-origin ^js globals/location)]
+  ;; Kitchen: the backend runs each command with the client's active
+  ;; set of experiments, which holds what the open file requires.
+  (let [origin (.-origin ^js globals/location)
+        active (ckr/get-active-experiments)]
     (cond-> {"x-external-session-id" (cf/external-session-id)
              "x-event-origin" (::ev/origin (meta params))}
       (some? origin)
-      (assoc "x-penpot-origin" origin))))
+      (assoc "x-penpot-origin" origin)
+
+      (seq active)
+      (assoc ckit/experiments-header (ckit/encode-active-experiments active)))))
 
 (defn- send!
   [id params options]

@@ -5,9 +5,11 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.kitchen-rpc-test
-  "Kitchen in the RPC layer: the experiments' commands."
+  "Kitchen in the RPC layer: the experiments' commands and the active\n  set of each request."
   (:require
+   [app.common.kitchen.installed :as installed]
    [app.common.kitchen.runtime :as ckr]
+   [app.config :as cf]
    [app.kitchen.rpc :as krpc]
    [app.util.services :as sv]
    [clojure.test :as t]))
@@ -69,3 +71,34 @@
                  commands process-method wrap)
         [_ f]   (get (resolve {}) :demo-get-greeting)]
     (t/is (= :core (f {})))))
+
+;; ---- The active set of a request
+
+(def ^:private installed
+  [{:id :demo :variants [{:id :default} {:id :loud}]}
+   {:id :notes :variants [{:id :default}]}])
+
+(defn- request-with
+  [header]
+  {:headers (cond-> {} header (assoc "x-penpot-experiments" header))})
+
+(defn- call-wrapped
+  "Calls a command wrapped by Kitchen's `wrap` with a request carrying
+  `header`, and returns the active set it saw."
+  [header]
+  (let [wrapped (krpc/extend-wrap (fn [_cfg f _mdata] f))
+        f       (wrapped {} (fn [_cfg _params] (ckr/get-active-experiments)) {})]
+    (f {} (with-meta {} {:app.http/request (request-with header)}))))
+
+(t/deftest each-request-runs-with-the-client-s-active-set
+  (with-redefs [installed/experiments installed]
+    (t/is (= {:demo :loud :notes :default} (call-wrapped "demo:loud,notes:default")))))
+
+(t/deftest a-request-without-the-header-runs-with-no-experiments
+  (with-redefs [installed/experiments installed]
+    (t/is (= {} (call-wrapped nil)))))
+
+(t/deftest the-request-s-active-set-leaves-out-unknown-and-disabled-experiments
+  (with-redefs [installed/experiments installed
+                cf/get (fn [key & _] (when (= key :disabled-experiments) ["notes"]))]
+    (t/is (= {:demo :default} (call-wrapped "demo:unknown-variant,notes:default,ghost:default")))))

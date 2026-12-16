@@ -11,10 +11,13 @@
   serves the experiments' commands."
   (:require
    [app.common.exceptions :as ex]
+   [app.common.kitchen :as ckit]
    [app.common.kitchen.runtime :as ckr]
    [app.common.logging :as l]
+   [app.kitchen :as kitchen]
    [app.util.services :as sv]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str]
+   [yetti.request :as yreq]))
 
 (defn get-command-prefix
   "Returns the prefix the name of every command of the experiment `id`
@@ -65,3 +68,27 @@
   (fn [cfg]
     (merge (get-experiment-methods cfg commands process-method wrap)
            (resolve-methods cfg))))
+
+;; ---- The active set of a request
+
+(defn get-request-experiments
+  "Returns the active set for `request`: the client's, from its
+  `x-penpot-experiments` header, as `app.kitchen` takes it on save. The
+  client's set already holds what the open file requires."
+  [cfg request]
+  (let [client (some-> request
+                       (yreq/get-header ckit/experiments-header)
+                       (ckit/decode-active-experiments))]
+    (kitchen/get-file-active-experiments cfg nil client)))
+
+(defn extend-wrap
+  "Returns core's `wrap` binding the request's active set around each
+  call, so experiment commands and overrides of backend functions see
+  it. A command that knows more, as `update-file` does, binds its own
+  inside."
+  [wrap]
+  (fn [cfg f mdata]
+    (let [f (wrap cfg f mdata)]
+      (fn [cfg params]
+        (binding [ckr/*active* (get-request-experiments cfg (-> params meta :app.http/request))]
+          (f cfg params))))))
