@@ -2997,6 +2997,14 @@ msgstr "This file can't open"
 msgid "kitchen.blocked-file.unknown"
 msgstr "%s is unknown to this Penpot instance"
 
+#: src/app/main/ui/kitchen/experiment_list.cljs
+msgid "kitchen.experiments.file-excluded"
+msgstr "This file leaves it out, so it stays off here"
+
+#: src/app/main/ui/kitchen/experiment_list.cljs
+msgid "kitchen.experiments.file-required"
+msgstr "This file uses it, so it stays on here"
+
 #: src/app/main/ui/kitchen/file_experiments_modal.cljs
 msgid "kitchen.file-experiments.confirm"
 msgstr "This deletes the data of %s from the file and keeps them out of it. A version is saved first, so you can restore it from the history."
@@ -5209,23 +5217,23 @@ msgstr "Reset"
 msgid "settings.detach"
 msgstr "Detach"
 
-#: src/app/main/ui/settings/experiments.cljs
+#: src/app/main/ui/kitchen/experiment_list.cljs, src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.blocked"
 msgstr "Can't be turned on while %s is on"
 
-#: src/app/main/ui/settings/experiments.cljs
+#: src/app/main/ui/kitchen/experiment_list.cljs, src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.description"
 msgstr "Try features we are still testing. They are on only for you, and you can turn them off at any time."
 
-#: src/app/main/ui/settings/experiments.cljs
+#: src/app/main/ui/kitchen/experiment_list.cljs, src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.requires"
 msgstr "Requires %s"
 
-#: src/app/main/ui/settings/experiments.cljs
+#: src/app/main/ui/kitchen/experiment_list.cljs, src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.turned-off"
 msgstr "Turned off on this Penpot instance: %s"
 
-#: src/app/main/ui/settings/experiments.cljs
+#: src/app/main/ui/kitchen/experiment_list.cljs, src/app/main/ui/settings/experiments.cljs
 msgid "settings.experiments.variant"
 msgstr "Variant"
 

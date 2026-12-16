@@ -245,7 +245,7 @@
 
         open-experiments
         (mf/use-fn
-         #(dom/open-new-window "/#/settings/experiments"))]
+         #(modal/show! {:type :kitchen/experiments}))]
 
     [:> dropdown-menu* {:show true
                         :class (stl/css :base-menu :sub-menu :pos-4)

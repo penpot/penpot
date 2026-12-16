@@ -226,6 +226,7 @@
    [frontend-tests.ui.inspect-stroke-tokens-test]
    [frontend-tests.ui.inspect-text-list-test]
    [frontend-tests.ui.jobs-progress-test]
+   [frontend-tests.ui.kitchen-experiment-list-test]
    [frontend-tests.ui.layout-container-multiple-test]
    [frontend-tests.ui.layout-item-size-constraints-test]
    [frontend-tests.ui.layout-item-sizing-test]
@@ -524,6 +525,7 @@
    'frontend-tests.ui.inspect-stroke-tokens-test
    'frontend-tests.ui.inspect-text-list-test
    'frontend-tests.ui.jobs-progress-test
+   'frontend-tests.ui.kitchen-experiment-list-test
    'frontend-tests.ui.layout-container-multiple-test
    'frontend-tests.ui.layout-item-size-constraints-test
    'frontend-tests.ui.layout-item-sizing-test
