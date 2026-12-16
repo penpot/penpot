@@ -40,7 +40,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { installPackages } from "./npm.mjs";
+import { buildBundles, installPackages } from "./npm.mjs";
 import { parseArgs } from "node:util";
 import * as renderer from "./renderer.mjs";
 
@@ -155,6 +155,8 @@ validateBuildId(versionTag);
 removeOwnFolder(distDir);
 removeOwnFolder(publicDir);
 fs.mkdirSync(path.join(publicDir, "css"), { recursive: true });
+// The scripts the experiments bundle from their packages (see npm.mjs).
+await buildBundles(outDir, true);
 fs.mkdirSync(distDir, { recursive: true });
 
 // The renderer: the woven one when an experiment brings Rust, else

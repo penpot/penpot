@@ -33,6 +33,7 @@
    :mcp-tools nil
    :core-commit nil
    :npm {}
+   :bundles []
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -320,3 +321,24 @@
 (t/deftest core-commit-must-be-a-commit-id
   (t/is (empty? (manifest/get-problems (assoc valid :core-commit "0123abc") "viewer-board-link")))
   (t/is (problems-mention? (assoc valid :core-commit "main") "core-commit")))
+
+(t/deftest npm-packages-and-bundles-are-read
+  (let [parsed (manifest/parse (str "id: x\nfrontend:\n  npm:\n    lottie-web: \"5.12.2\"\n    \"@scope/pkg\": \"1.0.0\"\n"
+                                    "  bundles:\n    - name: lottie\n      entry: lottie-web/build/player/lottie.js\n"))]
+    (t/is (= {"@scope/pkg" "1.0.0" "lottie-web" "5.12.2"} (:npm parsed)))
+    (t/is (= [{:name "lottie" :entry "lottie-web/build/player/lottie.js"}] (:bundles parsed)))))
+
+(t/deftest an-entry-names-its-package
+  (t/is (= "lottie-web" (manifest/get-entry-package "lottie-web/build/player/lottie.js")))
+  (t/is (= "@scope/pkg" (manifest/get-entry-package "@scope/pkg/index.js")))
+  (t/is (= "uqr" (manifest/get-entry-package "uqr")))
+  (t/is (nil? (manifest/get-entry-package nil))))
+
+(t/deftest a-bundle-comes-from-a-listed-package
+  (let [with-npm (assoc valid :npm {"lottie-web" "5.12.2"})]
+    (t/is (empty? (manifest/get-problems (assoc with-npm :bundles [{:name "lottie" :entry "lottie-web/build/player/lottie.js"}])
+                                         "viewer-board-link")))
+    (t/is (problems-mention? (assoc with-npm :bundles [{:name "gif" :entry "gifenc/index.js"}]) "frontend.bundles entry"))
+    (t/is (problems-mention? (assoc with-npm :bundles [{:name "Lottie" :entry "lottie-web"}]) "frontend.bundles name"))
+    (t/is (problems-mention? (assoc with-npm :bundles [{:name "a" :entry "lottie-web"} {:name "a" :entry "lottie-web"}])
+                             "must be unique"))))

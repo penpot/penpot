@@ -19,7 +19,8 @@
 //   experiments into tmp/kitchen/woven again on every change;
 // - the npm packages the experiments need, installed at the root of the
 //   woven tree (see npm.mjs) before the builds start and after a weave
-//   that changes them;
+//   that changes them, and the scripts the experiments bundle from
+//   them, under js/exp/ of the public folder;
 // - shadow-cljs watch of the woven frontend's `main` and `worker`;
 // - the woven asset watcher (styles, translations, templates);
 // - the woven backend, which knows the experiments: it accepts the
@@ -51,7 +52,7 @@
 // then start the normal watch again, which rebuilds core.
 
 import { spawn } from "node:child_process";
-import { installPackages } from "./npm.mjs";
+import { buildBundles, installPackages } from "./npm.mjs";
 import net from "node:net";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -351,10 +352,18 @@ function onWoven(line) {
 
 // Installs the npm packages the woven experiments need (see npm.mjs)
 // before the builds look for them.
-function installExperimentPackages() {
+// Then it builds the scripts they bundle from them.
+async function installExperimentPackages() {
   try {
-    if (installPackages(wovenDir, path.join(repoDir, ".pnpm-store"))) {
+    const installed = installPackages(
+      wovenDir,
+      path.join(repoDir, ".pnpm-store"),
+    );
+    if (installed) {
       log("npm", "installed the experiments' packages");
+    }
+    for (const outfile of await buildBundles(wovenDir, installed)) {
+      log("npm", `bundled ${outfile}`);
     }
   } catch (cause) {
     log("npm", cause.message);
@@ -412,8 +421,7 @@ start(
         onWoven(line);
       }
       if (line.startsWith("Files:")) {
-        installExperimentPackages();
-        startBuilds();
+        installExperimentPackages().then(startBuilds);
         buildRenderers();
       }
     },

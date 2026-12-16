@@ -11,7 +11,9 @@
   the default), the experiments it `requires` and those it is
   `incompatible-with`, for each lazy frontend module it adds code to the
   namespace that holds its contribution, the npm packages its frontend
-  needs (`frontend.npm`, by exact version), and the core forms it
+  needs (`frontend.npm`, by exact version), the scripts bundled from
+  them that it loads on its own (`frontend.bundles`, each served at
+  `get-bundle-path`), and the core forms it
   overrides: each `target` (a qualified name in core), the `with` that
   replaces it, and the SHA-256 `hash` of the target's source.
   `core-commit` names the core commit the hashes were taken on, so
@@ -127,6 +129,10 @@
                                [(str (if (keyword? package) (subs (str package) 1) package))
                                 (some-> version str)]))
                         (get-in data [:frontend :npm]))
+     :bundles     (mapv (fn [bundle]
+                          {:name  (some-> (:name bundle) str)
+                           :entry (some-> (:entry bundle) str)})
+                        (get-in data [:frontend :bundles]))
      :feeds       (mapv (fn [feed]
                           {:attr (some-> (:attr feed) str)
                            :with (some-> (:with feed) str)})
@@ -161,6 +167,20 @@
   "An exact semantic version: no ranges, tags or URLs, so what the
   experiment runs with doesn't move under it."
   #"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
+
+(defn get-entry-package
+  "Returns the npm package an entry such as
+  `lottie-web/build/player/lottie.js` or `@scope/name/index.js` is a
+  file of, or nil."
+  [entry]
+  (when (string? entry)
+    (second (re-matches #"((?:@[^/]+/)?[^/@][^/]*)(?:/.*)?" entry))))
+
+(defn get-bundle-path
+  "Returns the path, under the frontend's public folder, where the
+  bundle `bundle-name` of the experiment `id` is served."
+  [id bundle-name]
+  (str "js/exp/" id "/" bundle-name ".js"))
 
 (defn- blank?
   [value]
@@ -289,7 +309,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm] :as manifest} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm bundles] :as manifest} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -298,6 +318,15 @@
 
       (some (fn [[_ version]] (not (and (string? version) (re-matches exact-version-pattern version)))) npm)
       (conj "every frontend.npm version must be exact, like \"1.2.3\", quoted")
+
+      (some (comp (complement valid-id?) :name) bundles)
+      (conj "every frontend.bundles name must be lowercase words separated by hyphens")
+
+      (not= (count bundles) (count (distinct (map :name bundles))))
+      (conj "frontend.bundles names must be unique")
+
+      (some (fn [{:keys [entry]}] (not (contains? npm (get-entry-package entry)))) bundles)
+      (conj "every frontend.bundles entry must be a file of one of the frontend.npm packages, like lottie-web/build/player/lottie.js")
 
       (and (some? core-commit) (not (re-matches #"[0-9a-f]{7,40}" core-commit)))
       (conj (str "core-commit " (pr-str core-commit) " must be a commit id, 7 to 40 hexadecimal digits, quoted"))
