@@ -12,10 +12,12 @@
    [rumext.v2 :as mf]))
 
 (defn truncated?
-  "True when the text of `node` is wider than the box that shows it, so
-  CSS cuts it (for example with an ellipsis)."
+  "True when the text of `node` is wider or taller than the box that
+  shows it, so CSS cuts it: with an ellipsis on one line, or after a
+  number of lines (`-webkit-line-clamp`)."
   [node]
-  (> (.-scrollWidth node) (.-clientWidth node)))
+  (or (> (.-scrollWidth node) (.-clientWidth node))
+      (> (.-scrollHeight node) (.-clientHeight node))))
 
 (mf/defc truncated-text*
   "Renders `text` in an `as` element (a `span` by default) styled by
