@@ -19,6 +19,7 @@
    [kitchen.codegen :as codegen]
    [kitchen.conformance :as conformance]
    [kitchen.manifest :as manifest]
+   [kitchen.modules :as modules]
    [kitchen.open-sets :as open-sets]
    [kitchen.override :as override]
    [kitchen.po :as po]
@@ -297,6 +298,26 @@
                                                           "kitchen" {"bundles" bundles})
                                                :escape-slash false)
                                "\n"))})))
+
+;; ---- Lazy modules
+
+(defn- get-module-problems
+  [id {:keys [modules]} files core-files]
+  (when (seq modules)
+    (modules/get-problems id modules
+                          (some-> (get core-files modules/shadow-path) to-text modules/get-core-modules)
+                          #(some? (manifest/find-namespace-path files %)))))
+
+(defn- get-modules-files
+  "Returns the woven `shadow-cljs.edn`, with the lazy modules of
+  `included`, or nothing when none brings one."
+  [core-files included]
+  (let [experiments (for [{{:keys [id modules]} :manifest} included
+                          :when (seq modules)]
+                      [id modules])]
+    (when (seq experiments)
+      {modules/shadow-path (to-bytes (modules/add-modules (to-text (get core-files modules/shadow-path))
+                                                          experiments))})))
 
 ;; ---- Migrations
 
@@ -612,6 +633,7 @@
                                           (get-plugin-problems parsed files)
                                           (get-mcp-problems id parsed files)
                                           (get-npm-problems parsed core-files)
+                                          (get-module-problems id parsed files core-files)
                                           (get-migration-problems id parsed files)
                                           (get-data-problems id parsed files)
                                           (get-data-contribution-problems parsed files)
@@ -897,7 +919,8 @@
                              (get-rust-woven core-files included)
                              (get-plugin-types included)
                              (get-mcp-files included)
-                             (get-npm-files included)))]
+                             (get-npm-files included)
+                             (get-modules-files core-files included)))]
     {:files    (merge woven
                       (get-opened woven included)
                       (get-fed woven included)

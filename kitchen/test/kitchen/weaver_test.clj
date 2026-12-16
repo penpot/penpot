@@ -982,3 +982,32 @@
 (t/deftest npm-versions-are-exact
   (let [result (weaver/weave core-with-packages [(with-npm "motion" {"lottie-web" "^5.12.2"})])]
     (t/is (some #(str/includes? % "must be exact") (problems-of result "motion")))))
+
+;; ---- Lazy modules
+
+(t/deftest weave-adds-the-experiments-modules
+  (let [core   (merge h/core-files (h/text-files {"frontend/shadow-cljs.edn" h/shadow-cljs}))
+        motion {:id "motion"
+                :files (h/text-files
+                        {"experiment.yaml"
+                         (str "id: motion\nname: Motion\ndescription: Motion.\n"
+                              "variants:\n  - id: default\n    name: Default\n"
+                              "frontend:\n  modules:\n    - name: export\n      entries: [exp.motion.export]\n"
+                              "      depends-on: [main-workspace]\n")
+                         "frontend/src/exp/motion/export.cljs" "(ns exp.motion.export)\n"})}
+        result (weaver/weave core [motion])]
+    (t/is (= ["motion"] (:included result)))
+    (t/is (str/includes? (text-of result "frontend/shadow-cljs.edn")
+                         ":exp-motion-export\n    {:entries [exp.motion.export], :depends-on #{:main-workspace}}"))))
+
+(t/deftest weave-refuses-a-module-of-an-unknown-namespace
+  (let [core   (merge h/core-files (h/text-files {"frontend/shadow-cljs.edn" h/shadow-cljs}))
+        motion {:id "motion"
+                :files (h/text-files
+                        {"experiment.yaml"
+                         (str "id: motion\nname: Motion\ndescription: Motion.\n"
+                              "variants:\n  - id: default\n    name: Default\n"
+                              "frontend:\n  modules:\n    - name: export\n      entries: [exp.motion.export]\n")})}
+        result (weaver/weave core [motion])]
+    (t/is (= ["frontend.modules export: the entry exp.motion.export has no source file"]
+             (problems-of result "motion")))))

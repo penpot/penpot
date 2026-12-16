@@ -227,3 +227,20 @@
   (git dir "add" "-A")
   (git dir "commit" "-q" "-m" "Initial commit")
   (git dir "rev-parse" "HEAD"))
+
+(def shadow-cljs
+  "A small `shadow-cljs.edn`, with a reader tag and a comment."
+  (str "{:http {:port #shadow/env [\"HTTP_PORT\" :as :int :default 3448]}\n"
+       " :builds\n"
+       " {:main\n"
+       "  {:target :esm\n"
+       "   :modules\n"
+       "   {:shared\n"
+       "    {:entries []}\n"
+       "\n"
+       "    ;; the workspace\n"
+       "    :main-workspace\n"
+       "    {:entries [app.main.ui.workspace]\n"
+       "     :depends-on #{:shared}}}}\n"
+       "  :worker\n"
+       "  {:modules {:worker {:entries [app.worker]}}}}}\n"))

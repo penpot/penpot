@@ -13,7 +13,8 @@
   namespace that holds its contribution, the npm packages its frontend
   needs (`frontend.npm`, by exact version), the scripts bundled from
   them that it loads on its own (`frontend.bundles`, each served at
-  `get-bundle-path`), and the core forms it
+  `get-bundle-path`), the lazy modules of its own (`frontend.modules`,
+  see `kitchen.modules`), and the core forms it
   overrides: each `target` (a qualified name in core), the `with` that
   replaces it, and the SHA-256 `hash` of the target's source.
   `core-commit` names the core commit the hashes were taken on, so
@@ -129,6 +130,11 @@
                                [(str (if (keyword? package) (subs (str package) 1) package))
                                 (some-> version str)]))
                         (get-in data [:frontend :npm]))
+     :modules     (mapv (fn [module]
+                          {:name       (some-> (:name module) str)
+                           :entries    (mapv str (:entries module))
+                           :depends-on (mapv str (:depends-on module))})
+                        (get-in data [:frontend :modules]))
      :bundles     (mapv (fn [bundle]
                           {:name  (some-> (:name bundle) str)
                            :entry (some-> (:entry bundle) str)})
@@ -309,7 +315,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm bundles] :as manifest} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm bundles modules] :as manifest} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -318,6 +324,9 @@
 
       (some (fn [[_ version]] (not (and (string? version) (re-matches exact-version-pattern version)))) npm)
       (conj "every frontend.npm version must be exact, like \"1.2.3\", quoted")
+
+      (some (comp (complement valid-id?) :name) modules)
+      (conj "every frontend.modules name must be lowercase words separated by hyphens")
 
       (some (comp (complement valid-id?) :name) bundles)
       (conj "every frontend.bundles name must be lowercase words separated by hyphens")
