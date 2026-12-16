@@ -5994,7 +5994,7 @@
     (t/is (= files-before (count (th/db-query :file {:project-id (:default-project-id profile)}))))
     (t/is (= storage-before (count-storage-objects)))))
 
-(t/deftest import-v3-associates-media-from-another-file
+(t/deftest import-v3-accepts-media-descriptor-with-foreign-file-id
   (let [profile (th/create-profile* 1)
         {:keys [file storage sobject]} (prepare-file-with-media-object profile)
         input (export-to-zip (:id file))
@@ -6007,6 +6007,83 @@
     (t/is (some? object))
     (t/is (= (sto/calculate-hash (sto/get-object-bytes storage sobject))
              (sto/calculate-hash (sto/get-object-bytes storage object))))))
+
+(defn- check-cross-file-image-roundtrip
+  [variant]
+  (let [profile (th/create-profile* 1)
+        storage (stt/configure-storage-backend (:app.storage/storage th/*system*))
+        source-object (put-image-object storage "file-media-object"
+                                        "backend_tests/test_files/sample.jpg")
+        source-file (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        target-file (th/create-file* 2 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        source-media (th/create-file-media-object* {:file-id (:id source-file)
+                                                    :media-id (:id source-object)
+                                                    :mtype "image/jpeg"})
+        page-id (uuid/next)
+        shape-id (uuid/next)
+        output (tmp/tempfile :suffix ".zip")]
+    (t/is (= (:id source-file) (:file-id (th/db-get :file-media-object {:id (:id source-media)}))))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id target-file)})))
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id target-file)
+                  :changes [{:type :add-page :name "image page" :id page-id}])
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id target-file)
+                  :changes [(assoc-in (th/add-rect-change page-id shape-id)
+                                      [:obj :fills]
+                                      [{:fill-opacity 1
+                                        :fill-image (select-keys source-media [:id :width :height :mtype])}])])
+    (let [saved (bfc/get-file th/*system* (:id target-file) {:realize? true})
+          shape (get-in saved [:data :pages-index page-id :objects shape-id])
+          image (get-in shape [:fills 0 :fill-image])
+          media (th/db-get :file-media-object {:id (:id image)})]
+      (t/is (some? shape))
+      (t/is (some? media))
+      (t/is (= (:id target-file) (:file-id media)))
+      (t/is (not= (:id source-media) (:id media)))
+      (t/is (= (:media-id source-media) (:media-id media)))
+      (t/is (= (select-keys source-media [:width :height :mtype])
+               (select-keys image [:width :height :mtype])))
+      (v3/export-files! (assoc th/*system*
+                               ::bfc/file-ids #{(:id target-file)}
+                               ::bfc/variant variant
+                               ::bfc/output (io/output-stream output)))
+      (when (= :verbose variant)
+        (let [path (str "files/" (:id target-file) "/media/" (:id media) ".json")]
+          (with-open [zip (ZipFile. (fs/file output))]
+            (let [entry (.getEntry zip path)]
+              (t/is (some? entry))
+              (when entry
+                (with-open [input (.getInputStream zip entry)]
+                  (t/is (= (str (:id media)) (get (json/read-str (slurp input)) "id")))))))))
+      (let [result (import-zip profile output)
+            imported-id (first (:file-ids result))
+            imported (bfc/get-file th/*system* imported-id {:realize? true})
+            imported-shape (get-in imported [:data :pages-index page-id :objects shape-id])
+            imported-image (get-in imported-shape [:fills 0 :fill-image])
+            imported-media (th/db-get :file-media-object {:id (:id imported-image)})
+            imported-object (sto/get-object storage (:media-id imported-media))]
+        (t/is (= 1 (count (:file-ids result))))
+        (t/is (some? imported-shape))
+        (t/is (some? imported-media))
+        (t/is (= imported-id (:file-id imported-media)))
+        (t/is (= (select-keys source-media [:width :height :mtype])
+                 (select-keys imported-image [:width :height :mtype])
+                 (select-keys imported-media [:width :height :mtype])))
+        (t/is (some? imported-object))
+        (t/is (= (sto/calculate-hash (sto/get-object-bytes storage source-object))
+                 (sto/calculate-hash (sto/get-object-bytes storage imported-object))))))))
+
+(t/deftest verbose-roundtrip-preserves-cross-file-image
+  (check-cross-file-image-roundtrip :verbose))
+
+(t/deftest compact-roundtrip-preserves-cross-file-image
+  (check-cross-file-image-roundtrip :compact))
+
+(t/deftest compact-zstd-roundtrip-preserves-cross-file-image
+  (check-cross-file-image-roundtrip :compact-zstd))
 
 (defn- zip-entry-bytes
   [path entry-name]
