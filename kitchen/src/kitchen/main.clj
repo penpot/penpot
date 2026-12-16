@@ -11,6 +11,7 @@
       clojure -M -m kitchen.main watch [options]
       clojure -M -m kitchen.main hash [options] TARGET...
       clojure -M -m kitchen.main pairs [options]
+      clojure -M -m kitchen.main survey [options] FROM TO
 
   `watch` weaves, then weaves again each time core's working tree, the
   registry or a local experiment changes. It
@@ -20,6 +21,10 @@
   `pairs` prints the pairs of the registry's experiments whose
   conformance suites run together, a line each: the two ids, a tab,
   the ids to install, a tab, and why they pair.
+
+  `survey` compares two commits of a branch made on core (`--repo`),
+  such as a fork and its merge base, and prints a Markdown report of
+  what porting it to an experiment takes; `--edn` also writes the data.
 
   `hash` prints, for each core form named as a target (such as
   app.main.ui.viewer.header/header-options), the override entry an
@@ -36,6 +41,7 @@
    [kitchen.repository :as repository]
    [kitchen.rust :as rust]
    [kitchen.source :as source]
+   [kitchen.survey :as survey]
    [kitchen.tree :as tree]
    [kitchen.weaver :as weaver])
   (:gen-class))
@@ -55,6 +61,9 @@
    [nil "--pinned-only" "Leave out local entries: weave only experiments pinned to a commit (release builds)"]
    [nil "--only IDS" "Weave only these experiments of the registry, comma-separated (pair runs)"
     :parse-fn #(set (str/split % #","))]
+   [nil "--repo DIR" "Repository of the branch to survey"
+    :default ".."]
+   [nil "--edn FILE" "Also write the survey's data to this file"]
    ["-h" "--help"]])
 
 (defn- get-entries
@@ -270,6 +279,14 @@
             (conformance/get-pairs (weaver/get-manifests experiments))))
     (flush)))
 
+(defn- run-survey
+  [{:keys [repo edn]} from to]
+  (let [result (survey/survey (io/file repo) from to)]
+    (when edn
+      (spit edn (pr-str result)))
+    (print (survey/format-report result))
+    (flush)))
+
 (defn -main
   [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
@@ -288,6 +305,9 @@
       (= command "pairs")
       (run-pairs options)
 
+      (and (= command "survey") (= 3 (count arguments)))
+      (run-survey options (second arguments) (nth arguments 2))
+
       (and (= command "hash") (seq (rest arguments)))
       (run-hash options (rest arguments))
 
@@ -296,5 +316,6 @@
           (println "       kitchen watch [options]")
           (println "       kitchen pairs [options]")
           (println "       kitchen hash [options] TARGET...")
+          (println "       kitchen survey [options] FROM TO")
           (println summary)))
     (shutdown-agents)))

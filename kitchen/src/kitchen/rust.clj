@@ -102,6 +102,28 @@
                                {:problem (get lookup "problem")})])))
             targets))))
 
+(defn get-items
+  "Returns, for each of `sources` (a map from path under
+  `render-wasm/src` to text), `{:items}` with the file's items in file
+  order, or `{:problem}` when it doesn't parse. Each item is a map with
+  `:item` (its path, as a target names it), `:kind` (a string such as
+  `fn`, `method` or `struct`), `:start` and `:end` lines and `:source`."
+  [sources]
+  (if (empty? sources)
+    {}
+    (into {}
+          (map (fn [[path result]]
+                 [path (if-let [listed (get result "Ok")]
+                         {:items (mapv (fn [item]
+                                         {:item   (get item "item")
+                                          :kind   (get item "kind")
+                                          :start  (get item "start")
+                                          :end    (get item "end")
+                                          :source (get item "source")})
+                                       listed)}
+                         {:problem (get result "Err")})]))
+          (run-helper "items" {"files" sources}))))
+
 (def type-enum
   "The renderer's shape type enum, which gets a variant per shape type
   experiments add."

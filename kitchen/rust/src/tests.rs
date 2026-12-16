@@ -760,3 +760,95 @@ fn shape_types_without_the_enums_are_a_problem() {
     assert_eq!(output.problems, vec!["wasm/shapes/mod.rs doesn't exist"]);
     assert!(output.files.is_empty());
 }
+
+// ---- Listing items
+
+fn list(text: &str) -> Vec<(String, String, usize, usize)> {
+    items(&files(&[("render.rs", text)]))
+        .remove("render.rs")
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|item| (item.item, item.kind, item.start, item.end))
+        .collect()
+}
+
+#[test]
+fn items_lists_functions_methods_and_types_in_file_order() {
+    let listed = list(RENDER);
+    let names: Vec<(&str, &str)> = listed
+        .iter()
+        .map(|(item, kind, _, _)| (item.as_str(), kind.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("sort_z_index", "fn"),
+            ("RenderState", "struct"),
+            ("RenderState::render_shape_enter", "method"),
+            ("RenderState::private_step", "method"),
+            ("RenderState::default", "trait-method"),
+        ]
+    );
+}
+
+#[test]
+fn items_keep_the_source_and_lines_as_written() {
+    let text = "/// Doc.\nfn f() -> u32 {\n    1\n}\n";
+    let listed = items(&files(&[("a.rs", text)]))
+        .remove("a.rs")
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].start, 1);
+    assert_eq!(listed[0].end, 4);
+    assert_eq!(listed[0].source, "/// Doc.\nfn f() -> u32 {\n    1\n}");
+}
+
+#[test]
+fn items_agree_with_hash() {
+    let text = "fn f() -> u32 {\n    1\n}\n";
+    let entries = files(&[("a.rs", text)]);
+    let listed = items(&entries).remove("a.rs").unwrap().unwrap();
+    assert_eq!(
+        get_hash(&entries, "a.rs", "f"),
+        Lookup::Hash(sha_256(&listed[0].source))
+    );
+}
+
+#[test]
+fn items_name_inline_modules_macros_and_macro_calls() {
+    let text = "\
+mod inner {
+    pub fn f() {}
+}
+macro_rules! twice { ($e:expr) => { $e; $e }; }
+thread_local! { static A: u32 = 1; }
+thread_local! { static B: u32 = 2; }
+const LIMIT: u32 = 3;
+use std::fmt;
+";
+    let names: Vec<(String, String)> = list(text)
+        .into_iter()
+        .map(|(item, kind, _, _)| (item, kind))
+        .collect();
+    let expected: Vec<(String, String)> = [
+        ("inner::f", "fn"),
+        ("twice", "macro"),
+        ("thread_local!1", "macro-call"),
+        ("thread_local!2", "macro-call"),
+        ("LIMIT", "const"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn items_report_a_file_that_doesnt_parse() {
+    let listed = items(&files(&[("a.rs", "fn f( {")]))
+        .remove("a.rs")
+        .unwrap();
+    assert!(listed.unwrap_err().starts_with("a.rs doesn't parse"));
+}

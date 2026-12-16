@@ -7,13 +7,20 @@
 //! `kitchen-rust hash` reads `{"files": {..}, "targets": [..]}` on stdin
 //! and writes the hash of each target, or why it has none.
 //! `kitchen-rust weave` reads a `WeaveInput` and writes a `WeaveOutput`.
+//! `kitchen-rust items` reads `{"files": {..}}` and writes, for each
+//! file, `{"Ok": [..]}` with its items or `{"Err": ".."}`.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::ExitCode;
 
-use kitchen_rust::{hash, weave, Target, WeaveInput};
+use kitchen_rust::{hash, items, weave, Target, WeaveInput};
 use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct ItemsInput {
+    files: BTreeMap<String, String>,
+}
 
 #[derive(Deserialize)]
 struct HashInput {
@@ -28,11 +35,17 @@ fn run(command: &str, input: &str) -> Result<String, String> {
             let input: HashInput = serde_json::from_str(input).map_err(|e| e.to_string())?;
             to_json(serde_json::to_string(&hash(&input.files, &input.targets)))
         }
+        "items" => {
+            let input: ItemsInput = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            to_json(serde_json::to_string(&items(&input.files)))
+        }
         "weave" => {
             let input: WeaveInput = serde_json::from_str(input).map_err(|e| e.to_string())?;
             to_json(serde_json::to_string(&weave(&input)))
         }
-        other => Err(format!("unknown command {other:?}: use hash or weave")),
+        other => Err(format!(
+            "unknown command {other:?}: use hash, items or weave"
+        )),
     }
 }
 

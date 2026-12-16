@@ -45,6 +45,13 @@
   "Top-level definitions an override can't replace."
   #{'def 'defonce 'defmulti 'defmacro 'mf/fnc})
 
+(defn get-kind
+  "Returns the kind of override that can replace a top-level form whose
+  head is the symbol `head`: `:function`, `:component`, or nil when
+  none can."
+  [head]
+  (get kinds head))
+
 (defn- get-head
   [zloc]
   (when (= :list (z/tag zloc))

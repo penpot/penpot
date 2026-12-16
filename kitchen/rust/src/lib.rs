@@ -13,7 +13,8 @@
 //! `impl`, `inner::f` for a function in an inline module.
 //!
 //! Weaving only inserts or replaces text, so everything else in a file
-//! stays as written.
+//! stays as written. `items` lists what a file holds, so a tool can
+//! compare two versions of the renderer item by item.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -419,6 +420,135 @@ pub fn hash(files: &BTreeMap<String, String>, targets: &[Target]) -> BTreeMap<St
                 }
             };
             (key, lookup)
+        })
+        .collect()
+}
+
+// ---- Listing items
+
+/// An item of a file, as `items` lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    /// Its path in the file, as a target names it. A macro call has
+    /// no name: it gets its macro's name, `!` and its place among the
+    /// file's calls of that macro, as in `thread_local!1`.
+    pub item: String,
+    /// `fn`, `method` and `trait-method` are what an override can
+    /// replace. The rest: `struct`, `enum`, `union`, `trait`, `type`,
+    /// `const`, `static`, `macro` (a `macro_rules!`) and `macro-call`.
+    pub kind: String,
+    /// The lines it spans, counted from 1.
+    pub start: usize,
+    pub end: usize,
+    /// Its source, as written.
+    pub source: String,
+}
+
+fn get_kind(item: &syn::Item) -> Option<(String, &'static str)> {
+    match item {
+        syn::Item::Fn(function) => Some((function.sig.ident.to_string(), "fn")),
+        syn::Item::Struct(value) => Some((value.ident.to_string(), "struct")),
+        syn::Item::Enum(value) => Some((value.ident.to_string(), "enum")),
+        syn::Item::Union(value) => Some((value.ident.to_string(), "union")),
+        syn::Item::Trait(value) => Some((value.ident.to_string(), "trait")),
+        syn::Item::Type(value) => Some((value.ident.to_string(), "type")),
+        syn::Item::Const(value) => Some((value.ident.to_string(), "const")),
+        syn::Item::Static(value) => Some((value.ident.to_string(), "static")),
+        syn::Item::Macro(value) => value
+            .ident
+            .as_ref()
+            .map(|ident| (ident.to_string(), "macro")),
+        _ => None,
+    }
+}
+
+fn get_macro_name(item: &syn::ItemMacro) -> String {
+    item.mac
+        .path
+        .segments
+        .last()
+        .map_or_else(String::new, |segment| segment.ident.to_string())
+}
+
+struct Lister<'a> {
+    text: &'a str,
+    lines: Lines,
+    calls: BTreeMap<String, usize>,
+    found: Vec<Item>,
+}
+
+impl Lister<'_> {
+    fn push(&mut self, item: String, kind: &str, span: proc_macro2::Span) {
+        let start = self.lines.offset(self.text, span.start());
+        let end = self.lines.offset(self.text, span.end());
+        self.found.push(Item {
+            item,
+            kind: kind.to_string(),
+            start: span.start().line,
+            end: span.end().line,
+            source: self.text[start..end].to_string(),
+        });
+    }
+
+    fn list(&mut self, items: &[syn::Item], prefix: &str) {
+        for item in items {
+            match item {
+                syn::Item::Mod(module) => {
+                    if let Some((_, inner)) = &module.content {
+                        self.list(inner, &format!("{prefix}{}::", module.ident));
+                    }
+                }
+                syn::Item::Impl(block) => {
+                    let Some(name) = type_name(&block.self_ty) else {
+                        continue;
+                    };
+                    let kind = if block.trait_.is_some() {
+                        "trait-method"
+                    } else {
+                        "method"
+                    };
+                    for member in &block.items {
+                        if let syn::ImplItem::Fn(method) = member {
+                            let path = format!("{prefix}{name}::{}", method.sig.ident);
+                            self.push(path, kind, method.span());
+                        }
+                    }
+                }
+                syn::Item::Macro(call) if call.ident.is_none() => {
+                    let name = get_macro_name(call);
+                    let count = self.calls.entry(name.clone()).or_insert(0);
+                    *count += 1;
+                    let path = format!("{prefix}{name}!{count}");
+                    self.push(path, "macro-call", call.span());
+                }
+                other => {
+                    if let Some((name, kind)) = get_kind(other) {
+                        self.push(format!("{prefix}{name}"), kind, other.span());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns every item of each file that a change can touch, in file
+/// order: functions, methods, types, constants, statics and macros.
+/// `use` lines, `extern crate` and empty modules are left out.
+pub fn items(files: &BTreeMap<String, String>) -> BTreeMap<String, Result<Vec<Item>, String>> {
+    files
+        .iter()
+        .map(|(file, text)| {
+            let listed = parse(file, text).map(|ast| {
+                let mut lister = Lister {
+                    text,
+                    lines: Lines::new(text),
+                    calls: BTreeMap::new(),
+                    found: Vec::new(),
+                };
+                lister.list(&ast.items, "");
+                lister.found
+            });
+            (file.clone(), listed)
         })
         .collect()
 }
