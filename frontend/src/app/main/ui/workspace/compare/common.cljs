@@ -12,6 +12,8 @@
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
+   [app.main.data.modal :as modal]
+   [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.refs :as refs]
@@ -24,6 +26,13 @@
    [app.util.webapi :as wapi]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
+
+(defn writable?
+  "Whether the user can act on `branch` from the compare mode: update it,
+  resolve its conflicts or integrate it. Only someone who can edit, on a
+  branch that is open: an archived or merged branch is read-only."
+  [branch can-edit]
+  (boolean (and can-edit (= "open" (:status branch)))))
 
 (defn use-comparison
   "The comparison of the compare mode, put together from the store:
@@ -38,12 +47,21 @@
     `:conflicts`   the list of conflicts (`brc/conflict-model`);
     `:rows`        the rows of the phase, in the order of its list;
     `:item`        the change or conflict chosen, and `:res` its
-                   resolution when it is a conflict."
+                   resolution when it is a conflict;
+    `:writable`    whether the user can act on the branch (`writable?`).
+                   The team permission is read, not `refs/permissions`,
+                   which takes edition away while comparing;
+    `:reviews`     whether branch reviews are on, and `:review` the open
+                   review of the branch, nil without one."
   []
   (let [mode      (mf/deref refs/compare-mode)
         diff-st   (mf/deref refs/branch-diff)
         attempt   (mf/deref refs/branch-conflicts)
         data      (mf/deref refs/workspace-data)
+        team      (mf/deref refs/team)
+        context   (mf/deref refs/branch-context)
+        reviews?  (dwbr/enabled?)
+        reviews   (mf/deref refs/branch-reviews)
 
         {:keys [branch phase selected]} mode
         {:keys [status diff resolutions]} diff-st
@@ -62,7 +80,10 @@
                                         (or resolutions {})))
         rows      (if (= phase :resolve) (:rows conflicts) (:rows model))
         item      (mf/with-memo [rows selected]
-                    (some #(when (= selected (dwcp/item-key %)) %) rows))]
+                    (some #(when (= selected (dwcp/item-key %)) %) rows))
+        ;; the branch context follows the status of the open branch; the
+        ;; row the compare mode was entered with may be older
+        branch-status (if (= (:id branch) (:id context)) (:status context) (:status branch))]
     {:mode        mode
      :branch      branch
      :phase       phase
@@ -82,7 +103,15 @@
      :conflicts   conflicts
      :rows        rows
      :item        item
-     :res         (get resolutions (:id item))}))
+     :res         (get resolutions (:id item))
+     :writable    (writable? {:status branch-status}
+                             (get-in team [:permissions :can-edit]))
+     :reviews     reviews?
+     :review      (when reviews?
+                    (->> (:data reviews)
+                         (filter #(and (= "open" (:status %))
+                                       (= (:id branch) (:file-branch-id %))))
+                         (first)))}))
 
 ;; --- What the canvas shows
 
@@ -321,8 +350,24 @@
   []
   (st/emit! (dwcp/apply-resolutions)))
 
+(defn- apply-action
+  [branch excluded kept]
+  {:id :apply
+   :label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
+   :icon i/git-branch
+   :merge true
+   :disabled (zero? kept)
+   :on-click #(brc/open-apply-dialog branch excluded)})
+
+(defn- request-review-action
+  [branch]
+  {:id :request-review
+   :label (tr "workspace.branch-review.menu.request-review")
+   :icon i/git-pull-request-create-arrow
+   :on-click #(modal/show! :create-branch-review {:branch branch})})
+
 (defn- compare-bar
-  [{:keys [branch status incoming model viewed excluded]}]
+  [{:keys [branch status incoming model viewed excluded writable reviews review]}]
   (let [{:keys [counted decisions kept left-out]} model
         loaded?    (= status :loaded)
         total      (count counted)
@@ -346,8 +391,10 @@
      :progress (when loaded?
                  (tr "workspace.branches.compare.footer.viewed" (str viewed-n) (str total)))
      :exit   {:label (tr "workspace.compare.bar.exit") :icon i/close :on-click on-exit}
+     ;; an action the user cannot take is not offered: the server
+     ;; would refuse it
      :action (cond
-               (not loaded?)
+               (or (not loaded?) (not writable))
                nil
 
                (pos? decisions)
@@ -361,19 +408,23 @@
                 :disabled (zero? kept)
                 :on-click #(brc/confirm-update! branch excluded)}
 
+               ;; a branch without a review asks for one first: applying
+               ;; stays one step away, as the secondary action
+               (and reviews (nil? review))
+               (request-review-action branch)
+
                :else
-               {:label (tr "workspace.branches.compare.action.merge" (i18n/c kept))
-                :icon i/git-merge
-                :merge true
-                :disabled (zero? kept)
-                :on-click #(brc/confirm-merge! branch excluded)})}))
+               (apply-action branch excluded kept))
+     :secondary (when (and loaded? writable (zero? decisions) (not incoming)
+                           reviews (nil? review))
+                  (apply-action branch excluded kept))}))
 
 (defn- resolve-bar
   "The bar while the conflicts are resolved. The choices are always
   applied to the branch, never merged into main
   (`dwcp/apply-resolutions`), so anybody who edits the branch can apply
   them."
-  [{:keys [conflicts]}]
+  [{:keys [conflicts writable]}]
   (let [total    (count (:conflicts conflicts))
         decided  (count (:decided conflicts))
         done?    (and (pos? total) (= total decided))]
@@ -385,19 +436,21 @@
      :detail  (tr "workspace.compare.bar.decided" (str decided) (str total))
      :progress (tr "workspace.compare.bar.decided" (str decided) (str total))
      :exit    {:label (tr "workspace.compare.bar.back") :icon i/arrow-left :on-click on-back}
-     :action  {:label (tr "workspace.branches.conflicts.apply-to-branch")
-               :icon i/git-branch
-               ;; nothing is applied until every conflict has a choice
-               :disabled (not done?)
-               :on-click on-apply}}))
+     :action  (when writable
+                {:label (tr "workspace.branches.conflicts.apply-to-branch")
+                 :icon i/git-branch
+                 ;; nothing is applied until every conflict has a choice
+                 :disabled (not done?)
+                 :on-click on-apply})}))
 
 (defn bar
   "What the bar at the bottom of the canvas says and offers in the
   compare mode, for the banner that draws it: its `:icon` (a `:warning`
   one while conflicts wait), `:title` and `:detail`, the `:progress` of
   the review or of the decisions, the way out (`:exit`, drawn as its
-  `:icon` alone, its `:label` in a tooltip) and the main `:action`, each
-  `{:label :on-click}` with `:disabled` and `:icon`. An
+  `:icon` alone, its `:label` in a tooltip), the main `:action` and a
+  `:secondary` one, each `{:label :on-click}` with `:disabled` and
+  `:icon`. An
   action that merges into main says so (`:merge`), as not everybody may
   merge."
   [comparison]

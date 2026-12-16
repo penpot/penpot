@@ -50,6 +50,8 @@
   list-style: none;
 }
 
+// a row lays out as a row of the branches dialog: the tile of its kind,
+// its title with who made it under it, and the date and options at its end
 .entry {
   // the card of the comment or the description: a step lighter than the
   // row, also while a clickable row is hovered
@@ -59,8 +61,8 @@
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: start;
-  gap: var(--sp-m);
-  padding: var(--sp-m) var(--sp-s);
+  gap: var(--sp-s);
+  padding: var(--sp-s);
   border-radius: $br-8;
   background-color: var(--entry-bg-color);
 
@@ -78,6 +80,33 @@
   }
 }
 
+.entry-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: $sz-32;
+  block-size: $sz-32;
+  border-radius: $br-8;
+  background-color: var(--color-background-tertiary);
+  color: var(--color-accent-primary);
+}
+
+.entry-author {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+}
+
+.entry-author-name {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .entry-avatar {
   flex-shrink: 0;
 }
@@ -87,8 +116,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  inline-size: $sz-32;
-  block-size: $sz-32;
+  inline-size: $sz-24;
+  block-size: $sz-24;
   border-radius: $br-circle;
   background-color: var(--color-background-quaternary);
   color: var(--color-foreground-secondary);
@@ -97,14 +126,7 @@
 .entry-body {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-xs);
-  min-inline-size: 0;
-}
-
-.entry-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-s);
+  gap: var(--sp-xxs);
   min-inline-size: 0;
 }
 
@@ -122,8 +144,8 @@
   @include use-typography("body-small");
 
   flex-shrink: 0;
-  margin-inline-start: auto;
   color: var(--color-foreground-secondary);
+  white-space: nowrap;
 }
 
 .entry-meta {
@@ -132,12 +154,6 @@
   align-items: center;
   gap: var(--sp-s);
   min-inline-size: 0;
-}
-
-.entry-meta-text {
-  @include use-typography("body-small");
-
-  color: var(--color-foreground-secondary);
 }
 
 .entry-route {
@@ -169,19 +185,9 @@
   text-overflow: ellipsis;
 }
 
-.entry-approvals {
-  @include use-typography("body-small");
-
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-xxs);
-  color: var(--color-foreground-secondary);
-}
-
 // the empty card of the branch info dialog's description
 .entry-no-comment {
   margin: 0;
-  margin-block-start: var(--sp-xs);
   padding: var(--sp-s);
   border: $b-1 dashed var(--color-background-quaternary);
   border-radius: $br-8;
@@ -191,9 +197,19 @@
   color: var(--color-foreground-secondary);
 }
 
+// the comment or the description of an entry: a row of its own, from the
+// title to the end of the entry, so every card has the same width
+.entry-card {
+  grid-column: 2 / -1;
+  min-inline-size: 0;
+}
+
+// the date and the options sit on one line, at the height of the tile
 .entry-aside {
   display: flex;
   align-items: center;
+  gap: var(--sp-xs);
+  min-block-size: $sz-32;
 }
 
 // --- A long text folded to two lines, in the card of the branch info
@@ -204,7 +220,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--sp-xs);
-  margin-block-start: var(--sp-xs);
   padding: var(--sp-s);
   border-radius: $br-8;
   background-color: var(--entry-card-bg-color);

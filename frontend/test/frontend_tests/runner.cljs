@@ -181,10 +181,14 @@
    [frontend-tests.tokens.tokenscript-test]
    [frontend-tests.tokens.typography-form-test]
    [frontend-tests.tokens.workspace-tokens-remap-test]
+   [frontend-tests.ui.apply-dialog-test]
+   [frontend-tests.ui.branch-actions-test]
    [frontend-tests.ui.branch-compare-common-test]
    [frontend-tests.ui.branch-compare-sides-test]
+   [frontend-tests.ui.branch-review-create-test]
    [frontend-tests.ui.branch-reviews-test]
    [frontend-tests.ui.branches-compare-labels-test]
+   [frontend-tests.ui.branches-list-test]
    [frontend-tests.ui.check-updates-test]
    [frontend-tests.ui.color-selection-test]
    [frontend-tests.ui.color-token-position-test]
@@ -192,14 +196,15 @@
    [frontend-tests.ui.comment-input-ime-test]
    [frontend-tests.ui.comments-clustering-test]
    [frontend-tests.ui.comments-position-modifier-test]
+   [frontend-tests.ui.compare-bar-test]
    [frontend-tests.ui.context-menu-submenu-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-linking-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
    [frontend-tests.ui.ds-popover-test]
-   [frontend-tests.ui.ds-radio-cards-test]
    [frontend-tests.ui.editable-select-test]
+   [frontend-tests.ui.end-branch-test]
    [frontend-tests.ui.error-boundary-test]
    [frontend-tests.ui.export-preview-test]
    [frontend-tests.ui.file-restored-modal-test]
@@ -212,6 +217,7 @@
    [frontend-tests.ui.jobs-progress-test]
    [frontend-tests.ui.layout-container-multiple-test]
    [frontend-tests.ui.layout-item-sizing-test]
+   [frontend-tests.ui.main-menu-shared-test]
    [frontend-tests.ui.mcp-authorize-test]
    [frontend-tests.ui.measurements-test]
    [frontend-tests.ui.measures-menu-props-test]
@@ -454,10 +460,14 @@
    'frontend-tests.tokens.logic.tokens-source-test
    'frontend-tests.tokens.logic.tokens-status-test
    'frontend-tests.tokens.workspace-tokens-remap-test
+   'frontend-tests.ui.apply-dialog-test
+   'frontend-tests.ui.branch-actions-test
    'frontend-tests.ui.branch-compare-common-test
    'frontend-tests.ui.branch-compare-sides-test
+   'frontend-tests.ui.branch-review-create-test
    'frontend-tests.ui.branch-reviews-test
    'frontend-tests.ui.branches-compare-labels-test
+   'frontend-tests.ui.branches-list-test
    'frontend-tests.ui.check-updates-test
    'frontend-tests.ui.color-selection-test
    'frontend-tests.ui.color-token-position-test
@@ -465,15 +475,16 @@
    'frontend-tests.ui.comment-input-ime-test
    'frontend-tests.ui.comments-clustering-test
    'frontend-tests.ui.comments-position-modifier-test
+   'frontend-tests.ui.compare-bar-test
    'frontend-tests.ui.context-menu-submenu-test
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-linking-test
    'frontend-tests.ui.drawarea-test
    'frontend-tests.ui.ds-controls-numeric-input-test
    'frontend-tests.ui.editable-select-test
+   'frontend-tests.ui.end-branch-test
    'frontend-tests.ui.error-boundary-test
    'frontend-tests.ui.ds-popover-test
-   'frontend-tests.ui.ds-radio-cards-test
    'frontend-tests.ui.export-preview-test
    'frontend-tests.ui.file-restored-modal-test
    'frontend-tests.ui.gradient-handlers-test
@@ -483,6 +494,7 @@
    'frontend-tests.ui.inspect-stroke-tokens-test
    'frontend-tests.ui.inspect-text-list-test
    'frontend-tests.ui.jobs-progress-test
+   'frontend-tests.ui.main-menu-shared-test
    'frontend-tests.ui.review-details-test
    'frontend-tests.ui.review-markers-test
    'frontend-tests.ui.layout-container-multiple-test

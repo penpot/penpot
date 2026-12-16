@@ -855,3 +855,139 @@
                                             "the marker of the compared branch leaves it"))
                (rx/push! stopper nil)
                (rx/dispose! store))))))
+
+;;; --- Branch info: the description the user saves
+
+(def ^:private described-branch-id (uuid/next))
+
+(t/deftest ^:async a-saved-description-reports-the-saved-text
+  (let [saved (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd params]
+                                   (if (= cmd :update-file-branch-info)
+                                     (rx/of (select-keys params [:description]))
+                                     (rx/empty))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/set-branch-description
+                                 described-branch-id "New copy"
+                                 {:on-success #(reset! saved %)}))
+               (await (async/wait-for #(some? @saved) "the save answers"))
+               (t/is (= "New copy" @saved)
+                     "the dialog gets the text the server stored")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-failed-description-save-reports-the-failure
+  (let [failed (atom false)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _] (rx/throw (ex-info "network" {}))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/set-branch-description
+                                 described-branch-id "New copy"
+                                 {:on-error #(reset! failed true)}))
+               (await (async/wait-for #(true? @failed) "the failure answers"))
+               (t/is (true? @failed)
+                     "the dialog stays in edit mode with the text")
+               (rx/dispose! store))))))
+
+;;; --- Create a branch review: the dialog waits for the server
+
+(def ^:private reviewed-branch-id (uuid/next))
+
+(t/deftest ^:async a-created-review-reports-success
+  (let [created (atom false)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= cmd :create-branch-review)
+                                     (rx/of {:id (uuid/next)})
+                                     (rx/empty))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwbr/create-branch-review
+                                 reviewed-branch-id {:title "Review me"}
+                                 {:on-success #(reset! created true)}))
+               (await (async/wait-for #(true? @created) "the creation answers"))
+               (t/is (true? @created) "the dialog may close now")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-refused-review-reports-what-went-wrong
+  (let [code (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _]
+                                   (rx/throw (ex-info "refused" {:code :branch-review-already-exists}))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwbr/create-branch-review
+                                 reviewed-branch-id {:title "Review me"}
+                                 {:on-error #(reset! code (:code (ex-data %)))}))
+               (await (async/wait-for #(some? @code) "the refusal answers"))
+               (t/is (= :branch-review-already-exists @code)
+                     "the dialog stays open and names the refusal")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-successful-apply-reports-its-answer
+  (let [calls  (atom [])
+        answer (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd! (apply-stub calls (rx/of {:status :applied
+                                                :source-file-id applied-main-id
+                                                :branch-revn 3}))
+              dom/reload-current-window (reload-stub (atom 0))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch
+                                                          {:on-success #(reset! answer %)}))
+               (await (async/wait-for #(some? @answer) "the apply answers"))
+               (t/is (= :applied (:status @answer))
+                     "the dialog learns the apply went in")
+               (rx/dispose! store))))))
+
+;;; --- End a branch as its state decides
+
+(defn- end-stub
+  "Fake `rp/cmd!` for an end answered with `answer`, and an apply that
+  went in. Every call is recorded into `calls`."
+  [calls answer]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (case cmd
+                 :end-file-branch      (rx/of answer)
+                 :apply-file-branch    (rx/of {:status :applied
+                                               :source-file-id applied-main-id
+                                               :branch-revn 3})
+                 :get-file-branch-info (rx/of {:id applied-branch-id :ahead 0 :behind 0})
+                 (rx/empty)))))
+
+(t/deftest ^:async ending-a-branch-sends-its-id-and-the-notify-choice
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (end-stub calls {:status :merged :moved-task-ids []})}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/end-branch applied-branch {:notify-assignees false}))
+               (await (async/wait-for #(some (fn [[cmd]] (= cmd :end-file-branch)) @calls)
+                                      "the end is asked"))
+               (t/is (= [:end-file-branch {:branch-id applied-branch-id :notify-assignees false}]
+                        (first (filter #(= :end-file-branch (first %)) @calls))))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async ending-the-open-branch-lands-on-the-file-it-comes-from
+  (let [calls  (atom [])
+        opened (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd!          (end-stub calls {:status :merged :moved-task-ids []})
+              dwb/open-branch  (fn [file-id] (reset! opened file-id) (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/end-branch applied-branch {:land-on applied-main-id}))
+               (await (async/wait-for #(some? @opened) "the user lands on main"))
+               (t/is (= applied-main-id @opened))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-apply-that-ends-the-branch-ends-it-after-the-apply
+  (let [calls  (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd!                   (end-stub calls {:status :merged :moved-task-ids []})
+              dom/reload-current-window (reload-stub (atom 0))
+              dwb/open-branch           (fn [_] (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:end true}))
+               (await (async/wait-for #(some (fn [[cmd]] (= cmd :end-file-branch)) @calls)
+                                      "the end follows the apply"))
+               (t/is (= [:apply-file-branch :end-file-branch]
+                        (->> @calls (map first) (filter #{:apply-file-branch :end-file-branch}))))
+               (rx/dispose! store))))))

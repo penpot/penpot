@@ -106,40 +106,55 @@
   "Create a branch review from `branch-id` towards its source file. When
   the branch is the currently open file, pending local changes are
   force-persisted first so the review starts from the branch the author
-  sees. Errors surface as a toast; the caller closes the dialog."
-  [branch-id {:keys [title description reviewers]}]
-  (assert (uuid? branch-id) "expected valid uuid for `branch-id`")
-  (assert (string? title) "expected string for `title`")
-  (ptk/reify ::create-branch-review
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [;; the branch context is the open file's, and it is loaded
-            ;; with the file; the listing loads only with the switcher
-            ctx      (:workspace-branch-context state)
-            from-ws? (and (= (:file-id ctx) (:current-file-id state))
-                          (= branch-id (get-in ctx [:info :id])))
-            wait     (if from-ws?
-                       (dwp/wait-persisted)
-                       (rx/of :ready))]
-        (rx/concat
-         (if from-ws?
-           (rx/of ::dwp/force-persist (ev/event {::ev/name "create-branch-review"}))
-           (rx/of (ev/event {::ev/name "create-branch-review"})))
-         (->> wait
-              (rx/mapcat #(rp/cmd! :create-branch-review
-                                   {:branch-id branch-id
-                                    :title title
-                                    :description description
-                                    :reviewers (vec (or reviewers []))}))
-              (rx/mapcat
-               (fn [_]
-                 (rx/of (ntf/success (tr "workspace.branch-review.create.success" title))
-                        (fetch-branch-reviews))))
-              (rx/catch
-               (fn [cause]
-                 (if (= :branch-review-already-exists (:code (ex-data cause)))
-                   (rx/of (ntf/warn (tr "workspace.branch-review.create.already-exists")))
-                   (rx/of (ntf/error (tr "workspace.branch-review.create.error"))))))))))))
+  sees. Errors surface as a toast; the caller closes the dialog.
+
+  With `on-success` and `on-error`, the caller learns how the request
+  ended: `on-success` is called once the review exists, and `on-error`
+  gets the cause instead of the toast, so a dialog can stay open with
+  the user's text and say what went wrong."
+  ([branch-id params] (create-branch-review branch-id params nil))
+  ([branch-id {:keys [title description reviewers]} {:keys [on-success on-error]}]
+   (assert (uuid? branch-id) "expected valid uuid for `branch-id`")
+   (assert (string? title) "expected string for `title`")
+   (ptk/reify ::create-branch-review
+     ptk/WatchEvent
+     (watch [_ state _]
+       (let [;; the branch context is the open file's, and it is loaded
+             ;; with the file; the listing loads only with the switcher
+             ctx      (:workspace-branch-context state)
+             from-ws? (and (= (:file-id ctx) (:current-file-id state))
+                           (= branch-id (get-in ctx [:info :id])))
+             wait     (if from-ws?
+                        (dwp/wait-persisted)
+                        (rx/of :ready))]
+         (rx/concat
+          (if from-ws?
+            (rx/of ::dwp/force-persist (ev/event {::ev/name "create-branch-review"}))
+            (rx/of (ev/event {::ev/name "create-branch-review"})))
+          (->> wait
+               (rx/mapcat #(rp/cmd! :create-branch-review
+                                    {:branch-id branch-id
+                                     :title title
+                                     :description description
+                                     :reviewers (vec (or reviewers []))}))
+               (rx/mapcat
+                (fn [_]
+                  (when on-success
+                    (on-success))
+                  (rx/of (ntf/success (tr "workspace.branch-review.create.success" title))
+                         (fetch-branch-reviews))))
+               (rx/catch
+                (fn [cause]
+                  (cond
+                    (some? on-error)
+                    (do (on-error cause)
+                        (rx/empty))
+
+                    (= :branch-review-already-exists (:code (ex-data cause)))
+                    (rx/of (ntf/warn (tr "workspace.branch-review.create.already-exists")))
+
+                    :else
+                    (rx/of (ntf/error (tr "workspace.branch-review.create.error")))))))))))))
 
 (defn update-branch-review
   "Edit a branch review's title, description or reviewer list (author or
