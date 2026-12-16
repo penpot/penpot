@@ -161,12 +161,15 @@
         (mf/use-fn
          (mf/deps on-option-hover)
          (fn [event]
-           (when-let [node (dom/get-parent-with-data (dom/get-target event) "id")]
-             (let [id (dom/get-data node "id")]
-               (when (and (not= id (mf/ref-val hovered-id-ref))
-                          (not= "true" (dom/get-attribute node "aria-disabled")))
-                 (mf/set-ref-val! hovered-id-ref id)
-                 (on-option-hover id))))))
+           ;; Outside an enabled option (a disabled one, a separator, the
+           ;; list padding) there is no option under the pointer: `nil`.
+           (let [node (dom/get-parent-with-data (dom/get-target event) "id")
+                 id   (when (and (some? node)
+                                 (not= "true" (dom/get-attribute node "aria-disabled")))
+                        (dom/get-data node "id"))]
+             (when (not= id (mf/ref-val hovered-id-ref))
+               (mf/set-ref-val! hovered-id-ref id)
+               (on-option-hover id)))))
 
         on-list-pointer-leave
         (mf/use-fn
