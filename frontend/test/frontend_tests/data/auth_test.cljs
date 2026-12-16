@@ -11,6 +11,7 @@
    [app.main.data.event :as ev]
    [app.main.data.team :as dtm]
    [app.main.repo :as rp]
+   [app.util.i18n :refer [tr]]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -66,6 +67,20 @@
             :from-invitation true}
            (da/auth-origin {:source "register" :auth-backend "penpot"
                             :from-invitation true}))))
+
+(t/deftest auth-origin-accepts-dingtalk
+  (t/is (= {:source "login" :auth-backend "dingtalk"}
+           (da/auth-origin {:source "login" :auth-backend "dingtalk"}))))
+
+(t/deftest ^:async dingtalk-auth-failure-shows-a-warning
+  (let [events        (await (watch-events (da/show-redirect-error "dingtalk-auth-failed")
+                                           (rx/empty)))
+        notifications (mapv #(-> (ptk/update % {}) :notification) events)]
+    (t/is (= [(tr "errors.generic")] (mapv :content notifications)))
+    (t/is (= [:warning] (mapv :level notifications)))))
+
+(t/deftest cancelling-sso-does-not-show-an-error
+  (t/is (nil? (ptk/watch (da/show-redirect-error "unable-to-auth") {} (rx/empty)))))
 
 (t/deftest auth-origin-rejects-values-outside-the-vocabulary
   (t/is (thrown? js/Error

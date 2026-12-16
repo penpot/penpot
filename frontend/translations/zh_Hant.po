@@ -51,6 +51,10 @@ msgstr "在此登入。"
 msgid "auth.login-tagline"
 msgstr "Penpot 是用於設計與開發協作，免費且開源的設計工具"
 
+#: src/app/main/ui/auth/login.cljs:260
+msgid "auth.login-with-dingtalk-submit"
+msgstr "釘釘"
+
 #: src/app/main/ui/auth/login.cljs:255
 msgid "auth.login-with-github-submit"
 msgstr "GitHub"
@@ -3374,6 +3378,10 @@ msgstr "所有只有您一位成員的團隊都將被刪除。"
 msgid "modals.big-nudge"
 msgstr "大幅移動"
 
+#: src/app/main/ui/settings/change_email.cljs:105
+msgid "modals.change-email.add-info"
+msgstr "請輸入你能收信的電子郵件地址。開啟寄到該地址的確認連結，即可完成綁定。"
+
 #: src/app/main/ui/settings/change_email.cljs:113
 msgid "modals.change-email.confirm-email"
 msgstr "確認新的電子郵件地址"
@@ -3385,6 +3393,10 @@ msgstr "我們會寄送郵件至您目前的電子郵件地址「%s」，以驗�
 #: src/app/main/ui/settings/change_email.cljs:106
 msgid "modals.change-email.new-email"
 msgstr "新的電子郵件地址"
+
+#: src/app/main/ui/settings/change_email.cljs:127
+msgid "modals.change-email.send-confirmation"
+msgstr "寄送確認信"
 
 #: src/app/main/ui/settings/change_email.cljs:121
 msgid "modals.change-email.submit"
@@ -4374,6 +4386,10 @@ msgstr "解除連結"
 #: src/app/main/ui/ds/controls/numeric_input.cljs:744, src/app/main/ui/inspect/exports.cljs:174, src/app/main/ui/workspace/sidebar/options/menus/blur.cljs:299, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:192, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:222, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:243, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:261, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:278, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:297, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:299, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:352, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:509, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1071, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1315, src/app/main/ui/workspace/sidebar/options/menus/constraints.cljs:163, src/app/main/ui/workspace/sidebar/options/menus/constraints.cljs:174, src/app/main/ui/workspace/sidebar/options/menus/exports.cljs:225, src/app/main/ui/workspace/sidebar/options/menus/fill.cljs:223, src/app/main/ui/workspace/sidebar/options/menus/input_wrapper_tokens.cljs:27, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:245, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:388, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:399, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:425, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:435, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:519, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:553, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:586, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:620, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:754, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:792, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:81, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:87, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:194, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:202, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:570, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:593, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:604, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:632, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:645, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:654, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:665, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:686, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:697, src/app/main/ui/workspace/sidebar/options/menus/shadow.cljs:165, src/app/main/ui/workspace/sidebar/options/menus/stroke.cljs:280, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:666, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:723, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:742, src/app/main/ui/workspace/sidebar/options/rows/color_row.cljs:474, src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:435, src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:474
 msgid "settings.multiple"
 msgstr "混合"
+
+#: src/app/main/ui/settings/change_email.cljs:93
+msgid "settings.profile.add-email"
+msgstr "新增電子郵件地址"
 
 #: src/app/main/ui/workspace/sidebar/options/rows/color_row.cljs:483
 msgid "settings.remove-color"

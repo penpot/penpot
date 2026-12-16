@@ -9,6 +9,7 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.profile :as types.profile]
    [app.common.types.team :as types.team]
    [app.config :as cf]
    [app.db :as db]
@@ -45,17 +46,24 @@
     (db/tx-run! cfg process-token params claims)))
 
 (defmethod process-token :change-email
-  [{:keys [::db/conn] :as cfg} _params {:keys [profile-id email] :as claims}]
-  (let [email (profile/clean-email email)]
+  [{:keys [::db/conn]} _params {:keys [profile-id email old-email] :as claims}]
+  (let [email   (profile/clean-email email)
+        profile (db/get-by-id conn :profile profile-id ::db/for-update true)]
+    (profile/check-email-domain email)
+    ;; Older links without an old address are valid for ordinary changes only.
+    (when-not (cond
+                (types.profile/dingtalk-placeholder-email? (:email profile))
+                (and (types.profile/dingtalk-email-unbound? profile)
+                     (= old-email (:email profile)))
+
+                old-email (= old-email (:email profile))
+                :else true)
+      (ex/raise :type :validation :code :invalid-token))
     (when (profile/get-profile-by-email conn email)
-      (ex/raise :type :validation
-                :code :email-already-exists))
+      (ex/raise :type :validation :code :email-already-exists))
+    (profile/update-email conn profile-id email)
 
-    (db/update! conn :profile
-                {:email email}
-                {:id profile-id})
-
-    (rph/with-meta claims
+    (rph/with-meta (dissoc claims :old-email)
       {::audit/name "update-profile-email"
        ::audit/props {:email email}
        ::audit/profile-id profile-id})))

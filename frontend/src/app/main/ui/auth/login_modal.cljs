@@ -133,7 +133,7 @@
          :register-validate
          [:div {:class (stl/css :login-form)}
           [:> register-validate-form* {:params {:token @register-token}
-                                       :on-success-callback success-email-sent}]
+                                       :on-success-callback success-register}]
           [:div {:class (stl/css :login-links)}
            [:div
             [:a {:on-click set-section

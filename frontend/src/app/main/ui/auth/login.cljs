@@ -30,6 +30,7 @@
 (def ^:const show-sso-login-buttons?
   (some (partial contains? cf/flags)
         [:login-with-google
+         :login-with-dingtalk
          :login-with-github
          :login-with-gitlab
          :login-with-oidc]))
@@ -227,6 +228,11 @@
          (mf/deps params)
          #(login-with-sso "google" params))
 
+        login-with-dingtalk
+        (mf/use-fn
+         (mf/deps params)
+         #(login-with-sso "dingtalk" params))
+
         login-with-github
         (mf/use-fn
          (mf/deps params)
@@ -247,6 +253,11 @@
        [:> bl/button-link* {:on-click login-with-google
                             :icon (raw-icon raw-icons/brand-google)
                             :label (tr "auth.login-with-google-submit")
+                            :class (stl/css :sso-btn)}])
+
+     (when (contains? cf/flags :login-with-dingtalk)
+       [:> bl/button-link* {:on-click login-with-dingtalk
+                            :label (tr "auth.login-with-dingtalk-submit")
                             :class (stl/css :sso-btn)}])
 
      (when (contains? cf/flags :login-with-github)

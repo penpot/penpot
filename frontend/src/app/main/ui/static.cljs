@@ -152,12 +152,6 @@
                (reset! user-email (:email data))
                (reset! current-section :register-email-sent)))))
 
-        register-email-sent
-        (mf/use-fn
-         (fn [data]
-           (reset! user-email (if (string? data) data (:email data)))
-           (reset! current-section :register-email-sent)))
-
         recovery-email-sent
         (mf/use-fn
          (fn [email]
@@ -220,7 +214,7 @@
          [:div {:class (stl/css :form-container)}
           [:> register/register-form*
            {:params {:token @register-token}
-            :on-success-callback register-email-sent}]
+            :on-success-callback success-register}]
           [:div {:class (stl/css :links)}
            [:div {:class (stl/css :register)}
             [:a {:data-section "register"

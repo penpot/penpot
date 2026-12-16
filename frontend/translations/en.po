@@ -53,6 +53,10 @@ msgstr "Login here."
 msgid "auth.login-tagline"
 msgstr "Penpot is the free open-source design tool for Design and Code collaboration"
 
+#: src/app/main/ui/auth/login.cljs:260
+msgid "auth.login-with-dingtalk-submit"
+msgstr "DingTalk"
+
 #: src/app/main/ui/auth/login.cljs:255
 msgid "auth.login-with-github-submit"
 msgstr "GitHub"
@@ -4015,6 +4019,10 @@ msgstr "Any team where you’re the only member will be deleted."
 msgid "modals.big-nudge"
 msgstr "Big nudge"
 
+#: src/app/main/ui/settings/change_email.cljs:105
+msgid "modals.change-email.add-info"
+msgstr "Enter an email address you can access. Open the link we send there to add it to your account."
+
 #: src/app/main/ui/settings/change_email.cljs:113
 msgid "modals.change-email.confirm-email"
 msgstr "Confirm new email"
@@ -4026,6 +4034,10 @@ msgstr "We'll send you an email to your current email “%s” to verify your id
 #: src/app/main/ui/settings/change_email.cljs:106
 msgid "modals.change-email.new-email"
 msgstr "New email"
+
+#: src/app/main/ui/settings/change_email.cljs:127
+msgid "modals.change-email.send-confirmation"
+msgstr "Send confirmation email"
 
 #: src/app/main/ui/settings/change_email.cljs:121
 msgid "modals.change-email.submit"
@@ -5110,6 +5122,10 @@ msgstr "Detach"
 #: src/app/main/ui/ds/controls/numeric_input.cljs:744, src/app/main/ui/inspect/exports.cljs:174, src/app/main/ui/workspace/sidebar/options/menus/blur.cljs:299, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:192, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:222, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:243, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:261, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:278, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:297, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:299, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:352, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:509, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1071, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1315, src/app/main/ui/workspace/sidebar/options/menus/constraints.cljs:163, src/app/main/ui/workspace/sidebar/options/menus/constraints.cljs:174, src/app/main/ui/workspace/sidebar/options/menus/exports.cljs:225, src/app/main/ui/workspace/sidebar/options/menus/fill.cljs:223, src/app/main/ui/workspace/sidebar/options/menus/input_wrapper_tokens.cljs:27, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:245, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:388, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:399, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:425, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:435, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:519, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:553, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:586, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:620, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:754, src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:792, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:81, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:87, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:194, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:202, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:570, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:593, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:604, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:632, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:645, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:654, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:665, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:686, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:697, src/app/main/ui/workspace/sidebar/options/menus/shadow.cljs:165, src/app/main/ui/workspace/sidebar/options/menus/stroke.cljs:280, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:666, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:723, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:742, src/app/main/ui/workspace/sidebar/options/rows/color_row.cljs:474, src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:435, src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:474
 msgid "settings.multiple"
 msgstr "Mixed"
+
+#: src/app/main/ui/settings/change_email.cljs:93
+msgid "settings.profile.add-email"
+msgstr "Add an email address"
 
 #: src/app/main/ui/workspace/sidebar/options/rows/color_row.cljs:483
 msgid "settings.remove-color"

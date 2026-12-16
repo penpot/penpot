@@ -191,6 +191,7 @@
    [frontend-tests.tokens.tokenscript-test]
    [frontend-tests.tokens.typography-form-test]
    [frontend-tests.tokens.workspace-tokens-remap-test]
+   [frontend-tests.ui.auth-register-test]
    [frontend-tests.ui.check-updates-test]
    [frontend-tests.ui.color-selection-test]
    [frontend-tests.ui.color-token-position-test]
@@ -230,6 +231,7 @@
    [frontend-tests.ui.paste-without-formatting-menu-test]
    [frontend-tests.ui.routes-test]
    [frontend-tests.ui.scale-sidebar-test]
+   [frontend-tests.ui.settings-email-test]
    [frontend-tests.ui.settings-password-schema-test]
    [frontend-tests.ui.settings-shortcuts-test]
    [frontend-tests.ui.shape-filters-test]
@@ -480,6 +482,7 @@
    'frontend-tests.tokens.logic.tokens-source-test
    'frontend-tests.tokens.logic.tokens-status-test
    'frontend-tests.tokens.workspace-tokens-remap-test
+   'frontend-tests.ui.auth-register-test
    'frontend-tests.ui.check-updates-test
    'frontend-tests.ui.color-selection-test
    'frontend-tests.ui.color-token-position-test
@@ -522,6 +525,7 @@
    'frontend-tests.render-dimensions-test
    'frontend-tests.render-export-images-test
    'frontend-tests.text-editor-paste-guard-test
+   'frontend-tests.ui.settings-email-test
    'frontend-tests.ui.settings-password-schema-test
    'frontend-tests.ui.settings-shortcuts-test
    'frontend-tests.ui.shape-filters-test

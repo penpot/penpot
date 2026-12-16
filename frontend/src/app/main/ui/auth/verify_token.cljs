@@ -108,6 +108,11 @@
                        (rt/nav :auth-login)
                        (ntf/warn (tr "notifications.invitation-canceled")))))
 
+                  (= :email-already-exists code)
+                  (let [msg (tr "errors.email-already-exists")]
+                    (ts/schedule 100 #(st/emit! (ntf/error msg)))
+                    (st/emit! (rt/nav :auth-login)))
+
                   (or (= :validation type)
                       (= :invalid-token code)
                       (= :token-expired reason))
@@ -116,11 +121,6 @@
                             (= :token-expired reason)  :token-expired
                             (= :email-mismatch reason) :email-mismatch
                             :else                      :invalid-token))
-
-                  (= :email-already-exists code)
-                  (let [msg (tr "errors.email-already-exists")]
-                    (ts/schedule 100 #(st/emit! (ntf/error msg)))
-                    (st/emit! (rt/nav :auth-login)))
 
                   (= :email-already-validated code)
                   (let [msg (tr "errors.email-already-validated")]

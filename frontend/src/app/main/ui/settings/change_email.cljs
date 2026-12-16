@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.schema :as sm]
+   [app.common.types.profile :as profile]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.profile :as du]
@@ -25,10 +26,12 @@
   [form cause]
   (let [{:keys [code] :as error} (ex-data cause)]
     (case code
-      :email-already-exists
-      (swap! form (fn [data]
-                    (let [error {:message (tr "errors.email-already-exists")}]
-                      (assoc-in data [:errors :email-1] error))))
+      (:email-already-exists :email-domain-is-not-allowed)
+      (let [message (if (= :email-already-exists code)
+                      (tr "errors.email-already-exists")
+                      (tr "errors.email-domain-not-allowed"))]
+        (swap! form assoc-in [:extra-errors :email-1] {:message message})
+        (rx/empty))
 
       :profile-is-muted
       (rx/of (ntf/error (tr "errors.profile-is-muted")))
@@ -40,19 +43,19 @@
       (rx/throw cause))))
 
 (defn- on-success
-  [profile data]
-  (if (:changed data)
+  [{:keys [changed email-to]}]
+  (if changed
     (st/emit! (du/refresh-profile)
               (modal/hide))
-    (let [message (tr "notifications.validation-email-sent" (:email profile))]
+    (let [message (tr "notifications.validation-email-sent" email-to)]
       (st/emit! (ntf/info message)
                 (modal/hide)))))
 
 (defn- on-submit
-  [profile form _event]
+  [form _event]
   (let [params {:email (get-in @form [:clean-data :email-1])}
         mdata  {:on-error (partial on-error form)
-                :on-success (partial on-success profile)}]
+                :on-success on-success}]
     (st/emit! (du/request-email-change (with-meta params mdata)))))
 
 (def ^:private schema:email-change-form
@@ -71,14 +74,9 @@
   {::mf/register modal/components
    ::mf/register-as :change-email}
   []
-  (let [profile (mf/deref refs/profile)
-        form    (fm/use-form :schema schema:email-change-form
-                             :initial profile)
-
-        on-submit
-        (mf/use-fn
-         (mf/deps profile)
-         (partial on-submit profile))]
+  (let [profile  (mf/deref refs/profile)
+        unbound? (profile/dingtalk-email-unbound? profile)
+        form     (fm/use-form :schema schema:email-change-form)]
 
     [:div {:class (stl/css :modal-overlay)}
      [:div {:class (stl/css :modal-container)}
@@ -88,7 +86,9 @@
        [:div {:class (stl/css :modal-header)}
         [:h2 {:class (stl/css :modal-title)
               :data-testid "change-email-title"}
-         (tr "modals.change-email.title")]
+         (if unbound?
+           (tr "settings.profile.add-email")
+           (tr "modals.change-email.title"))]
         [:> icon-button* {:variant "ghost"
                           :tooltip-class (stl/css :modal-close-btn)
                           :aria-label (tr "labels.close")
@@ -98,7 +98,9 @@
        [:div {:class (stl/css :modal-content)}
         [:& context-notification
          {:level :info
-          :content (tr "modals.change-email.info" (:email profile))}]
+          :content (if unbound?
+                     (tr "modals.change-email.add-info")
+                     (tr "modals.change-email.info" (:email profile)))}]
 
         [:div {:class (stl/css :fields-row)}
          [:& fm/input {:type "email"
@@ -118,7 +120,9 @@
         [:div {:class (stl/css :action-buttons)
                :data-testid "change-email-submit"}
          [:> fm/submit-button*
-          {:label (tr "modals.change-email.submit")
+          {:label (if unbound?
+                    (tr "modals.change-email.send-confirmation")
+                    (tr "modals.change-email.submit"))
            :class (stl/css :submit-button)}]]]]]]))
 
 

@@ -489,6 +489,9 @@
     :bind-password  (cf/get :ldap-bind-password)
     :enabled        (contains? cf/flags :login-with-ldap)}
 
+   ::oidc.providers/dingtalk
+   {}
+
    ::oidc.providers/google
    {}
 
@@ -502,7 +505,8 @@
    {::http.client/client (ig/ref ::http.client/client)}
 
    ::oidc/providers
-   [(ig/ref ::oidc.providers/google)
+   [(ig/ref ::oidc.providers/dingtalk)
+    (ig/ref ::oidc.providers/google)
     (ig/ref ::oidc.providers/github)
     (ig/ref ::oidc.providers/gitlab)
     (ig/ref ::oidc.providers/generic)]

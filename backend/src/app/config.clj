@@ -296,6 +296,8 @@
     [:registration-domain-whitelist {:optional true} [::sm/set :string]]
     [:email-verify-threshold {:optional true} ::ct/duration]
 
+    [:dingtalk-client-id {:optional true} :string]
+    [:dingtalk-client-secret {:optional true} :string]
     [:github-client-id {:optional true} :string]
     [:github-client-secret {:optional true} :string]
     [:gitlab-base-uri {:optional true} :string]

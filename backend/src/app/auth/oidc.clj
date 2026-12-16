@@ -7,6 +7,7 @@
 (ns app.auth.oidc
   "OIDC client implementation."
   (:require
+   [app.auth.dingtalk :as dingtalk]
    [app.auth.oidc.providers :as-alias providers]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
@@ -14,6 +15,7 @@
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.profile :as ctp]
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -464,7 +466,7 @@
                 :response_type "code"
                 :state token
                 :scope (str/join " " (:scopes provider []))}
-        query  (u/map->query-string params)]
+        query  (u/map->query-string (merge (:auth-params provider) params))]
     (-> (u/uri (:auth-uri provider))
         (assoc :query query)
         (str))))
@@ -589,6 +591,7 @@
   [:map
    [:backend ::sm/text]
    [:email ::sm/email]
+   [:dingtalk-email {:optional true} ::sm/email]
    [:fullname ::sm/text]
    [:email-verified :boolean]
    [:props [:map-of :keyword ::sm/any]]])
@@ -609,8 +612,8 @@
     "userinfo" :userinfo
     :auto))
 
-(defn- get-info
-  [cfg provider state code]
+(defn- get-oidc-user-info
+  [cfg provider code]
   (let [tdata  (fetch-access-token cfg provider code)
         claims (get-id-token-claims provider tdata)
 
@@ -618,10 +621,16 @@
                  :token    (dissoc claims :exp :iss :iat :aud :sid)
                  :userinfo (fetch-user-info cfg provider tdata)
                  :auto     (or (some-> claims (dissoc :exp :iss :iat :aud :sid))
-                               (fetch-user-info cfg provider tdata)))
+                               (fetch-user-info cfg provider tdata)))]
+    (cond-> (process-user-info provider tdata info)
+      (some? (:sid claims))
+      (assoc :sso-session-id (:sid claims)))))
 
-        info   (process-user-info provider tdata info)]
-
+(defn- get-info
+  [cfg provider state code]
+  (let [info (if (= "dingtalk" (:type provider))
+               (dingtalk/fetch-user-info cfg provider code)
+               (get-oidc-user-info cfg provider code))]
     (if (valid-info? info)
       (l/trc :hint "received valid user info object" :info info)
       (do
@@ -652,9 +661,6 @@
                     :hint "not enough permissions"))))
 
     (cond-> info
-      (some? (:sid claims))
-      (assoc :sso-session-id (:sid claims))
-
       (uuid? (:id provider))
       (assoc :sso-provider-id (:id provider))
 
@@ -832,6 +838,12 @@
        (get props :oidc/provider-id))
     (let [prop (qualify-prop-key provider :email)]
       (contains? props prop))))
+
+(defn- provider-allowed?
+  [provider profile info]
+  (or (= (:auth-backend profile) (:type provider))
+      (profile-has-provider-props? provider profile)
+      (provider-has-email-verified? provider info)))
 
 (defn- decode-row
   [{:keys [roles scopes] :as row}]
@@ -1195,7 +1207,7 @@
 (def oidc-provider-types
   "Backends authenticating through an OIDC-compatible provider.
   Only these backends take the SSO registration gate."
-  #{"oidc" "google" "github" "gitlab"})
+  #{"oidc" "google" "github" "gitlab" "dingtalk"})
 
 (defn sso-registration-allowed?
   "SSO registration is allowed when public registration or explicit
@@ -1205,6 +1217,20 @@
   (or (contains? cf/flags :registration)
       (contains? cf/flags :oidc-registration)))
 
+(defn registration-email-allowed?
+  [cfg {:keys [backend email dingtalk-email]}]
+  (let [dingtalk?   (= backend "dingtalk")
+        address     (if dingtalk? dingtalk-email email)
+        whitelist?  (email.whitelist/enabled? cfg)
+        blacklist?  (email.blacklist/enabled? cfg)]
+    (and (not (ctp/dingtalk-placeholder-email? address))
+         (or (not blacklist?) (and address (not (email.blacklist/contains? cfg address))))
+         (or (not whitelist?)
+             (and address
+                  ;; An unverified provider address cannot prove control of an allowed domain.
+                  (not (and dingtalk? (contains? cf/flags :email-verification)))
+                  (email.whitelist/contains? cfg address))))))
+
 (defn- valid-invitation-for?
   "Returns true when `invitation-token` is a verifiable
   `:team-invitation` JWT issued for `email`. Never throws: a garbage
@@ -1212,7 +1238,7 @@
   [cfg invitation-token email]
   (try
     (boolean
-     (when (and (some? invitation-token) (some? email))
+     (when (and (some? invitation-token) (some? email) (not (ctp/dingtalk-placeholder-email? email)))
        (let [invitation (tokens/verify cfg {:token invitation-token :iss :team-invitation})]
          (= (profile/clean-email (:member-email invitation))
             (profile/clean-email email)))))
@@ -1245,19 +1271,21 @@
         (if (:dest-url state)
           (organization-sso-callback-handler cfg request state code)
 
-          (let [provider (resolve-provider cfg state)
-                info     (get-info cfg provider state code)
-                profile  (get-profile cfg (:email info))]
+          (let [provider  (resolve-provider cfg state)
+                dingtalk? (= "dingtalk" (:type provider))
+                code      (or code (when dingtalk? (:authCode params)))
+                info      (get-info cfg provider state code)
+                profile   (if dingtalk?
+                            (dingtalk/get-profile cfg (:props info))
+                            (get-profile cfg (:email info)))]
 
             (cond
+              (and (not dingtalk?) (ctp/dingtalk-placeholder-email? (:email info)))
+              (redirect-with-error "email-domain-not-allowed")
+
               (not profile)
               (cond
-                (and (email.blacklist/enabled? cfg)
-                     (email.blacklist/contains? cfg (:email info)))
-                (redirect-with-error "email-domain-not-allowed")
-
-                (and (email.whitelist/enabled? cfg)
-                     (not (email.whitelist/contains? cfg (:email info))))
+                (not (registration-email-allowed? cfg info))
                 (redirect-with-error "email-domain-not-allowed")
 
                 :else
@@ -1269,17 +1297,16 @@
               (:is-blocked profile)
               (redirect-with-error "profile-blocked")
 
-              (not (or (= (:auth-backend profile) (:type provider))
-                       (profile-has-provider-props? provider profile)
-                       (provider-has-email-verified? provider info)))
+              (and (not dingtalk?) (not (provider-allowed? provider profile info)))
               (redirect-with-error "auth-provider-not-allowed")
 
               (not (:is-active profile))
-              (let [info (assoc info :profile-id (:id profile))]
+              (let [info (assoc info :profile-id (:id profile) :email (:email profile))]
                 (redirect-to-register cfg info provider))
 
               :else
-              (let [sxf     (session/create-fn cfg profile info)
+              (let [profile (if dingtalk? (dingtalk/rebind-email cfg profile info) profile)
+                    sxf     (session/create-fn cfg profile info)
                     ;; The session token is always an :auth one; the
                     ;; invitation token, when present, travels inside its
                     ;; claims so the frontend goes through the regular
@@ -1307,11 +1334,13 @@
                      (sxf request)))))))
 
       (catch Throwable cause
-        (binding [l/*context* (errors/request->context request)]
-          (if (= :unable-to-retrieve-user-info (:code (ex-data cause)))
-            (l/wrn :hint "error on process oidc callback" :cause cause)
-            (l/err :hint "error on process oidc callback" :cause cause))
-          (redirect-with-error "unable-to-auth" (ex-message cause)))))))
+        (case (:code (ex-data cause))
+          :dingtalk-auth-failed (redirect-with-error "dingtalk-auth-failed")
+          (binding [l/*context* (errors/request->context request)]
+            (if (= :unable-to-retrieve-user-info (:code (ex-data cause)))
+              (l/wrn :hint "error on process oidc callback" :cause cause)
+              (l/err :hint "error on process oidc callback" :cause cause))
+            (redirect-with-error "unable-to-auth" (ex-message cause))))))))
 
 (defn- callback-handler
   "Callback entrypoint. The IdP redirect is a browser navigation that

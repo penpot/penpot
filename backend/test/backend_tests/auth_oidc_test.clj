@@ -6,6 +6,7 @@
 
 (ns backend-tests.auth-oidc-test
   (:require
+   [app.auth.dingtalk :as dingtalk]
    [app.auth.oidc :as oidc]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
@@ -13,15 +14,21 @@
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.db :as db]
    [app.http :as-alias http]
+   [app.http.client :as http-client]
    [app.http.middleware :as mw]
    [app.http.session :as session]
+   [app.loggers.audit :as audit]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.nitrate :as nitrate-rpc]
+   [app.rpc.commands.profile :as profile]
    [app.setup :as-alias setup]
    [app.tokens :as tokens]
+   [app.util.json :as json]
    [clojure.test :as t]
    [cuerdas.core :as str]
+   [integrant.core :as ig]
    [mockery.core :refer [with-mocks]]
    [yetti.response :as-alias yres]))
 
@@ -516,6 +523,326 @@
   [location]
   (second (re-find #"[?&]token=([^&]+)" location)))
 
+(t/deftest dingtalk-authorization-requests-user-consent
+  (binding [cf/config {:public-uri "https://penpot.example.com"
+                       :dingtalk-client-id "test-client"
+                       :dingtalk-client-secret "test-secret"}
+            cf/flags  #{:login-with-dingtalk}]
+    (let [provider (ig/init-key :app.auth.oidc.providers/dingtalk {})
+          cfg      (assoc base-cfg ::oidc/providers {"dingtalk" provider})
+          handler  (-> (ig/init-key ::oidc/routes cfg) (nth 2) second :handler)
+          response (handler {:params {:provider "dingtalk"} :headers {}})
+          uri      (u/uri (get-in response [::yres/body :redirect-uri]))
+          params   (u/query-string->map (:query uri))
+          state    (tokens/verify cfg {:token (:state params) :iss "oidc"})]
+      (t/is (= "login.dingtalk.com" (:host uri)))
+      (t/is (= "/oauth2/auth" (:path uri)))
+      (t/is (= "dingtalk" (:provider state)))
+      (t/is (= {:client_id "test-client"
+                :response_type "code"
+                :redirect_uri "https://penpot.example.com/api/auth/oidc/callback"
+                :prompt "consent"
+                :scope "openid"}
+               (dissoc params :state))))))
+
+(defn- dingtalk-callback
+  [user & {:keys [email-owner linked-profile service-error flags domain-config invitation-token
+                  org-email directory-error directory-field calls]
+           :or {flags #{:registration}
+                directory-field :email
+                org-email "org@example.com"}}]
+  (binding [cf/config {:public-uri "https://penpot.example.com"
+                       :dingtalk-client-id "test-client"
+                       :dingtalk-client-secret "test-secret"}
+            cf/flags  (conj flags :login-with-dingtalk)]
+    (let [provider (ig/init-key :app.auth.oidc.providers/dingtalk {})
+          cfg      (-> (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+                       (merge domain-config)
+                       (assoc ::oidc/providers {"dingtalk" provider}))
+          handler  (-> (ig/init-key ::oidc/routes cfg) last second :handler)
+          request  (assoc (default-request cfg) :params
+                          {:state (make-state-token cfg {:provider "dingtalk" :invitation-token invitation-token})
+                           :authCode "test-code"})]
+      (with-redefs [http-client/req
+                    (fn [_ {:keys [method uri headers body]} & _options]
+                      (let [parsed (u/uri uri)
+                            path   (:path parsed)]
+                        (when calls
+                          (swap! calls conj {:method method :path path :uri uri :body body}))
+                        (case path
+                          "/v1.0/oauth2/userAccessToken"
+                          (do
+                            (t/is (= :post method))
+                            (t/is (= "application/json" (get headers "content-type")))
+                            (t/is (= {:clientId "test-client" :clientSecret "test-secret"
+                                      :grantType "authorization_code" :code "test-code"}
+                                     (json/decode body)))
+                            (if service-error
+                              {:status 500 :body "{}"}
+                              {:status 200 :body "{\"accessToken\":\"test-user-token\"}"}))
+
+                          "/v1.0/contact/users/me"
+                          (do
+                            (t/is (= :get method))
+                            (t/is (= "test-user-token" (get headers "x-acs-dingtalk-access-token")))
+                            {:status 200 :body (json/encode-str user)})
+
+                          "/v1.0/oauth2/accessToken"
+                          (do
+                            (t/is (= :post method))
+                            (t/is (= "application/json" (get headers "content-type")))
+                            (t/is (= {:appKey "test-client" :appSecret "test-secret"}
+                                     (json/decode body)))
+                            (if (= :token directory-error)
+                              {:status 500 :body "{}"}
+                              {:status 200 :body "{\"accessToken\":\"test-app-token\"}"}))
+
+                          "/topapi/user/getbyunionid"
+                          (do
+                            (t/is (= :post method))
+                            (t/is (= "test-app-token"
+                                     (get (u/query-string->map (:query parsed)) :access_token)))
+                            (t/is (= {:unionid "test-union-id"} (json/decode body)))
+                            (cond
+                              (= :transport directory-error)
+                              (throw (java.io.IOException. "connection reset"))
+
+                              (= :lookup directory-error)
+                              {:status 200 :body "{\"errcode\":88,\"errmsg\":\"unavailable\"}"}
+
+                              :else
+                              {:status 200 :body "{\"errcode\":0,\"result\":{\"userid\":\"test-user-id\"}}"}))
+
+                          "/topapi/v2/user/get"
+                          (do
+                            (t/is (= :post method))
+                            (t/is (= "test-app-token"
+                                     (get (u/query-string->map (:query parsed)) :access_token)))
+                            (t/is (= {:userid "test-user-id"} (json/decode body)))
+                            (if (= :details directory-error)
+                              {:status 500 :body "{}"}
+                              {:status 200
+                               :body (json/encode-str {:errcode 0
+                                                       :result {directory-field org-email}})}))
+
+                          (throw (ex-info "unexpected DingTalk request" {:uri uri})))))
+                    profile/get-profile-by-email (constantly email-owner)
+                    db/exec-one! (constantly linked-profile)
+                    app.auth.oidc/update-profile-with-info (fn [_ profile _] profile)
+                    audit/submit (constantly nil)]
+        (-> (handler request) redirect-location u/uri :query u/query-string->map)))))
+
+(t/deftest dingtalk-callback-prepares-registration-for-a-new-user
+  (let [user   {:email "user@example.com" :nick "Test User" :openId "test-open-id"}
+        result (dingtalk-callback user)
+        claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+    (t/is (= "auth-register-validate" (:screen result)))
+    (t/is (= "dingtalk" (:backend claims)))
+    (t/is (= "25aa7e02e9692509c43e901b2e38c0fb418dc4df736587b9aa92f6f30f6d382f@dingtalk.invalid"
+             (:email claims)))
+    (t/is (= "user@example.com" (:dingtalk-email claims)))
+    (t/is (= "Test User" (:fullname claims)))
+    (t/is (false? (:email-verified claims)))
+    (t/is (= "test-open-id" (get-in claims [:props :dingtalk/open-id])))))
+
+(t/deftest dingtalk-callback-prepares-registration-without-email-or-nickname
+  (doseq [email [nil "" " "]]
+    (let [result (dingtalk-callback {:email email :openId "test-open-id"})
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "25aa7e02e9692509c43e901b2e38c0fb418dc4df736587b9aa92f6f30f6d382f@dingtalk.invalid"
+               (:email claims)))
+      (t/is (= "DingTalk" (:fullname claims)))
+      (t/is (nil? (:dingtalk-email claims)))
+      (t/is (false? (:email-verified claims))))))
+
+(t/deftest dingtalk-callback-prefers-the-organization-email-from-the-user-profile
+  (t/testing "the organization address wins when both addresses are present"
+    (let [calls  (atom [])
+          user   {:email "personal@example.com"
+                  :orgEmail "org@example.com"
+                  :unionId "test-union-id"
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :calls calls)
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "org@example.com" (:dingtalk-email claims)))
+      (t/is (= ["/v1.0/oauth2/userAccessToken" "/v1.0/contact/users/me"]
+               (mapv :path @calls))
+            "the user profile already carries orgEmail")))
+  (t/testing "the organization address alone is enough to register"
+    (let [calls  (atom [])
+          user   {:orgEmail "org@example.com"
+                  :unionId "test-union-id"
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :calls calls)
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "org@example.com" (:dingtalk-email claims)))
+      (t/is (= 2 (count @calls))))))
+
+(t/deftest dingtalk-callback-prefers-the-organization-email-resolved-by-union-id
+  (t/testing "the directory address wins when both addresses are present"
+    (let [calls  (atom [])
+          user   {:email "personal@example.com"
+                  :unionId "test-union-id"
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :calls calls)
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "org@example.com" (:dingtalk-email claims)))
+      (t/is (= ["/v1.0/oauth2/userAccessToken"
+                "/v1.0/contact/users/me"
+                "/v1.0/oauth2/accessToken"
+                "/topapi/user/getbyunionid"
+                "/topapi/v2/user/get"]
+               (mapv :path @calls)))))
+  (t/testing "the directory address alone is enough to register"
+    (let [calls  (atom [])
+          user   {:unionId "test-union-id"
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :calls calls)
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "org@example.com" (:dingtalk-email claims)))
+      (t/is (= 5 (count @calls))))))
+
+(t/deftest dingtalk-callback-accepts-the-directory-org-email-field
+  (t/testing "tenants answering with org_email are read the same way"
+    (let [user   {:unionId "test-union-id"
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :directory-field :org_email)
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "org@example.com" (:dingtalk-email claims))))))
+
+(t/deftest dingtalk-callback-falls-back-to-the-personal-email-when-the-organization-email-is-blank
+  (t/testing "an empty directory address keeps the personal one"
+    (let [calls  (atom [])
+          user   {:email "personal@example.com"
+                  :unionId "test-union-id"
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :calls calls :org-email "")
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "personal@example.com" (:dingtalk-email claims)))
+      (t/is (= 5 (count @calls)))))
+  (t/testing "without a union id the personal address flows without a lookup"
+    (let [calls  (atom [])
+          user   {:email "personal@example.com"
+                  :orgEmail ""
+                  :nick "Test User"
+                  :openId "test-open-id"}
+          result (dingtalk-callback user :calls calls)
+          claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+      (t/is (= "auth-register-validate" (:screen result)))
+      (t/is (= "personal@example.com" (:dingtalk-email claims)))
+      (t/is (= ["/v1.0/oauth2/userAccessToken" "/v1.0/contact/users/me"]
+               (mapv :path @calls))))))
+
+(t/deftest dingtalk-callback-falls-back-to-the-placeholder-when-both-emails-are-blank
+  (let [user   {:unionId "test-union-id"
+                :nick "Test User"
+                :openId "test-open-id"}
+        result (dingtalk-callback user :org-email "")
+        claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+    (t/is (= "auth-register-validate" (:screen result)))
+    (t/is (= "25aa7e02e9692509c43e901b2e38c0fb418dc4df736587b9aa92f6f30f6d382f@dingtalk.invalid"
+             (:email claims)))
+    (t/is (nil? (:dingtalk-email claims)))
+    (t/is (false? (:email-verified claims)))))
+
+(t/deftest dingtalk-callback-keeps-the-personal-email-when-the-directory-is-unavailable
+  (doseq [failure [:token :lookup :details :transport]]
+    (t/testing (str "a directory failure at " (name failure))
+      (let [user   {:email "personal@example.com"
+                    :unionId "test-union-id"
+                    :nick "Test User"
+                    :openId "test-open-id"}
+            result (dingtalk-callback user :directory-error failure)
+            claims (tokens/verify base-cfg {:token (:token result) :iss :prepared-register})]
+        (t/is (= "auth-register-validate" (:screen result)))
+        (t/is (= "personal@example.com" (:dingtalk-email claims)))
+        (t/is (some? (:token result)))))))
+
+(t/deftest dingtalk-address-preserves-identity-case-and-field-boundaries
+  (let [address (fn [client user] (dingtalk/placeholder-email {:dingtalk/client-id client
+                                                               :dingtalk/open-id user}))]
+    (t/is (not= (address "a:b" "c") (address "a" "b:c")))
+    (t/is (not= (address "A" "b") (address "a" "b")))
+    (t/is (not= (address "a" "B") (address "a" "b")))))
+
+(t/deftest dingtalk-domain-policy-uses-the-provider-address
+  (let [user      {:openId "new" :email "member@example.com"}
+        whitelist {:app.email/whitelist #{"example.com"}}]
+    (t/is (= "auth-register-validate" (:screen (dingtalk-callback user :domain-config whitelist))))
+    (doseq [[address config flags] [[nil whitelist #{:registration}]
+                                    ["member@other.com" whitelist #{:registration}]
+                                    ["member@example.com" whitelist #{:registration :email-verification}]
+                                    [nil {:app.email/blacklist #{"other.com"}} #{:registration}]
+                                    ["member@sub.other.com" {:app.email/blacklist #{"other.com"}} #{:registration}]
+                                    ["member@DINGTALK.INVALID" {} #{:registration}]]]
+      (let [result (dingtalk-callback (assoc user :email address) :flags flags :domain-config config)]
+        (t/is (= "email-domain-not-allowed" (:error result)))
+        (t/is (nil? (:token result)))))))
+
+(t/deftest dingtalk-closed-registration-does-not-accept-an-unverified-email-invitation
+  (let [user       {:openId "new" :email "member@example.com"}
+        invitation (tokens/generate base-cfg {:iss :team-invitation :exp (ct/in-future "1h")
+                                              :member-email (:email user)})
+        result     (dingtalk-callback user :invitation-token invitation :flags #{})]
+    (t/is (= "registration-disabled" (:error result)))
+    (t/is (nil? (:token result)))))
+
+(t/deftest dingtalk-callback-reports-provider-failures
+  (t/testing "the user identifier must be present"
+    (let [result (dingtalk-callback {:email "user@example.com"})]
+      (t/is (= "dingtalk-auth-failed" (:error result)))
+      (t/is (nil? (:token result)))))
+  (t/testing "a failed token request is visible"
+    (let [result (dingtalk-callback {:email "user@example.com" :openId "user"} :service-error true)]
+      (t/is (= "dingtalk-auth-failed" (:error result)))
+      (t/is (nil? (:token result))))))
+
+(t/deftest dingtalk-callback-only-signs-in-the-original-account
+  (let [user    {:email "user@example.com" :openId "original-user"}
+        props   {:dingtalk/client-id "test-client" :dingtalk/open-id "original-user"}
+        profile (assoc test-profile :auth-backend "dingtalk" :props props)]
+    (t/testing "the original DingTalk identity can sign in again"
+      (let [result (dingtalk-callback user :email-owner profile :linked-profile profile)
+            claims (tokens/verify base-cfg {:token (:token result) :iss :auth})]
+        (t/is (= "auth-verify-token" (:screen result)))
+        (t/is (= test-profile-id (:profile-id claims)))))
+    (t/testing "a new email on the same identity finds the original Penpot account"
+      (let [result (dingtalk-callback (assoc user :email "new@example.com") :linked-profile profile)]
+        (t/is (= "auth-verify-token" (:screen result)))
+        (t/is (= test-profile-id (:profile-id (tokens/decode base-cfg (:token result)))))))
+    (t/testing "an inactive profile keeps its existing email during registration"
+      (let [inactive (assoc profile :is-active false)
+            result   (dingtalk-callback (dissoc user :email) :linked-profile inactive)
+            claims   (tokens/decode base-cfg (:token result))]
+        (t/is (= "auth-register-validate" (:screen result)))
+        (t/is (= "user@example.com" (:email claims)))))
+    (t/testing "a new email already owned by another profile is rejected"
+      (let [other  (assoc test-profile :id #uuid "33333333-3333-3333-3333-333333333333"
+                          :auth-backend "penpot")
+            result (dingtalk-callback (assoc user :email "new@example.com") :email-owner other :linked-profile profile)]
+        (t/is (= "auth-provider-not-allowed" (:error result)))
+        (t/is (nil? (:token result)))))
+    (t/testing "a matching email cannot link another account or identity"
+      (doseq [other [(assoc profile :auth-backend "penpot")
+                     (assoc-in profile [:props :dingtalk/open-id] "different-user")
+                     (assoc-in profile [:props :dingtalk/client-id] "different-application")]]
+        (let [result (dingtalk-callback user :email-owner other)]
+          (t/is (= "auth-provider-not-allowed" (:error result)))
+          (t/is (nil? (:token result))))))))
+
 (t/deftest callback-param-error-redirects-to-login
   (let [cfg     (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
         request {:params {:error "access_denied"}}]
@@ -640,6 +967,21 @@
         (let [result (#'oidc/callback-handler cfg request)
               loc    (redirect-location result)]
           (t/is (.contains loc "error=auth-provider-not-allowed")))))))
+
+(t/deftest other-sso-cannot-register-or-sign-in-with-a-dingtalk-placeholder
+  (let [cfg     (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+        request (default-request cfg :state (make-state-token cfg {}))
+        info    {:backend "oidc" :email "user@DingTalk.Invalid" :fullname "User" :email-verified true
+                 :props {:oidc/email-verified true}}]
+    (binding [cf/config {:public-uri "http://localhost:3449"}
+              cf/flags #{:registration}]
+      (doseq [profile [nil (assoc test-profile :auth-backend "dingtalk")]]
+        (with-redefs [app.auth.oidc/resolve-provider (constantly oidc-provider)
+                      app.auth.oidc/get-info         (constantly info)
+                      app.auth.oidc/get-profile      (constantly profile)]
+          (let [result (-> (#'oidc/callback-handler cfg request) redirect-location u/uri :query u/query-string->map)]
+            (t/is (= "email-domain-not-allowed" (:error result)))
+            (t/is (nil? (:token result)))))))))
 
 (t/deftest callback-profile-inactive-redirects-to-register
   (let [cfg     (dissoc base-cfg :app.email/blacklist :app.email/whitelist)

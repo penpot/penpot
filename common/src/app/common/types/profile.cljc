@@ -7,7 +7,20 @@
 (ns app.common.types.profile
   (:require
    [app.common.schema :as sm]
-   [app.common.time :as cm]))
+   [app.common.time :as cm]
+   [cuerdas.core :as str]))
+
+(def dingtalk-email-domain "dingtalk.invalid")
+
+(defn dingtalk-placeholder-email?
+  [email]
+  (and (string? email)
+       (str/ends-with? (str/lower email) (str "@" dingtalk-email-domain))))
+
+(defn dingtalk-email-unbound?
+  [profile]
+  (and (= "dingtalk" (:auth-backend profile))
+       (dingtalk-placeholder-email? (:email profile))))
 
 (def schema:profile
   [:map {:title "Profile"}

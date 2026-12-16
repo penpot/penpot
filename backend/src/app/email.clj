@@ -14,6 +14,7 @@
    [app.common.logging :as l]
    [app.common.pprint :as pp]
    [app.common.schema :as sm]
+   [app.common.types.profile :as types.profile]
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
@@ -301,6 +302,18 @@
   [email-factory params]
   (email-factory params))
 
+(defn- submit-mail
+  [cfg reuse-conn job-name {:keys [to] :as email}]
+  (let [recipients (if (sequential? to) to [to])
+        recipients (into [] (remove types.profile/dingtalk-placeholder-email?) recipients)]
+    (when (seq recipients)
+      (jobs/submit (cond-> cfg (not reuse-conn) (dissoc ::db/conn))
+                   {::jobs/name job-name
+                    ::jobs/delay 0
+                    ::jobs/max-retries 4
+                    ::jobs/priority 200
+                    ::jobs/params (cond-> email (sequential? to) (assoc :to recipients))}))))
+
 (defn send
   "Schedule an already defined email to be sent asynchronously
   using the unified jobs machinery. The first `cfg` parameter is the
@@ -327,13 +340,7 @@
                 (-> params
                     (dissoc ::reuse-conn ::factory)
                     (check-params)))]
-    (jobs/submit (cond-> (dissoc cfg ::db/conn)
-                   reuse-conn (assoc ::db/conn (::db/conn cfg)))
-                 {::jobs/name :sendmail
-                  ::jobs/delay 0
-                  ::jobs/max-retries 4
-                  ::jobs/priority 200
-                  ::jobs/params email})))
+    (submit-mail cfg reuse-conn :sendmail email)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SENDMAIL FN / TASK HANDLER
@@ -448,6 +455,7 @@
   [:map
    [:name ::sm/text]
    [:pending-email ::sm/email]
+   [:first-binding {:optional true} :boolean]
    [:token ::sm/text]])
 
 (def change-email
@@ -697,19 +705,10 @@
                    ;; inline render simply ignored them.
                    (d/without-nils)
                    (encode))]
-    (jobs/submit (cond-> (dissoc cfg ::db/conn)
-                   reuse-conn (assoc ::db/conn (::db/conn cfg)))
-                 {::jobs/name :send-templated-mail
-                  ::jobs/delay 0
-                  ::jobs/max-retries 4
-                  ::jobs/priority 200
-                  ::jobs/params (cond-> (assoc recipe :template template)
-                                  ;; `:public-uri` arrives as a URI record
-                                  ;; from config, which plain JSON cannot
-                                  ;; roundtrip; the templates only need its
-                                  ;; string form.
-                                  (some? (:public-uri recipe))
-                                  (update :public-uri str))})))
+    (submit-mail cfg reuse-conn :send-templated-mail
+                 (cond-> (assoc recipe :template template)
+                   ;; Templates only need the string form of this URI record.
+                   (some? (:public-uri recipe)) (update :public-uri str)))))
 
 (defmethod ig/init-key ::templated-job-def
   [_ {sendmail ::sendmail}]

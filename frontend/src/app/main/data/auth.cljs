@@ -36,7 +36,7 @@
 (def schema:auth-origin
   [:map
    [:source          [:enum "login" "register"]]
-   [:auth-backend    [:enum "penpot" "ldap" "google" "github" "gitlab" "oidc"]]
+   [:auth-backend    [:enum "penpot" "ldap" "google" "github" "gitlab" "oidc" "dingtalk"]]
    [:activation      {:optional true} [:enum "immediate" "email-verification"]]
    [:from-invitation {:optional true} :boolean]])
 
@@ -407,6 +407,8 @@
                         (tr "errors.profile-blocked")
                         "auth-provider-not-allowed"
                         (tr "errors.auth-provider-not-allowed")
+                        "dingtalk-auth-failed"
+                        (tr "errors.generic")
                         "email-domain-not-allowed"
                         (tr "errors.email-domain-not-allowed")
 

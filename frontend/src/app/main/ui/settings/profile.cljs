@@ -42,9 +42,9 @@
 (mf/defc profile-form*
   {::mf/private true}
   []
-  (let [profile (mf/deref refs/profile)
-        form    (fm/use-form :schema schema:profile-form
-                             :initial profile)
+  (let [profile  (mf/deref refs/profile)
+        form     (fm/use-form :schema schema:profile-form
+                              :initial profile)
 
         on-show-change-email
         (mf/use-fn
@@ -63,20 +63,18 @@
         :name :fullname
         :label (tr "dashboard.your-name")}]]
 
-     [:div {:class (stl/css :fields-row)
-            :on-click on-show-change-email}
-      [:& fm/input
-       {:type "email"
-        :name :email
-        :disabled true
-        :label (tr "dashboard.your-email")}]
+     [:div {:class (stl/css :fields-row)}
+      [:div {:on-click on-show-change-email}
+       [:& fm/input {:type "email"
+                     :name :email
+                     :disabled true
+                     :label (tr "dashboard.your-email")}]]
 
       [:div {:class (stl/css :options)}
-       [:div.change-email
-        [:button {:type "button"
-                  :class (stl/css :link)
-                  :on-click on-show-change-email}
-         (tr "dashboard.change-email")]]]]
+       [:button {:type "button"
+                 :class (stl/css :link)
+                 :on-click on-show-change-email}
+        (tr "dashboard.change-email")]]]
 
      [:> fm/submit-button*
       {:label (tr "dashboard.save-settings")

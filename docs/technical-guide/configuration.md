@@ -171,6 +171,48 @@ PENPOT_GITHUB_CLIENT_ID: <client-id>
 PENPOT_GITHUB_CLIENT_SECRET: <client-secret>
 ```
 
+#### DingTalk
+
+For an internal DingTalk application, users in your organization can sign in from
+Penpot through DingTalk's hosted login page.
+
+1. In the DingTalk Developer Console, grant the application `Contact.User.Read`.
+   To look up corporate email addresses, also grant the application member read
+   access (`qyapi_get_member`) and the relevant email permissions in Contacts.
+   Under the application's security settings, configure the redirect URL for
+   your public Penpot site, for example `https://design.example.com/api/auth/oidc/callback`.
+   Publish the application to the intended users.
+2. Build and deploy the frontend and backend that include the DingTalk provider.
+   Append `enable-login-with-dingtalk` to `PENPOT_FLAGS` on both services and set
+   these two environment variables on the backend:
+
+   ```bash
+   PENPOT_DINGTALK_CLIENT_ID=<DingTalk Client ID>
+   PENPOT_DINGTALK_CLIENT_SECRET=<DingTalk Client Secret>
+   ```
+
+3. Select **DingTalk** on the Penpot login page. With public or OIDC registration
+   enabled, a new user can complete registration and sign in immediately. Penpot
+   uses the employee's corporate email first, then their personal email if there
+   is no corporate email available. If neither is available or another account
+   already uses the selected address, Penpot assigns an internal `@dingtalk.invalid` address.
+
+Penpot recognizes returning users by their DingTalk application and user ID.
+On sign-in, an account with an internal address picks up the email from DingTalk
+if it is available. An account with a real address keeps its current email.
+
+To change either address, open **Settings → Profile → Change email**. With
+SMTP disabled, saving the form updates the address immediately. With SMTP
+enabled, confirm the change using the link sent to your current inbox. If your
+current address is internal, the link goes to the new inbox instead.
+
+If you restrict registration by email domain, DingTalk must supply an address
+that passes those rules. If you require both an allowed domain and email
+verification, Penpot refuses new DingTalk registrations because the provider
+does not confirm that the user controls the address.
+
+[DingTalk web login guide](https://open.dingtalk.com/document/orgapp/tutorial-obtaining-user-personal-information)
+
 #### OpenID Connect
 
 __Since version 1.5.0__

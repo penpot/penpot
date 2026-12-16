@@ -7,6 +7,7 @@
 (ns app.rpc.commands.auth
   (:require
    [app.auth :as auth]
+   [app.auth.dingtalk :as dingtalk]
    [app.auth.login-lockout :as login-lockout]
    [app.auth.oidc :as oidc]
    [app.auth.passwords :as passwords]
@@ -16,6 +17,7 @@
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.profile :as ctp]
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -294,9 +296,12 @@
   row in order."
   [cfg backend invitation email lock-invitation?]
   (check-registration-flags backend invitation)
+  (when (and (not= backend "dingtalk") (ctp/dingtalk-placeholder-email? email))
+    (ex/raise :type :restriction :code :email-domain-is-not-allowed))
   (when (and (some? invitation)
-             (not= (profile/clean-email (:member-email invitation))
-                   (profile/clean-email email)))
+             (or (ctp/dingtalk-placeholder-email? email)
+                 (not= (profile/clean-email (:member-email invitation))
+                       (profile/clean-email email))))
     (ex/raise :type :restriction
               :code :email-does-not-match-invitation
               :hint "email should match the invitation"))
@@ -553,6 +558,21 @@
 (def ^:private valid-prepared-register-claims?
   (sm/lazy-validator schema:prepared-register-claims))
 
+(defn- prepare-dingtalk-registration
+  [cfg {:keys [profile-id props email dingtalk-email] :as claims} linked-profile]
+  (when (and profile-id (not= profile-id (:id linked-profile)))
+    (ex/raise :type :validation :code :invalid-token))
+  ;; Before placeholder addresses were introduced, a new user's token carried
+  ;; the provider address in :email. Existing accounts keep their stored address.
+  (let [address (or dingtalk-email
+                    (when (and (nil? profile-id) (not (ctp/dingtalk-placeholder-email? email))) email))
+        claims  (assoc claims
+                       :email (dingtalk/resolve-email cfg linked-profile address props)
+                       :dingtalk-email address)]
+    (when (and (nil? linked-profile) (not (oidc/registration-email-allowed? cfg claims)))
+      (ex/raise :type :restriction :code :email-domain-is-not-allowed))
+    claims))
+
 (defn register-profile
   [{:keys [::db/conn] :as cfg} {:keys [token] :as params}]
   (let [claims     (tokens/verify cfg {:token token :iss :prepared-register})
@@ -561,15 +581,22 @@
                                :code :invalid-token
                                :hint "prepared-register token contains unexpected data"))
         backend    (:backend claims)
+        dingtalk?  (= backend "dingtalk")
+        linked     (when dingtalk? (dingtalk/get-profile cfg (:props claims)))
+        claims     (if dingtalk? (prepare-dingtalk-registration cfg claims linked) claims)
         invitation (when-let [token (:invitation-token claims)]
                      (tokens/verify cfg {:token token :iss :team-invitation}))
         _          (check-registration cfg backend invitation (:email claims) true)
         params     (cond-> claims
+                     (and dingtalk? (not (str/blank? (:fullname params))))
+                     (assoc :fullname (:fullname params))
+
                      (:accept-newsletter-updates params)
                      (update :props assoc :newsletter-updates true))
 
-        profile    (or (profile/get-profile-by-email conn (:email claims))
-                       (let [is-active (or (boolean (:is-active claims))
+        profile    (or (if dingtalk? linked (profile/get-profile-by-email conn (:email claims)))
+                       (let [is-active (or dingtalk?
+                                           (boolean (:is-active claims))
                                            (boolean (:email-verified claims))
                                            (not (contains? cf/flags :email-verification)))
                              params    (-> params
@@ -584,6 +611,11 @@
         props      (cond-> (audit/profile->props profile)
                      :always  (assoc :from-invitation (some? invitation))
                      created? (assoc :renderer-default (-> profile :props :renderer)))]
+
+    (when (and dingtalk? created?)
+      (l/inf :hint "DingTalk registration email" :profile-id (:id profile)
+             :open-id (get-in claims [:props :dingtalk/open-id])
+             :provider-email (:dingtalk-email claims) :profile-email (:email profile)))
 
     (cond
       ;; When profile is blocked, we just ignore it and return plain data
@@ -659,9 +691,10 @@
                   {::audit/replace-props props
                    ::audit/profile-id (:id profile)})))))
 
-      ;; When email verification is disabled and an inactive profile already
-      ;; exists, reject the registration — the email is already taken.
-      (not (contains? cf/flags :email-verification))
+      ;; A repeated confirmation never grants another session or sends a
+      ;; verification message to an internal address. Login uses a fresh callback.
+      (or (not (contains? cf/flags :email-verification))
+          (and dingtalk? (or (:is-active profile) (ctp/dingtalk-email-unbound? profile))))
       (ex/raise :type :validation
                 :code :email-already-exists)
 
@@ -695,6 +728,7 @@
 (def schema:register-profile
   [:map {:title "register-profile"}
    [:token schema:token]
+   [:fullname {:optional true} [::sm/text {:max 250}]]
    [:accept-newsletter-updates {:optional true} :boolean]])
 
 (sv/defmethod ::register-profile

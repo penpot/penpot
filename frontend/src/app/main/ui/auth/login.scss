@@ -41,6 +41,7 @@
 
 .sso-row {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-s);
 }
 
@@ -51,9 +52,10 @@
   @include use-typography("title-small");
 
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: px2rem(6);
-  inline-size: 100%;
+  inline-size: auto;
   border-radius: $br-8;
   background-color: var(--button-bg-color);
   color: var(--button-fg-color);

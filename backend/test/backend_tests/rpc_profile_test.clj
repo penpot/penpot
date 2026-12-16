@@ -6,15 +6,20 @@
 
 (ns backend-tests.rpc-profile-test
   (:require
+   [app.auth.dingtalk :as dingtalk]
+   [app.auth.oidc :as oidc]
    [app.common.time :as ct]
+   [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.email :as eml]
    [app.email.blacklist :as email.blacklist]
    [app.email.whitelist :as email.whitelist]
+   [app.http.client :as http]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.auth :as auth]
    [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams-invitations :as teams-invitations]
    [app.tokens :as tokens]
@@ -24,6 +29,7 @@
    [clojure.test :as t]
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
+   [integrant.core :as ig]
    [mockery.core :refer [with-mocks]]))
 
 ;; TODO: profile deletion with teams
@@ -1063,6 +1069,173 @@
                            :props {}}
                           extra)))
 
+(def ^:private dingtalk-identity
+  {:dingtalk/client-id "test-client" :dingtalk/open-id "original-user"})
+
+(defn- dingtalk-register-token
+  ([provider-email]
+   (dingtalk-register-token provider-email nil))
+  ([provider-email fullname]
+   (create-oidc-register-token (dingtalk/placeholder-email dingtalk-identity)
+                               (cond-> {:backend "dingtalk"
+                                        :email-verified false
+                                        :props dingtalk-identity}
+                                 fullname (assoc :fullname fullname)
+                                 provider-email (assoc :dingtalk-email provider-email)))))
+
+(defn- get-templated-mail
+  []
+  (mapv (comp db/decode-json-pgobject :params)
+        (th/db-query :job {:name "send-templated-mail"})))
+
+(defn- request-email-change
+  [profile email]
+  (th/command! {::th/type :request-email-change ::rpc/profile-id (:id profile) :email email}))
+
+(defn- verify-token
+  [token]
+  (th/command! {::th/type :verify-token :token token}))
+
+(t/deftest register-profile-creates-dingtalk-profile
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+    (let [email   "dingtalk-user@example.com"
+          out     (th/command! {::th/type :register-profile :token (dingtalk-register-token email)})
+          profile (some-> (th/db-get :profile {:id (get-in out [:result :id])}) profile/decode-row)]
+      (t/is (th/success? out))
+      (t/is (seq (:app.rpc/response-transform-fns (meta (:result out)))))
+      (t/is (true? (:is-active profile)))
+      (t/is (= "dingtalk" (:auth-backend profile)))
+      (t/is (= email (:email profile)))
+      (t/is (= dingtalk-identity (select-keys (:props profile) (keys dingtalk-identity))))
+      (t/is (empty? (get-templated-mail))))))
+
+(t/deftest register-profile-prefers-the-submitted-fullname-for-dingtalk
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+    (let [token   (dingtalk-register-token nil "DingTalk Nick")
+          out     (th/command! {::th/type :register-profile
+                                :token token
+                                :fullname "Submitted Name"})
+          profile (th/db-get :profile {:id (get-in out [:result :id])})]
+      (t/is (th/success? out))
+      (t/is (= "Submitted Name" (:fullname profile))))))
+
+(t/deftest register-profile-keeps-the-callback-fullname-for-dingtalk
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+    (let [token   (dingtalk-register-token nil "DingTalk Nick")
+          out     (th/command! {::th/type :register-profile :token token})
+          profile (th/db-get :profile {:id (get-in out [:result :id])})]
+      (t/is (th/success? out))
+      (t/is (= "DingTalk Nick" (:fullname profile))))))
+
+(t/deftest dingtalk-login-finds-the-original-profile-after-an-email-change
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :smtp :email-verification}
+            cf/config (assoc cf/config
+                             :dingtalk-client-id "test-client"
+                             :dingtalk-client-secret "test-secret")]
+    (let [email    "first-address@example.com"
+          out      (th/command! {::th/type :register-profile :token (dingtalk-register-token nil)})
+          original (:result out)
+          provider (ig/init-key :app.auth.oidc.providers/dingtalk {})
+          cfg      (assoc th/*system* ::oidc/providers {"dingtalk" provider})
+          state    (tokens/generate cfg {:iss "oidc" :provider "dingtalk" :exp (ct/in-future "15m")})
+          handler  (-> (ig/init-key ::oidc/routes cfg) last second :handler)]
+      (t/is (th/success? out))
+      (t/is (= {:email-to email} (:result (request-email-change original email))))
+      (let [[mail]   (get-templated-mail)
+            rendered (eml/render-template (:template mail) mail)]
+        (t/is (= email (:to rendered)))
+        (t/is (= (:email original) (:email (th/db-get :profile {:id (:id original)}))))
+        (doseq [body (vals (:body rendered))]
+          (t/is (str/includes? body (:token mail)))
+          (t/is (str/includes? body "DingTalk"))
+          (t/is (not (str/includes? body "dingtalk.invalid"))))
+        (t/is (th/success? (verify-token (:token mail)))))
+      (let [profile (dingtalk/get-profile cfg dingtalk-identity)]
+        (t/is (= (:id original) (:id profile)))
+        (t/is (= email (:email profile)))
+        (t/is (= "dingtalk" (:auth-backend profile)))
+        (t/is (= dingtalk-identity (select-keys (:props profile) (keys dingtalk-identity)))))
+      (with-redefs [http/req (fn [_ {:keys [uri]} & _]
+                               (case uri
+                                 "https://api.dingtalk.com/v1.0/oauth2/userAccessToken"
+                                 {:status 200 :body "{\"accessToken\":\"simulated\"}"}
+                                 "https://api.dingtalk.com/v1.0/contact/users/me"
+                                 {:status 200 :body "{\"email\":\"new-address@example.com\",\"openId\":\"original-user\",\"nick\":\"User\"}"}))]
+        (let [request  {:params {:state state :authCode "test-code"} :method :get
+                        :headers {"user-agent" "TestAgent"} :path "/api/auth/oidc/callback"
+                        :remote-addr "127.0.0.1"}
+              response (handler request)
+              result   (-> (get-in response [:yetti.response/headers "location"]) u/uri :query u/query-string->map)
+              claims   (tokens/verify cfg {:token (:token result) :iss :auth})]
+          (t/is (= "auth-verify-token" (:screen result)))
+          (t/is (= (:id original) (:profile-id claims)))
+          (t/is (nil? (th/db-get :profile {:email "new-address@example.com"}))))))))
+
+(t/deftest register-profile-reuses-an-inactive-dingtalk-profile
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+    (let [email   "dingtalk-inactive@example.com"
+          profile (th/create-profile* 1 {:email email :backend "dingtalk" :props dingtalk-identity})
+          token   (dingtalk-register-token email)]
+      (with-redefs [auth/elapsed-verify-threshold? (constantly true)]
+        (let [retry-out (th/command! {::th/type :register-profile :token token})
+              [mail]    (get-templated-mail)]
+          (t/is (th/success? retry-out))
+          (t/is (= (:id profile) (get-in retry-out [:result :id])))
+          (t/is (false? (:is-active (th/db-get :profile {:id (:id profile)}))))
+          (t/is (= ["register" email] [(:template mail) (:to mail)]))
+          (t/is (th/success? (verify-token (:token mail))))
+          (t/is (true? (:is-active (th/db-get :profile {:email email})))))))))
+
+(t/deftest legacy-dingtalk-registration-token-adopts-its-email
+  ;; Tokens minted before the placeholder policy carried the provider address
+  ;; in `:email`; a registration already in flight keeps that address.
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+    (let [email "legacy@example.com"
+          token (create-oidc-register-token email {:backend "dingtalk" :email-verified false
+                                                   :props dingtalk-identity})
+          out   (th/command! {::th/type :register-profile :token token})]
+      (t/is (th/success? out))
+      (t/is (= email (get-in out [:result :email])))
+      (t/is (= "dingtalk" (:auth-backend (th/db-get :profile {:email email})))))))
+
+(t/deftest register-profile-rechecks-dingtalk-registration-policy
+  (let [token (dingtalk-register-token "member@allowed.example")]
+    (binding [cf/flags #{:login-with-dingtalk}]
+      (t/is (= :registration-disabled
+               (-> (th/command! {::th/type :register-profile :token token}) :error ex-data :code))))
+    (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+      (let [cfg (assoc th/*system* ::eml/whitelist #{"allowed.example"})
+            out (th/try-on! (db/tx-run! cfg auth/register-profile {:token token}))]
+        (t/is (= :email-domain-is-not-allowed (-> out :error ex-data :code)))))
+    (t/is (nil? (dingtalk/get-profile th/*system* dingtalk-identity)))))
+
+(t/deftest register-profile-rejects-a-duplicate-dingtalk-identity
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration}]
+    (let [token    (dingtalk-register-token nil)
+          start    (promise)
+          register (fn [] (future @start (th/command! {::th/type :register-profile :token token})))
+          attempts [(register) (register)]
+          _        (deliver start true)
+          outcomes (mapv deref attempts)
+          profile  (some :result outcomes)]
+      (t/is (= 1 (count (filter th/success? outcomes))))
+      (t/is (= [:email-already-exists] (keep #(-> % :error ex-data :code) outcomes)))
+      (t/is (= [(:id profile)] (map :id (th/db-query :profile {:auth-backend "dingtalk"}))))
+      (t/is (= [(:default-team-id profile)]
+               (map :team-id (th/db-query :team-profile-rel {:profile-id (:id profile) :is-owner true})))))))
+
+(t/deftest register-profile-keeps-the-placeholder-when-the-dingtalk-email-is-taken
+  (binding [cf/flags #{:login-with-dingtalk :oidc-registration :email-verification}]
+    (let [email   "dingtalk-user@example.com"
+          token   (dingtalk-register-token email)]
+      ;; A password profile claimed the email while the registration page was open.
+      (let [owner (th/create-profile* 1 {:email email :is-active true})
+            out   (th/command! {::th/type :register-profile :token token})]
+        (t/is (th/success? out))
+        (t/is (= (dingtalk/placeholder-email dingtalk-identity)
+                 (get-in out [:result :email])))
+        (t/is (= (:id owner) (:id (th/db-get :profile {:email email}))))))))
+
 (t/deftest register-profile-allows-oidc-registration-with-password-login-disabled
   ;; Issue #12964: with password login and public registration disabled,
   ;; a new user arriving from OIDC must still be able to register when
@@ -1550,6 +1723,83 @@
     (let [reloaded (th/db-get :profile {:id (:id profile)})]
       (t/is (true? (:is-active reloaded))))))
 
+(t/deftest dingtalk-first-email-can-be-confirmed-only-once
+  (let [profile   (th/create-profile* 1 {:backend "dingtalk" :email "member@dingtalk.invalid"})
+        addresses ["first@example.com" "second@example.com"]]
+    (doseq [email addresses]
+      (t/is (= {:email-to email} (:result (request-email-change profile email)))))
+    (let [mail          (get-templated-mail)
+          start         (promise)
+          confirmations (mapv (fn [{:keys [token]}] (future @start (verify-token token))) mail)
+          _             (deliver start true)
+          outcomes      (mapv deref confirmations)
+          winner        (some :result outcomes)]
+      (t/is (= 2 (count mail)))
+      (t/is (= 1 (count (filter th/success? outcomes))))
+      (t/is (= [:invalid-token] (keep #(-> % :error ex-data :code) outcomes)))
+      (doseq [{:keys [token]} mail]
+        (t/is (= :invalid-token (-> (verify-token token) :error ex-data :code))))
+      (t/is (= (:email winner) (:email (th/db-get :profile {:id (:id profile)}))))
+      (t/is (= {:email-to (:email winner)}
+               (:result (request-email-change profile "third@example.com"))))
+      (let [follow-up (some #(when (= "third@example.com" (:pending-email %)) %) (get-templated-mail))]
+        (t/is (= (:email winner) (:to follow-up)))
+        (t/is (th/success? (verify-token (:token follow-up))))))))
+
+(t/deftest first-email-claimed-before-confirmation
+  (let [profile (th/create-profile* 1 {:backend "dingtalk" :email "member@dingtalk.invalid"})
+        email   "taken@example.com"]
+    (t/is (= {:email-to email} (:result (request-email-change profile email))))
+    (let [[mail] (get-templated-mail)
+          owner  (th/create-profile* 2 {:email email})]
+      (t/is (= :email-already-exists (-> (verify-token (:token mail)) :error ex-data :code)))
+      (t/is (= :email-already-exists (-> (request-email-change profile email) :error ex-data :code)))
+      (t/is (= (:id owner) (:id (th/db-get :profile {:email email}))))
+      (t/is (= (:email profile) (:email (th/db-get :profile {:id (:id profile)})))))))
+
+(t/deftest internal-email-domain-is-reserved
+  (let [profile     (th/create-profile* 1)
+        placeholder "New@DINGTALK.INVALID"
+        legacy-link (tokens/generate th/*system* {:iss :change-email :exp (ct/in-future "15m")
+                                                  :email placeholder :profile-id (:id profile)})]
+    (t/is (= :email-domain-is-not-allowed
+             (-> (th/command! {::th/type :prepare-register-profile :email placeholder
+                               :fullname "Reserved" :password "Foobar12!"}) :error ex-data :code)))
+    (doseq [flags [(conj cf/flags :smtp) (disj cf/flags :smtp)]]
+      (binding [cf/flags flags]
+        (t/is (= :email-domain-is-not-allowed (-> (request-email-change profile placeholder) :error ex-data :code)))))
+    (t/is (= :email-domain-is-not-allowed (-> (verify-token legacy-link) :error ex-data :code)))
+    (t/is (= (:email profile) (:email (th/db-get :profile {:id (:id profile)})))))
+  (let [legacy-link (fn [profile email]
+                      (tokens/generate th/*system* {:iss :change-email :exp (ct/in-future "15m")
+                                                    :email email :profile-id (:id profile)}))
+        unbound     (th/create-profile* 2 {:backend "dingtalk" :email "member@dingtalk.invalid"})
+        bound       (th/create-profile* 3 {:backend "dingtalk"})]
+    (t/is (= :invalid-token (-> (verify-token (legacy-link unbound "before@example.com")) :error ex-data :code)))
+    (t/is (th/success? (verify-token (legacy-link bound "after@example.com"))))))
+
+(t/deftest recovery-and-notifications-skip-placeholder-recipients
+  (let [profile (th/create-profile* 1 {:backend "dingtalk" :is-active true :email "member@dingtalk.invalid"})]
+    (with-redefs [auth/elapsed-verify-threshold? (constantly true)]
+      (t/is (th/success? (th/command! {::th/type :request-profile-recovery :email (:email profile)}))))
+    (t/is (empty? (get-templated-mail)))
+    (eml/send-template th/*system* {::eml/template "password-changed" :name "Member"
+                                    :to [(:email profile) "real@example.com"]})
+    (t/is (= [["real@example.com"]] (map :to (get-templated-mail))))))
+
+(t/deftest dingtalk-first-email-changes-directly-without-smtp
+  (binding [cf/flags (disj cf/flags :smtp)]
+    (let [profile (th/create-profile* 1 {:backend "dingtalk" :is-active true :email "member@dingtalk.invalid"})
+          email   "member@example.com"]
+      (t/is (= {:changed true} (:result (request-email-change profile email))))
+      (t/is (= email (:email (th/db-get :profile {:id (:id profile)}))))
+      (t/is (empty? (get-templated-mail)))
+      ;; The address availability check still applies on the direct path.
+      (let [other (th/create-profile* 2 {:backend "dingtalk" :is-active true :email "other@dingtalk.invalid"})]
+        (t/is (= :email-already-exists
+                 (-> (request-email-change other email) :error ex-data :code)))
+        (t/is (= (:email other) (:email (th/db-get :profile {:id (:id other)}))))))))
+
 (t/deftest email-change-request
   (with-mocks [mock {:target 'app.email/send-template :return nil}]
     (let [profile (th/create-profile* 1)
@@ -1561,10 +1811,9 @@
       ;; without complaints
       (let [out (th/command! data)]
         ;; (th/print-result! out)
-        (t/is (nil? (:result out)))
-        (let [mock @mock]
-          (t/is (= 1 (:call-count mock)))
-          (t/is (true? (:called? mock)))))
+        (t/is (= {:email-to (:email profile)} (:result out)))
+        (t/is (= (:email profile) (-> @mock :call-args last :to)))
+        (t/is (= 1 (:call-count @mock))))
 
       ;; with complaints
       (th/create-global-complaint-for pool {:type :complaint :email (:email data)})
@@ -1594,16 +1843,10 @@
   (with-mocks [mock {:target 'app.email/send-template :return nil}]
     (with-redefs [app.config/flags #{}]
       (let [profile (th/create-profile* 1)
-            pool    (:app.db/pool th/*system*)
-            data    {::th/type :request-email-change
-                     ::rpc/profile-id (:id profile)
-                     :email "user1@example.com"}
-            out     (th/command! data)]
-
-        ;; (th/print-result! out)
+            out     (request-email-change profile "user1@example.com")]
         (t/is (false? (:called? @mock)))
-        (let [res (:result out)]
-          (t/is (= {:changed true} res)))))))
+        (t/is (= {:changed true} (:result out)))
+        (t/is (= "user1@example.com" (:email (th/db-get :profile {:id (:id profile)}))))))))
 
 
 (t/deftest request-profile-recovery

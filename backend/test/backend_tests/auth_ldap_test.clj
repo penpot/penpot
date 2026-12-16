@@ -54,6 +54,15 @@
           (t/is (= "ldap" (:auth-backend result)))
           (t/is (nil? (:invitation-token result))))))))
 
+(t/deftest ldap-cannot-claim-a-dingtalk-placeholder-returned-by-the-directory
+  (let [email  "account@dingtalk.invalid"
+        system (assoc th/*system* ::ldap-auth/provider {:host "localhost"})]
+    (th/create-profile* 1 {:email email :backend "dingtalk" :is-active true})
+    (with-redefs [ldap-auth/authenticate (mock-authenticate "account@DingTalk.Invalid" "LDAP User")]
+      (let [result (th/try-on! (ldap-rpc/sm$login-with-ldap system {:email "alias@example.com"
+                                                                    :password "secret"}))]
+        (t/is (= :email-domain-is-not-allowed (-> result :error ex-data :code)))))))
+
 ;; --- search-user: filter must be escaped (RED: currently not escaped)
 
 (t/deftest search-user-escapes-email-in-filter

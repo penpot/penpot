@@ -14,6 +14,7 @@
    [app.common.time :as ct]
    [app.common.transit :as t]
    [app.common.types.plugins :as ctp]
+   [app.common.types.profile :as types.profile]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -89,6 +90,7 @@
    [:id ::sm/uuid]
    [:fullname [::sm/word-string {:max 250}]]
    [:email ::sm/email]
+   [:auth-backend {:optional true} :string]
    [:theme {:optional true} :string]
    [:is-admin {:optional true} ::sm/boolean]
    [:is-active {:optional true} ::sm/boolean]
@@ -388,91 +390,89 @@
 ;; --- MUTATION: Request Email Change
 
 (declare ^:private request-email-change!)
-(declare ^:private change-email-immediately!)
 
 (def ^:private
   schema:request-email-change
   [:map {:title "request-email-change"}
    [:email ::sm/email]])
 
+(defn check-email-domain
+  [email]
+  (when (types.profile/dingtalk-placeholder-email? email)
+    (ex/raise :type :restriction
+              :code :email-domain-is-not-allowed
+              :hint "this domain is reserved for DingTalk accounts")))
+
+(defn update-email
+  [conn profile-id email]
+  (try
+    (db/update! conn :profile {:email email} {:id profile-id})
+    (catch org.postgresql.util.PSQLException cause
+      ;; The address may have been claimed since the availability check.
+      (if (db/duplicate-key-error? cause)
+        (ex/raise :type :validation :code :email-already-exists :cause cause)
+        (throw cause)))))
+
 (sv/defmethod ::request-email-change
   {::doc/added "1.0"
-   ::sm/params schema:request-email-change}
-  [cfg {:keys [::rpc/profile-id email] :as params}]
-  (db/tx-run! cfg
-              (fn [cfg]
-                (let [profile (db/get-by-id cfg :profile profile-id)
-                      params  (assoc params
-                                     :profile profile
-                                     :email (clean-email email))]
-                  (if (contains? cf/flags :smtp)
-                    (request-email-change! cfg params)
-                    (change-email-immediately! cfg params))))))
-
-(defn- change-email-immediately!
-  [{:keys [::db/conn]} {:keys [profile email] :as params}]
-  (when (not= email (:email profile))
-    (check-profile-existence! conn params))
-
-  (db/update! conn :profile
-              {:email email}
-              {:id (:id profile)})
-
-  {:changed true})
+   ::sm/params schema:request-email-change
+   ::sm/result [:or [:map [:email-to ::sm/email]] [:map [:changed :boolean]]]
+   ::db/transaction true}
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id email]}]
+  (let [email          (clean-email email)
+        profile        (db/get-by-id conn :profile profile-id ::db/for-update true)
+        first-binding? (types.profile/dingtalk-email-unbound? profile)
+        smtp?          (contains? cf/flags :smtp)]
+    (check-email-domain email)
+    (when (not= email (:email profile))
+      (check-profile-existence! conn {:email email}))
+    (if smtp?
+      (request-email-change! cfg profile email first-binding?)
+      (do (update-email conn profile-id email)
+          {:changed true}))))
 
 (defn- request-email-change!
-  [{:keys [::db/conn] :as cfg} {:keys [profile email] :as params}]
-  (let [token   (tokens/generate cfg
-                                 {:iss :change-email
-                                  :exp (ct/in-future "15m")
-                                  :profile-id (:id profile)
-                                  :email email})
-        ptoken  (tokens/generate cfg
-                                 {:iss :profile-identity
-                                  :profile-id (:id profile)
-                                  :exp (ct/in-future {:days 30})})]
+  [{:keys [::db/conn] :as cfg} profile email first-binding?]
+  (let [email-to (if first-binding? email (:email profile))
+        token    (tokens/generate cfg
+                                  {:iss :change-email
+                                   :exp (ct/in-future "15m")
+                                   :profile-id (:id profile)
+                                   :old-email (:email profile)
+                                   :email email})
+        ptoken   (tokens/generate cfg
+                                  {:iss :profile-identity
+                                   :profile-id (:id profile)
+                                   :exp (ct/in-future {:days 30})})]
 
-    (when (not= email (:email profile))
-      (check-profile-existence! conn params))
-
+    (check-email-domain email-to)
     (when-not (eml/allow-send-emails? conn profile)
       (ex/raise :type :validation
                 :code :profile-is-muted
                 :hint "looks like the profile has reported repeatedly as spam or has permanent bounces."))
 
-    (when (eml/has-bounce-reports? conn email)
-      (ex/raise :type :restriction
-                :code :email-has-permanent-bounces
-                :email email
-                :hint "looks like the email has bounce reports"))
-
-    (when (eml/has-complaint-reports? conn email)
-      (ex/raise :type :restriction
-                :code :email-has-complaints
-                :email email
-                :hint "looks like the email has spam complaint reports"))
-
-    (when (eml/has-bounce-reports? conn (:email profile))
-      (ex/raise :type :restriction
-                :code :email-has-permanent-bounces
-                :email (:email profile)
-                :hint "looks like the email has bounce reports"))
-
-    (when (eml/has-complaint-reports? conn (:email profile))
-      (ex/raise :type :restriction
-                :code :email-has-complaints
-                :email (:email profile)
-                :hint "looks like the email has spam complaint reports"))
+    (doseq [address (distinct [email email-to])]
+      (when (eml/has-bounce-reports? conn address)
+        (ex/raise :type :restriction
+                  :code :email-has-permanent-bounces
+                  :email address
+                  :hint "looks like the email has bounce reports"))
+      (when (eml/has-complaint-reports? conn address)
+        (ex/raise :type :restriction
+                  :code :email-has-complaints
+                  :email address
+                  :hint "looks like the email has spam complaint reports")))
 
     (eml/send-template cfg {::eml/reuse-conn true
                             ::eml/template "change-email"
                             :public-uri (cf/get :public-uri)
-                            :to (:email profile)
+                            :to email-to
                             :name (:fullname profile)
                             :pending-email email
+                            :first-binding first-binding?
                             :token token
                             :extra-data ptoken})
-    nil))
+    {:email-to email-to}))
 
 ;; --- MUTATION: Update Profile Props
 
@@ -680,7 +680,7 @@
 (def ^:private sql:profile-existence
   "select exists (select * from profile
                    where email = ?
-                     and deleted_at is null) as val")
+                     and (deleted_at is null or deleted_at > now())) as val")
 
 (defn- check-profile-existence!
   [conn {:keys [email] :as params}]

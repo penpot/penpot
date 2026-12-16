@@ -10,6 +10,7 @@
    [app.auth.login-lockout :as login-lockout]
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
+   [app.common.types.profile :as ctp]
    [app.db :as db]
    [app.http.session :as session]
    [app.loggers.audit :as-alias audit]
@@ -102,6 +103,8 @@
 
 (defn- login-or-register
   [cfg info]
+  (when (ctp/dingtalk-placeholder-email? (:email info))
+    (ex/raise :type :restriction :code :email-domain-is-not-allowed))
   (db/tx-run! cfg
               (fn [{:keys [::db/conn] :as cfg}]
                 (or (some->> (:email info)

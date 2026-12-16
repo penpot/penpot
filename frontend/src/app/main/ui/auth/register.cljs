@@ -296,7 +296,7 @@
          (fn [response]
            (cf/external-notify-register-success (:id response))
            (if (fn? on-success-callback)
-             (on-success-callback (:email response))
+             (on-success-callback response)
 
              (cond
                (some? (:invitation-token response))
@@ -313,8 +313,13 @@
 
         on-error
         (mf/use-fn
-         (fn [_]
-           (st/emit! (ntf/error (tr "errors.generic")))))
+         (fn [cause]
+           (let [{:keys [type code]} (ex-data cause)]
+             (st/emit! (ntf/error
+                        (if (and (= :validation type)
+                                 (= :email-already-exists code))
+                          (tr "errors.email-already-exists")
+                          (tr "errors.generic")))))))
 
         on-submit
         (mf/use-fn

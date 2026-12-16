@@ -23,6 +23,8 @@
     :access-tokens
     ;; Uses email and password as credentials.
     :login-with-password
+    ;; Uses DingTalk authentication as credentials.
+    :login-with-dingtalk
     ;; Uses Github authentication as credentials.
     :login-with-github
     ;; Uses GitLab authentication as credentials.
