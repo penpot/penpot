@@ -43,6 +43,7 @@
    [app.common.transit :as transit]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
+   [app.common.types.fills.impl :as fills.impl]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
@@ -220,8 +221,22 @@
 
 ;; ---- Fill attributes
 
+(defn- check-fill-bit
+  "An attribute with a `:fill-bit` reaches the renderer in that bit of
+  the fill's flags: it must be a boolean, and no experiment earlier in
+  the registry may hold the bit."
+  [attr {:keys [schema fill-bit]}]
+  (t/testing "its fill bit carries it to the renderer"
+    (t/is (= :boolean schema)
+          (str attr " declares a fill bit, so its schema must be :boolean"))
+    (t/is (= fill-bit (get fills.impl/fill-flag-attrs attr))
+          (str attr " doesn't hold bit " fill-bit
+               ": the bit is outside 0 to 7, or an experiment earlier in the registry holds it"))
+    (let [fill {:fill-color "#000000" :fill-opacity 1 attr true}]
+      (t/is (true? (get (first (fills.impl/from-plain [fill])) attr))))))
+
 (defn- check-fill-attr
-  [id attr {:keys [schema]}]
+  [id attr {:keys [schema fill-bit] :as spec}]
   (let [value   (gen-value schema)
         fills   [{:fill-color "#000000" :fill-opacity 1}
                  {:fill-color "#ffffff" :fill-opacity 0.5}]
@@ -250,6 +265,9 @@
     (t/testing "undo takes it away"
       (let [undone (thf/apply-undo-changes file' changes)]
         (t/is (not (contains? (fill undone 0) attr)))))
+
+    (when (some? fill-bit)
+      (check-fill-bit attr spec))
 
     (t/testing "removal"
       (check-removal file' id))))
