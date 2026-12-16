@@ -25,6 +25,11 @@
    :opens []
    :shape-types []
    :fallbacks []
+   :backend-entries []
+   :migrations nil
+   :core-prerequisites []
+   :plugin-types nil
+   :mcp-tools nil
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -235,3 +240,67 @@
 
 (t/deftest an-open-names-a-rust-item
   (t/is (problems-mention? (assoc valid :opens ["app.main/thing"]) "isn't a Rust item")))
+
+(t/deftest parse-reads-the-backend-section
+  (let [manifest (manifest/parse (str "id: comment-reactions\n"
+                                      "backend:\n"
+                                      "  entries: [exp.comment-reactions.rpc]\n"
+                                      "  migrations: backend/src/exp/comment_reactions/migrations\n"))]
+    (t/is (= ["exp.comment-reactions.rpc"] (:backend-entries manifest)))
+    (t/is (= "backend/src/exp/comment_reactions/migrations" (:migrations manifest)))))
+
+(t/deftest backend-entry-namespaces-belong-to-the-experiment
+  (t/is (empty? (manifest/get-problems (assoc valid :backend-entries ["exp.viewer-board-link.rpc"])
+                                       "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :backend-entries ["app.rpc.commands.other"])
+                           "backend entry namespaces must start with exp.viewer-board-link.")))
+
+(t/deftest migrations-live-in-the-experiment-s-backend-folder
+  (t/is (empty? (manifest/get-problems (assoc valid :migrations "backend/src/exp/viewer_board_link/migrations")
+                                       "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :migrations "backend/src/app/migrations")
+                           "backend.migrations must be a folder in backend/src/exp/viewer_board_link/"))
+  (t/is (problems-mention? (assoc valid :migrations "backend/src/exp/viewer_board_link/../../app")
+                           "backend.migrations must be a folder")))
+
+(t/deftest parse-reads-the-core-prerequisites
+  (t/is (= [{:name "AVIF uploads"
+             :version "2.21"
+             :defined "app.common.media/image-types"
+             :holds "image/avif"}]
+           (:core-prerequisites
+            (manifest/parse (str "id: avif-import\n"
+                                 "core-prerequisites:\n"
+                                 "  - name: AVIF uploads\n"
+                                 "    version: \"2.21\"\n"
+                                 "    check:\n"
+                                 "      defined: app.common.media/image-types\n"
+                                 "      holds: image/avif\n"))))))
+
+(def ^:private prerequisite
+  {:name "AVIF uploads" :version "2.21" :defined "app.common.media/image-types" :holds "image/avif"})
+
+(t/deftest a-core-prerequisite-names-a-version-and-a-core-var
+  (t/is (empty? (manifest/get-problems (assoc valid :core-prerequisites [prerequisite]) "viewer-board-link")))
+  (t/is (empty? (manifest/get-problems (assoc valid :core-prerequisites [(dissoc prerequisite :holds)])
+                                       "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :core-prerequisites [(dissoc prerequisite :name)]) "needs a name"))
+  (t/is (problems-mention? (assoc valid :core-prerequisites [(dissoc prerequisite :version)])
+                           "needs the core version"))
+  (t/is (problems-mention? (assoc valid :core-prerequisites [(assoc prerequisite :defined "image-types")])
+                           "check.defined must be a qualified name")))
+
+(t/deftest parse-reads-the-plugin-types-and-mcp-tools
+  (let [manifest (manifest/parse (str "id: notes-in-plugins\n"
+                                      "plugin:\n"
+                                      "  types: plugin/notes.d.ts\n"
+                                      "mcp:\n"
+                                      "  tools: mcp/tools\n"))]
+    (t/is (= "plugin/notes.d.ts" (:plugin-types manifest)))
+    (t/is (= "mcp/tools" (:mcp-tools manifest)))))
+
+(t/deftest plugin-types-and-mcp-tools-live-in-their-folders
+  (t/is (empty? (manifest/get-problems (assoc valid :plugin-types "plugin/a.d.ts" :mcp-tools "mcp/tools")
+                                       "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :plugin-types "plugin/a.ts") "plugin.types must be a .d.ts file"))
+  (t/is (problems-mention? (assoc valid :mcp-tools "tools") "mcp.tools must be a folder in mcp/")))

@@ -405,11 +405,19 @@
     (t/is (= ["notes"] (:included result)))
     (t/is (= "(ns exp.notes.data-test)\n" (text-of result test-path)))))
 
+(t/deftest weave-adds-the-experiment-backend-tests
+  (let [test-path  "backend/test/exp/notes/rpc_test.clj"
+        experiment (update (with-data "notes" notes-data) :files merge
+                           (h/text-files {test-path "(ns exp.notes.rpc-test)\n"}))
+        result     (weaver/weave h/core-files [experiment])]
+    (t/is (= ["notes"] (:included result)))
+    (t/is (= "(ns exp.notes.rpc-test)\n" (text-of result test-path)))))
+
 (t/deftest experiment-tests-elsewhere-are-left-out
   (let [experiment (update (with-data "notes" notes-data) :files merge
-                           (h/text-files {"backend/test/exp/notes/rpc_test.clj" "(ns exp.notes.rpc-test)\n"}))
+                           (h/text-files {"exporter/test/exp/notes/export_test.cljs" "(ns exp.notes.export-test)\n"}))
         result     (weaver/weave h/core-files [experiment])]
-    (t/is (some #(str/includes? % "backend/test/exp/notes/rpc_test.clj is outside") (problems-of result "notes")))))
+    (t/is (some #(str/includes? % "exporter/test/exp/notes/export_test.cljs is outside") (problems-of result "notes")))))
 
 (t/deftest an-override-of-a-common-function-uses-the-common-runtime
   (let [hash       (:hash (override/inspect h/common-helpers "get-name"))

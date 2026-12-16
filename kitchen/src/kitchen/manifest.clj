@@ -12,7 +12,13 @@
   `incompatible-with`, for each lazy frontend module it adds code to the
   namespace that holds its contribution, and the core forms it
   overrides: each `target` (a qualified name in core), the `with` that
-  replaces it, and the SHA-256 `hash` of the target's source."
+  replaces it, and the SHA-256 `hash` of the target's source.
+
+  The backend section names the namespaces that hold the experiment's
+  RPC commands and the folder of its SQL migrations. `core-prerequisites`
+  lists what the experiment needs from core, each with a check on
+  core's sources. `plugin.types` names a `.d.ts` fragment with the types
+  of its plugin API objects, and `mcp.tools` a folder of MCP tools."
   (:require
    [clj-yaml.core :as yaml]
    [clojure.string :as str]
@@ -53,10 +59,15 @@
 
 (def test-roots
   "Test folders of core an experiment adds its own tests to, mirrored by
-  the experiment's own folders. Common's JVM runner finds tests by
-  folder; the weaver lists the frontend's in its runner (see
-  `kitchen.runner`)."
-  ["common/test" "frontend/test"])
+  the experiment's own folders. The JVM runners of common and the
+  backend find tests by folder; the weaver lists the frontend's in its
+  runner (see `kitchen.runner`)."
+  ["common/test" "frontend/test" "backend/test"])
+
+(defn get-migrations-prefix
+  "Returns the folder the experiment's migrations folder must be in."
+  [id]
+  (str "backend/src/" (get-source-dir id)))
 
 (defn get-namespace-paths
   "Returns the source paths, relative to a source root, where the
@@ -116,6 +127,16 @@
                           {:type (some-> (:type shape-type) str)
                            :data (some-> (:data shape-type) str)})
                         (get-in data [:wasm :shape-types]))
+     :backend-entries (mapv str (get-in data [:backend :entries]))
+     :migrations  (some-> (get-in data [:backend :migrations]) str)
+     :core-prerequisites (mapv (fn [prerequisite]
+                                 {:name    (:name prerequisite)
+                                  :version (some-> (:version prerequisite) str)
+                                  :defined (some-> (get-in prerequisite [:check :defined]) str)
+                                  :holds   (some-> (get-in prerequisite [:check :holds]) str)})
+                               (:core-prerequisites data))
+     :plugin-types (some-> (get-in data [:plugin :types]) str)
+     :mcp-tools   (some-> (get-in data [:mcp :tools]) str)
      :overrides   (mapv (fn [override]
                           {:target (some-> (:target override) str)
                            :with   (some-> (:with override) str)
@@ -197,11 +218,55 @@
     (conj (str "shape type " type ": data must be a struct of the experiment's Rust, starting with "
                (rust/get-version-prefix id)))))
 
+(defn- get-prerequisite-problems
+  [{:keys [name version defined holds]}]
+  (let [label (if (blank? name) "a core prerequisite" (str "core prerequisite " (pr-str name)))]
+    (cond-> []
+      (blank? name)
+      (conj "every core prerequisite needs a name")
+
+      (blank? version)
+      (conj (str label " needs the core version that brings it"))
+
+      (nil? (parse-qualified-name defined))
+      (conj (str label ": check.defined must be a qualified name in core, like app.common.media/image-types"))
+
+      (and (some? holds) (str/blank? holds))
+      (conj (str label ": check.holds can't be blank")))))
+
+(defn- get-backend-problems
+  [id {:keys [backend-entries migrations]}]
+  (cond-> []
+    (some #(not (str/starts-with? % (get-namespace-prefix id))) backend-entries)
+    (conj (str "backend entry namespaces must start with " (get-namespace-prefix id)))
+
+    (not= (count backend-entries) (count (distinct backend-entries)))
+    (conj "backend entry namespaces must be unique")
+
+    (and (some? migrations)
+         (not (and (str/starts-with? migrations (get-migrations-prefix id))
+                   (not (str/includes? migrations "..")))))
+    (conj (str "backend.migrations must be a folder in " (get-migrations-prefix id)))))
+
+(defn- get-plugin-problems
+  [{:keys [plugin-types mcp-tools]}]
+  (cond-> []
+    (and (some? plugin-types)
+         (not (and (str/starts-with? plugin-types "plugin/")
+                   (str/ends-with? plugin-types ".d.ts")
+                   (not (str/includes? plugin-types "..")))))
+    (conj "plugin.types must be a .d.ts file in plugin/")
+
+    (and (some? mcp-tools)
+         (not (and (str/starts-with? mcp-tools "mcp/")
+                   (not (str/includes? mcp-tools "..")))))
+    (conj "mcp.tools must be a folder in mcp/")))
+
 (defn get-problems
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites] :as manifest} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -273,6 +338,15 @@
 
       (valid-id? id)
       (into (mapcat #(get-fallback-problems id %)) fallbacks)
+
+      (valid-id? id)
+      (into (get-backend-problems id manifest))
+
+      :always
+      (into (mapcat get-prerequisite-problems) core-prerequisites)
+
+      :always
+      (into (get-plugin-problems manifest))
 
       :always
       (into (comp (remove rust/parse-target)
