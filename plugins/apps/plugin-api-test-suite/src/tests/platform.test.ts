@@ -45,6 +45,28 @@ describe('Platform', () => {
     });
   });
 
+  describe('Experiments', () => {
+    // Core builds have no experiments; Kitchen's woven builds add one
+    // property per active experiment. Either way, it is never null.
+    test('penpot.experiments is undefined or an object', (ctx) => {
+      const experiments = ctx.penpot.experiments;
+      if (experiments !== undefined) {
+        expect(typeof experiments).toBe('object');
+      }
+      expect(experiments).not.toBe(null);
+    });
+
+    test('shape.experiments is undefined or an object', (ctx) => {
+      const shape = ctx.penpot.createRectangle();
+      const experiments = shape.experiments;
+      if (experiments !== undefined) {
+        expect(typeof experiments).toBe('object');
+      }
+      expect(experiments).not.toBe(null);
+      shape.remove();
+    });
+  });
+
   describe('Location', () => {
     // Parses a query string by hand: the plugin sandbox may not expose `URL`.
     function queryParams(href: string): Record<string, string> {

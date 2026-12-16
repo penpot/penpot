@@ -9,6 +9,7 @@ import type {
   EventsMap,
   File,
   Flags,
+  PenpotExperiments,
   FontsContext,
   Group,
   HistoryContext,
@@ -243,6 +244,10 @@ export function createApi(
 
     get flags(): Flags {
       return plugin.context.flags;
+    },
+
+    get experiments(): PenpotExperiments | undefined {
+      return plugin.context.experiments;
     },
 
     get currentUser(): User {

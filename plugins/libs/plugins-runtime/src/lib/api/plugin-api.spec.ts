@@ -277,6 +277,22 @@ describe('Plugin api', () => {
     });
   });
 
+  describe('experiments', () => {
+    it('is undefined when the context has none', () => {
+      expect(api.penpot.experiments).toBeUndefined();
+    });
+
+    it('forwards the context experiments', () => {
+      const experiments = { notes: { list: () => [] } };
+      const { penpot } = createApi({
+        ...pluginManager,
+        context: { ...pluginManager.context, experiments },
+      } as any);
+
+      expect(penpot.experiments).toBe(experiments);
+    });
+  });
+
   describe('location', () => {
     const location = {
       baseUrl: 'https://design.penpot.app/',

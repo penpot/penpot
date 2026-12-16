@@ -94,6 +94,7 @@
       "currentUser",
       "distributeHorizontal",
       "distributeVertical",
+      "experiments",
       "flags",
       "flatten",
       "fonts",
@@ -469,6 +470,7 @@
       "constraintsHorizontal",
       "constraintsVertical",
       "detach",
+      "experiments",
       "export",
       "exports",
       "fills",
@@ -882,6 +884,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -1394,6 +1402,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -2220,6 +2234,12 @@
         "type": "Flags",
         "array": false
       },
+      "experiments": {
+        "decl": "Context",
+        "kind": "get",
+        "type": "PenpotExperiments",
+        "array": false
+      },
       "history": {
         "decl": "Context",
         "kind": "get",
@@ -2582,6 +2602,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -3856,6 +3882,12 @@
         "type": null,
         "array": false
       },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
+        "array": false
+      },
       "name": {
         "decl": "ShapeBase",
         "kind": "getset",
@@ -4456,6 +4488,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -6158,6 +6196,12 @@
         "type": null,
         "array": false
       },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
+        "array": false
+      },
       "name": {
         "decl": "ShapeBase",
         "kind": "getset",
@@ -6690,6 +6734,12 @@
         "type": "Flags",
         "array": false
       },
+      "experiments": {
+        "decl": "Context",
+        "kind": "get",
+        "type": "PenpotExperiments",
+        "array": false
+      },
       "history": {
         "decl": "Context",
         "kind": "get",
@@ -6913,6 +6963,7 @@
         "array": false
       }
     },
+    "PenpotExperiments": {},
     "PenpotLocation": {
       "baseUrl": {
         "decl": "PenpotLocation",
@@ -7246,6 +7297,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -7782,6 +7839,12 @@
         "type": null,
         "array": false
       },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
+        "array": false
+      },
       "name": {
         "decl": "ShapeBase",
         "kind": "getset",
@@ -8239,6 +8302,7 @@
         "array": true
       }
     },
+    "ShapeExperiments": {},
     "Slide": {
       "type": {
         "decl": "Slide",
@@ -8386,6 +8450,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -9008,6 +9078,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {
@@ -11330,6 +11406,12 @@
         "decl": "ShapeBase",
         "kind": "get",
         "type": null,
+        "array": false
+      },
+      "experiments": {
+        "decl": "ShapeBase",
+        "kind": "get",
+        "type": "ShapeExperiments",
         "array": false
       },
       "name": {

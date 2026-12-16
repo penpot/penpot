@@ -1103,6 +1103,13 @@ export interface Context {
   readonly flags: Flags;
 
   /**
+   * The APIs of the Kitchen experiments active for the current file, one
+   * property per experiment. Undefined in builds without experiments.
+   * Each experiment declares its own property in `PenpotExperiments`.
+   */
+  readonly experiments?: PenpotExperiments;
+
+  /**
    * Context encapsulating the history operations
    *
    * @example
@@ -4115,6 +4122,20 @@ export type Shape =
   Board | Group | Boolean | Rectangle | Path | Text | Ellipse | SvgRaw | Image;
 
 /**
+ * The APIs of Kitchen experiments on `penpot.experiments`. Empty in core:
+ * the types of each experiment add a property to it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-interface, @typescript-eslint/no-empty-object-type
+export interface PenpotExperiments {}
+
+/**
+ * The APIs of Kitchen experiments on `shape.experiments`. Empty in core:
+ * the types of each experiment add a property to it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-interface, @typescript-eslint/no-empty-object-type
+export interface ShapeExperiments {}
+
+/**
  * Represents the base properties and methods of a shape in Penpot.
  * This interface provides common properties and methods shared by all shapes.
  */
@@ -4123,6 +4144,13 @@ export interface ShapeBase extends PluginData {
    * The unique identifier of the shape.
    */
   readonly id: string;
+
+  /**
+   * The APIs Kitchen experiments active for the shape's file add to it,
+   * one property per experiment. Undefined in builds without experiments.
+   * Each experiment declares its own property in `ShapeExperiments`.
+   */
+  readonly experiments?: ShapeExperiments;
 
   /**
    * The name of the shape.
