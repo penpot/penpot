@@ -144,6 +144,7 @@
                            :with (some-> (:with feed) str)})
                         (get-in data [:wasm :feeds]))
      :opens       (mapv str (get-in data [:wasm :opens]))
+     :extends     (mapv str (get-in data [:wasm :extends]))
      :shape-types (mapv (fn [shape-type]
                           {:type (some-> (:type shape-type) str)
                            :data (some-> (:data shape-type) str)})
@@ -315,7 +316,7 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm bundles modules] :as manifest} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm bundles modules extends] :as manifest} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -421,4 +422,9 @@
       :always
       (into (comp (remove rust/parse-target)
                   (map #(str "wasm.opens: " % " isn't a Rust item as file.rs::path")))
-            opens))))
+            opens)
+
+      :always
+      (into (comp (remove #(some->> (rust/parse-target %) :item (re-matches #"[A-Za-z_][A-Za-z0-9_]*")))
+                  (map #(str "wasm.extends: " % " isn't a Rust struct as file.rs::Name")))
+            extends))))

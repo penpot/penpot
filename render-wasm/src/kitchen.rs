@@ -3,7 +3,9 @@
 //!
 //! Core never calls it. In the tree the Kitchen weaver builds, the
 //! dispatchers of `#[macros::overridable]` read the active set here, and
-//! `Shape` and `TextContent` get a `kitchen` field of type `Extension`.
+//! `Shape`, `TextContent` and the structs experiments name in
+//! `wasm.extends` get a `kitchen` field of type `Extension`. A struct that
+//! derives `Copy` can't hold one.
 //! An experiment is known by its index in the registry, at most 64.
 #![allow(dead_code)]
 
@@ -116,7 +118,8 @@ impl<T: Any + Debug + Clone + PartialEq> Data for T {
     }
 }
 
-/// The data experiments keep on a shape or a text, by registry index.
+/// The data experiments keep on a shape, a text or another extended
+/// struct, by registry index.
 /// Empty, it allocates nothing, so cloning a shape without experiment
 /// data costs nothing more.
 #[derive(Debug, Default)]

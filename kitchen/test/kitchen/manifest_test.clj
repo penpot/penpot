@@ -23,6 +23,7 @@
    :entries {:viewer "exp.viewer-board-link.viewer"}
    :feeds []
    :opens []
+   :extends []
    :shape-types []
    :fallbacks []
    :backend-entries []

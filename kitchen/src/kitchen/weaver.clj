@@ -800,9 +800,22 @@
 
 (def ^:private extended-structs
   "The renderer's structs that keep experiment data, in a `kitchen`
-  field the Rust weave adds."
+  field the Rust weave adds. An experiment adds others with
+  `wasm.extends`."
   [{:file "shapes.rs" :name "Shape"}
    {:file "shapes/text.rs" :name "TextContent"}])
+
+(defn- get-extended-structs
+  "Returns `extended-structs` and the structs the experiments of
+  `with-rust` name in `wasm.extends`, each once."
+  [with-rust]
+  (into extended-structs
+        (comp (mapcat (comp :extends :manifest))
+              (map rust/parse-target)
+              (map (fn [{:keys [file item]}] {:file file :name item}))
+              (distinct)
+              (remove (set extended-structs)))
+        with-rust))
 
 (def ^:private main-path
   (str rust/src-root "main.rs"))
@@ -856,13 +869,14 @@
                                       {})))
             sources (get-rust-sources core-files)
             opens   (into [] (comp (mapcat (comp :opens :manifest)) (distinct)) with-rust)
+            structs (get-extended-structs with-rust)
             variants (into []
                            (comp (mapcat (comp :shape-types :manifest))
                                  (map (fn [{:keys [type data]}]
                                         {:name (rust/get-variant-name type) :data data})))
                            with-rust)
             {:keys [files problems values]}
-            (rust/weave sources (get-rust-overrides with-rust index-of) extended-structs opens variants)]
+            (rust/weave sources (get-rust-overrides with-rust index-of) structs opens variants)]
         (when (seq problems)
           (throw (ex-info (str "the Rust weave failed: " (str/join "; " problems)) {})))
         (-> installed

@@ -511,6 +511,26 @@
     (t/is (str/includes? (text-of result "render-wasm/src/render.rs")
                          "    pub scale: f32,\n    pub(crate) cache: u32,\n"))))
 
+(defn- with-wasm-yaml
+  [experiment yaml]
+  (update-in experiment [:files "experiment.yaml"]
+             (fn [text] (h/to-bytes (str (h/to-text text) yaml)))))
+
+(t/deftest weave-adds-the-kitchen-field-to-the-structs-an-experiment-extends
+  (let [experiment (with-wasm-yaml (rust-experiment "z-order") "wasm:\n  extends:\n    - render.rs::RenderState\n")
+        result     (weaver/weave h/core-files [experiment experiment])]
+    (t/is (str/includes? (text-of result "render-wasm/src/render.rs")
+                         "pub struct RenderState { #[allow(dead_code)] pub(crate) kitchen: crate::kitchen::Extension,"))
+    (t/is (str/includes? (text-of result "render-wasm/src/shapes.rs")
+                         "pub struct Shape { #[allow(dead_code)] pub(crate) kitchen: crate::kitchen::Extension,"))))
+
+(t/deftest an-extended-struct-is-named-as-file-and-struct
+  (let [result (weaver/weave h/core-files [(with-wasm-yaml (rust-experiment "z-order")
+                                             "wasm:\n  extends:\n    - RenderState\n    - render.rs::RenderState::new\n")])]
+    (t/is (= ["wasm.extends: RenderState isn't a Rust struct as file.rs::Name"
+              "wasm.extends: render.rs::RenderState::new isn't a Rust struct as file.rs::Name"]
+             (problems-of result "z-order")))))
+
 (t/deftest weave-without-rust-experiments-keeps-the-renderer
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/render-rs (text-of result "render-wasm/src/render.rs")))

@@ -852,3 +852,36 @@ fn items_report_a_file_that_doesnt_parse() {
         .unwrap();
     assert!(listed.unwrap_err().starts_with("a.rs doesn't parse"));
 }
+
+#[test]
+fn extension_of_a_copy_struct_is_a_problem() {
+    let mut input = extension_input(files(&[(
+        "shapes/groups.rs",
+        "#[derive(Debug, Clone, Copy, PartialEq, Default)]\npub struct Group {\n    pub masked: bool,\n}\n",
+    )]));
+    input.extensions[0] = Extension {
+        file: "shapes/groups.rs".to_string(),
+        name: "Group".to_string(),
+    };
+    let output = weave(&input);
+    assert_eq!(
+        vec!["Group in shapes/groups.rs derives Copy, so it can't hold experiment data: keep it on the shape".to_string()],
+        output.problems
+    );
+}
+
+#[test]
+fn extension_of_a_clone_struct_in_another_file() {
+    let mut input = extension_input(files(&[(
+        "shapes/strokes.rs",
+        "#[derive(Debug, Clone, PartialEq)]\npub struct Stroke {\n    pub width: f32,\n}\n\nfn make() -> Stroke {\n    Stroke { width: 1. }\n}\n",
+    )]));
+    input.extensions[0] = Extension {
+        file: "shapes/strokes.rs".to_string(),
+        name: "Stroke".to_string(),
+    };
+    let output = weave(&input);
+    assert_eq!(Vec::<String>::new(), output.problems);
+    assert!(output.files["shapes/strokes.rs"]
+        .contains("Stroke { kitchen: ::core::default::Default::default(), width: 1. }"));
+}

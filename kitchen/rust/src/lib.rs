@@ -785,6 +785,22 @@ impl<'ast> Visit<'ast> for Literals<'_> {
     }
 }
 
+/// Whether `item` derives the trait `name`.
+fn derives(item: &syn::ItemStruct, name: &str) -> bool {
+    item.attrs.iter().any(|attr| {
+        let mut found = false;
+        if attr.path().is_ident("derive") {
+            let _ = attr.parse_nested_meta(|meta| {
+                if meta.path.segments.last().is_some_and(|s| s.ident == name) {
+                    found = true;
+                }
+                Ok(())
+            });
+        }
+        found
+    })
+}
+
 fn extension_edit(
     text: &str,
     ast: &syn::File,
@@ -801,6 +817,10 @@ fn extension_edit(
         })
         .collect();
     match found.as_slice() {
+        [item] if derives(item, "Copy") => Err(format!(
+            "{} in {} derives Copy, so it can't hold experiment data: keep it on the shape",
+            extension.name, extension.file
+        )),
         [item] => match &item.fields {
             syn::Fields::Named(fields) => {
                 let lines = Lines::new(text);
