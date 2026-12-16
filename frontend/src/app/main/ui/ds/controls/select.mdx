@@ -115,8 +115,9 @@ list is open, as the History panel does to leave Escape to the list.
 
 With `:has-portal true` the list renders outside the select, opens upwards
 when there is no room below, and is as wide as the select. To make it wider,
-set `--dropdown-width` on the select or on a parent: the list reads it from
-there.
+set `--dropdown-width` on a parent of the select or through `:wrapper-class`:
+the list reads it from the select wrapper. `:class` styles the inner button,
+so the list does not see it there.
 
 ## Usage guidelines (design)
 

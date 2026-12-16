@@ -30,6 +30,20 @@
 
 (def raster-export-types #{:png :jpeg :webp})
 
+(def ^:private preset-scales
+  [0.5 0.75 1 1.5 2 3 4 6])
+
+(defn scale-options
+  "Options of the export scale select: the preset scales, plus `scale`
+  in its place when it is not one of them (the API accepts any positive
+  scale), so the select shows the scale the export uses."
+  [scale]
+  (let [scales (if (and (number? scale)
+                        (not (some #(== % scale) preset-scales)))
+                 (sort (conj preset-scales scale))
+                 preset-scales)]
+    (mapv (fn [scale] {:id (str scale) :label (str scale "x")}) scales)))
+
 (def default-timeout 5000)
 
 ;; Longest wait for the pending changes of the exported files to be saved.

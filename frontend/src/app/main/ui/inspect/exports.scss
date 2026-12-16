@@ -86,6 +86,11 @@
   grid-column: span 2;
 }
 
+// SVG and PDF exports have no scale select: the suffix keeps its width.
+.format-select + .suffix-input {
+  grid-column: span 3;
+}
+
 .export-btn {
   justify-content: center;
   inline-size: 100%;

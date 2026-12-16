@@ -133,17 +133,6 @@
              (when esc?
                (dom/blur! (dom/get-target event))))))
 
-        size-options
-        (mf/with-memo []
-          [{:id "0.5" :label "0.5x"}
-           {:id "0.75" :label "0.75x"}
-           {:id "1" :label "1x"}
-           {:id "1.5" :label "1.5x"}
-           {:id "2" :label "2x"}
-           {:id "3" :label "3x"}
-           {:id "4" :label "4x"}
-           {:id "6" :label "6x"}])
-
         format-options
         (mf/with-memo []
           [{:id "png" :label "PNG"}
@@ -198,7 +187,7 @@
               [:div {:class (stl/css :size-select)}
                [:> select*
                 {:default-selected (str (:scale export))
-                 :options size-options
+                 :options (de/scale-options (:scale export))
                  :has-portal true
                  :on-change (partial on-scale-change index)}]])
             [:label {:class (stl/css :suffix-input)
