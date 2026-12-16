@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-09 19:51+0000\n"
+"PO-Revision-Date: 2026-12-16 22:51+0000\n"
 "Last-Translator: Alexis Morin <alexismo@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French (Canada) <https://hosted.weblate.org/projects/penpot/"
 "frontend/fr_CA/>\n"
@@ -9,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.12.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -1611,12 +1611,11 @@ msgstr ""
 "%s » doivent être appliquées avant d'ouvrir le fichier."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
-#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "Le nom de la police de caractères ne peut contenir que des lettres, des "
-"chiffres, des espaces, des traits-d'union, des traits de soulignement et des "
-"points."
+"chiffres, des espaces, des traits-d'union, des traits de soulignement, des "
+"points et des apostrophes."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:564, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -10140,3 +10139,144 @@ msgstr ""
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
 msgstr "Épingler"
+
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "Lien copié au presse-papiers"
+
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr "Tu es maintenant visionneur.e dans %s. %s est son nouveau propriétaire."
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "Dépingler"
+
+msgid "inspect.attributes.typography.list-style-type.disc"
+msgstr "Disque"
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "Propriétaire de l'organisation"
+
+#: src/app/main/data/plugins.cljs:129
+msgid "plugins.runtime-unavailable"
+msgstr ""
+"Les plugiciels de sont pas disponibles dans ce navigateur. L'environnement "
+"(p. ex. Une extension telle que Tampermonkey) empêche les plugiciels de "
+"démarrer. Désactiver les extensions ou rafraîchir la page pour réessayer."
+
+#: src/app/main/ui/dashboard/subscription.cljs:217
+msgid "subscription.dashboard.banner.unlock-enterprise"
+msgstr "Débarrer Entreprise"
+
+#: src/app/main/ui/dashboard/subscription.cljs:219
+msgid "subscription.dashboard.banner.unlock-features-description"
+msgstr ""
+"Pour les organisations qui ont besoin de gouvernance avancée, "
+"d'administration centralisée et de collaboration sécurisée."
+
+#: src/app/main/data/workspace/libraries.cljs:1963
+msgid "workspace.libraries.broken-library-disconnected"
+msgstr ""
+"Impossible de charger la bibliothèque « %s ». Elle a été déconnectée de ce "
+"fichier. Les composants et couleurs utilisés dans le fichier ne seront pas "
+"affectés, mais resteront orphelins jusqu'à ce que la bibliothèque soit "
+"reconnectée."
+
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "Connectée via %s. Pour la supprimer, déconnecter %s."
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "Utilisée par %s. Pour la supprimer, d'abord déconnecter %s."
+
+#: src/app/main/ui/exports/preview.cljs:170
+msgid "workspace.options.export.preview"
+msgstr "Prévisualisation"
+
+#: src/app/main/ui/exports/preview.cljs:98
+msgid "workspace.options.export.preview-error"
+msgstr "Impossible de charger la prévisualisation"
+
+#: src/app/main/ui/exports/preview.cljs:94, src/app/main/ui/exports/preview.cljs:156
+msgid "workspace.options.export.preview-image"
+msgstr "Résultat de l'exportation"
+
+#: src/app/main/ui/exports/preview.cljs:142
+msgid "workspace.options.export.preview-preset"
+msgstr "Prévisualiser les préréglages d'exportation"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:251
+msgid "workspace.options.text-options.list-bullets"
+msgstr "À puces"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:247
+msgid "workspace.options.text-options.list-none"
+msgstr "Sans liste"
+
+#: src/app/main/data/plugins.cljs, src/app/main/ui/dashboard.cljs, src/app/main/ui/workspace/plugins.cljs
+msgid "workspace.plugins.error.global-not-allowed"
+msgstr ""
+"Pour l'instant, les plugiciels fonctionnant à l'extérieur d'un fichier "
+"doivent être installés depuis des sources de confiance."
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor-point"
+msgstr "Point d'ancrage"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-center"
+msgstr "Bas centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-left"
+msgstr "Bas gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-right"
+msgstr "Bas droite"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center"
+msgstr "Centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-left"
+msgstr "Centre gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-right"
+msgstr "Centre droit"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-center"
+msgstr "Haut centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-left"
+msgstr "Haut gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-right"
+msgstr "Haut droit"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.scale-and-anchor"
+msgstr "Échelle et point d'ancrage"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.title"
+msgstr "Échelle"
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:80
+msgid "workspace.tokens.unsupported-token-data-message"
+msgstr ""
+"Importation réussie, mais certaines données de tokens ont été sautées car "
+"Penpot ne les supporte pas. Agrandir les détails pour voir ce qui a été "
+"sauté."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:83
+msgid "workspace.tokens.unsupported-token-data-section"
+msgstr "« %s » n'est pas supporté (%s) :"
