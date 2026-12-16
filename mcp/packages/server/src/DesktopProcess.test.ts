@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,42 +10,28 @@ test(
     { timeout: 10000 },
     async (t) => {
         const directory = mkdtempSync(join(tmpdir(), "penpot-desktop-launch-"));
+        t.after(() => rmSync(directory, { recursive: true, force: true }));
         const entry = join(directory, "main.cjs");
-        // A real child verifies launch/exit handling without requiring a graphical display.
-        writeFileSync(entry, "process.exit(7);");
         const appArgs = [
             "--penpot-url",
             "https://localhost:3449",
             "--status-url",
             "http://localhost:4411/desktop/status",
         ];
-        const launcher = new DesktopProcess();
-        const spawn = childProcess.spawn;
-        t.mock.method(childProcess, "spawn", ((
-            command: string,
-            args: string[],
-            options: import("node:child_process").SpawnOptions
-        ) => {
-            // Electron's Windows URL guard exits before JS starts if a URL is followed
-            // by another argument without this delimiter (exit -1 / 4294967295).
-            assert.deepEqual(args, [entry, "--log-level=3", "--", ...appArgs]);
-            assert.deepEqual(options.stdio, ["ignore", "inherit", "inherit"]);
-            assert.equal(options.detached, true);
-            return spawn(command, args, options);
-        }) as typeof spawn);
-        syncBuiltinESMExports();
-        try {
-            let failed!: (error: Error) => void;
-            const failure = new Promise<Error>((resolve) => {
-                failed = resolve;
-            });
-            await launcher.launch(process.execPath, entry, appArgs, process.env, failed);
-            assert.match((await failure).message, /code 7.*console/);
-        } finally {
-            t.mock.restoreAll();
-            syncBuiltinESMExports();
-            rmSync(directory, { recursive: true, force: true });
-        }
+        // On Windows, Electron can exit before startup if URLs precede the delimiter.
+        // Stand in for Electron and check the arguments the child actually receives.
+        writeFileSync(
+            entry,
+            `
+            const assert = require("node:assert/strict");
+            assert.deepEqual(process.argv.slice(process.argv.indexOf("--")), ["--", ...${JSON.stringify(appArgs)}]);
+            process.exit(7);
+        `
+        );
+        const failure = new Promise<Error>((resolve, reject) => {
+            void new DesktopProcess().launch(process.execPath, entry, appArgs, process.env, resolve).catch(reject);
+        });
+        assert.match((await failure).message, /code 7/);
     }
 );
 

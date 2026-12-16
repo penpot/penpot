@@ -368,7 +368,13 @@ test("disconnecting one tab retains discovery and dispatch for the remaining tab
     const first = await owner.connect("alice", "first");
     await owner.connect("alice", "second");
     await owner.disconnect(first);
-    assert.equal((await new Instance(network).execute("alice", "second")).data, "second");
+    const requester = new Instance(network);
+    const sessions = await requester.dispatcher.discoverSessions("alice");
+    assert.deepEqual(
+        sessions.map((session) => session.sessionId),
+        ["second"]
+    );
+    assert.equal((await requester.execute("alice", "second")).data, "second");
 });
 
 test("disconnecting the last tab removes its discovery subscription", async () => {

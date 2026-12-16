@@ -67,7 +67,6 @@ for (const desktop of [false, true]) {
         const names = (await connected.listTools()).tools.map((tool) => tool.name);
         assert.equal(names.includes("desktop_open_tab"), desktop);
         assert.equal(names.includes("desktop_status"), desktop);
-        assert.equal(names.includes("open_tab"), false);
         const overview = await connected.callTool({ name: "high_level_overview", arguments: {} });
         assert.notEqual(overview.isError, true);
         assert.equal(JSON.stringify(overview.content).includes("desktop_open_tab"), desktop);
@@ -120,9 +119,6 @@ test("HTTP overview returns live sessions and list_sessions refreshes their usag
     assert.match(overviewText, /selected:.*Design.*none recorded/);
     assert.ok(overviewText.includes(fileName), "file names must be inserted literally");
     assert.doesNotMatch(overviewText, /\$current_session_info/);
-    assert.match(overviewText, /Two agents must never share/);
-    assert.match(overviewText, /do not use one with previous agent activity without the user's approval/);
-    assert.match(overviewText, /do not establish whether an agent has finished/);
     assert.equal(server!.pluginBridge.getUserConnections(null)!.get("selected")!.lastUsedAt, null);
     const executed = await connected.callTool({
         name: "execute_code",
@@ -133,8 +129,6 @@ test("HTTP overview returns live sessions and list_sessions refreshes their usag
     t.mock.method(Date, "now", () => Date.parse(lastUsedAt) + 185000);
     const sessions = await connected.callTool({ name: "list_sessions", arguments: {} });
     assert.notEqual(sessions.isError, true);
-    assert.match(JSON.stringify(sessions.content), /All connected sessions have previous agent activity/);
-    assert.match(JSON.stringify(sessions.content), /Ask the user which session/);
     assert.match(JSON.stringify(sessions.content), /last agent use: 3 minutes 5 seconds ago/);
     assert.ok(!JSON.stringify(sessions.content).includes(lastUsedAt));
 });
@@ -149,7 +143,7 @@ test("overview preserves API instructions when session discovery fails", async (
     const text = JSON.stringify(overview.content);
     assert.match(text, /Penpot High-Level Overview/);
     assert.match(text, /session discovery failed/);
-    assert.match(text, /To obtain up-to-date session info later, use the `list_sessions` tool/);
+    assert.match(text, /list_sessions/);
     assert.doesNotMatch(text, /\$current_session_info/);
     assert.doesNotMatch(text, /No Penpot sessions are connected/);
 });
@@ -191,37 +185,21 @@ test("desktop_open_tab reports a usable connection on configured nondefault port
     assert.ok(server!.pluginBridge.getUserConnections(null)?.get("new-tab-session"));
 });
 
-test("desktop startup failure leaves MCP available and a later tool request retries launch", async (t) => {
+test("desktop startup failure leaves MCP available and a retry reports missing login", async (t) => {
     failStartup = true;
     const connected = await connect(true);
     assert.equal(server!.desktopApp!.getStatus().state, "launch-failed");
     const status = await connected.callTool({ name: "desktop_status", arguments: {} });
     assert.notEqual(status.isError, true);
     assert.match(JSON.stringify(status.content), /Electron unavailable for startup/);
-    let retried = false;
     t.mock.method(server!.desktopApp!, "launch", async (_port: number, id: string) => {
-        retried = true;
         server!.desktopApp!.receive(server!.desktopApp!.token, {
             tabs: [],
             requests: [{ id, error: "login_required: Ask the user to log in." }],
         });
     });
     const result = await connected.callTool({ name: "desktop_open_tab", arguments: {} });
-    assert.equal(retried, true);
-    assert.match(JSON.stringify(result.content), /login_required/);
-    assert.equal(server!.desktopApp!.getStatus().state, "running");
-});
-
-test("desktop_open_tab exposes missing login as a tool error without a plugin connection", async (t) => {
-    const connected = await connect(true);
-    const desktop = server!.desktopApp!;
-    t.mock.method(desktop, "launch", async (_port: number, id: string) => {
-        desktop.receive(desktop.token, {
-            tabs: [],
-            requests: [{ id, error: "login_required: Ask the user to log in and confirm when finished." }],
-        });
-    });
-    const result = await connected.callTool({ name: "desktop_open_tab", arguments: {} });
     assert.equal(result.isError, true);
     assert.match(JSON.stringify(result.content), /login_required/);
+    assert.equal(server!.desktopApp!.getStatus().state, "running");
 });

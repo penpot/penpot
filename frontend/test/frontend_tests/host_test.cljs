@@ -15,93 +15,64 @@
    [cljs.test :as t :include-macros true]
    [potok.v2.core :as ptk]))
 
-(t/deftest local-mode-is-tab-scoped-and-survives-login
+(defn- with-tab
+  "Simulates navigation within one tab, retaining its session storage."
+  [run]
   (let [storage (js/Map.)
-        written (atom [])
         window  #js {:sessionStorage #js {:setItem #(.set storage %1 %2)
                                           :getItem #(.get storage %)
                                           :removeItem #(.delete storage %)}
-                     :history #js {:replaceState (fn [_ _ url] (swap! written conj url))}}]
-    (with-redefs [globals/window window
-                  globals/location #js {:href "https://design.penpot.app/?mcp=local&screen=auth-login"}]
-      (try
-        (local/initialize)
-        (t/is (= {:server-url "ws://localhost:4402"} (local/get-config)))
-        (t/is (= ["https://design.penpot.app/?screen=auth-login"] @written))
-        (set! (.-href globals/location) "https://design.penpot.app/?screen=dashboard")
-        (local/initialize)
-        (t/is (some? (local/get-config)))
-        ;; A fresh tab has separate storage, even with the same account.
-        (.clear storage)
-        (local/initialize)
-        (t/is (nil? (local/get-config)))
-        (set! (.-href globals/location) "https://design.penpot.app/?mcp=local")
-        (local/initialize)
-        (set! (.-href globals/location) "https://design.penpot.app/?mcp=default")
-        (local/initialize)
-        (t/is (nil? (local/get-config)))
-        (finally
-          (.clear storage)
-          (set! (.-href globals/location) "https://design.penpot.app/")
-          (local/initialize))))))
+                     :history #js {:replaceState (fn [_ _ url] (set! (.-href globals/location) url))}}]
+    (with-redefs [globals/window window globals/location #js {}]
+      (letfn [(navigate [path]
+                (set! (.-href globals/location) (str "https://design.penpot.app/" path))
+                (local/initialize)
+                (local/get-config))]
+        (try
+          (run navigate storage)
+          (finally
+            (navigate "?mcp=default")))))))
+
+(t/deftest local-mode-is-tab-scoped-and-survives-login
+  (with-tab
+    (fn [navigate storage]
+      (t/is (= {:server-url "ws://localhost:4402"} (navigate "?mcp=local&screen=auth-login")))
+      (t/is (= "https://design.penpot.app/?screen=auth-login" (.-href globals/location)))
+      (t/is (some? (navigate "?screen=dashboard")))
+      ;; A fresh tab has separate storage, even with the same account.
+      (.clear storage)
+      (t/is (nil? (navigate ""))))))
 
 (t/deftest custom-local-endpoint-survives-login-and-clears-with-mode
-  (let [storage (js/Map.)
-        written (atom [])
-        window  #js {:sessionStorage #js {:setItem #(.set storage %1 %2)
-                                          :getItem #(.get storage %)
-                                          :removeItem #(.delete storage %)}
-                     :history #js {:replaceState (fn [_ _ url] (swap! written conj url))}}]
-    (with-redefs [globals/window window
-                  globals/location #js {:href "https://localhost:3449/?mcp=local&mcp-ws=ws%3A%2F%2Flocalhost%3A4412#dashboard"}]
-      (try
-        (local/initialize)
-        (t/is (= {:server-url "ws://localhost:4412"} (local/get-config)))
-        (t/is (= ["https://localhost:3449/#dashboard"] @written))
-        (set! (.-href globals/location) "https://localhost:3449/?screen=dashboard")
-        (local/initialize)
-        (t/is (= {:server-url "ws://localhost:4412"} (local/get-config)))
-        (set! (.-href globals/location) "https://localhost:3449/?mcp=default")
-        (local/initialize)
-        (t/is (nil? (local/get-config)))
-        (t/is (zero? (.-size storage)))
-        ;; Sessions from the first prototype retain their default endpoint.
-        (.set storage local/storage-key "local")
-        (set! (.-href globals/location) "https://localhost:3449/")
-        (local/initialize)
-        (t/is (= {:server-url "ws://localhost:4402"} (local/get-config)))
-        (finally
-          (.clear storage)
-          (set! (.-href globals/location) "https://localhost:3449/")
-          (local/initialize))))))
+  (with-tab
+    (fn [navigate storage]
+      (let [config {:server-url "ws://localhost:4412"}]
+        (t/is (= config (navigate "?mcp=local&mcp-ws=ws%3A%2F%2Flocalhost%3A4412#dashboard")))
+        (t/is (= "https://design.penpot.app/#dashboard" (.-href globals/location)))
+        (t/is (= config (navigate "?screen=dashboard")))
+        (t/is (nil? (navigate "?mcp=default")))
+        (t/is (nil? (navigate ""))))
+      ;; Older tabs stored the mode instead of the resolved URL.
+      (.set storage local/storage-key "local")
+      (t/is (= {:server-url "ws://localhost:4402"} (navigate ""))))))
 
 (t/deftest invalid-local-endpoints-do-not-fall-back-or-overwrite-storage
-  (let [storage (js/Map.)
-        window  #js {:sessionStorage #js {:setItem #(.set storage %1 %2)
-                                          :getItem #(.get storage %)
-                                          :removeItem #(.delete storage %)}
-                     :history #js {:replaceState (fn [_ _ _])}}]
-    (with-redefs [globals/window window globals/location #js {:href "https://localhost:3449/"}]
+  (with-tab
+    (fn [navigate storage]
       (doseq [target ["https://localhost:4412" "ws://foreign.example:4412"
                       "ws://user@localhost:4412" "ws://localhost:4412/path"
                       "ws://localhost:4412/?token=x" "ws://localhost:70000"
                       "ws://localhost:0" ""]]
-        (set! (.-href globals/location)
-              (str "https://localhost:3449/?mcp=local&mcp-ws=" (js/encodeURIComponent target)))
-        (t/is (thrown? js/Error (local/initialize)))
+        (navigate "?mcp=local")
+        (t/is (thrown? js/Error (navigate (str "?mcp=local&mcp-ws=" (js/encodeURIComponent target)))))
         (t/is (nil? (local/get-config)))
-        (t/is (zero? (.-size storage)))))))
+        (t/is (= "ws://localhost:4402" (.get storage local/storage-key)))))))
 
 (t/deftest custom-local-endpoint-works-when-session-storage-is-disabled
-  (with-redefs [globals/window #js {:sessionStorage #js {:setItem (fn [_ _] (throw (js/Error. "disabled")))}
-                                    :history #js {:replaceState (fn [_ _ _])}}
-                globals/location #js {:href "https://localhost:3449/?mcp=local&mcp-ws=ws%3A%2F%2Flocalhost%3A4412"}]
-    (try
-      (local/initialize)
-      (t/is (= {:server-url "ws://localhost:4412"} (local/get-config)))
-      (finally
-        (set! (.-href globals/location) "https://localhost:3449/?mcp=default")
-        (local/initialize)))))
+  (with-tab
+    (fn [navigate _]
+      (set! (.-setItem (.-sessionStorage globals/window)) (fn [_ _] (throw (js/Error. "disabled"))))
+      (t/is (= {:server-url "ws://localhost:4412"} (navigate "?mcp=local&mcp-ws=ws%3A%2F%2Flocalhost%3A4412"))))))
 
 (t/deftest host-api-reports-auth-without-plugin-and-returns-detached-data
   (let [state  (atom {})

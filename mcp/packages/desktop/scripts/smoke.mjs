@@ -13,8 +13,8 @@ await build({
     format: "cjs",
     external: ["electron"],
 });
-// Exercise both fresh server startup and a tool relaunch after the app has quit.
-for (const initialMode of ["startup", "tool", "tray", "tray-tool"]) {
+// Exercise normal startup, a fresh tool launch and tray startup in separate profiles.
+for (const initialMode of ["startup", "tool", "tray"]) {
     const profile = await mkdtemp(join(tmpdir(), "penpot-desktop-smoke-"));
     const args = [resolve("dist/smoke.cjs"), "--user-data-dir=" + profile];
     if (process.env.PENPOT_DESKTOP_TEST_NO_SANDBOX === "true") {

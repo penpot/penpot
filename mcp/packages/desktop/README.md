@@ -204,7 +204,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 ```
 
 - The smoke test requires a graphical display, or a virtual display on Linux.
-  - Starts the real Electron app with a temporary profile and a fixture implementing the public API, once for server startup and once for a fresh tool launch.
+  - Starts the real Electron app with a temporary profile and a fixture implementing the public API, covering server startup, a fresh tool launch and tray startup.
   - Checks that server reattachment preserves tabs, closures and visibility, including when all tabs have been closed.
   - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-tray/minimize fallback, background timers and callback reattachment with surviving closures.
   - Exercises the visible tab strip, selection, close cancellation, unsaved-work protection, empty-app handling and subsequent user/agent tab creation.

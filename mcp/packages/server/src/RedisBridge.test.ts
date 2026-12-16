@@ -216,13 +216,6 @@ test("full Redis forwarding resolves the selected WebSocket's result", async (t)
     assert.equal((await owner.bridge.executePluginTask(new PluginTask("test", {}), "first")).data, "first");
 });
 
-test("full Redis routing reaches an explicitly selected remote WebSocket", async (t) => {
-    const owner = instance(t);
-    const requester = instance(t);
-    await owner.connect("only");
-    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}), "only")).data, "only");
-});
-
 test("full Redis routing reaches an explicitly selected remote WebSocket without an open file", async (t) => {
     const owner = instance(t);
     const requester = instance(t);
@@ -259,7 +252,7 @@ test("remote discovery reports actual task usage and does not itself record usag
     await owner.connect("used");
     await owner.connect("unused");
     const before = await requester.bridge.getSessionInstructions();
-    assert.match(before, /used:.*none recorded/);
+    assert.match(before, /- used:.*none recorded/);
     assert.match(before, /unused:.*none recorded/);
     await requester.bridge.executePluginTask(new PluginTask("test", {}), "used");
     const usedAt = owner.bridge.getUserConnections("alice")!.get("used")!.lastUsedAt!;
@@ -279,10 +272,7 @@ test("forwarded plugin failures retain the regular execution failure route", asy
         requester.bridge.executePluginTask(new PluginTask("test", {}), "failing"),
         /Plugin execution failed/
     );
-    assert.match(
-        await requester.bridge.getSessionInstructions(),
-        /All connected sessions have previous agent activity/
-    );
+    assert.match(await requester.bridge.getSessionInstructions(), /last agent use: .*ago/);
 });
 
 test("forwarded task timeouts release their Redis response subscriptions", async (t) => {

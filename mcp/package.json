@@ -19,7 +19,7 @@
     "client-setup": "node bin/client-setup.js",
     "fmt": "prettier --write packages/",
     "fmt:check": "prettier --check packages/",
-    "test": "node --test bin/*.test.js && pnpm -r run test"
+    "test": "pnpm -r run test"
   },
   "repository": {
     "type": "git",

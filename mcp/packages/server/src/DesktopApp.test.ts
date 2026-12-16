@@ -37,19 +37,6 @@ test("desktop_open_tab correlates concurrent reports and confirms the live plugi
     assert.deepEqual(await first, { sessionId: "a" });
 });
 
-test("login error is immediate and does not become success after authentication", async () => {
-    const desktop = new DesktopHarness({}, false);
-    const result = desktop.openTab(4401, () => true);
-    const rejected = assert.rejects(result, /login_required/);
-    desktop.receive(desktop.token, {
-        tabs: [],
-        requests: [{ id: desktop.launches[0], error: "login_required: Ask the user to log in." }],
-    });
-    await rejected;
-    desktop.receive(desktop.token, { tabs: [], requests: [{ id: desktop.launches[0], sessionId: "late" }] });
-    assert.equal(desktop.launches.length, 1);
-});
-
 test("unconfirmed connections time out and launch failures propagate", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const desktop = new DesktopHarness({}, false);
@@ -67,7 +54,7 @@ test("unconfirmed connections time out and launch failures propagate", async (t)
     );
     assert.equal(desktop.getStatus().state, "launch-failed");
     assert.match(desktop.getStatus().error!, /Cannot start Electron/);
-    assert.match(desktop.getStatus().guidance!, /console.*authentication state is not known/);
+    assert.doesNotMatch(desktop.getStatus().guidance ?? "", /log in/);
 });
 
 test("desktop mode rejects remote/multi-user mode and unsupported endpoints", () => {

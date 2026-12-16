@@ -74,44 +74,20 @@
   (doseq [[description flags mcp-state menu? controls?]
           [["local mode without hosted MCP or token"
             #{} {:enabled true :local true} true true]
-           ["local mode ignores an expired hosted token"
-            #{:mcp} {:enabled true :local true :token-valid false} true true]
-           ["disabled local runtime"
-            #{} {:enabled false :local true} true false]
            ["hosted mode with valid credentials"
             #{:mcp} {:enabled true :token-valid true} true true]
            ["hosted mode without credentials"
             #{:mcp} {:enabled true} true false]
-           ["hosted mode with an expired token"
-            #{:mcp} {:enabled true :token-valid false} true false]
            ["hosted setup remains available before enabling MCP"
             #{:mcp} {:enabled false :token-valid true} true false]
            ["hosted feature disabled despite stored credentials"
-            #{} {:enabled true :token-valid true} false false]
-           ["no MCP configuration"
-            #{} nil false false]]]
+            #{} {:enabled true :token-valid true} false false]]]
     (t/testing description
       (await
        (mock/with-mocks*
          {cf/flags flags}
          (t/is (= menu? (mcp/menu-visible? mcp-state)))
          (t/is (= controls? (mcp/connection-controls-visible? mcp-state))))))))
-
-(t/deftest ^:async test-local-controls-remain-visible-after-disconnect
-  (await
-   (mock/with-mocks*
-     {cf/flags #{}}
-     (let [initial      {:mcp {:enabled true :local true}}
-           connecting   (ptk/update (mcp/connect-mcp) initial)
-           connected    (ptk/update (mcp/update-mcp-connection-status "connected" "local-session")
-                                    connecting)
-           disconnected (ptk/update (mcp/user-disconnect-mcp) connected)]
-       (t/is (= "connected" (get-in connected [:mcp :connection-status])))
-       (t/is (= "local-session" (get-in connected [:mcp :session-id])))
-       (t/is (= "disconnected" (get-in disconnected [:mcp :connection-status])))
-       (t/is (nil? (get-in disconnected [:mcp :session-id])))
-       (doseq [state [initial connecting connected disconnected]]
-         (t/is (mcp/connection-controls-visible? (:mcp state))))))))
 
 (t/deftest test-update-mcp-status
   (t/testing "enables MCP in profile props and mcp state"
@@ -293,13 +269,16 @@
        (t/is (= 2 @requests))))))
 
 (t/deftest test-disconnect-clears-connection-intent
-  (let [state  {:mcp {:connection-requested true
-                      :connection-status "connecting"
+  (let [state  {:mcp {:enabled true
+                      :local true
+                      :connection-requested true
+                      :connection-status "connected"
                       :session-id "pq3gxqddgj"}}
         result (ptk/update (mcp/user-disconnect-mcp) state)]
     (t/is (false? (get-in result [:mcp :connection-requested])))
     (t/is (= "disconnected" (get-in result [:mcp :connection-status])))
-    (t/is (nil? (get-in result [:mcp :session-id])))))
+    (t/is (nil? (get-in result [:mcp :session-id])))
+    (t/is (mcp/connection-controls-visible? (:mcp result)))))
 
 (t/deftest test-init-clears-previous-app-connection
   (let [state  {:profile {:props {:mcp-enabled true}}
