@@ -22,10 +22,10 @@
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.formats :as fmt]
@@ -168,27 +168,36 @@
   {::mf/props :obj
    ::mf/private true}
   [{:keys [value on-change]}]
-  [:& radio-buttons {:class (stl/css :direction-row-flex)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-direction"}
-   [:& radio-button {:value "row"
-                     :id "flex-direction-row"
-                     :title "Row"
-                     :icon (dir-icons-refactor :row)}]
-   [:& radio-button {:value "row-reverse"
-                     :id "flex-direction-row-reverse"
-                     :title "Row reverse"
-                     :icon (dir-icons-refactor :row-reverse)}]
-   [:& radio-button {:value "column"
-                     :id "flex-direction-column"
-                     :title "Column"
-                     :icon (dir-icons-refactor :column)}]
-   [:& radio-button {:value "column-reverse"
-                     :id "flex-direction-column-reverse"
-                     :title "Column reverse"
-                     :icon (dir-icons-refactor :column-reverse)}]])
+  (let [options
+        (mf/with-memo []
+          [{:value "row"
+            :icon  (dir-icons-refactor :row)
+            :label "Row"
+            :id    "flex-direction-row"}
+           {:value "row-reverse"
+            :icon  (dir-icons-refactor :row-reverse)
+            :label "Row reverse"
+            :id    "flex-direction-row-reverse"}
+           {:value "column"
+            :icon  (dir-icons-refactor :column)
+            :label "Column"
+            :id    "flex-direction-column"}
+           {:value "column-reverse"
+            :icon  (dir-icons-refactor :column-reverse)
+            :label "Column reverse"
+            :id    "flex-direction-column-reverse"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :direction-row-flex)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "flex-direction"
+                        :options   options}]))
 
 (mf/defc wrap-row
   {::mf/props :obj}
@@ -203,92 +212,116 @@
 (mf/defc align-row
   {::mf/props :obj}
   [{:keys [is-column value on-change]}]
-  [:& radio-buttons {:class (stl/css :align-row)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-align-items"}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :align-items :start is-column)
-                     :title "Align items start"
-                     :id     "align-items-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :align-items :center is-column)
-                     :title "Align items center"
-                     :id    "align-items-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :align-items :end is-column)
-                     :title "Align items end"
-                     :id    "align-items-end"}]])
+  (let [options
+        (mf/with-memo [is-column]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :align-items :start is-column)
+            :label "Align items start"
+            :id    "align-items-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :align-items :center is-column)
+            :label "Align items center"
+            :id    "align-items-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :align-items :end is-column)
+            :label "Align items end"
+            :id    "align-items-end"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :align-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "flex-align-items"
+                        :options   options}]))
 
 (mf/defc align-content-row
   {::mf/props :obj}
   [{:keys [is-column value on-change]}]
-  [:& radio-buttons {:class (stl/css :align-content-row)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-align-content"}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :align-content :start is-column)
-                     :title "Align content start"
-                     :id    "align-content-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :align-content :center is-column)
-                     :title "Align content center"
-                     :id    "align-content-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :align-content :end is-column)
-                     :title "Align content end"
-                     :id    "align-content-end"}]
-   [:& radio-button {:value "space-between"
-                     :icon  (get-layout-flex-icon :align-content :space-between is-column)
-                     :title "Align content space-between"
-                     :id    "align-content-space-between"}]
-   [:& radio-button {:value "space-around"
-                     :icon  (get-layout-flex-icon :align-content :space-around is-column)
-                     :title "Align content space-around"
-                     :id    "align-content-space-around"}]
-   [:& radio-button {:value "space-evenly"
-                     :icon  (get-layout-flex-icon :align-content :space-evenly is-column)
-                     :title "Align content space-evenly"
-                     :id    "align-content-space-evenly"}]])
+  (let [options
+        (mf/with-memo [is-column]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :align-content :start is-column)
+            :label "Align content start"
+            :id    "align-content-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :align-content :center is-column)
+            :label "Align content center"
+            :id    "align-content-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :align-content :end is-column)
+            :label "Align content end"
+            :id    "align-content-end"}
+           {:value "space-between"
+            :icon  (get-layout-flex-icon :align-content :space-between is-column)
+            :label "Align content space-between"
+            :id    "align-content-space-between"}
+           {:value "space-around"
+            :icon  (get-layout-flex-icon :align-content :space-around is-column)
+            :label "Align content space-around"
+            :id    "align-content-space-around"}
+           {:value "space-evenly"
+            :icon  (get-layout-flex-icon :align-content :space-evenly is-column)
+            :label "Align content space-evenly"
+            :id    "align-content-space-evenly"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :align-content-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "flex-align-content"
+                        :options   options}]))
 
 (mf/defc justify-content-row
   {::mf/props :obj}
   [{:keys [is-column justify-content on-change]}]
-  [:& radio-buttons {:class (stl/css :justify-content-row)
-                     :selected (d/name justify-content)
-                     :on-change on-change
-                     :name "flex-justify"}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :justify-content :start is-column)
-                     :title "Justify content start"
-                     :id    "justify-content-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :justify-content :center is-column)
-                     :title "Justify content center"
-                     :id    "justify-content-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :justify-content :end is-column)
-                     :title "Justify content end"
-                     :id    "justify-content-end"}]
-   [:& radio-button {:value "space-between"
-                     :icon  (get-layout-flex-icon :justify-content :space-between is-column)
-                     :title "Justify content space-between"
-                     :id    "justify-content-space-between"}]
-   [:& radio-button {:value "space-around"
-                     :icon  (get-layout-flex-icon :justify-content :space-around is-column)
-                     :title "Justify content space-around"
-                     :id    "justify-content-space-around"}]
-   [:& radio-button {:value "space-evenly"
-                     :icon  (get-layout-flex-icon :justify-content :space-evenly is-column)
-                     :title "Justify content space-evenly"
-                     :id    "justify-content-space-evenly"}]])
+  (let [options
+        (mf/with-memo [is-column]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :justify-content :start is-column)
+            :label "Justify content start"
+            :id    "justify-content-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :justify-content :center is-column)
+            :label "Justify content center"
+            :id    "justify-content-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :justify-content :end is-column)
+            :label "Justify content end"
+            :id    "justify-content-end"}
+           {:value "space-between"
+            :icon  (get-layout-flex-icon :justify-content :space-between is-column)
+            :label "Justify content space-between"
+            :id    "justify-content-space-between"}
+           {:value "space-around"
+            :icon  (get-layout-flex-icon :justify-content :space-around is-column)
+            :label "Justify content space-around"
+            :id    "justify-content-space-around"}
+           {:value "space-evenly"
+            :icon  (get-layout-flex-icon :justify-content :space-evenly is-column)
+            :label "Justify content space-evenly"
+            :id    "justify-content-space-evenly"}])
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; PADDING
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :justify-content-row)
+                        :selected  (some-> justify-content d/name)
+                        :on-change on-change
+                        :name      "flex-justify"
+                        :options   options}]))
 
 (defn- select-padding
   ([p]
@@ -818,20 +851,29 @@
 
 (mf/defc direction-row-grid
   {::mf/props :obj}
-  [{:keys [value on-change] :as props}]
-  [:& radio-buttons {:class (stl/css :direction-row-grid)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "grid-direction"}
-   [:& radio-button {:value "row"
-                     :id "grid-direction-row"
-                     :title "Row"
-                     :icon (dir-icons-refactor :row)}]
-   [:& radio-button {:value "column"
-                     :id "grid-direction-column"
-                     :title "Column"
-                     :icon (dir-icons-refactor :column)}]])
+  [{:keys [value on-change]}]
+  (let [options
+        (mf/with-memo []
+          [{:value "row"
+            :icon  (dir-icons-refactor :row)
+            :label "Row"
+            :id    "grid-direction-row"}
+           {:value "column"
+            :icon  (dir-icons-refactor :column)
+            :label "Column"
+            :id    "grid-direction-column"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :direction-row-grid)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "grid-direction"
+                        :options   options}]))
 
 (mf/defc grid-edit-mode
   {::mf/props :obj}
@@ -855,71 +897,79 @@
   {::mf/props :obj
    ::mf/private true}
   [{:keys [is-column value on-change]}]
-  (let [type (if ^boolean is-column "column" "row")]
-    [:& radio-buttons {:class (stl/css :align-grid-row)
-                       :selected (d/name value)
-                       :decode-fn keyword
-                       :on-change on-change
-                       :name (dm/str "flex-align-items-" type)}
-     [:& radio-button {:value "start"
-                       :icon  (get-layout-grid-icon :align-items :start is-column)
-                       :title "Align items start"
-                       :id     (dm/str "align-items-start-" type)}]
-     [:& radio-button {:value "center"
-                       :icon  (get-layout-grid-icon :align-items :center is-column)
-                       :title "Align items center"
-                       :id    (dm/str "align-items-center-" type)}]
-     [:& radio-button {:value "end"
-                       :icon  (get-layout-grid-icon :align-items :end is-column)
-                       :title "Align items end"
-                       :id    (dm/str "align-items-end-" type)}]]))
+  (let [type (if ^boolean is-column "column" "row")
+
+        options
+        (mf/with-memo [is-column type]
+          [{:value "start"
+            :icon  (get-layout-grid-icon :align-items :start is-column)
+            :label "Align items start"
+            :id    (dm/str "align-items-start-" type)}
+           {:value "center"
+            :icon  (get-layout-grid-icon :align-items :center is-column)
+            :label "Align items center"
+            :id    (dm/str "align-items-center-" type)}
+           {:value "end"
+            :icon  (get-layout-grid-icon :align-items :end is-column)
+            :label "Align items end"
+            :id    (dm/str "align-items-end-" type)}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :align-grid-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      (dm/str "flex-align-items-" type)
+                        :options   options}]))
 
 (mf/defc justify-grid-row
   {::mf/props :obj
-   ::mf/private :obj}
+   ::mf/private true}
   [{:keys [is-column value on-change]}]
-  (let [type (if ^boolean is-column "column" "row")]
-    [:& radio-buttons {:class (stl/css :justify-grid-row)
-                       :selected (d/name value)
-                       :on-change on-change
-                       :decode-fn keyword
-                       :name (dm/str "grid-justify-items-" type)}
+  (let [type (if ^boolean is-column "column" "row")
 
-     [:& radio-button {:key "justify-item-start"
-                       :value "start"
-                       :icon (get-layout-grid-icon :justify-items :start is-column)
-                       :title "Justify items start"
-                       :id (dm/str "justify-items-start-" type)}]
+        options
+        (mf/with-memo [is-column type]
+          [{:value "start"
+            :icon  (get-layout-grid-icon :justify-items :start is-column)
+            :label "Justify items start"
+            :id    (dm/str "justify-items-start-" type)}
+           {:value "center"
+            :icon  (get-layout-grid-icon :justify-items :center is-column)
+            :label "Justify items center"
+            :id    (dm/str "justify-items-center-" type)}
+           {:value "end"
+            :icon  (get-layout-grid-icon :justify-items :end is-column)
+            :label "Justify items end"
+            :id    (dm/str "justify-items-end-" type)}
+           {:value "space-around"
+            :icon  (get-layout-grid-icon :justify-items :space-around is-column)
+            :label "Justify items space-around"
+            :id    (dm/str "justify-items-space-around-" type)}
+           {:value "space-between"
+            :icon  (get-layout-grid-icon :justify-items :space-between is-column)
+            :label "Justify items space-between"
+            :id    (dm/str "justify-items-space-between-" type)}
+           {:value "stretch"
+            :icon  (get-layout-grid-icon :justify-items :stretch is-column)
+            :label "Justify items stretch"
+            :id    (dm/str "justify-items-stretch-" type)}])
 
-     [:& radio-button {:key "justify-item-center"
-                       :value "center"
-                       :icon (get-layout-grid-icon :justify-items :center is-column)
-                       :title "Justify items center"
-                       :id (dm/str "justify-items-center-" type)}]
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
 
-     [:& radio-button {:key "justify-item-end"
-                       :value "end"
-                       :icon (get-layout-grid-icon :justify-items :end is-column)
-                       :title "Justify items end"
-                       :id (dm/str "justify-items-end-" type)}]
-
-     [:& radio-button {:key "justify-item-space-around"
-                       :value "space-around"
-                       :icon (get-layout-grid-icon :justify-items :space-around is-column)
-                       :title "Justify items space-around"
-                       :id (dm/str "justify-items-space-around-" type)}]
-
-     [:& radio-button {:key "justify-item-space-between"
-                       :value "space-between"
-                       :icon (get-layout-grid-icon :justify-items :space-between is-column)
-                       :title "Justify items space-between"
-                       :id (dm/str "justify-items-space-between-" type)}]
-
-     [:& radio-button {:key "justify-item-stretch"
-                       :value "stretch"
-                       :icon (get-layout-grid-icon :justify-items :stretch is-column)
-                       :title "Justify items stretch"
-                       :id (dm/str "justify-items-stretch-" type)}]]))
+    [:> radio-buttons* {:class     (stl/css :justify-grid-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      (dm/str "grid-justify-items-" type)
+                        :options   options}]))
 
 (defn- manage-values
   [{:keys [type value]}]
