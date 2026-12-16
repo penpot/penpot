@@ -9,6 +9,7 @@
    [clojure.string :as str]
    [clojure.test :as t]
    [kitchen.helpers :as h]
+   [kitchen.manifest :as manifest]
    [kitchen.override :as override]
    [kitchen.rust :as rust]
    [kitchen.weaver :as weaver]))
@@ -750,3 +751,76 @@
 (t/deftest a-migrations-folder-needs-a-step
   (let [result (weaver/weave h/core-files [(with-migrations {})])]
     (t/is (some #(str/includes? % "holds no .sql file") (problems-of result "reactions")))))
+
+;; ---- Sensitive namespaces
+
+(defn- overriding
+  "An experiment `probe` that overrides `target`, defined in `core-path`
+  by `core-text` as `(defn name ...)`."
+  [core-path core-text target]
+  (let [var-name (:name (manifest/parse-qualified-name target))
+        hash     (:hash (override/inspect core-text var-name))]
+    {:core-files (assoc h/core-files core-path (h/to-bytes core-text))
+     :experiment {:id "probe"
+                  :files (h/text-files
+                          {"experiment.yaml"
+                           (str "id: probe\nname: Probe\ndescription: Probe.\n"
+                                "variants:\n  - id: default\n    name: Default\n"
+                                "overrides:\n  - target: " target "\n"
+                                "    with: exp.probe.backend/" var-name "\n"
+                                "    hash: \"" hash "\"\n")
+                           "backend/src/exp/probe/backend.clj"
+                           (str "(ns exp.probe.backend)\n\n(defn " var-name " [{:keys [next]} & args] (apply next args))\n")})}}))
+
+(t/deftest an-override-in-a-sensitive-namespace-leaves-the-experiment-out
+  (doseq [[path ns-name] [["backend/src/app/auth.clj" "app.auth"]
+                          ["backend/src/app/http/session.clj" "app.http.session"]
+                          ["backend/src/app/rpc/permissions.clj" "app.rpc.permissions"]
+                          ["backend/src/app/media.clj" "app.media"]]]
+    (let [{:keys [core-files experiment]}
+          (overriding path (str "(ns " ns-name ")\n\n(defn check\n  [x]\n  x)\n") (str ns-name "/check"))
+          result (weaver/weave core-files [experiment])]
+      (t/is (= [] (:included result)) ns-name)
+      (t/is (some #(str/includes? % (str "is in " ns-name ", which experiments can't override"))
+                  (problems-of result "probe"))
+            ns-name))))
+
+(t/deftest a-command-namespace-can-be-overridden
+  (let [{:keys [core-files experiment]}
+        (overriding "backend/src/app/rpc/commands/comments.clj"
+                    "(ns app.rpc.commands.comments)\n\n(defn- check\n  [x]\n  x)\n"
+                    "app.rpc.commands.comments/check")]
+    (t/is (= ["probe"] (:included (weaver/weave core-files [experiment]))))))
+
+;; ---- Core prerequisites
+
+(defn- with-prerequisite
+  [check]
+  {:id "avif"
+   :files (h/text-files
+           {"experiment.yaml"
+            (str "id: avif\nname: AVIF\ndescription: AVIF.\n"
+                 "variants:\n  - id: default\n    name: Default\n"
+                 "core-prerequisites:\n  - name: AVIF uploads\n    version: \"2.21\"\n"
+                 "    check:\n" check)})})
+
+(def ^:private media
+  "(ns app.common.media)\n\n(def image-types\n  #{\"image/png\" \"image/avif\"})\n")
+
+(t/deftest a-met-prerequisite-keeps-the-experiment
+  (let [core-files (assoc h/core-files "common/src/app/common/media.cljc" (h/to-bytes media))]
+    (t/is (= ["avif"]
+             (:included (weaver/weave core-files [(with-prerequisite "      defined: app.common.media/image-types\n      holds: image/avif\n")]))))
+    (t/is (= ["avif"]
+             (:included (weaver/weave core-files [(with-prerequisite "      defined: app.common.media/image-types\n")]))))))
+
+(t/deftest an-unmet-prerequisite-leaves-the-experiment-out
+  (let [core-files (assoc h/core-files "common/src/app/common/media.cljc"
+                          (h/to-bytes (str/replace media " \"image/avif\"" "")))
+        lacking    (weaver/weave core-files [(with-prerequisite "      defined: app.common.media/image-types\n      holds: image/avif\n")])
+        missing    (weaver/weave core-files [(with-prerequisite "      defined: app.common.media/avif-types\n")])]
+    (t/is (= [] (:included lacking)))
+    (t/is (some #(str/includes? % "it needs AVIF uploads from core 2.21, which this core lacks: app.common.media/image-types doesn't hold \"image/avif\"")
+                (problems-of lacking "avif")))
+    (t/is (some #(str/includes? % "app.common.media/avif-types is not defined")
+                (problems-of missing "avif")))))

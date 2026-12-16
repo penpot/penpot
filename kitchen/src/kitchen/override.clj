@@ -91,6 +91,13 @@
     {:kind (get kinds (get-head zloc))
      :hash (sha-256 (z/string zloc))}))
 
+(defn get-source
+  "Returns the source of the top-level form that defines `var-name` in
+  `text`, as written, or nil when there is none. Any definition counts,
+  `def` included."
+  [text var-name]
+  (some-> (find-form (z/of-string text) var-name) (z/string)))
+
 (defn- get-base-name
   [var-name]
   (str/replace var-name #"\*$" ""))

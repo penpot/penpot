@@ -180,9 +180,9 @@
   [{:keys [id steps]}]
   (str "{:experiment " (keyword id) "\n"
        "    :steps [" (str/join "\n            "
-                             (map (fn [{:keys [name resource]}]
-                                    (str "{:name " (pr-str name) " :resource " (pr-str resource) "}"))
-                                  steps))
+                                (map (fn [{:keys [name resource]}]
+                                       (str "{:name " (pr-str name) " :resource " (pr-str resource) "}"))
+                                     steps))
        "]}"))
 
 (defn generate-backend

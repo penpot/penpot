@@ -298,6 +298,61 @@
   [{:keys [target]}]
   (some? (rust/parse-target target)))
 
+;; ---- Sensitive namespaces
+
+(def sensitive-namespaces
+  "Namespaces of core an experiment can't override, with those under
+  them: authentication, permissions, sessions and tokens, upload
+  validation, HTTP handling and headers, the database layer, the RPC
+  layer's own checks, and config. Kitchen's own extensions of `app.rpc`
+  are woven by the weaver and aren't overrides."
+  #{;; Backend
+    "app.auth" "app.config" "app.db" "app.http" "app.media" "app.rpc"
+    "app.rpc.climit" "app.rpc.commands.access-token" "app.rpc.commands.auth"
+    "app.rpc.commands.ldap" "app.rpc.commands.verify-token" "app.rpc.helpers"
+    "app.rpc.permissions" "app.rpc.quotes" "app.rpc.rlimit" "app.setup"
+    "app.storage" "app.tokens" "app.util.services"
+    ;; Frontend
+    "app.main.data.auth" "app.main.repo" "app.util.http"})
+
+(defn- sensitive?
+  [ns-name]
+  (some (fn [sensitive]
+          (or (= ns-name sensitive)
+              ;; `app.rpc` holds the commands, which experiments override
+              (and (not= sensitive "app.rpc")
+                   (str/starts-with? ns-name (str sensitive ".")))))
+        sensitive-namespaces))
+
+(defn- get-sensitive-problems
+  [{:keys [overrides]}]
+  (for [{:keys [target] :as override} overrides
+        :when (not (rust-override? override))
+        :let [ns-name (:ns (manifest/parse-qualified-name target))]
+        :when (sensitive? ns-name)]
+    (str "override target " target " is in " ns-name ", which experiments can't override: "
+         "it handles authentication, permissions, validation, HTTP or config")))
+
+;; ---- Core prerequisites
+
+(defn- get-prerequisite-problems
+  "Each core prerequisite's check must pass on core's sources: the var
+  it names must be defined and, with `holds`, its definition must hold
+  that string."
+  [{:keys [core-prerequisites]} core-files]
+  (for [{:keys [name version defined holds]} core-prerequisites
+        :let [{ns-name :ns var-name :name} (manifest/parse-qualified-name defined)
+              source (some-> (manifest/find-namespace-path core-files ns-name)
+                             (core-files)
+                             (to-text)
+                             (override/get-source var-name))]
+        :when (or (nil? source)
+                  (and (some? holds) (not (str/includes? source (pr-str holds)))))]
+    (str "it needs " name " from core " version ", which this core lacks: "
+         (if (nil? source)
+           (str defined " is not defined")
+           (str defined " doesn't hold " (pr-str holds))))))
+
 (defn- get-override-problems
   [{:keys [overrides]} files core-files hashes rust-hashes]
   (keep (fn [override]
@@ -397,6 +452,8 @@
                                           (get-data-contribution-problems parsed files)
                                           (get-rust-problems (assoc experiment :manifest parsed))
                                           (get-feed-problems (assoc experiment :manifest parsed))
+                                          (get-sensitive-problems parsed)
+                                          (get-prerequisite-problems parsed core-files)
                                           (get-override-problems parsed files core-files hashes rust-hashes)))))))]
     (cond-> checked
       (and (= hashes :warn) (empty? (:problems checked)))
