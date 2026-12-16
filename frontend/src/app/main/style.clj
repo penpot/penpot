@@ -14,22 +14,30 @@
    [cuerdas.core :as str]
    [rumext.v2.compiler :as mfu]))
 
-;; Should match with the `ROOT_NAME` constant in gulpfile.js
+;; Should match with the `ROOT_NAME` constant in scripts/css-names.js
 (def ROOT-NAME "app")
+
+(def EXPERIMENT-ROOT-NAME
+  "Root folder of Kitchen experiments' namespaces. Unlike `ROOT-NAME`,
+  it stays in the prefix, so an experiment's classes can't clash with
+  core's."
+  "exp")
 
 (def ^:dynamic *css-prefix* nil)
 
 (defn get-prefix
   ;; Calculates the css-modules prefix given the filename
-  ;; should be the same as the calculation inside the `gulpfile.js`
+  ;; should be the same as `getScopedPrefix` in `scripts/css-names.js`
   [fname]
-  (let [file (io/file fname)
-        parts
-        (->> (str/split (.getParent file) #"/")
-             (drop-while #(not= % ROOT-NAME))
-             (rest)
-             (str/join "_"))]
-    (str parts "_" (subs (.getName file) 0 (- (count (.getName file)) 5)) "__")))
+  (let [file  (io/file fname)
+        dirs  (str/split (.getParent file) #"/")
+        root  (->> (map-indexed vector dirs)
+                   (filter #(contains? #{ROOT-NAME EXPERIMENT-ROOT-NAME} (second %)))
+                   (last))
+        parts (when-let [[index name] root]
+                (cond->> (drop (inc index) dirs)
+                  (= name EXPERIMENT-ROOT-NAME) (cons name)))]
+    (str (str/join "_" parts) "_" (subs (.getName file) 0 (- (count (.getName file)) 5)) "__")))
 
 (def ^:private xform-css
   (keep (fn [k]

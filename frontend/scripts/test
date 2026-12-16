@@ -12,6 +12,9 @@ pushd ../render-wasm;
 popd
 
 pnpm run lint:scss;
+
+# Build script unit tests (node:test)
+node --test scripts/css-names.test.js;
 pnpm run test:coverage;
 
 # Mousetrap JS unit tests (node:test, zero deps)
