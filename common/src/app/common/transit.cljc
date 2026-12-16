@@ -87,9 +87,12 @@
       (String. data encoding))))
 
 (defn add-handlers!
+  "Registers how a type is written (`:class`, `:wfn`) and how a tag is
+  read (`:id`, `:rfn`). A type written under more than one tag picks
+  it per value with `:tfn`; `:id` is the tag otherwise."
   [& handlers]
-  (letfn [(adapt-write-handler [{:keys [id class wfn]}]
-            [class (t/write-handler (constantly id) wfn)])
+  (letfn [(adapt-write-handler [{:keys [id class wfn tfn]}]
+            [class (t/write-handler (or tfn (constantly id)) wfn)])
 
           (adapt-read-handler [{:keys [id rfn]}]
             [id (t/read-handler rfn)])
