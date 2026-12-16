@@ -118,6 +118,9 @@
         options-ref  (mf/use-ref nil)
         select-ref   (mf/use-ref nil)
 
+        ;; The latest `on-open-change`, read when the list opens or closes
+        on-open-change-ref (mf/use-ref nil)
+
         container    (hooks/use-portal-container :popup)
         dropdown-wrapper-ref (mf/use-ref nil)
 
@@ -320,10 +323,18 @@
         (mf/set-ref-val! hovered-id-ref nil)
         (on-option-hover nil)))
 
-    (mf/with-effect [is-open on-open-change]
-      (when (and ^boolean is-open (fn? on-open-change))
-        (on-open-change true)
-        #(on-open-change false)))
+    ;; Set while rendering, not in an effect: an effect that returns the
+    ;; callback would make React call it as the effect cleanup.
+    (mf/set-ref-val! on-open-change-ref on-open-change)
+
+    ;; Keyed on `is-open` only: a new `on-open-change` on each render
+    ;; must not close and open the list again for the caller.
+    (mf/with-effect [is-open]
+      (when ^boolean is-open
+        (when-let [callback (mf/ref-val on-open-change-ref)]
+          (callback true))
+        #(when-let [callback (mf/ref-val on-open-change-ref)]
+           (callback false))))
 
     ;; Portal mode: click-outside + floating positioning
     (mf/with-effect [is-open has-portal]

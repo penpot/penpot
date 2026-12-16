@@ -376,9 +376,10 @@
         (tr "workspace.versions.button.pin")]]]]))
 
 (mf/defc versions-toolbox*
-  "History tab of the panel. `on-filter-close` is called when the author
-  filter list closes while the filter has the focus, so the panel can take
-  the focus back and receive the next Escape."
+  "History tab of the panel. `on-filter-close` is called when Escape
+  closes the author filter list, so the panel can take the focus back
+  and receive the next Escape. A list closed by a choice keeps the focus
+  on the filter."
   [{:keys [on-filter-close]}]
   (let [profiles (mf/deref refs/profiles)
         profile  (mf/deref refs/profile)
@@ -435,9 +436,6 @@
                                 ::ev/origin "workspace:sidebar"
                                 :type "autosaved-version"}))))
 
-        filter-ref
-        (mf/use-ref nil)
-
         on-change-filter
         (mf/use-fn
          (mf/deps profile)
@@ -446,6 +444,15 @@
              "all" (st/emit! (dwv/update-versions-state {:filter nil}))
              "own" (st/emit! (dwv/update-versions-state {:filter (:id profile)}))
              (st/emit! (dwv/update-versions-state {:filter (uuid/parse id)})))))
+
+        ;; Whether the last key pressed on the filter was Escape
+        filter-escape-ref
+        (mf/use-ref false)
+
+        on-filter-key-down
+        (mf/use-fn
+         (fn [event]
+           (mf/set-ref-val! filter-escape-ref (kbd/esc? event))))
 
         on-filter-open-change
         (mf/use-fn
@@ -456,8 +463,9 @@
              (do
                (st/emit! (dwv/close-menu :filter))
                (when (and (fn? on-filter-close)
-                          (dom/child? (dom/get-active) (mf/ref-val filter-ref)))
-                 (on-filter-close))))))
+                          (mf/ref-val filter-escape-ref))
+                 (on-filter-close))))
+           (mf/set-ref-val! filter-escape-ref false)))
 
         selected-filter
         (let [filter-id (:filter state)]
@@ -481,7 +489,7 @@
       (st/emit! (dwv/init-versions-state)))
 
     [:div {:class (stl/css :version-toolbox)}
-     [:div {:ref filter-ref}
+     [:div {:on-key-down-capture on-filter-key-down}
       [:> select* {:default-selected selected-filter
                    :aria-label (tr "workspace.versions.filter.label")
                    :options options
