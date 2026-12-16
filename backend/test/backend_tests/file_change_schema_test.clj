@@ -52,8 +52,9 @@
                             FROM pg_constraint
                            WHERE conrelid = 'file_change'::regclass AND contype = 'c'"))))
 
-(t/deftest file-change-has-the-six-canonical-indexes
+(t/deftest file-change-has-the-canonical-indexes
   (t/is (= ["file_change__deleted_at__idx"
+            "file_change__file_id__kind__revn__idx"
             "file_change__file_id__revn__idx"
             "file_change__locked_by__idx"
             "file_change__profile_id__idx"
@@ -83,33 +84,67 @@
                                      FROM pg_attribute
                                     WHERE attrelid = 'file_change'::regclass
                                       AND attname = 'data'"])
-                (mapv :type))))
-  ;; Nullable on purpose: a rollback to the previous version inserts
-  ;; without `kind` and has to keep writing (migration 0158).
-  (t/is (false? (query "SELECT attnotnull AS notnull
-                          FROM pg_attribute
-                         WHERE attrelid = 'file_change'::regclass
-                           AND attname = 'kind'"))))
+                (mapv :type)))))
 
-(t/deftest inserting-a-row-without-a-kind-succeeds
-  ;; The column is nullable on purpose: the previous version inserts without
-  ;; it, and a rollback to that version has to keep writing. The backfill of
-  ;; a later NOT NULL migration turns these NULLs into 1/2.
+(t/deftest file-change-requires-a-valid-kind-on-the-parent-and-every-leaf
+  (t/is (= 17
+           (query "SELECT count(*)
+                     FROM pg_partition_tree('file_change') AS t
+                     JOIN pg_attribute AS a ON a.attrelid = t.relid
+                     JOIN pg_constraint AS c ON c.conrelid = t.relid
+                    WHERE a.attname = 'kind'
+                      AND a.atttypid = 'smallint'::regtype
+                      AND a.attnotnull AND NOT a.atthasdef
+                      AND c.conname = 'file_change_kind_check'
+                      AND c.contype = 'c' AND c.convalidated"))))
+
+(t/deftest unique-revision-index-covers-the-parent-and-every-leaf
+  (t/is (= 17
+           (query "SELECT count(*)
+                     FROM pg_partition_tree('file_change__file_id__kind__revn__idx') AS t
+                     JOIN pg_index AS i ON i.indexrelid = t.relid
+                     JOIN pg_class AS c ON c.oid = t.relid
+                     JOIN pg_am AS am ON am.oid = c.relam
+                    WHERE am.amname = 'btree'
+                      AND i.indisunique AND i.indimmediate
+                      AND i.indisvalid AND i.indisready AND i.indislive
+                      AND i.indpred IS NULL AND i.indexprs IS NULL
+                      AND i.indnatts = 3 AND i.indnkeyatts = 3
+                      AND pg_get_indexdef(i.indexrelid, 1, true) = 'file_id'
+                      AND pg_get_indexdef(i.indexrelid, 2, true) = 'kind'
+                      AND pg_get_indexdef(i.indexrelid, 3, true) = 'revn'"))))
+
+(defn- insert-sqlstate
+  [row]
+  (try
+    (th/db-insert! :file-change row)
+    nil
+    (catch java.sql.SQLException cause
+      (.getSQLState cause))))
+
+(t/deftest inserts-require-an-explicit-and-known-kind
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})]
-    (db/exec! th/*pool* ["INSERT INTO file_change (file_id, id)
-                             VALUES (?, gen_random_uuid())"
-                         (:id file)])
-    (t/is (nil? (query "SELECT kind AS k
-                          FROM file_change
-                         WHERE file_id = ?" (:id file))))))
+    (t/is (= "23502" (insert-sqlstate {:file-id (:id file)})))
+    (t/is (= "23514" (insert-sqlstate {:file-id (:id file) :kind 3})))))
 
-(t/deftest inserting-a-row-with-an-unknown-kind-fails
+(t/deftest revision-numbers-are-unique-per-file-and-kind-including-expired-rows
   (let [profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)})]
-    (t/is (thrown? java.sql.SQLException
-                   (db/exec! th/*pool* ["INSERT INTO file_change (file_id, id, kind)
-                                           VALUES (?, gen_random_uuid(), 3)"
-                                        (:id file)])))))
+        opts    {:profile-id (:id profile)
+                 :project-id (:default-project-id profile)}
+        file-id (:id (th/create-file* 1 opts))
+        other   (:id (th/create-file* 2 opts))
+        snap    {:file-id file-id :revn 42 :kind 1 :label "Snapshot"}
+        rev     {:file-id file-id :revn 42 :kind 2}]
+    (t/testing "a snapshot and a change can share a revision number"
+      (th/db-insert! :file-change (assoc snap :deleted-at #inst "2000-01-01"))
+      (th/db-insert! :file-change rev)
+      (t/is (= 2 (query "SELECT count(*) FROM file_change WHERE file_id = ? AND revn = 42" file-id))))
+    (t/testing "neither kind can use an occupied slot"
+      (t/is (= "23505" (insert-sqlstate snap)))
+      (t/is (= "23505" (insert-sqlstate rev))))
+    (t/testing "another file can use the same revision number for both kinds"
+      (th/db-insert! :file-change (assoc snap :file-id other))
+      (th/db-insert! :file-change (assoc rev :file-id other))
+      (t/is (= 2 (query "SELECT count(*) FROM file_change WHERE file_id = ? AND revn = 42" other))))))

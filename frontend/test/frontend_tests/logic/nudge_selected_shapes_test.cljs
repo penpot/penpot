@@ -29,8 +29,10 @@
    [app.common.test-helpers.shapes :as cths]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.transforms :as dwt]
+   [app.main.store :as st]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]))
 
@@ -71,7 +73,11 @@
   timer instead of immediately on `:the/end`, giving the nudge's idle
   stopper time to fire and commit the cumulative displacement."
   [store done events completed-cb]
-  (ths/run-store store done events completed-cb (fn [_stream] (rx/timer run-store-timeout-ms))))
+  (mock/with-mocks
+    {st/state store}
+    (fn [inner-done]
+      (ths/run-store store inner-done events completed-cb (fn [_stream] (rx/timer run-store-timeout-ms))))
+    done))
 
 (defn- shape-x
   "Read a shape's committed x position from its points-derived rect."

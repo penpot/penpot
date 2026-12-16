@@ -206,14 +206,18 @@
           (let [[group changes]
                 (prepare-create-group (pcb/empty-changes it) id objects page-id shapes "Group" false)
 
-                {:keys [changes layout-ids events]}
+                {:keys [changes layout-ids follow-up]}
                 (dwmp/propagate-main-changes state changes page-id)]
-            (rx/concat
-             (rx/of (dch/commit-changes changes))
-             events
-             (rx/of (when change-selection?
-                      (dws/select-shapes (d/ordered-set (:id group))))
-                    (ptk/data-event :layout/update {:ids (into (vec parents) layout-ids)})))))))))
+            (rx/of
+             (dwmp/commit-with-follow-up
+              changes
+              (fn [commit]
+                (rx/concat
+                 (follow-up commit)
+                 (rx/of (when change-selection?
+                          (dws/select-shapes (d/ordered-set (:id group))))
+                        (dwmp/layout-update commit {:page-id page-id
+                                                    :ids (into (vec parents) layout-ids)}))))))))))))
 
 (defn group-selected
   []

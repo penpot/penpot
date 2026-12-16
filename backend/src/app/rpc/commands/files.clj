@@ -918,7 +918,7 @@
             f.created_at,
             f.modified_at,
             f.name,
-            f.deleted_at AS will_be_deleted_at,
+            LEAST(f.deleted_at, p.deleted_at) AS will_be_deleted_at,
             ft.media_id AS thumbnail_id,
             row_number() OVER w AS row_num,
             p.team_id
@@ -927,8 +927,7 @@
        LEFT JOIN file_thumbnail AS ft on (ft.file_id = f.id
                                           AND ft.revn = f.revn)
       WHERE p.team_id = ?
-        AND (p.deleted_at > ?::timestamptz OR
-             f.deleted_at > ?::timestamptz)
+         AND LEAST(f.deleted_at, p.deleted_at) > ?::timestamptz
      WINDOW w AS (PARTITION BY f.project_id
                       ORDER BY f.modified_at DESC)
       ORDER BY f.modified_at DESC
@@ -937,8 +936,7 @@
 
 (defn get-team-deleted-files
   [conn team-id]
-  (let [now (ct/now)]
-    (db/exec! conn [sql:team-deleted-files team-id now now])))
+  (db/exec! conn [sql:team-deleted-files team-id (ct/now)]))
 
 (def ^:private schema:get-team-deleted-files
   [:map {:title "get-team-deleted-files"}
@@ -1164,24 +1162,27 @@
 
 ;; --- MUTATION COMMAND: delete-file
 
-(defn- mark-file-deleted
-  [{:keys [::db/conn] :as cfg} team file-id]
-  (let [delay (ldel/get-deletion-delay team)
-        file  (db/update! conn :file
-                          {:deleted-at (ct/in-future delay)}
-                          {:id file-id}
-                          {::db/return-keys [:name :deleted-at
-                                             :project-id :created-at :modified-at]})]
-    ;; Only the mark happens here, so the file disappears at once. The
-    ;; cascade job captures the files using this one as a library,
-    ;; removes the relations and absorbs them: the relations must still
-    ;; exist when the job runs.
+(def ^:private sql:mark-file-deleted
+  "UPDATE file
+      SET deleted_at = LEAST(deleted_at, ?::timestamptz)
+    WHERE id = ?
+   RETURNING name, deleted_at, project_id, created_at, modified_at")
+
+(defn- schedule-file-deletion
+  [{:keys [::db/conn] :as cfg} file-id deleted-at]
+  (when-let [file (db/exec-one! conn [sql:mark-file-deleted deleted-at file-id])]
     (jobs/submit cfg
                  {::jobs/name :delete-object
                   ::jobs/params {:object :file
                                  :deleted-at (:deleted-at file)
                                  :id file-id}})
     file))
+
+(defn- mark-file-deleted
+  [cfg team file-id]
+  ;; The file disappears at once. The job absorbs it into its dependents
+  ;; if it was a library, so its relations must stay until the job runs.
+  (schedule-file-deletion cfg file-id (ct/in-future (ldel/get-deletion-delay team))))
 
 (def ^:private
   schema:delete-file
@@ -1367,22 +1368,26 @@
 ;; --- MUTATION COMMAND: delete-files-immediatelly
 
 (def ^:private sql:get-delete-team-files-candidates
-  "SELECT f.id
+  "SELECT f.id, LEAST(p.deleted_at, ?::timestamptz) AS deleted_at
     FROM file AS f
     JOIN project AS p ON (p.id = f.project_id)
     JOIN team AS t ON (t.id = p.team_id)
    WHERE t.deleted_at IS NULL
      AND t.id = ?
-     AND f.id = ANY(?::uuid[])")
+     AND f.id = ANY(?::uuid[])
+   ORDER BY f.project_id, f.id
+     FOR UPDATE OF f")
 
 (def ^:private sql:get-delete-team-projects-candidates
-  "SELECT p.id
+  "SELECT p.id, LEAST(p.deleted_at, ?::timestamptz) AS deleted_at
     FROM project AS p
     JOIN team AS t ON (t.id = p.team_id)
    WHERE t.deleted_at IS NULL
      AND t.id = ?
      AND p.deleted_at IS NOT NULL
-     AND p.id = ANY(?::uuid[])")
+     AND p.id = ANY(?::uuid[])
+   ORDER BY p.id
+     FOR UPDATE OF p")
 
 (def ^:private schema:permanently-delete-team-files
   [:map {:title "permanently-delete-team-files"}
@@ -1395,45 +1400,33 @@
   `request-at`. Projects of another team or not in the trash are left
   alone."
   [{:keys [::db/conn] :as cfg} request-at team-id project-ids]
-  (let [ids (into #{}
-                  d/xf:map-id
-                  (db/exec! conn [sql:get-delete-team-projects-candidates team-id
-                                  (db/create-array conn "uuid" project-ids)]))]
-    (doseq [id ids]
+  (let [projects (db/exec! conn [sql:get-delete-team-projects-candidates request-at team-id
+                                 (db/create-array conn "uuid" project-ids)])]
+    (doseq [{:keys [id deleted-at]} projects]
       (db/update! conn :project
-                  {:deleted-at request-at}
+                  {:deleted-at deleted-at}
                   {:id id}
                   {::db/return-keys false})
       (jobs/submit cfg
                    {::jobs/name :delete-object
                     ::jobs/params {:object :project
-                                   :deleted-at request-at
+                                   :deleted-at deleted-at
                                    :id id}}))))
 
 (defn- permanently-delete-team-files
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
-  (let [ids (into #{}
-                  d/xf:map-id
-                  (db/exec! conn [sql:get-delete-team-files-candidates team-id
-                                  (db/create-array conn "uuid" ids)]))]
+  ;; Match restore and the project cascade: lock projects before files.
+  (when (seq project-ids)
+    (permanently-delete-team-projects cfg request-at team-id project-ids))
+  (let [files (db/exec! conn [sql:get-delete-team-files-candidates request-at team-id
+                              (db/create-array conn "uuid" ids)])]
 
-    (when (seq project-ids)
-      (permanently-delete-team-projects cfg request-at team-id project-ids))
-
-    (reduce (fn [acc id]
-              (events/tap :progress {:file-id id :index (inc (count acc)) :total (count ids)})
-              (db/update! conn :file
-                          {:deleted-at request-at}
-                          {:id id}
-                          {::db/return-keys false})
-              (jobs/submit cfg
-                           {::jobs/name :delete-object
-                            ::jobs/params {:object :file
-                                           :deleted-at request-at
-                                           :id id}})
+    (reduce (fn [acc {:keys [id deleted-at]}]
+              (events/tap :progress {:file-id id :index (inc (count acc)) :total (count files)})
+              (schedule-file-deletion cfg id deleted-at)
               (conj acc id))
             #{}
-            ids)))
+            files)))
 
 (sv/defmethod ::permanently-delete-team-files
   "Mark the specified files, and the given trashed projects
@@ -1452,39 +1445,66 @@
 
 ;; --- MUTATION COMMAND: restore-files-immediatelly
 
-(def ^:private sql:resolve-editable-files
-  "SELECT f.id, f.project_id
-     FROM file AS f
-     JOIN project AS p ON (p.id = f.project_id)
+(def ^:private sql:lock-restore-projects
+  "SELECT p.id
+     FROM project AS p
      JOIN team AS t ON (t.id = p.team_id)
     WHERE t.deleted_at IS NULL
       AND t.id = ?
-      AND f.id = ANY(?::uuid[])")
+      AND EXISTS (SELECT 1 FROM file AS f
+                   WHERE f.project_id = p.id
+                     AND f.id = ANY(?::uuid[])
+                     AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
+    ORDER BY p.id
+      FOR UPDATE OF p")
+
+(def ^:private sql:lock-restore-files
+  "SELECT f.id,
+          f.project_id,
+          f.deleted_at AS file_deleted_at,
+          p.deleted_at AS project_deleted_at,
+          LEAST(f.deleted_at, p.deleted_at) AS will_be_deleted_at,
+          f.id = ANY(?::uuid[]) AS requested
+     FROM file AS f
+     JOIN project AS p ON (p.id = f.project_id)
+    WHERE f.project_id = ANY(?::uuid[])
+      AND ((f.id = ANY(?::uuid[])
+            AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
+           OR (p.deleted_at IS NOT NULL
+               AND (f.deleted_at IS NULL OR f.deleted_at > p.deleted_at)))
+    ORDER BY f.project_id, f.id
+      FOR UPDATE OF f")
 
 (def ^:private sql:restore-files
   "UPDATE file SET deleted_at = null, has_media_trimmed = false
     WHERE id = ANY(?::uuid[])")
 
-(def ^:private sql:restore-file-media-objects
-  "UPDATE file_media_object SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
-
 (def ^:private sql:restore-file-changes
-  ;; Only durable history comes back: a snapshot, the rows that carry `label`.
-  ;; Everything else is deliberately left alone. Revisions are born already
-  ;; scheduled for deletion one hour later, and the collector only looks at
-  ;; rows that carry a date, so unmarking one here would keep it in the table
-  ;; for ever. Rows that still carry a legacy payload without a label are
-  ;; garbage that no read path reaches; 0157-migrate-legacy-file-data deletes
-  ;; them, so they must keep their date and go with the collector.
-  ;; Every write moves `updated_at`: the delta passes copy the rows whose
-  ;; `updated_at` changed, so a restore that left it stale could be missed.
-  "UPDATE file_change SET deleted_at = null, updated_at = now()
-    WHERE file_id = ANY(?::uuid[])
-      AND label IS NOT NULL")
+  ;; Keep the old restore behavior for snapshots. Clear a revision date
+  ;; only if an old writer copied the file's date onto a retained revision.
+  "UPDATE file_change AS fc
+      SET deleted_at = NULL, updated_at = now()
+     FROM file AS f
+    WHERE f.id = ANY(?::uuid[])
+      AND fc.file_id = f.id
+      AND fc.deleted_at IS NOT NULL
+      AND (fc.label IS NOT NULL
+           OR (fc.deleted_at = f.deleted_at
+               AND EXISTS (SELECT 1 FROM file_data AS fd
+                            WHERE fd.file_id = fc.file_id AND fd.id = fc.id
+                              AND fd.type = 'revision')))")
 
 (def ^:private sql:restore-file-data
-  "UPDATE file_data SET deleted_at = null
+  "UPDATE file_data AS fd
+      SET deleted_at = NULL
+     FROM file AS f
+    WHERE f.id = ANY(?::uuid[])
+      AND fd.file_id = f.id
+      AND fd.deleted_at IS NOT NULL
+      AND (fd.type <> 'revision' OR fd.deleted_at = f.deleted_at)")
+
+(def ^:private sql:restore-file-media-objects
+  "UPDATE file_media_object SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])")
 
 (def ^:private sql:restore-file-thumbnails
@@ -1540,10 +1560,12 @@
 (defn- restore-files
   [conn file-ids]
   (let [file-ids (db/create-array conn "uuid" file-ids)]
-    (db/exec-one! conn [sql:restore-files file-ids])
-    (db/exec-one! conn [sql:restore-file-media-objects file-ids])
+    ;; Match snapshot deletion's lock order. Keep the file's date until
+    ;; both statements have cleared marks inherited from it.
     (db/exec-one! conn [sql:restore-file-changes file-ids])
     (db/exec-one! conn [sql:restore-file-data file-ids])
+    (db/exec-one! conn [sql:restore-files file-ids])
+    (db/exec-one! conn [sql:restore-file-media-objects file-ids])
     (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
     (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
 
@@ -1563,10 +1585,18 @@
          (db/get-update-count))))
 
 (defn- restore-deleted-team-files
-  [{:keys [::db/conn]} {:keys [::rpc/profile-id team-id ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id team-id ids]}]
   (teams/check-edition-permissions! conn profile-id team-id)
-  (let [total-files
-        (count ids)
+  (let [requested-ids (db/create-array conn "uuid" ids)
+        project-ids   (into [] d/xf:map-id
+                            (db/exec! conn [sql:lock-restore-projects team-id requested-ids]))
+        candidates    (db/exec! conn [sql:lock-restore-files requested-ids
+                                      (db/create-array conn "uuid" project-ids)
+                                      requested-ids])
+        ;; Use the clock after the locks, not the request or transaction
+        ;; start. A file may expire while waiting for another writer.
+        now           (ct/now)
+        total-files   (count ids)
 
         {:keys [files projects]}
         (reduce (fn [result {:keys [id project-id]}]
@@ -1576,8 +1606,22 @@
                         (update :files conj id)
                         (update :projects conj project-id))))
                 {:files #{} :projects #{}}
-                (db/plan conn [sql:resolve-editable-files team-id
-                               (db/create-array conn "uuid" ids)]))]
+                (filter (fn [{:keys [requested will-be-deleted-at]}]
+                          (and requested
+                               (some? will-be-deleted-at)
+                               (ct/is-after? will-be-deleted-at now)))
+                        candidates))]
+
+    ;; If the project job has not run, removing the project's deletion
+    ;; mark must not restore files the caller did not ask for. Preserve
+    ;; their effective deadline and leave the child cleanup to the worker.
+    (doseq [{:keys [id project-id file-deleted-at project-deleted-at]} candidates]
+      (when (and (contains? projects project-id)
+                 (not (contains? files id))
+                 (some? project-deleted-at)
+                 (or (nil? file-deleted-at)
+                     (ct/is-after? file-deleted-at project-deleted-at)))
+        (schedule-file-deletion cfg id project-deleted-at)))
 
     (when (seq files)
       (restore-files conn files))

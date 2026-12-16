@@ -70,7 +70,7 @@
 (t/deftest deletes-the-pending-files
   (let [profile (th/create-profile* 1)
         file    (create-deleted-file! profile 1 (ct/in-past "10m"))
-        result  (th/run-task! :objects-gc {})]
+        result  (th/run-legacy-objects-gc {})]
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (find-file (:id file))))))
@@ -87,11 +87,51 @@
                                 :kind fchanges/revision-kind
                                 :deleted-at (ct/in-past "10m")})
 
-        result  (th/run-task! :objects-gc {})]
+        result  (th/run-legacy-objects-gc {})]
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (th/db-get :file-change {:file-id (:id file)}
                            {::db/remove-deleted false})))))
+
+(t/deftest deletes-the-undated-revision-of-an-expired-file
+  ;; A new revision has no deletion date: it follows the file, so the
+  ;; collector removes it once the file has been in the trash long enough.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        rev-id  (uuid/next)]
+    (th/db-insert! :file-change {:id rev-id
+                                 :file-id (:id file)
+                                 :kind fchanges/revision-kind})
+    (th/db-insert! :file-data {:file-id (:id file)
+                               :id rev-id
+                               :type "revision"
+                               :backend "db"})
+    (th/db-update! :file {:deleted-at (ct/in-past "10m")} {:id (:id file)})
+    (let [result (th/run-legacy-objects-gc {})]
+      (t/is (pos? (:processed result)))
+      (t/is (nil? (th/db-get :file-change {:id rev-id} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id rev-id}
+                             {::db/remove-deleted false}))))))
+
+(t/deftest a-dated-main-of-a-live-file-survives-the-collector
+  ;; A date on main data never sets its own schedule, even if an older
+  ;; writer left one behind on an active file.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+
+    (th/db-update! :file-data {:deleted-at (ct/in-past "10m")}
+                   {:file-id (:id file) :id (:id file)})
+
+    (th/run-legacy-objects-gc {})
+
+    (t/testing "the file content is still there"
+      (t/is (some? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
+                              {::db/remove-deleted false}))))
+
+    (t/testing "and so is the file"
+      (t/is (some? (find-file (:id file)))))))
 
 (t/deftest deletes-the-pending-file-changes-of-several-chunks
   ;; More pending rows than the chunk size: the plan walks the cursor and each
@@ -100,14 +140,13 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
-        ids     (repeatedly 5 uuid/next)
-        _       (doseq [id ids]
+        _       (dotimes [revn 5]
                   (th/db-insert! :file-change
-                                 {:id id
-                                  :file-id (:id file)
+                                 {:file-id (:id file)
+                                  :revn revn
                                   :kind fchanges/revision-kind
                                   :deleted-at (ct/in-past "10m")}))
-        result  (th/run-task! :objects-gc {:chunk-size 2})]
+        result  (th/run-legacy-objects-gc {:chunk-size 2})]
 
     (t/is (pos? (:processed result)))
     (t/is (empty? (th/db-query :file-change {:file-id (:id file)}
@@ -124,14 +163,15 @@
                  (th/create-file* 2 opts)]
 
         _       (doseq [file files]
-                  (dotimes [_ 2]
+                  (dotimes [revn 2]
                     (th/db-insert! :file-change
                                    {:file-id (:id file)
+                                    :revn revn
                                     :kind fchanges/revision-kind
                                     :deleted-at (ct/in-past "10m")})))
 
         ;; one chunk holds the rows of both files
-        result  (th/run-task! :objects-gc {:chunk-size 4})]
+        result  (th/run-legacy-objects-gc {:chunk-size 4})]
 
     (t/is (pos? (:processed result)))
     (doseq [file files]
@@ -176,7 +216,7 @@
         _       (add-watch l/log-record ::capture
                            (fn [_ _ _ record] (swap! records conj record)))
         result  (try
-                  (th/run-task! :objects-gc {:chunk-size 1})
+                  (th/run-legacy-objects-gc {:chunk-size 1})
                   (finally
                     (remove-watch l/log-record ::capture)))]
 
@@ -216,7 +256,7 @@
         ;; then purge everything the way production does.
         (th/run-pending-jobs)
         (th/reset-mock! audit-mock)
-        (th/run-task! :objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {:skip-delay true})
         (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :team-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -241,7 +281,7 @@
                       :id (:id project)})
         (th/run-pending-jobs)
         (th/reset-mock! audit-mock)
-        (th/run-task! :objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {:skip-delay true})
         (t/is (nil? (th/db-get :project {:id (:id project)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :project-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -266,7 +306,7 @@
                       :id (:id file)})
         (th/run-pending-jobs)
         (th/reset-mock! audit-mock)
-        (th/run-task! :objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {:skip-delay true})
         (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :file-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -288,7 +328,7 @@
                     :id (:id team)})
       (th/run-pending-jobs)
       (th/reset-mock! audit-mock)
-      (th/run-task! :objects-gc {:skip-delay true})
+      (th/run-legacy-objects-gc {:skip-delay true})
       (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
       (t/is (empty? (:call-args-list @audit-mock))))))
 
@@ -296,6 +336,7 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
+        expiry  (ct/in-past "30m")
         sobject (sto/put-object! (::sto/storage th/*system*)
                                  {::sto/content (sto/content "file-data")
                                   :content-type "application/octet-stream"
@@ -303,19 +344,20 @@
                                   :file-id (:id file)
                                   :id (:id file)})]
 
-    ;; `main` always carries `id = file_id`: mark the real row as deleted
-    ;; instead of inventing a second main row.
+    ;; A main row goes to the trash with its file, not by itself.
+    (th/db-update! :file {:deleted-at expiry} {:id (:id file)})
     (th/db-update! :file-data
                    {:backend "storage"
                     :data nil
                     :storage-object-id (:id sobject)
-                    :deleted-at (ct/in-past "30m")}
+                    :deleted-at expiry}
                    {:file-id (:id file) :id (:id file)})
 
-    (th/run-task! :objects-gc {})
+    (th/run-legacy-objects-gc {})
 
     (t/testing "the row is purged"
-      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id file)}))))
+      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
+                             {::db/remove-deleted false}))))
 
     (t/testing "the storage object is touched for the storage GC"
       (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id sobject)})))))))
@@ -329,7 +371,7 @@
             clean       (create-deleted-file! profile 3 (ct/in-past "10m"))]
         (block-file! blocked)
         (th/reset-mock! audit-mock)
-        (let [result (th/run-task! :objects-gc {:chunk-size 2})
+        (let [result (th/run-legacy-objects-gc {:chunk-size 2})
               events (filter #(contains? (get-in % [:props :objects]) :file-ids)
                              (events-named audit-mock "hard-delete-objects"))]
           (t/testing "the failed chunk keeps both files"

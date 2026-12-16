@@ -11,11 +11,36 @@
    [app.common.files.changes :as ch]
    [app.common.logic.libraries :as cll]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.thumbnails :as dwt]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
+
+(defn commit-with-follow-up
+  "Dispatches follow-up work only after the edit is applied and published."
+  ([changes follow-up]
+   (commit-with-follow-up changes follow-up rx/empty))
+  ([changes follow-up refused]
+   (ptk/reify ::commit-with-follow-up
+     ptk/WatchEvent
+     (watch [_ state stream]
+       (let [applied (volatile! nil)
+             changes (assoc changes ::dch/on-committed #(vreset! applied %))]
+         (rx/concat
+          (ptk/watch (dch/commit-changes changes) state stream)
+          (rx/defer (fn []
+                      (if-let [commit @applied]
+                        (follow-up commit)
+                        (refused))))))))))
+
+(defn layout-update
+  "Creates a layout signal for the destination of an admitted local commit."
+  [commit options]
+  (ptk/data-event :layout/update
+                  (assoc options :file-id (:file-id commit)
+                         ::dch/derived-from (::dch/context commit))))
 
 (defn sync-file-pending-ids
   [file-id changes]
@@ -49,20 +74,21 @@
                       (map #(assoc % :page-id (:page-id change))))))
        (distinct)))
 
-(defn other-pages-sync-events
+(defn- other-pages-sync-events
   "Layout of the `frames` of the pages other than `page-id`, and thumbnail
   clears for all of them, as a library sync does. `changes` are the ones that
   modify the frames. Tracked as pending work so the save waits for that
   layout."
-  [file-id frames changes page-id undo-group]
-  (let [pending-ids    (sync-file-pending-ids file-id changes)
+  [commit frames changes page-id]
+  (let [file-id        (:file-id commit)
+        pending-ids    (sync-file-pending-ids file-id changes)
         layout-events  (->> (group-by :page-id frames)
                             (remove #(= page-id (key %)))
                             (map (fn [[other-page-id other-frames]]
-                                   (ptk/data-event :layout/update
-                                                   {:page-id other-page-id
-                                                    :ids (mapv :id other-frames)
-                                                    :undo-group undo-group}))))]
+                                   (layout-update commit
+                                                  {:page-id other-page-id
+                                                   :ids (mapv :id other-frames)
+                                                   :undo-group (:undo-group changes)}))))]
     (wrf/with-pending :sync-file pending-ids
       (rx/concat (rx/from layout-events)
                  (clear-frame-thumbnails file-id frames)))))
@@ -70,10 +96,9 @@
 (defn propagate-main-changes
   "Adds to `changes` the sync of the copies of the mains it modifies.
   Returns a map with the propagated `:changes`, the `:layout-ids` of the
-  synced frames on `page-id` to lay out, and the `:events` stream with the
-  layout and thumbnail work for the other pages. Without a modified main,
-  `:changes` is untouched, `:layout-ids` is empty and `:events` completes
-  with no event."
+   synced frames on `page-id` to lay out, and a `:follow-up` function
+   taking the admitted commit and returning the layout and thumbnail work
+   for the other pages."
   [state changes page-id]
   (let [file-id        (:current-file-id state)
         libraries      (dsh/lookup-libraries state)
@@ -83,10 +108,6 @@
         frames         (changed-frames (dsh/lookup-file-data state file-id) synced-changes)]
     {:changes    changes
      :layout-ids (into [] (comp (filter #(= (:page-id %) page-id)) (map :id)) frames)
-     :events     (if (empty? (:redo-changes synced-changes))
-                   (rx/empty)
-                   (other-pages-sync-events file-id
-                                            frames
-                                            synced-changes
-                                            page-id
-                                            (:undo-group changes)))}))
+     :follow-up  (if (empty? (:redo-changes synced-changes))
+                   (fn [_] (rx/empty))
+                   #(other-pages-sync-events % frames synced-changes page-id))}))
