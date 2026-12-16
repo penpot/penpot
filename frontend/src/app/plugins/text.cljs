@@ -11,9 +11,13 @@
    [app.common.geom.shapes.text :as gst]
    [app.common.record :as crc]
    [app.common.schema :as sm]
+   [app.common.types.container :as ctn]
    [app.common.types.fills :as types.fills]
+   [app.common.types.path :as path]
    [app.common.types.text :as txt]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.workspace.shapes :as dwsh]
+   [app.main.data.workspace.text-path :as dwtp]
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
@@ -498,6 +502,51 @@
               (st/emit! (dwsh/update-shapes [id] #(assoc % :grow-type value)))
               (when (features/active-feature? @st/state "render-wasm/v1")
                 (st/emit! (dwwt/resize-wasm-text-debounce id)))))))}
+
+     {:name "textPath"
+      :get #(-> % u/proxy->shape :text-path format/format-text-path)
+      :set
+      (fn [self value]
+        (let [id    (obj/get self "$id")
+              attrs (parser/parse-text-path value)
+              {:keys [content mode start-offset flip]} attrs]
+          (cond
+            (not (r/check-permission plugin-id "content:write"))
+            (u/not-valid plugin-id :textPath "Plugin doesn't have 'content:write' permission")
+
+            (not (u/page-active? page-id))
+            (u/not-valid plugin-id :textPath "Cannot modify a page that is not currently active")
+
+            (not (features/active-feature? @st/state "text/path"))
+            (u/not-valid plugin-id :textPath "The 'text/path' feature is not enabled")
+
+            (ctn/has-any-copy-parent? (u/locate-objects (obj/get self "$file") page-id)
+                                      (u/proxy->shape self))
+            (u/not-valid plugin-id :textPath "Cannot lay a text on a curve inside a component copy")
+
+            (nil? value)
+            (when (ctxp/has-text-path? (u/proxy->shape self))
+              (st/emit! (dwtp/set-text-path id nil)))
+
+            (or (empty? content) (not (sm/validate path/schema:segments content)))
+            (u/not-valid plugin-id :textPath "'d' must be valid SVG path data")
+
+            (not (contains? #{nil :follow :envelope} mode))
+            (u/not-valid plugin-id :textPath "'mode' must be 'follow' or 'envelope'")
+
+            (and (some? start-offset)
+                 (not (and (number? start-offset) (<= 0 start-offset 1))))
+            (u/not-valid plugin-id :textPath "'startOffset' must be a number between 0 and 1")
+
+            (and (some? flip) (not (boolean? flip)))
+            (u/not-valid plugin-id :textPath "'flip' must be a boolean")
+
+            (and (= mode :envelope)
+                 (not (ctxp/envelope-curve? (path/from-plain content))))
+            (u/not-valid plugin-id :textPath "An envelope needs a closed path or two open subpaths")
+
+            :else
+            (st/emit! (dwtp/set-text-path id (assoc attrs :content (path/from-plain content)))))))}
 
      {:name "fontId"
       :get #(-> % u/proxy->shape text-props :font-id format/format-mixed)

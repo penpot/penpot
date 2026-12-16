@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use skia_safe as skia;
 
-use crate::shapes::Type;
+use crate::shapes::{layout_paragraph, Type};
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
 
@@ -189,7 +189,7 @@ pub fn collect(tree: ShapesPoolRef, root: &Uuid) -> GlyphTexts {
                 // `build` takes the text out of the builder.
                 let text = builder.get_text().to_string();
                 let mut paragraph = builder.build();
-                paragraph.layout(width);
+                layout_paragraph(&mut paragraph, width, text_content.keeps_lines_unwrapped());
                 glyph_texts.add_paragraph(&text, &mut paragraph);
             }
         }

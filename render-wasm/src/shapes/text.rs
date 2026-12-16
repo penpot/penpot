@@ -1,4 +1,7 @@
 use crate::render::text::{decoration_segments, list_marker, list_markers};
+use crate::render::text_warp::{
+    glyph_clusters, warped_clusters_bounds, BentGlyphs, GlyphCluster, WarpFrame,
+};
 use crate::{
     math::{Bounds, Matrix, Rect},
     render::{default_font, DEFAULT_EMOJI_FONT},
@@ -27,7 +30,7 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text_presentation::{font_families_for, split_presentation_runs, Presentation};
-use super::FontFamily;
+use super::{FontFamily, TextWarp, DEFAULT_TOLERANCE};
 use crate::math::Point;
 use crate::shapes::{self, merge_fills, Shape, Type, VerticalAlign};
 use crate::utils::{get_fallback_fonts, get_font_collection};
@@ -264,6 +267,10 @@ pub struct TextContentLayout {
     /// can paint without rebuilding Skia layout. Cleared builders on clone are OK.
     pub paragraphs: Rc<Vec<Vec<skia::textlayout::Paragraph>>>,
     cached_extrect: Cell<Option<CachedExtrect>>,
+    /// Flat frame and glyph clusters of a warped text, laid out from the
+    /// origin.
+    warp_frame: Option<WarpFrame>,
+    glyph_clusters: Rc<Vec<GlyphCluster>>,
 }
 
 impl Default for TextContentLayout {
@@ -278,6 +285,8 @@ impl Clone for TextContentLayout {
             paragraph_builders: vec![],
             paragraphs: Rc::clone(&self.paragraphs),
             cached_extrect: Cell::new(self.cached_extrect.get()),
+            warp_frame: self.warp_frame,
+            glyph_clusters: Rc::clone(&self.glyph_clusters),
         }
     }
 }
@@ -294,6 +303,8 @@ impl TextContentLayout {
             paragraph_builders: vec![],
             paragraphs: Rc::new(Vec::new()),
             cached_extrect: Cell::new(None),
+            warp_frame: None,
+            glyph_clusters: Rc::new(Vec::new()),
         }
     }
 
@@ -305,12 +316,16 @@ impl TextContentLayout {
         self.paragraph_builders = paragraph_builders;
         self.paragraphs = Rc::new(paragraphs);
         self.cached_extrect.set(None);
+        self.warp_frame = None;
+        self.glyph_clusters = Rc::new(Vec::new());
     }
 
     pub fn clear(&mut self) {
         self.paragraph_builders.clear();
         self.paragraphs = Rc::new(Vec::new());
         self.cached_extrect.set(None);
+        self.warp_frame = None;
+        self.glyph_clusters = Rc::new(Vec::new());
     }
 
     pub fn needs_update(&self) -> bool {
@@ -410,6 +425,7 @@ fn paragraph_intersects<'a>(
 pub fn build_paragraphs_from_paragraph_builders(
     paragraph_builders: &mut [ParagraphBuilderGroup],
     width: f32,
+    unwrapped: bool,
 ) -> Vec<Vec<skia::textlayout::Paragraph>> {
     let paragraphs = paragraph_builders
         .iter_mut()
@@ -418,14 +434,22 @@ pub fn build_paragraphs_from_paragraph_builders(
                 .iter_mut()
                 .map(|builder| {
                     let mut paragraph = builder.build();
-                    // For auto-width, always layout with infinite width first to get intrinsic width
-                    paragraph.layout(width);
+                    layout_paragraph(&mut paragraph, width, unwrapped);
                     paragraph
                 })
                 .collect()
         })
         .collect();
     paragraphs
+}
+
+/// Lays out `paragraph` at `width`. With `unwrapped`, a paragraph wider
+/// than `width` stays on one line and overflows it.
+pub fn layout_paragraph(paragraph: &mut skia::textlayout::Paragraph, width: f32, unwrapped: bool) {
+    paragraph.layout(width);
+    if unwrapped && paragraph.max_intrinsic_width() > width {
+        paragraph.layout(paragraph.max_intrinsic_width().ceil() + 1.0);
+    }
 }
 
 /// Calculate the normalized line height from paragraph builders
@@ -468,6 +492,11 @@ pub struct TextContent {
     /// to the whole box, so a new size must rebuild them.
     layout_paint_size: Option<(f32, f32)>,
     trailing_space_anchors: RefCell<Option<TrailingSpaceAnchors>>,
+    /// Maps the flat layout onto a curve or another shape when set.
+    warp: Option<TextWarp>,
+    /// Bumped when the warp changes other than by a move.
+    warp_version: u64,
+    bent_glyphs: RefCell<BentGlyphs>,
 }
 
 /// Which paragraphs get a trailing space anchor, for one content version and width.
@@ -503,6 +532,9 @@ impl TextContent {
             layout_paint_origin: None,
             layout_paint_size: None,
             trailing_space_anchors: RefCell::new(None),
+            warp: None,
+            warp_version: 0,
+            bent_glyphs: RefCell::new(BentGlyphs::default()),
         }
     }
 
@@ -522,11 +554,24 @@ impl TextContent {
             layout_paint_origin: None,
             layout_paint_size: None,
             trailing_space_anchors: RefCell::new(None),
+            warp: self.warp.clone(),
+            warp_version: self.warp_version,
+            bent_glyphs: RefCell::new(BentGlyphs::default()),
         }
     }
 
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// Box that fill and stroke shaders cover for a text in `rect`. Text on
+    /// a curve is laid out flat at the curve's length, so its shaders span
+    /// that length and bend with the glyphs.
+    pub fn paint_rect(&self, rect: Rect) -> Rect {
+        match self.warp.as_ref().and_then(TextWarp::layout_width) {
+            Some(width) => Rect::from_xywh(rect.left(), rect.top(), width, rect.height()),
+            None => rect,
+        }
     }
 
     /// Anchor used when painting from the layout cache. Absolute image/gradient
@@ -841,6 +886,100 @@ impl TextContent {
         Some(rect)
     }
 
+    /// Top of the first laid-out paragraph, vertical alignment included.
+    fn paragraphs_top(&self, selrect: &Rect, valign: VerticalAlign) -> f32 {
+        let total_height: f32 = self
+            .layout
+            .paragraphs
+            .iter()
+            .filter_map(|group| group.first())
+            .map(|p| p.height())
+            .sum();
+        selrect.y() + vertical_align_offset(selrect.height(), total_height, valign)
+    }
+
+    /// The warp framed for the cached layout in `selrect`, with its anchor.
+    fn framed_warp(
+        &self,
+        selrect: &Rect,
+        valign: VerticalAlign,
+    ) -> Option<(Cow<'_, TextWarp>, Point)> {
+        let warp = self.warp.as_ref()?;
+        let frame = self.layout.warp_frame?.at(Point::new(
+            selrect.x(),
+            self.paragraphs_top(selrect, valign),
+        ));
+        Some((warp.framed(frame.flat_box), frame.anchor))
+    }
+
+    /// Warp, anchor and selrect origin of a warped text laid out for `shape`.
+    fn warp_frame(&self, shape: &Shape) -> Option<(Cow<'_, TextWarp>, Point, Point)> {
+        let selrect = shape.selrect();
+        let (warp, anchor) = self.framed_warp(&selrect, shape.vertical_align())?;
+        Some((warp, anchor, Point::new(selrect.x(), selrect.y())))
+    }
+
+    /// Outline of a flat shape-local `rect` (vertical alignment included)
+    /// once bent, shape-local. `None` when the text is not warped.
+    pub fn bend_local_rect(&self, shape: &Shape, rect: Rect) -> Option<skia::Path> {
+        let (warp, anchor, origin) = self.warp_frame(shape)?;
+        let flat = skia::Path::rect(
+            rect.with_offset((origin.x - anchor.x, origin.y - anchor.y)),
+            None,
+        );
+        Some(
+            warp.warp_path(&flat, DEFAULT_TOLERANCE)
+                .with_offset((-origin.x, -origin.y)),
+        )
+    }
+
+    /// A flat shape-local point once bent, shape-local.
+    pub fn bend_local_point(&self, shape: &Shape, point: Point) -> Point {
+        match self.warp_frame(shape) {
+            Some((warp, anchor, origin)) => warp.map_point(point + origin - anchor) - origin,
+            None => point,
+        }
+    }
+
+    /// Caret position under an editor point. Warped text takes selrect-local
+    /// points on the bent glyphs; flat text takes the editor's own convention
+    /// (see [`Self::get_caret_position_from_shape_coords`]).
+    pub fn get_caret_position_from_editor_coords(
+        &self,
+        shape: &Shape,
+        point: &Point,
+    ) -> Option<TextPositionWithAffinity> {
+        let Some((warp, anchor, origin)) = self.warp_frame(shape) else {
+            return self.get_caret_position_from_shape_coords(point);
+        };
+        let flat = warp.invert_point(*point + origin)? + anchor;
+        let top = self.paragraphs_top(&shape.selrect(), shape.vertical_align());
+        self.get_caret_position_from_shape_coords(&Point::new(flat.x - origin.x, flat.y - top))
+    }
+
+    /// Bounds of the glyphs as they are painted through the warp.
+    fn warped_glyphs_rect(&self) -> Option<Rect> {
+        warped_clusters_bounds(
+            &self.layout.glyph_clusters,
+            &self.layout.warp_frame?,
+            self.warp.as_ref()?,
+        )
+    }
+
+    fn warped_rect(&self, shape: &Shape, selrect: &Rect) -> Rect {
+        let layout_matches_container = self
+            .layout_width
+            .is_some_and(|w| w.ceil() == self.get_width(selrect.width()).ceil());
+        if !self.layout.paragraphs.is_empty() && layout_matches_container {
+            self.warped_glyphs_rect()
+        } else {
+            let mut text_content = self.clone();
+            text_content.update_layout(shape.selrect);
+            text_content.warped_glyphs_rect()
+        }
+        .unwrap_or(*selrect)
+    }
+
     /// Union of the list bullets, which hang outside the text box.
     fn list_markers_rect(&self, selrect: &Rect, valign: VerticalAlign) -> Option<Rect> {
         let paragraphs = &self.layout.paragraphs;
@@ -923,7 +1062,10 @@ impl TextContent {
         let sy = selrect.y();
 
         // Try the cache first: if dimensions and valign match, just apply position offset.
-        let text_rect = if let Some(cached) = self.layout.cached_extrect.get() {
+        // Warped bounds depend on the curve too, so they skip the cache.
+        let text_rect = if self.warp.is_some() {
+            self.warped_rect(shape, &selrect)
+        } else if let Some(cached) = self.layout.cached_extrect.get() {
             if (cached.selrect_width - sw).abs() < 0.1
                 && (cached.selrect_height - sh).abs() < 0.1
                 && cached.valign == valign as u8
@@ -994,6 +1136,42 @@ impl TextContent {
         self.bounds = Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y);
     }
 
+    /// Moves the warp by `transform`, in the text's unrotated selrect space.
+    pub fn transform_warp(&mut self, transform: &Matrix) {
+        let Some(warp) = &mut self.warp else {
+            return;
+        };
+        warp.transform(transform);
+        if crate::math::is_move_only_matrix(transform) {
+            self.bent_glyphs.get_mut().translate(skia::Vector::new(
+                transform.translate_x(),
+                transform.translate_y(),
+            ));
+        } else {
+            self.warp_version = self.warp_version.wrapping_add(1);
+        }
+    }
+
+    /// Bent glyph outlines kept between paints.
+    pub fn bent_glyphs(&self) -> std::cell::RefMut<'_, BentGlyphs> {
+        self.bent_glyphs.borrow_mut()
+    }
+
+    /// Changes when the painted geometry of a warped text changes.
+    pub fn warp_cache_version(&self) -> u64 {
+        self.content_version ^ self.warp_version.rotate_left(32)
+    }
+
+    pub fn warp(&self) -> Option<&TextWarp> {
+        self.warp.as_ref()
+    }
+
+    pub fn set_warp(&mut self, warp: Option<TextWarp>) {
+        self.warp = warp;
+        self.warp_version = self.warp_version.wrapping_add(1);
+        self.content_version = self.content_version.wrapping_add(1);
+    }
+
     pub fn get_caret_position_from_shape_coords(
         &self,
         point: &Point,
@@ -1056,16 +1234,6 @@ impl TextContent {
         }
 
         None
-    }
-
-    pub fn get_caret_position_from_screen_coords(
-        &self,
-        point: &Point,
-        view_matrix: &Matrix,
-        shape_matrix: &Matrix,
-    ) -> Option<TextPositionWithAffinity> {
-        let shape_rel_point = Shape::get_relative_point(point, view_matrix, shape_matrix)?;
-        self.get_caret_position_from_shape_coords(&shape_rel_point)
     }
 
     /// Builds the ParagraphBuilders necessary to render
@@ -1149,6 +1317,7 @@ impl TextContent {
         let fonts = get_font_collection();
         let fallback_fonts = get_fallback_fonts();
         let anchors = self.trailing_space_anchors();
+        let paint_rect = self.paint_rect(self.bounds());
         let mut paragraph_group = Vec::new();
 
         for (index, paragraph) in self.paragraphs().iter().enumerate() {
@@ -1171,7 +1340,7 @@ impl TextContent {
                     || {
                         if let Some((layer, image_fill)) = opaque_image_layer {
                             let mut style = span.to_style(
-                                &self.bounds(),
+                                &paint_rect,
                                 fallback_fonts,
                                 false,
                                 paragraph.line_height(),
@@ -1195,7 +1364,7 @@ impl TextContent {
                             );
                             if skip_span {
                                 let mut style = span.to_style(
-                                    &self.bounds(),
+                                    &paint_rect,
                                     fallback_fonts,
                                     false,
                                     paragraph.line_height(),
@@ -1208,7 +1377,7 @@ impl TextContent {
                                 let remove_alpha = opaque
                                     || (use_shadow.unwrap_or(false) && !span.is_transparent());
                                 span.to_style_with_paint(
-                                    &self.bounds(),
+                                    &paint_rect,
                                     fallback_fonts,
                                     remove_alpha,
                                     paragraph.line_height(),
@@ -1219,7 +1388,7 @@ impl TextContent {
                             let remove_alpha =
                                 opaque || (use_shadow.unwrap_or(false) && !span.is_transparent());
                             span.to_style_with_paint(
-                                &self.bounds(),
+                                &paint_rect,
                                 fallback_fonts,
                                 remove_alpha,
                                 paragraph.line_height(),
@@ -1320,7 +1489,7 @@ impl TextContent {
             calculate_normalized_line_height(&mut measure_builders, f32::MAX);
 
         let measure_paragraphs =
-            build_paragraphs_from_paragraph_builders(&mut measure_builders, f32::MAX);
+            build_paragraphs_from_paragraph_builders(&mut measure_builders, f32::MAX, false);
 
         let content_width = measure_paragraphs
             .iter()
@@ -1335,7 +1504,7 @@ impl TextContent {
         let line_width = self.auto_width_line_width(content_width, self.bounds.width());
         let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
         let paragraphs =
-            build_paragraphs_from_paragraph_builders(&mut paragraph_builders, line_width);
+            build_paragraphs_from_paragraph_builders(&mut paragraph_builders, line_width, false);
         let height = paragraphs
             .iter()
             .flatten()
@@ -1362,7 +1531,11 @@ impl TextContent {
         let normalized_line_height =
             calculate_normalized_line_height(&mut paragraph_builders, width);
 
-        let paragraphs = build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+        let paragraphs = build_paragraphs_from_paragraph_builders(
+            &mut paragraph_builders,
+            width,
+            self.keeps_lines_unwrapped(),
+        );
         let height = paragraphs
             .iter()
             .flatten()
@@ -1386,7 +1559,11 @@ impl TextContent {
         let normalized_line_height =
             calculate_normalized_line_height(&mut paragraph_builders, width);
 
-        let paragraphs = build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+        let paragraphs = build_paragraphs_from_paragraph_builders(
+            &mut paragraph_builders,
+            width,
+            self.keeps_lines_unwrapped(),
+        );
         let paragraph_height = paragraphs
             .iter()
             .flatten()
@@ -1403,7 +1580,19 @@ impl TextContent {
         TextContentLayoutResult(paragraph_builders, paragraphs, size)
     }
 
+    /// Whether a paragraph wider than the layout stays on one line: text on
+    /// a curve runs along it and hides past an open end.
+    pub fn keeps_lines_unwrapped(&self) -> bool {
+        self.warp
+            .as_ref()
+            .and_then(TextWarp::layout_width)
+            .is_some()
+    }
+
     pub fn get_width(&self, width: f32) -> f32 {
+        if let Some(layout_width) = self.warp.as_ref().and_then(TextWarp::layout_width) {
+            return layout_width;
+        }
         if self.grow_type() == GrowType::AutoWidth {
             self.auto_width_line_width(self.size.width, width)
         } else {
@@ -1413,7 +1602,11 @@ impl TextContent {
 
     pub fn get_height(&self, width: f32) -> f32 {
         let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
-        let paragraphs = build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+        let paragraphs = build_paragraphs_from_paragraph_builders(
+            &mut paragraph_builders,
+            width,
+            self.keeps_lines_unwrapped(),
+        );
         let paragraph_height = paragraphs
             .iter()
             .flatten()
@@ -1489,7 +1682,17 @@ impl TextContent {
         default_width: f32,
         default_height: f32,
     ) {
-        self.layout.set(result.0, result.1);
+        let mut paragraphs = result.1;
+        let (warp_frame, clusters) = match &self.warp {
+            Some(warp) => (
+                WarpFrame::new(stacked_paragraphs(&mut paragraphs), warp.bends_glyphs()),
+                glyph_clusters(stacked_paragraphs(&mut paragraphs)),
+            ),
+            None => (None, Vec::new()),
+        };
+        self.layout.set(result.0, paragraphs);
+        self.layout.warp_frame = warp_frame;
+        self.layout.glyph_clusters = Rc::new(clusters);
         self.size
             .copy_finite_size(result.2, default_width, default_height);
         // Paragraph paints (incl. absolute image/gradient shaders) were built
@@ -1681,8 +1884,11 @@ impl TextContent {
         } else {
             let width = self.width();
             let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
-            let paragraphs =
-                build_paragraphs_from_paragraph_builders(&mut paragraph_builders, width);
+            let paragraphs = build_paragraphs_from_paragraph_builders(
+                &mut paragraph_builders,
+                width,
+                self.keeps_lines_unwrapped(),
+            );
 
             paragraph_intersects(paragraphs.iter().flatten(), x_pos, y_pos)
         }
@@ -1704,6 +1910,9 @@ impl Default for TextContent {
             layout_paint_origin: None,
             layout_paint_size: None,
             trailing_space_anchors: RefCell::new(None),
+            warp: None,
+            warp_version: 0,
+            bent_glyphs: RefCell::new(BentGlyphs::default()),
         }
     }
 }
@@ -2285,6 +2494,8 @@ pub struct ParagraphLayout {
 pub struct TextLayoutData {
     pub position_data: Vec<PositionData>,
     pub paragraphs: Vec<ParagraphLayout>,
+    /// Flat frame of a warped text.
+    pub warp_frame: Option<WarpFrame>,
 }
 
 fn direction_to_int(direction: TextDirection) -> u32 {
@@ -2292,6 +2503,21 @@ fn direction_to_int(direction: TextDirection) -> u32 {
         TextDirection::RTL => 0,
         TextDirection::LTR => 1,
     }
+}
+
+/// The first paragraph of each group, stacked from the origin.
+fn stacked_paragraphs(
+    groups: &mut [Vec<skia::textlayout::Paragraph>],
+) -> impl Iterator<Item = (&mut skia::textlayout::Paragraph, Point)> {
+    let mut top = 0.0;
+    groups
+        .iter_mut()
+        .filter_map(|group| group.first_mut())
+        .map(move |paragraph| {
+            let origin = Point::new(0.0, top);
+            top += paragraph.height();
+            (paragraph, origin)
+        })
 }
 
 pub fn calculate_text_layout_data(
@@ -2319,7 +2545,11 @@ pub fn calculate_text_layout_data(
         let mut group_paragraphs: Vec<skia::textlayout::Paragraph> = Vec::with_capacity(group_len);
         for (builder_index, paragraph_builder) in paragraph_builder_group.iter_mut().enumerate() {
             let mut skia_paragraph = paragraph_builder.build();
-            skia_paragraph.layout(text_width);
+            layout_paragraph(
+                &mut skia_paragraph,
+                text_width,
+                text_content.keeps_lines_unwrapped(),
+            );
             if builder_index == group_len - 1 {
                 if skia_paragraph.get_line_metrics().is_empty() {
                     paragraph_offset_y = skia_paragraph.ideographic_baseline();
@@ -2344,6 +2574,7 @@ pub fn calculate_text_layout_data(
     let mut y_accum = base_y + vertical_offset;
     // Last list marker of each builder, so an empty item borrows its pass' paint.
     let mut previous_markers: Vec<Option<ListMarker>> = Vec::new();
+    let mut first_in_group: Vec<bool> = Vec::new();
     for (i, group_paragraphs) in built_groups.into_iter().enumerate() {
         // For each paragraph in the group (e.g., fill, stroke, etc.)
         for (builder_index, skia_paragraph) in group_paragraphs.into_iter().enumerate() {
@@ -2369,6 +2600,7 @@ pub fn calculate_text_layout_data(
             if marker.is_some() {
                 previous_markers[builder_index] = marker.clone();
             }
+            first_in_group.push(builder_index == 0);
             paragraph_layouts.push(ParagraphLayout {
                 paragraph: skia_paragraph,
                 x,
@@ -2380,21 +2612,65 @@ pub fn calculate_text_layout_data(
         y_accum += paragraph_heights[i];
     }
 
+    let warp_frame = text_content.warp().and_then(|warp| {
+        let firsts = paragraph_layouts
+            .iter_mut()
+            .zip(&first_in_group)
+            .filter(|(_, first)| **first)
+            .map(|(layout, _)| (&mut layout.paragraph, Point::new(layout.x, layout.y)));
+        WarpFrame::new(firsts, warp.bends_glyphs())
+    });
+
     // Calculate position data from paragraph_layouts
     if !skip_position_data {
+        let warped = warp_frame.and_then(|frame| {
+            text_content
+                .warp()
+                .map(|warp| (warp.framed(frame.flat_box), frame.anchor))
+        });
         for (paragraph_index, para_layout) in paragraph_layouts.iter().enumerate() {
             let current_y = para_layout.y;
             let text_paragraph = text_paragraphs.get(paragraph_index);
             if let Some(text_para) = text_paragraph {
-                let mut span_ranges: Vec<(usize, usize, usize)> = vec![];
+                let mut span_ranges: Vec<(usize, usize, usize, String)> = vec![];
                 let mut cur = 0;
                 for (span_index, span) in text_para.children().iter().enumerate() {
                     let text: String = span.apply_text_transform();
                     let text_len = text.encode_utf16().count();
-                    span_ranges.push((cur, cur + text_len, span_index));
+                    span_ranges.push((cur, cur + text_len, span_index, text));
                     cur += text_len;
                 }
-                for (start, end, span_index) in span_ranges {
+                for (start, end, span_index, text) in span_ranges {
+                    // Warped text gets one entry per grapheme, so each box
+                    // stays on its bent glyph.
+                    if let Some((warp, anchor)) = &warped {
+                        let mut offset = start;
+                        for grapheme in text.graphemes(true) {
+                            let next = offset + grapheme.encode_utf16().count();
+                            for textbox in para_layout.paragraph.get_rects_for_range(
+                                offset..next,
+                                RectHeightStyle::Tight,
+                                RectWidthStyle::Tight,
+                            ) {
+                                let rect = warp
+                                    .bend_rect(textbox.rect.with_offset((x, current_y)), *anchor);
+                                position_data.push(PositionData {
+                                    paragraph: paragraph_index as u32,
+                                    span: span_index as u32,
+                                    start_pos: (offset - start) as u32,
+                                    end_pos: (next - start) as u32,
+                                    x: rect.x(),
+                                    y: rect.y(),
+                                    width: rect.width(),
+                                    height: rect.height(),
+                                    direction: direction_to_int(textbox.direct),
+                                });
+                            }
+                            offset = next;
+                        }
+                        continue;
+                    }
+
                     let rects = para_layout.paragraph.get_rects_for_range(
                         start..end,
                         RectHeightStyle::Tight,
@@ -2440,6 +2716,7 @@ pub fn calculate_text_layout_data(
     TextLayoutData {
         position_data,
         paragraphs: paragraph_layouts,
+        warp_frame,
     }
 }
 
@@ -3397,7 +3674,7 @@ pub(crate) mod tests {
 
     /// Glyphs Skia paints for each paragraph of `builders` laid out at `width`.
     fn painted_glyphs(builders: &mut [ParagraphBuilderGroup], width: f32) -> Vec<usize> {
-        build_paragraphs_from_paragraph_builders(builders, width)
+        build_paragraphs_from_paragraph_builders(builders, width, false)
             .into_iter()
             .flatten()
             .map(|mut paragraph| {

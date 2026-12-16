@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.text :as txt]
+   [app.config :as cf]
    [app.main.data.workspace.texts :as dwt]
    [app.main.features :as features]
    [app.main.refs :as refs]
@@ -27,6 +28,7 @@
    [app.main.ui.workspace.sidebar.options.menus.shadow :refer [shadow-menu*]]
    [app.main.ui.workspace.sidebar.options.menus.stroke :refer [stroke-attrs stroke-menu*]]
    [app.main.ui.workspace.sidebar.options.menus.text :refer [text-menu*]]
+   [app.main.ui.workspace.sidebar.options.menus.text-path :refer [text-path-menu*]]
    [rumext.v2 :as mf]))
 
 (mf/defc options*
@@ -189,6 +191,10 @@
        :libraries libraries
        :file-id file-id
        :typographies typographies}]
+
+     (when (and (or (some? (:text-path shape)) (contains? cf/flags :text-on-path))
+                (features/active-feature? @st/state "render-wasm/v1"))
+       [:> text-path-menu* {:shape shape}])
 
      [:> fill/fill-menu*
       {:ids ids

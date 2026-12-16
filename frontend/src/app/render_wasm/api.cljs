@@ -35,6 +35,7 @@
    [app.common.types.path.impl :as path.impl]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.text :as txt]
+   [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as-alias ev]
@@ -1123,6 +1124,21 @@
   [content]
   (props/set-shape-path-content content))
 
+(defn set-shape-text-path
+  [shape]
+  (props/set-shape-text-path
+   (some-> (:text-path shape)
+           (assoc :content (ctxp/get-local-content shape)))))
+
+(defn preview-text-path
+  "Lay text `shape` on its `:text-path` without committing it, while the
+  curve or the offset is being edited."
+  [shape]
+  (wselect/use-shape (:id shape))
+  (set-shape-text-path shape)
+  (text-api/update-layout-for (:id shape))
+  (request-render "text-path-preview"))
+
 (defn set-shape-svg-raw-content
   [content]
   (props/set-shape-svg-raw-content content))
@@ -1437,6 +1453,23 @@
   [grow-type]
   (when (initialized?)
     (props/set-shape-grow-type grow-type)))
+
+(defn get-text-warp-bounds
+  "Bounds of the bent glyphs of text `id`, relative to its selrect origin
+  and unrotated. `nil` when the text is not warped."
+  [id]
+  (when (initialized?)
+    (wselect/use-shape id)
+    (let [ptr (h/call wasm/internal-module "_get_text_warp_bounds")]
+      (when-not (zero? ptr)
+        (let [offset  (mem/->offset-32 ptr)
+              heapf32 (mem/get-heap-f32)
+              result  {:x (aget heapf32 offset)
+                       :y (aget heapf32 (+ offset 1))
+                       :width (aget heapf32 (+ offset 2))
+                       :height (aget heapf32 (+ offset 3))}]
+          (mem/free)
+          result)))))
 
 (defn get-text-dimensions
   ([id]

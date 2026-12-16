@@ -81,6 +81,7 @@
     :width
     :height
     :content
+    :text-path
     :transform
     :transform-inverse
     :rotation

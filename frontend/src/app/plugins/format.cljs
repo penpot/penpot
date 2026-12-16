@@ -162,6 +162,22 @@
 ;;   hidden?: boolean;
 ;;   color?: Color;
 ;; }
+;; export interface TextPath {
+;;   d: string;
+;;   mode: 'follow' | 'envelope';
+;;   startOffset?: number;
+;;   flip?: boolean;
+;; }
+(defn format-text-path
+  [{:keys [content mode start-offset flip] :as text-path}]
+  (when (some? text-path)
+    (if (= mode :envelope)
+      #js {:d (str content) :mode "envelope"}
+      #js {:d (str content)
+           :mode "follow"
+           :startOffset (d/nilv start-offset 0)
+           :flip (boolean flip)})))
+
 (defn format-shadow
   [{:keys [id style offset-x offset-y blur spread hidden color] :as shadow}]
   (when (some? shadow)

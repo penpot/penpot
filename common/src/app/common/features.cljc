@@ -55,6 +55,7 @@
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
+    "text/path"
     "variants/v1"
     ;; Enabled by a flag on newer versions. Known here so files that a
     ;; newer version has opened keep opening on a shared database.
@@ -104,6 +105,7 @@
 ;; without migration applied)
 (def no-migration-features
   (-> #{"layout/grid"
+        "text/path"
         "design-tokens/v1"
         "fdata/shape-data-type"
         "fdata/path-data"
@@ -135,6 +137,7 @@
     :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"
     :feature-variants "variants/v1"
+    :text-on-path "text/path"
     :feature-token-input "tokens/numeric-input"
     nil))
 

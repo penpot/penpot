@@ -29,6 +29,7 @@ mod svgraw;
 mod text;
 pub mod text_paths;
 mod text_presentation;
+mod text_warp;
 mod transform;
 
 pub use blend::*;
@@ -50,6 +51,7 @@ pub use strokes::*;
 pub use svg_attrs::*;
 pub use svgraw::*;
 pub use text::*;
+pub use text_warp::*;
 pub use transform::*;
 
 use crate::math::{self, Bounds, Matrix, Point};
@@ -1579,10 +1581,18 @@ impl Shape {
         }
     }
 
+    pub fn set_text_warp(&mut self, warp: Option<TextWarp>) {
+        if let Type::Text(text) = &mut self.shape_type {
+            text.set_warp(warp);
+            self.invalidate_extrect();
+        }
+    }
+
     pub fn clear_text(&mut self) {
         self.invalidate_extrect();
         if let Type::Text(old_text_content) = &self.shape_type {
-            let new_text_content = TextContent::new(self.selrect, old_text_content.grow_type());
+            let mut new_text_content = TextContent::new(self.selrect, old_text_content.grow_type());
+            new_text_content.set_warp(old_text_content.warp().cloned());
             self.shape_type = Type::Text(new_text_content);
             self.sync_text_fill_width();
         }
@@ -1738,6 +1748,7 @@ impl Shape {
     }
 
     pub fn apply_transform(&mut self, transform: &Matrix) {
+        let old_centered = self.centered_transform();
         self.transform_selrect(transform);
 
         // Outsets (strokes, shadows, blur, children) are translation-invariant,
@@ -1765,8 +1776,20 @@ impl Shape {
             if let Some(path) = shape_type.path_mut() {
                 path.transform(transform);
             }
-        } else if let Type::Text(text) = &mut self.shape_type {
-            text.transform(transform);
+        } else if let Type::Text(_) = &self.shape_type {
+            // The warp lives in the unrotated selrect space: it moves by
+            // the change seen from inside the shape, not by `transform`.
+            let local = self.centered_transform().invert().map(|mut local| {
+                local.pre_concat(transform);
+                local.pre_concat(&old_centered);
+                local
+            });
+            if let Type::Text(text) = &mut self.shape_type {
+                text.transform(transform);
+                if let Some(local) = local {
+                    text.transform_warp(&local);
+                }
+            }
         } else if let Type::SVGRaw(_) = &mut self.shape_type {
             self.svg_transform = Some(*transform);
         }

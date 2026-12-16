@@ -28,7 +28,8 @@
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
    [app.common.render-wasm.api.upload :as upload]
-   [app.common.render-wasm.svg-derived :as svg-derived]))
+   [app.common.render-wasm.svg-derived :as svg-derived]
+   [app.common.types.text-path :as ctxp]))
 
 (defn- displayed-grids?
   "True when `shape` is a board with at least one displayed grid. The upload
@@ -39,14 +40,15 @@
 
 (defn needs-shape-tail?
   "True when `shape` needs the per-shape svg-attrs/path/grids tail after a
-  structural upload: svg-attrs present, `:path`/`:bool` with content, or a
-  board with displayed grids."
+  structural upload: svg-attrs present, `:path`/`:bool` with content, a
+  board with displayed grids, or text on a curve."
   [shape]
   (let [type (:type shape)]
     (or (some? (:svg-attrs shape))
         (and (contains? #{:path :bool} type)
              (some? (:content shape)))
-        (displayed-grids? shape))))
+        (displayed-grids? shape)
+        (ctxp/has-text-path? shape))))
 
 (defn- write-shape-tail!
   "Per-shape svg-attrs/path/grids tail after a structural upload."
@@ -56,7 +58,11 @@
 
   (let [type (:type shape)]
     (when (and (contains? #{:path :bool} type) (some? (:content shape)))
-      (props/set-shape-path-content (:content shape))))
+      (props/set-shape-path-content (:content shape)))
+
+    (when (ctxp/has-text-path? shape)
+      (props/set-shape-text-path (assoc (:text-path shape)
+                                        :content (ctxp/get-local-content shape)))))
 
   (when (displayed-grids? shape)
     (props/set-shape-grids (:grids shape))))

@@ -1,4 +1,4 @@
-use super::{filters, RenderState, Shape, SurfaceId, DEFAULT_EMOJI_FONT};
+use super::{filters, text_warp, RenderState, Shape, SurfaceId, DEFAULT_EMOJI_FONT};
 use crate::{
     error::Result,
     math::{Point, Rect},
@@ -24,6 +24,7 @@ pub fn stroke_paragraph_builder_group_from_text(
     bounds: &Rect,
     use_shadow: Option<bool>,
 ) -> (Vec<ParagraphBuilderGroup>, Option<f32>) {
+    let bounds = &text_content.paint_rect(*bounds);
     let fallback_fonts = get_fallback_fonts();
     let fonts = get_font_collection();
     let mut paragraph_group = Vec::new();
@@ -336,6 +337,10 @@ pub fn try_paint_from_layout_cache(
     layout_cache_rotation_only: bool,
 ) -> Result<bool> {
     let text_content = shape.get_text_content();
+    // The cache paints immutable paragraphs; warped glyphs need a fresh layout.
+    if text_content.warp().is_some() {
+        return Ok(false);
+    }
     let cache_usable = if layout_cache_rotation_only {
         text_content.layout_cache_versions_match()
     } else {
@@ -369,6 +374,7 @@ fn overview_stand_in(shape: &Shape, scale: f32) -> Option<&TextContent> {
         return None;
     };
     if shape.has_visible_strokes()
+        || content.warp().is_some()
         || shape.blur.is_some()
         || content.glyphs_visible_at_scale(scale)
         || !content.has_usable_paint_layout(shape)
@@ -623,6 +629,20 @@ fn paint_text_with_emoji_overlay(
     let mut layout_info =
         calculate_text_layout_data(shape, text_content, paragraph_builder_groups, true);
 
+    if let Some(warp) = text_content.warp() {
+        if let Some(frame) = layout_info.warp_frame {
+            text_warp::paint_warped_layout(
+                canvas,
+                &mut layout_info.paragraphs,
+                &frame,
+                warp,
+                &mut text_content.bent_glyphs(),
+                text_content.warp_cache_version(),
+            );
+        }
+        return;
+    }
+
     for para in &mut layout_info.paragraphs {
         para.paragraph.paint(canvas, (para.x, para.y));
 
@@ -872,6 +892,10 @@ pub fn render_emoji_overlay(
     blur: Option<&ImageFilter>,
 ) {
     let text_content = shape.get_text_content();
+    // Warped text draws its emoji glyphs in the main pass.
+    if text_content.warp().is_some() {
+        return;
+    }
     let mut emoji_layout = calculate_text_layout_data(shape, text_content, emoji_builders, true);
 
     if !emoji_layout

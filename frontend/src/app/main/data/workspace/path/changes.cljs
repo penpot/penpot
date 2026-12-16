@@ -8,9 +8,12 @@
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.types.path :as path]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.shapes :as dwsh]
+   [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -42,6 +45,17 @@
               (= old-content edit-content)
               (= (path/close-loops old-content) new-content))
           (rx/empty)
+
+          ;; The curve of a text on path: an empty curve keeps the old one.
+          (ctxp/has-text-path? shape)
+          (if (empty? new-content)
+            (rx/empty)
+            (let [undo-id (js/Symbol)]
+              (rx/of (dwu/start-undo-transaction undo-id)
+                     (dwsh/update-shapes [id] #(ctxp/set-content % new-content)
+                                         {:reg-objects? true})
+                     (dwwt/fit-text-path-box id)
+                     (dwu/commit-undo-transaction undo-id))))
 
           (empty? new-content)
           (let [changes (-> (pcb/empty-changes it page-id)

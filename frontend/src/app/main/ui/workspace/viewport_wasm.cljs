@@ -14,8 +14,10 @@
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.color :as clr]
    [app.common.types.component :as ctk]
+   [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
    [app.main.data.workspace :as dw]
@@ -52,6 +54,7 @@
    [app.main.ui.workspace.viewport.selection :as selection]
    [app.main.ui.workspace.viewport.snap-distances :as snap-distances]
    [app.main.ui.workspace.viewport.snap-points :as snap-points]
+   [app.main.ui.workspace.viewport.text-paths :as text-paths]
    [app.main.ui.workspace.viewport.top-bar :refer [edition-bars*
                                                    view-only-bar*]]
    [app.main.ui.workspace.viewport.utils :as utils]
@@ -175,7 +178,8 @@
                 vbox
                 vport
                 zoom
-                edition]}
+                edition
+                visible-text-paths]}
         (mf/deref refs/workspace-local)
 
         {:keys [options-mode
@@ -312,6 +316,10 @@
 
         edit-path-state   edit-state
         path-editing?     editing?
+        edited-text-path  (when path-editing?
+                            (let [shape (get base-objects edition)]
+                              (when (ctxp/has-text-path? shape) shape)))
+        content-modifiers (:content-modifiers edit-state)
         path-drawing?     drawing?
         path-bar-state    bar-state
         path-bar-shape    bar-shape
@@ -671,8 +679,10 @@
     (hooks/setup-shortcuts path-editing? path-drawing? text-editing? grid-editing?)
     (hooks/setup-active-frames base-objects hover-ids selected active-frames zoom transform vbox)
 
-    (with-wasm-effect [path-editing? edition @initialized?]
-      (when (and path-editing? edition @initialized?)
+    ;; A text on path stays visible while its curve is edited: the
+    ;; text follows the curve live instead of being hidden.
+    (with-wasm-effect [path-editing? edition @initialized? (some? edited-text-path)]
+      (when (and path-editing? edition @initialized? (nil? edited-text-path))
         (wselect/use-shape edition)
         (wasm.api/set-shape-hidden true)
         (wasm.api/request-render "start-path-edition")
@@ -681,6 +691,15 @@
             (wselect/use-shape edition)
             (wasm.api/set-shape-hidden false)
             (wasm.api/request-render "stop-path-edition")))))
+
+    (with-wasm-effect [edited-text-path drawing-obj content-modifiers @initialized?]
+      (when (and (some? edited-text-path) @initialized?)
+        (let [content (cond-> (:content drawing-obj)
+                        (some? content-modifiers)
+                        (path/apply-content-modifiers content-modifiers))]
+          (when (seq content)
+            (wasm.api/preview-text-path
+             (assoc-in edited-text-path [:text-path :content] content))))))
 
     [:div {:class (dm/str @cursor " " (stl/css :viewport)) :style #js {"--zoom" zoom} :data-testid "viewport"}
 
@@ -907,6 +926,12 @@
            :on-frame-enter on-frame-enter
            :on-frame-leave on-frame-leave
            :on-frame-select on-frame-select}])
+
+       (when (seq visible-text-paths)
+         [:> text-paths/text-path-guides*
+          {:ids visible-text-paths
+           :objects objects-modified
+           :zoom zoom}])
 
        (when (and ^boolean show-draw-area?
                   ^boolean (cts/shape? drawing-obj))

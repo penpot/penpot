@@ -52,6 +52,7 @@
    :content                 {:path :geometry-group
                              :text :content-group}
    :position-data           :content-group
+   :text-path               :geometry-group
    :hidden                  :visibility-group
    :blocked                 :modifiable-group
    :grow-type               :text-font-group

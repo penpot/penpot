@@ -100,6 +100,7 @@
         (d/update-when :x d/safe+ dx)
         (d/update-when :y d/safe+ dy)
         (d/update-when :position-data move-position-data mvec)
+        (d/update-in-when [:text-path :content] path/move-content mvec)
         (cond-> (or (= :bool type) (= :path type))
           (update :content path/move-content mvec)))))
 
@@ -323,7 +324,9 @@
         selrect (gco/transform-selrect (dm/get-prop shape :selrect) transform-mtx)
 
         shape   (if (= type :text)
-                  (update shape :position-data transform-position-data transform-mtx)
+                  (-> shape
+                      (update :position-data transform-position-data transform-mtx)
+                      (d/update-in-when [:text-path :content] path/transform-content transform-mtx))
                   shape)
         shape   (if (or (= type :path) (= type :bool))
                   (update shape :content path/transform-content transform-mtx)
@@ -363,6 +366,8 @@
         rotation (mod (+ (d/nilv (:rotation shape) 0)
                          (d/nilv (dm/get-in shape [:modifiers :rotation]) 0))
                       360)
+
+        shape    (d/update-in-when shape [:text-path :content] path/transform-content transform-mtx)
 
         shape    (if (or (= type :path) (= type :bool))
                    (update shape :content path/transform-content transform-mtx)

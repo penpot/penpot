@@ -2,8 +2,8 @@ use super::fixtures::*;
 
 use crate::shapes::{
     radius_to_sigma, AlignContent, AlignItems, BlendMode, Blur, BlurType, Fill, FlexDirection,
-    ImageFill, ImageFillTransform, JustifyContent, JustifyItems, ListStyleType, Shadow,
-    ShadowStyle, SolidColor, StrokeCap, StrokeKind, WrapType,
+    ImageFill, ImageFillTransform, JustifyContent, JustifyItems, ListStyleType, Path, Segment,
+    Shadow, ShadowStyle, SolidColor, StrokeCap, StrokeKind, TextWarp, WrapType,
 };
 use crate::state::ShapesPool;
 use crate::uuid::Uuid;
@@ -2773,6 +2773,58 @@ fn exports_solid_text_with_font_face() {
         "fixed text should export at selrect size: {svg}"
     );
     insta::assert_snapshot!(svg);
+}
+
+fn add_warped_text(pool: &mut ShapesPool, id: Uuid, warp: TextWarp) {
+    add_solid_text(
+        pool,
+        id,
+        (0.0, 0.0, 200.0, 240.0),
+        "HOLA",
+        40.0,
+        skia::Color::from_rgb(0xE1, 0x7F, 0xDA),
+    );
+    pool.get_mut(&id).unwrap().set_text_warp(Some(warp));
+}
+
+#[test]
+fn exports_text_on_a_curve_as_turned_glyphs() {
+    let mut pool = ShapesPool::new();
+    let id = uid(1);
+    let line = Path::new(vec![
+        Segment::MoveTo((100.0, 0.0)),
+        Segment::LineTo((100.0, 240.0)),
+    ]);
+    add_warped_text(&mut pool, id, TextWarp::new_path(line, 0.0, false));
+
+    let svg = render(&pool, id);
+    assert!(
+        svg.matches("<text").count() >= 4,
+        "each glyph on the curve must keep its own transform: {svg}"
+    );
+}
+
+#[test]
+fn exports_text_in_an_envelope_as_bent_outlines() {
+    let mut pool = ShapesPool::new();
+    let id = uid(1);
+    let edges = Path::new(vec![
+        Segment::MoveTo((0.0, 0.0)),
+        Segment::CurveTo(((60.0, -60.0), (140.0, -60.0), (200.0, 0.0))),
+        Segment::MoveTo((0.0, 240.0)),
+        Segment::LineTo((200.0, 240.0)),
+    ]);
+    add_warped_text(&mut pool, id, TextWarp::new_envelope(edges).unwrap());
+
+    let svg = render(&pool, id);
+    assert!(
+        !svg.contains("<text"),
+        "bent glyphs must not export as text: {svg}"
+    );
+    assert!(
+        svg.contains("<path"),
+        "bent glyphs must export as outlines: {svg}"
+    );
 }
 
 /// Center text stroke: stroked `<text>` (SkSVGDevice keeps stroke style).
