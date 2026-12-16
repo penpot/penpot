@@ -21,6 +21,12 @@ test("User is redirected to the login page when logged out", async ({
   await expect(loginPage.initialHeading).toBeVisible();
 });
 
+test("The Penpot logo shows its name in a tooltip", async ({ page }) => {
+  await page.getByRole("link", { name: "Penpot" }).hover();
+
+  await expect(page.getByRole("tooltip")).toHaveText("Penpot");
+});
+
 test.describe("Login form", () => {
   test("User navigates to register by clicking the create account link", async ({
     page,
