@@ -22,6 +22,7 @@
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.workspace.sidebar.layer-name :refer [layer-name*]]
    [app.util.dom :as dom]
@@ -183,26 +184,32 @@
                        :is-parent has-shapes?
                        :selected hidden?
                        :selected blocked?)}
-         [:button {:class (stl/css-case
-                           :toggle-element true
-                           :selected hidden?)
-                   :title (if hidden?
-                            (tr "workspace.shape.menu.show")
-                            (tr "workspace.shape.menu.hide"))
-                   :on-click on-toggle-visibility}
-          [:> icon* {:icon-id (if ^boolean hidden? i/hide i/shown)
-                     :size "s"
-                     :class (stl/css :element-action-icon)}]]
-         [:button {:class (stl/css-case
-                           :block-element true
-                           :selected blocked?)
-                   :title (if (:blocked item)
-                            (tr "workspace.shape.menu.unlock")
-                            (tr "workspace.shape.menu.lock"))
-                   :on-click on-toggle-blocking}
-          [:> icon* {:icon-id (if ^boolean blocked? i/lock i/unlock)
-                     :size "s"
-                     :class (stl/css :element-action-icon)}]]])]
+         (let [label (if hidden?
+                       (tr "workspace.shape.menu.show")
+                       (tr "workspace.shape.menu.hide"))]
+           [:> tooltip* {:content label
+                         :class (stl/css :element-action-tooltip)}
+            [:button {:class (stl/css-case
+                              :toggle-element true
+                              :selected hidden?)
+                      :aria-label label
+                      :on-click on-toggle-visibility}
+             [:> icon* {:icon-id (if ^boolean hidden? i/hide i/shown)
+                        :size "s"
+                        :class (stl/css :element-action-icon)}]]])
+         (let [label (if (:blocked item)
+                       (tr "workspace.shape.menu.unlock")
+                       (tr "workspace.shape.menu.lock"))]
+           [:> tooltip* {:content label
+                         :class (stl/css :element-action-tooltip)}
+            [:button {:class (stl/css-case
+                              :block-element true
+                              :selected blocked?)
+                      :aria-label label
+                      :on-click on-toggle-blocking}
+             [:> icon* {:icon-id (if ^boolean blocked? i/lock i/unlock)
+                        :size "s"
+                        :class (stl/css :element-action-icon)}]]])])]
 
      children]))
 
