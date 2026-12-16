@@ -16,7 +16,6 @@
    [app.main.ui.auth.register :refer [register-page* register-success-page* register-validate-page* terms-service-privacy-policy*]]
    [app.main.ui.ds.foundations.assets.raw-svg :refer [raw-svg*] :as raw-svg]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
-   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [rumext.v2 :as mf]))
@@ -47,15 +46,10 @@
     [:main {:class (stl/css-case
                     :auth-section true
                     :register is-register)}
-     ;; The tooltip wraps the heading (a div cannot go inside the h1), so
-     ;; it takes the position of the logo.
-     [:> tooltip* {:content "Penpot"
-                   :placement "bottom"
-                   :class (stl/css :logo-tooltip)}
-      [:> heading* {:level 1 :typography "title-large" :class (stl/css :logo-container)}
-       [:a {:href "/" :aria-label "Penpot" :class (stl/css :logo-btn)}
-        [:> raw-svg* {:id raw-svg/penpot-logo
-                      :class (stl/css :logo)}]]]]
+     [:> heading* {:level 1 :typography "title-large" :class (stl/css :logo-container)}
+      [:a {:href "/" :aria-label "Penpot" :class (stl/css :logo-btn)}
+       [:> raw-svg* {:id raw-svg/penpot-logo
+                     :class (stl/css :logo)}]]]
      [:div {:class (stl/css :login-illustration)}
       [:img {:src "images/registration-illustration.png"}]]
 
