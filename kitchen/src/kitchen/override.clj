@@ -293,15 +293,56 @@
         (z/insert-right* (n/newlines 2))
         (z/root-string))))
 
+(defn- get-params-count
+  "Returns how many arguments the vector at `zloc` names, or nil when it
+  isn't a vector or takes any number of them."
+  [zloc]
+  (when (= :vector (some-> zloc z/tag))
+    (let [params (z/sexpr zloc)]
+      (when-not (some #{'&} params)
+        (count params)))))
+
+(defn- get-dispatch-arity
+  "Returns how many arguments the dispatch function of `(defmulti name
+  (fn [...] ...))` in `text` takes; nil when there is no such defmulti
+  or its dispatch isn't a literal `fn` of fixed arity."
+  [text name]
+  (some->> (iterate z/right (z/of-string text))
+           (take-while some?)
+           (filter #(and (= 'defmulti (get-head %))
+                         (= (symbol name) (some-> % z/down z/right z/sexpr))))
+           (first)
+           (z/down) (z/right) (z/right)
+           ((fn [dispatch]
+              (when (= 'fn (get-head dispatch))
+                (-> dispatch z/down z/right get-params-count))))))
+
+(defn- check-appended-form
+  "Throws when `form`, a `(defmethod name dispatch-value [...] ...)` to
+  append to `text`, takes a number of arguments other than its core
+  defmulti dispatches on: core changed the multimethod Kitchen adds to."
+  [text form]
+  (let [zloc (z/of-string form)]
+    (when (= 'defmethod (get-head zloc))
+      (let [name   (-> zloc z/down z/right z/sexpr str)
+            method (-> zloc z/down z/right z/right z/right get-params-count)
+            core   (get-dispatch-arity text name)]
+        (when (and method core (not= method core))
+          (throw (ex-info (str "core's " name " dispatches on " core " arguments, but the "
+                               "method Kitchen appends to it takes " method)
+                          {:name name :core core :method method})))))))
+
 (defn extend-definitions
   "Rewrites the source `text` of a core namespace so each `(def name
   ...)` or `(defn name ...)` in `definitions` becomes `name--core`, and
   `name` the value of its `extend` expression, where `%` stands for the
   core value or function. Appends
   the `forms` (source strings) at the end and requires `namespaces`.
-  Throws when a definition is missing: core changed what Kitchen
-  extends."
+  Throws when a definition is missing, or when an appended `defmethod`
+  takes a number of arguments other than its core defmulti dispatches
+  on: core changed what Kitchen extends."
   [text definitions forms namespaces]
+  (run! #(check-appended-form text %) forms)
   (let [text (reduce extend-form text definitions)
         text (if (seq forms)
                (str (str/trimr text) "\n\n" (str/join "\n\n" forms) "\n")

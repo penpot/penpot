@@ -183,6 +183,21 @@
   (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"core has no \(def missing"
                           (override/extend-definitions sets [{:name "missing" :extend "ext/x %"}] [] ["ext"]))))
 
+(def ^:private changes
+  (str "(ns app.common.files.changes)\n"
+       "\n"
+       "(defmulti process-change (fn [_ change _] (:type change)))\n"))
+
+(t/deftest extend-definitions-appends-a-method-that-matches-its-defmulti
+  (let [text (override/extend-definitions changes [] ["(defmethod process-change :default [data change _libraries] data)"] ["ext"])]
+    (t/is (str/includes? text "(defmethod process-change :default [data change _libraries] data)"))))
+
+(t/deftest extend-definitions-throws-when-core-changed-a-defmulti-s-arguments
+  ;; Core's process-change took two arguments, then three
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo
+                          #"core's process-change dispatches on 3 arguments, but the method Kitchen appends to it takes 2"
+                          (override/extend-definitions changes [] ["(defmethod process-change :default [data change] data)"] ["ext"]))))
+
 (t/deftest added-requires-keep-the-indentation-of-the-file
   (let [text (override/extend-definitions (str " (ns a\n"
                                                "   (:require\n"
