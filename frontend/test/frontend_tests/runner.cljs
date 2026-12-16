@@ -82,6 +82,7 @@
    [frontend-tests.fonts-test]
    [frontend-tests.helpers-shapes-test]
    [frontend-tests.helpers.async-test]
+   [frontend-tests.helpers.state :as ths]
    [frontend-tests.logic.bool-move-test]
    [frontend-tests.logic.comp-remove-swap-slots-test]
    [frontend-tests.logic.comp-watcher-test]
@@ -717,6 +718,12 @@
       :else
       (do
         (l/setup! {:app (or (:log-level options) :warn)})
+
+        ;; The thumbnail queue outlives individual tests: a render enqueued by
+        ;; one test can fire during another one, where no DOM exists. Stub the
+        ;; seam for the whole process instead of relying on per-namespace
+        ;; fixtures.
+        (ths/stub-thumbnail-rendering)
 
         (if (:focus options)
           (run-focused-test! (:focus options))

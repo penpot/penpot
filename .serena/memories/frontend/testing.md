@@ -14,6 +14,7 @@ Frontend validation: CLJS + React/Rumext + RxJS/Potok; SCSS modules; shared CLJC
 READ `mem:testing` FIRST — it defines the execution discipline (no piping, tee to file, preferred commands) that applies to all CLJS/JS test runs.
 
 Frontend unit tests live under `frontend/test/frontend_tests/` and use `cljs.test`. They should be deterministic, avoid DOM/UI integration where possible, and mock side effects such as RPC, storage, timers, or network access.
+- The test runner installs a process-wide no-op for `dwth/update-thumbnail` before any test: the thumbnail queue is global and deferred, so a render enqueued by one test can fire in another and reach `window.getComputedStyle`, which the headless runner lacks. Per-namespace `ths/stub-thumbnails` fixtures capture and restore this stub; `clear-thumbnail` stays real because `workspace-thumbnails-test` calls it directly.
 
 ### Async-first stance
 
