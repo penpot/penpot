@@ -28,6 +28,7 @@
    :backend-entries []
    :migrations nil
    :core-prerequisites []
+   :plugin-entry nil
    :plugin-types nil
    :mcp-tools nil
    :overrides [{:target "app.main.ui.viewer.header/header-options"
@@ -293,9 +294,11 @@
 (t/deftest parse-reads-the-plugin-types-and-mcp-tools
   (let [manifest (manifest/parse (str "id: notes-in-plugins\n"
                                       "plugin:\n"
+                                      "  entry: exp.notes-in-plugins.plugin\n"
                                       "  types: plugin/notes.d.ts\n"
                                       "mcp:\n"
                                       "  tools: mcp/tools\n"))]
+    (t/is (= "exp.notes-in-plugins.plugin" (:plugin-entry manifest)))
     (t/is (= "plugin/notes.d.ts" (:plugin-types manifest)))
     (t/is (= "mcp/tools" (:mcp-tools manifest)))))
 
@@ -303,4 +306,8 @@
   (t/is (empty? (manifest/get-problems (assoc valid :plugin-types "plugin/a.d.ts" :mcp-tools "mcp/tools")
                                        "viewer-board-link")))
   (t/is (problems-mention? (assoc valid :plugin-types "plugin/a.ts") "plugin.types must be a .d.ts file"))
-  (t/is (problems-mention? (assoc valid :mcp-tools "tools") "mcp.tools must be a folder in mcp/")))
+  (t/is (problems-mention? (assoc valid :mcp-tools "tools") "mcp.tools must be a folder in mcp/"))
+  (t/is (empty? (manifest/get-problems (assoc valid :plugin-entry "exp.viewer-board-link.plugin")
+                                       "viewer-board-link")))
+  (t/is (problems-mention? (assoc valid :plugin-entry "exp.other.plugin")
+                           "plugin.entry must start with exp.viewer-board-link.")))

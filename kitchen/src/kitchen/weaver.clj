@@ -136,6 +136,52 @@
                     (str "command " command " in " ns-name " must start with " prefix)))))
             backend-entries)))
 
+;; ---- The plugin API
+
+(defn- get-plugin-problems
+  "The plugin entry namespace must exist in the experiment's frontend
+  sources and define `contribution`; the types fragment must exist."
+  [{:keys [plugin-entry plugin-types]} files]
+  (let [path (when plugin-entry
+               (->> (manifest/get-namespace-paths plugin-entry)
+                    (map #(str "frontend/src/" %))
+                    (filter #(contains? files %))
+                    (first)))]
+    (cond-> []
+      (and (some? plugin-entry) (nil? path))
+      (conj (str "the plugin entry namespace " plugin-entry " has no source file in frontend/src"))
+
+      (and (some? path) (not (defines-contribution? (to-text (get files path)))))
+      (conj (str "the plugin entry namespace " plugin-entry " doesn't define contribution"))
+
+      (and (some? plugin-types) (not (contains? files plugin-types)))
+      (conj (str "plugin.types: " plugin-types " is missing")))))
+
+(defn- get-plugins
+  "Returns the files Kitchen extends in the plugin API, rewritten over
+  `files`, or nothing when no experiment in `included` has a plugin
+  entry."
+  [files included]
+  (if (some (comp :plugin-entry :manifest) included)
+    (into {}
+          (map (fn [[path text]] [path (to-bytes text)]))
+          (open-sets/open-plugins (into {}
+                                        (map (fn [path] [path (to-text (get files path))]))
+                                        (keys open-sets/plugin-files))))
+    {}))
+
+(defn- get-plugin-types
+  "Returns `experiments.d.ts` with the types fragments of `included`, or
+  nothing when none has one."
+  [included]
+  (let [fragments (keep (fn [{:keys [id files manifest]}]
+                          (when-let [path (:plugin-types manifest)]
+                            [id (to-text (get files path))]))
+                        included)]
+    (if (seq fragments)
+      {codegen/plugin-types-path (to-bytes (codegen/generate-plugin-types fragments))}
+      {})))
+
 ;; ---- Migrations
 
 (defn- get-migration-files
@@ -447,6 +493,7 @@
                                           (get-translation-problems id files)
                                           (get-entry-problems parsed files)
                                           (get-backend-entry-problems id parsed files)
+                                          (get-plugin-problems parsed files)
                                           (get-migration-problems id parsed files)
                                           (get-data-problems id parsed files)
                                           (get-data-contribution-problems parsed files)
@@ -696,7 +743,8 @@
        codegen/data-path      (to-bytes (codegen/generate-data manifests))
        codegen/feeds-path     (to-bytes (codegen/generate-feeds manifests))
        codegen/fallbacks-path (to-bytes (codegen/generate-fallbacks manifests))
-       codegen/backend-path   (to-bytes (codegen/generate-backend manifests migrations))}
+       codegen/backend-path   (to-bytes (codegen/generate-backend manifests migrations))
+       codegen/plugins-path   (to-bytes (codegen/generate-plugins manifests))}
       (into (map (fn [area]
                    [(codegen/get-registry-path area)
                     (to-bytes (codegen/generate-registry area manifests))]))
@@ -722,11 +770,13 @@
                                             (mapv :id checked)
                                             (into [] (keep :manifest) excluded)
                                             (get-migrations included))
-                             (get-rust-woven core-files included)))]
+                             (get-rust-woven core-files included)
+                             (get-plugin-types included)))]
     {:files    (merge woven
                       (get-opened woven included)
                       (get-fed woven included)
                       (get-rpc woven included)
+                      (get-plugins woven included)
                       (get-runner woven sources))
      :included (mapv :id included)
      :excluded (mapv #(select-keys % [:id :problems]) excluded)

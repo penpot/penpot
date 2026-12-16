@@ -140,6 +140,30 @@
                [path (override/extend-definitions (get core-files path) definitions [] namespaces)]))
         rpc-files))
 
+;; ---- The plugin API
+
+(def plugin-files
+  "Core files Kitchen extends so plugins reach the experiments' APIs on
+  `penpot.experiments` and `shape.experiments`."
+  {"frontend/src/app/plugins/api.cljs"
+   {:namespaces ["app.kitchen.plugins" "app.kitchen.registry.plugins"]
+    :definitions [{:name "create-context"
+                   :extend "app.kitchen.plugins/extend-create-context % app.kitchen.registry.plugins/contributions"}]}
+   "frontend/src/app/plugins/shape.cljs"
+   {:namespaces ["app.kitchen.plugins" "app.kitchen.registry.plugins"]
+    :definitions [{:name "shape-proxy"
+                   :extend "app.kitchen.plugins/extend-shape-proxy % app.kitchen.registry.plugins/contributions"}]}})
+
+(defn open-plugins
+  "Returns the files of `core-files` (path to text) Kitchen extends in
+  the plugin API, rewritten. Throws when core no longer has one of the
+  definitions."
+  [core-files]
+  (into {}
+        (map (fn [[path {:keys [definitions namespaces]}]]
+               [path (override/extend-definitions (get core-files path) definitions [] namespaces)]))
+        plugin-files))
+
 ;; ---- Feeding experiment attributes to the renderer
 
 (def ^:private feed-namespace

@@ -718,6 +718,58 @@
     (t/is (= ["labels"] (:included result)))
     (t/is (str/includes? (text-of result "backend/src/app/rpc.clj") "(app.kitchen.rpc/extend-wrap wrap--core)"))))
 
+;; ---- The plugin API
+
+(defn- with-plugin
+  "An experiment `notes` with a plugin entry namespace and types."
+  []
+  {:id "notes"
+   :files (h/text-files
+           {"experiment.yaml"
+            (str "id: notes\nname: Notes\ndescription: Notes.\n"
+                 "variants:\n  - id: default\n    name: Default\n"
+                 "plugin:\n  entry: exp.notes.plugin\n  types: plugin/notes.d.ts\n")
+            "frontend/src/exp/notes/plugin.cljs"
+            "(ns exp.notes.plugin)\n\n(def contribution\n  {:context (fn [plugin-id] #js {})})\n"
+            "plugin/notes.d.ts"
+            "declare module '@penpot/plugin-types' {\n  interface PenpotExperiments {\n    notes: { list(): string[] };\n  }\n}\n"})})
+
+(t/deftest weave-gives-plugins-the-experiment-apis
+  (let [result (weaver/weave h/core-files [(with-plugin)])]
+    (t/is (= ["notes"] (:included result)))
+    (t/is (str/includes? (text-of result "frontend/src/app/kitchen/registry/plugins.cljs")
+                         "{:experiment :notes\n    :plugin exp.notes.plugin/contribution}"))
+    (t/is (str/includes? (text-of result "frontend/src/app/kitchen/registry/plugins.cljs")
+                         "[exp.notes.plugin]"))
+    (t/is (str/includes? (text-of result "frontend/src/app/plugins/api.cljs")
+                         (str "(app.kitchen.plugins/extend-create-context create-context--core "
+                              "app.kitchen.registry.plugins/contributions)")))
+    (t/is (str/includes? (text-of result "frontend/src/app/plugins/shape.cljs")
+                         (str "(app.kitchen.plugins/extend-shape-proxy shape-proxy--core "
+                              "app.kitchen.registry.plugins/contributions)")))
+    (t/is (str/includes? (text-of result "plugins/libs/plugin-types/experiments.d.ts")
+                         "// ---- notes\n\ndeclare module '@penpot/plugin-types' {"))
+    (t/is (nil? (get-in result [:files "plugin/notes.d.ts"])))))
+
+(t/deftest weave-keeps-the-plugin-api-without-plugin-entries
+  (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
+    (t/is (= (h/to-text (get h/core-files "frontend/src/app/plugins/api.cljs"))
+             (text-of result "frontend/src/app/plugins/api.cljs")))
+    (t/is (str/includes? (text-of result "frontend/src/app/kitchen/registry/plugins.cljs")
+                         "(def contributions\n  [])"))
+    (t/is (nil? (get-in result [:files "plugins/libs/plugin-types/experiments.d.ts"])))))
+
+(t/deftest a-plugin-entry-must-exist-and-define-contribution
+  (let [missing (update (with-plugin) :files dissoc "frontend/src/exp/notes/plugin.cljs")
+        empty   (update (with-plugin) :files merge (h/text-files {"frontend/src/exp/notes/plugin.cljs" "(ns exp.notes.plugin)\n"}))
+        untyped (update (with-plugin) :files dissoc "plugin/notes.d.ts")]
+    (t/is (some #(str/includes? % "the plugin entry namespace exp.notes.plugin has no source file")
+                (problems-of (weaver/weave h/core-files [missing]) "notes")))
+    (t/is (some #(str/includes? % "the plugin entry namespace exp.notes.plugin doesn't define contribution")
+                (problems-of (weaver/weave h/core-files [empty]) "notes")))
+    (t/is (some #(str/includes? % "plugin.types: plugin/notes.d.ts is missing")
+                (problems-of (weaver/weave h/core-files [untyped]) "notes")))))
+
 ;; ---- Migrations
 
 (defn- with-migrations

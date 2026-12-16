@@ -149,6 +149,10 @@
     "frontend/src/app/main/data/workspace/colors.cljs" "(ns app.main.data.workspace.colors)\n\n(defn assoc-shape-fill\n  [shape position fill]\n  shape)\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
+    "frontend/src/app/plugins/api.cljs" "(ns app.plugins.api)\n\n(defn create-context\n  [plugin-id]\n  #js {})\n"
+    "frontend/src/app/plugins/shape.cljs" (str "(ns app.plugins.shape)\n\n"
+                                               "(defn shape-proxy\n  ([plugin-id id] (shape-proxy plugin-id nil nil id))\n"
+                                               "  ([plugin-id file-id page-id id] #js {}))\n")
     "backend/src/app/rpc.clj" (str "(ns app.rpc\n  (:require\n   [app.db :as db]))\n\n"
                                    "(defn- wrap-params-validation [_ f mdata] f)\n\n"
                                    "(defn- wrap [cfg f mdata] f)\n\n"

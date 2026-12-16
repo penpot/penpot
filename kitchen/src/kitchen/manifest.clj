@@ -17,8 +17,9 @@
   The backend section names the namespaces that hold the experiment's
   RPC commands and the folder of its SQL migrations. `core-prerequisites`
   lists what the experiment needs from core, each with a check on
-  core's sources. `plugin.types` names a `.d.ts` fragment with the types
-  of its plugin API objects, and `mcp.tools` a folder of MCP tools."
+  core's sources. `plugin.entry` names the namespace whose
+  `contribution` holds its plugin API objects, `plugin.types` a `.d.ts`
+  fragment with their types, and `mcp.tools` a folder of MCP tools."
   (:require
    [clj-yaml.core :as yaml]
    [clojure.string :as str]
@@ -135,6 +136,7 @@
                                   :defined (some-> (get-in prerequisite [:check :defined]) str)
                                   :holds   (some-> (get-in prerequisite [:check :holds]) str)})
                                (:core-prerequisites data))
+     :plugin-entry (some-> (get-in data [:plugin :entry]) str)
      :plugin-types (some-> (get-in data [:plugin :types]) str)
      :mcp-tools   (some-> (get-in data [:mcp :tools]) str)
      :overrides   (mapv (fn [override]
@@ -249,8 +251,12 @@
     (conj (str "backend.migrations must be a folder in " (get-migrations-prefix id)))))
 
 (defn- get-plugin-problems
-  [{:keys [plugin-types mcp-tools]}]
+  [id {:keys [plugin-entry plugin-types mcp-tools]}]
   (cond-> []
+    (and (some? plugin-entry)
+         (not (str/starts-with? plugin-entry (get-namespace-prefix id))))
+    (conj (str "plugin.entry must start with " (get-namespace-prefix id)))
+
     (and (some? plugin-types)
          (not (and (str/starts-with? plugin-types "plugin/")
                    (str/ends-with? plugin-types ".d.ts")
@@ -346,7 +352,7 @@
       (into (mapcat get-prerequisite-problems) core-prerequisites)
 
       :always
-      (into (get-plugin-problems manifest))
+      (into (get-plugin-problems id manifest))
 
       :always
       (into (comp (remove rust/parse-target)
