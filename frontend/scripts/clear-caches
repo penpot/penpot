@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Clears the frontend watch's compile caches before it starts, each when
+# ../scripts/watch-cache says so (PENPOT_DEVENV_CLEAN_CACHE; unset, always).
+set -euo pipefail
+
+shadow=(deps.edn ../common/deps.edn shadow-cljs.edn pnpm-lock.yaml ../pnpm-lock.yaml)
+wasm=(../render-wasm/_build_env ../render-wasm/Cargo.lock env:BUILD_MODE env:NODE_ENV env:SKIA_BINARIES_URL)
+
+decision=$(../scripts/watch-cache check frontend-shadow "${shadow[@]}")
+if [[ "$decision" == clear ]]; then
+    pnpm run clear:shadow-cache
+    ../scripts/watch-cache record frontend-shadow "${shadow[@]}"
+fi
+
+decision=$(../scripts/watch-cache check frontend-wasm "${wasm[@]}")
+if [[ "$decision" == clear ]]; then
+    pnpm run clear:wasm
+    ../scripts/watch-cache record frontend-wasm "${wasm[@]}"
+fi

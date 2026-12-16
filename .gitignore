@@ -114,6 +114,7 @@ opencode.json
 /CLAUDE.local.md
 /.playwright-mcp
 /.devenv/mcp/
+/.devenv/run/
 /opencode.json
 /.agents/plans
 /.agents/local/

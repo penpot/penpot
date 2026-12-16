@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Whether a watch clears one of its compile caches before it starts, as
+# PENPOT_DEVENV_CLEAN_CACHE says:
+#
+#   always, or unset   clear on every start
+#   auto               clear when the cache's inputs changed since its last clear
+#   never              keep the cache
+#
+#   scripts/watch-cache check NAME INPUT...    prints clear or keep
+#   scripts/watch-cache record NAME INPUT...   records the inputs, after a clear
+#
+# Only a start that sets the variable records: unset, the watch clears as it
+# always has and writes nothing. A stamp that cannot be computed or written
+# makes the next auto start clear, and never fails the watch.
+#
+# An INPUT is a file, relative to the current directory, or env:VAR for the
+# value of a variable. Each cache NAME has a stamp in .devenv/run/: a hash of
+# its inputs, written to a temporary name and renamed.
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+RUN_DIR="$ROOT/.devenv/run"
+
+stamp() {
+    local input var
+    for input in "$@"; do
+        case $input in
+            env:*)
+                var=${input#env:}
+                printf 'env %s=%s\n' "$var" "${!var:-}"
+                ;;
+            *)
+                printf 'file %s ' "$input"
+                if [[ -f "$input" ]]; then sha256sum < "$input"; else echo missing; fi
+                ;;
+        esac
+    done | sha256sum | cut -d' ' -f1
+}
+
+# The stamp of the inputs, or nothing when it cannot be computed.
+valid_stamp() {
+    local s
+    s=$(stamp "$@" 2> /dev/null) || true
+    [[ "$s" =~ ^[0-9a-f]{64}$ ]] && echo "$s"
+    return 0
+}
+
+if [[ $# -lt 3 ]] || [[ "$1" != check && "$1" != record ]]; then
+    echo "usage: scripts/watch-cache check|record NAME INPUT..." >&2
+    exit 2
+fi
+action=$1 name=$2
+shift 2
+
+if [[ "$action" == record ]]; then
+    [[ -n "${PENPOT_DEVENV_CLEAN_CACHE:-}" ]] || exit 0
+    current=$(valid_stamp "$@")
+    if [[ -z "$current" ]] \
+           || ! { mkdir -p "$RUN_DIR" && echo "$current" > "$RUN_DIR/$name.stamp.tmp" \
+                      && mv "$RUN_DIR/$name.stamp.tmp" "$RUN_DIR/$name.stamp"; } 2> /dev/null; then
+        echo "watch-cache: $name: no stamp recorded; the next auto start clears it" >&2
+    fi
+    exit 0
+fi
+
+mode=${PENPOT_DEVENV_CLEAN_CACHE:-always}
+case $mode in
+    always)
+        decision=clear ;;
+    never)
+        decision=keep ;;
+    auto)
+        current=$(valid_stamp "$@")
+        if [[ -n "$current" && "$(cat "$RUN_DIR/$name.stamp" 2> /dev/null)" == "$current" ]]; then
+            decision=keep
+        else
+            decision=clear
+        fi ;;
+    *)
+        echo "watch-cache: PENPOT_DEVENV_CLEAN_CACHE is '$mode'; expected always, auto or never" >&2
+        exit 2 ;;
+esac
+echo "watch-cache: $name: $decision ($mode)" >&2
+echo "$decision"
