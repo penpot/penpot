@@ -19,6 +19,7 @@
    [app.common.files.migrations :as cfm]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
+   [app.common.geom.point :as gpt]
    [app.common.logic.variant-properties :as clvp]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -26,12 +27,14 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.variants :as thv]
+   [app.common.time :as ct]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
-   [clojure.test :as t]))
+   [clojure.test :as t]
+   [cuerdas.core :as str]))
 
 (t/use-fixtures :each thi/test-fixture)
 
@@ -47,6 +50,47 @@
    file {}
    (fn [file applied]
      (cfv/validate-file-affected file {} (into applied changes)))))
+
+(defn- validate-touched
+  "Validate the file with the optional check of overrides missing their
+   touched group."
+  [file]
+  (cfv/validate-file file {} {:validate-touched true}))
+
+(defn- repair-until-valid-touched
+  [file]
+  (cfr/repair-file-until-valid
+   file {}
+   (fn [file _] (validate-touched file))))
+
+(defn- set-touched
+  "Set the :touched attribute of the shape with `shape-tag`, bypassing the
+   bookkeeping, to build the broken files this validation detects."
+  [file shape-tag touched]
+  (let [shape   (ths/get-shape file shape-tag)
+        page-id (thf/current-page-id file)]
+    (thf/apply-changes
+     file
+     {:redo-changes [{:type :mod-obj
+                      :page-id page-id
+                      :id (:id shape)
+                      :operations [{:type :set :attr :touched :val touched :ignore-touched true}]}]}
+     :validate? false)))
+
+(defn- remove-touched
+  [file shape-tag]
+  (set-touched file shape-tag nil))
+
+(defn- update-shape-data
+  "Apply `f` to the shape with `shape-tag` directly in the file data,
+   bypassing the changes pipeline, to build the corrupt files that
+   validation must survive."
+  [file shape-tag f]
+  (let [shape   (ths/get-shape file shape-tag)
+        page-id (thf/current-page-id file)]
+    (update file :data
+            (fn [file-data]
+              (update-in file-data [:pages-index page-id :objects (:id shape)] f)))))
 
 (t/deftest repair-invalid-main-instance-name
   (t/testing "detect and repair a main instance whose name doesn't match the component's name"
@@ -2014,7 +2058,6 @@
       (t/is (nil? (ths/get-shape file' :root1)))
       (t/is (nil? (seq (property-errors result)))))))
 
-
 (defn- remove-main
   "Remove the shapes `labels`, and their children, from the objects of the
   page `page-label` and from their parent's children, leaving the component
@@ -2266,3 +2309,349 @@
                      file
                      {:redo-changes (:changes result)})]
         (t/is (nil? (cfv/validate-file file' {})))))))
+
+;; ============================================================
+;; MISSING TOUCHED GROUPS (OPTIONAL VALIDATION)
+;; ============================================================
+
+(defn- simple-component-with-copy
+  []
+  (-> (thf/sample-file :file1 :page-label :page1)
+      (tho/add-simple-component-with-copy :component1
+                                          :main-root
+                                          :main-child
+                                          :copy-root
+                                          :copy-root-params {:children-labels [:copy-child]})))
+
+(defn- library-component-with-untracked-copy
+  "Build a library with a simple component and a file with a copy of that
+   component whose fill override is not marked in :touched. Set the
+   component's :modified-at and the library's :synced-at to the given
+   instants."
+  [{:keys [modified-at synced-at]}]
+  (let [library      (-> (thf/sample-file :library :is-shared true)
+                         (tho/add-simple-component :component1 :main-root :main-rect))
+        component-id (thi/id :component1)
+        library      (ctf/update-file-data
+                      library
+                      #(assoc-in % [:components component-id :modified-at] modified-at))
+        library      (cond-> library
+                       (some? synced-at) (assoc :synced-at synced-at))
+        file         (-> (thf/sample-file :file :page-label :page1)
+                         (thc/instantiate-component :component1 :copy-root
+                                                    :library library
+                                                    :children-labels [:copy-rect])
+                         (tho/update-color :copy-rect "#ff0000")
+                         (remove-touched :copy-rect))]
+    {:library library :file file}))
+
+(defn- sample-fill-image
+  [id & {:keys [keep-aspect-ratio] :or {keep-aspect-ratio true}}]
+  {:fill-opacity 1
+   :fill-image {:id id
+                :name "Image"
+                :width 100
+                :height 100
+                :mtype "image/png"
+                :keep-aspect-ratio keep-aspect-ratio}})
+
+(defn- sample-stroke-image
+  [id]
+  {:stroke-opacity 1
+   :stroke-width 1
+   :stroke-style :solid
+   :stroke-alignment :center
+   :stroke-image {:id id
+                  :name "Image"
+                  :width 100
+                  :height 100
+                  :mtype "image/png"
+                  :keep-aspect-ratio true}})
+
+(defn- set-text-span-fill
+  "Set the fills of the first text node of the shape with `shape-tag`."
+  [file shape-tag fill]
+  (let [content (get-in (ths/get-shape file shape-tag) [:content])]
+    (ths/update-shape file shape-tag :content
+                      (assoc-in content [:children 0 :children 0 :children 0 :fills]
+                                [fill]))))
+
+(t/deftest validate-missing-touched-groups-option
+  (t/testing "the check is disabled unless requested"
+    (let [file (-> (simple-component-with-copy)
+                   (tho/update-color :copy-child "#ff0000")
+                   (remove-touched :copy-child))]
+      (t/is (nil? (cfv/validate-file file {})))
+      (t/is (nil? (cfv/validate-file file {} nil)))
+      (t/is (nil? (cfv/validate-file file {} {:validate-touched false})))
+      (t/is (seq (validate-touched file)))
+      (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                     (cfv/validate-file! file {} {:validate-touched true}))))))
+
+(t/deftest validate-missing-touched-groups-clean-copy
+  (t/testing "a copy placed away from its main has no untracked override"
+    (let [file (simple-component-with-copy)]
+      (t/is (nil? (validate-touched file)))))
+
+  (t/testing "a copy with its overrides marked as touched is valid"
+    (let [file (-> (simple-component-with-copy)
+                   (tho/update-color :copy-child "#ff0000"))]
+      (t/is (nil? (validate-touched file))))))
+
+(t/deftest validate-missing-touched-groups-fill
+  (t/testing "an override without its touched group is detected and repaired"
+    (let [file   (-> (simple-component-with-copy)
+                     (tho/update-color :copy-child "#ff0000")
+                     (remove-touched :copy-child))
+          errors (validate-touched file)]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:fill-group} (get-in errors [0 :args :groups])))
+      (t/is (= (:id (ths/get-shape file :copy-child)) (:shape-id (first errors))))
+
+      (let [result (repair-until-valid-touched file)
+            file'  (:file result)]
+        (t/is (nil? (:errors result)))
+        (t/is (= #{:fill-group} (:touched (ths/get-shape file' :copy-child))))
+        (t/is (nil? (validate-touched file')))))))
+
+(t/deftest validate-missing-touched-groups-fill-image
+  (t/testing "a fill image whose id differs in the copy is not an override"
+    (let [file (-> (simple-component-with-copy)
+                   (ths/update-shape :main-child :fills [(sample-fill-image (uuid/next))])
+                   (ths/update-shape :copy-child :fills [(sample-fill-image (uuid/next))])
+                   (remove-touched :copy-child))]
+      (t/is (nil? (validate-touched file)))))
+
+  (t/testing "a fill without image that differs still needs its touched group"
+    (let [file   (-> (simple-component-with-copy)
+                     (tho/update-color :copy-child "#ff0000")
+                     (remove-touched :copy-child))
+          errors (validate-touched file)]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:fill-group} (get-in errors [0 :args :groups])))))
+
+  (t/testing "an image fill that differs beyond the id still needs its touched group"
+    (let [file   (-> (simple-component-with-copy)
+                     (ths/update-shape :main-child :fills [(sample-fill-image (uuid/next))])
+                     (ths/update-shape :copy-child :fills [(sample-fill-image (uuid/next)
+                                                                              :keep-aspect-ratio false)])
+                     (remove-touched :copy-child))
+          errors (validate-touched file)]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:fill-group} (get-in errors [0 :args :groups]))))))
+
+(t/deftest validate-missing-touched-groups-stroke-image
+  (t/testing "a stroke image whose id differs in the copy is not an override"
+    (let [file (-> (simple-component-with-copy)
+                   (ths/update-shape :main-child :strokes [(sample-stroke-image (uuid/next))])
+                   (ths/update-shape :copy-child :strokes [(sample-stroke-image (uuid/next))])
+                   (remove-touched :copy-child))]
+      (t/is (nil? (validate-touched file)))))
+
+  (t/testing "a stroke image that differs beyond the id still needs its touched group"
+    (let [file   (-> (simple-component-with-copy)
+                     (ths/update-shape :main-child :strokes [(sample-stroke-image (uuid/next))])
+                     (ths/update-shape :copy-child :strokes [(assoc (sample-stroke-image (uuid/next))
+                                                                    :stroke-width 2)])
+                     (remove-touched :copy-child))
+          errors (validate-touched file)]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:stroke-group} (get-in errors [0 :args :groups]))))))
+
+(t/deftest validate-missing-touched-groups-text-image
+  (t/testing "a text span image whose id differs in the copy is not an override"
+    (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                   (tho/add-frame-with-text :main-root :main-text "Hello")
+                   (thc/make-component :component1 :main-root)
+                   (thc/instantiate-component :component1 :copy-root
+                                              :children-labels [:copy-text])
+                   (set-text-span-fill :main-text (sample-fill-image (uuid/next)))
+                   (set-text-span-fill :copy-text (sample-fill-image (uuid/next)))
+                   (remove-touched :copy-text))]
+      (t/is (nil? (validate-touched file)))))
+
+  (t/testing "a text span image that differs beyond the id still needs its touched group"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (tho/add-frame-with-text :main-root :main-text "Hello")
+                     (thc/make-component :component1 :main-root)
+                     (thc/instantiate-component :component1 :copy-root
+                                                :children-labels [:copy-text])
+                     (set-text-span-fill :main-text (sample-fill-image (uuid/next)))
+                     (set-text-span-fill :copy-text (sample-fill-image (uuid/next)
+                                                                       :keep-aspect-ratio false))
+                     (remove-touched :copy-text))
+          errors (validate-touched file)]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:content-group} (get-in errors [0 :args :groups]))))))
+
+(t/deftest validate-missing-touched-groups-partial
+  (t/testing "only the missing groups are reported and repaired, the others are kept"
+    (let [file   (-> (simple-component-with-copy)
+                     (tho/update-color :copy-child "#ff0000")
+                     (ths/update-shape :copy-child :name "Custom child"))
+          file'  (set-touched file :copy-child #{:name-group})
+          errors (validate-touched file')]
+      (t/is (= #{:name-group} (:touched (ths/get-shape file' :copy-child))))
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:fill-group} (get-in errors [0 :args :groups])))
+
+      (let [result (repair-until-valid-touched file')
+            file'' (:file result)]
+        (t/is (nil? (:errors result)))
+        (t/is (= #{:fill-group :name-group} (:touched (ths/get-shape file'' :copy-child))))
+        (t/is (nil? (validate-touched file'')))))))
+
+(t/deftest validate-missing-touched-groups-ignores-geometry
+  (t/testing "a child moved inside the copy is not reported, because geometry
+              can differ in copies without being an override"
+    (let [file   (-> (simple-component-with-copy)
+                     (tho/move-shape-tree :copy-child (gpt/point 10 10))
+                     (remove-touched :copy-child))
+          child  (ths/get-shape file :copy-child)
+          main   (ths/get-shape file :main-child)]
+      ;; The child is really moved with respect to its main
+      (t/is (not= (:x child) (:x main)))
+      (t/is (nil? (validate-touched file)))
+      (t/is (nil? (:touched child))))))
+
+(t/deftest validate-missing-touched-groups-variant-switch
+  (t/testing "a variant switch keeps the overrides marked as touched"
+    (let [file     (-> (thf/sample-file :file1 :page-label :page1)
+                       (thv/add-variant-with-child :v01 :c01 :m01 :c02 :m02 :r01 :r02
+                                                   {:child1-params {:width 5}
+                                                    :child2-params {:width 15}})
+                       (thc/instantiate-component :c01 :copy01 :children-labels [:copy-r01])
+                       (tho/update-color :copy-r01 "#ff0000")
+                       (tho/swap-component-in-shape :copy01 :c02
+                                                    {:keep-touched? true
+                                                     :new-shape-label :copy01}))
+          child-id (-> (ths/get-shape file :copy01) :shapes first)]
+      (thi/set-id! :copy-r01 child-id)
+
+      (t/is (nil? (validate-touched file)))
+
+      (let [file'  (remove-touched file :copy-r01)
+            errors (validate-touched file')]
+        (t/is (= [:missing-touched-groups] (mapv :code errors)))
+        (t/is (contains? (get-in errors [0 :args :groups]) :fill-group))
+
+        (let [result (repair-until-valid-touched file')]
+          (t/is (nil? (:errors result)))
+          (t/is (nil? (validate-touched (:file result)))))))))
+
+(t/deftest validate-missing-touched-groups-swap
+  (t/testing "swapping a nested copy keeps its overrides marked as touched"
+    (let [file     (-> (thf/sample-file :file1 :page-label :page1)
+                       (tho/add-nested-component-with-copy :component1 :main1-root :main1-child
+                                                           :component2 :main2-root :nested-head
+                                                           :copy2-root
+                                                           :copy2-root-params
+                                                           {:children-labels [:copy-nested-head
+                                                                              :copy-nested-child]})
+                       (tho/update-color :copy-nested-child "#ff0000")
+                       (tho/add-simple-component :component3 :main3-root :main3-child)
+                       (tho/swap-component-in-shape :copy-nested-head :component3
+                                                    {:keep-touched? true
+                                                     :new-shape-label :copy-nested-head}))
+          child-id (-> (ths/get-shape file :copy-nested-head) :shapes first)]
+      (thi/set-id! :copy-nested-child child-id)
+
+      (t/is (nil? (validate-touched file)))
+
+      (let [file'  (remove-touched file :copy-nested-child)
+            errors (validate-touched file')]
+        (t/is (= [:missing-touched-groups] (mapv :code errors)))
+        (t/is (contains? (get-in errors [0 :args :groups]) :fill-group))
+
+        (let [result (repair-until-valid-touched file')]
+          (t/is (nil? (:errors result)))
+          (t/is (nil? (validate-touched (:file result)))))))))
+
+(t/deftest validate-missing-touched-groups-root
+  (t/testing "an override in a top copy root is detected and repaired"
+    (let [file   (-> (simple-component-with-copy)
+                     (ths/update-shape :copy-root :name "Custom")
+                     (remove-touched :copy-root))
+          errors (validate-touched file)]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:name-group} (get-in errors [0 :args :groups])))
+
+      (let [result (repair-until-valid-touched file)
+            file'  (:file result)]
+        (t/is (nil? (:errors result)))
+        (t/is (= #{:name-group} (:touched (ths/get-shape file' :copy-root))))
+        (t/is (nil? (validate-touched file')))))))
+
+(t/deftest validate-missing-touched-groups-skips-missing-main
+  (t/testing "the check is skipped when the main shape cannot be retrieved"
+    (let [file   (simple-component-with-copy)
+          page   (thf/current-page file)
+          root   (ths/get-shape file :copy-root)
+          file'  (thf/apply-changes
+                  file
+                  {:redo-changes [{:type :mod-obj
+                                   :page-id (:id page)
+                                   :id (:id root)
+                                   :operations [{:type :set :attr :shape-ref
+                                                 :val (uuid/next)
+                                                 :ignore-touched true}]}]}
+                  :validate? false)
+          errors (validate-touched file')]
+      (t/is (some #(= :ref-shape-not-found (:code %)) errors))
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-missing-copy-root-geometry
+  (t/testing "the check is skipped when the copy root has no :selrect"
+    (let [file   (update-shape-data (simple-component-with-copy)
+                                    :copy-root
+                                    #(dissoc % :selrect))
+          errors (validate-touched file)]
+      (t/is (some #(= :invalid-geometry (:code %)) errors))
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-missing-main-root-geometry
+  (t/testing "the check is skipped when the main root has no :selrect"
+    (let [file   (update-shape-data (simple-component-with-copy)
+                                    :main-root
+                                    #(dissoc % :selrect))
+          errors (validate-touched file)]
+      (t/is (some #(= :invalid-geometry (:code %)) errors))
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-non-numeric-root-geometry
+  (t/testing "the check is skipped when the copy root position is not a number"
+    (let [file   (update-shape-data (simple-component-with-copy)
+                                    :copy-root
+                                    #(assoc-in % [:selrect :x] :invalid))
+          errors (validate-touched file)]
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-pending-library-update
+  (t/testing "the check is skipped when the library component changed after the last sync"
+    (let [{:keys [library file]}
+          (library-component-with-untracked-copy
+           {:modified-at (ct/inst "2026-01-02T00:00:00Z")
+            :synced-at   (ct/inst "2026-01-01T00:00:00Z")})
+          out    (with-out-str
+                   (t/is (nil? (cfv/validate-file file {(:id library) library}
+                                                  {:validate-touched true}))))]
+      (t/is (str/includes? out "pending updates")))))
+
+(t/deftest validate-missing-touched-groups-checks-after-library-sync
+  (t/testing "the check runs when the component is not newer than the last sync"
+    (let [{:keys [library file]}
+          (library-component-with-untracked-copy
+           {:modified-at (ct/inst "2026-01-01T00:00:00Z")
+            :synced-at   (ct/inst "2026-01-02T00:00:00Z")})
+          errors (cfv/validate-file file {(:id library) library}
+                                    {:validate-touched true})]
+      (t/is (= [:missing-touched-groups] (mapv :code errors))))))
+
+(t/deftest validate-missing-touched-groups-checks-without-library-sync
+  (t/testing "the check runs when the library has no sync date"
+    (let [{:keys [library file]}
+          (library-component-with-untracked-copy
+           {:modified-at (ct/inst "2026-01-02T00:00:00Z")})
+          errors (cfv/validate-file file {(:id library) library}
+                                    {:validate-touched true})]
+      (t/is (= [:missing-touched-groups] (mapv :code errors))))))
