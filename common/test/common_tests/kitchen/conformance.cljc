@@ -16,19 +16,24 @@
   runs them through core's own code: changes, undo, library sync,
   detach, the encodings files travel in, and Kitchen's removal and
   stripping. Not covered here: undo of an experiment's own change types
-  (core can't build their inverse), binfile export and import (backend),
-  and data migrations (none in v1)."
+  (core can't build their inverse), binfile export and import (backend;
+  the shape type checks cover the JSON it writes), and data migrations
+  (none in v1)."
   (:require
    #?(:clj [app.common.fressian :as fres])
    [app.common.data :as d]
    [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as cfv]
+   [app.common.json :as json]
    [app.common.kitchen :as kitchen]
+   [app.common.kitchen.fallbacks :as fallbacks]
    [app.common.kitchen.installed :as installed]
    [app.common.kitchen.open :as open]
+   [app.common.kitchen.runtime :as rt]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.schema :as sm]
    [app.common.schema.generators :as sg]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
@@ -37,7 +42,10 @@
    [app.common.transit :as transit]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
+   [app.common.types.path :as path]
+   [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 ;; ---- Helpers
@@ -339,6 +347,91 @@
   (doseq [[attr spec] (:text-attrs (get-contribution id))]
     (t/testing (str attr)
       (check-text-attr id attr spec))))
+
+;; ---- Shape types
+
+(defn- get-active
+  "The active set with the experiment `id` on, in its first variant."
+  [id]
+  {id (-> (d/seek #(= id (:id %)) installed/experiments) :variants first :id)})
+
+(defn- json-round-trip
+  "Returns `shape` after the JSON binfile export writes, as core's
+  schema encodes and decodes it."
+  [shape]
+  (let [encode (sm/encoder cts/schema:shape (sm/json-transformer))
+        decode (sm/decoder cts/schema:shape (sm/json-transformer))]
+    (-> (encode shape)
+        (json/encode :key-fn json/write-camel-key)
+        (json/decode :key-fn json/read-kebab-key)
+        (decode))))
+
+(defn- add-shape
+  "Returns changes that add `shape` to the root of the current page of
+  `file`."
+  [file shape]
+  (let [page (thf/current-page file)]
+    (-> (pcb/empty-changes nil (:id page))
+        (pcb/with-objects (:objects page))
+        (pcb/add-object shape))))
+
+(defn- check-shape-type
+  [id type {:keys [schema]}]
+  (let [shape   (ths/sample-shape :shape (merge {:type type :x 10 :y 20 :width 100 :height 50
+                                                 :parent-id uuid/zero :frame-id uuid/zero}
+                                                (gen-value schema)))
+        file    (thf/sample-file :file)
+        changes (add-shape file shape)
+        file'   (thf/apply-changes file changes {:validate? false})]
+
+    (t/testing "a new shape of the type passes core's schema"
+      (t/is (cts/valid-shape? shape) (pr-str (cts/explain-shape shape))))
+
+    (t/testing "a change adds it and the file stays valid"
+      (t/is (= type (:type (ths/get-shape file' :shape))))
+      (t/is (nil? (get-validation-error file'))))
+
+    (t/testing "the encodings files travel in keep it"
+      (t/is (= shape (round-trip shape)))
+      (t/is (= shape (json-round-trip shape))))
+
+    (t/testing "undo takes it away"
+      (t/is (nil? (ths/get-shape (thf/apply-undo-changes file' changes) :shape))))
+
+    (t/testing "turned into a path, it is a valid path shape"
+      (let [result (path/convert-to-path (ths/get-shape file' :shape)
+                                         (:objects (thf/current-page file')))]
+        (t/is (= :path (:type result)))
+        (t/is (cts/valid-shape? result) (pr-str (cts/explain-shape result)))))
+
+    (t/testing "stripping a change drops it"
+      (let [stripped (kitchen/remove-experiment-changes (:redo-changes changes) #{id})]
+        (t/is (not (has-own-data? id stripped)))))
+
+    (t/testing "removal deletes it and leaves a valid file"
+      (let [file'' (remove-own-data file' id)]
+        (t/is (nil? (ths/get-shape file'' :shape)))
+        (t/is (nil? (get-validation-error file'')))))
+
+    (when (contains? fallbacks/fallbacks type)
+      (t/testing "removal with its fallback leaves a core shape in its place"
+        (let [file'' (ctf/update-file-data file' #(-> %
+                                                      (kitchen/apply-fallbacks fallbacks/fallbacks #{id})
+                                                      (kitchen/remove-experiment-data #{id})))
+              result (ths/get-shape file'' :shape)]
+          (t/is (some? result))
+          (t/is (not (has-own-data? id result)))
+          (t/is (nil? (get-validation-error file''))))))))
+
+(defn check-shape-types
+  "Runs the shape type checks for every shape type the experiment `id`
+  adds, with the experiment on."
+  [id]
+  (check-contribution id)
+  (binding [rt/*active* (get-active id)]
+    (doseq [[type spec] (:shape-types (get-contribution id))]
+      (t/testing (str type)
+        (check-shape-type id type spec)))))
 
 ;; ---- Files that require the experiment
 

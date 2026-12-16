@@ -43,6 +43,7 @@
                (t/deftest page-attrs (conformance/check-page-attrs :shape-notes))
                (t/deftest change-types (conformance/check-change-types :shape-notes))
                (t/deftest text-attrs (conformance/check-text-attrs :shape-notes))
+               (t/deftest shape-types (conformance/check-shape-types :shape-notes))
                (t/deftest other-users (conformance/check-other-users :shape-notes))]
              tests))))
 
