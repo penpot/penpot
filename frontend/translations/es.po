@@ -2826,6 +2826,12 @@ msgstr ""
 "El servidor MCP de Penpot permite que los clientes MCP interactúen "
 "directamente con los archivos de diseño de Penpot."
 
+#: src/app/main/ui/settings/integrations.cljs:499
+msgid "integrations.mcp-server.local-mode"
+msgstr ""
+"El modo de conexión local de MCP está activo en esta pestaña. Los ajustes "
+"que aparecen a continuación no se aplican a esta conexión."
+
 #: src/app/main/ui/settings/integrations.cljs:577
 msgid "integrations.mcp-server.mcp-keys.help"
 msgstr "Cómo configurar clientes MCP"

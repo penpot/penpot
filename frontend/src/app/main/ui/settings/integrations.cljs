@@ -497,6 +497,11 @@
                  :class (stl/css :color-secondary)}
        (tr "integrations.mcp-server.description")]]
 
+     (when (:local (mf/deref refs/mcp))
+       [:> notification-pill* {:level :info
+                               :type :context}
+        (tr "integrations.mcp-server.local-mode")])
+
      [:div
       [:> text* {:as "h3"
                  :typography t/headline-small
