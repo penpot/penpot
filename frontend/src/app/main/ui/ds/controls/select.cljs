@@ -84,6 +84,7 @@
    [:placeholder {:optional true} [:maybe :string]]
    [:empty-to-end {:optional true} [:maybe :boolean]]
    [:on-change {:optional true} fn?]
+   [:on-open-change {:optional true} fn?]
    [:dropdown-alignment {:optional true} [:maybe [:enum :left :right]]]
    [:variant {:optional true} [:maybe [:enum "default" "ghost" "icon-only"]]]
    [:has-portal {:optional true} :boolean]
@@ -91,7 +92,7 @@
 
 (mf/defc select*
   {::mf/schema schema:select}
-  [{:keys [options class disabled default-selected placeholder empty-to-end on-change on-option-hover variant wrapper-class dropdown-alignment has-portal] :rest props}]
+  [{:keys [options class disabled default-selected placeholder empty-to-end on-change on-open-change on-option-hover variant wrapper-class dropdown-alignment has-portal] :rest props}]
   (let [;; NOTE: we use mfu/bean here for transparently handle
         ;; options provide as clojure data structures or javascript
         ;; plain objects and lists.
@@ -116,6 +117,9 @@
         nodes-ref    (mf/use-ref nil)
         options-ref  (mf/use-ref nil)
         select-ref   (mf/use-ref nil)
+
+        ;; The latest `on-open-change`, read when the list opens or closes
+        on-open-change-ref (mf/use-ref nil)
 
         container    (hooks/use-portal-container :popup)
         dropdown-wrapper-ref (mf/use-ref nil)
@@ -318,6 +322,19 @@
                  (some? (mf/ref-val hovered-id-ref)))
         (mf/set-ref-val! hovered-id-ref nil)
         (on-option-hover nil)))
+
+    ;; Set while rendering, not in an effect: an effect that returns the
+    ;; callback would make React call it as the effect cleanup.
+    (mf/set-ref-val! on-open-change-ref on-open-change)
+
+    ;; Keyed on `is-open` only: a new `on-open-change` on each render
+    ;; must not close and open the list again for the caller.
+    (mf/with-effect [is-open]
+      (when ^boolean is-open
+        (when-let [callback (mf/ref-val on-open-change-ref)]
+          (callback true))
+        #(when-let [callback (mf/ref-val on-open-change-ref)]
+           (callback false))))
 
     ;; Portal mode: click-outside + floating positioning
     (mf/with-effect [is-open has-portal]
