@@ -18,6 +18,7 @@
    [clojure.string :as str]
    [kitchen.codegen :as codegen]
    [kitchen.conformance :as conformance]
+   [kitchen.fragment :as fragment]
    [kitchen.manifest :as manifest]
    [kitchen.modules :as modules]
    [kitchen.open-sets :as open-sets]
@@ -580,7 +581,9 @@
       (and (= hashes :strict) (not= hash (:hash found)))
       (str "override target " target " changed in core; its hash is now " (:hash found))
 
-      (nil? (manifest/find-namespace-path files with-ns))
+      (and (nil? (manifest/find-namespace-path files with-ns))
+           (not (fragment/defines? (fragment/get-fragments files) with-ns
+                  (:name (manifest/parse-qualified-name with)))))
       (str "override of " target ": namespace " with-ns " has no source file"))))
 
 (defn- rust-override?
@@ -621,6 +624,38 @@
         :when (sensitive? ns-name)]
     (str "override target " target " is in " ns-name ", which experiments can't override: "
          "it handles authentication, permissions, validation, HTTP or config")))
+
+;; ---- Fragments
+
+(defn- get-fragment-problems
+  [files core-files]
+  (mapcat (fn [[path text]]
+            (let [core (some-> (get core-files path) to-text)]
+              (cond
+                (nil? core)
+                [(str fragment/prefix path ": core has no " path)]
+
+                (sensitive? (fragment/get-name core))
+                [(str fragment/prefix path " adds to " (fragment/get-name core)
+                      ", which experiments can't change: "
+                      "it handles authentication, permissions, validation, HTTP or config")]
+
+                :else
+                (fragment/get-problems path core text))))
+          (fragment/get-fragments files)))
+
+(defn- get-fragmented
+  "Returns the woven files the fragments of the `included` experiments
+  add to, in registry order."
+  [woven included]
+  (reduce (fn [result {:keys [id files]}]
+            (reduce (fn [result [path text]]
+                      (let [core (to-text (or (get result path) (get woven path)))]
+                        (assoc result path (to-bytes (fragment/apply-fragment core text id)))))
+                    result
+                    (fragment/get-fragments files)))
+          {}
+          included))
 
 ;; ---- Core prerequisites
 
@@ -748,6 +783,7 @@
                                           (get-rust-problems (assoc experiment :manifest parsed))
                                           (get-feed-problems (assoc experiment :manifest parsed))
                                           (get-sensitive-problems parsed)
+                                          (get-fragment-problems files core-files)
                                           (get-prerequisite-problems parsed core-files)
                                           (get-override-problems parsed files core-files hashes rust-hashes)))))))]
     (cond-> checked
@@ -1043,7 +1079,8 @@
                              (get-mcp-files included)
                              (get-mcp-docs-files included)
                              (get-npm-files included)
-                             (get-modules-files core-files included)))]
+                             (get-modules-files core-files included)))
+        woven     (merge woven (get-fragmented woven included))]
     {:files    (merge woven
                       (get-opened woven included)
                       (get-icon-files woven included)

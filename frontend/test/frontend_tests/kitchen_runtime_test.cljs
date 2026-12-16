@@ -71,6 +71,15 @@
            (with-user-experiments {:double-click-last-shape {} :font-change {}}
              #(runtime/call-override function-overrides greet--core ["ana"])))))
 
+(defn- shout
+  [{:keys [next]} name]
+  (str (next name) "!"))
+
+(t/deftest call-override-calls-a-replacement-given-as-its-var
+  (t/is (= "hello ana!"
+           (with-user-experiments {:font-change {}}
+             #(runtime/call-override [[:font-change (var shout)]] greet--core ["ana"])))))
+
 (t/deftest call-override-ignores-experiments-it-does-not-list
   (t/is (= "hello ana"
            (with-user-experiments {:viewer-board-link {}}
@@ -115,7 +124,8 @@
 (def ^:private label*
   (runtime/override-component "label*"
                               [[:font-change font-label*]
-                               [:double-click-last-shape double-label*]
+                               ;; a fragment's replacement comes as its var
+                               [:double-click-last-shape (var double-label*)]
                                [:viewer-board-link board-label*]]
                               label--core*))
 

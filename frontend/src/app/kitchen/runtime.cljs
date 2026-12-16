@@ -120,7 +120,9 @@
   (fn [props]
     (react/createElement (.-Provider override-context)
                          #js {:value #js {:props props :next next :variant variant}}
-                         (react/createElement replacement props))))
+                         ;; a replacement in core's own namespace (a
+                         ;; fragment's) comes as its var
+                         (react/createElement (if (var? replacement) @replacement replacement) props))))
 
 (defn- chain-component
   [overrides core active]

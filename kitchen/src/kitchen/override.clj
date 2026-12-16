@@ -125,11 +125,26 @@
   [var-name]
   (str (get-base-name var-name) "--overrides"))
 
+(defn- get-local-name
+  "Returns the name of `replacement` when it is defined in `ns-name`, the
+  core namespace itself, as a fragment's definitions are (see
+  `kitchen.fragment`), or nil."
+  [ns-name replacement]
+  (let [sym (symbol replacement)]
+    (when (= ns-name (namespace sym))
+      (name sym))))
+
 (defn- generate-overrides
-  [var-name overrides]
+  "A replacement in the core namespace itself is defined later in the
+  file, so the vector holds its var, read when the dispatcher runs."
+  [ns-name var-name overrides]
   (str "(def ^:private " (get-overrides-name var-name) "\n"
        "  [" (str/join "\n   " (map (fn [[id replacement]]
-                                      (str "[" (keyword id) " " replacement "]"))
+                                      (str "[" (keyword id) " "
+                                           (if-let [local (get-local-name ns-name replacement)]
+                                             (str "(var " local ")")
+                                             replacement)
+                                           "]"))
                                     overrides))
        "])"))
 
@@ -169,17 +184,25 @@
   [text]
   (p/parse-string text))
 
+(declare find-ns-form)
+
+(defn- get-ns-name
+  [text]
+  (some-> (find-ns-form (z/of-string text)) z/down z/right z/sexpr str))
+
 (defn- rewrite-form
   [runtime text {:keys [name kind overrides]}]
-  (let [zloc (find-form (z/of-string text) name)
-        zloc (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol (get-core-name name)))))
-        zloc (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
+  (let [ns-name  (get-ns-name text)
+        declared (cons name (keep (fn [[_ replacement]] (get-local-name ns-name replacement)) overrides))
+        zloc     (find-form (z/of-string text) name)
+        zloc     (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol (get-core-name name)))))
+        zloc     (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
     (-> zloc
-        (z/insert-left* (parse-form (str "(declare " name ")")))
+        (z/insert-left* (parse-form (str "(declare " (str/join " " declared) ")")))
         (z/insert-left* (n/newlines 2))
         (z/insert-right* (parse-form (generate-dispatcher name kind runtime)))
         (z/insert-right* (n/newlines 2))
-        (z/insert-right* (parse-form (generate-overrides name overrides)))
+        (z/insert-right* (parse-form (generate-overrides ns-name name overrides)))
         (z/insert-right* (n/newlines 2))
         (z/root-string))))
 
@@ -215,13 +238,13 @@
     (dec (second (z/position entry)))
     3))
 
-(defn- insert-require
-  "Adds `[ns-name]` to the `:require` list at `req-loc`, before the first
-  entry that sorts after it, as core's linter and formatter expect, with
-  the indentation of the list's first entry."
-  [req-loc ns-name]
-  (let [entry  (n/vector-node [(n/token-node (symbol ns-name))])
-        indent (get-require-indent req-loc)]
+(defn insert-entry
+  "Adds the node `entry`, which names `ns-name`, to the `ns` clause at
+  `req-loc`, as `(:require ...)`, before the first entry that sorts
+  after it, as core's linter and formatter expect, with the indentation
+  of the clause's first entry."
+  [req-loc entry ns-name]
+  (let [indent (get-require-indent req-loc)]
     (loop [loc (z/right (z/down req-loc))]
       (cond
         (nil? loc)
@@ -240,6 +263,10 @@
 
         :else
         (recur (z/right loc))))))
+
+(defn- insert-require
+  [req-loc ns-name]
+  (insert-entry req-loc (n/vector-node [(n/token-node (symbol ns-name))]) ns-name))
 
 (defn add-requires
   "Returns `text`, a namespace's source, requiring `namespaces` too."
@@ -264,9 +291,11 @@
   ([text targets]
    (apply-overrides text targets frontend-runtime))
   ([text targets runtime]
-   (let [namespaces (->> targets
+   (let [own        (get-ns-name text)
+         namespaces (->> targets
                          (mapcat :overrides)
                          (map (fn [[_ replacement]] (namespace (symbol replacement))))
+                         (remove #{own})
                          (distinct)
                          (cons runtime))]
      (add-requires (reduce (partial rewrite-form runtime) text targets) namespaces))))

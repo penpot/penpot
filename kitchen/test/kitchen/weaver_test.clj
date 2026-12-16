@@ -203,6 +203,46 @@
     (t/is (str/includes? header "[:board-link exp.board-link.viewer/header*]"))
     (t/is (str/includes? header "[exp.board-link.viewer]"))))
 
+(defn- with-fragment
+  "An experiment that overrides `header*` with a definition its fragment
+  adds to the core namespace."
+  [fragment-body]
+  {:id "motion"
+   :files (h/text-files
+           {"experiment.yaml"
+            (str "id: motion\n"
+                 "name: Motion\n"
+                 "description: Animates.\n"
+                 "variants:\n"
+                 "  - id: default\n"
+                 "    name: Default\n"
+                 "overrides:\n"
+                 "  - target: app.main.ui.viewer.header/header*\n"
+                 "    with: app.main.ui.viewer.header/header--motion*\n"
+                 "    hash: \"" (header-hash) "\"\n")
+            (str "fragments/" header-path)
+            (str "(ns app.main.ui.viewer.header\n"
+                 "  (:require\n"
+                 "   [app.common.data :as d]))\n\n"
+                 fragment-body)})})
+
+(t/deftest a-fragment-holds-an-override-in-the-core-namespace
+  (let [result (weaver/weave h/core-files [(with-fragment "(mf/defc header--motion*\n  [{:keys [page]}]\n  [:h1 (get-title page)])\n")])
+        header (text-of result header-path)]
+    (t/is (= ["motion"] (:included result)))
+    (t/is (str/includes? header "(declare header* header--motion*)"))
+    (t/is (str/includes? header "[:motion (var header--motion*)]"))
+    (t/is (str/includes? header "[app.common.data :as d]"))
+    (t/is (not (str/includes? header "[app.main.ui.viewer.header]")))
+    (t/is (str/ends-with? header "(mf/defc header--motion*\n  [{:keys [page]}]\n  [:h1 (get-title page)])\n"))
+    (t/is (nil? (get-in result [:files (str "fragments/" header-path)])))))
+
+(t/deftest a-fragment-that-redefines-core-is-left-out
+  (let [result (weaver/weave h/core-files [(with-fragment "(defn header--motion* [] nil)\n(def zoom-levels [3])\n")])]
+    (t/is (= [] (:included result)))
+    (t/is (= ["fragments/frontend/src/app/main/ui/viewer/header.cljs defines zoom-levels, which core defines"]
+             (:problems (first (:excluded result)))))))
+
 (t/deftest overrides-of-one-form-chain-in-registry-order
   (let [header (text-of (weaver/weave h/core-files [(board-link "zeta") (board-link "alpha")])
                         header-path)]

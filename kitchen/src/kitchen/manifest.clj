@@ -220,9 +220,12 @@
     (nil? (parse-qualified-name with))
     (conj (str "override of " target ": with " (pr-str with) " must be a qualified name"))
 
+    ;; a fragment's definition lives in the target's own namespace
     (and (some? (parse-qualified-name with))
-         (not (str/starts-with? with (get-namespace-prefix id))))
-    (conj (str "override of " target ": with must start with " (get-namespace-prefix id)))
+         (not (str/starts-with? with (get-namespace-prefix id)))
+         (not= (:ns (parse-qualified-name with)) (:ns (parse-qualified-name target))))
+    (conj (str "override of " target ": with must start with " (get-namespace-prefix id)
+               ", or be a fragment's definition in " (:ns (parse-qualified-name target))))
 
     :always
     (into (get-hash-problems target hash))))
