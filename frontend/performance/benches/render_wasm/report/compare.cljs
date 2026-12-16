@@ -10,7 +10,9 @@
   Matching case identifiers select default pairs; explicit pairs only select
   cases. Permissions acknowledge recorded differences without hiding them."
   (:require
+   [benches.render-wasm.font-fixtures :as fixtures]
    [benches.render-wasm.report.analysis :as analysis]
+   [benches.render-wasm.report.evidence :as evidence]
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
    [clojure.set :as set]
@@ -41,20 +43,40 @@
   (when (not= baseline candidate)
     {:field field :baseline baseline :candidate candidate :waived? false}))
 
-(defn- preparations
-  "Returns chronological preparation evidence for an exact saved case."
-  [run id]
-  (filterv #(= id (:case-id %)) (:preparations run)))
-
-(defn- preparation-facts
+(defn- get-preparation-facts
   "Collects distinct recorded fingerprints or graphics, independent of prep IDs."
-  [run id field]
-  (set (map field (preparations run id))))
+  [case-data field]
+  (into #{} (map field) (:preparations case-data)))
 
 (defn- scene-settings
   "Selects scene identity and generation inputs, separate from execution."
   [definition]
   (select-keys definition [:scene :scene-seed :params]))
+
+(defn- get-font-evidence
+  [run definition]
+  (let [digests (get-in run [:metadata :build :provenance :font-digests])]
+    (into {}
+          (map (fn [file]
+                 (let [digest (get digests file)]
+                   [file (when (fixtures/digest? digest) digest)])))
+          (fixtures/get-filenames definition))))
+
+(defn- scene-differences
+  [baseline candidate bdef cdef]
+  (let [bfonts   (get-font-evidence baseline bdef)
+        cfonts   (get-font-evidence candidate cdef)
+        missing  (into #{} (keep (fn [[file digest]] (when (nil? digest) file)))
+                       (concat bfonts cfonts))
+        settings (fn [definition fonts]
+                   (let [digests (reduce dissoc fonts missing)]
+                     (cond-> (scene-settings definition)
+                       (seq digests) (assoc :font-digests digests))))]
+    (keep identity
+          [(difference :scene (settings bdef bfonts) (settings cdef cfonts))
+           (when (seq missing)
+             {:field [:font-digests :incomplete-evidence]
+              :baseline bfonts :candidate cfonts :waived? false})])))
 
 (defn- execution-settings
   "Selects view, context and preparation settings for execution compatibility."
@@ -102,9 +124,9 @@
       environment)))
 
 (defn- graphics-differences
-  [baseline candidate b c cross-browser]
-  (let [left  (preparation-facts baseline b :effective-graphics)
-        right (preparation-facts candidate c :effective-graphics)]
+  [baseline-case candidate-case cross-browser]
+  (let [left  (get-preparation-facts baseline-case :effective-graphics)
+        right (get-preparation-facts candidate-case :effective-graphics)]
     (if cross-browser
       (let [context #(when (boolean? (:software %)) (dissoc % :vendor :renderer))
             stack   #(select-keys % [:vendor :renderer])]
@@ -115,17 +137,23 @@
                   [d])))
       (evidence-differences :effective-graphics left right))))
 
+(defn- get-quantity-units
+  [{:keys [quantities]} metric]
+  (if-let [description (evidence/get-quantity-description quantities metric)]
+    #{(dissoc description :description)}
+    #{}))
+
 (defn- pair-differences
   "Checks saved inputs, graphics, environment, build, sampling and metric definitions."
-  [baseline candidate b c shared]
-  (let [bdef (some #(when (= b (:id %)) %) (get-in baseline [:plan :cases]))
-        cdef (some #(when (= c (:id %)) %) (get-in candidate [:plan :cases]))
+  [baseline candidate baseline-case candidate-case shared]
+  (let [bdef          (:definition baseline-case)
+        cdef          (:definition candidate-case)
         cross-browser (cross-browser? baseline candidate)]
     (vec
      (concat
+      (scene-differences baseline candidate bdef cdef)
       (keep identity
-            [(difference :scene (scene-settings bdef) (scene-settings cdef))
-             (difference :execution (execution-settings bdef) (execution-settings cdef))
+            [(difference :execution (execution-settings bdef) (execution-settings cdef))
              (difference :environment (get-runtime baseline cross-browser)
                          (get-runtime candidate cross-browser))
              (when cross-browser
@@ -140,17 +168,19 @@
                          (get-in candidate [:metadata :build :environment]))
              (difference :warmups (get-in baseline [:plan :warmups])
                          (get-in candidate [:plan :warmups]))
+             (difference :memory (get-in baseline [:plan :memory])
+                         (get-in candidate [:plan :memory]))
              (difference :timeout-policy (get-in baseline [:plan :timeout-policy])
                          (get-in candidate [:plan :timeout-policy]))
              (difference :scored? (get-in baseline [:metadata :scored?])
                          (get-in candidate [:metadata :scored?]))])
-      (evidence-differences :fingerprint (preparation-facts baseline b :fingerprint)
-                            (preparation-facts candidate c :fingerprint))
-      (graphics-differences baseline candidate b c cross-browser)
-      (mapcat (fn [metric-id]
-                (let [bdefs (map #(dissoc % :description) (summary/definitions baseline b metric-id))
-                      cdefs (map #(dissoc % :description) (summary/definitions candidate c metric-id))]
-                  (evidence-differences [:metric metric-id] (set bdefs) (set cdefs))))
+      (evidence-differences :fingerprint (get-preparation-facts baseline-case :fingerprint)
+                            (get-preparation-facts candidate-case :fingerprint))
+      (graphics-differences baseline-case candidate-case cross-browser)
+      (mapcat (fn [[_phase _scope metric :as id]]
+                (evidence-differences [:metric id]
+                                      (get-quantity-units baseline-case metric)
+                                      (get-quantity-units candidate-case metric)))
               shared)))))
 
 (defn- feature-change-evidence?
@@ -202,15 +232,9 @@
     (cond-> mismatch
       rule (assoc :waived? true :rule rule))))
 
-(defn- side-report
-  "Reports one side with saved definitions, setup evidence and sample accounting."
-  [run id shared analysis]
-  (summary/case-report run id shared analysis))
-
-(defn- metric-changes
-  "Keeps diagnostic changes unavailable for differing or varying definitions.
-  Only all-differences permits comparing their valid raw values without conversion."
-  [baseline candidate b c id mismatches allow-all-differences analysis]
+(defn- get-metric-changes
+  "Returns median changes from the selected observations when their definitions permit comparison."
+  [before after id mismatches allow-all-differences analysis]
   (if (and (not allow-all-differences)
            (some #(contains? #{[:metric id] [[:metric id] :incomplete-or-varying-evidence]}
                              (:field %)) mismatches))
@@ -218,34 +242,63 @@
      :percentage {:reason :inconsistent-metric-definitions}
      :absolute-ci {:reason :inconsistent-metric-definitions}
      :percentage-ci {:reason :inconsistent-metric-definitions}}
-    (analysis/changes (:values (summary/observations baseline b id))
-                      (:values (summary/observations candidate c id)) analysis)))
+    (analysis/changes before after analysis)))
+
+(defn- compare-metric
+  [baseline-case candidate-case mismatches {:keys [analysis permissions]} id]
+  (let [before (summary/get-observations baseline-case id)
+        after  (summary/get-observations candidate-case id)]
+    {:id id
+     :baseline (summary/get-metric-report before analysis)
+     :candidate (summary/get-metric-report after analysis)
+     :change (get-metric-changes (:values before) (:values after) id mismatches
+                                 (:allow-all-differences permissions) analysis)}))
+
+(defn- get-metrics
+  [comparisons field]
+  (into {} (map (juxt :id field)) comparisons))
+
+(defn- with-phase-elapsed
+  "Adds changes for phases with elapsed samples in both runs."
+  [pair baseline-case candidate-case analysis]
+  (let [candidate-values (into {} (summary/get-phase-elapsed-values candidate-case))
+        elapsed          (into {}
+                               (keep (fn [[phase before]]
+                                       (when-let [after (get candidate-values phase)]
+                                         [phase {:baseline-n (count before)
+                                                 :candidate-n (count after)
+                                                 :change (analysis/changes before after analysis)}])))
+                               (summary/get-phase-elapsed-values baseline-case))]
+    (cond-> pair
+      (seq elapsed) (assoc :phase-elapsed elapsed))))
 
 (defn- compare-pair
   "Compares shared numeric observations after resolving the compatibility policy."
-  [baseline candidate [b c] explicit? permissions expected-feature-change? on-unallowed-difference analysis]
-  (let [b                     (resolve-case baseline b)
-        c                     (resolve-case candidate c)
-        candidate-ids         (set (summary/metric-ids candidate c))
-        shared                (filterv #(contains? candidate-ids %) (summary/metric-ids baseline b))
-        mismatches            (mapv #(acknowledge-difference % permissions expected-feature-change?)
-                                    (pair-differences baseline candidate b c shared))
-        allow-all-differences (:allow-all-differences permissions)]
+  [baseline candidate [baseline-selector candidate-selector]
+   {:keys [explicit permissions expected-feature-toggle on-unallowed-difference analysis include-phase-elapsed]
+    :as options}]
+  (let [baseline-id    (resolve-case baseline baseline-selector)
+        candidate-id   (resolve-case candidate candidate-selector)
+        baseline-case  (evidence/get-case baseline baseline-id)
+        candidate-case (evidence/get-case candidate candidate-id)
+        candidate-ids  (set (summary/get-metric-ids candidate-case))
+        shared         (filterv candidate-ids (summary/get-metric-ids baseline-case))
+        mismatches     (mapv #(acknowledge-difference % permissions expected-feature-toggle)
+                             (pair-differences baseline candidate baseline-case candidate-case shared))]
     (when (empty? shared)
       (throw (ex-info "selected cases have no shared metric identifiers"
-                      {:type ::no-shared-metrics :baseline b :candidate c})))
+                      {:type ::no-shared-metrics :baseline baseline-id :candidate candidate-id})))
     (when (and (not= :record on-unallowed-difference) (some #(not (:waived? %)) mismatches))
       (throw (ex-info "incompatible saved runs"
-                      {:type ::incompatible :baseline b :candidate c :mismatches mismatches})))
-    {:explicit? explicit?
-     :mismatches mismatches
-     :baseline (side-report baseline b shared analysis)
-     :candidate (side-report candidate c shared analysis)
-     :metrics (into {}
-                    (map (fn [id]
-                           [id (metric-changes baseline candidate b c id mismatches
-                                               allow-all-differences analysis)]))
-                    shared)}))
+                      {:type ::incompatible :baseline baseline-id :candidate candidate-id :mismatches mismatches})))
+    (let [comparisons (mapv (partial compare-metric baseline-case candidate-case mismatches options) shared)]
+      (cond-> {:explicit? explicit
+               :mismatches mismatches
+               :baseline (summary/case-report baseline-case (get-metrics comparisons :baseline))
+               :candidate (summary/case-report candidate-case (get-metrics comparisons :candidate))
+               :metrics (get-metrics comparisons :change)}
+        (and include-phase-elapsed (every? :waived? mismatches))
+        (with-phase-elapsed baseline-case candidate-case analysis)))))
 
 (defn- provenance
   "Retains run identity and facts without using Git/run/time as compatibility gates."
@@ -278,7 +331,8 @@
     only by that toggle, with the same recorded default-feature policy.
   - `:edge` attaches checked feature-comparison context: `:from`, `:to`, and the five expected
     feature fields. When both options are supplied, their feature facts must agree.
-    The ordinary encoding boundary validates the saved edge's shape.
+    Compatible case pairs include elapsed changes for phases with samples in both
+    runs. The encoding boundary validates the saved comparison.
   - Internal `:on-unallowed-difference :record` returns diagnostic reports instead
     of throwing for unacknowledged differences. It keeps strict statistics.
   - `:analysis` resolves from method defaults, independent of each run's defaults."
@@ -286,7 +340,7 @@
   ([baseline candidate {:keys [pairs allow-build-differences allow-scene-differences
                                allow-browser-differences allow-all-differences expected-feature-change edge
                                on-unallowed-difference analysis]}]
-   (let [explicit?     (some? pairs)
+   (let [explicit      (some? pairs)
          candidate-ids (set (map :id (get-in candidate [:plan :cases])))
          pairs         (or pairs (->> (get-in baseline [:plan :cases])
                                       (map :id)
@@ -297,7 +351,12 @@
                                 :allow-scene-differences (boolean allow-scene-differences)
                                 :allow-all-differences (boolean allow-all-differences)}
                          allow-browser-differences (assoc :allow-browser-differences true))
-         expected?     (expected-feature-change? baseline candidate expected-feature-change)]
+         options       {:explicit explicit
+                        :permissions permissions
+                        :analysis analysis
+                        :expected-feature-toggle (expected-feature-change? baseline candidate expected-feature-change)
+                        :on-unallowed-difference on-unallowed-difference
+                        :include-phase-elapsed (some? edge)}]
      (when (and (some? edge) (not (feature-change-evidence? baseline candidate edge)))
        (throw (ex-info "edge context disagrees with saved run feature evidence"
                        {:type ::invalid-edge :edge edge})))
@@ -315,6 +374,5 @@
               :baseline (provenance baseline) :candidate (provenance candidate)
               :permissions permissions
               :source-coverage summary/source-coverage :interpretation summary/interpretation
-              :pairs (mapv #(compare-pair baseline candidate % explicit? permissions expected?
-                                          on-unallowed-difference analysis) pairs)}
+              :pairs (mapv #(compare-pair baseline candidate % options) pairs)}
        (some? edge) (assoc :edge edge)))))

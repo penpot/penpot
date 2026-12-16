@@ -26,6 +26,8 @@
    ["grid-track-type" "RawGridTrackType"]
    ["shadow-style" "RawShadowStyle"]
    ["guide-kind" "RawGuideKind"]
+   ["frame-grid-kind" "RawFrameGridKind"]
+   ["frame-grid-align" "RawFrameGridAlign"]
    ["stroke-style" "RawStrokeStyle"]
    ["stroke-cap" "RawStrokeCap"]
    ["shape-type" "RawShapeType"]

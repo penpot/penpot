@@ -388,6 +388,12 @@ msgstr "Create new team"
 msgid "dashboard.create-team-in-organization"
 msgstr "Create new team in %s"
 
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't create "
+"teams in it."
+
 #: src/app/main/ui/workspace/main_menu.cljs:712
 msgid "dashboard.create-version-menu"
 msgstr "Pin this version"
@@ -761,6 +767,34 @@ msgid_plural "dashboard.import.importing.title"
 msgstr[0] "Importing 1 file"
 msgstr[1] "Importing %s files"
 
+#: src/app/main/data/imports.cljs:78
+msgid "dashboard.import.limit-admin"
+msgstr "Your Penpot administrator can raise this limit."
+
+#: src/app/main/data/imports.cljs:57
+msgid "dashboard.import.limit-binary-entry"
+msgstr "An image in this file is larger than the import limit of %s. Replace it with a smaller version in the original file, then export and import the file again."
+
+#: src/app/main/data/imports.cljs:62
+msgid "dashboard.import.limit-entries"
+msgstr "This file has more layers and assets than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "This file is larger than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
+#: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
+msgid "dashboard.import.limit-size"
+msgstr "This file is larger than an import limit."
+
+#: src/app/main/data/imports.cljs:47
+msgid "dashboard.import.limit-text-entry"
+msgstr "Part of this file (a layer, a component or the design tokens) is larger than the import limit of %s. Simplify it in the original file, then export and import the file again."
+
+#: src/app/main/data/imports.cljs:52
+msgid "dashboard.import.limit-text-total"
+msgstr "This file and the libraries exported with it hold more design data than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
 #: src/app/main/ui/dashboard/import.cljs:815
 msgid "dashboard.import.next-file"
 msgstr "Next file"
@@ -1075,6 +1109,12 @@ msgstr "You are now a viewer on this team."
 msgid "dashboard.personal-projects"
 msgstr "Personal Projects"
 
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. You can view and comment on these files, but you "
+"can't edit them."
+
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
 msgstr "Pin"
@@ -1212,6 +1252,12 @@ msgstr "Select an organization"
 #: src/app/main/data/nitrate.cljs:526, src/app/main/data/nitrate.cljs:546, src/app/main/ui/dashboard/team_form.cljs:161
 msgid "dashboard.select-organization-modal.title"
 msgstr "Add team to an organization"
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't bring teams "
+"into it."
 
 #: src/app/main/ui/settings/options.cljs:69
 msgid "dashboard.select-ui-language"
@@ -1628,6 +1674,10 @@ msgstr ""
 "Clipboard API is unavailable. Serve Penpot over HTTPS to enable clipboard "
 "access"
 
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "Could not copy to the clipboard"
+
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
 msgstr "Your browser cannot do this operation"
@@ -1827,6 +1877,14 @@ msgstr "The profile you inviting has emails muted (spam reports or high bounces)
 msgid "errors.migration-in-progress"
 msgstr "Migration in progress"
 
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr "Check your internet connection and any browser extension, proxy or antivirus that may block scripts, then reload the page."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "Part of Penpot could not be downloaded"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Only the version creator can lock it"
@@ -1872,6 +1930,12 @@ msgid "errors.profile-props-too-large"
 msgstr ""
 "Your profile settings are too large to save. Remove some plugins and try "
 "again."
+
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"The change was not applied because it would leave the file in an invalid "
+"state."
 
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
@@ -2286,6 +2350,10 @@ msgstr "Idea"
 #: src/app/main/ui/settings/feedback.cljs:115
 msgid "feedback.type.issue"
 msgstr "Issue"
+
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "Select a type"
 
 #: src/app/main/ui/exports/files.cljs:392
 msgid "files-download-modal.unsaved-changes"
@@ -2859,6 +2927,10 @@ msgstr "The token will expire on %s"
 msgid "integrations.token.will-not-expire"
 msgstr "The token has no expiration date"
 
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "The operation may have started and could continue in the background."
+
 #: src/app/main/ui/exports/files.cljs:223
 msgid "jobs.export-cancelled"
 msgstr "Export cancelled"
@@ -3293,6 +3365,10 @@ msgstr "Something bad happened."
 #: src/app/main/ui/static.cljs:429
 msgid "labels.internal-error.desc-message-second"
 msgstr "You can retry the operation or contact support to report the error."
+
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "Go to team page"
 
 #: src/app/main/ui/static.cljs:425
 msgid "labels.internal-error.main-message"
@@ -5583,6 +5659,10 @@ msgstr "Paste properties"
 msgid "shortcuts.paste-replace"
 msgstr "Paste and replace"
 
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "Paste without formatting"
+
 #: src/app/main/ui/settings/shortcuts.cljs:343, src/app/main/ui/settings/shortcuts.cljs:574
 msgid "shortcuts.personalized"
 msgstr "Custom"
@@ -6497,6 +6577,10 @@ msgstr "Follow our "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL troubleshooting guide"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "The canvas renderer couldn't start. Reload the page to try again."
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "WebGL rendering disabled"
@@ -6719,6 +6803,32 @@ msgstr "Text Transform"
 msgid "workspace.assets.ungroup"
 msgstr "Ungroup"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.left-out"
+msgid_plural "workspace.branches.applied.left-out"
+msgstr[0] "The change left out stays on this branch. To review it, request a new review with the same reviewers."
+msgstr[1] "The %s changes left out stay on this branch. To review them, request a new review with the same reviewers."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.message"
+msgstr "The review \"%s\" is complete, and its changes are in main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.new-review"
+msgstr "Request a new review"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.not-now"
+msgstr "Not now"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.title"
+msgstr "Applied to main"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.apply-now"
+msgstr "Apply now"
+
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.behind"
 msgstr ""
@@ -6726,20 +6836,12 @@ msgstr ""
 "apply it."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.behind-hint"
-msgstr "Update this branch from main before you apply its changes."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.comment-label"
 msgstr "Apply comment"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.conflicts-hint"
-msgstr "Resolve the conflicts on the branch first."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.confirm-accept"
-msgstr "Apply to main"
+msgid "workspace.branches.apply.completes-review"
+msgstr "This completes the review; later work needs a new one."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.confirm-message"
@@ -6762,24 +6864,22 @@ msgstr[0] "The change you left out stays on this branch."
 msgstr[1] "The %s changes you left out stay on this branch."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply"
-msgstr "Apply and keep the branch"
+msgid "workspace.branches.apply.no-review"
+msgstr "No review is open. The apply is recorded as a review with you as its reviewer."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply-hint"
-msgstr "Main gets the changes and you keep working on this branch."
+msgid "workspace.branches.apply.not-answered"
+msgstr "Not answered"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-label"
-msgstr "What happens to the branch"
+msgid "workspace.branches.apply.pending-reviewers"
+msgid_plural "workspace.branches.apply.pending-reviewers"
+msgstr[0] "1 reviewer has not answered. The review closes with that answer pending."
+msgstr[1] "%s reviewers have not answered. The review closes with their answers pending."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge"
-msgstr "Merge and delete the branch"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge-hint"
-msgstr "Main gets the changes. The branch and its file are deleted."
+msgid "workspace.branches.apply.review-label"
+msgstr "Open review"
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.success"
@@ -6850,6 +6950,12 @@ msgstr "View in main"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:529, src/app/main/ui/workspace/sidebar/branches.cljs:685, src/app/main/ui/workspace/sidebar/branches.cljs:1619
 msgid "workspace.branches.compare"
 msgstr "Compare"
+
+#: src/app/main/ui/workspace/compare/common.cljs
+msgid "workspace.branches.compare.action.apply"
+msgid_plural "workspace.branches.compare.action.apply"
+msgstr[0] "Apply 1 change"
+msgstr[1] "Apply %s changes"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:99
 msgid "workspace.branches.compare.attr.blend-mode"
@@ -7150,6 +7256,82 @@ msgstr "Delete branch \"%s\"? This cannot be undone."
 msgid "workspace.branches.delete.title"
 msgstr "Delete branch"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.action"
+msgstr "End branch"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply"
+msgstr "End the branch after applying"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply-hint"
+msgstr "Nothing is left behind: open tasks and threads written outside a review move to main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-changes"
+msgstr "Apply changes"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-first"
+msgstr "Apply can take any of these changes to main first."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.changes-lost"
+msgid_plural "workspace.branches.end.changes-lost"
+msgstr[0] "1 change is not in main and will be lost."
+msgstr[1] "%s changes are not in main and will be lost."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.deleted"
+msgstr "Branch ended. The work that was not in main went with it."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.ended"
+msgstr "Branch ended. Its work is in main."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.error"
+msgstr "Could not end the branch"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.file-removed"
+msgstr "The branch and its file are removed."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.kept"
+msgstr "The branch was not ended: it has changes that are not in main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-applied"
+msgstr "End branch \"%s\"? Everything on it is in main, so nothing is lost."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unapplied"
+msgstr "End branch \"%s\"? It holds work that is not in main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unknown"
+msgstr ""
+"Penpot could not compare the branch \"%s\" with main, so ending it can lose "
+"changes that are not in main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-go"
+msgid_plural "workspace.branches.end.tasks-go"
+msgstr[0] "1 open task goes with the branch."
+msgstr[1] "%s open tasks go with the branch."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-move"
+msgid_plural "workspace.branches.end.tasks-move"
+msgstr[0] "1 open task moves to main."
+msgstr[1] "%s open tasks move to main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.fully-applied"
+msgstr "Fully applied"
+
 #: src/app/main/ui/workspace/left_header.cljs:169
 msgid "workspace.branches.header-badge-tooltip"
 msgstr "On branch %s from main"
@@ -7442,52 +7624,19 @@ msgstr "Branch info"
 msgid "workspace.branches.menu.restore"
 msgstr "Restore"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:1148, src/app/main/ui/workspace/sidebar/branches.cljs:1638
-msgid "workspace.branches.merge.action"
-msgstr "Merge into main"
-
-#: src/app/main/data/workspace/branches.cljs
-msgid "workspace.branches.merge.behind"
-msgstr ""
-"Main has changes this branch is missing. Update the branch from main, then "
-"merge it."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.behind-hint"
-msgstr "Update this branch from main before you merge it."
-
-msgid "workspace.branches.merge.comment-label"
-msgstr "Merge comment"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:386
-msgid "workspace.branches.merge.confirm-accept"
-msgstr "Merge"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:335
-msgid "workspace.branches.merge.confirm-message"
-msgstr ""
-"Merge %s into %s? This applies the branch's changes to main and can't be "
-"undone."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:356
-msgid "workspace.branches.merge.confirm-title"
-msgstr "Merge into main"
-
+#. The number is drawn apart, before this text, with an arrow icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-in"
 msgid_plural "workspace.branches.merge.count-in"
 msgstr[0] "change goes into main"
 msgstr[1] "changes go into main"
 
+#. The number is drawn apart, before this text, with a minus icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-out"
 msgid_plural "workspace.branches.merge.count-out"
 msgstr[0] "change is left out"
 msgstr[1] "changes are left out"
-
-#: src/app/main/data/workspace/branches.cljs:451, src/app/main/data/workspace/branches.cljs:459
-msgid "workspace.branches.merge.error"
-msgstr "Could not merge the branch"
 
 #: src/app/main/data/workspace/branches.cljs:457
 msgid "workspace.branches.merge.main-moved"
@@ -7498,10 +7647,6 @@ msgstr ""
 #: src/app/main/data/workspace/branches.cljs:149
 msgid "workspace.branches.merge.nothing-selected"
 msgstr "Select at least one change to merge"
-
-#: src/app/main/data/workspace/branches.cljs:447
-msgid "workspace.branches.merge.success"
-msgstr "Branch merged into main"
 
 #: src/app/main/data/workspace/branches.cljs:450
 msgid "workspace.branches.merge.unsupported"
@@ -7651,6 +7796,10 @@ msgstr ""
 #: src/app/main/data/workspace/clipboard.cljs:1242
 msgid "workspace.clipboard.copying"
 msgstr "Copying image…"
+
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "ID copied to the clipboard"
 
 #: src/app/main/data/workspace/clipboard.cljs:1264
 msgid "workspace.clipboard.image-copied"
@@ -8459,6 +8608,10 @@ msgstr "Component"
 msgid "workspace.options.component.annotation"
 msgstr "Annotation"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:908
+msgid "workspace.options.component.broken"
+msgstr "Main component not found. This copy won’t receive updates."
+
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1048
 msgid "workspace.options.component.copy"
 msgstr "Copy"
@@ -8482,10 +8635,6 @@ msgstr "Swap component"
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:826
 msgid "workspace.options.component.swap.empty"
 msgstr "There are no assets in this library yet"
-
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
-msgid "workspace.options.component.unlinked"
-msgstr "Unlinked"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:588
 msgid "workspace.options.component.variant.duplicated.copy.locate"
@@ -9791,10 +9940,6 @@ msgstr "TRY PLUGIN"
 msgid "workspace.branch-review.actions.close"
 msgstr "Close review"
 
-#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:440, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:561, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:754
-msgid "workspace.branch-review.actions.merge"
-msgstr "Merge into main"
-
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:435
 msgid "workspace.branch-review.actions.open-review"
 msgstr "Open review"
@@ -9863,6 +10008,10 @@ msgstr "There are no other team members to request a review from"
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:176
 msgid "workspace.branch-review.create.reviewers-label"
 msgstr "Reviewers"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.sending"
+msgstr "Creating review..."
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:202
 msgid "workspace.branch-review.create.submit"
@@ -10263,6 +10412,10 @@ msgstr "Paste"
 #: src/app/main/ui/workspace/context_menu.cljs:273
 msgid "workspace.shape.menu.paste-props"
 msgstr "Paste properties"
+
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "Paste without formatting"
 
 #: src/app/main/ui/workspace/context_menu.cljs:532
 msgid "workspace.shape.menu.path"
@@ -11203,6 +11356,10 @@ msgid "workspace.undo.entry.show-details"
 msgstr "Show details"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:132
+msgid "workspace.undo.entry.single.bool"
+msgstr "boolean"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:132
 msgid "workspace.undo.entry.single.circle"
 msgstr "circle"
 
@@ -11253,6 +11410,10 @@ msgstr "rectangle"
 #: src/app/main/ui/workspace/sidebar/history.cljs:144
 msgid "workspace.undo.entry.single.shape"
 msgstr "shape"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:146
+msgid "workspace.undo.entry.single.svg-raw"
+msgstr "SVG"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:145
 msgid "workspace.undo.entry.single.text"
@@ -11529,6 +11690,12 @@ msgid_plural "workspace.branches.compare.action.merge"
 msgstr[0] "Merge 1 change"
 msgstr[1] "Merge %s changes"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:299
+msgid "workspace.branches.resolve.tag.independent"
+msgid_plural "workspace.branches.resolve.tag.independent"
+msgstr[0] "1 independent edit"
+msgstr[1] "%s independent edits"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:618
 msgid "workspace.branches.compare.action.resolve"
 msgid_plural "workspace.branches.compare.action.resolve"
@@ -11803,6 +11970,14 @@ msgid_plural "workspace.branches.merge.left-out-lost"
 msgstr[0] "The change you left out is lost when the branch is deleted."
 msgstr[1] "The %s changes you left out are lost when the branch is deleted."
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
+msgid "workspace.branches.resolve.drops.main-short"
+msgstr "Main's %s:"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
+msgid "workspace.branches.resolve.drops.branch-short"
+msgstr "The branch's %s:"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.copies.settled-row"
 msgstr "Decided by the copy rule"
@@ -11972,16 +12147,8 @@ msgid "workspace.branches.compare.copies.via"
 msgstr "%s follows the change through its copy of %s"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.confirm-anyway"
-msgstr "Merge anyway"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.notify-assignees"
 msgstr "Tell the assignees their tasks moved to main"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks-title"
-msgstr "Open tasks"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.all"
@@ -12018,10 +12185,6 @@ msgstr "%s opened the review - %s"
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.show-on-canvas"
 msgstr "Show on canvas"
-
-#: src/app/main/ui/workspace/review/details.cljs
-msgid "workspace.review.activity.summary"
-msgstr "%s changes by %s people since the review opened"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.today"
@@ -12593,18 +12756,6 @@ msgid_plural "workspace.tasks.for-you-count"
 msgstr[0] "1 task for you"
 msgstr[1] "%s tasks for you"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks"
-msgid_plural "workspace.branches.merge.open-tasks"
-msgstr[0] "1 task is still open. It will move to main as it is."
-msgstr[1] "%s tasks are still open. They will move to main as they are."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.more-open-tasks"
-msgid_plural "workspace.branches.merge.more-open-tasks"
-msgstr[0] "+ 1 more open task"
-msgstr[1] "+ %s more open tasks"
-
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.changed"
 msgid_plural "workspace.review.activity.changed"
@@ -12715,14 +12866,14 @@ msgstr "Page"
 msgid "workspace.compare.action.edit-layer"
 msgstr "Edit layer"
 
-msgid "workspace.compare.action.include-merge"
-msgstr "Include in merge"
+msgid "workspace.compare.action.include-apply"
+msgstr "Include in apply"
 
 msgid "workspace.compare.action.include-update"
 msgstr "Include in update"
 
-msgid "workspace.compare.action.leave-out-merge"
-msgstr "Leave out of merge"
+msgid "workspace.compare.action.leave-out-apply"
+msgstr "Leave out of apply"
 
 msgid "workspace.compare.action.leave-out-update"
 msgstr "Leave out of update"

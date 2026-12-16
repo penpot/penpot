@@ -115,8 +115,6 @@
        [:p {:class (stl/css :modal-msg)}
         (tr "modals.leave-and-reassign.forbidden")]
        [:& fm/select {:name field-name
-                      :select-class (stl/css :team-member)
-                      :dropdown-class (stl/css :team-member)
                       :options options
                       :form form
                       :default default-member-id}])]))

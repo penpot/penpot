@@ -5,8 +5,8 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.import-binfile
-  "The `:import-binfile` job: it imports the package the job owns as a
-  resource into the project frozen in its params."
+  "The `:import-binfile` job imports a resource or an owned upload session
+  into the project frozen in its params."
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.jobs :as bfj]
@@ -23,6 +23,7 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.metrics :as mtx]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.media :as media]
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.storage :as sto]
@@ -31,22 +32,23 @@
 
 (def schema:params
   "Business params of an import: where the package goes, its name, the
-  format version and the manifest metadata kept for audit."
+  optional format version, upload session and manifest metadata kept for audit.
+  Legacy jobs carry their input in the job resource instead."
   [:map {:title "import-binfile-params" :closed true}
    [:project-id   ::sm/uuid]
    [:team-id      {:optional true} ::sm/uuid]
    [:name         [:or [:string {:max 250}]
                    [:map-of ::sm/uuid [:string {:max 250}]]]]
-   [:version      [:enum 1 3]]
+   [:version      {:optional true} [:enum 1 3]]
+   [:upload-id    {:optional true} ::sm/uuid]
    [:generated-by {:optional true} [:maybe ::sm/text]]
    [:referer      {:optional true} [:maybe ::sm/text]]])
 
 (def schema:create-params
   "The business params of an import as the creation command receives
-  them: where the package goes and its name. The version is optional
-  because the command reads it from the package header when the caller
-  does not say it, and the manifest metadata kept for audit is filled by
-  the command, never sent by the caller."
+  them: where the package goes and its name. The version is optional;
+  the worker detects it from the package header when absent. Manifest
+  metadata is never sent by the caller."
   [:map {:title "import-binfile-create-params" :closed true}
    [:project-id ::sm/uuid]
    [:name       [:or [:string {:max 250}]
@@ -204,6 +206,79 @@
                         (audit/submit-file-created-event cfg params file-id
                                                          {:team-id (:id team)}))))))
 
+(def ^:private valid-audit-text?
+  (sm/validator [::sm/text {:max 250}]))
+
+(defn- persist-preparation
+  "Persist discovered audit fields only while the job is active. The
+  conditional update serializes with the terminal transition and hook."
+  [cfg context metadata]
+  (let [updated (db/exec-one! (::db/pool cfg)
+                              ["UPDATE job SET params = params || ?::jsonb
+                                 WHERE id = ? AND status IN ('new', 'scheduled', 'running', 'retry')
+                                 RETURNING id"
+                               (db/json metadata) (:id context)])]
+    (when-not updated
+      (bfj/check-active (db/own-transaction cfg) context))))
+
+(defn- prepare-upload
+  [cfg context params]
+  (let [check (fn []
+                (bfj/check-active (db/own-transaction cfg) context)
+                (jobs/heartbeat cfg :job-id (:id context)))
+        path  (volatile! nil)]
+    (try
+      (check)
+      (let [input    (:path (db/tx-run! cfg media/assemble-chunks
+                                        (:profile-id context) (:upload-id params)
+                                        check #(vreset! path %)))
+            _        (check)
+            version  (try
+                       (or (:version params)
+                           (case (bfc/parse-file-format input)
+                             :binfile-v3 3
+                             1))
+                       (catch Throwable cause
+                         (throw (ex-info "invalid binfile package"
+                                         {:type :validation :code :invalid-binfile
+                                          :hint "invalid binfile package"}
+                                         cause))))
+            _        (persist-preparation cfg context {:version version})
+            _        (check)
+            manifest (when (= version 3)
+                       (try
+                         (bf.v3/get-manifest cfg input)
+                         (catch Throwable cause
+                           (let [{:keys [type code max]} (ex-data cause)]
+                             (if (and (= type :validation)
+                                      (contains? #{:binfile-text-entry-too-large
+                                                   :binfile-text-total-too-large
+                                                   :binfile-binary-entry-too-large
+                                                   :too-many-zip-entries} code))
+                               (throw (ex-info "binfile import limit exceeded"
+                                               (cond-> {:type :validation
+                                                        :code code
+                                                        :hint "binfile import limit exceeded"}
+                                                 (number? max) (assoc :max max))
+                                               cause))
+                               (throw (ex-info "invalid binfile package"
+                                               {:type :validation :code :invalid-binfile
+                                                :hint "invalid binfile package"}
+                                               cause)))))))
+            _        (check)
+            referer  (or (:referer manifest) (:refer manifest))
+            metadata (cond-> {:version version}
+                       (valid-audit-text? (:generated-by manifest))
+                       (assoc :generated-by (:generated-by manifest))
+                       (valid-audit-text? referer)
+                       (assoc :referer referer))]
+        (persist-preparation cfg context metadata)
+        [input (merge params metadata)])
+      (catch Throwable cause
+        (when (and @path (fs/exists? @path))
+          (fs/delete @path))
+        (throw cause)))))
+
 (defn execute-import
   "Plain handler, importable and testable without integrant.
 
@@ -215,11 +290,13 @@
   A completed import submits a `create-file` event per file it created.
   The terminal hook submits the import outcome.
 
-  The package is the input of the job: it is released and its temporary
-  copy deleted once the job is terminal, whatever the outcome. A crash is
-  covered by the storage GC."
+  A legacy resource is released after the run. An upload session is
+  consumed in a separate transaction before parsing; its chunks remain
+  eligible for the normal upload GC. Both paths delete the local copy."
   [cfg context params]
-  (let [input (js/load-input cfg context)]
+  (let [[input params] (if (:upload-id params)
+                         (prepare-upload cfg context params)
+                         [(js/load-input cfg context) params])]
 
     (try
       (let [{:keys [team result]} (import-files cfg context params input)]
@@ -229,7 +306,8 @@
 
       (finally
         (fs/delete input)
-        (js/release-input cfg context)))))
+        (when-not (:upload-id params)
+          (js/release-input cfg context))))))
 
 (defmethod ig/assert-key ::job-def
   [_ params]

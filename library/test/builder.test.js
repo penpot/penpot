@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as penpot  from "#self";
+import { TextWriter, Uint8ArrayReader, ZipReader } from "@zip.js/zip.js";
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -217,4 +218,45 @@ test("create context with tokens lib as obj", () => {
 
   assert.ok(file.data);
   assert.ok(file.data.tokensLib)
+});
+
+test("export tokens status with the active themes", async () => {
+  const context = penpot.createBuildContext();
+
+  const fileId = context.addFile({name: "file 1"});
+  context.addPage({name: "page 1"});
+
+  context.addTokensLib({
+    "Mode/Light": {color: {bg: {$type: "color", $value: "#ffffff"}}},
+    "Mode/Dark": {color: {bg: {$type: "color", $value: "#000000"}}},
+    $themes: [
+      {name: "Light", group: "Mode", description: "", isSource: false,
+       selectedTokenSets: {"Mode/Light": "enabled"}},
+      {name: "Dark", group: "Mode", description: "", isSource: false,
+       selectedTokenSets: {"Mode/Dark": "enabled"}}
+    ],
+    $metadata: {
+      tokenSetOrder: ["Mode/Light", "Mode/Dark"],
+      activeThemes: ["Mode/Light"],
+      activeSets: ["Mode/Light"]
+    }
+  });
+
+  context.closePage();
+  context.closeFile();
+
+  const bytes = await penpot.exportAsBytes(context);
+  const reader = new ZipReader(new Uint8ArrayReader(bytes));
+  const entries = await reader.getEntries();
+  const entry = entries.find(
+    (e) => e.filename === `files/${fileId}/tokens-status.json`
+  );
+
+  assert.ok(entry, "tokens-status.json should be exported");
+
+  const status = JSON.parse(await entry.getData(new TextWriter()));
+  await reader.close();
+
+  assert.deepEqual(status.activeThemes, ["Mode/Light"]);
+  assert.deepEqual(status.activeSets, ["Mode/Light"]);
 });

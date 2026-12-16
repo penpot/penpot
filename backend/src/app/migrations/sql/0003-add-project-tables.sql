@@ -1,5 +1,5 @@
 CREATE TABLE project (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   team_id uuid NOT NULL REFERENCES team(id) ON DELETE CASCADE,
 
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -36,7 +36,7 @@ CREATE INDEX project_profile_rel__project_id__idx
 
 
 CREATE TABLE file (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
 
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -74,7 +74,7 @@ BEFORE UPDATE ON file_profile_rel
    FOR EACH ROW EXECUTE PROCEDURE update_modified_at();
 
 CREATE TABLE file_image (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   file_id uuid NOT NULL REFERENCES file(id) ON DELETE CASCADE,
 
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -107,7 +107,7 @@ CREATE TRIGGER file_image__on_delete__tgr
    FOR EACH ROW EXECUTE PROCEDURE handle_delete();
 
 CREATE TABLE page (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   file_id uuid NOT NULL REFERENCES file(id) ON DELETE CASCADE,
 
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -162,7 +162,7 @@ BEFORE UPDATE ON page
 
 
 CREATE TABLE page_version (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 
   page_id uuid NOT NULL REFERENCES page(id) ON DELETE CASCADE,
   profile_id uuid NULL REFERENCES profile(id) ON DELETE SET NULL,
@@ -192,7 +192,7 @@ BEFORE UPDATE ON page_version
 
 
 CREATE TABLE page_change (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   page_id uuid NOT NULL REFERENCES page(id) ON DELETE CASCADE,
 
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -212,4 +212,3 @@ CREATE INDEX page_change__page_id__idx
 CREATE TRIGGER page_change__modified_at__tgr
 BEFORE UPDATE ON page_change
    FOR EACH ROW EXECUTE PROCEDURE update_modified_at();
-

@@ -7,7 +7,6 @@
 (ns backend-tests.rpc-file-task-test
   (:require
    [app.common.features :as cfeat]
-   [app.common.files.branch-merge :as bm]
    [app.common.geom.point :as gpt]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
@@ -243,7 +242,7 @@
         (t/is (= 1 (:people result)))
         (t/is (= 1 (count (:sessions result))))))))
 
-(t/deftest merge-moves-the-tasks-and-their-threads-into-the-source
+(t/deftest ending-an-applied-branch-moves-the-tasks-and-their-threads-into-the-source
   (with-redefs [cf/flags (task-flags)
                 eml/send-template (fn [_ _] nil)]
     (let [{:keys [author page-id rect-id file branch branch-file-id review]} (setup-review)
@@ -277,23 +276,25 @@
                     [{:type :mod-obj :page-id page-id :id rect-id
                       :operations [{:type :set :attr :name :val "Pay"}]}])
 
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id author)
-                              :branch-id (:id branch)
-                              :notify-assignees true})]
-        (t/is (nil? (:error out))))
+      (let [out (th/apply-and-end-branch {::rpc/profile-id (:id author)
+                                          :branch-id (:id branch)
+                                          :notify-assignees true})]
+        (t/is (nil? (:error out)))
+        (t/is (= :merged (-> out :result :status))))
 
       (let [tasks (:result (th/command! {::th/type :get-file-tasks
                                          ::rpc/profile-id (:id author)
                                          :file-id (:id file)}))
-            [merge-row] (th/db-query :file-branch-merge {:file-id (:id file)})]
+            [apply-row] (th/db-query :file-branch-merge {:file-id (:id file) :kind "apply"})
+            [merge-row] (th/db-query :file-branch-merge {:file-id (:id file) :kind "merge"})]
         (t/is (= #{(:id open) (:id closed)} (into #{} (map :id) tasks)))
         (t/is (every? #(= (:id merge-row) (:merge-id %)) tasks))
         (t/is (every? #(= "feature-login" (:branch-name %)) tasks))
         (t/is (= "Checkout redesign"
                  (:review-title (first (filter #(= (:id open) (:id %)) tasks)))))
-        (t/is (= (:id review) (:review-id merge-row)))
-        (t/is (= "Checkout redesign" (:review-title merge-row)))
+        ;; the apply accepted the open review, so its record names it
+        (t/is (= (:id review) (:review-id apply-row)))
+        (t/is (= "Checkout redesign" (:review-title apply-row)))
         (t/is (= (:family-id (th/db-get :file {:id (:id file)})) (:family-id merge-row))))
 
       (t/testing "every task gets a `merged` event naming the merge"
@@ -380,21 +381,22 @@
            :quiet quiet
            :loose loose)))
 
-(defn- merge*
+(defn- end*
+  "End `branch`, which holds no change main lacks, so the end merges it."
   [profile branch & {:as params}]
-  (th/command! (merge {::th/type :merge-file-branch
+  (th/command! (merge {::th/type :end-file-branch
                        ::rpc/profile-id (:id profile)
                        :branch-id (:id branch)}
                       params)))
 
-(t/deftest merge-moves-the-threads-with-an-open-task-and-those-outside-reviews
+(t/deftest ending-moves-the-threads-with-an-open-task-and-those-outside-reviews
   (let [sent (atom [])]
     (with-redefs [cf/flags (task-flags)
                   eml/send-template (fn [_ params] (swap! sent conj params) nil)]
       (let [{:keys [author reviewer file branch branch-file-id review mixed open done closed quiet loose]}
             (setup-review-threads)]
         (reset! sent [])
-        (t/is (nil? (:error (merge* author branch :notify-assignees true))))
+        (t/is (= :merged (-> (end* author branch :notify-assignees true) :result :status)))
 
         (t/testing "a thread holding an open task moves whole, with its closed task"
           (t/is (= (:id file) (:file-id (th/db-get :comment-thread {:id (:id mixed)}))))
@@ -453,7 +455,7 @@
           (t/is (= :branch-not-merged (-> (move-thread* author thread-id) :error ex-data :code)))
           (t/is (= branch-file-id (:file-id (th/db-get :comment-thread {:id thread-id})))))
 
-        (t/is (nil? (:error (merge* author branch))))
+        (t/is (= :merged (-> (end* author branch) :result :status)))
         (t/is (= branch-file-id (:file-id (th/db-get :comment-thread {:id thread-id}))))
 
         ;; the task of the thread left behind is open again: no command
@@ -700,7 +702,7 @@
           (t/is (= [(:id @task)] (:task-ids message)))
           (t/is (empty? (:tasks message))))))))
 
-(t/deftest the-merge-tells-the-source-that-its-tasks-changed
+(t/deftest the-end-tells-the-source-that-its-tasks-changed
   (with-redefs [cf/flags (task-flags)
                 eml/send-template (fn [_ _] nil)]
     (let [{:keys [author page-id rect-id file branch branch-file-id]} (setup-review)
@@ -711,21 +713,21 @@
                                  [{:type :mod-obj :page-id page-id :id rect-id
                                    :operations [{:type :set :attr :name :val "Pay"}]}])
           messages (capture-messages
-                    #(t/is (nil? (:error (th/command! {::th/type :merge-file-branch
-                                                       ::rpc/profile-id (:id author)
-                                                       :branch-id (:id branch)})))))
+                    #(t/is (= :merged (-> (th/apply-and-end-branch {::rpc/profile-id (:id author)
+                                                                    :branch-id (:id branch)})
+                                          :result :status))))
           message  (tasks-change-of messages (:id file))]
       (t/is (some? message))
       (t/is (= [(:id task)] (:task-ids message)))
       (t/is (= [(:id file)] (mapv :file-id (:tasks message)))))))
 
-;; --- Creating a task while the branch merges
+;; --- Creating a task while the end merges the branch
 
-(t/deftest a-task-created-during-the-merge-does-not-stay-on-the-branch
-  ;; the merge reads the tasks of the branch, then deletes the branch
+(t/deftest a-task-created-during-the-end-does-not-stay-on-the-branch
+  ;; the end reads the tasks of the branch, then deletes the branch
   ;; file: a task created in between must not be left on the deleted
-  ;; file. The hook runs another session's creation once the merge has
-  ;; moved the tasks, and waits for it, but not past the lock the merge
+  ;; file. The hook runs another session's creation once the end has
+  ;; moved the tasks, and waits for it, but not past the lock the end
   ;; holds.
   (with-redefs [cf/flags (task-flags)
                 eml/send-template (fn [_ _] nil)]
@@ -747,14 +749,14 @@
                           (reset! created creation)
                           (deref creation 2000 nil)))
                       (apply orig-update conn table params more))]
-        (t/is (nil? (:error (th/command! {::th/type :merge-file-branch
-                                          ::rpc/profile-id (:id author)
-                                          :branch-id (:id branch)})))))
+        (t/is (= :merged (-> (th/apply-and-end-branch {::rpc/profile-id (:id author)
+                                                       :branch-id (:id branch)})
+                             :result :status))))
       (let [out (deref @created 10000 ::timeout)]
         (t/is (= :object-not-found (-> out :error ex-data :code))))
       (t/is (empty? (th/db-exec! ["SELECT id FROM file_task WHERE file_id = ?" branch-file-id]))))))
 
-;; --- Where a carried task lands when the merge leaves its layer out
+;; --- Where a carried task lands when main lacks its layer at the end
 
 (defn- add-shape*
   [profile file-id page-id {:keys [id parent-id frame-id] :as attrs}]
@@ -812,14 +814,21 @@
                  :parent-id promo-id :frame-id promo-id})
     {:promo-id promo-id :badge-id badge-id}))
 
-(defn- merge-excluding*
+(defn- end-without*
+  "Apply the whole `branch`, delete `shape-ids` from main, then end the
+  branch, which merges it while main lacks those layers."
   [profile branch page-id shape-ids]
-  (th/command! {::th/type :merge-file-branch
-                ::rpc/profile-id (:id profile)
-                :branch-id (:id branch)
-                :excluded (into #{}
-                                (map #(bm/change-key {:kind :shape :page-id page-id :id %}))
-                                shape-ids)}))
+  (let [applied (th/command! {::th/type :apply-file-branch
+                              ::rpc/profile-id (:id profile)
+                              :branch-id (:id branch)})]
+    (t/is (= :applied (-> applied :result :status)))
+    (t/is (nil? (:error (update-file* profile (:source-file-id branch)
+                                      (mapv (fn [id] {:type :del-obj :page-id page-id :id id})
+                                            shape-ids)))))
+    (th/command! {::th/type :end-file-branch
+                  ::rpc/profile-id (:id profile)
+                  :branch-id (:id branch)
+                  :applied-only true})))
 
 (defn- task-events*
   [profile task-id]
@@ -834,11 +843,11 @@
                                               :page-id page-id
                                               :frame-id board-id
                                               :shape-id rect-id}))]
-      ;; the branch deletes the rect: the merge does not carry it
+      ;; the branch deletes the rect: the apply carries the delete
       (update-file* author branch-file-id [{:type :del-obj :page-id page-id :id rect-id}])
-      (t/is (nil? (:error (th/command! {::th/type :merge-file-branch
-                                        ::rpc/profile-id (:id author)
-                                        :branch-id (:id branch)}))))
+      (t/is (= :merged (-> (th/apply-and-end-branch {::rpc/profile-id (:id author)
+                                                     :branch-id (:id branch)})
+                           :result :status)))
       (let [row    (th/db-get :file-task {:id (:id task)})
             thread (th/db-get :comment-thread {:id (:thread-id task)})]
         (t/is (= (:id file) (:file-id row)))
@@ -854,7 +863,7 @@
           (t/is (= "relinked" (:type event)))
           (t/is (= {:shape-id board-id :shape-name "Checkout"} (:payload event))))))))
 
-(t/deftest the-merge-parent-fallback-uses-the-branch-parent
+(t/deftest the-end-parent-fallback-uses-the-branch-parent
   (with-redefs [cf/flags (task-flags)]
     (let [{:keys [author page-id branch branch-file-id]} (setup-board-branch)
           {:keys [promo-id badge-id]} (add-promo* author branch-file-id page-id)
@@ -862,9 +871,9 @@
                                               :page-id page-id
                                               :frame-id promo-id
                                               :shape-id badge-id}))]
-      ;; the merge carries the new board and leaves the rect out: the rect
+      ;; main gets the new board but not the rect: the rect
       ;; exists on the branch only, so its parent comes from the branch
-      (t/is (nil? (:error (merge-excluding* author branch page-id [badge-id]))))
+      (t/is (= :merged (-> (end-without* author branch page-id [badge-id]) :result :status)))
       (let [row (th/db-get :file-task {:id (:id task)})]
         (t/is (= promo-id (:shape-id row)))
         (t/is (= promo-id (:frame-id row)))))))
@@ -877,12 +886,12 @@
                                               :page-id page-id
                                               :frame-id promo-id
                                               :shape-id badge-id}))]
-      ;; something else merges: the board of the source is renamed
+      ;; the branch also renames the board of the source
       (update-file* author branch-file-id
                     [{:type :mod-obj :page-id page-id :id board-id
                       :operations [{:type :set :attr :name :val "Checkout v2"}]}])
-      ;; leaving the new board out leaves its rect out with it
-      (t/is (nil? (:error (merge-excluding* author branch page-id [promo-id]))))
+      ;; main drops the new board, and its rect with it
+      (t/is (= :merged (-> (end-without* author branch page-id [promo-id]) :result :status)))
       (let [row    (th/db-get :file-task {:id (:id task)})
             thread (th/db-get :comment-thread {:id (:thread-id task)})
             area   (db/decode-transit-pgobject (:area thread))]
@@ -902,7 +911,7 @@
 
 (t/deftest a-moved-review-thread-whose-layer-the-branch-deleted-lands-on-its-parent
   ;; The thread is the unit: a review thread holding an open task moves
-  ;; with the merge, and when the branch deleted the layer it points at,
+  ;; with the end, and when the branch deleted the layer it points at,
   ;; the thread itself lands on the parent of that layer, as its task does.
   (with-redefs [cf/flags (task-flags)
                 eml/send-template (fn [_ _] nil)]
@@ -931,7 +940,9 @@
       (t/is (some? (:id task)))
       (t/is (nil? (:error (update-file* author branch-file-id
                                         [{:type :del-obj :page-id page-id :id rect-id}]))))
-      (t/is (nil? (:error (merge* author branch))))
+      (t/is (= :merged (-> (th/apply-and-end-branch {::rpc/profile-id (:id author)
+                                                     :branch-id (:id branch)})
+                           :result :status)))
 
       (let [row (th/db-get :comment-thread {:id (:id thread)})]
         (t/is (= (:id file) (:file-id row)))
@@ -943,9 +954,10 @@
         (t/is (= (:id file) (:file-id row)))
         (t/is (= board-id (:shape-id row)))))))
 
-(t/deftest a-resolved-thread-outside-any-review-moves-with-the-merge
-  ;; A thread without a review belongs to the file, which the merge
-  ;; carries to the source: resolved or not, it moves.
+(t/deftest a-resolved-thread-outside-any-review-moves-at-the-end
+  ;; A thread without a review belongs to the file, which the end
+  ;; carries to the source when it merges the branch: resolved or not,
+  ;; it moves.
   (with-redefs [cf/flags (task-flags)]
     (let [{:keys [author file page-id branch branch-file-id]} (setup-review)
           thread (thread* author branch-file-id page-id {:content "settled already"})]
@@ -953,7 +965,7 @@
                                         ::rpc/profile-id (:id author)
                                         :id (:id thread)
                                         :is-resolved true}))))
-      (t/is (nil? (:error (merge* author branch))))
+      (t/is (= :merged (-> (end* author branch) :result :status)))
       (let [row (th/db-get :comment-thread {:id (:id thread)})]
         (t/is (true? (:is-resolved row)))
         (t/is (= (:id file) (:file-id row)))))))
@@ -1016,17 +1028,18 @@
     {:group-id group-id :badge-id badge-id}))
 
 (defn- rename-board*
-  "Rename the board `board-id` on the branch, so a merge that leaves the
-  other changes out still carries something."
+  "Rename the board `board-id` on the branch, a change main keeps when it
+  drops the layers the branch added."
   [author branch-file-id page-id board-id]
   (update-file* author branch-file-id
                 [{:type :mod-obj :page-id page-id :id board-id
                   :operations [{:type :set :attr :name :val "Checkout v2"}]}]))
 
-(t/deftest a-mark-in-an-excluded-group-lands-on-the-nearest-ancestor-on-the-source
-  ;; The merge leaves the new group out, and its rect with it. The thread
-  ;; and the task on the rect land on the board that holds the group, the
-  ;; nearest ancestor the source has, not on the group, and keep the name of
+(t/deftest a-mark-in-a-group-main-lacks-lands-on-the-nearest-ancestor-on-the-source
+  ;; Main drops the new group after the apply, and its rect with it. When
+  ;; the end merges the branch, the thread and the task on the rect land
+  ;; on the board that holds the group, the nearest ancestor the source
+  ;; has, not on the group, and keep the name of
   ;; the rect.
   (with-redefs [cf/flags (task-flags)]
     (let [{:keys [author file page-id board-id branch branch-file-id]} (setup-board-branch)
@@ -1040,7 +1053,7 @@
                                                 :frame-id board-id
                                                 :shape-id badge-id}))]
       (rename-board* author branch-file-id page-id board-id)
-      (t/is (nil? (:error (merge-excluding* author branch page-id [group-id]))))
+      (t/is (= :merged (-> (end-without* author branch page-id [group-id]) :result :status)))
       (doseq [id [(:id thread) (:thread-id task)]]
         (let [row (th/db-get :comment-thread {:id id})]
           (t/is (= (:id file) (:file-id row)))
@@ -1065,9 +1078,9 @@
           (t/is (= {:shape-id board-id :shape-name "Checkout v2"} (:payload event))))))))
 
 (defn- setup-area-landing
-  "A branch whose new board, with a rect inside, the merge leaves out,
-  with a thread outside any review and a task on the rect. Returns the
-  ids the tests need, after the merge."
+  "A branch whose new board, with a rect inside, main drops before the
+  end merges the branch, with a thread outside any review and a task on
+  the rect. Returns the ids the tests need, after the end."
   []
   (let [{:keys [author page-id board-id branch branch-file-id] :as setup} (setup-board-branch)
         {:keys [promo-id badge-id]} (add-promo* author branch-file-id page-id)
@@ -1080,7 +1093,7 @@
                                               :frame-id promo-id
                                               :shape-id badge-id}))]
     (rename-board* author branch-file-id page-id board-id)
-    (t/is (nil? (:error (merge-excluding* author branch page-id [promo-id]))))
+    (t/is (= :merged (-> (end-without* author branch page-id [promo-id]) :result :status)))
     (assoc setup :thread thread :task task :badge-id badge-id)))
 
 (t/deftest a-mark-with-no-ancestor-on-the-source-lands-on-the-area-and-keeps-the-name

@@ -95,6 +95,9 @@
     ;; revision rows with no expiry (penpot#13187). Enable it only where
     ;; both are deployed.
     :file-change-retention
+    ;; Runs the file-gc scheduler by default. Disable it to stop scheduling
+    ;; new file-gc jobs; the jobs already queued still run.
+    :file-gc-scheduler
     ;; Activates the schema validation during update file.
     :file-schema-validation
     ;; Reports the schema validation errors internally.
@@ -151,7 +154,7 @@
     :token-combobox
     :token-color
     :token-shadow
-    :token-tokenscript
+    :tokenscript
     :token-import-from-library
     :token-typography-row
     :token-lib-sync
@@ -214,8 +217,8 @@
 
     ;; Enables file branching: isolated file copies ("branches") that
     ;; can be merged back to their source file, including branch reviews
-    ;; (review requests over the live state of a branch). Disabled by
-    ;; default.
+    ;; (review requests over the live state of a branch). Enabled by
+    ;; default on the iop-vc-preview branch, see `default`.
     :branching
 
     ;; Lets a branch be cut from another branch. A merge into the parent
@@ -239,6 +242,7 @@
    :enable-backend-openapi-doc
    :enable-backend-worker
    :enable-audit-log-gc
+   :enable-file-gc-scheduler
    :enable-secure-session-cookies
    :enable-email-verification
    :enable-onboarding
@@ -263,7 +267,11 @@
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync
-   :enable-admin-console])
+   :enable-admin-console
+   ;; On by default on the iop-vc-preview branch only, so that a test
+   ;; deployment of the branch shows branching without configuration.
+   ;; Remove before the branch is proposed to develop.
+   :enable-branching])
 
 (defn parse
   [& flags]

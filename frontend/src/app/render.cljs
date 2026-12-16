@@ -99,7 +99,7 @@
   (let [limit
         (mf/use-state (if wasm (min 1 (count object-ids)) (count object-ids)))
 
-        cb-fn
+        advance
         (mf/use-fn
          (fn []
            (swap! limit #(min (count object-ids) (inc %)))))]
@@ -115,7 +115,7 @@
               :embed embed
               :scale (d/parse-integer scale)
               :skip-children skip-children
-              :on-render cb-fn}]
+              :on-complete advance}]
 
             [:& (mf/provider ctx/is-render?) {:value true}
              [:& render/object-svg

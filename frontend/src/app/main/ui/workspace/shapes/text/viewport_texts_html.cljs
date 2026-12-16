@@ -29,7 +29,6 @@
    [app.util.object :as obj]
    [app.util.text-editor :as ted]
    [app.util.text-svg-position :as tsp]
-   [app.util.text.content :as content]
    [promesa.core :as p]
    [rumext.v2 :as mf]))
 
@@ -64,14 +63,6 @@
           (-> editor-state
               (ted/get-editor-current-content)
               (ted/export-content)))]
-
-    (update-shape-with-content shape content editor-content)))
-
-(defn- update-with-editor-v2
-  "Updates the shape with the current editor"
-  [shape editor]
-  (let [content (:content shape)
-        editor-content (content/dom->cljs (.-root editor))]
 
     (update-shape-with-content shape content editor-content)))
 
@@ -335,11 +326,8 @@
         shape-id (:id shape)
 
         workspace-editor-state (mf/deref refs/workspace-editor-state)
-        workspace-v2-editor-state (mf/deref refs/workspace-v2-editor-state)
-        workspace-editor (mf/deref refs/workspace-editor)
 
         editor-state (get workspace-editor-state shape-id)
-        v2-editor-state (get workspace-v2-editor-state shape-id)
 
         text-modifier-ref
         (mf/use-memo (mf/deps shape-id) #(refs/workspace-text-modifier-by-id shape-id))
@@ -349,10 +337,7 @@
 
         shape (cond-> shape
                 (some? editor-state)
-                (update-with-editor-state editor-state)
-
-                (and (some? v2-editor-state) (some? workspace-editor))
-                (update-with-editor-v2 workspace-editor))
+                (update-with-editor-state editor-state))
 
         ;; When we have a text with grow-type :auto-height or :auto-height we need to check the correct height
         ;; otherwise the center alignment will break

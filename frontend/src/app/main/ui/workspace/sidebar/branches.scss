@@ -41,10 +41,18 @@
   &:hover {
     background-color: var(--color-background-tertiary);
   }
+
+  // drawn inside the row: the list clips what is drawn outside it
+  &:focus-visible {
+    outline: $b-1 solid var(--color-accent-primary);
+    outline-offset: -$b-1;
+  }
 }
 
+// the icon sits at the top of the row, beside the branch name
 .branch-entry-icon {
   display: flex;
+  align-self: start;
   align-items: center;
   justify-content: center;
   inline-size: $sz-32;
@@ -84,22 +92,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.branch-entry-badges {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-xs);
-  color: var(--color-foreground-secondary);
-}
-
-.branch-pr-approvals {
-  @include use-typography("body-small");
-
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-xxs);
-  color: var(--color-foreground-secondary);
 }
 
 .branch-entry-aside {
@@ -148,7 +140,7 @@
   color: var(--color-accent-warning);
 }
 
-// --- Dialogs: create, limits, merge and info
+// --- Dialogs: create, limits, apply and info
 
 .dialog-content {
   display: flex;
@@ -156,7 +148,7 @@
   gap: var(--sp-l);
 }
 
-// Merge-dialog confirmation prompt: a regular-weight, secondary-color
+// Apply-dialog confirmation prompt: a regular-weight, secondary-color
 // paragraph sitting between the title and the comment field, with a
 // touch more breathing room before it.
 .modal-message {
@@ -170,18 +162,6 @@
 // The branch name and "main" stand out from the secondary-colored prompt.
 .modal-message-emphasis {
   color: var(--color-foreground-primary);
-}
-
-.merge-tasks {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-s);
-}
-
-.merge-tasks-more {
-  @include use-typography("body-small");
-
-  color: var(--color-accent-primary);
 }
 
 // what goes into main and what is left out, one line each, with the
@@ -220,6 +200,123 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-xs);
+}
+
+// the label of the end checkbox reads as primary text, as the choice it
+// is; the hint under it stays secondary
+.field .end-checkbox {
+  --input-checkbox-text-color: var(--color-foreground-primary);
+}
+
+// a short line under a checkbox that says what it does
+.field-hint {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+// what an end does with nothing left to apply, one line each
+.end-list {
+  @include use-typography("body-medium");
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  margin: 0;
+  padding-inline-start: var(--sp-l);
+  color: var(--color-foreground-primary);
+}
+
+// the review an apply closes: a bordered block with its title, then a
+// row per reviewer with the state of their answer
+.review-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-m);
+  padding: var(--sp-m);
+  border: $b-1 solid var(--color-background-disabled);
+  border-radius: $br-8;
+}
+
+.review-summary-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+}
+
+.review-summary-icon {
+  display: flex;
+  align-items: center;
+  padding: var(--sp-xxs) var(--sp-xs);
+  border-radius: $br-4;
+  background-color: var(--color-background-info);
+  color: var(--color-accent-info);
+}
+
+.review-summary-label {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+.review-summary-title {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-primary);
+}
+
+.review-summary-reviewers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-m);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-summary-reviewer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-s);
+  min-block-size: $sz-32;
+}
+
+.review-summary-who {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+}
+
+.review-summary-name {
+  @include use-typography("body-medium");
+
+  color: var(--color-foreground-primary);
+}
+
+// the state of an answer: a neutral chip until the reviewer answers on
+// the branch as it is
+.review-summary-state {
+  --review-state-bg-color: var(--color-background-disabled);
+  --review-state-fg-color: var(--color-foreground-secondary);
+
+  @include use-typography("body-small");
+
+  padding: var(--sp-xxs) var(--sp-s);
+  border-radius: $br-4;
+  background-color: var(--review-state-bg-color);
+  color: var(--review-state-fg-color);
+  white-space: nowrap;
+
+  &.is-approved {
+    --review-state-bg-color: var(--color-background-success);
+    --review-state-fg-color: var(--color-accent-success);
+  }
+
+  &.is-changes {
+    --review-state-bg-color: var(--color-background-warning);
+    --review-state-fg-color: var(--color-accent-warning);
+  }
 }
 
 .field-label {
@@ -601,4 +698,15 @@
   @include use-typography("body-small");
 
   color: var(--color-foreground-primary);
+}
+
+// a branch an apply took whole into main says so beside its status
+.fully-applied-badge {
+  @include use-typography("body-small");
+
+  padding: var(--sp-xxs) var(--sp-s);
+  border-radius: $br-8;
+  background-color: var(--color-background-success);
+  color: var(--color-accent-success);
+  white-space: nowrap;
 }

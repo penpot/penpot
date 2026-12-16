@@ -4,17 +4,14 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the modal placeholders (%modal-*, to move with the
-// modals refactor) and the input placeholder (%input-with-label, with the inputs).
+// refactor/ stays for the modal placeholders (%modal-*), which move with the
+// modals refactor.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "ds/typography.scss" as *;
 @use "ds/_sizes.scss" as *;
-@use "ds/z-index.scss" as *;
 
 .modal-overlay {
   @extend %modal-overlay-base;
-
-  z-index: var(--z-index-notifications);
 }
 
 .modal-container {
@@ -89,8 +86,4 @@
   @include use-typography("body-medium");
 
   color: var(--color-foreground-secondary);
-}
-
-.team-member {
-  @include use-typography("body-medium");
 }

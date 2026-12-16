@@ -219,6 +219,7 @@ adicionales
 administradores
 algunos
 alto
+aplicada
 aplicarse
 asignarse
 aun
@@ -249,6 +250,7 @@ consigue
 contactarnos
 contener
 contiene
+contienen
 contexto
 contraer
 convertirla
@@ -261,6 +263,7 @@ deseleccionar
 desuscripción
 durante
 editarla
+editarlos
 editores
 eje
 eliminarla
@@ -301,6 +304,7 @@ otras
 pero
 personales
 peso
+posteriores
 primero
 principales
 propiedades
@@ -314,6 +318,7 @@ regenerada
 restaurarla
 restaurarlo
 restaurarlos
+revisores
 sal
 seleccionada
 selector

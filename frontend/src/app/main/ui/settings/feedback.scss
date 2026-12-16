@@ -13,6 +13,8 @@
 @use "../ds/spacing.scss" as *;
 
 .feedback-form {
+  color: var(--color-foreground-primary);
+
   .fields-row {
     margin-block-end: $sz-32;
   }

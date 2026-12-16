@@ -16,6 +16,9 @@
    io.prometheus.client.Counter
    io.prometheus.client.Gauge
    io.undertow.server.ConnectorStatistics
+   io.undertow.server.HttpHandler
+   io.undertow.Undertow
+   io.undertow.UndertowOptions
    org.xnio.management.XnioWorkerMXBean))
 
 (t/use-fixtures :once th/state-init)
@@ -210,6 +213,47 @@
     (t/is (= 0.0 (gauge-value (collector-instance metrics :http-worker-queue-size))))
     (t/is (= 0.0
              (counter-value (collector-instance metrics :http-connector-requests-total))))))
+
+(t/deftest sample-http-metrics-with-disabled-connector-statistics
+  (let [server (-> (Undertow/builder)
+                   (.addHttpListener 0 "127.0.0.1")
+                   (.setHandler (reify HttpHandler
+                                  (handleRequest [_ exchange]
+                                    (.endExchange exchange))))
+                   (.build))
+        metrics (fake-metrics)
+        state   (make-state)]
+    (try
+      (.start server)
+      (http/sample-http-metrics metrics state server)
+      (t/is (= 0.0 (counter-value (collector-instance metrics :http-connector-requests-total))))
+      (t/is (= {:last-requests 0 :last-errors 0} @state))
+      (finally
+        (.stop server)))))
+
+(t/deftest sample-http-metrics-with-enabled-connector-statistics
+  (let [server (-> (Undertow/builder)
+                   (.addHttpListener 0 "127.0.0.1")
+                   (.setServerOption UndertowOptions/ENABLE_STATISTICS true)
+                   (.setHandler (reify HttpHandler
+                                  (handleRequest [_ exchange]
+                                    (.endExchange exchange))))
+                   (.build))
+        metrics (fake-metrics)
+        state   (make-state)]
+    (try
+      (.start server)
+      (let [listener (first (.getListenerInfo server))
+            address  (.getAddress ^io.undertow.Undertow$ListenerInfo listener)
+            port     (.getPort ^java.net.InetSocketAddress address)
+            url      (java.net.URI/create (str "http://127.0.0.1:" port "/"))]
+        (with-open [input (.openStream (.toURL url))]
+          (slurp input)))
+      (http/sample-http-metrics metrics state server)
+      (t/is (= 1.0 (counter-value (collector-instance metrics :http-connector-requests-total))))
+      (t/is (= 1 (:last-requests @state)))
+      (finally
+        (.stop server)))))
 
 (t/deftest create-metrics-sampler-lifecycle
   ;; a smoke test of the lifecycle wiring: the sampler is created with

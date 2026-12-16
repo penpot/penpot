@@ -478,9 +478,10 @@
             (catch InterruptedException cause
               (throw cause))
             (catch Throwable cause
-              (l/err :hint "consumer pass failed, retrying after the pause"
-                     :consumer label
-                     :cause cause)))
+              (when-not (= ::retry (:type (ex-data cause)))
+                (l/err :hint "consumer pass failed, retrying after the pause"
+                       :consumer label
+                       :cause cause))))
 
           (px/sleep (or (:pause-ms (:options consumer)) sleep-ms))
           (recur))

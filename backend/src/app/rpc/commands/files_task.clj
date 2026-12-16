@@ -1249,10 +1249,30 @@
                                 open))))
 
 (def ^:private sql:get-layer-threads
-  "SELECT id, page_id, shape_id
+  "SELECT id, page_id, shape_id, lost_shape_name, landing_ancestors, landing_area
      FROM comment_thread
     WHERE file_id = ?
       AND anchor_type = 'layer'")
+
+(defn- stored-lost-layer
+  "The lost layer stored on a thread (`keep-lost-layers`), as
+  `lost-layer` describes one, or nil when it stored none."
+  [{:keys [lost-shape-name landing-ancestors landing-area]}]
+  (when (or (some? lost-shape-name) (some? landing-ancestors) (some? landing-area))
+    {:shape-name lost-shape-name
+     :ancestor-ids (db/decode-pgarray landing-ancestors [])
+     :area (cond-> landing-area (db/pgobject? landing-area) (db/decode-transit-pgobject))}))
+
+(defn- stored-lost-layers
+  "The lost layers an apply stored on `threads` (`keep-applied-lost-layers`),
+  as `{shape-id lost-layer}`. Only a store with ancestors counts: a thread
+  that merely landed somewhere keeps the lost name alone."
+  [threads]
+  (into {}
+        (keep (fn [{:keys [shape-id landing-ancestors] :as thread}]
+                (when (some? landing-ancestors)
+                  [shape-id (stored-lost-layer thread)])))
+        threads))
 
 (defn- keep-lost-layers
   "Store on each thread of `threads`, those the merge leaves behind, what
@@ -1272,6 +1292,20 @@
                     {:id id}
                     {::db/return-keys false})))))
 
+(defn keep-applied-lost-layers
+  "Store on the layer threads of the branch file `branch-file-id` whose
+  layer the branch deleted and the apply removed from main what the end
+  needs to land them and their tasks (`keep-lost-layers`). The apply moves
+  the merge base to main, so by the end no document holds the layer: it is
+  read here from `base-data`, the base before the apply. `merged-data` is
+  main after the apply, and `branch-data` the branch, both in the source's
+  id space. Must run inside the apply transaction."
+  [conn {:keys [branch-file-id branch-data] :as datas}]
+  (keep-lost-layers conn datas
+                    (filter (fn [{:keys [page-id shape-id]}]
+                              (nil? (find-shape branch-data page-id shape-id)))
+                            (db/exec! conn [sql:get-layer-threads branch-file-id]))))
+
 (defn move-branch-tasks
   "Move into the merge target `target-id`, inside the merge transaction,
   the threads of the branch file that hold an open task, whole with all
@@ -1280,7 +1314,9 @@
   thread stays on the branch file with its tasks, as the record of its
   review, and keeps what a later move needs to land it
   (`keep-lost-layers`). The moved things land as `move-to-target` says,
-  reading the layers in `merged-data`, `branch-data` and `base-data`.
+  reading the layers an apply stored on the threads
+  (`keep-applied-lost-layers`), then `branch-data` and `base-data`, against
+  `merged-data`.
   When `notify-assignees` is set, the assignees of the moved open tasks
   are told by email. Returns the moved tasks.
 
@@ -1299,11 +1335,11 @@
                                 (if (some? thread-id)
                                   (contains? thread-ids thread-id)
                                   (open-task? task)))
-                              branch-tasks)]
-    (keep-lost-layers conn params
-                      (remove #(contains? thread-ids (:id %))
-                              (db/exec! conn [sql:get-layer-threads branch-file-id])))
-    (move-to-target conn params params threads tasks)
+                              branch-tasks)
+        layer-threads (db/exec! conn [sql:get-layer-threads branch-file-id])]
+    (keep-lost-layers conn params (remove #(contains? thread-ids (:id %)) layer-threads))
+    (move-to-target conn params (assoc params :lost-layers (stored-lost-layers layer-threads))
+                    threads tasks)
     (when notify-assignees
       (notify-merged-assignees cfg params tasks))
     tasks))
@@ -1333,16 +1369,6 @@
      JOIN file_branch AS fb ON (fb.id = r.file_branch_id)
      LEFT JOIN file_branch_merge AS m ON (m.file_branch_id = fb.id AND m.kind = 'merge')
     WHERE ct.id = ?")
-
-(defn- stored-lost-layer
-  "The lost layer the merge stored on a thread it left behind
-  (`keep-lost-layers`), as `lost-layer` describes one, or nil when it
-  stored none."
-  [{:keys [lost-shape-name landing-ancestors landing-area]}]
-  (when (or (some? lost-shape-name) (some? landing-ancestors) (some? landing-area))
-    {:shape-name lost-shape-name
-     :ancestor-ids (db/decode-pgarray landing-ancestors [])
-     :area (cond-> landing-area (db/pgobject? landing-area) (db/decode-transit-pgobject))}))
 
 (def ^:private sql:get-thread-tasks
   "SELECT * FROM file_task

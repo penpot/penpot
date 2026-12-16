@@ -5,11 +5,17 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.data.workspace-undo-test
-  "Tests for the undo groups of commits and history entries, and for
-  forgetting them after a rollback."
+  "Tests for the undo groups of commits and history entries, forgetting them
+  after a rollback, and merging the changes of an undo transaction."
   (:require
+   [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as pcb]
+   [app.common.test-helpers.components :as cthc]
+   [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
+   [app.common.test-helpers.shapes :as cths]
+   [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dcmt]
@@ -446,3 +452,265 @@
          (t/is (= 1 (count (get-in @store [:workspace-undo :items]))))
          (finally
            (rx/dispose! store)))))))
+
+;; ---- The undo action a late commit belongs to
+
+(defn- history-entry
+  "A history entry of the undo groups `groups` that changed the shapes
+  `ids`."
+  [groups ids]
+  {:undo-group (first groups)
+   :undo-groups (set groups)
+   :redo-changes (mapv (fn [id] {:type :mod-obj :id id :operations []}) ids)
+   :undo-changes []})
+
+(defn- undo-state
+  [undo]
+  {:workspace-undo undo})
+
+(t/deftest the-newest-action-that-changed-the-shapes-is-picked
+  ;; Fresh groups each time: a choice made from a set of groups would
+  ;; pick the older action in some runs
+  (dotimes [_ 20]
+    (let [shape-id (uuid/next)
+          older    (uuid/next)
+          newer    (uuid/next)
+          state    (undo-state {:items [(history-entry [older] [shape-id])
+                                        (history-entry [newer] [shape-id])]
+                                :index 1
+                                :actions #{older newer}})]
+      (t/is (= newer (dch/action-undo-group state #{shape-id}))))))
+
+(t/deftest an-older-action-is-picked-when-the-newer-did-not-change-the-shapes
+  (let [shape-id (uuid/next)
+        older    (uuid/next)
+        newer    (uuid/next)
+        state    (undo-state {:items [(history-entry [older] [shape-id])
+                                      (history-entry [newer] [(uuid/next)])
+                                      (history-entry [(uuid/next)] [(uuid/next)])]
+                              :index 2
+                              :actions #{older newer}})]
+    (t/is (= older (dch/action-undo-group state #{shape-id}))
+          "edits on other shapes made since do not count")))
+
+(t/deftest an-edit-made-since-on-the-same-shapes-is-seen-at-any-depth
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        state    (undo-state {:items [(history-entry [action] [shape-id])
+                                      (history-entry [(uuid/next)] [shape-id])
+                                      (history-entry [(uuid/next)] [(uuid/next)])]
+                              :index 2
+                              :actions #{action}})]
+    (t/is (nil? (dch/action-undo-group state #{shape-id}))
+          "an edit two entries back on the same shape is newer than the action")))
+
+(t/deftest an-undone-action-is-not-picked
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        before   (uuid/next)
+        state    (undo-state {:items [(history-entry [before] [shape-id])
+                                      (history-entry [action] [shape-id])]
+                              :index 0
+                              :actions #{action}})]
+    (t/is (nil? (dch/action-undo-group state #{shape-id})))))
+
+(t/deftest a-late-action-is-picked-like-a-pending-one
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        state    (undo-state {:items [(history-entry [action] [shape-id])]
+                              :index 0
+                              :late-actions #{action}})]
+    (t/is (= action (dch/action-undo-group state #{shape-id})))))
+
+;; --- Merging the changes of a transaction
+
+(defn- text-file
+  "A file with the texts :text-a and :text-b, both reading \"Hello\"."
+  []
+  (-> (cthf/sample-file :file1 :page-label :page1)
+      (ctho/add-text :text-a "Hello")
+      (ctho/add-text :text-b "Hello")))
+
+(defn- copy-text-file
+  "A file with a component whose main has a text, and a copy of it whose
+  text is :copy-text."
+  []
+  (-> (cthf/sample-file :file1 :page-label :page1)
+      (ctho/add-frame-with-text :main-root :main-text "Hello")
+      (cthc/make-component :component :main-root)
+      (cthc/instantiate-component :component :copy-root :children-labels [:copy-text])))
+
+(defn- get-shape
+  [file label]
+  (cths/get-shape-by-id file (cthi/id label)))
+
+(defn- text-content
+  "The content of the text `label` changed to read `text`."
+  [file label text]
+  (txt/change-text (:content (get-shape file label)) text))
+
+(defn- commit-attrs
+  "Sets `attrs` on the shape `label` of `file` as `dwsh/update-shapes` does.
+  Returns the file after the change and the undo entry of that commit."
+  [file label attrs & {:as options}]
+  (let [page    (cthf/current-page file)
+        changes (-> (pcb/empty-changes nil (:id page))
+                    (pcb/with-objects (:objects page))
+                    (pcb/update-shapes [(cthi/id label)] #(merge % attrs) options))]
+    [(update file :data cpc/process-changes (:redo-changes changes))
+     {:undo-changes (vec (:undo-changes changes))
+      :redo-changes (:redo-changes changes)
+      :undo-group   (uuid/next)
+      :tags         #{}
+      :translation  false}]))
+
+(defn- run-transaction
+  "Runs `commits` (each `[file -> [file entry]]`) in one undo transaction.
+  Returns the resulting file, its history entry and the undo entries."
+  [file commits]
+  (let [tx (js/Symbol)
+        [file entries]
+        (reduce (fn [[file entries] commit]
+                  (let [[file entry] (commit file)]
+                    [file (conj entries entry)]))
+                [file []]
+                commits)
+        state (reduce #(ptk/update %2 %1)
+                      {}
+                      (concat [(dwu/start-undo-transaction tx)]
+                              (map #(dwu/append-undo % false) entries)
+                              [(dwu/commit-undo-transaction tx)]))]
+    [file (get-in state [:workspace-undo :items 0]) entries]))
+
+(defn- apply-changes
+  [file changes]
+  (update file :data cpc/process-changes changes))
+
+(defn- set-text
+  [label text]
+  (fn [file]
+    (commit-attrs file label {:content (text-content file label text)})))
+
+;; Scenario: a text is edited key by key in one transaction. Proves: the entry
+;; holds one change each way, not one per key, and undoes and redoes it all.
+(t/deftest consecutive-sets-of-a-shape-become-one-change
+  (let [file                   (text-file)
+        [edited entry entries] (run-transaction file [(set-text :text-a "Hel")
+                                                      (set-text :text-a "Hello W")
+                                                      (set-text :text-a "Hello World")])
+        undone                 (apply-changes edited (:undo-changes entry))
+        redone                 (apply-changes undone (:redo-changes entry))]
+    (t/is (= 1 (count (:undo-changes entry))))
+    (t/is (= 1 (count (:redo-changes entry))))
+    (t/is (= (:content (get-shape file :text-a))
+             (:content (get-shape undone :text-a))))
+    (t/is (= (:content (get-shape edited :text-a))
+             (:content (get-shape redone :text-a))))
+    (t/is (= (into #{} (map :undo-group) entries) (:undo-groups entry)))))
+
+;; Scenario: a later edit also renames the shape (the editor names a text
+;; after its content). Proves: the merged change sets both attributes, and
+;; undo restores the name the shape had before.
+(t/deftest a-later-set-of-another-attribute-joins-the-change
+  (let [file             (text-file)
+        name             (:name (get-shape file :text-a))
+        [edited entry _] (run-transaction file [(set-text :text-a "Hi")
+                                                #(commit-attrs % :text-a {:content (text-content % :text-a "Hi there")
+                                                                          :name "Hi there"})])
+        undone           (apply-changes edited (:undo-changes entry))]
+    (t/is (= 1 (count (:redo-changes entry))))
+    (t/is (= #{:content :name} (into #{} (map :attr) (-> entry :redo-changes first :operations))))
+    (t/is (= name (:name (get-shape undone :text-a))))
+    (t/is (= (:content (get-shape file :text-a))
+             (:content (get-shape undone :text-a))))))
+
+(t/deftest sets-of-different-shapes-are-not-merged
+  (let [[_ entry _] (run-transaction (text-file) [(set-text :text-a "A")
+                                                  (set-text :text-b "B")])]
+    (t/is (= 2 (count (:undo-changes entry))))
+    (t/is (= 2 (count (:redo-changes entry))))))
+
+;; Only adjacent changes are merged: the edit of :text-b sits between both
+;; edits of :text-a.
+(t/deftest a-set-of-another-shape-in-between-stops-the-merge
+  (let [file             (text-file)
+        [edited entry _] (run-transaction file [(set-text :text-a "A")
+                                                (set-text :text-b "B")
+                                                (set-text :text-a "AA")])
+        undone           (apply-changes edited (:undo-changes entry))]
+    (t/is (= 3 (count (:redo-changes entry))))
+    (t/is (= (:content (get-shape file :text-a))
+             (:content (get-shape undone :text-a))))))
+
+(t/deftest a-commit-with-several-changes-is-not-merged
+  (let [file        (text-file)
+        both        (fn [name]
+                      (fn [file]
+                        (let [page    (cthf/current-page file)
+                              changes (-> (pcb/empty-changes nil (:id page))
+                                          (pcb/with-objects (:objects page))
+                                          (pcb/update-shapes [(cthi/id :text-a) (cthi/id :text-b)]
+                                                             #(assoc % :name name)))]
+                          [(apply-changes file (:redo-changes changes))
+                           {:undo-changes (vec (:undo-changes changes))
+                            :redo-changes (:redo-changes changes)
+                            :undo-group   (uuid/next)
+                            :tags         #{}
+                            :translation  false}])))
+        [_ entry _] (run-transaction file [(both "One") (both "Two")])]
+    (t/is (= 4 (count (:redo-changes entry))))))
+
+(t/deftest a-change-with-other-operations-is-not-merged
+  (let [page-id (uuid/next)
+        id      (uuid/next)
+        entry   (fn [touched]
+                  {:undo-changes [{:type :mod-obj :id id :page-id page-id
+                                   :operations [{:type :set-touched :touched nil}]}]
+                   :redo-changes [{:type :mod-obj :id id :page-id page-id
+                                   :operations [{:type :set-touched :touched touched}]}]
+                   :undo-group   (uuid/next)
+                   :tags         #{}
+                   :translation  false})
+        tx      (js/Symbol)
+        state   (reduce #(ptk/update %2 %1)
+                        {}
+                        [(dwu/start-undo-transaction tx)
+                         (dwu/append-undo (entry #{:geometry-group}) false)
+                         (dwu/append-undo (entry #{:fill-group}) false)
+                         (dwu/commit-undo-transaction tx)])]
+    (t/is (= 2 (count (get-in state [:workspace-undo :items 0 :redo-changes]))))))
+
+;; Scenario: the same attribute is set once marking the copy as touched and
+;; once not. Proves: the changes are kept apart, so each one keeps its flag.
+(t/deftest sets-with-different-flags-are-not-merged
+  (let [[_ entry _] (run-transaction (text-file)
+                                     [(set-text :text-a "A")
+                                      #(commit-attrs % :text-a {:content (text-content % :text-a "AA")}
+                                                     :ignore-touched true)])]
+    (t/is (= 2 (count (:redo-changes entry))))))
+
+;; Scenario: the text of a component copy is edited key by key. Proves: undo
+;; leaves the copy as it was, touched marks included.
+(t/deftest undoing-merged-sets-restores-the-touched-marks-of-a-copy
+  (let [file             (copy-text-file)
+        [edited entry _] (run-transaction file [(set-text :copy-text "Hel")
+                                                (set-text :copy-text "Hello World")])
+        undone           (apply-changes edited (:undo-changes entry))]
+    (t/is (seq (:touched (get-shape edited :copy-text))) "the edit marks the copy")
+    (t/is (= (:touched (get-shape file :copy-text))
+             (:touched (get-shape undone :copy-text))))
+    (t/is (= (:content (get-shape file :copy-text))
+             (:content (get-shape undone :copy-text))))))
+
+;; Scenario: a copy's text is edited, put back, then undone and redone.
+;; Proves: redo marks the copy by the net change only, which is none.
+(t/deftest redoing-merged-sets-marks-a-copy-by-the-net-change
+  (let [file             (copy-text-file)
+        [edited entry _] (run-transaction file [(set-text :copy-text "Hello!")
+                                                (set-text :copy-text "Hello")])
+        undone           (apply-changes edited (:undo-changes entry))
+        redone           (apply-changes undone (:redo-changes entry))]
+    (t/is (= (:content (get-shape file :copy-text))
+             (:content (get-shape redone :copy-text))))
+    (t/is (= (:touched (get-shape file :copy-text))
+             (:touched (get-shape redone :copy-text))))))

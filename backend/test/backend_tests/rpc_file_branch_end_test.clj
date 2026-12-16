@@ -27,8 +27,8 @@
   []
   (conj cf/flags :branching :branch-stacking))
 
-(defn- add-color*
-  [profile file-id color-id]
+(defn- save*
+  [profile file-id change]
   (let [f (th/db-get :file {:id file-id})]
     (th/command! {::th/type :update-file
                   ::rpc/profile-id (:id profile)
@@ -37,8 +37,12 @@
                   :revn (:revn f)
                   :vern (:vern f)
                   :features cfeat/supported-features
-                  :changes [{:type :add-color
-                             :color {:id color-id :name "C" :color "#123456" :opacity 1}}]})))
+                  :changes [change]})))
+
+(defn- add-color*
+  [profile file-id color-id]
+  (save* profile file-id {:type :add-color
+                          :color {:id color-id :name "C" :color "#123456" :opacity 1}}))
 
 (defn- create-branch*
   [profile file-id name]
@@ -86,10 +90,13 @@
                 :branch-id (:id branch)}))
 
 (defn- end*
-  [profile branch]
-  (th/command! {::th/type :end-file-branch
-                ::rpc/profile-id (:id profile)
-                :branch-id (:id branch)}))
+  ([profile branch]
+   (end* profile branch {}))
+  ([profile branch params]
+   (th/command! (merge {::th/type :end-file-branch
+                        ::rpc/profile-id (:id profile)
+                        :branch-id (:id branch)}
+                       params))))
 
 (t/deftest ending-a-fully-applied-branch-ends-it-as-a-merge
   (with-redefs [cf/flags (flags)]
@@ -176,6 +183,75 @@
                            (filter #(= (:id review) (-> % :message :review-id)))
                            (map (juxt :topic (comp :file-id :message))))
                      @seen))))))
+
+;; --- An end that follows an apply: it ends only what main holds whole
+
+(t/deftest an-applied-only-end-keeps-a-branch-with-changes-main-lacks
+  ;; the confirmation promised a lossless end, but the branch holds a
+  ;; change main lacks: the end must keep the branch, not delete it
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile file branch color-id]} (setup* "kept")
+          branch-file-id (:branch-file-id branch)
+          task           (create-task* profile branch-file-id (page-of file) "Pick a colour")
+          review         (:result (th/command! {::th/type :create-branch-review
+                                                ::rpc/profile-id (:id profile)
+                                                :branch-id (:id branch)
+                                                :title "Look at this"}))
+          seen           (atom [])
+          out            (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                                   (swap! seen conj {:topic topic :message message}))]
+                           (end* profile branch {:applied-only true}))]
+      (t/is (nil? (:error out)))
+      (t/is (= :kept (-> out :result :status)))
+
+      (t/testing "the answer names what is left"
+        (t/is (= [color-id] (mapv :id (-> out :result :changes))))
+        (t/is (= [[(:id task) "Pick a colour" "open"]]
+                 (mapv (juxt :id :title :status) (-> out :result :open-tasks)))))
+
+      (t/testing "nothing is written"
+        (let [row (th/db-get :file-branch {:id (:id branch)} {::db/remove-deleted false})
+              bf  (th/db-get :file {:id branch-file-id} {::db/remove-deleted false})]
+          (t/is (= "open" (:status row)))
+          (t/is (nil? (:deleted-at row)))
+          (t/is (nil? (:deleted-at bf))))
+        (t/is (empty? (th/db-query :file-branch-merge {:file-branch-id (:id branch)})))
+        (t/is (= [branch-file-id "open"]
+                 ((juxt :file-id :status) (th/db-get :file-task {:id (:id task)}))))
+        (t/is (= "open" (:status (th/db-get :file-branch-review {:id (:id review)}))))
+        (t/is (not (contains? (colors-of profile (:id file)) color-id))))
+
+      (t/testing "nothing is announced"
+        (t/is (empty? @seen))))))
+
+(t/deftest an-applied-only-end-keeps-a-branch-whose-only-work-conflicts
+  (with-redefs [cf/flags (flags)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          cid     (uuid/random)
+          brand   (fn [hex] {:id cid :name "Brand" :color hex :opacity 1})
+          _       (save* profile (:id file) {:type :add-color :color (brand "#ff0000")})
+          branch  (create-branch* profile (:id file) "conflicting")
+          _       (save* profile (:id file) {:type :mod-color :color (brand "#00ff00")})
+          _       (save* profile (:branch-file-id branch) {:type :mod-color :color (brand "#0000ff")})
+          out     (end* profile branch {:applied-only true})]
+      (t/is (nil? (:error out)))
+      (t/is (= :kept (-> out :result :status)))
+      (t/is (= [cid] (mapv :id (-> out :result :changes))))
+      (let [row (th/db-get :file-branch {:id (:id branch)} {::db/remove-deleted false})]
+        (t/is (= "open" (:status row)))
+        (t/is (nil? (:deleted-at row)))))))
+
+(t/deftest an-applied-only-end-ends-a-fully-applied-branch
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile branch]} (setup* "applied-only")
+          _   (t/is (= :applied (-> (apply* profile branch) :result :status)))
+          out (end* profile branch {:applied-only true})]
+      (t/is (nil? (:error out)))
+      (t/is (= :merged (-> out :result :status)))
+      (t/is (= "merged" (:status (th/db-get :file-branch {:id (:id branch)}
+                                            {::db/remove-deleted false})))))))
 
 (t/deftest ending-refuses-a-branch-that-is-gone
   (with-redefs [cf/flags (flags)]

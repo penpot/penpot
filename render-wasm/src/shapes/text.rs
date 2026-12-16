@@ -1551,7 +1551,7 @@ impl TextContent {
             }
             GrowType::Fixed => {
                 let result = self.text_layout_fixed();
-                self.layout_width = Some(result.2.width);
+                self.layout_width = Some(selrect.width());
                 self.set_layout_from_result(result, selrect.width(), selrect.height());
             }
         }
@@ -2930,6 +2930,18 @@ pub(crate) mod tests {
         assert!(!content.has_usable_paint_layout(&shape));
     }
 
+    #[test]
+    fn a_fixed_text_keeps_its_layout_when_its_width_has_a_fraction() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let content = laid_out_content(GrowType::Fixed, "hello", 203.25);
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_selrect(0.0, 0.0, 203.25, 100.0);
+        assert!(content.has_usable_paint_layout(&shape));
+        // The size it reports still rounds the width up
+        assert_eq!(content.size.width, 204.0);
+    }
+
     fn text_shape_with_cached_layout(content: TextContent) -> Shape {
         let mut shape = Shape::new(Uuid::nil());
         shape.set_shape_type(shapes::Type::Text(content));
@@ -3381,6 +3393,35 @@ pub(crate) mod tests {
         content.add_paragraph(test_paragraph(&[text]));
         content.update_layout(selrect);
         content
+    }
+
+    #[test]
+    fn export_bounds_hold_a_text_that_was_never_in_view() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        for grow_type in [GrowType::Fixed, GrowType::AutoHeight, GrowType::AutoWidth] {
+            let mut pool = crate::state::ShapesPool::new();
+            pool.initialize(1);
+            let id = Uuid::new_v4();
+            let shape = pool.add_shape(id);
+            shape.set_selrect(3000.0, 3000.0, 3200.0, 3100.0);
+            let content = TextContent::new(shape.selrect(), grow_type);
+            shape.set_shape_type(shapes::Type::Text(content));
+            // An upload reads the bounds before the text has its paragraphs.
+            pool.get(&id).expect("text").extrect(&pool, 1.0);
+            pool.get_mut(&id)
+                .expect("text")
+                .add_paragraph(test_paragraph(&["HOLA"]))
+                .expect("paragraph");
+
+            pool.with_export_root(&id, |tree| {
+                let bounds = tree.get(&id).expect("text").export_root_bounds(tree, 1.0);
+                assert!(
+                    bounds.width() > 10.0 && bounds.height() > 5.0,
+                    "{grow_type:?}: {bounds:?}"
+                );
+            });
+        }
     }
 
     /// Glyphs Skia paints for each paragraph of `builders` laid out at `width`.

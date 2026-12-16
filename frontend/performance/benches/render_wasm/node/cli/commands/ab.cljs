@@ -8,6 +8,7 @@
   "Options for comparing configurations of Cargo features."
   (:require
    [benches.render-wasm.features.plan :as feature-plan]
+   [benches.render-wasm.node.cli.commands.build :as build]
    [benches.render-wasm.node.cli.shared :as shared]
    [benches.render-wasm.node.settings :as settings]))
 
@@ -21,6 +22,7 @@
     [:max-features {:default feature-plan/default-max-features} schema:max-features]
     [:confirm {:default false} :boolean]
     [:dry-run {:default false} :boolean]
+    [:font-dirs {:optional true} build/schema:font-dirs]
     [:build-timeout-ms {:default settings/default-build-timeout-ms} shared/schema:timeout-ms]]])
 
 (def ^:const usage "runner ab --features A,B [options]")
@@ -34,8 +36,9 @@
           :parse-fn shared/parse-feature-list]
          (shared/number-option "--max-features N" "Maximum number of requested features"
                                schema:max-features "must be an integer from 1 to 6")
-         [nil "--confirm" "Confirm above eight configurations or with a blank filter"]
+         [nil "--confirm" "Confirm above eight configurations or without a case selection"]
          [nil "--dry-run" "Validate and print the plan"]
+         build/font-dir-option
          (shared/build-timeout-option "Deadline for metadata and each configuration build")]
         (concat shared/measurement-options shared/comparison-options)))
 
@@ -51,5 +54,6 @@
 (defn check-options
   "Checks feature limits and confirmation for resolved AB options."
   [options]
+  (shared/check-case-selection options)
   (feature-plan/plan (:features options) options)
   options)

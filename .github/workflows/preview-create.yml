@@ -1,13 +1,14 @@
 name: "Preview: Create"
 
 run-name: >-
-  Preview: Create (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
+  Preview: Create (${{ inputs.name != '' && inputs.name || inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
 
 # Builds a branch and writes its environment into the state repository.
 #
 # Nothing here talks to the cluster: Argo CD watches that repository and does
 # the deploying. Deploying the same branch again updates the environment it
-# already has rather than creating a second one.
+# already has rather than creating a second one, whether that environment
+# was named after the branch or by whoever asked for it.
 on:
   workflow_dispatch:
     inputs:
@@ -15,12 +16,39 @@ on:
         description: 'Branch or ref to deploy'
         type: string
         required: true
+      name:
+        description: 'Environment name, defaults to one derived from the branch'
+        type: string
+        required: false
       nitrate_ref:
-        description: 'Branch or ref to build admin-console from, defaults to gh_ref'
+        description: 'Branch to build admin-console from, defaults to develop'
         type: string
         required: false
       force:
         description: 'Rebuild even if this commit was already built'
+        type: boolean
+        required: false
+        default: false
+      requested_by:
+        description: 'Who asked, when something else dispatched this'
+        type: string
+        required: false
+      settings:
+        description: "The environment's settings.yaml, written as it arrives"
+        type: string
+        required: false
+      settings_given:
+        description: 'Whether settings were asked for at all; empty then means remove them'
+        type: boolean
+        required: false
+        default: false
+      auto_update:
+        description: 'Rebuild this environment when its branch gets commits'
+        type: boolean
+        required: false
+        default: true
+      keep:
+        description: 'Exempt this environment from being cleaned up when it goes quiet'
         type: boolean
         required: false
         default: false
@@ -49,16 +77,70 @@ jobs:
       - id: name
         env:
           GH_REF: ${{ inputs.gh_ref }}
+          CUSTOM_NAME: ${{ inputs.name }}
+          # How many environments the node has room for. A variable so the
+          # ceiling can move without a pull request.
+          MAX_ENVIRONMENTS: ${{ vars.PREVIEW_MAX_ENVIRONMENTS || 15 }}
           # A variable and not a secret: GitHub masks secret values, and the
           # URL below would reach Mattermost as ***.
           BASE_DOMAIN: ${{ vars.PREVIEW_BASE_DOMAIN }}
+          STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
+          STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
+          STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
         run: |
+          set -euo pipefail
+
           if [ -z "$BASE_DOMAIN" ]; then
             echo "::error::the PREVIEW_BASE_DOMAIN repository variable is not set"
             exit 1
           fi
 
-          name=$(.github/scripts/preview-env-name.sh "$GH_REF")
+          case "$MAX_ENVIRONMENTS" in
+            ''|*[!0-9]*)
+              echo "::error::PREVIEW_MAX_ENVIRONMENTS is '${MAX_ENVIRONMENTS}', which is not a number"
+              exit 1
+              ;;
+          esac
+
+          git clone --quiet --depth 1 \
+            "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" \
+            "$RUNNER_TEMP/state"
+          previews="$RUNNER_TEMP/state/cluster/previews"
+
+          if [ -n "$CUSTOM_NAME" ]; then
+            name=$(.github/scripts/preview-env-name.sh "$CUSTOM_NAME")
+          else
+            # A branch deployed under a chosen name keeps it. Deriving from
+            # the branch again would build a second environment beside the
+            # first, which would sit there serving the commit it was built
+            # from.
+            # No match is the normal case, not a failure.
+            match=$(grep -lFx "ref: \"${GH_REF}\"" "$previews"/*/config.yaml \
+                      2>/dev/null || true)
+            name=$(printf '%s\n' "$match" | head -1 | awk -F/ 'NF { print $(NF - 1) }')
+
+            if [ -z "$name" ]; then
+              name=$(.github/scripts/preview-env-name.sh "$GH_REF")
+            fi
+          fi
+
+          # Only a new environment counts against the ceiling: redeploying one
+          # that already exists frees nothing and must never be refused.
+          #
+          # Here rather than after the build, so hitting the ceiling costs
+          # seconds instead of a full compile. Nothing enforces it in the
+          # cluster: Kubernetes schedules on requests, and an environment
+          # requests about a third of what it uses, so the scheduler would let
+          # roughly a hundred through while the node dies around forty.
+          if [ ! -d "${previews}/${name}" ]; then
+            existing=$(find "$previews" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            if [ "$existing" -ge "$MAX_ENVIRONMENTS" ]; then
+              echo "::error::${existing} preview environments exist and the limit is ${MAX_ENVIRONMENTS}. Destroy one, or raise the PREVIEW_MAX_ENVIRONMENTS variable."
+              find "$previews" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+              exit 1
+            fi
+          fi
+
           url="https://${name}.${BASE_DOMAIN}"
 
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -104,7 +186,13 @@ jobs:
           BUILD_KEY: ${{ needs.build.outputs.build_key }}
           ADMIN_CONSOLE_BUILD_KEY: ${{ needs.build.outputs.admin_console_build_key }}
           GH_REF: ${{ inputs.gh_ref }}
+          NITRATE_REF: ${{ inputs.nitrate_ref }}
+          AUTO_UPDATE: ${{ inputs.auto_update }}
+          KEEP: ${{ inputs.keep }}
           ACTOR: ${{ github.actor }}
+          REQUESTED_BY: ${{ inputs.requested_by }}
+          SETTINGS: ${{ inputs.settings }}
+          SETTINGS_GIVEN: ${{ inputs.settings_given }}
           STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
           STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
           STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
@@ -142,6 +230,12 @@ jobs:
 
           if [ -f "$target/values.yaml" ]; then
             action=updated
+
+            previous_ref=$(sed -n 's/^ref: *"\(.*\)"$/\1/p' "$target/config.yaml" 2>/dev/null || true)
+            if [ -n "$previous_ref" ] && [ "$previous_ref" != "$GH_REF" ]; then
+              echo "::warning::${NAME} was running ${previous_ref} and now runs ${GH_REF}"
+            fi
+
             # A fresh key would invalidate every session on an environment
             # people are already working in.
             PREVIEW_SECRET_KEY=$(sed -n \
@@ -156,12 +250,43 @@ jobs:
             PREVIEW_SECRET_KEY=$(openssl rand -base64 48 | tr -d '\n')
           fi
 
+          # Who first asked for this environment, not who redeployed it last.
+          # Read before the template is rendered, because the namespace it
+          # writes carries these too and the two must agree.
+          # github.actor is the token's owner, so a dispatch from chat would
+          # record the bot. The requester travels separately, and is checked
+          # here because it ends up in a label: 63 characters of
+          # [A-Za-z0-9._-], and anything else leaves the namespace manifest
+          # unrenderable.
+          case "$REQUESTED_BY" in
+            '') updated_by="$ACTOR" ;;
+            *[!A-Za-z0-9._-]*)
+              echo "::warning::requested_by '${REQUESTED_BY}' is not a usable label value; recording ${ACTOR}"
+              updated_by="$ACTOR"
+              ;;
+            *) updated_by=$(printf '%.63s' "$REQUESTED_BY") ;;
+          esac
+
+          created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          created_by="$updated_by"
+          if [ -f "$target/config.yaml" ]; then
+            created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
+            created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
+          fi
+
           export PREVIEW_NAME="$NAME"
           export PREVIEW_PUBLIC_URI="$PUBLIC_URI"
           export PREVIEW_HOST="${PUBLIC_URI#https://}"
           export PREVIEW_SECRET_KEY
           export PENPOT_IMAGE_TAG="$BUILD_KEY"
           export ADMIN_CONSOLE_IMAGE_TAG="$ADMIN_CONSOLE_BUILD_KEY"
+
+          # A label value takes 63 characters of [a-z0-9-_.], which a branch
+          # name with a slash in it is not, so the ref goes in an annotation
+          # and only the date, trimmed to the day, goes in a label.
+          export PREVIEW_BRANCH="$GH_REF"
+          export PREVIEW_CREATED_BY="$created_by"
+          export PREVIEW_CREATED_ON="${created_at%%T*}"
 
           # The template decides which variables exist. Reading them back out
           # of it means a variable added there cannot be silently substituted
@@ -189,24 +314,43 @@ jobs:
             envsubst "$shell_format" < "$src" > "$dest"
           done
 
-          created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          created_by="$ACTOR"
-          if [ -f "$target/config.yaml" ]; then
-            created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
-            created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
-          fi
-
           cat > "$target/config.yaml" <<EOF
           # Where this environment came from. Argo CD does not read this file;
-          # the lifecycle tooling does.
+          # the lifecycle tooling does. admin_console_ref holds what was
+          # built and not what was asked for, so a redeploy that says nothing
+          # about it can put the same branch back instead of develop; the two
+          # flags below are read the same way, by whatever redeploys or
+          # cleans up, so neither is reset by a dispatch that stays quiet.
           name: ${NAME}
           ref: "${GH_REF}"
+          admin_console_ref: "${NITRATE_REF:-develop}"
+          auto_update: ${AUTO_UPDATE}
+          keep: ${KEEP}
+          public_uri: ${PREVIEW_PUBLIC_URI}
           build_key: ${BUILD_KEY}
           created_by: ${created_by}
           created_at: ${created_at}
+          updated_by: ${updated_by}
           updated_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
           run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           EOF
+
+          # Written exactly as it arrives, with nothing read out of it. What
+          # these two fields may hold is decided by whoever sent them, and
+          # knowing it here as well would mean editing two places whenever one
+          # of them grows a field.
+          #
+          # Not being asked at all leaves whatever is there: a redeploy from
+          # anywhere else is not a request to forget how this environment was
+          # configured. Being asked for nothing is the other thing, and says
+          # to take its settings off.
+          if [ "$SETTINGS_GIVEN" = true ]; then
+            if [ -n "$SETTINGS" ]; then
+              printf '%s\n' "$SETTINGS" > "$target/settings.yaml"
+            else
+              rm -f "$target/settings.yaml"
+            fi
+          fi
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -218,7 +362,12 @@ jobs:
             exit 0
           fi
 
-          git commit --quiet -m ":rocket: ${action^} preview environment ${NAME}" \
+          case "$action" in
+            created) verb=create ;;
+            *)       verb=update ;;
+          esac
+
+          git commit --quiet -m "chore(previews): ${verb} ${NAME}" \
                               -m "ref: ${GH_REF}" -m "build: ${BUILD_KEY}"
 
           # Two environments created at once race for the branch tip.
@@ -251,7 +400,7 @@ jobs:
             📄 Branch: `${{ inputs.gh_ref }}`
                Commit: ${{ needs.publish.outputs.commit && format('https://github.com/{0}/commit/{1}', github.repository, needs.publish.outputs.commit) || 'unknown' }}
                Images: `${{ needs.build.outputs.build_key }}`
-               Requested by: `${{ github.actor }}`
+               Requested by: `${{ inputs.requested_by || github.actor }}`
 
             Argo CD takes a couple of minutes to bring it up.
 
@@ -264,6 +413,6 @@ jobs:
             ❌ 👀 *[PENPOT] Error creating preview environment.*
             📄 Branch: `${{ inputs.gh_ref }}`
                Environment: `${{ needs.resolve.outputs.name || 'not resolved' }}`
-               Requested by: `${{ github.actor }}`
+               Requested by: `${{ inputs.requested_by || github.actor }}`
             🔗 Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
             @infra

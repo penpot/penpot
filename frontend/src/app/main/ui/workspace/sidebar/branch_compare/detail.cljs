@@ -44,6 +44,17 @@
       (str/join " / " (remove nil? [(:name page) (:name board)])))
     (brc/type-label item)))
 
+(defn toggle-label
+  "The label of the button that leaves a change out of the integration,
+  or brings it back in when `excluded`: the apply for the branch's own
+  changes, the update for main's (`incoming`)."
+  [excluded incoming]
+  (cond
+    (and excluded incoming) (tr "workspace.compare.action.include-update")
+    excluded                (tr "workspace.compare.action.include-apply")
+    incoming                (tr "workspace.compare.action.leave-out-update")
+    :else                   (tr "workspace.compare.action.leave-out-apply")))
+
 (mf/defc detail-head*
   "The name of the entry with its tags (`children`) and, under them, where
   it is and what happened to it. A `navigator` goes over them all."
@@ -155,16 +166,6 @@
             (tr "workspace.branches.resolve.intro-whole"))])
      [:> copies-note* {:n (:copies-affected conflict)}]]))
 
-(defn- toggle-label
-  "What leaving the change out does, in full: the button shows the
-  short label and names the full one."
-  [excluded incoming]
-  (cond
-    (and excluded incoming) (tr "workspace.compare.action.include-update")
-    excluded                (tr "workspace.compare.action.include-merge")
-    incoming                (tr "workspace.compare.action.leave-out-update")
-    :else                   (tr "workspace.compare.action.leave-out-merge")))
-
 (mf/defc change-detail*
   "What the change `item` did. `on-edit` leaves the comparison to edit its
   layer, `on-toggle` leaves the change out of the merge or takes it
@@ -187,7 +188,7 @@
                        :navigator navigator}
       [:> status-tag* {:status (:status item)}]
       (when excluded
-        [:> tag* {:tone "info"} (tr "workspace.branches.compare.row.left-out")])]
+        [:> tag* {:tone "neutral"} (tr "workspace.branches.compare.row.left-out")])]
 
      (cond
        conflict?

@@ -11,5 +11,4 @@ Act as a senior full-stack software engineer for this project.
 
 1. All new functionality ships with tests. No exceptions.
 2. Do not touch unrelated modules.
-3. Never `git push`, force-push, or modify remotes. Only create commits when the
-   command or the user explicitly instructs it.
+3. Only push on explicit request. Follow the `AGENTS.md` push rule for the narrow `--force-with-lease` exception; a normal push request does not authorize rewriting history. Never modify remote settings. Only create commits when the command or the user explicitly instructs it.

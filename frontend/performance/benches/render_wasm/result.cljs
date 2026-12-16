@@ -12,6 +12,7 @@
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.features.plan :as feature-plan]
+   [benches.render-wasm.memory :as memory]
    [benches.render-wasm.quantities :as quantities]
    [benches.render-wasm.report.analysis :as analysis]))
 
@@ -23,13 +24,16 @@
    [:trace {:optional true} :any]])
 
 (def schema:phase
-  "Raw command history for one phase execution, including partial failures."
-  [:map {:closed true}
-   [:phase [:enum :preparation :main :reset]]
-   [:preparation-id some?]
-   [:outcome [:enum :completed :failed]]
-   [:events [:vector schema:event]]
-   [:diagnostics {:optional true} [:vector :any]]])
+  "Raw command history and, for completed phases, elapsed milliseconds."
+  [:and
+   [:map {:closed true}
+    [:phase [:enum :preparation :main :reset]]
+    [:preparation-id some?]
+    [:outcome [:enum :completed :failed]]
+    [:elapsed-ms {:optional true} [:fn #(and (js/Number.isFinite %) (<= 0 %))]]
+    [:events [:vector schema:event]]
+    [:diagnostics {:optional true} [:vector :any]]]
+   [:fn #(or (= :completed (:outcome %)) (not (contains? % :elapsed-ms)))]])
 
 (def schema:fingerprint
   "The content digest of the actual validated starting snapshot."
@@ -47,6 +51,7 @@
    [:effective-graphics {:optional true} map?]
    [:diagnostics map?]
    [:phases [:vector schema:phase]]
+   [:memory-samples {:optional true} [:vector memory/schema:sample]]
    [:failure {:optional true} errors/schema:diagnostic]])
 
 (def schema:attempt
@@ -58,6 +63,7 @@
    [:warmup? boolean?]
    [:outcome [:enum :completed :failed]]
    [:phases [:vector schema:phase]]
+   [:memory-samples {:optional true} [:vector memory/schema:sample]]
    [:failure {:optional true} errors/schema:diagnostic]
    [:partial {:optional true} map?]])
 
@@ -97,6 +103,7 @@
            [:cases [:vector [:map [:id some?]]]]
            [:warmups [:int {:min 0}]]
            [:repetitions [:int {:min 0}]]
+           [:memory :boolean]
            [:timeout-policy [:map {:closed true} [:case-ms [:int {:min 1}]]]]]]
    [:metadata schema:metadata]
    [:analysis analysis/schema:settings]
@@ -213,6 +220,11 @@
       [:reason {:optional true} string?]]]]
    [:warnings [:vector string?]]])
 
+(def ^:private schema:median-change
+  [:map {:closed true}
+   [:absolute schema:estimate] [:percentage schema:estimate]
+   [:absolute-ci schema:interval] [:percentage-ci schema:interval]])
+
 (def schema:comparison
   "Resolved analysis, selected permissions, every mismatch and per-side reports.
   Every acknowledged difference has a rule; unacknowledged differences have none.
@@ -241,9 +253,13 @@
                              [:rule {:optional true} [:enum :feature-toggle :build :scene :browser :all]]]
                             [:fn #(= (:waived? %) (contains? % :rule))]]]]
              [:baseline schema:comparison-side] [:candidate schema:comparison-side]
-             [:metrics [:map-of :any [:map {:closed true}
-                                      [:absolute schema:estimate] [:percentage schema:estimate]
-                                      [:absolute-ci schema:interval] [:percentage-ci schema:interval]]]]]]]])
+             [:metrics [:map-of :any schema:median-change]]
+             [:phase-elapsed {:optional true}
+              [:map-of [:enum :preparation :main :reset]
+               [:map {:closed true}
+                [:baseline-n [:int {:min 1}]]
+                [:candidate-n [:int {:min 1}]]
+                [:change schema:median-change]]]]]]]])
 
 (defn case-name
   "Returns the saved case identifier as shown in commands and reports."
@@ -339,10 +355,13 @@
 
 (defn- check-phases
   [record allowed]
-  (let [phases (:phases record)]
-    (require-valid! (= (mapv :phase phases)
-                       (filterv (set (map :phase phases)) allowed))
+  (let [phases        (:phases record)
+        phase-order   (mapv :phase phases)
+        sample-phases (map :phase (:memory-samples record))]
+    (require-valid! (= phase-order (filterv (set phase-order) allowed))
                     "phase order or identity is invalid" {})
+    (require-valid! (every? (set allowed) sample-phases)
+                    "memory sample belongs to a different phase" {})
     (doseq [phase phases]
       (require-valid! (= (:preparation-id record) (:preparation-id phase))
                       "phase references a different preparation" {})
@@ -351,7 +370,9 @@
                         "command needs one elapsed value" {:command (:command event)})))
     (when-not (or (:failure record) (= :failed (:outcome record)))
       (require-valid! (every? #(= :completed (:outcome %)) phases)
-                      "successful execution has a failed phase" {}))))
+                      "successful execution has a failed phase" {})
+      (require-valid! (= (dedupe sample-phases) (filter (set sample-phases) phase-order))
+                      "memory sample order or phase is invalid" {}))))
 
 (defn- check-preparation
   [preparation]
@@ -416,13 +437,20 @@
     (check-completion run (:termination run)))
   run)
 
+(def default-run-plan
+  "Supplies the sampling defaults and case deadline for a run."
+  {:warmups 3
+   :repetitions 10
+   :timeout-policy {:case-ms 120000}
+   :memory false})
+
 (defn create-run
   "Creates an empty raw run from externally supplied identities and facts.
-  The plan defaults to 3 warmups, 10 repetitions and a 30000 ms case timeout.
+  Supplies missing plan settings from `default-run-plan`.
   For each case, all warmup slots precede measured slots. Failed attempts consume
   their slot too; attempts retain chronological order across cases."
   [{:keys [run-id started-at plan metadata analysis quantities]}]
-  (let [plan (merge {:warmups 3 :repetitions 10 :timeout-policy {:case-ms 30000}} plan)]
+  (let [plan (merge default-run-plan plan)]
     (check-run {:type :run-record
                 :run-id run-id :started-at started-at :ended-at nil
                 :plan plan :metadata metadata :analysis (analysis/resolve-settings analysis)
@@ -521,6 +549,7 @@
     (doseq [[path label] [[[:plan :cases] "case definitions"]
                           [[:plan :timeout-policy] "timeout policy"]
                           [[:plan :warmups] "warmup count"]
+                          [[:plan :memory] "memory mode"]
                           [[:analysis] "analysis settings"]
                           [[:metadata :git] "git provenance"]
                           [[:metadata :build] "build facts"]

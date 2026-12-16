@@ -394,6 +394,12 @@ msgstr "Crear nuevo equipo"
 msgid "dashboard.create-team-in-organization"
 msgstr "Crea un nuevo equipo en %s"
 
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"Eres Lector en %s. Los lectores pueden ver y comentar, pero no pueden crear "
+"equipos en ella."
+
 #: src/app/main/ui/workspace/main_menu.cljs:712
 msgid "dashboard.create-version-menu"
 msgstr "Guardar esta versión"
@@ -774,6 +780,34 @@ msgid_plural "dashboard.import.importing.title"
 msgstr[0] "Importando 1 archivo"
 msgstr[1] "Importando %s archivos"
 
+#: src/app/main/data/imports.cljs:78
+msgid "dashboard.import.limit-admin"
+msgstr "La persona administradora de tu Penpot puede aumentar este límite."
+
+#: src/app/main/data/imports.cljs:57
+msgid "dashboard.import.limit-binary-entry"
+msgstr "Una imagen de este archivo supera el límite de importación de %s. Sustitúyela por una versión más pequeña en el archivo original y vuelve a exportar e importar el archivo."
+
+#: src/app/main/data/imports.cljs:62
+msgid "dashboard.import.limit-entries"
+msgstr "Este archivo tiene más capas y recursos que el límite de importación de %s. Divídelo en varios archivos en el Penpot de origen, expórtalos e impórtalos uno a uno."
+
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "Este archivo supera el límite de importación de %s. Divídelo en varios archivos en el Penpot de origen, expórtalos e impórtalos uno a uno."
+
+#: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
+msgid "dashboard.import.limit-size"
+msgstr "Este archivo supera un límite de importación."
+
+#: src/app/main/data/imports.cljs:47
+msgid "dashboard.import.limit-text-entry"
+msgstr "Una parte de este archivo (una capa, un componente o los tokens de diseño) supera el límite de importación de %s. Simplifícala en el archivo original y vuelve a exportar e importar el archivo."
+
+#: src/app/main/data/imports.cljs:52
+msgid "dashboard.import.limit-text-total"
+msgstr "Este archivo y las bibliotecas exportadas con él contienen más datos de diseño que el límite de importación de %s. Divídelo en varios archivos en el Penpot de origen, expórtalos e impórtalos uno a uno."
+
 #: src/app/main/ui/dashboard/import.cljs:815
 msgid "dashboard.import.next-file"
 msgstr "Siguiente archivo"
@@ -1094,6 +1128,12 @@ msgstr "Ahora eres lector del equipo."
 msgid "dashboard.personal-projects"
 msgstr "Proyectos Personales"
 
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"Eres Lector en %s. Puedes ver y comentar estos archivos, pero no puedes "
+"editarlos."
+
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
 msgstr "Anclar"
@@ -1232,6 +1272,12 @@ msgstr "Elige una organización"
 #: src/app/main/data/nitrate.cljs:526, src/app/main/data/nitrate.cljs:546, src/app/main/ui/dashboard/team_form.cljs:161
 msgid "dashboard.select-organization-modal.title"
 msgstr "Añadir el equipo a una organización"
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"Eres Lector en %s. Los lectores pueden ver y comentar, pero no pueden traer "
+"equipos a ella."
 
 #: src/app/main/ui/settings/options.cljs:69
 msgid "dashboard.select-ui-language"
@@ -1648,6 +1694,10 @@ msgstr ""
 "La API del portapapeles no está disponible. Sirve Penpot mediante HTTPS "
 "para activar el acceso al portapapeles."
 
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "No se ha podido copiar al portapapeles"
+
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
 msgstr "Tu navegador no puede realizar esta operación"
@@ -1855,6 +1905,14 @@ msgstr ""
 msgid "errors.migration-in-progress"
 msgstr "Migración en proceso"
 
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr "Revisa tu conexión a internet y cualquier extensión del navegador, proxy o antivirus que pueda bloquear scripts, y recarga la página."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "No se pudo descargar una parte de Penpot"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Solo el creador de la versión puede bloquearla"
@@ -1904,6 +1962,12 @@ msgid "errors.profile-props-too-large"
 msgstr ""
 "La configuración de tu perfil es demasiado grande y no se puede guardar. "
 "Elimina algunas extensiones e inténtalo de nuevo."
+
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"El cambio no se ha aplicado porque dejaría el archivo en un estado "
+"inválido."
 
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
@@ -2231,7 +2295,7 @@ msgstr "WebGL ha dejado de funcionar. Por favor, recarga la página para restaur
 
 #: src/app/main/ui/static.cljs:384
 msgid "errors.webgl-context-lost.main-message"
-msgstr "Ups! Se ha perdido el contexto del canvas"
+msgstr "Ups! Se ha perdido el contexto del lienzo"
 
 #: src/app/main/ui/dashboard/team.cljs:1307, src/app/main/ui/dashboard/team.cljs:1313
 msgid "errors.webhooks.connection"
@@ -2335,6 +2399,10 @@ msgstr "Idea"
 #: src/app/main/ui/settings/feedback.cljs:115
 msgid "feedback.type.issue"
 msgstr "Problema"
+
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "Elige un tipo"
 
 #: src/app/main/ui/exports/files.cljs:392
 msgid "files-download-modal.unsaved-changes"
@@ -2912,6 +2980,10 @@ msgstr "El token expirará el %s"
 msgid "integrations.token.will-not-expire"
 msgstr "El token no tiene fecha de expiración"
 
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "Es posible que la operación haya comenzado y continúe después de cerrar el diálogo."
+
 #: src/app/main/ui/exports/files.cljs:223
 msgid "jobs.export-cancelled"
 msgstr "Exportación cancelada"
@@ -3348,6 +3420,10 @@ msgid "labels.internal-error.desc-message-second"
 msgstr ""
 "Puedes reintentar la operación o contacta con soporte para reportar el "
 "error."
+
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "Ir a la página del equipo"
 
 #: src/app/main/ui/static.cljs:425
 msgid "labels.internal-error.main-message"
@@ -5662,6 +5738,10 @@ msgstr "Pegar propiedades"
 msgid "shortcuts.paste-replace"
 msgstr "Pegar y reemplazar"
 
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "Pegar sin formato"
+
 #: src/app/main/ui/settings/shortcuts.cljs:343, src/app/main/ui/settings/shortcuts.cljs:574
 msgid "shortcuts.personalized"
 msgstr "Personalizados"
@@ -6596,6 +6676,12 @@ msgstr "Consulta nuestra "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guía de solución de problemas de WebGL"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"No se pudo iniciar el renderizado WebGL del lienzo. "
+"Recarga la página y prueba de nuevo."
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "Renderizado WebGL desactivado"
@@ -6820,6 +6906,32 @@ msgstr "Transformar texto"
 msgid "workspace.assets.ungroup"
 msgstr "Desagrupar"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.left-out"
+msgid_plural "workspace.branches.applied.left-out"
+msgstr[0] "El cambio que quedó fuera se queda en esta rama. Para revisarlo, pide una nueva revisión con los mismos revisores."
+msgstr[1] "Los %s cambios que quedaron fuera se quedan en esta rama. Para revisarlos, pide una nueva revisión con los mismos revisores."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.message"
+msgstr "La revisión \"%s\" está completa y sus cambios están en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.new-review"
+msgstr "Pedir una nueva revisión"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.not-now"
+msgstr "Ahora no"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.title"
+msgstr "Aplicado a main"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.apply-now"
+msgstr "Aplicar ahora"
+
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.behind"
 msgstr ""
@@ -6827,20 +6939,12 @@ msgstr ""
 "luego aplica sus cambios."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.behind-hint"
-msgstr "Actualiza esta rama desde main antes de aplicar sus cambios."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.comment-label"
 msgstr "Comentario de la aplicación"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.conflicts-hint"
-msgstr "Resuelve antes los conflictos en la rama."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.confirm-accept"
-msgstr "Aplicar a main"
+msgid "workspace.branches.apply.completes-review"
+msgstr "Esto completa la revisión; el trabajo posterior necesita una nueva."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.confirm-message"
@@ -6863,24 +6967,22 @@ msgstr[0] "El cambio que dejaste fuera se queda en esta rama."
 msgstr[1] "Los %s cambios que dejaste fuera se quedan en esta rama."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply"
-msgstr "Aplicar y mantener la rama"
+msgid "workspace.branches.apply.no-review"
+msgstr "No hay ninguna revisión abierta. La aplicación queda registrada como una revisión en la que tú eres el revisor."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply-hint"
-msgstr "Main recibe los cambios y sigues trabajando en esta rama."
+msgid "workspace.branches.apply.not-answered"
+msgstr "Sin respuesta"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-label"
-msgstr "Qué pasa con la rama"
+msgid "workspace.branches.apply.pending-reviewers"
+msgid_plural "workspace.branches.apply.pending-reviewers"
+msgstr[0] "1 revisor no ha respondido. La revisión se cierra con esa respuesta pendiente."
+msgstr[1] "%s revisores no han respondido. La revisión se cierra con sus respuestas pendientes."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge"
-msgstr "Fusionar y eliminar la rama"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge-hint"
-msgstr "Main recibe los cambios. La rama y su archivo se eliminan."
+msgid "workspace.branches.apply.review-label"
+msgstr "Revisión abierta"
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.success"
@@ -6951,6 +7053,12 @@ msgstr "Ver en main"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:529, src/app/main/ui/workspace/sidebar/branches.cljs:685, src/app/main/ui/workspace/sidebar/branches.cljs:1619
 msgid "workspace.branches.compare"
 msgstr "Comparar"
+
+#: src/app/main/ui/workspace/compare/common.cljs
+msgid "workspace.branches.compare.action.apply"
+msgid_plural "workspace.branches.compare.action.apply"
+msgstr[0] "Aplicar 1 cambio"
+msgstr[1] "Aplicar %s cambios"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:99
 msgid "workspace.branches.compare.attr.blend-mode"
@@ -7252,6 +7360,82 @@ msgstr "¿Eliminar la rama \"%s\"? No se puede deshacer."
 msgid "workspace.branches.delete.title"
 msgstr "Eliminar rama"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.action"
+msgstr "Terminar rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply"
+msgstr "Terminar la rama después de aplicar"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply-hint"
+msgstr "No se pierde nada: las tareas abiertas y los hilos escritos fuera de una revisión pasan a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-changes"
+msgstr "Aplicar cambios"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-first"
+msgstr "Aplicar puede llevar antes cualquiera de estos cambios a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.changes-lost"
+msgid_plural "workspace.branches.end.changes-lost"
+msgstr[0] "1 cambio no está en main y se perderá."
+msgstr[1] "%s cambios no están en main y se perderán."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.deleted"
+msgstr "Rama terminada. El trabajo que no estaba en main se fue con ella."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.ended"
+msgstr "Rama terminada. Su trabajo está en main."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.error"
+msgstr "No se pudo terminar la rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.file-removed"
+msgstr "La rama y su archivo se eliminan."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.kept"
+msgstr "La rama no se ha terminado: tiene cambios que no están en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-applied"
+msgstr "¿Terminar la rama \"%s\"? Todo lo que tiene está en main, así que no se pierde nada."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unapplied"
+msgstr "¿Terminar la rama \"%s\"? Tiene trabajo que no está en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unknown"
+msgstr ""
+"Penpot no ha podido comparar la rama \"%s\" con main, así que terminarla "
+"puede perder cambios que no están en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-go"
+msgid_plural "workspace.branches.end.tasks-go"
+msgstr[0] "1 tarea abierta se va con la rama."
+msgstr[1] "%s tareas abiertas se van con la rama."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-move"
+msgid_plural "workspace.branches.end.tasks-move"
+msgstr[0] "1 tarea abierta pasa a main."
+msgstr[1] "%s tareas abiertas pasan a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.fully-applied"
+msgstr "Aplicada por completo"
+
 #: src/app/main/ui/workspace/left_header.cljs:169
 msgid "workspace.branches.header-badge-tooltip"
 msgstr "En la rama %s, creada desde main"
@@ -7548,52 +7732,19 @@ msgstr "Información de la rama"
 msgid "workspace.branches.menu.restore"
 msgstr "Restaurar"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:1148, src/app/main/ui/workspace/sidebar/branches.cljs:1638
-msgid "workspace.branches.merge.action"
-msgstr "Fusionar en main"
-
-#: src/app/main/data/workspace/branches.cljs
-msgid "workspace.branches.merge.behind"
-msgstr ""
-"Main tiene cambios que faltan en esta rama. Actualiza la rama desde main y "
-"luego fusiónala."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.behind-hint"
-msgstr "Actualiza esta rama desde main antes de fusionarla."
-
-msgid "workspace.branches.merge.comment-label"
-msgstr "Comentario de la fusión"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:386
-msgid "workspace.branches.merge.confirm-accept"
-msgstr "Fusionar"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:335
-msgid "workspace.branches.merge.confirm-message"
-msgstr ""
-"¿Fusionar %s en %s? Los cambios de la rama se aplican a main y no se puede "
-"deshacer."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:356
-msgid "workspace.branches.merge.confirm-title"
-msgstr "Fusionar en main"
-
+#. The number is drawn apart, before this text, with an arrow icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-in"
 msgid_plural "workspace.branches.merge.count-in"
 msgstr[0] "cambio va a main"
 msgstr[1] "cambios van a main"
 
+#. The number is drawn apart, before this text, with a minus icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-out"
 msgid_plural "workspace.branches.merge.count-out"
 msgstr[0] "cambio se queda fuera"
 msgstr[1] "cambios se quedan fuera"
-
-#: src/app/main/data/workspace/branches.cljs:451, src/app/main/data/workspace/branches.cljs:459
-msgid "workspace.branches.merge.error"
-msgstr "No se ha podido fusionar la rama"
 
 #: src/app/main/data/workspace/branches.cljs:457
 msgid "workspace.branches.merge.main-moved"
@@ -7604,10 +7755,6 @@ msgstr ""
 #: src/app/main/data/workspace/branches.cljs:149
 msgid "workspace.branches.merge.nothing-selected"
 msgstr "Elige al menos un cambio para fusionar"
-
-#: src/app/main/data/workspace/branches.cljs:447
-msgid "workspace.branches.merge.success"
-msgstr "Rama fusionada en main"
 
 #: src/app/main/data/workspace/branches.cljs:450
 msgid "workspace.branches.merge.unsupported"
@@ -7933,6 +8080,12 @@ msgid_plural "workspace.branches.compare.action.merge"
 msgstr[0] "Fusionar 1 cambio"
 msgstr[1] "Fusionar %s cambios"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:299
+msgid "workspace.branches.resolve.tag.independent"
+msgid_plural "workspace.branches.resolve.tag.independent"
+msgstr[0] "1 edición independiente"
+msgstr[1] "%s ediciones independientes"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:618
 msgid "workspace.branches.compare.action.resolve"
 msgid_plural "workspace.branches.compare.action.resolve"
@@ -8212,6 +8365,14 @@ msgid_plural "workspace.branches.merge.left-out-lost"
 msgstr[0] "El cambio que dejaste fuera se pierde al eliminar la rama."
 msgstr[1] "Los %s cambios que dejaste fuera se pierden al eliminar la rama."
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
+msgid "workspace.branches.resolve.drops.main-short"
+msgstr "%s de main:"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
+msgid "workspace.branches.resolve.drops.branch-short"
+msgstr "%s de la rama:"
+
 #: src/app/main/ui/workspace/branch_switcher.cljs:242
 msgid "workspace.branches.switcher.all"
 msgstr "Todas las ramas"
@@ -8266,6 +8427,10 @@ msgstr ""
 #: src/app/main/data/workspace/clipboard.cljs:1242
 msgid "workspace.clipboard.copying"
 msgstr "Copiando imagen…"
+
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "ID copiado al portapapeles"
 
 #: src/app/main/data/workspace/clipboard.cljs:1264
 msgid "workspace.clipboard.image-copied"
@@ -9081,6 +9246,10 @@ msgstr "Componente"
 msgid "workspace.options.component.annotation"
 msgstr "Nota"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:908
+msgid "workspace.options.component.broken"
+msgstr "No se encuentra el componente principal. Esta copia no recibirá actualizaciones."
+
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1048
 msgid "workspace.options.component.copy"
 msgstr "Copia"
@@ -9104,10 +9273,6 @@ msgstr "Intercambiar componente"
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:826
 msgid "workspace.options.component.swap.empty"
 msgstr "Aún no hay recursos en esta biblioteca"
-
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
-msgid "workspace.options.component.unlinked"
-msgstr "Desvinculado"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:588
 msgid "workspace.options.component.variant.duplicated.copy.locate"
@@ -10421,10 +10586,6 @@ msgstr "PROBAR PLUGIN"
 msgid "workspace.branch-review.actions.close"
 msgstr "Cerrar revisión"
 
-#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:440, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:561, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:754
-msgid "workspace.branch-review.actions.merge"
-msgstr "Fusionar en main"
-
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:435
 msgid "workspace.branch-review.actions.open-review"
 msgstr "Abrir revisión"
@@ -10682,6 +10843,10 @@ msgstr "Pegar"
 #: src/app/main/ui/workspace/context_menu.cljs:273
 msgid "workspace.shape.menu.paste-props"
 msgstr "Pegar propiedades"
+
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "Pegar sin formato"
 
 #: src/app/main/ui/workspace/context_menu.cljs:532
 msgid "workspace.shape.menu.path"
@@ -11638,6 +11803,10 @@ msgid "workspace.undo.entry.show-details"
 msgstr "Mostrar detalles"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:132
+msgid "workspace.undo.entry.single.bool"
+msgstr "booleano"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:132
 msgid "workspace.undo.entry.single.circle"
 msgstr "círculo"
 
@@ -11688,6 +11857,10 @@ msgstr "rectángulo"
 #: src/app/main/ui/workspace/sidebar/history.cljs:144
 msgid "workspace.undo.entry.single.shape"
 msgstr "forma"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:146
+msgid "workspace.undo.entry.single.svg-raw"
+msgstr "SVG"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:145
 msgid "workspace.undo.entry.single.text"
@@ -12095,6 +12268,10 @@ msgstr "No hay más miembros del equipo a quienes pedir una revisión"
 msgid "workspace.branch-review.create.reviewers-label"
 msgstr "Revisores"
 
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.sending"
+msgstr "Creando revisión..."
+
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:202
 msgid "workspace.branch-review.create.submit"
 msgstr "Crear revisión"
@@ -12116,16 +12293,8 @@ msgid "workspace.branch-review.header-badge-tooltip"
 msgstr "Revisión de rama: %s"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.confirm-anyway"
-msgstr "Fusionar igualmente"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.notify-assignees"
 msgstr "Avisar a los responsables de que sus tareas pasan a main"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks-title"
-msgstr "Tareas abiertas"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.all"
@@ -12162,10 +12331,6 @@ msgstr "%s abrió la revisión - %s"
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.show-on-canvas"
 msgstr "Ver en el lienzo"
-
-#: src/app/main/ui/workspace/review/details.cljs
-msgid "workspace.review.activity.summary"
-msgstr "%s cambios de %s personas desde que se abrió la revisión"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.today"
@@ -12737,18 +12902,6 @@ msgid_plural "workspace.tasks.for-you-count"
 msgstr[0] "1 tarea para ti"
 msgstr[1] "%s tareas para ti"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks"
-msgid_plural "workspace.branches.merge.open-tasks"
-msgstr[0] "1 tarea sigue abierta. Pasará a main tal como está."
-msgstr[1] "%s tareas siguen abiertas. Pasarán a main tal como están."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.more-open-tasks"
-msgid_plural "workspace.branches.merge.more-open-tasks"
-msgstr[0] "+ 1 tarea abierta más"
-msgstr[1] "+ %s tareas abiertas más"
-
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.changed"
 msgid_plural "workspace.review.activity.changed"
@@ -12859,14 +13012,14 @@ msgstr "Página"
 msgid "workspace.compare.action.edit-layer"
 msgstr "Editar capa"
 
-msgid "workspace.compare.action.include-merge"
-msgstr "Incluir en la fusión"
+msgid "workspace.compare.action.include-apply"
+msgstr "Incluir al aplicar"
 
 msgid "workspace.compare.action.include-update"
 msgstr "Incluir en la actualización"
 
-msgid "workspace.compare.action.leave-out-merge"
-msgstr "Dejar fuera de la fusión"
+msgid "workspace.compare.action.leave-out-apply"
+msgstr "Dejar fuera al aplicar"
 
 msgid "workspace.compare.action.leave-out-update"
 msgstr "Dejar fuera de la actualización"

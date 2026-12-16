@@ -1035,6 +1035,47 @@
     (t/is (not (contains? @captured ::rpc/token-type)))
     (t/is (= "valid" (:name @captured)))))
 
+(t/deftest params-validation-error-names-the-method-and-param
+  (let [wrapped (@#'rpc/wrap-params-validation
+                 nil
+                 (constantly nil)
+                 {::sm/params [:map [:name :string]]
+                  :app.util.services/name "update-file"})
+        params  (with-meta {} {::http/request {:params {}}})]
+    (try
+      (wrapped nil params)
+      (t/is false "expected a params validation error")
+      (catch clojure.lang.ExceptionInfo cause
+        (let [data (ex-data cause)]
+          (t/is (= :params-validation (:code data)))
+          (t/is (= "invalid params for update-file (name)"
+                   (:hint data))))))))
+
+(t/deftest validation-hint-names-the-change-type
+  (t/is (= "invalid params for update-file (set-tokens-status)"
+           (@#'rpc/validation-hint
+            {:app.util.services/name "update-file"}
+            [{:in [:changes-with-metadata 0 :changes 0
+                   :set-tokens-status :set-ids 0 0]}]))))
+
+(t/deftest validation-hint-reads-the-explainer-map
+  (t/is (= "invalid params for update-file (set-flow)"
+           (@#'rpc/validation-hint
+            {:app.util.services/name "update-file"}
+            {:errors [{:in [:changes 0 :set-flow :starting-frame]}]}))))
+
+(t/deftest validation-hint-names-the-parameter
+  (t/is (= "invalid params for move-files (ids)"
+           (@#'rpc/validation-hint
+            {:app.util.services/name "move-files"}
+            [{:in [:ids]}]))))
+
+(t/deftest validation-hint-without-a-path-names-the-method
+  (t/is (= "invalid params for search-files"
+           (@#'rpc/validation-hint
+            {:app.util.services/name "search-files"}
+            []))))
+
 ;; --- RESPONSE: NIL BODY WITH CUSTOM HEADERS
 
 (t/deftest nil-body-with-custom-headers

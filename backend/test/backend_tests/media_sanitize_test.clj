@@ -9,9 +9,12 @@
    [app.media.sanitize :as sanitize]
    [app.storage.tmp :as tmp]
    [app.util.nio :as nio]
+   [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.fs :as fs]
    [datoteka.io :as io]))
+
+(t/use-fixtures :once th/with-test-tmp-dir)
 
 (defn- resource-path
   "Return a URL to a test resource file."

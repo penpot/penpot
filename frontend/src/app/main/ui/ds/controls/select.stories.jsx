@@ -6,6 +6,7 @@
 
 import * as React from "react";
 import Components from "@target/components";
+import { userEvent, within, expect } from "storybook/test";
 
 const { Select } = Components;
 
@@ -80,5 +81,48 @@ export const OnlyWithIcons = {
   args: {
     options: optionsWithIcons,
     variant: variants[2],
+  },
+};
+
+export const WithPlaceholder = {
+  args: {
+    placeholder: "Select an option",
+    defaultSelected: "",
+  },
+};
+
+const OptionHoverPreview = (args) => {
+  const [hovered, setHovered] = React.useState(null);
+  return (
+    <div>
+      <Select {...args} onOptionHover={setHovered} />
+      <p>Hovered option: {hovered ?? "none"}</p>
+    </div>
+  );
+};
+
+export const OptionHover = {
+  render: (args) => <OptionHoverPreview {...args} />,
+};
+
+export const TestHoverLeavesForDisabledOption = {
+  args: {
+    options: [
+      { id: "option-code", label: "Code" },
+      { id: "option-design", label: "Design", disabled: true },
+      { id: "option-menu", label: "Menu" },
+    ],
+    defaultSelected: "option-code",
+  },
+  render: (args) => <OptionHoverPreview {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const body = within(document.body);
+    await userEvent.click(canvas.getByRole("combobox"));
+    await userEvent.hover(await body.findByRole("option", { name: "Menu" }));
+    await expect(canvas.getByText("Hovered option: option-menu")).toBeTruthy();
+    // A disabled option is not under the pointer: the preview ends.
+    await userEvent.hover(body.getByRole("option", { name: "Design" }));
+    await expect(canvas.getByText("Hovered option: none")).toBeTruthy();
   },
 };

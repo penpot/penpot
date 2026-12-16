@@ -38,8 +38,10 @@ services:
       - ${SERENA_EXTERNAL_PORT}:14281
       - ${SERENA_DASHBOARD_EXTERNAL_PORT}:24282
 
-      # OpenCode Server
-      - ${OPENCODE_EXTERNAL_PORT}:14180
+      # OpenCode standalone server and shared background service.
+      # Bind the host side to loopback; servers need to listen on 0.0.0.0.
+      - 127.0.0.1:${OPENCODE_EXTERNAL_PORT}:4096
+      - 127.0.0.1:${OPENCODE_SERVICE_EXTERNAL_PORT}:49374
 
       # MDTS (Markdown Visualizer)
       - ${MDTS_EXTERNAL_PORT}:14179

@@ -14,7 +14,8 @@
 
   Structural attrs (base, children, blur, shadows, masked, bool, grow) go
   through the enlarged `_set_shapes_batch` upload. Path geometry stays on the
-  chunked path FFI. Host-specific parts remain in each caller AFTER this runs:
+  chunked path FFI; svg-attrs and board grids are sent per shape after it.
+  Host-specific parts remain in each caller AFTER this runs:
    - fills / strokes image bytes (records may already be in cold-load batch),
    - text content (fonts),
    - svg-raw markup (browser React),
@@ -29,24 +30,36 @@
    [app.common.render-wasm.api.upload :as upload]
    [app.common.render-wasm.svg-derived :as svg-derived]))
 
+(defn- displayed-grids?
+  "True when `shape` is a board with at least one displayed grid. The upload
+  resets a board's grids, so only boards that show some need the tail."
+  [shape]
+  (and (= :frame (:type shape))
+       (boolean (some :display (:grids shape)))))
+
 (defn needs-shape-tail?
-  "True when `shape` needs the per-shape svg-attrs/path tail after a
-  structural upload: svg-attrs present, or `:path`/`:bool` with content."
+  "True when `shape` needs the per-shape svg-attrs/path/grids tail after a
+  structural upload: svg-attrs present, `:path`/`:bool` with content, or a
+  board with displayed grids."
   [shape]
   (let [type (:type shape)]
     (or (some? (:svg-attrs shape))
         (and (contains? #{:path :bool} type)
-             (some? (:content shape))))))
+             (some? (:content shape)))
+        (displayed-grids? shape))))
 
 (defn- write-shape-tail!
-  "Per-shape svg-attrs/path tail after a structural upload."
+  "Per-shape svg-attrs/path/grids tail after a structural upload."
   [shape]
   (when (some? (:svg-attrs shape))
     (props/set-shape-svg-attrs (:svg-attrs shape)))
 
   (let [type (:type shape)]
     (when (and (contains? #{:path :bool} type) (some? (:content shape)))
-      (props/set-shape-path-content (:content shape)))))
+      (props/set-shape-path-content (:content shape))))
+
+  (when (displayed-grids? shape)
+    (props/set-shape-grids (:grids shape))))
 
 (defn serialize-shape
   "Applies every host-independent WASM property of `shape`."
@@ -60,11 +73,12 @@
     shape))
 
 (defn serialize-shapes-batch
-  "Structural batch upload plus per-shape svg-attrs/path tail.
+  "Structural batch upload plus per-shape svg-attrs/path/grids tail.
 
   Derives via svg-derived, uploads one `_set_shapes_batch` with `opts`,
-  then selects each shape needing svg-attrs/path content via `use-shape`
-  and applies the tail. Host text/grid/image sequencing stays in callers.
+  then selects each shape needing svg-attrs, path content or grids via
+  `use-shape` and applies the tail. Host text/grid/image sequencing stays in
+  callers.
   Returns the prepared vector for the downstream host-attrs loop."
   [shapes opts]
   (let [prepared (mapv svg-derived/apply-svg-derived shapes)]

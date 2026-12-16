@@ -25,6 +25,7 @@
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
    [app.common.types.shape :as cts]
+   [app.common.types.shape.layout :as ctl]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
@@ -644,6 +645,7 @@
            :current-file-id
            :workspace-branch-diff
            :workspace-compare
+           :workspace-ready
            :workspace-editor-state
            :workspace-wasm-editor-styles
            :workspace-media-objects
@@ -803,7 +805,7 @@
                   component-id
                   variant-id
                   variant-properties
-                  {})
+                  [])
                  (dwva/remove-empty-properties variant-id)
                  (dwva/update-error component-id name)))))))
 
@@ -837,12 +839,16 @@
                (rx/of (dwva/rename-variant shape-id clean-name))
                (rx/of
                 (dwu/start-undo-transaction undo-id)
-                ;; Rename the shape if string is not empty/blank
-                (update-shape shape-id {:name clean-name})
 
-                ;; Update the component in case shape is a main instance
+                ;; Rename the component in case shape is a main instance.
+                ;; Note that this needs to be done before the shape rename,
+                ;; because the shape validation of the rename checks that the
+                ;; main instance name matches its component.
                 (when (and (some? component-id) (ctc/main-instance? shape))
                   (dwl/rename-component component-id clean-name))
+
+                ;; Rename the shape if string is not empty/blank
+                (update-shape shape-id {:name clean-name})
                 (dwh/dehighlight-shape shape-id)
                 (dwu/commit-undo-transaction undo-id))))))))))
 
@@ -1121,17 +1127,20 @@
    (ptk/reify ::align-objects
      ptk/WatchEvent
      (watch [_ state _]
-       (let [objects  (dsh/lookup-page-objects state)
-             selected (or selected (dsh/lookup-selected state))
-             moved    (if (= 1 (count selected))
-                        (align-object-to-parent objects (first selected) axis)
-                        (align-objects-list objects selected axis))
-             undo-id (js/Symbol)]
+       (let [objects    (dsh/lookup-page-objects state)
+             selected   (or selected (dsh/lookup-selected state))
+             moved      (if (= 1 (count selected))
+                          (align-object-to-parent objects (first selected) axis)
+                          (align-objects-list objects selected axis))
+             layout-ids (filterv (partial ctl/any-layout-descent-id? objects) selected)
+             undo-id    (js/Symbol)]
          (when (can-align? selected objects)
-           (rx/of (dwu/start-undo-transaction undo-id)
-                  (dwt/position-shapes moved)
-                  (ptk/data-event :layout/update {:ids selected})
-                  (dwu/commit-undo-transaction undo-id))))))))
+           (rx/concat
+            (rx/of (dwu/start-undo-transaction undo-id)
+                   (dwt/position-shapes moved))
+            (when (seq layout-ids)
+              (rx/of (ptk/data-event :layout/update {:ids layout-ids})))
+            (rx/of (dwu/commit-undo-transaction undo-id)))))))))
 
 (defn can-distribute? [selected]
   (cond
@@ -1150,17 +1159,20 @@
    (ptk/reify ::distribute-objects
      ptk/WatchEvent
      (watch [_ state _]
-       (let [page-id   (:current-page-id state)
-             objects   (dsh/lookup-page-objects state page-id)
-             selected  (or ids (dsh/lookup-selected state))
-             moved     (-> (map #(get objects %) selected)
-                           (gal/distribute-space axis))
-             undo-id  (js/Symbol)]
+       (let [page-id    (:current-page-id state)
+             objects    (dsh/lookup-page-objects state page-id)
+             selected   (or ids (dsh/lookup-selected state))
+             moved      (-> (map #(get objects %) selected)
+                            (gal/distribute-space axis))
+             layout-ids (filterv (partial ctl/any-layout-descent-id? objects) selected)
+             undo-id    (js/Symbol)]
          (when (can-distribute? selected)
-           (rx/of (dwu/start-undo-transaction undo-id)
-                  (dwt/position-shapes moved)
-                  (ptk/data-event :layout/update {:ids selected})
-                  (dwu/commit-undo-transaction undo-id))))))))
+           (rx/concat
+            (rx/of (dwu/start-undo-transaction undo-id)
+                   (dwt/position-shapes moved))
+            (when (seq layout-ids)
+              (rx/of (ptk/data-event :layout/update {:ids layout-ids})))
+            (rx/of (dwu/commit-undo-transaction undo-id)))))))))
 
 ;; --- Shape Proportions
 
@@ -1263,32 +1275,38 @@
          (update-in state [:workspace-assets :selected] dissoc file-id)
          (update state :workspace-assets dissoc :selected))))))
 
+(defn- get-primary-component-for-assets
+  "The component the assets panel must show for `component-id`: the primary
+  variant when the component belongs to a variant set, the component itself
+  otherwise. The selection and the scroll target must agree on it."
+  [state component-id]
+  (let [file-id (:current-file-id state)
+        fdata   (dsh/lookup-file-data state file-id)]
+    (cfv/get-primary-component fdata component-id)))
+
 (defn show-component-in-assets
   [component-id]
 
   (ptk/reify ::show-component-in-assets
     ptk/WatchEvent
     (watch [_ state _]
-      (let [file-id   (:current-file-id state)
-            fdata     (dsh/lookup-file-data state file-id)
-            component (cfv/get-primary-component fdata component-id)
-            cpath     (:path component)
-            cpath     (cpn/split-path cpath)
-            paths     (map (fn [i] (cpn/join-path (take (inc i) cpath)))
-                           (range (count cpath)))]
+      (let [file-id           (:current-file-id state)
+            primary-component (get-primary-component-for-assets state component-id)
+            cpath             (:path primary-component)
+            cpath             (cpn/split-path cpath)
+            paths             (map (fn [i] (cpn/join-path (take (inc i) cpath)))
+                                   (range (count cpath)))]
         (rx/concat
          (rx/from (map #(set-assets-group-open file-id :components % true) paths))
          (rx/of (dcm/go-to-workspace :layout :assets)
                 (set-assets-section-open file-id :library true)
                 (set-assets-section-open file-id :components true)
-                (select-single-asset file-id (:id component) :components)))))
+                (select-single-asset file-id (:id primary-component) :components)))))
 
     ptk/EffectEvent
     (effect [_ state _]
-      (let [file-id   (:current-file-id state)
-            fdata     (dsh/lookup-file-data state file-id)
-            component (cfv/get-primary-component fdata component-id)
-            wrapper-id (str "component-shape-id-" (:id component))]
+      (let [primary-component (get-primary-component-for-assets state component-id)
+            wrapper-id        (str "component-shape-id-" (:id primary-component))]
         (tm/schedule-on-idle #(dom/scroll-into-view-if-needed! (dom/get-element wrapper-id)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1651,13 +1669,6 @@
                            copies)]
         (js/console.log "Copies no ref" (count copies-no-ref) (clj->js copies-no-ref))
         (js/console.log "Childs no ref" (count childs-no-ref) (clj->js childs-no-ref))))))
-
-(defn set-clipboard-style
-  [style]
-  (ptk/reify ::set-clipboard-style
-    ptk/UpdateEvent
-    (update [_ state]
-      (assoc-in state [:workspace-global :clipboard-style] style))))
 
 (defn- layers-search-config
   [mode]

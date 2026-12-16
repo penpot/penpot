@@ -19,6 +19,10 @@ It combines a numeric input field with token integration, making it flexible for
 The standard numeric input that accepts direct numeric input.
 <Canvas of={InputStories.Default} />
 
+### With text icon
+`text-icon` shows a short text label at the start of the field instead of an icon.
+<Canvas of={InputStories.WithTextIcon} />
+
 ### With Tokens
 When tokens are available, the user can open a dropdown and apply a token instead of entering a fixed number.  
 The token will be displayed inside the input field and can be detached if needed.
@@ -54,6 +58,21 @@ Icons come from the `app.main.ui.ds.foundations.assets.icon` namespace.
   :min 0
   :max 100
   :step 1}]
+```
+
+### Text icon
+
+`text-icon` takes a string (e.g. `"X"`, `"MIN W"` or a translated label). A label
+too long for the field (common in other languages) ends in an ellipsis, so it
+never runs under the value; hovering it shows the whole label in a tooltip.
+A label that fits has no tooltip.
+
+```clj
+[:> numeric-input*
+ {:text-icon (tr "workspace.options.shadow-options.blur")
+  :property (tr "workspace.options.shadow-options.blur")
+  :min 0
+  :value blur}]
 ```
 
 ## Usage guidelines (design)

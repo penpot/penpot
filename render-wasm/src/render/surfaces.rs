@@ -410,11 +410,11 @@ impl DocAtlas {
             clipped.height() * scale,
         );
 
-        let canvas = self.surface.canvas();
-        canvas.save();
-        canvas.clip_rect(dst, None, true);
-        canvas.clear(skia::Color::TRANSPARENT);
-        canvas.restore();
+        // Use Clear instead of clipping to avoid reading the destination.
+        let mut paint = skia::Paint::default();
+        paint.set_blend_mode(skia::BlendMode::Clear);
+        paint.set_anti_alias(true);
+        self.surface.canvas().draw_rect(dst, &paint);
     }
 
     pub fn clear_doc_rect_in_atlas(
@@ -437,11 +437,11 @@ impl DocAtlas {
             doc_rect.height() * self.scale,
         );
 
-        let canvas = self.surface.canvas();
-        canvas.save();
-        canvas.clip_rect(dst, None, true);
-        canvas.clear(skia::Color::TRANSPARENT);
-        canvas.restore();
+        // Use Clear instead of clipping to avoid reading the destination.
+        let mut paint = skia::Paint::default();
+        paint.set_blend_mode(skia::BlendMode::Clear);
+        paint.set_anti_alias(true);
+        self.surface.canvas().draw_rect(dst, &paint);
         Ok(())
     }
 

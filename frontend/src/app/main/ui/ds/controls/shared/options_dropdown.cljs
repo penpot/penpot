@@ -38,6 +38,8 @@
    [:icon {:optional true} schema:icon-list]
    [:label {:optional true} :string]
    [:title {:optional true} :string]
+   [:hint {:optional true} :string]
+   [:info {:optional true} :string]
    [:avatar {:optional true}
     [:map
      [:size {:optional true} :string]

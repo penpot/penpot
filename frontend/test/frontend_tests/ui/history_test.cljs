@@ -21,8 +21,9 @@
    "page" "path" "rect" "shape" "text" "typography"])
 
 (def ^:private single-attributes
-  ["circle" "color" "component" "curve" "frame" "group" "image" "media"
-   "multiple" "page" "path" "rect" "shape" "text" "typography"])
+  ["bool" "circle" "color" "component" "curve" "frame" "group" "image"
+   "media" "multiple" "page" "path" "rect" "shape" "svg-raw" "text"
+   "typography"])
 
 (t/deftest entry-type-message-uses-static-keys
   (with-redefs [i18n/tr (mock/stub (fn [k] (str "TR:" k)))]

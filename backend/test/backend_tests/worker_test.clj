@@ -20,6 +20,21 @@
    [clojure.test :as t]
    [integrant.core :as ig]))
 
+(t/deftest job-report-decodes-json-params
+  (let [job    {:name "import-binfile"
+                :params (db/json {:name "example" :version 3})}
+        report (#'wrkr/job-report job)]
+    (t/is (= {:name "import-binfile"
+              :params {:name "example" :version 3}}
+             report))))
+
+(t/deftest job-report-preserves-params-if-json-decoding-fails
+  (let [params (doto (org.postgresql.util.PGobject.)
+                 (.setType "jsonb")
+                 (.setValue "{invalid"))
+        report (#'wrkr/job-report {:params params})]
+    (t/is (= "{invalid" (:params report)))))
+
 ;; The dispatcher's push and the runner's pop agree on the Redis list
 ;; only through this helper, so the test helpers use it too. That
 ;; keeps producer and consumer in sync by construction, but it also
@@ -72,6 +87,15 @@
   (t/testing "an explicit disable suppresses the GC even with telemetry enabled"
     (binding [cf/flags (#'cf/parse-flags {:flags [:enable-telemetry :disable-audit-log-gc]})]
       (t/is (not (some #(= :audit-log-gc (:job %))
+                       (main/worker-cron-entries)))))))
+
+(t/deftest file-gc-scheduler-cron-is-gated-by-its-own-flag
+  (t/testing "default configuration schedules the file GC"
+    (binding [cf/flags (#'cf/parse-flags {})]
+      (t/is (some #(= :file-gc-scheduler (:job %)) (main/worker-cron-entries)))))
+  (t/testing "an explicit disable suppresses the scheduler"
+    (binding [cf/flags (#'cf/parse-flags {:flags [:disable-file-gc-scheduler]})]
+      (t/is (not (some #(= :file-gc-scheduler (:job %))
                        (main/worker-cron-entries)))))))
 
 (t/deftest the-binfile-runner-is-wired

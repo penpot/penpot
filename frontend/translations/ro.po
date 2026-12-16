@@ -4874,10 +4874,6 @@ msgstr "Înlocuiește componentă"
 msgid "workspace.options.component.swap.empty"
 msgstr "Această bibliotecă nu are încă obiecte"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
-msgid "workspace.options.component.unlinked"
-msgstr "Deconectat"
-
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:588
 msgid "workspace.options.component.variant.duplicated.copy.locate"
 msgstr "Localizează variantele în conflict"

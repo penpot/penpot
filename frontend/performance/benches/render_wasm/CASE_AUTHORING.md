@@ -65,6 +65,36 @@ to the `:require` list in [`cases.cljs`](cases.cljs). **Also,** both Node and
 the browser load that list, so we must keep the namespace and its imports usable
 from Node.
 
+### Shape IDs
+
+Shapes and containers accept a UUID in their attributes:
+
+```clojure
+(sb/frame :board {:id board-id :x 0 :y 0 :width 200 :height 150}
+  (sb/rect :tile {:id tile-id :x 20 :y 20 :width 40 :height 40}))
+```
+
+The IDs must be unique within the scene. The root uses `uuid/zero`. Supply
+each ID on its shape. `:defaults` can set attributes such as position or fill.
+The builder consumes the same draws with either explicit or generated IDs,
+so changing one ID leaves later generated values unchanged.
+
+A case that uses `scene/reset` rebuilds the scene with the same IDs and
+hierarchy. [`large-board`](scenes/large_board.cljs) replays 5,000 rectangle IDs
+in panel and swatch order. The capture comes from one run of Penpot's JavaScript
+`uuid/next` at revision `4a19a6baf1`, using the system clock and entropy.
+Each pair in `swatch-id-runs` gives the first UUID and the length of a run.
+The low 64 bits increase by one within a run. The board and groups use the
+builder's seeded IDs.
+
+After changing `uuid/next`, run `pnpm run test:renderer-benchmarks` from
+`frontend/`. The `large-board-uuid-generator-contract` test controls the clock
+and entropy to check the counter, its wraparound and the start of a new
+millisecond. If it fails, review whether the capture still represents the IDs
+that Penpot generates. The `large-board-replays-its-swatches` test checks the
+SHA-256 of the rectangle IDs in upload order, one UUID per line with a final
+newline.
+
 ## 2. Declare a case
 
 Paste the case below its scene. Cases are named with a prefix: in
@@ -147,6 +177,44 @@ Note how we used `:auto-commit` so each step starts with the edited geometry fro
 the previous step. Also, remember what we said about promises: here `as->` binds
 the context after the drag so the resize can read the grid's current selrect.
 
+
+### Sample WASM memory at a checkpoint
+
+With `--memory`, the runner takes an automatic snapshot after the clock
+stops for each of the three main phases, `preparation`, `main`, or `reset`.
+When the preparation phase is reused, only one snapshot is taken.
+
+You can use the `memory/sample` command to add "named checkpoints" within a case
+at any point. **Note that the phase clock will include the time to take this
+snapshot.**
+
+```clojure
+;; require [benches.render-wasm.runtime.memory :as memory]
+(-> rtx
+    (memory/sample :before-render)  ;; arbitrary tag to identify this checkpoint
+    (render/to-full*)
+    (memory/sample :after-render))
+```
+
+One must pass `--memory` to the runner for the command to record data (allocator
+bytes in use, bytes in free allocator chunks, and the current WASM linear memory
+size). Without `--memory` the command is a noop.
+
+The run also saves the configured linear memory limit for each preparation.
+
+We have examples in cases `:rects/load` and `:rects/pan`:
+
+```bash
+pnpm run render-bench run --filter rects/load --memory --warmups 0 --repetitions 2
+pnpm run render-bench run --filter rects/pan --memory --warmups 0 --repetitions 2
+```
+
+As with other metrics, the CLI report aggregates memory usage at each checkpoint
+across executions, but the run's record keeps all samples in the order they are
+captured.
+
+Finally, note that because sampling memory usage costs time, comparing timings
+across runs with different memory settings requires `--allow-all-differences`.
 
 ## 4. Check the declaration and run it
 

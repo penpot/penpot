@@ -69,6 +69,8 @@
 (def ^:dynamic *load-fn* nil)
 (def ^:dynamic *tracked* nil)
 (def ^:dynamic *metadata* {})
+;; 2.20 only: pre-2.20 pointers can lack their owning file id.
+(def ^:dynamic *legacy-file-id* nil)
 
 (declare create)
 
@@ -251,7 +253,10 @@
      (some-> *tracked* (swap! assoc id pmap))
      pmap))
   ([id mdata]
-   (let [pmap (PointerMap. id mdata {} false false)]
+   (let [mdata (if (and *legacy-file-id* (not (:file-id mdata)))
+                 (assoc mdata :file-id *legacy-file-id*)
+                 mdata)
+         pmap (PointerMap. id mdata {} false false)]
      (some-> *tracked* (swap! assoc id pmap))
      pmap)))
 
@@ -306,5 +311,4 @@
   :class PointerMap
   :wfn (fn [val]
          [(get-id val) (meta val)])})
-
 

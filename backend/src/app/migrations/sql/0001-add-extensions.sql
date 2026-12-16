@@ -1,5 +1,3 @@
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
 CREATE FUNCTION update_modified_at()
   RETURNS TRIGGER AS $updt$
   BEGIN
@@ -9,7 +7,7 @@ CREATE FUNCTION update_modified_at()
 $updt$ LANGUAGE plpgsql;
 
 CREATE TABLE pending_to_delete (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   type text NOT NULL,
   data jsonb NOT NULL

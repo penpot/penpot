@@ -80,10 +80,14 @@ that meets the requirements.
 
 ## Findings and verdict
 
-Give each reported item a stable ID (`P1`, `P2`, …); retain it throughout the
-review and any decision walkthrough. For each item state the evidence, impact,
-concrete remedy and verification needed. For a consequential user decision,
-include real options, consequences and a recommendation.
+Use stable IDs: `F1`, `F2`, … for findings and `Q1`, `Q2`, … for questions that
+require a user decision. Number each series independently. If a question comes
+from a finding, cite the finding's ID rather than renaming it. Keep IDs already
+in use, including those carried over from a code review, and use unused IDs for
+new items so they remain unambiguous throughout the review and walkthrough.
+
+For each finding, state the evidence, impact, concrete remedy and verification
+needed. For each question, include real options, consequences and a recommendation.
 
 - **Blocking:** implementation cannot proceed safely or an essential user
   decision remains open. Explain what blocks it.

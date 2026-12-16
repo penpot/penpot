@@ -102,44 +102,78 @@
 
 (declare refresh-branch-review-preview-info)
 
+(defn- review-refusal-notification
+  "Notification for a failed branch review command. A refusal the user
+  can understand names its cause; any other failure shows `fallback`."
+  [cause fallback]
+  (case (:code (ex-data cause))
+    (:branch-not-open :branch-not-found)
+    (ntf/warn (tr "workspace.branch-review.lifecycle.branch-gone"))
+
+    (:branch-review-not-open :branch-review-not-found)
+    (ntf/warn (tr "workspace.branch-review.preview.unavailable"))
+
+    :branch-review-already-exists
+    (ntf/warn (tr "workspace.branch-review.create.already-exists"))
+
+    :not-a-reviewer
+    (ntf/warn (tr "workspace.branch-review.review.not-a-reviewer"))
+
+    (ntf/error fallback)))
+
 (defn create-branch-review
   "Create a branch review from `branch-id` towards its source file. When
   the branch is the currently open file, pending local changes are
   force-persisted first so the review starts from the branch the author
-  sees. Errors surface as a toast; the caller closes the dialog."
-  [branch-id {:keys [title description reviewers]}]
-  (assert (uuid? branch-id) "expected valid uuid for `branch-id`")
-  (assert (string? title) "expected string for `title`")
-  (ptk/reify ::create-branch-review
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [;; the branch context is the open file's, and it is loaded
-            ;; with the file; the listing loads only with the switcher
-            ctx      (:workspace-branch-context state)
-            from-ws? (and (= (:file-id ctx) (:current-file-id state))
-                          (= branch-id (get-in ctx [:info :id])))
-            wait     (if from-ws?
-                       (dwp/wait-persisted)
-                       (rx/of :ready))]
-        (rx/concat
-         (if from-ws?
-           (rx/of ::dwp/force-persist (ev/event {::ev/name "create-branch-review"}))
-           (rx/of (ev/event {::ev/name "create-branch-review"})))
-         (->> wait
-              (rx/mapcat #(rp/cmd! :create-branch-review
-                                   {:branch-id branch-id
-                                    :title title
-                                    :description description
-                                    :reviewers (vec (or reviewers []))}))
-              (rx/mapcat
-               (fn [_]
-                 (rx/of (ntf/success (tr "workspace.branch-review.create.success" title))
-                        (fetch-branch-reviews))))
-              (rx/catch
-               (fn [cause]
-                 (if (= :branch-review-already-exists (:code (ex-data cause)))
-                   (rx/of (ntf/warn (tr "workspace.branch-review.create.already-exists")))
-                   (rx/of (ntf/error (tr "workspace.branch-review.create.error"))))))))))))
+  sees; when they cannot be saved, no review is created and the failure
+  is reported like any other. Errors surface as a toast; the caller
+  closes the dialog.
+
+  With `on-success` and `on-error`, the caller learns how the request
+  ended: `on-success` is called once the review exists, and `on-error`
+  gets the cause instead of the toast, so a dialog can stay open with
+  the user's text and say what went wrong."
+  ([branch-id params] (create-branch-review branch-id params nil))
+  ([branch-id {:keys [title description reviewers]} {:keys [on-success on-error]}]
+   (assert (uuid? branch-id) "expected valid uuid for `branch-id`")
+   (assert (string? title) "expected string for `title`")
+   (ptk/reify ::create-branch-review
+     ptk/WatchEvent
+     (watch [_ state _]
+       (let [;; the branch context is the open file's, and it is loaded
+             ;; with the file; the listing loads only with the switcher
+             ctx      (:workspace-branch-context state)
+             from-ws? (and (= (:file-id ctx) (:current-file-id state))
+                           (= branch-id (get-in ctx [:info :id])))
+             wait     (if from-ws?
+                        (dwp/wait-persisted-or-error)
+                        (rx/of :ready))]
+         (rx/concat
+          (if from-ws?
+            (rx/of ::dwp/force-persist (ev/event {::ev/name "create-branch-review"}))
+            (rx/of (ev/event {::ev/name "create-branch-review"})))
+          (->> wait
+               (rx/mapcat #(rp/cmd! :create-branch-review
+                                    {:branch-id branch-id
+                                     :title title
+                                     :description description
+                                     :reviewers (vec (or reviewers []))}))
+               (rx/mapcat
+                (fn [_]
+                  (when on-success
+                    (on-success))
+                  (rx/of (ntf/success (tr "workspace.branch-review.create.success" title))
+                         (fetch-branch-reviews))))
+               ;; a failed save of the open branch raises here too, before
+               ;; any request: a review of the branch without those changes
+               ;; would not be the branch the author sees
+               (rx/catch
+                (fn [cause]
+                  (if (some? on-error)
+                    (do (on-error cause)
+                        (rx/empty))
+                    (rx/of (review-refusal-notification
+                            cause (tr "workspace.branch-review.create.error")))))))))))))
 
 (defn update-branch-review
   "Edit a branch review's title, description or reviewer list (author or
@@ -156,7 +190,10 @@
                       (some? reviewers)   (assoc :reviewers (vec reviewers))))
            (rx/mapcat (fn [_] (rx/of (fetch-branch-reviews)
                                      (refresh-branch-review-preview-info id))))
-           (rx/catch (fn [_] (rx/of (ntf/error (tr "workspace.branch-review.lifecycle.error")))))))))
+           (rx/catch
+            (fn [cause]
+              (rx/of (review-refusal-notification
+                      cause (tr "workspace.branch-review.lifecycle.error")))))))))
 
 (defn submit-review
   "Submit a verdict on a branch review, or retract it with `nil`. Only
@@ -182,9 +219,8 @@
                       (refresh-branch-review-preview-info id))))
             (rx/catch
              (fn [cause]
-               (if (= :not-a-reviewer (:code (ex-data cause)))
-                 (rx/of (ntf/warn (tr "workspace.branch-review.review.not-a-reviewer")))
-                 (rx/of (ntf/error (tr "workspace.branch-review.lifecycle.error")))))))))))
+               (rx/of (review-refusal-notification
+                       cause (tr "workspace.branch-review.lifecycle.error"))))))))))
 
 (declare exit-branch-review-preview)
 
@@ -207,8 +243,9 @@
                    (rx/of (exit-branch-review-preview))
                    (rx/empty)))))
              (rx/catch
-              (fn [_]
-                (rx/of (ntf/error (tr "workspace.branch-review.lifecycle.error"))))))))))
+              (fn [cause]
+                (rx/of (review-refusal-notification
+                        cause (tr "workspace.branch-review.lifecycle.error"))))))))))
 
 (defn reopen-branch-review
   [id]
@@ -221,14 +258,8 @@
                                      (fetch-branch-reviews))))
            (rx/catch
             (fn [cause]
-              (case (:code (ex-data cause))
-                :branch-not-open
-                (rx/of (ntf/warn (tr "workspace.branch-review.lifecycle.branch-gone")))
-
-                :branch-review-already-exists
-                (rx/of (ntf/warn (tr "workspace.branch-review.create.already-exists")))
-
-                (rx/of (ntf/error (tr "workspace.branch-review.lifecycle.error"))))))))))
+              (rx/of (review-refusal-notification
+                      cause (tr "workspace.branch-review.lifecycle.error")))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; REVIEW CONTEXT (the live, editable branch file plus the review banner)
@@ -252,13 +283,34 @@
         (rx/of (rt/nav :workspace params))))))
 
 (defn- set-branch-review-preview
-  [preview]
+  "Merge `preview` into the review context of `pr-id`. An answer that
+  arrives once another review is shown, or none, is dropped, so it never
+  lands on the wrong file. A nil `preview` removes the context."
+  [pr-id preview]
   (ptk/reify ::set-branch-review-preview
     ptk/UpdateEvent
     (update [_ state]
-      (if (nil? preview)
+      (cond
+        (nil? preview)
         (dissoc state :workspace-pr-preview)
-        (update state :workspace-pr-preview merge preview)))))
+
+        (= pr-id (get-in state [:workspace-pr-preview :pr-id]))
+        (update state :workspace-pr-preview merge preview)
+
+        :else
+        state))))
+
+(def ^:private preview-stop-types
+  "Event types that end the review context: a review request still in
+  flight when one of them passes is cancelled. The workspace's
+  `finalize-workspace` is named by its keyword, so this namespace does
+  not require `app.main.data.workspace`."
+  #{::exit-branch-review-preview
+    :app.main.data.workspace/finalize-workspace})
+
+(defn- preview-stopper
+  [stream]
+  (rx/filter #(contains? preview-stop-types (ptk/type %)) stream))
 
 (defn refresh-branch-review-preview-info
   "Refetch the branch review row backing the active sandbox (verdicts and
@@ -269,14 +321,15 @@
   [id]
   (ptk/reify ::refresh-branch-review-preview-info
     ptk/WatchEvent
-    (watch [_ state _]
+    (watch [_ state stream]
       (when (= id (get-in state [:workspace-pr-preview :pr-id]))
         (->> (rp/cmd! :get-branch-review {:id id})
+             (rx/take-until (preview-stopper stream))
              (rx/mapcat
               (fn [info]
                 (if (not= "open" (:status info))
                   (rx/of (exit-branch-review-preview))
-                  (rx/of (set-branch-review-preview {:info info})))))
+                  (rx/of (set-branch-review-preview id {:info info})))))
              (rx/catch (fn [_] (rx/empty))))))))
 
 (defn exit-branch-review-preview
@@ -314,9 +367,10 @@
                                           :status :loading}))
 
     ptk/WatchEvent
-    (watch [_ state _]
+    (watch [_ state stream]
       (let [file-id (:current-file-id state)]
         (->> (rp/cmd! :get-branch-review {:id pr-id})
+             (rx/take-until (preview-stopper stream))
              (rx/mapcat
               (fn [info]
                 (cond
@@ -332,7 +386,7 @@
                   (rx/of (exit-branch-review-preview))
 
                   :else
-                  (rx/of (set-branch-review-preview {:status :loaded :info info})
+                  (rx/of (set-branch-review-preview pr-id {:status :loaded :info info})
                          ;; the review opens on the inspect of the selection:
                          ;; the move tool picks layers, and the comments and
                          ;; tasks show on the canvas

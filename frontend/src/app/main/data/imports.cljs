@@ -18,6 +18,7 @@
    [app.common.logging :as log]
    [app.common.schema :as sm]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.jobs :as dj]
    [app.main.data.uploads :as uploads]
    [app.main.repo :as rp]
@@ -31,6 +32,58 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; MESSAGES OF A FAILURE
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(declare format-file-size)
+
+(defn- limit-text
+  "The sentence that names the import limit an error exceeded, with the
+  configured value the server reports in `:max`. Falls back to the generic
+  sentence when the value is missing (older servers, v1 packages). A file
+  over the chunks of an upload session gets its size limit from `:quote`."
+  [{:keys [code target] limit :max chunks :quote}]
+  (let [size (when (number? limit) (format-file-size limit))]
+    (case code
+      :max-quote-reached
+      (when (= "upload-chunks-per-session" (some-> target name))
+        (if (number? chunks)
+          (tr "dashboard.import.limit-file-size"
+              (format-file-size (* chunks cf/upload-chunk-size)))
+          (tr "dashboard.import.limit-size")))
+
+      :binfile-text-entry-too-large
+      (if size
+        (tr "dashboard.import.limit-text-entry" size)
+        (tr "dashboard.import.limit-size"))
+
+      :binfile-text-total-too-large
+      (if size
+        (tr "dashboard.import.limit-text-total" size)
+        (tr "dashboard.import.limit-size"))
+
+      :binfile-binary-entry-too-large
+      (if size
+        (tr "dashboard.import.limit-binary-entry" size)
+        (tr "dashboard.import.limit-size"))
+
+      :too-many-zip-entries
+      (if (number? limit)
+        (tr "dashboard.import.limit-entries" (.toLocaleString ^js limit))
+        (tr "dashboard.import.limit-size"))
+
+      :max-file-size-reached
+      (tr "dashboard.import.limit-size")
+
+      nil)))
+
+(defn- limit-message
+  "The message of an error that exceeded an import limit, or nil. Outside
+  Penpot SaaS (no `:subscriptions` flag) an administrator can raise the
+  limit, so the message says so."
+  [error]
+  (when-let [text (limit-text (if (map? error) error (ex-data error)))]
+    (if (contains? cf/flags :subscriptions)
+      text
+      (str text " " (tr "dashboard.import.limit-admin")))))
 
 (defn- resolve-hint
   "The hint or the explanation of an error, trimmed, or nil."
@@ -55,6 +108,16 @@
   "The message of a job that failed."
   [error]
   (or (resolve-hint error) (tr "labels.error")))
+
+(defn- failure-message
+  "The message of the entries of a package whose import failed with
+  `error`. A limit error carries `:error-kind :limit`: its text is written
+  for the user, so the wizard shows it instead of its generic message. Any
+  other error gets `default`."
+  [error default]
+  (if-let [text (limit-message error)]
+    {:status :error :error text :error-kind :limit}
+    {:status :error :error default}))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; READING A PACKAGE
@@ -348,10 +411,10 @@
   with the upload and followed, and its outcome becomes the messages of
   the wizard.
 
-  `on-job` is an optional callback invoked with the id of the created
-  job, so the caller can cancel it while it runs."
-  [ws-conn project-id resolutions {:keys [uri version name entries]} on-job]
+  The callback map reports this package's creation and job lifecycle."
+  [ws-conn project-id resolutions {:keys [uri version name entries]} {:keys [on-job on-job-end on-package can-start]}]
   (let [upload-events (rx/subject)
+        phase* (atom :upload)
         upload-ended? (atom false)
         finish-upload! (fn []
                          (when (compare-and-set! upload-ended? false true)
@@ -370,19 +433,32 @@
                        (->> (uploads/upload-blob-chunked blob :on-progress report-upload!)
                             (rx/tap (fn [_] (finish-upload!))))))
           (rx/mapcat (fn [{:keys [session-id]}]
-                       (rp/cmd! :create-import-binfile-job
-                                {:params    {:project-id project-id
-                                             :name       name
-                                             :version    version}
-                                 :upload-id session-id})))
+                       (if (or (nil? can-start) (can-start))
+                         (do
+                           (reset! phase* :creating)
+                           (when (fn? on-package)
+                             (on-package :pending))
+                           (rp/cmd! :create-import-binfile-job
+                                    {:params    {:project-id project-id
+                                                 :name       name
+                                                 :version    version}
+                                     :upload-id session-id}))
+                         (rx/empty))))
           (rx/mapcat (fn [{job-id :id}]
                        (when (fn? on-job)
                          (on-job job-id))
+                       (reset! phase* :watching)
+                       (when (fn? on-package)
+                         (on-package :settled))
                        ;; the job exists but may wait for a worker: tell
                        ;; every entry it is queued before following it
                        (rx/concat
                         (rx/from (entry-messages entries {:status :queued}))
                         (->> (dj/watch-job ws-conn job-id)
+                             (rx/tap (fn [{:keys [status]}]
+                                       (when (and (fn? on-job-end)
+                                                  (contains? #{"completed" "failed" "cancelled"} status))
+                                         (on-job-end job-id))))
                              (rx/mapcat (fn [{:keys [kind status result error] :as emission}]
                                           (cond
                                             (= "completed" status)
@@ -392,8 +468,7 @@
                                               (rx/from (entry-messages entries {:status :finish})))
 
                                             (= "failed" status)
-                                            (rx/from (entry-messages entries {:status :error
-                                                                              :error  (job-message error)}))
+                                            (rx/from (entry-messages entries (failure-message error (job-message error))))
 
                                             (= "cancelled" status)
                                             (rx/from (entry-messages entries {:status :error
@@ -412,8 +487,11 @@
                                             (rx/empty))))))))
           (rx/catch (fn [cause]
                       (finish-upload!)
-                      (rx/from (entry-messages entries {:status :error
-                                                        :error  (cause-message cause (tr "labels.error"))}))))))))
+                      (when (and (fn? on-package) (= :creating @phase*))
+                        (on-package (if (dj/definitive-creation-error? :import cause)
+                                      :settled
+                                      :ambiguous)))
+                      (rx/from (entry-messages entries (failure-message cause (cause-message cause (tr "labels.error")))))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; WIZARD STEP, UPLOAD AND FILE SIZE
@@ -579,14 +657,20 @@
   the job for every entry (progress, finish or error) and, once every
   package is over, the resolution of the libraries they brought.
 
-  The optional `:on-job` callback is invoked with the id of every
-  package job created, so the caller can cancel them while they run."
-  [{:keys [project-id entries on-job]}]
+  Optional callbacks: `:on-package` receives `:pending` at the start of
+  each package's creation, followed by `:settled` or `:ambiguous`. `:on-job`
+  receives the package's job id before `:settled`; `:on-job-end` receives
+  that id only for a confirmed terminal outcome, not a watch failure."
+  [{:keys [project-id entries on-job on-job-end on-package can-start]}]
   (let [ws-conn     (:ws-conn @st/state)
         resolutions (volatile! {})
         importing   (->> (rx/from (packages entries))
                          (rx/merge-map (fn [package]
-                                         (import-package ws-conn project-id resolutions package on-job))))]
+                                         (import-package ws-conn project-id resolutions package
+                                                         {:on-job on-job
+                                                          :on-job-end on-job-end
+                                                          :on-package on-package
+                                                          :can-start can-start}))))]
     (rx/concat importing
                (->> (rx/defer #(rx/of @resolutions))
                     (rx/map (fn [resolution]

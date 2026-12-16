@@ -24,6 +24,10 @@
 
 (def ^:private key-prefix "penpot.login-lockout.")
 
+(defn- get-key
+  [profile-id]
+  (str key-prefix (cf/get :tenant) "." profile-id))
+
 (def ^:private lockout-script
   {::rscript/name ::login-lockout
    ::rscript/path "app/auth/login_lockout.lua"})
@@ -67,7 +71,7 @@
             window-ms (if (integer? window) window (.toMillis window))
             _         (assert (>= threshold 1) "login-lockout-max-attempts must be >= 1")
             _         (assert (>= window-ms 60000) "login-lockout-window must be >= 60000ms (1 minute)")
-            key       (str key-prefix profile-id)
+            key       (get-key profile-id)
             now-ms    (inst-ms (ct/now))
             result    (with-conn cfg
                         (fn [conn]
@@ -93,7 +97,7 @@
     (try
       (with-conn cfg
         (fn [conn]
-          (rds/del conn (str key-prefix profile-id))))
+          (rds/del conn (get-key profile-id))))
       (catch Exception cause
         (l/warn :hint "redis unavailable, failed to clear login lockout"
                 :profile-id (str profile-id)
@@ -111,7 +115,7 @@
             window-ms (if (integer? window) window (.toMillis window))
             _         (assert (>= threshold 1) "login-lockout-max-attempts must be >= 1")
             _         (assert (>= window-ms 60000) "login-lockout-window must be >= 60000ms (1 minute)")
-            key       (str key-prefix profile-id)
+            key       (get-key profile-id)
             now-ms    (inst-ms (ct/now))
             result    (with-conn cfg
                         (fn [conn]

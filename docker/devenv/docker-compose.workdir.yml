@@ -1,0 +1,7 @@
+# Optional host work directory, included only for run-devenv --workdir.
+services:
+  main:
+    labels:
+      com.penpot.devenv.workdir: "true"
+    volumes:
+      - "${PENPOT_WORKDIR}:/home/penpot/workdir:z"

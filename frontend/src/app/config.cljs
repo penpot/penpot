@@ -114,6 +114,7 @@
 ;; stale cached JS files.
 
 (goog-define compiled-version-tag "develop")
+(goog-define versioned-assets false)
 
 ;; --- Global Config Vars
 
@@ -239,11 +240,25 @@
   (or (some-> (obj/get global "penpotRasterizerURI") normalize-uri)
       public-uri))
 
+(defn- asset-href
+  [base tag versioned? resource]
+  (let [path (if versioned?
+               (str "js/" tag "/" (subs resource 3))
+               resource)
+        href (-> base (u/ensure-path-slash) (u/join path) (get :path))]
+    (if versioned? href (str href "?version=" tag))))
+
+(defn resolve-asset-href
+  [resource]
+  (asset-href public-uri
+              (if (and versioned-assets (= target :browser))
+                compiled-version-tag
+                version-tag)
+              versioned-assets
+              resource))
+
 (def worker-uri
-  (-> public-uri
-      (u/join "js/worker/main.js")
-      (get :path)
-      (str "?version=" version-tag)))
+  (resolve-asset-href "js/worker/main.js"))
 
 (def fonts-preview-sprite-uri
   (-> public-uri

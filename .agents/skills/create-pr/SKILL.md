@@ -25,26 +25,18 @@ flow.
 If the running agent cannot write (for example, the plan agent), say so and
 stop — this skill needs the build agent.
 
-The user pushes from their own shell. Never push, force-push or modify a
-remote. If the command reports that the branch was not pushed, tell the user
-to push it and invoke the skill again.
+Opening or updating a PR does not authorize a push. If the command reports that the branch was not pushed, report that blocker. Handle a separate explicit push request under `AGENTS.md`.
 
 For draft PRs, warn that CI does not run on them and only add `--draft` when
 the user agrees.
 
 ## Open mode
 
-1. Write the title and the body following `mem:workflow/creating-prs`:
-   `:emoji:` title, the `**Note:**` line, and the `## What` / `## Why` /
-   `## How` sections. Derive them from the commits and the issue body when
-   there is one. Repeat the `AI-assisted-by:` trailer once per model that
-   worked on the branch, using the bare canonical model ID under the rules in
-   `mem:workflow/creating-commits` (for example, `gpt-6.1-terra`). Put the
-   body in a temp file to avoid shell quoting.
+1. Follow `mem:workflow/creating-prs` for the title and body: use a `:emoji:` title, the `**Note:**` line, and sections for **Context and problem**, **Behavioral change**, **Rationale**, and **Implications**. Explain semantically how the implemented behavior change solves the problem and why the approach was chosen; do not repeat the code diff. Use short, structured prose and add a diagram when it explains a flow or decision more clearly. Keep the issue's need distinct from the PR's implementation rationale. Repeat the `AI-assisted-by:` trailer once per model that worked on the branch, using the bare canonical model ID under `mem:workflow/creating-commits` (for example, `gpt-6.1-terra`). Put the body in a temp file to avoid shell quoting.
 2. Decide whether the PR resolves an issue. If it does, include `Closes
    #NNNN` in the body for human readers and pass `--issue NNNN` so the
    command creates the GitHub link. If the user's invocation says `no issue`
-   / `without issue`, pass no `--issue`.
+   / `without issue` / `sin issue`, pass no `--issue` and add the `no issue required` label to the PR after creation using `gh pr edit <NUMBER> --repo penpot/penpot --add-label "no issue required"`.
 3. Run the command:
 
 ```bash
@@ -55,7 +47,8 @@ python3 scripts/gh.py create-pr \
 `--base` is optional: by default the command detects the nearest ancestor
 branch of `HEAD`, ported from `scripts/detect-target-branch`. Pass it only
 when the detected base is not the one you want. `--head` defaults to the
-current branch and `--draft` marks the PR as draft.
+current branch, prefixed with its fork owner (`<owner>:<branch>`) when the
+branch is pushed to a fork. `--draft` marks the PR as draft.
 
 If the command fails with `detected base '<name>' is not a local branch; pass
 --base explicitly`, rerun it with `--base <name>` using the name from the

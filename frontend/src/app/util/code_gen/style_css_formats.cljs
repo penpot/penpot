@@ -28,6 +28,7 @@
    :min-inline-size           :size
    :background                :color
    :border                    :border
+   :border-image              :border-image
    :border-radius             :string-or-size-array
    :border-start-start-radius :string-or-size-array
    :border-start-end-radius   :string-or-size-array
@@ -114,11 +115,19 @@
        (str/join ", ")))
 
 (defn- format-border
+  "A stroke with a gradient keeps a transparent border, because its paint
+  goes to `border-image`."
   [{:keys [color style width]} options]
   (dm/fmt "% % %"
           (fmt/format-pixels width)
           (d/name style)
-          (format-color-value color options)))
+          (if (some? (:gradient color))
+            "transparent"
+            (format-color-value color options))))
+
+(defn- format-border-image
+  [{:keys [color]} options]
+  (dm/fmt "% 1" (format-color-value color options)))
 
 (defn- format-border-style
   [value]
@@ -197,6 +206,7 @@
       :color (format-color value options)
       :color-array (format-color-array value options)
       :border (format-border value options)
+      :border-image (format-border-image value options)
       :border-style (format-border-style value)
       :border-width (format-border-width value)
       :border-color (format-border-color value options)

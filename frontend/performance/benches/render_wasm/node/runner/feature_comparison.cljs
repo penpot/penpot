@@ -339,6 +339,7 @@
                                                 (await ((:prepare-build (:services state))
                                                         {:root (:root state)
                                                          :selection selection
+                                                         :font-dirs (get-in state [:options :font-dirs])
                                                          :build-timeout-ms (get-in state [:options :build-timeout-ms])
                                                          :signal (:signal state)
                                                          :on-created (partial record-created-build state slug)}))))
@@ -364,8 +365,7 @@
           mismatch? (-> (attempt
                          (not= (await ((:collect-catalog (:services state))
                                        selected
-                                       {:master-seed (get-in state [:options :seed])
-                                        :filter (get-in state [:options :filter])}))
+                                       (catalog/get-selection (:options state))))
                                (:cases state)))
                         (errors/with-data {:log-path (:log-path selected)}))
           signal    (process/signal-name (:signal state))
@@ -801,10 +801,10 @@
     root: The frontend directory, with render-wasm as its sibling.
     opts: Resolved CLI options, including defaults. `:features` supplies the
       requested Cargo feature names, `:seed` supplies the master scene seed,
-      and `:filter` selects case IDs by substring. `:max-features` limits the
-      requested feature count. Execution requires `:confirm` for more than
-      eight configurations or a blank filter; `:dry-run` bypasses that
-      confirmation requirement only.
+      and `:filter` selects by substring or `:case-ids` by exact ID in order.
+      `:max-features` limits the requested feature count. Execution requires
+      `:confirm` for more than eight configurations or an unrestricted run.
+      `:dry-run` bypasses that confirmation requirement only.
 
       An optional `:output-dir` resolves from the Node process's working
       directory and must not exist. Check it without creating or reserving it.
@@ -838,7 +838,7 @@
                             :signal signal}))]
     (feature-plan/check-manifest (:features plan) (get-root-features cwd (:stdout metadata)))
     {:plan plan
-     :cases (cases/collect-cases {:master-seed (:seed opts) :filter (:filter opts)})
+     :cases (cases/collect-cases (catalog/get-selection opts))
      :output-dir output-dir
      :options (assoc opts :features (:features plan) :output-dir output-dir)}))
 

@@ -66,9 +66,11 @@
 ;; "$cljs$cst$" and "is undefined" or "is null".
 
 (defn stale-asset-error?
-  "Returns true if the error matches the signature of a cross-build
-  module mismatch. Two distinct patterns can appear depending on which
-  cross-module reference is accessed first:
+  "Returns true if the error matches a cross-build module mismatch or
+  a browser failure to load a dynamic import.
+
+  Two mismatch patterns can appear depending on which cross-module
+  reference is accessed first:
 
   1. Keyword constants  – names contain '$cljs$cst$'; these arise when a
      compiled keyword defined in shared.js is absent in the version of
@@ -81,19 +83,22 @@
      instaparse crash: 'Cannot read properties of undefined (reading
      \\'$cljs$core$IFn$_invoke$arity$1$\\')').
 
-  Both patterns are symptoms of the same split-brain deployment
-  scenario (browser has JS chunks from two different builds) and
-  should trigger a hard page reload."
+  Dynamic imports can also fail when a deployment removes the old
+  build's assets. The same browser messages can have other causes;
+  throttled-reload limits repeated reloads."
   [cause]
   (when (some? cause)
     (let [message (ex-message cause)]
       (and (string? message)
-           (or (str/includes? message "$cljs$cst$")
-               (str/includes? message "$cljs$core$I"))
-           (or (str/includes? message "is undefined")
-               (str/includes? message "is null")
-               (str/includes? message "is not a function")
-               (str/includes? message "Cannot read properties of undefined"))))))
+           (or (str/includes? message "Failed to fetch dynamically imported module")
+               (str/includes? message "error loading dynamically imported module")
+               (str/includes? message "Importing a module script failed")
+               (and (or (str/includes? message "$cljs$cst$")
+                        (str/includes? message "$cljs$core$I"))
+                    (or (str/includes? message "is undefined")
+                        (str/includes? message "is null")
+                        (str/includes? message "is not a function")
+                        (str/includes? message "Cannot read properties of undefined"))))))))
 
 (defn exception->error-data
   [cause]
@@ -176,9 +181,10 @@
 (def environment-error-types
   "Error types produced by the environment rather than by an application
   defect: the shared transient transport set (`repo/retryable-types`) plus
-  the nitrate-specific failures."
+  the nitrate-specific failures and the lazy module download failure."
   (into rp/retryable-types #{:nitrate-unavailable
-                             :nitrate-not-configured}))
+                             :nitrate-not-configured
+                             :module-load}))
 
 (defn environment-error?
   [cause]
@@ -1008,6 +1014,18 @@
       (st/async-emit! (rt/assign-exception (assoc error :type :sso-error)))
       (st/async-emit! (rt/assign-exception error)))
 
+    (= code :referential-integrity)
+    ;; A rejected local change: validating the shapes of the commit found
+    ;; referential integrity errors, so applying it locally aborted. Keep the
+    ;; app running and tell the user; the edit was not applied. Report it as
+    ;; unhandled too, so the validation details reach the internal reports.
+    (let [message (tr "errors.referential-integrity")]
+      (flash :cause (get error ::instance)
+             :type :unhandled
+             :hint message
+             :timeout nil
+             :report-link? true))
+
     :else
     (st/async-emit! (rt/assign-exception error))))
 
@@ -1199,6 +1217,24 @@
                (and (some? (seq frames))
                     (not (some located-frame? frames))))))))
 
+;; Inkeep's widget throws the same readonly-property failure in Safari and
+;; Chrome, but each browser gives it a different message and stack format.
+(def ^:private inkeep-readonly-messages
+  #{"Attempted to assign to readonly property."
+    "Cannot assign to read only property 'constructor' of object '[object Object]'"})
+
+(def ^:private inkeep-insert-before-frame-rx
+  #"^(?:insertBefore@https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+|at Object\.insertBefore \(https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+\))$")
+
+(defn- inkeep-readonly-error?
+  [cause]
+  (let [stack (.-stack ^js cause)]
+    (and (= (.-name ^js cause) "TypeError")
+         (contains? inkeep-readonly-messages (ex-message cause))
+         (string? stack)
+         (boolean (some->> (first (stack-frames stack))
+                           (re-find inkeep-insert-before-frame-rx))))))
+
 (defn is-ignorable-exception?
   "True when the error is known to be harmless (browser extensions, injected
    third-party code, analytics, React/extension DOM conflicts, etc.) and
@@ -1208,6 +1244,7 @@
     (or (from-extension? cause)
         (from-posthog? cause)
         (from-injected-code? cause)
+        (inkeep-readonly-error? cause)
         (= message "Possible side-effect in debug-evaluate")
         (= message "Unexpected end of input")
         (str/starts-with? message "invalid props on component")
@@ -1266,14 +1303,13 @@
     (catch :default _
       false)))
 
-(defonce uncaught-error-handler
+(defn install-uncaught-error-handler
+  "Install global error listeners and return a function that removes them."
+  []
   (letfn [(on-unhandled-error [event]
             (.preventDefault ^js event)
             (when-let [cause (unchecked-get event "error")]
               (cond
-                (stale-asset-error? cause)
-                (cf/throttled-reload :reason (ex-message cause))
-
                 ;; Plugin errors: log to console and ignore
                 (from-plugin? cause)
                 (ex/print-throwable cause :prefix "Plugin Error")
@@ -1281,6 +1317,9 @@
                 ;; Other ignorable exceptions: ignore silently
                 (is-ignorable-exception? cause)
                 nil
+
+                (stale-asset-error? cause)
+                (cf/throttled-reload :reason (ex-message cause))
 
                 ;; Raw fetch failures: connectivity, not a crash
                 (http/network-failure? cause)
@@ -1302,9 +1341,6 @@
             (.preventDefault ^js event)
             (when-let [cause (unchecked-get event "reason")]
               (cond
-                (stale-asset-error? cause)
-                (cf/throttled-reload :reason (ex-message cause))
-
                 ;; Plugin errors: log to console and ignore
                 (from-plugin? cause)
                 (ex/print-throwable cause :prefix "Plugin Error")
@@ -1312,6 +1348,9 @@
                 ;; Other ignorable exceptions: ignore silently
                 (is-ignorable-exception? cause)
                 nil
+
+                (stale-asset-error? cause)
+                (cf/throttled-reload :reason (ex-message cause))
 
                 ;; Raw fetch failures: connectivity, not a crash
                 (http/network-failure? cause)
@@ -1333,3 +1372,6 @@
     (fn []
       (.removeEventListener g/window "error" on-unhandled-error)
       (.removeEventListener g/window "unhandledrejection" on-unhandled-rejection))))
+
+(defonce uncaught-error-handler
+  (install-uncaught-error-handler))

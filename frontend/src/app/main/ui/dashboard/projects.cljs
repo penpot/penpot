@@ -24,6 +24,7 @@
    [app.main.ui.dashboard.import :as udi]
    [app.main.ui.dashboard.inline-edition :refer [inline-edition]]
    [app.main.ui.dashboard.layout-toggle :as lt :refer [layout-toggle*]]
+   [app.main.ui.dashboard.organization-viewer-banner :refer [organization-viewer-banner*]]
    [app.main.ui.dashboard.project-menu :refer [project-menu*
                                                project-menu-items*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
@@ -116,7 +117,7 @@
 
 (mf/defc project-item*
   {::mf/private true}
-  [{:keys [project is-first team files can-edit layout]}]
+  [{:keys [project is-first team files can-edit can-delete layout]}]
   (let [project-id (get project :id)
         team-id    (get team :id)
 
@@ -236,7 +237,7 @@
                              :on-end on-edit
                              :max-length 250}]
          [:> context-menu* {:aria-label (tr "dashboard.options")
-                            :is-disabled (not can-edit)
+                            :is-disabled (not (or can-edit can-delete))
                             :on-open-change #(reset! context-menu-open* %)
                             :trigger
                             (mf/html
@@ -249,6 +250,8 @@
                                 (tr "labels.drafts")
                                 (:name project))])}
           [:> project-menu-items* {:project project
+                                   :can-edit can-edit
+                                   :can-delete can-delete
                                    :on-edit on-edit-open
                                    :on-import-click on-import-click}]])
 
@@ -281,8 +284,10 @@
                              :on-click on-create-click
                              :on-key-down handle-create-click}])
 
-         (when ^boolean can-edit
+         (when (or can-edit can-delete)
            [:> project-menu* {:project project
+                              :can-edit can-edit
+                              :can-delete can-delete
                               :is-open (deref menu-open*)
                               :on-open-change #(reset! menu-open* %)
                               :on-edit on-edit-open
@@ -350,6 +355,7 @@
         permisions      (:permissions team)
 
         can-edit        (:can-edit permisions)
+        can-delete      (dtm/can-delete-content? permisions)
         can-invite      (dnt/can-send-invitations?
                          {:organization (:organization team)
                           :profile-id (:id profile)
@@ -361,7 +367,7 @@
         my-penpot?      (= (:default-team-id profile) team-id)
         default-team?   (:is-default team)
 
-        show-deleted?   (:can-edit permisions)
+        show-deleted?   can-delete
 
         projects
         (mf/with-memo [projects]
@@ -413,6 +419,8 @@
                                                           show-team-hero?
                                                           can-invite))}
 
+          [:> organization-viewer-banner* {:team team}]
+
           (when show-deleted?
             [:> deleted/menu* {:team-id team-id
                                :section :dashboard-recent}])
@@ -427,6 +435,7 @@
                                  :team team
                                  :files files
                                  :can-edit can-edit
+                                 :can-delete can-delete
                                  :layout layout
                                  :is-first (= project (first projects))
                                  :key id}]))]]]])))

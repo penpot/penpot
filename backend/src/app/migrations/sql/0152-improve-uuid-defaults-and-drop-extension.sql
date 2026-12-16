@@ -1,5 +1,5 @@
 -- Migration: Replace uuid_generate_v4() defaults with gen_random_uuid()
--- and remove uuid-ossp extension.
+-- without removing the uuid-ossp extension.
 --
 -- gen_random_uuid() is built into PostgreSQL >= 13 and requires no extension.
 -- The application already generates IDs explicitly via uuid/next in all

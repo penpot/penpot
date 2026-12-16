@@ -45,8 +45,11 @@
   (let [request (atom nil)]
     (await
      (mock/with-mocks*
+       ;; Other tests can leave async RPC calls (e.g. thumbnail deletion)
+       ;; that reach this stub while it is active: record only ours.
        {rp/cmd! (mock/stub (fn [command params]
-                             (reset! request [command params])
+                             (when (= :create-demo-profile command)
+                               (reset! request [command params]))
                              (rx/empty)))}
        (await (async/observe (ptk/watch (da/create-demo-profile) {} (rx/empty))))
        (t/is (= [:create-demo-profile {:skip-onboarding true}] @request))))))

@@ -7,7 +7,6 @@
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
 @use "ds/typography.scss" as t;
-@use "refactor/common-refactor.scss" as deprecated;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 
 .fill-section {
@@ -50,18 +49,5 @@
 }
 
 .fill-checkbox {
-  // TODO create a checkbox component in the DS
-  @extend %input-checkbox;
-
   padding-inline-start: var(--sp-s);
-
-  span.checked {
-    background-color: var(--color-accent-primary);
-
-    svg {
-      @extend %button-icon-small;
-
-      stroke: var(--color-background-primary);
-    }
-  }
 }

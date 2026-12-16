@@ -21,6 +21,7 @@
    [common-tests.data-macros-test]
    [common-tests.data-test]
    [common-tests.exceptions-test]
+   [common-tests.features-test]
    [common-tests.files-branch-merge-copy-override-test]
    [common-tests.files-branch-merge-crossed-moves-test]
    [common-tests.files-branch-merge-cycles-test]
@@ -41,11 +42,13 @@
    [common-tests.files-migrations-0038-test]
    [common-tests.files-migrations-0039-test]
    [common-tests.files-migrations-0040-test]
+   [common-tests.files-migrations-0041-test]
    [common-tests.files-migrations-test]
    [common-tests.files-ref-paths-test]
    [common-tests.files.changes-builder-test]
    [common-tests.files.comp-processors-test]
    [common-tests.files.helpers-test]
+   [common-tests.files.indices-test]
    [common-tests.files.page-diff-test]
    [common-tests.files.repair-test]
    [common-tests.files.review-activity-test]
@@ -95,16 +98,20 @@
    [common-tests.logic.comp-touched-test]
    [common-tests.logic.copying-and-duplicating-test]
    [common-tests.logic.duplicated-pages-test]
+   [common-tests.logic.main-structure-propagation-test]
    [common-tests.logic.move-shapes-test]
    [common-tests.logic.multiple-nesting-levels-test]
+   [common-tests.logic.relocate-invalid-move-test]
    [common-tests.logic.swap-and-reset-test]
    [common-tests.logic.swap-as-override-test]
+   [common-tests.logic.swap-in-main-test]
    [common-tests.logic.swap-keeps-id-test]
    [common-tests.logic.swap-missing-library-test]
    [common-tests.logic.text-sync-test]
    [common-tests.logic.text-touched-test]
    [common-tests.logic.token-apply-test]
    [common-tests.logic.token-test]
+   [common-tests.logic.variant-properties-test]
    [common-tests.logic.variants-paste-test]
    [common-tests.logic.variants-reparent-test]
    [common-tests.logic.variants-switch-test]
@@ -134,6 +141,7 @@
    [common-tests.types.modifiers-test]
    [common-tests.types.objects-map-test]
    [common-tests.types.organization-test]
+   [common-tests.types.page-test]
    [common-tests.types.path-data-test]
    [common-tests.types.plugins-test]
    [common-tests.types.shape-decode-encode-test]
@@ -141,6 +149,7 @@
    [common-tests.types.shape-layout-test]
    [common-tests.types.shape-test]
    [common-tests.types.stroke-test]
+   [common-tests.types.team-test]
    [common-tests.types.text-test]
    [common-tests.types.token-test]
    [common-tests.types.tokens-lib-test]
@@ -161,6 +170,7 @@
    'common-tests.data-macros-test
    'common-tests.data-test
    'common-tests.exceptions-test
+   'common-tests.features-test
    'common-tests.files-branch-merge-copy-override-test
    'common-tests.files-branch-merge-crossed-moves-test
    'common-tests.files-branch-merge-cycles-test
@@ -183,11 +193,13 @@
    'common-tests.files-migrations-0038-test
    'common-tests.files-migrations-0039-test
    'common-tests.files-migrations-0040-test
+   'common-tests.files-migrations-0041-test
    'common-tests.files-migrations-test
    'common-tests.files-ref-paths-test
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test
    'common-tests.files.helpers-test
+   'common-tests.files.indices-test
    'common-tests.files.page-diff-test
    'common-tests.files.repair-test
    'common-tests.files.review-activity-test
@@ -237,10 +249,13 @@
    'common-tests.logic.comp-touched-test
    'common-tests.logic.copying-and-duplicating-test
    'common-tests.logic.duplicated-pages-test
+   'common-tests.logic.main-structure-propagation-test
    'common-tests.logic.move-shapes-test
    'common-tests.logic.multiple-nesting-levels-test
+   'common-tests.logic.relocate-invalid-move-test
    'common-tests.logic.swap-and-reset-test
    'common-tests.logic.swap-as-override-test
+   'common-tests.logic.swap-in-main-test
    'common-tests.logic.swap-keeps-id-test
    'common-tests.logic.swap-missing-library-test
    'common-tests.logic.text-sync-test
@@ -249,9 +264,11 @@
    'common-tests.logic.token-test
    'common-tests.logic.variants-paste-test
    'common-tests.logic.variants-reparent-test
+   'common-tests.logic.variant-properties-test
    'common-tests.logic.variants-switch-test
    'common-tests.logic.variants-test
    'common-tests.math-test
+   'common-tests.types.variant-test
    'common-tests.media-test
    'common-tests.path-names-test
    'common-tests.path-names-tree-test
@@ -276,6 +293,7 @@
    'common-tests.types.modifiers-test
    'common-tests.types.objects-map-test
    'common-tests.types.organization-test
+   'common-tests.types.page-test
    'common-tests.types.path-data-test
    'common-tests.types.plugins-test
    'common-tests.types.shape-decode-encode-test
@@ -283,6 +301,7 @@
    'common-tests.types.shape-layout-test
    'common-tests.types.shape-test
    'common-tests.types.stroke-test
+   'common-tests.types.team-test
    'common-tests.types.text-test
    'common-tests.types.token-test
    'common-tests.types.tokens-lib-test

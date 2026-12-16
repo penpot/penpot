@@ -199,7 +199,7 @@
         (t/is (= branch-file-id (:component-file (shape branch page-id own-copy))))
         (t/is (empty? (validation-codes branch)))))))
 
-(t/deftest merge-names-the-source-in-what-it-applies
+(t/deftest apply-names-the-source-in-what-it-writes
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile source-id page-id comp-id mi-id color-id branch-id branch-file-id]} (setup)
           own-copy   (uuid/random)
@@ -210,11 +210,11 @@
                                     (painted page-id own-swatch color-id branch-file-id)
                                     (set-fill page-id mi-id "#00ff00")])
 
-      (let [out (th/command! {::th/type :merge-file-branch
+      (let [out (th/command! {::th/type :apply-file-branch
                               ::rpc/profile-id (:id profile)
                               :branch-id branch-id})]
         (t/is (nil? (:error out)))
-        (t/is (= :merged (-> out :result :status))))
+        (t/is (= :applied (-> out :result :status))))
 
       (let [source (get-file profile source-id)]
         (t/is (= source-id (-> source :data :id)))

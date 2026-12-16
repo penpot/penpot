@@ -84,21 +84,58 @@
     (->> (sequence xf:map-email (concat team-members invitations))
          (recipients-by-emails conn))))
 
-(defn send-organization-setup-sso-emails!
-  "Notify all organization members and pending organization/team invitees that SSO is active."
+(defn- get-sso-exception-filter
+  "Return a predicate that is true for a `{:email :profile}` recipient on the
+  organization's SSO exceptions list: a listed member by profile id, or a
+  listed pending invitee by email. They skip SSO, so the SSO email does not
+  concern them."
   [cfg organization-id]
+  (let [exceptions  (nitrate/call cfg :get-organization-sso-exceptions {:organization-id organization-id})
+        profile-ids (set (:profile-ids exceptions))
+        emails      (into #{} (map str/lower) (:emails exceptions))]
+    (fn [{:keys [email profile]}]
+      (or (contains? profile-ids (:id profile))
+          (contains? emails (str/lower email))))))
+
+(defn- send-organization-setup-sso-emails-to
+  "Send the organization SSO email to the recipients `get-recipients` returns
+  for a database connection, leaving out those `skip?` matches."
+  [cfg organization-id get-recipients skip?]
   (let [organization-summary (nitrate/call cfg :get-organization-summary {:organization-id organization-id})]
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn] :as cfg}]
-                  (doseq [recipient (get-organization-sso-notify-recipients conn cfg organization-id organization-summary)]
+                  (doseq [recipient (get-recipients conn organization-summary)
+                          :when (not (skip? recipient))]
                     (send-organization-setup-sso-email! cfg (:name organization-summary) recipient))))))
 
+(defn send-organization-setup-sso-emails!
+  "Notify all organization members and pending organization/team invitees that SSO is active,
+  except the people on the organization's SSO exceptions list."
+  [cfg organization-id]
+  (send-organization-setup-sso-emails-to
+   cfg organization-id
+   (fn [conn organization-summary]
+     (get-organization-sso-notify-recipients conn cfg organization-id organization-summary))
+   (get-sso-exception-filter cfg organization-id)))
+
 (defn send-organization-setup-sso-emails-for-team!
-  "Notify team members who are not in `organization-member-ids-before` and pending team invitees."
+  "Notify team members who are not in `organization-member-ids-before` and pending team invitees,
+  except the people on the organization's SSO exceptions list."
   [cfg organization-id team-id organization-member-ids-before]
   (when (organization-sso-active? cfg organization-id)
-    (let [organization-summary (nitrate/call cfg :get-organization-summary {:organization-id organization-id})]
-      (db/tx-run! cfg
-                  (fn [{:keys [::db/conn] :as cfg}]
-                    (doseq [recipient (get-team-sso-notify-recipients conn team-id organization-member-ids-before)]
-                      (send-organization-setup-sso-email! cfg (:name organization-summary) recipient)))))))
+    (send-organization-setup-sso-emails-to
+     cfg organization-id
+     (fn [conn _]
+       (get-team-sso-notify-recipients conn team-id organization-member-ids-before))
+     (get-sso-exception-filter cfg organization-id))))
+
+(defn send-organization-setup-sso-email-to-person
+  "Notify one person that the organization uses SSO. Used when they leave the
+  organization's SSO exceptions list, because SSO starts to apply to them then.
+  Does nothing when the organization has no active SSO."
+  [cfg organization-id email]
+  (when (organization-sso-active? cfg organization-id)
+    (send-organization-setup-sso-emails-to
+     cfg organization-id
+     (fn [conn _] (recipients-by-emails conn [email]))
+     (constantly false))))

@@ -28,15 +28,13 @@
 
 ;; --- Merge / update confirmations
 
-(defn confirm-merge!
-  "Open the merge dialog for `branch`. The dialog asks what happens to
-  the branch: a merge into main is irreversible and deletes it, an apply
-  keeps it open on top of the new main. It also asks for a comment for
-  the record. `excluded` is the per-change selection of the comparison,
-  if any."
-  ([branch] (confirm-merge! branch nil))
+(defn open-apply-dialog
+  "Open the dialog that applies the changes of `branch` to main and keeps
+  the branch open. It asks for a comment for the record. `excluded` is
+  the per-change selection of the comparison, if any."
+  ([branch] (open-apply-dialog branch nil))
   ([branch excluded]
-   (modal/show! :merge-branch {:branch branch :excluded excluded})))
+   (modal/show! :apply-branch {:branch branch :excluded excluded})))
 
 (defn confirm-update!
   "Ask for confirmation before updating `branch` from main (overwrites

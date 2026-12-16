@@ -334,7 +334,11 @@
                     (rx/take 1)
                     (rx/map #(js/Uint8Array. (:body %)))
                     (rx/tap #(st/emit! (se/event plugin-id "export-binary-files" :format format :type type)))
-                    (rx/subs! resolve reject))))))))
+                    ;; A worker error reply completes with no value; a
+                    ;; settled promise ignores the late reject.
+                    (rx/subs! resolve reject
+                              #(reject (ex-info "cannot export file"
+                                                {:type :export-file}))))))))))
     :findVersions
     (fn [criteria]
       (let [user (obj/get criteria "createdBy" nil)]

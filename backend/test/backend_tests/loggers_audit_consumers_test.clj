@@ -41,7 +41,10 @@
    io.prometheus.client.Counter
    io.prometheus.client.Counter$Child
    io.prometheus.client.Gauge
-   io.prometheus.client.Gauge$Child))
+   io.prometheus.client.Gauge$Child
+   java.io.EOFException
+   java.net.http.HttpTimeoutException
+   java.net.SocketException))
 
 (t/use-fixtures :once th/state-init)
 
@@ -868,12 +871,13 @@
 
 (t/deftest consumer-loop-uses-the-pause-of-the-consumer
   ;; Each consumer declares its cadence: telemetry keeps the three hours of
-  ;; the legacy cron, the others keep the five seconds of the framework. The
+  ;; the legacy cron, and the archives pause for one minute. The
   ;; test wraps the real pause (never replaces it) so halting still has to
   ;; interrupt the thread for real.
   (let [real-sleep px/sleep]
     (doseq [[definition expected] [[consumer.telemetry/consumer 10800000]
-                                   [consumer.nexus/consumer 5000]]]
+                                   [consumer.nexus/consumer 60000]
+                                   [consumer.admin-console/consumer 60000]]]
       (let [entered (promise)
             paused  (atom nil)]
         (with-redefs [px/sleep (fn [ms]
@@ -1166,7 +1170,7 @@
     (with-redefs [consumer/sleep-ms 10
                   consumer/run-pass (fn [_cfg _consumer] (swap! passes inc))]
       (do
-        (let [thread (consumer/start-loop {} consumer.nexus/consumer)]
+        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1185,7 +1189,7 @@
                                       (swap! passes inc)
                                       (throw (ex-info "boom" {})))]
       (do
-        (let [thread (consumer/start-loop {} consumer.nexus/consumer)]
+        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1210,7 +1214,9 @@
                   consumer/sleep-ms   10
                   consumer/run-pass   (fn [_cfg _consumer] (swap! passes inc))]
       (let [thread (consumer/init cfg
-                                  (assoc consumer.nexus/consumer :prepare identity))]
+                                  (assoc consumer.nexus/consumer
+                                         :prepare identity
+                                         :options {:pause-ms 10}))]
         (try
           (t/is (th/wait-for #(<= 3 @passes)))
           (finally
@@ -1534,16 +1540,167 @@
         ;; The chunk rolled back: the cursor did not move.
         (t/is (= 1 (unread-count consumer/nexus)))))))
 
-(t/deftest consumer-nexus-refused-chunk-keeps-the-cursor
+(t/deftest consumer-nexus-timeout-retries-without-advancing-cursor
+  (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
+        timeout (HttpTimeoutException. "request timed out")]
+    (with-redefs [cf/flags #{:nexus}]
+      (insert-audit-row (:id prof) "create-project")
+      (let [cursor (cursor-of consumer/nexus)]
+        (with-mocks [_http-mock {:target 'app.http.client/req :throw timeout}]
+          (let [err (try
+                      (invoke-nexus metrics {:uri archive-uri})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= ::consumer/retry (:type (ex-data err))))
+            (t/is (= :nexus-send-failed (:code (ex-data err))))
+            (t/is (= 1 (:events (ex-data err))))
+            (t/is (identical? timeout (ex-cause err)))))
+        (t/is (= cursor (cursor-of consumer/nexus)))
+        (t/is (= 1 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "failed"])))
+        (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
+          (invoke-nexus metrics {:uri archive-uri})
+          (t/is (= ["create-project"] (sent-event-names http-mock))))
+        (t/is (= 0 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "processed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "ok"])))))))
+
+(t/deftest consumer-nexus-eof-retries-without-advancing-cursor
+  (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
+        eof     (EOFException. "EOF reached while reading")]
+    (with-redefs [cf/flags #{:nexus}]
+      (insert-audit-row (:id prof) "create-project")
+      (let [cursor (cursor-of consumer/nexus)]
+        (with-mocks [_http-mock {:target 'app.http.client/req :throw eof}]
+          (let [err (try
+                      (invoke-nexus metrics {:uri archive-uri})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= ::consumer/retry (:type (ex-data err))))
+            (t/is (= :nexus-send-failed (:code (ex-data err))))
+            (t/is (= 1 (:events (ex-data err))))
+            (t/is (identical? eof (ex-cause err)))))
+        (t/is (= cursor (cursor-of consumer/nexus)))
+        (t/is (= 1 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "failed"])))
+        (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
+          (invoke-nexus metrics {:uri archive-uri})
+          (t/is (= ["create-project"] (sent-event-names http-mock))))
+        (t/is (= 0 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "processed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "ok"])))))))
+
+(t/deftest consumer-nexus-socket-error-retries-without-advancing-cursor
+  (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
+        socket  (SocketException. "Connection reset")]
+    (with-redefs [cf/flags #{:nexus}]
+      (insert-audit-row (:id prof) "create-project")
+      (let [cursor (cursor-of consumer/nexus)]
+        (with-mocks [_http-mock {:target 'app.http.client/req :throw socket}]
+          (let [err (try
+                      (invoke-nexus metrics {:uri archive-uri})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= ::consumer/retry (:type (ex-data err))))
+            (t/is (= :nexus-send-failed (:code (ex-data err))))
+            (t/is (= 1 (:events (ex-data err))))
+            (t/is (identical? socket (ex-cause err)))))
+        (t/is (= cursor (cursor-of consumer/nexus)))
+        (t/is (= 1 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "failed"])))
+        (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
+          (invoke-nexus metrics {:uri archive-uri})
+          (t/is (= ["create-project"] (sent-event-names http-mock))))
+        (t/is (= 0 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "processed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "ok"])))))))
+
+(t/deftest consumer-nexus-5xx-refusal-retries-without-advancing-cursor
+  (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
+        body    "upstream unavailable"]
+    (with-redefs [cf/flags #{:nexus}]
+      (insert-audit-row (:id prof) "create-project")
+      (let [cursor (cursor-of consumer/nexus)]
+        (with-mocks [_http-mock {:target 'app.http.client/req :return {:status 500 :body body}}]
+          (let [err (try
+                      (invoke-nexus metrics {:uri archive-uri})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= ::consumer/retry (:type (ex-data err))))
+            (t/is (= :consumer-chunk-refused (:code (ex-data err))))
+            (t/is (= 500 (:resp-status (ex-data err))))
+            (t/is (= body (:resp-body (ex-data err))))))
+        (t/is (= cursor (cursor-of consumer/nexus)))
+        (t/is (= 1 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "failed"])))
+        (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
+          (invoke-nexus metrics {:uri archive-uri})
+          (t/is (= ["create-project"] (sent-event-names http-mock))))
+        (t/is (= 0 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "processed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "ok"])))))))
+
+(t/deftest consumer-nexus-429-refusal-retries-without-advancing-cursor
+  (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
+        body    "upstream unavailable"]
+    (with-redefs [cf/flags #{:nexus}]
+      (insert-audit-row (:id prof) "create-project")
+      (let [cursor (cursor-of consumer/nexus)]
+        (with-mocks [_http-mock {:target 'app.http.client/req :return {:status 429 :body body}}]
+          (let [err (try
+                      (invoke-nexus metrics {:uri archive-uri})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= ::consumer/retry (:type (ex-data err))))
+            (t/is (= :consumer-chunk-refused (:code (ex-data err))))
+            (t/is (= 429 (:resp-status (ex-data err))))
+            (t/is (= body (:resp-body (ex-data err))))))
+        (t/is (= cursor (cursor-of consumer/nexus)))
+        (t/is (= 1 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "failed"])))
+        (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
+          (invoke-nexus metrics {:uri archive-uri})
+          (t/is (= ["create-project"] (sent-event-names http-mock))))
+        (t/is (= 0 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "processed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "ok"])))))))
+
+(t/deftest consumer-nexus-4xx-refusal-remains-an-error
   (let [prof    (th/create-profile* 43 {:is-active true})
         metrics (make-consumer-metrics)]
     (with-redefs [cf/flags #{:nexus}]
-      (with-mocks [http-mock {:target 'app.http.client/req :return {:status 500}}]
+      (with-mocks [http-mock {:target 'app.http.client/req :return {:status 400}}]
         (insert-audit-row (:id prof) "create-project")
         (let [err (try
                     (invoke-nexus metrics {:uri archive-uri})
                     nil
                     (catch clojure.lang.ExceptionInfo cause cause))]
+          (t/is (= :internal (:type (ex-data err))))
+          (t/is (= :consumer-chunk-refused (:code (ex-data err)))))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1 (unread-count consumer/nexus)))))))
+
+(t/deftest consumer-nexus-accepts-only-204-as-success
+  (let [prof    (th/create-profile* 43 {:is-active true})
+        metrics (make-consumer-metrics)]
+    (with-redefs [cf/flags #{:nexus}]
+      (with-mocks [http-mock {:target 'app.http.client/req :return {:status 200}}]
+        (insert-audit-row (:id prof) "create-project")
+        (let [err (try
+                    (invoke-nexus metrics {:uri archive-uri})
+                    nil
+                    (catch clojure.lang.ExceptionInfo cause cause))]
+          (t/is (= :internal (:type (ex-data err))))
           (t/is (= :consumer-chunk-refused (:code (ex-data err)))))
         (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
         (t/is (= 1 (unread-count consumer/nexus)))))))

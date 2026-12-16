@@ -17,7 +17,8 @@ const setupBranchReview = async (workspacePage) => {
   await workspacePage.mockRPCs({
     "get-file-branch-info?file-id=*":
       "branch-reviews/get-file-branch-info-none.json",
-    "get-file-branches?file-id=*": "branch-reviews/get-file-branches-empty.json",
+    "get-file-branches?file-id=*":
+      "branch-reviews/get-file-branches-empty.json",
     "get-file-branch-reviews?file-id=*":
       "branch-reviews/get-file-branch-reviews.json",
     "get-branch-review?id=*": "branch-reviews/get-branch-review.json",
@@ -51,11 +52,11 @@ test("opening a file with pr-id enters the branch review", async ({ page }) => {
   ).toBeVisible();
   await expect(bar.getByRole("button", { name: "Exit review" })).toBeVisible();
 
-  // comparing, merging and closing live behind the kebab menu
+  // comparing, applying and closing live behind the kebab menu
   await expect(bar.getByRole("button", { name: "Compare" })).toBeHidden();
   await bar.getByRole("button", { name: "Options" }).click();
   await expect(page.getByText("Compare", { exact: true })).toBeVisible();
-  await expect(page.getByText("Merge into main")).toBeVisible();
+  await expect(page.getByText("Apply to main")).toBeVisible();
   await expect(page.getByText("Close review")).toBeVisible();
 });
 
@@ -82,18 +83,18 @@ test("comparing shows the proposed changes on the canvas", async ({ page }) => {
   await expect(bar.getByText("In review", { exact: true })).toBeVisible();
 });
 
-test("accepting the branch review opens the merge dialog", async ({ page }) => {
+test("accepting the branch review opens the apply dialog", async ({ page }) => {
   const workspacePage = new WorkspacePage(page);
   await setupBranchReview(workspacePage);
   await workspacePage.goToWorkspace({ extraParams: `&pr-id=${PR_ID}` });
 
   const banner = reviewBar(page);
   await banner.getByRole("button", { name: "Options" }).click();
-  await page.getByText("Merge into main").click();
+  await page.getByText("Apply to main").click();
 
-  // the branching merge dialog handles the actual integration
+  // the branching apply dialog handles the actual integration
   await expect(
-    page.getByRole("dialog").getByText("Merge into main"),
+    page.getByRole("dialog").getByText("Apply to main"),
   ).toBeVisible();
   await expect(page.getByText("checkout").first()).toBeVisible();
 });
@@ -207,9 +208,7 @@ test("closing the branch review asks for confirmation", async ({ page }) => {
   await expect(page).not.toHaveURL(/pr-id/);
 });
 
-test("on a branch, requesting a review is the primary action", async ({
-  page,
-}) => {
+test("on a branch, comparing is the primary action", async ({ page }) => {
   const workspacePage = new WorkspacePage(page);
   await setupBranchReview(workspacePage);
   // the open file IS a branch without an open branch review
@@ -221,19 +220,22 @@ test("on a branch, requesting a review is the primary action", async ({
   });
   await workspacePage.goToWorkspace();
 
-  // merging moved behind the kebab menu; requesting a review is primary
+  // the changes are compared first: requesting a review and applying
+  // live in the comparison and behind the kebab menu
+  const banner = page.locator("#branch-banner");
+  await expect(banner.getByRole("button", { name: "Compare" })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Request review" }),
-  ).toBeVisible();
+    banner.getByRole("button", { name: "Request review" }),
+  ).toBeHidden();
   await expect(
-    page.getByRole("button", { name: "Merge into main" }),
+    banner.getByRole("button", { name: "Apply to main" }),
   ).toBeHidden();
 
-  const banner = page.locator("#branch-banner");
   await banner.getByRole("button", { name: "Options" }).click();
-  await page.getByText("Merge into main").click();
+  await expect(page.getByText("Request review")).toBeVisible();
+  await page.getByText("Apply to main").click();
   await expect(
-    page.getByRole("dialog").getByText("Merge into main"),
+    page.getByRole("dialog").getByText("Apply to main"),
   ).toBeVisible();
 });
 
@@ -330,9 +332,7 @@ test("a card of the activity draws the layer as its sitting left it", async ({
   const request = await layerRequest;
   const params = new URL(request.url()).searchParams;
   expect(params.get("revn")).toBe("7");
-  expect(params.get("branch-id")).toBe(
-    "c7ce0794-0992-8105-8004-38f280443998",
-  );
+  expect(params.get("branch-id")).toBe("c7ce0794-0992-8105-8004-38f280443998");
 
   const card = page.getByRole("tooltip");
   await expect(card.locator('svg[viewBox="40 30 120 54"]')).toBeVisible();

@@ -28,6 +28,17 @@
       selector)
     ""))
 
+(defn- gradient-border-image-unfit?
+  "Whether the single stroke of `shape` has a gradient that `border-image`
+  cannot draw: `border-image` ignores the radius and the style of the
+  border."
+  [shape]
+  (let [stroke (first (:strokes shape))]
+    (and (some? (:stroke-color-gradient stroke))
+         (or (cfh/circle-shape? shape)
+             (some pos? (keep shape [:r1 :r2 :r3 :r4]))
+             (not= :solid (:stroke-style stroke :solid))))))
+
 (defn svg-markup?
   "Function to determine whether a shape is rendered in HTML+CSS or is rendered
   through a SVG"
@@ -55,7 +66,10 @@
    ;; When a shape has several strokes or the stroke is not a "border"
    (or (> (count (:strokes shape)) 1)
        (and (= (count (:strokes shape)) 1)
-            (not= (-> shape :strokes first :stroke-alignment) :inner)))))
+            (not= (-> shape :strokes first :stroke-alignment) :inner)))
+
+   ;; A gradient stroke with round corners or not solid
+   (gradient-border-image-unfit? shape)))
 
 (defn has-wrapper?
   [objects shape]

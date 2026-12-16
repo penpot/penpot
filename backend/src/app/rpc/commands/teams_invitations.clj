@@ -29,6 +29,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.nitrate.organization-helper :as noh]
    [app.rpc.quotes :as quotes]
    [app.setup :as-alias setup]
    [app.tokens :as tokens]
@@ -200,7 +201,7 @@
         (if organization
           ;; Insert the invited member to the organization
           (when (contains? cf/flags :admin-console)
-            (teams/initialize-user-in-organization cfg (:id member) (:id organization) email))
+            (teams/initialize-user-in-organization cfg (:id member) (:id organization) email role))
           ;; Insert the invited member to the team
           (teams/add-profile-to-team! cfg params
                                       {::db/on-conflict-do-nothing? true}
@@ -226,6 +227,10 @@
                                 (ct/in-future "876000h")  ;; Organization invitations doesn't expire
                                 (ct/in-future "168h")) ;; 7 days
               recent?         (recently-invited? cfg (:id team) (:id organization) email)
+              previous-role   (when organization
+                                (noh/get-pending-organization-role conn (:id organization)
+                                                                   (or (:team-ids params) [])
+                                                                   email))
               invitation      (db/exec-one! conn (if organization
                                                    [sql:upsert-organization-invitation id
                                                     (:id organization)
@@ -276,6 +281,14 @@
           (when (contains? cf/flags :log-invitation-tokens)
             (l/info :hint "invitation token" :token itoken))
 
+          ;; A person invited to the organization as a Viewer can only be
+          ;; viewer in its teams, also in the teams that invited them.
+          (when (and organization (= :viewer role))
+            (teams/limit-invitations-to-viewer cfg {::rpc/profile-id profile-id
+                                                    :organization-id (:id organization)
+                                                    :email email
+                                                    :team-ids (:team-ids params)}))
+
           (let [props  (audit/clean-props audit-props)
                 evname (cond
                          (and updated? organization) "update-organization-invitation"
@@ -286,6 +299,16 @@
                           (assoc :name evname)
                           (assoc :props props))]
             (audit/submit cfg event))
+
+          ;; Sending the invitation again with another org role changes
+          ;; the one of the pending invitation.
+          (when (and previous-role (not= previous-role role))
+            (audit/submit cfg (-> (audit/event-from-rpc-params params)
+                                  (assoc :name "update-organization-invitation-role"
+                                         :props {:organization-id (:id organization)
+                                                 :email email
+                                                 :previous-value previous-role
+                                                 :new-value role}))))
 
           (when (and (allow-invitation-emails? member)
                      (not recent?))
@@ -298,6 +321,7 @@
                                         :invited-by (:fullname profile)
                                         :user-name (:fullname member)
                                         :organization organization
+                                        :invited-as-viewer (= :viewer role)
                                         :token itoken
                                         :extra-data ptoken}))
               (eml/send-template cfg {::eml/reuse-conn true
@@ -313,12 +337,15 @@
           itoken)))))
 
 (defn create-organization-invitation
-  [cfg {:keys [::rpc/profile-id] :as params}]
+  "Invites `email` to the organization with the org `role`, Editor when
+  absent. `team-ids` are the teams of the organization: a Viewer's
+  pending invitations to them become viewer invitations."
+  [cfg {:keys [::rpc/profile-id role] :as params}]
   (let [profile  (db/get-by-id cfg :profile profile-id)]
     (create-invitation cfg
                        (assoc params
                               :profile profile
-                              :role :editor))))
+                              :role (or role :editor)))))
 
 (defn- add-member-to-team
   [{:keys [::db/conn] :as cfg} profile team role member event-opts]
@@ -385,10 +412,11 @@
   - invitations (vector of {:email :role} maps)
 
   `team` must already carry its organization info when nitrate is
-  active (see `nitrate/add-organization-info-to-team-strict`), and
-  `organization-viewer-ids` the Viewers of that organization, who are
-  invited as viewers."
-  [{:keys [::db/conn] :as cfg} {:keys [profile team role emails invitations organization-viewer-ids] :as params}]
+  active (see `nitrate/add-organization-info-to-team-strict`),
+  `organization-viewer-ids` the Viewers of that organization and
+  `organization-team-ids` its teams. Viewers, and people invited to the
+  organization as Viewers, are invited as viewers."
+  [{:keys [::db/conn] :as cfg} {:keys [profile team role emails invitations organization-viewer-ids organization-team-ids] :as params}]
   (let [organization              (:organization team)
         organization-id           (:id organization)
         restricted?      (and organization-id (not (cto/allowed? :add-anybody-to-team {:organization-perms organization})))
@@ -414,13 +442,17 @@
                            :else
                            (throw (ex-info "Invalid parameters: must provide either emails+role or invitations" {})))
 
-        ;; A Viewer of the organization is invited as viewer, whatever
-        ;; the role chosen for the rest: no error, no extra step.
-        invitation-data  (if (seq organization-viewer-ids)
+        ;; A Viewer of the organization, or a person invited to it as
+        ;; a Viewer, is invited as viewer, whatever the role chosen for
+        ;; the rest: no error, no extra step.
+        invitation-data  (if organization-id
                            (mapv (fn [{:keys [email] :as invitation}]
                                    (let [member (profile/get-profile-by-email conn email)]
                                      (cond-> invitation
-                                       (contains? organization-viewer-ids (:id member))
+                                       (or (contains? organization-viewer-ids (:id member))
+                                           (and (not (contains? all-organization-member-ids (:id member)))
+                                                (= :viewer (noh/get-chosen-organization-role
+                                                            conn organization-id organization-team-ids email))))
                                        (assoc :role :viewer))))
                                  invitation-data)
                            invitation-data)
@@ -569,11 +601,14 @@
           ;; Asked before the transaction: it is an HTTP call to Nitrate.
           viewer-ids  (when (:organization team)
                         (nitrate/get-team-organization-viewer-ids-strict cfg team-id))
+          org-teams   (when-let [organization-id (get-in team [:organization :id])]
+                        (noh/get-organization-team-ids cfg organization-id))
           invitations (db/tx-run! cfg create-team-invitations
                                   (-> params
                                       (assoc :profile profile)
                                       (assoc :team team)
                                       (assoc :organization-viewer-ids viewer-ids)
+                                      (assoc :organization-team-ids org-teams)
                                       ;; Pass parameters in the correct format for the unified function
                                       (cond-> using-emails-format?
                                         ;; If using emails+role format, ensure both are present

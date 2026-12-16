@@ -167,3 +167,63 @@ test("BUG 14289 - Fix WASM crash when restoring version directly without preview
   await expect(dismissButton).toBeHidden();
   await expect(workspacePage.viewport).toBeVisible();
 });
+
+test("The History filter shows the versions of the chosen author", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  const leia = "c7ce0794-0992-8105-8004-38e630f29a9b";
+  const han = "c7ce0794-0992-8105-8004-38e630f29a9c";
+  const version = (id, label, profileId) => ({
+    "~:id": `~u406b7b01-d3e2-80e4-8005-3140249a2f${id}`,
+    "~:label": label,
+    "~:revn": 2,
+    "~:created-at": "~m1730199694953",
+    "~:created-by": "user",
+    "~:profile-id": `~u${profileId}`,
+  });
+  const json = (body) => (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/transit+json",
+      body: JSON.stringify(body),
+    });
+
+  await page.route(
+    /get-file-snapshots\?/,
+    json([
+      version("01", "Leia version", leia),
+      version("02", "Han version", han),
+    ]),
+  );
+  await page.route(
+    /get-profiles-for-file-comments\?/,
+    json([
+      { "~:id": `~u${leia}`, "~:fullname": "Princesa Leia" },
+      { "~:id": `~u${han}`, "~:fullname": "Han Solo" },
+    ]),
+  );
+
+  await workspacePage.goToWorkspace();
+  await workspacePage.rightSidebar
+    .getByRole("button", { name: "History" })
+    .click();
+
+  const leiaVersion = page.getByText("Leia version");
+  const hanVersion = page.getByText("Han version");
+  await expect(leiaVersion).toBeVisible();
+  await expect(hanVersion).toBeVisible();
+
+  const filter = page.getByRole("combobox", { name: "Versions filter" });
+  await filter.click();
+  await page.getByRole("option", { name: "Han Solo's versions" }).click();
+  await expect(filter).toHaveText("Han Solo's versions");
+  await expect(hanVersion).toBeVisible();
+  await expect(leiaVersion).toHaveCount(0);
+
+  await filter.click();
+  await page.getByRole("option", { name: "My versions" }).click();
+  await expect(filter).toHaveText("My versions");
+  await expect(leiaVersion).toBeVisible();
+  await expect(hanVersion).toHaveCount(0);
+});

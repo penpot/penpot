@@ -181,9 +181,9 @@
        :branch-id      (:id branch)
        :branch-file-id (:branch-file-id branch)})))
 
-(defn- merge-branch
+(defn- apply-branch
   [{:keys [profile branch-id]} & {:as params}]
-  (th/command! (merge {::th/type :merge-file-branch
+  (th/command! (merge {::th/type :apply-file-branch
                        ::rpc/profile-id (:id profile)
                        :branch-id branch-id}
                       params)))
@@ -336,7 +336,7 @@
     (save profile file-id (:redo-changes changes))
     (= "#123456" (fill (get-file profile file-id) page-id copy-id))))
 
-(t/deftest merge-keeps-a-reset-of-an-override-the-base-holds
+(t/deftest apply-keeps-a-reset-of-an-override-the-base-holds
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id copy-id] :as ctx}
           (setup 1 :override "#ff0000")]
@@ -346,9 +346,9 @@
           (t/is (not (contains? (:touched (shape branch page-id copy-id)) :fill-group)))
           (t/is (= (fill branch page-id mi-id) (fill branch page-id copy-id)))))
 
-      (let [out (merge-branch ctx)]
+      (let [out (apply-branch ctx)]
         (t/is (nil? (:error out)))
-        (t/is (= :merged (-> out :result :status))))
+        (t/is (= :applied (-> out :result :status))))
 
       (let [source (get-file profile source-id)]
         (t/is (not (contains? (:touched (shape source page-id copy-id)) :fill-group)))
@@ -505,13 +505,6 @@
         (t/is (empty? (validation-codes branch)))))))
 
 ;; --- apply: the source syncs its copies, the branch keeps its overrides
-
-(defn- apply-branch
-  [{:keys [profile branch-id]} & {:as params}]
-  (th/command! (merge {::th/type :apply-file-branch
-                       ::rpc/profile-id (:id profile)
-                       :branch-id branch-id}
-                      params)))
 
 (defn- branch-row
   [{:keys [profile source-id branch-id]}]
@@ -716,30 +709,6 @@
                      :shape-name "Button"}]
                    (-> out :result :repaired))))))))
 
-(t/deftest a-merge-reports-the-shapes-its-repair-detached
-  ;; the merge leaves a new component's entry out, so the source's write
-  ;; repairs its main and its copy
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [{:keys [profile branch-file-id page-id] :as ctx} (setup 1)
-          comp-id (uuid/random)
-          main-id (uuid/random)
-          copy-id (uuid/random)]
-      (save profile branch-file-id
-            [(add-root page-id main-id (component-frame main-id {:component-root true
-                                                                 :main-instance true
-                                                                 :component-id comp-id
-                                                                 :component-file branch-file-id}))
-             {:type :add-component :id comp-id :name "Card" :path ""
-              :main-instance-id main-id :main-instance-page page-id}
-             (copy-of page-id copy-id comp-id main-id branch-file-id)])
-
-      (let [out      (merge-branch ctx :excluded #{(bm/change-key {:kind :component :id comp-id})})
-            repaired (repaired-of out)]
-        (t/is (nil? (:error out)))
-        (t/is (= :merged (-> out :result :status)))
-        (t/is (= #{main-id copy-id} (set (keys repaired))))
-        (t/is (contains? (get repaired copy-id) :component-not-found))))))
-
 (t/deftest an-apply-reports-the-shapes-its-repair-detached
   ;; the apply leaves a new component's entry out, so the source's write
   ;; repairs its main and its copy
@@ -765,11 +734,11 @@
         (t/is (contains? (get repaired copy-id) :component-not-found))
         (t/is (= #{"Button"} (into #{} (map :shape-name) (-> out :result :repaired))))))))
 
-(t/deftest a-merge-that-repaired-nothing-says-so
+(t/deftest an-apply-that-repaired-nothing-says-so
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile branch-file-id page-id mi-id] :as ctx} (setup 1)]
       (save profile branch-file-id [(set-fill page-id mi-id "#00ff00")])
-      (let [out (merge-branch ctx)]
+      (let [out (apply-branch ctx)]
         (t/is (nil? (:error out)))
         (t/is (= [] (-> out :result :repaired)))))))
 

@@ -219,15 +219,17 @@
         get-tt           #(sc/get-effective-tooltip % custom-shortcuts)
 
         multiple?         (> (count shapes) 1)
+        v3-editor?        (features/use-feature "text-editor-wasm/v1")
 
         do-copy           #(st/emit! (dw/copy-selected))
         do-copy-link      #(st/emit! (dw/copy-link-to-clipboard))
         do-copy-id        #(st/emit! (dw/copy-id-to-clipboard (-> shapes first :id str)))
 
-        do-cut            #(st/emit! (dw/copy-selected)
-                                     (dw/delete-selected))
-        do-paste          #(st/emit! (dw/paste-from-clipboard))
-        do-duplicate      #(st/emit! (dwv/duplicate-or-add-variant))
+        do-cut               #(st/emit! (dw/copy-selected)
+                                        (dw/delete-selected))
+        do-paste             #(st/emit! (dw/paste-from-clipboard))
+        do-paste-unformatted #(st/emit! (dw/paste-from-clipboard {:without-formatting true}))
+        do-duplicate         #(st/emit! (dwv/duplicate-or-add-variant))
 
         enabled-paste-props* (mf/use-state false)
 
@@ -298,6 +300,11 @@
                       :shortcut (get-tt :paste)
                       :shortcut-key :paste
                       :on-click do-paste}]
+     (when v3-editor?
+       [:> menu-entry* {:title (tr "workspace.shape.menu.paste-without-formatting")
+                        :shortcut (get-tt :paste-without-formatting)
+                        :shortcut-key :paste-without-formatting
+                        :on-click do-paste-unformatted}])
      [:> menu-entry* {:title (tr "workspace.shape.menu.duplicate")
                       :shortcut (get-tt :duplicate)
                       :shortcut-key :duplicate
@@ -905,7 +912,9 @@
 
         focus      (mf/deref refs/workspace-focus-selected)
         read-only? (mf/use-ctx ctx/workspace-read-only?)
+        v3-editor? (features/use-feature "text-editor-wasm/v1")
         do-paste   #(st/emit! (dw/paste-from-clipboard))
+        do-paste-unformatted #(st/emit! (dw/paste-from-clipboard {:without-formatting true}))
         do-hide-ui #(st/emit! (-> (dw/toggle-layout-flag :hide-ui)
                                   (vary-meta assoc ::ev/origin "workspace-context-menu")))
         do-toggle-focus-mode #(st/emit! (dw/toggle-focus-mode))]
@@ -915,6 +924,11 @@
                         :shortcut (get-tt :paste)
                         :shortcut-key :paste
                         :on-click do-paste}])
+     (when (and v3-editor? (not ^boolean read-only?))
+       [:> menu-entry* {:title (tr "workspace.shape.menu.paste-without-formatting")
+                        :shortcut (get-tt :paste-without-formatting)
+                        :shortcut-key :paste-without-formatting
+                        :on-click do-paste-unformatted}])
      [:> menu-entry* {:title (tr "workspace.shape.menu.hide-ui")
                       :shortcut (get-tt :hide-ui)
                       :shortcut-key :hide-ui
@@ -1121,11 +1135,13 @@
         get-tt           #(sc/get-effective-tooltip % custom-shortcuts)
 
         has-selection?   (get mdata :has-selection?)
+        v3-editor?       (features/use-feature "text-editor-wasm/v1")
 
-        do-cut           (mf/use-fn #(st/emit! (dwt/v3-cut-selection)))
-        do-copy          (mf/use-fn #(st/emit! (dwt/v3-copy-selection)))
-        do-paste         (mf/use-fn #(st/emit! (dwt/v3-paste-text)))
-        do-select-all    (mf/use-fn #(st/emit! (dwt/v3-select-all)))]
+        do-cut               (mf/use-fn #(st/emit! (dwt/v3-cut-selection)))
+        do-copy              (mf/use-fn #(st/emit! (dwt/v3-copy-selection)))
+        do-paste             (mf/use-fn #(st/emit! (dwt/v3-paste-text)))
+        do-paste-unformatted (mf/use-fn #(st/emit! (dwt/v3-paste-text :without-formatting true)))
+        do-select-all        (mf/use-fn #(st/emit! (dwt/v3-select-all)))]
 
     [:*
      [:> menu-entry* {:title (tr "workspace.shape.menu.cut")
@@ -1142,6 +1158,11 @@
                       :shortcut (get-tt :paste)
                       :shortcut-key :paste
                       :on-click do-paste}]
+     (when v3-editor?
+       [:> menu-entry* {:title (tr "workspace.shape.menu.paste-without-formatting")
+                        :shortcut (get-tt :paste-without-formatting)
+                        :shortcut-key :paste-without-formatting
+                        :on-click do-paste-unformatted}])
      [:> menu-separator* {}]
      [:> menu-entry* {:title (tr "workspace.header.menu.select-all")
                       :shortcut (get-tt :select-all)

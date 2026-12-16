@@ -1,0 +1,11 @@
+# Optional compose overlay for the backend's nREPL. pdv adds this file from
+# phase 2 so manage.sh's compose call stays unchanged (D22). Publishes the
+# nREPL on loopback only; the server must listen on 0.0.0.0 inside the
+# container for Docker to forward. Host port is 6064 for ws0 and
+# 6064 + 10000*N for wsN (PENPOT_NREPL_PORT).
+services:
+  main:
+    ports:
+      - "127.0.0.1:${PENPOT_NREPL_PORT:-6064}:6064"
+    environment:
+      - PENPOT_NREPL_HOST=0.0.0.0

@@ -110,7 +110,7 @@
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: var(--sp-s);
 }
 
@@ -131,11 +131,6 @@
   align-items: center;
   gap: var(--sp-s);
   color: var(--color-foreground-primary);
-}
-
-.avatars {
-  display: inline-flex;
-  gap: var(--sp-xxs);
 }
 
 .mini-bar {
@@ -382,6 +377,13 @@
   align-items: center;
   gap: var(--sp-s);
   color: var(--color-accent-info);
+}
+
+// an empty tab reads as a card, as the other blocks of the dialog do
+.empty-card {
+  padding: var(--sp-xxl) var(--sp-l);
+  border-radius: $br-8;
+  background-color: var(--color-background-tertiary);
 }
 
 // --- Tasks

@@ -185,6 +185,17 @@
 
 ;; --- NREPL
 
+(defn- nrepl-handler
+  "Prefer cider-nrepl when the :dev alias put it on the classpath (devenv
+  and scripts/start-dev); fall back to the default handler otherwise so a
+  production image without cider-nrepl still starts its nREPL."
+  []
+  (try
+    (or (requiring-resolve 'cider.nrepl/cider-nrepl-handler)
+        (nrepl/default-handler))
+    (catch Exception _
+      (nrepl/default-handler))))
+
 (defmethod ig/assert-key ::nrepl
   [_ params]
   (assert (int? (:port params)) "expected valid port")
@@ -194,7 +205,7 @@
   [_ {:keys [:port :host] :as cfg}]
   (when (contains? cf/flags :nrepl-server)
     (l/inf :hint "init nrepl server" :host host :port port)
-    (nrepl/start-server :bind host :port port)))
+    (nrepl/start-server :bind host :port port :handler (nrepl-handler))))
 
 (defmethod ig/halt-key! ::nrepl
   [_ server]

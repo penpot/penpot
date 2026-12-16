@@ -15,7 +15,6 @@
   file reaches every branch cut from it, however deep the chain."
   (:require
    [app.common.features :as cfeat]
-   [app.common.files.branch-merge :as bm]
    [app.common.geom.point :as gpt]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
@@ -221,9 +220,8 @@
       ;; open, so the save is the review's activity
       (t/is (nil? (:error (delete-obj* author branch-file-id page-id rect-id))))
 
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id author)
-                              :branch-id (:id branch)})]
+      (let [out (th/apply-and-end-branch {::rpc/profile-id (:id author)
+                                          :branch-id (:id branch)})]
         (t/is (nil? (:error out)))
         (t/is (= :merged (-> out :result :status))))
 
@@ -278,7 +276,8 @@
         (let [result (review-of author (:id review))]
           (t/is (some? result))
           (t/is (= "Checkout redesign" (:title result)))
-          (t/is (= "merged" (:status result)))
+          ;; the apply closed it, before the end merged the branch
+          (t/is (= "applied" (:status result)))
           (t/is (= "approved" (:overall-verdict result)))
           (t/is (= [(:id reviewer)] (mapv :profile-id (:reviews result))))
           (t/is (= ["approved"] (mapv :verdict (:reviews result))))
@@ -315,11 +314,12 @@
                   :obj (cts/setup-shape attrs)}]))
 
 (t/deftest a-thread-left-behind-lands-later-on-its-nearest-ancestor
-  ;; A review thread with no open task stays on the branch at the merge.
-  ;; Its layer sits in a group the merge left out. Once the GC took the
-  ;; branch file, moving the thread lands it on the board that held the
-  ;; group, the nearest ancestor the source has, from what the merge stored on
-  ;; the thread, and the thread keeps the name of its lost layer.
+  ;; A review thread with no open task stays on the branch when its end
+  ;; merges it. Its layer sits in a group main dropped after the apply.
+  ;; Once the GC took the branch file, moving the thread lands it on the
+  ;; board that held the group, the nearest ancestor the source has, from
+  ;; what the end stored on the thread, and the thread keeps the name of
+  ;; its lost layer.
   (with-redefs [cf/flags (flags)]
     (let [author   (th/create-profile* 1 {:is-active true})
           reviewer (th/create-profile* 2 {:is-active true})
@@ -347,7 +347,7 @@
                   {:id badge-id :name "Badge" :type :rect
                    :x 20 :y 100 :width 300 :height 48
                    :parent-id group-id :frame-id board-id})
-      ;; something the merge carries, besides the group it leaves out
+      ;; the branch also renames the board
       (update-file* author bfile-id
                     [{:type :mod-obj :page-id page-id :id board-id
                       :operations [{:type :set :attr :name :val "Checkout v2"}]}])
@@ -370,13 +370,21 @@
                                                      ::rpc/profile-id (:id reviewer)
                                                      :id (:id task)
                                                      :status "wont-do"}))))
-            out    (th/command! {::th/type :merge-file-branch
+            _      (t/is (= :applied (-> (th/command! {::th/type :apply-file-branch
+                                                       ::rpc/profile-id (:id author)
+                                                       :branch-id (:id branch)})
+                                         :result :status)))
+            ;; main drops the group after the apply, so the end finds the
+            ;; layer of the thread nowhere in main
+            _      (t/is (nil? (:error (delete-obj* author (:id file) page-id group-id))))
+            out    (th/command! {::th/type :end-file-branch
                                  ::rpc/profile-id (:id author)
                                  :branch-id (:id branch)
-                                 :excluded #{(bm/change-key {:kind :shape :page-id page-id :id group-id})}})]
+                                 :applied-only true})]
         (t/is (nil? (:error out)))
+        (t/is (= :merged (-> out :result :status)))
 
-        (t/testing "the merge leaves the thread behind with what a later move needs"
+        (t/testing "the end leaves the thread behind with what a later move needs"
           (let [stored (row :comment-thread (:id thread))]
             (t/is (= bfile-id (:file-id stored)))
             (t/is (= "Badge" (:lost-shape-name stored)))

@@ -14,9 +14,7 @@ right flow.
 
 ## When to Use
 
-- **Create from PR** — PR exists; the issue is the changelog/release unit,
-  the PR is the implementation. Issue = WHAT, PR = HOW.
-  → memory section **Creating Issues from PRs**
+- **Create from PR** — PR exists; the issue is the changelog/release unit, and the PR documents the implementation. The issue describes the problem and desired outcome from the user or system perspective; the PR explains the implemented behavior change, its rationale, and its implications. Keep the issue free of implementation details. → memory section **Creating Issues from PRs**
 - **Create from draft body** — Taiga story, user report, discussion; no PR
   yet.
   → memory section **Creating Issues from Draft Body**

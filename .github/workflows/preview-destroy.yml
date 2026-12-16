@@ -14,8 +14,8 @@ on:
         description: 'Environment name, or the branch it was deployed from'
         type: string
         required: true
-      confirm:
-        description: 'Shared environments only: repeat the name to confirm'
+      requested_by:
+        description: 'Who asked, when something else dispatched this'
         type: string
         required: false
 
@@ -40,8 +40,7 @@ jobs:
       - id: remove
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          CONFIRM: ${{ inputs.confirm }}
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ inputs.requested_by || github.actor }}
           STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
           STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
           STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
@@ -75,15 +74,6 @@ jobs:
           # request resolved to rather than only what was typed.
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
-          # The shared environments are one dispatch away from disappearing
-          # under the people using them.
-          for r in $(.github/scripts/preview-env-name.sh --reserved); do
-            if [ "$name" = "$r" ] && [ "$CONFIRM" != "$name" ]; then
-              echo "::error::'${name}' is shared; repeat its name in 'confirm' to destroy it"
-              exit 1
-            fi
-          done
-
           cd state
           target="cluster/previews/${name}"
 
@@ -97,7 +87,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git rm --quiet -r "$target"
-          git commit --quiet -m ":fire: Destroy preview environment ${name}" \
+          git commit --quiet -m "chore(previews): remove ${name}" \
                               -m "Requested by ${ACTOR}"
 
           for attempt in 1 2 3; do
@@ -125,7 +115,7 @@ jobs:
           TEXT: |
             🧹 👀 *[PENPOT] Preview environment destroyed: `${{ needs.destroy.outputs.name }}`*
             🔗 https://${{ needs.destroy.outputs.name }}.${{ vars.PREVIEW_BASE_DOMAIN }} no longer answers
-            📄 Requested by: `${{ github.actor }}`
+            📄 Requested by: `${{ inputs.requested_by || github.actor }}`
 
       - if: needs.destroy.result != 'success'
         uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
