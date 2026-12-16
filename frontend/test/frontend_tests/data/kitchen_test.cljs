@@ -8,6 +8,7 @@
   "Turning Kitchen experiments on and off writes the user's
   `:experiments` profile prop."
   (:require
+   [app.common.data :as d]
    [app.common.kitchen.installed :as installed]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
@@ -163,10 +164,13 @@
                  :permissions {:can-edit true}
                  :files {file-id {:id file-id :revn 0 :vern 0 :kitchen kitchen}}}
         events  (atom [])]
-    (await (async/observe (ptk/watch (dch/commit-changes {:redo-changes changes :undo-changes []})
-                                     state (rx/empty))
+    (await (async/observe (->> (ptk/watch (dch/commit-changes {:redo-changes changes :undo-changes []})
+                                          state (rx/empty))
+                               ;; the commit is applied locally first, and only then
+                               ;; emitted: its wrapper's watch gives it
+                               (rx/mapcat #(ptk/watch % state (rx/empty))))
                           :on-next #(swap! events conj %)))
-    (deref (first @events))))
+    (deref (d/seek #(= ::dch/commit (ptk/type %)) @events))))
 
 (defn- note-change
   []
