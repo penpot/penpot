@@ -32,6 +32,7 @@
    :plugin-types nil
    :mcp-tools nil
    :core-commit nil
+   :npm {}
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})

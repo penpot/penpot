@@ -17,6 +17,9 @@
 //
 // - the weaver in watch mode, which weaves core and the registry's
 //   experiments into tmp/kitchen/woven again on every change;
+// - the npm packages the experiments need, installed at the root of the
+//   woven tree (see npm.mjs) before the builds start and after a weave
+//   that changes them;
 // - shadow-cljs watch of the woven frontend's `main` and `worker`;
 // - the woven asset watcher (styles, translations, templates);
 // - the woven backend, which knows the experiments: it accepts the
@@ -48,6 +51,7 @@
 // then start the normal watch again, which rebuilds core.
 
 import { spawn } from "node:child_process";
+import { installPackages } from "./npm.mjs";
 import net from "node:net";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -345,6 +349,18 @@ function onWoven(line) {
   woven = list;
 }
 
+// Installs the npm packages the woven experiments need (see npm.mjs)
+// before the builds look for them.
+function installExperimentPackages() {
+  try {
+    if (installPackages(wovenDir, path.join(repoDir, ".pnpm-store"))) {
+      log("npm", "installed the experiments' packages");
+    }
+  } catch (cause) {
+    log("npm", cause.message);
+  }
+}
+
 let builds = false;
 
 function startBuilds() {
@@ -396,6 +412,7 @@ start(
         onWoven(line);
       }
       if (line.startsWith("Files:")) {
+        installExperimentPackages();
         startBuilds();
         buildRenderers();
       }

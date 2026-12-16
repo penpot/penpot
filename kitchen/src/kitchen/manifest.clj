@@ -10,7 +10,8 @@
   A manifest names the experiment, its variants in order (the first is
   the default), the experiments it `requires` and those it is
   `incompatible-with`, for each lazy frontend module it adds code to the
-  namespace that holds its contribution, and the core forms it
+  namespace that holds its contribution, the npm packages its frontend
+  needs (`frontend.npm`, by exact version), and the core forms it
   overrides: each `target` (a qualified name in core), the `with` that
   replaces it, and the SHA-256 `hash` of the target's source.
   `core-commit` names the core commit the hashes were taken on, so
@@ -121,6 +122,11 @@
                         (map (fn [[area ns-name]]
                                [(keyword (name area)) (str ns-name)]))
                         (get-in data [:frontend :entries]))
+     :npm         (into (sorted-map)
+                        (map (fn [[package version]]
+                               [(str (if (keyword? package) (subs (str package) 1) package))
+                                (some-> version str)]))
+                        (get-in data [:frontend :npm]))
      :feeds       (mapv (fn [feed]
                           {:attr (some-> (:attr feed) str)
                            :with (some-> (:with feed) str)})
@@ -147,6 +153,14 @@
                            :with   (some-> (:with override) str)
                            :hash   (some-> (:hash override) str)})
                         (:overrides data))}))
+
+(def ^:private npm-name-pattern
+  #"(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*")
+
+(def ^:private exact-version-pattern
+  "An exact semantic version: no ranges, tags or URLs, so what the
+  experiment runs with doesn't move under it."
+  #"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 
 (defn- blank?
   [value]
@@ -275,10 +289,16 @@
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit] :as manifest} expected-id]
+  [{:keys [id name description variants requires incompatible-with data fallbacks entries overrides feeds opens shape-types marker renders core-prerequisites core-commit npm] :as manifest} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
+      (some (fn [[package _]] (not (re-matches npm-name-pattern package))) npm)
+      (conj "every frontend.npm package must be an npm package name")
+
+      (some (fn [[_ version]] (not (and (string? version) (re-matches exact-version-pattern version)))) npm)
+      (conj "every frontend.npm version must be exact, like \"1.2.3\", quoted")
+
       (and (some? core-commit) (not (re-matches #"[0-9a-f]{7,40}" core-commit)))
       (conj (str "core-commit " (pr-str core-commit) " must be a commit id, 7 to 40 hexadecimal digits, quoted"))
 

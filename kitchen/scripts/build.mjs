@@ -19,9 +19,11 @@
 // Only experiments pinned to a commit of their repository are woven:
 // `local` entries are for development and are left out, with a report.
 //
-// It runs the frontend steps of core's `scripts/build` and nothing that
-// installs: the release tree links core's node_modules, so `pnpm`
-// there would change core's packages. When an experiment brings Rust,
+// It runs the frontend steps of core's `scripts/build`. It installs
+// nothing into core: the release tree links core's node_modules, so
+// `pnpm` there would change core's packages. The only install is of
+// the experiments' own npm packages, at the root of the release tree
+// (see npm.mjs). When an experiment brings Rust,
 // the renderer is built from the woven tree in release mode (see
 // renderer.mjs, which caches it); otherwise it comes from core's last
 // `render-wasm/build frontend`. With --exporter the woven exporter gets
@@ -38,6 +40,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { installPackages } from "./npm.mjs";
 import { parseArgs } from "node:util";
 import * as renderer from "./renderer.mjs";
 
@@ -121,6 +124,10 @@ run(
   ],
   { cwd: kitchenDir },
 );
+
+// ---- The experiments' npm packages
+
+installPackages(outDir, path.join(repoDir, ".pnpm-store"));
 
 // ---- Build, as frontend/scripts/build does
 
