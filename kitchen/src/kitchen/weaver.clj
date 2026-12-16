@@ -45,13 +45,20 @@
   [^String text]
   (.getBytes text "UTF-8"))
 
+(defn- get-static-dir
+  "Returns the folder of the experiment's static files: copied as they
+  are, and served under `images/exp/<id>/`."
+  [id]
+  (str "frontend/resources/images/exp/" id "/"))
+
 (defn- get-source-prefixes
   "Returns the folders, one per source and test root, that may hold the
-  experiment's namespaces."
+  experiment's namespaces, and the folder of its static files."
   [id]
   (conj (mapv #(str % "/" (manifest/get-source-dir id))
               (concat manifest/source-roots manifest/test-roots))
-        (rust/get-module-dir id)))
+        (rust/get-module-dir id)
+        (get-static-dir id)))
 
 (defn- in-module?
   [path]
@@ -298,6 +305,58 @@
                                                           "kitchen" {"bundles" bundles})
                                                :escape-slash false)
                                "\n"))})))
+
+;; ---- Icons
+
+(def icon-path
+  "Core's icon namespace: its `^:icon-id` defs make the list of icons
+  `icon*` accepts."
+  "frontend/src/app/main/ui/ds/foundations/assets/icon.cljs")
+
+(def ^:private icon-list-pattern
+  #"(?m)^\(def icon-list\b")
+
+(defn- get-icons
+  "Returns the `[path icon-id]` of the experiment's icons: the `.svg`
+  files directly in the `icons` folder of its static files, each named
+  `exp-<id>-<file name>`."
+  [id files]
+  (let [folder (str (get-static-dir id) "icons/")]
+    (->> (keys files)
+         (keep (fn [path]
+                 (when-let [[_ file-name] (and (str/starts-with? path folder)
+                                               (re-matches #"([^/]+)\.svg" (subs path (count folder))))]
+                   [path (str "exp-" id "-" file-name)])))
+         (sort))))
+
+(defn- get-icon-problems
+  [id files core-files]
+  (let [icons (get-icons id files)]
+    (concat
+     (for [[path icon-id] icons
+           :when (not (manifest/valid-id? icon-id))]
+       (str path ": an icon's file name must be lowercase words separated by hyphens"))
+     (when (and (seq icons)
+                (not (some->> (get core-files icon-path) to-text (re-find icon-list-pattern))))
+       [(str "core's " icon-path " has no icon-list for the experiment's icons to join")]))))
+
+(defn- get-icon-files
+  "Returns the icons of `included` in core's icon folder, and the woven
+  icon namespace with an `^:icon-id` def for each, before `icon-list`."
+  [woven included]
+  (let [icons (for [{:keys [id files]} included
+                    [path icon-id]     (get-icons id files)]
+                [path icon-id (get files path)])]
+    (when (seq icons)
+      (let [text  (to-text (get woven icon-path))
+            index (.start (doto (re-matcher icon-list-pattern text) (.find)))
+            defs  (apply str (for [[_ icon-id _] icons]
+                               (str "(def ^:icon-id " icon-id " " (pr-str icon-id) ")\n")))]
+        (into {icon-path (to-bytes (str (subs text 0 index)
+                                        ";; Icons of the woven experiments\n" defs "\n"
+                                        (subs text index)))}
+              (for [[_ icon-id data] icons]
+                [(str "frontend/resources/images/icons/" icon-id ".svg") data]))))))
 
 ;; ---- Lazy modules
 
@@ -634,6 +693,7 @@
                                           (get-mcp-problems id parsed files)
                                           (get-npm-problems parsed core-files)
                                           (get-module-problems id parsed files core-files)
+                                          (get-icon-problems id files core-files)
                                           (get-migration-problems id parsed files)
                                           (get-data-problems id parsed files)
                                           (get-data-contribution-problems parsed files)
@@ -923,6 +983,7 @@
                              (get-modules-files core-files included)))]
     {:files    (merge woven
                       (get-opened woven included)
+                      (get-icon-files woven included)
                       (get-fed woven included)
                       (get-rpc woven included)
                       (get-plugins woven included)

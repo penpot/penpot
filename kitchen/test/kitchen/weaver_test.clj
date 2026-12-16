@@ -1011,3 +1011,52 @@
         result (weaver/weave core [motion])]
     (t/is (= ["frontend.modules export: the entry exp.motion.export has no source file"]
              (problems-of result "motion")))))
+
+;; ---- Static files and icons
+
+(def ^:private core-with-icons
+  (merge h/core-files
+         (h/text-files {"frontend/src/app/main/ui/ds/foundations/assets/icon.cljs"
+                        (str "(ns app.main.ui.ds.foundations.assets.icon)\n\n"
+                             "(def ^:icon-id add \"add\")\n\n"
+                             "(def icon-list\n  \"A collection of all icons\"\n  (collect-icons))\n")})))
+
+(defn- with-static
+  [files]
+  {:id "motion"
+   :files (h/text-files
+           (merge {"experiment.yaml" (str "id: motion\nname: Motion\ndescription: Motion.\n"
+                                          "variants:\n  - id: default\n    name: Default\n")}
+                  files))})
+
+(t/deftest weave-copies-static-files-and-adds-icons
+  (let [result (weaver/weave core-with-icons
+                             [(with-static {"frontend/resources/images/exp/motion/poster.svg" "<svg/>"
+                                            "frontend/resources/images/exp/motion/icons/loop.svg" "<svg id=\"loop\"/>"
+                                            "frontend/resources/images/exp/motion/icons/play.svg" "<svg id=\"play\"/>"})])]
+    (t/is (= ["motion"] (:included result)))
+    (t/is (= "<svg/>" (text-of result "frontend/resources/images/exp/motion/poster.svg")))
+    (t/is (= "<svg id=\"loop\"/>" (text-of result "frontend/resources/images/icons/exp-motion-loop.svg")))
+    (t/is (= "<svg id=\"play\"/>" (text-of result "frontend/resources/images/icons/exp-motion-play.svg")))
+    (t/is (= (str "(ns app.main.ui.ds.foundations.assets.icon)\n\n"
+                  "(def ^:icon-id add \"add\")\n\n"
+                  ";; Icons of the woven experiments\n"
+                  "(def ^:icon-id exp-motion-loop \"exp-motion-loop\")\n"
+                  "(def ^:icon-id exp-motion-play \"exp-motion-play\")\n\n"
+                  "(def icon-list\n  \"A collection of all icons\"\n  (collect-icons))\n")
+             (text-of result "frontend/src/app/main/ui/ds/foundations/assets/icon.cljs")))))
+
+(t/deftest without-icons-the-icon-namespace-stays
+  (let [result (weaver/weave core-with-icons [(with-static {"frontend/resources/images/exp/motion/poster.svg" "<svg/>"})])]
+    (t/is (= (text-of {:files core-with-icons} "frontend/src/app/main/ui/ds/foundations/assets/icon.cljs")
+             (text-of result "frontend/src/app/main/ui/ds/foundations/assets/icon.cljs")))))
+
+(t/deftest icon-names-are-checked
+  (let [result (weaver/weave core-with-icons [(with-static {"frontend/resources/images/exp/motion/icons/Loop_2.svg" "<svg/>"})])]
+    (t/is (= ["frontend/resources/images/exp/motion/icons/Loop_2.svg: an icon's file name must be lowercase words separated by hyphens"]
+             (problems-of result "motion")))))
+
+(t/deftest static-files-of-another-experiment-are-refused
+  (let [result (weaver/weave core-with-icons [(with-static {"frontend/resources/images/exp/tilt/poster.svg" "<svg/>"})])]
+    (t/is (some #(str/starts-with? % "frontend/resources/images/exp/tilt/poster.svg is outside")
+                (problems-of result "motion")))))
