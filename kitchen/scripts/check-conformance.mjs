@@ -25,8 +25,8 @@
 // - Each woven tree where an experiment brings Rust runs the
 //   renderer's native tests, the experiments' own Rust tests included.
 // - With --compile, each woven tree's frontend `main` and `worker`
-//   builds are compiled too, which checks that overrides of one form
-//   chain.
+//   builds are compiled too, into the tree's `target/kitchen-compile/`,
+//   which checks that overrides of one form chain.
 //
 // Each run weaves into its own folder under --out, so the development
 // tree (`tmp/kitchen/woven`) is left alone. Runs go one at a time,
@@ -199,14 +199,27 @@ function testRenderer(name, out) {
   results.push({ name: `${name}: renderer tests`, ok: renderer.test(out) });
 }
 
+// A woven tree's `resources/public` links to core's, which the dev
+// tool serves: the builds write to the tree's own `target` instead, so
+// a check doesn't replace the app the browser loads.
 function compile(name, out) {
   if (!options.compile) return;
-  check(
-    `${name}: compile main and worker`,
-    "npx",
-    ["shadow-cljs", "compile", "main", "worker"],
-    path.join(out, "frontend"),
+  const frontendDir = path.join(out, "frontend");
+  const ok = ["main", "worker"].every(
+    (build) =>
+      run(
+        "npx",
+        [
+          "shadow-cljs",
+          "compile",
+          build,
+          "--config-merge",
+          `{:output-dir "target/kitchen-compile/${build}/"}`,
+        ],
+        { cwd: frontendDir },
+      ).status === 0,
   );
+  results.push({ name: `${name}: compile main and worker`, ok });
 }
 
 function getPairs() {
