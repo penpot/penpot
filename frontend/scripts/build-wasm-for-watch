@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Builds the renderer before the frontend watch starts, unless
+# PENPOT_DEVENV_WASM_BUILD is "false": the checkout's renderer output is then
+# kept as it is, as for a worktree that got it from a checkout with the same
+# render-wasm/.
+set -euo pipefail
+
+if [[ "${PENPOT_DEVENV_WASM_BUILD:-true}" == false ]]; then
+    echo "Renderer build skipped (PENPOT_DEVENV_WASM_BUILD=false)."
+    exit 0
+fi
+
+exec pnpm run build:wasm

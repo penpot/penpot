@@ -12,7 +12,12 @@ if [[ "$decision" == clear ]]; then
     ../scripts/watch-cache record frontend-shadow "${shadow[@]}"
 fi
 
-decision=$(../scripts/watch-cache check frontend-wasm "${wasm[@]}")
+# PENPOT_DEVENV_WASM_BUILD=false keeps the renderer output, which the watch
+# then does not rebuild (scripts/build-wasm-for-watch).
+decision=keep
+if [[ "${PENPOT_DEVENV_WASM_BUILD:-true}" != false ]]; then
+    decision=$(../scripts/watch-cache check frontend-wasm "${wasm[@]}")
+fi
 if [[ "$decision" == clear ]]; then
     pnpm run clear:wasm
     ../scripts/watch-cache record frontend-wasm "${wasm[@]}"

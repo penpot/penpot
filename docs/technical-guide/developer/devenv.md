@@ -291,6 +291,7 @@ of them; a launcher that does passes them in the start script's environment
 | `PENPOT_DEVENV_TEST_HEAP` | `scripts/ci` | the `-Xmx` of the JVMs of a `--test` run | no limit |
 | `PENPOT_DEVENV_WATCH_INSTALL` | `frontend/scripts/watch` | `false` skips the `pnpm install` the watch runs first; then run `./scripts/setup` after a dependency change | the watch installs |
 | `PENPOT_DEVENV_CLEAN_CACHE` | `frontend/scripts/clear-caches`, `exporter/scripts/clear-caches` | `always` clears the shadow-cljs caches and the renderer's build before each watch starts; `auto` clears each only when its dependency files changed since its last clear (stamps in `.devenv/run/`, written only when the variable is set); `never` keeps them | `always` |
+| `PENPOT_DEVENV_WASM_BUILD` | `frontend/scripts/clear-caches`, `frontend/scripts/build-wasm-for-watch` | `false` keeps the renderer's build output as it is: the frontend watch neither clears nor rebuilds it, for a worktree that has the output of a checkout with the same `render-wasm/` | the watch builds the renderer |
 | `PENPOT_DEVENV_FRONTEND_JVM_OPTS` | `frontend/scripts/watch` | more options for the frontend's shadow-cljs JVM, such as `-XX:+UseShenandoahGC` | none |
 | `PENPOT_DEVENV_EXPORTER_JVM_OPTS` | `exporter/scripts/watch` | more options for the exporter's shadow-cljs JVM | none |
 
