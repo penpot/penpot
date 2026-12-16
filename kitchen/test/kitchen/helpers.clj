@@ -89,7 +89,7 @@
        "  \"Kept.\"\n"
        "  #{:name})\n"
        "\n"
-       "(defmulti process-change (fn [_ change] (:type change)))\n"))
+       "(defmulti process-change (fn [_ change _] (:type change)))\n"))
 
 (def common-helpers
   "A fake core common namespace with a function to override."

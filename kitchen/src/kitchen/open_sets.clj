@@ -28,7 +28,7 @@
                    :extend "app.common.kitchen.open/extend-change-schema %"}
                   {:name "token-values-kept-attrs"
                    :extend "app.common.kitchen.open/extend-token-kept-attrs %"}]
-    :forms ["(defmethod process-change :default\n  [data change]\n  (app.common.kitchen.open/process-change data change))"]}
+    :forms ["(defmethod process-change :default\n  [data change _libraries]\n  (app.common.kitchen.open/process-change data change))"]}
 
    "common/src/app/common/types/path/shape_to_path.cljc"
    {:definitions [{:name "dissoc-attrs"

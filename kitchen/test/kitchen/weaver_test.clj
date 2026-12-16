@@ -308,7 +308,8 @@
     (t/is (str/includes? changes "(def schema:change--core"))
     (t/is (str/includes? changes "(def schema:change\n  (app.common.kitchen.open/extend-change-schema schema:change--core))"))
     (t/is (str/includes? changes "(def ^:private token-values-kept-attrs\n  (app.common.kitchen.open/extend-token-kept-attrs token-values-kept-attrs--core))"))
-    (t/is (str/includes? changes "(defmethod process-change :default"))
+    ;; Core dispatches on `[data change libraries]`
+    (t/is (str/includes? changes "(defmethod process-change :default\n  [data change _libraries]"))
     (t/is (str/includes? changes "[app.common.kitchen.open]"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/component.cljc")
                          "(app.common.kitchen.open/extend-sync-attrs sync-attrs--core)"))
