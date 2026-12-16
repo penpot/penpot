@@ -27,6 +27,10 @@ If we consider that empty options have a special meaning, we can move them to th
 
 <Canvas of={ComboboxStories.EmptyToEnd} />
 
+When only the listed options are valid but the list is long, use `strict`: typing filters the options, but the typed text is a search, never a value. `on-change` is called only when an option is chosen (click or Enter). Escape, or leaving the field without choosing, drops the search and shows the selected option again.
+
+<Canvas of={ComboboxStories.Strict} />
+
 ## Technical notes
 
 ### Icons
