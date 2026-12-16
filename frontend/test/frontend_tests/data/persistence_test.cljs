@@ -437,6 +437,22 @@
        (await (async/wait-for #(= 2 (count @reports)) "later stall reports again"))
        (t/is (= 2 (count @reports)) "A later stall gets its own report")))))
 
+;; Scenario: a save adds the first data of a Kitchen experiment, and the
+;; server answers with the file's new Kitchen data.
+;; Proves: the session that saved stores it, since the websocket doesn't
+;; send a session its own changes; without it, the workspace wouldn't
+;; know the file now requires the experiment.
+(t/deftest ^:async a-save-answer-with-kitchen-data-stores-it
+  (await
+   (with-watchdog
+     (^:async fn [{:keys [response answers store file-id]}]
+       (let [kitchen {:required {:star {:variant :default}}}]
+         (ptk/emit! store (local-commit file-id) ::dps/force-persist)
+         (await (thp/answer! response answers {:revn 1 :lagged [] :kitchen kitchen}))
+         (await (async/wait-for-store store #(= kitchen (get-in @store [:files file-id :kitchen]))
+                                      "the answer's Kitchen data is stored"))
+         (t/is (= kitchen (get-in @store [:files file-id :kitchen]))))))))
+
 ;; Scenario: no network request exists at all — an edit sits `:pending`
 ;; locally without being sent. The watchdog still tracks it against the
 ;; original deadline (re-marking `:pending` does not push it): an idle

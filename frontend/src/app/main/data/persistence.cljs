@@ -990,10 +990,15 @@
          ;; A response that carries no revision, including one that never
          ;; arrived, is treated as a failed save rather than a saved file.
          (rx/if-empty nil)
-         (rx/mapcat (fn [{:keys [revn rejected lagged]}]
+         (rx/mapcat (fn [{:keys [revn rejected lagged kitchen]}]
                       (if (and (int? revn) (<= 0 revn))
                         (rx/concat
                          (rx/of (update-file-revn file-id revn))
+                         ;; The save changed what the file requires; the
+                         ;; websocket doesn't tell the session that saved
+                         (if (some? kitchen)
+                           (rx/of (dkit/file-kitchen-changed file-id kitchen))
+                           (rx/empty))
                          ;; Reverts the rejected commits before the queue moves on
                          (if (some? rejected)
                            (rx/of (rollback-rejected commit rejected))

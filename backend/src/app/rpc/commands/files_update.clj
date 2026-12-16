@@ -95,6 +95,10 @@
       [:id ::sm/uuid]
       [:revn {:min 0} ::sm/int]
       [:session-id ::sm/uuid]]]]
+   ;; The file's new Kitchen data, when this save changed it. The
+   ;; websocket doesn't echo a session's own messages, so this is how
+   ;; the saving session learns it.
+   [:kitchen {:optional true} ckit/schema:file-kitchen]
    ;; Commits not saved: the first one that failed and every later one
    [:rejected {:optional true}
     [:map
@@ -442,6 +446,9 @@
           (kitchen/send-kitchen-change cfg file session-id)))
 
       (with-meta (cond-> {:revn revn :lagged (get-lagged-changes conn params)}
+                   (and saved? (::kitchen-changed params))
+                   (assoc :kitchen (:kitchen file))
+
                    (some? rejected)
                    (assoc :rejected rejected))
         {::audit/replace-props

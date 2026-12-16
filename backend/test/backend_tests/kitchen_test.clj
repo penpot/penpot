@@ -95,6 +95,21 @@
     (t/is (nil? (:error out)))
     (t/is (= {:required {:notes {:variant :plain}}} (get-kitchen ctx)))))
 
+;; Scenario: a session saves the first data of an experiment.
+;; Proves: the answer carries the file's new Kitchen data, which the
+;; websocket doesn't send back to the session that saved.
+(t/deftest the-save-answer-carries-new-requirements
+  (let [ctx (setup)
+        out (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})])]
+    (t/is (= {:required {:notes {:variant :plain}}} (get-in out [:result :kitchen])))))
+
+;; Scenario: a save that doesn't change what the file requires.
+;; Proves: the answer carries no Kitchen data.
+(t/deftest the-save-answer-omits-unchanged-requirements
+  (let [ctx (setup)
+        out (save ctx [(th/add-rect-change (:page-id ctx) (uuid/next))])]
+    (t/is (not (contains? (:result out) :kitchen)))))
+
 (t/deftest the-requirement-records-the-client-variant
   (let [ctx (setup)]
     (save ctx [(rect-with (:page-id ctx) {:exp.notes/note "Hello"})]
