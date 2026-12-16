@@ -26,6 +26,8 @@
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
+   [app.features.save.attempt :as attempt]
+   [app.features.save.page-writer :as page-writer]
    [app.http.errors :as errors]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
@@ -678,6 +680,15 @@
       (seq written) (assoc :saved-revn (:revn (peek written)))
       ordinary? (assoc :edit-matches-request matches?))))
 
+(defn- encode-page-v4
+  [cfg page]
+  (let [start (System/nanoTime)]
+    (try
+      (page-writer/encode-v4 page)
+      (finally
+        (record-metric cfg {:id :update-file-page-encoding-v4
+                            :val (/ (- (System/nanoTime) start) 1000000.0)})))))
+
 (defn- update-file*
   "Internal function, part of the update-file process, that encapsulates
   the changes application offload to a separated thread and emit all
@@ -692,7 +703,8 @@
 
   (fdata/with-tracked-pointers cfg
 
-    (let [file-features (-> features
+    (let [state         (attempt/start cfg response-version file features redo-changes commits skip-validate)
+          file-features (-> features
                             (set/difference cfeat/frontend-only-features)
                             (set/union (:features file)))
           can-classify? (and (contains? cf/flags :file-catch-up)
@@ -707,8 +719,9 @@
           file
           (binding [cfeat/*current*  features
                     cfeat/*previous* (:features file)]
-            (update-file-data! (assoc cfg ::save-version response-version
-                                      ::classify-catch-up can-classify?)
+            (update-file-data! (cond-> (assoc cfg ::save-version response-version
+                                              ::classify-catch-up can-classify?)
+                                 state (assoc ::attempt/state state))
                                file
                                process-changes-and-validate
                                redo-changes commits skip-validate))
@@ -784,7 +797,15 @@
             (when legacy-edit
               (write-revision legacy-edit (ct/plus timestamp (ct/duration {:millis 1}))))))
 
-        (persist-file! cfg file)
+        (let [options (cond-> cfg
+                        (and v2? (contains? cf/flags :file-page-encoding-v4)
+                             (= 4 (blob/get-encoding-version)))
+                        (assoc ::fdata/encode-page (partial encode-page-v4 cfg))
+
+                        state (attempt/observe-persistence state))
+              result  (persist-file! options file)]
+          (when state
+            (attempt/publish-after-commit cfg state result)))
 
         (when (contains? cf/flags :redis-cache)
           (invalidate-caches! cfg file))
@@ -909,6 +930,7 @@
   [cfg {:keys [id] :as file} update-fn & args]
   ;; 2.20 only: decode legacy pointers with their owning file id on saves.
   (let [file (fdata/decode-file-data cfg file)
+        _    (attempt/capture-base cfg file)
         cfg  (cond-> cfg
                (not= id (get-in file [:data :id])) (dissoc ::classify-catch-up))
         file (update file :data assoc :id id)
@@ -1459,15 +1481,36 @@
 
         file
         (binding [cpc/*state* state]
-          ;; Decoded on `file`, the objects the schema check reads are
-          ;; shared by every retry
-          (when (and (next commits) schema-check?)
-            (decode-objects file changes))
-          (try
-            (assoc (apply-changes cfg file libs changes skip-validate)
-                   ::redo-changes changes ::accepted-commits commits)
-            (catch Throwable cause
-              (repair-or-reject cfg original file libs changes commits skip-validate tracked cause))))]
+          ;; Only the first complete application can consume this proof.
+          ;; Neither selector nor preload failures are commit failures.
+          (let [eligible? (and (::attempt/state cfg) (not (::file-migrated cfg)))
+                proof     (when eligible? (attempt/get-proof cfg original libs))
+                preload?  (and (next commits) schema-check?)
+                _         (when (and preload? (not proof)) (decode-objects file changes))
+                applied   (try
+                            (apply-redo-changes cfg file changes)
+                            (catch Throwable cause cause))
+                failed?   (instance? Throwable applied)
+                media?    (seq (:media-refs @state))
+                hit?      (and proof (not failed?) (not media?)
+                               (= :both (:mode (attempt/decide cfg proof original applied libs changes))))
+
+                ;; Restore the original base for retries. Already derived
+                ;; ObjectsMap values may still be cold; validate as usual.
+                _         (when (and preload? proof (not hit?)) (decode-objects file changes))
+                cause     (cond
+                            failed? applied
+                            (not hit?)
+                            (try
+                              (validate-file cfg applied libs changes skip-validate)
+                              nil
+                              (catch Throwable cause cause)))]
+            (if cause
+              (repair-or-reject cfg original file libs changes commits skip-validate tracked cause)
+              (do
+                (when (and eligible? (not proof) (not media?))
+                  (attempt/acquire cfg original applied changes))
+                (assoc applied ::redo-changes changes ::accepted-commits commits)))))]
 
     (if-let [media-refs (-> @state :media-refs not-empty)]
       (relink-media cfg file media-refs)

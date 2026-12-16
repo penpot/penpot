@@ -6,6 +6,7 @@
 
 (ns common-tests.flags-test
   (:require
+   [app.common.features :as features]
    [app.common.flags :as flags]
    [clojure.test :as t]))
 
@@ -13,3 +14,25 @@
   (t/is (contains? (flags/parse flags/default) :audit-log-gc))
   (t/is (not (contains? (flags/parse flags/default [:disable-audit-log-gc])
                         :audit-log-gc))))
+
+(t/deftest incremental-validation-is-an-independent-instance-opt-in
+  (let [defaults (flags/parse flags/default)
+        enabled  (flags/parse flags/default [:enable-incremental-file-validation])]
+    (t/is (contains? flags/varia :incremental-file-validation))
+    (t/is (not (contains? defaults :incremental-file-validation)))
+    (t/is (= (conj defaults :incremental-file-validation) enabled))
+    (t/is (= (features/get-enabled-features defaults) (features/get-enabled-features enabled)))
+    (t/is (= defaults (flags/parse flags/default [:enable-incremental-file-validation
+                                                  :disable-incremental-file-validation])))))
+
+(t/deftest page-encoding-default-can-be-disabled-without-changing-file-features
+  (let [defaults (flags/parse flags/default)
+        disabled (flags/parse flags/default [:disable-file-page-encoding-v4])]
+    (t/is (contains? flags/varia :file-page-encoding-v4))
+    (t/is (contains? defaults :file-page-encoding-v4))
+    (t/is (not (contains? defaults :incremental-file-validation)))
+    (t/is (not (contains? disabled :file-page-encoding-v4)))
+    (t/is (= defaults (flags/parse flags/default [:disable-file-page-encoding-v4
+                                                  :enable-file-page-encoding-v4])))
+    (t/is (= (features/get-enabled-features defaults)
+             (features/get-enabled-features disabled)))))

@@ -1026,6 +1026,16 @@ PENPOT_FILE_DATA_BACKEND: db
 
 Once enabled, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to the objects storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
 
+### Page encoding
+
+By default, `update-file-v2` compresses modified v4 page fragments with an `ObjectsMap` in blocks instead of buffering the whole uncompressed page. This does not enable fragmentation, change validation or select a storage backend.
+
+The histogram `penpot_rpc_update_file_page_encoding_v4_milliseconds` measures encoding time only. Its `_count` includes failed attempts and saves that roll back. To return to the ordinary writer, add `disable-file-page-encoding-v4` to `PENPOT_FLAGS` and restart the backend. Remove that flag and restart to restore the default. Both writers use the same format, so existing pages need no migration.
+
+### Incremental file validation
+
+The experimental `enable-incremental-file-validation` flag is off by default and independent of page encoding. It lets `update-file-v2` reuse successful checks from a committed save when the server can identify the exact file and its fragments and verify the effects of the new edits. Otherwise, the usual checks run. Reuse requires both strict validators and a server identity provider. This release does not install that provider, so enabling the flag alone has no effect. It does not enable catch-up.
+
 ### Autosave
 
 By default, Penpot stores manually saved versions indefinitely; these can be found in the History tab and can be renamed, restored, deleted, etc. Additionally, the default behavior of on-premise instances is to not keep automatic version history. This automatic behavior can be modified and adapted to each on-premise installation with the corresponding configuration.
