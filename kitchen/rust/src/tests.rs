@@ -124,10 +124,12 @@ fn a_target_that_does_not_exist_has_a_problem() {
 }
 
 #[test]
-fn trait_methods_are_not_targets() {
+fn hash_of_a_trait_method_covers_the_method_only() {
     let files = files(&[("render.rs", RENDER)]);
     assert_eq!(
-        Lookup::Problem("render.rs has no RenderState::default".to_string()),
+        Lookup::Hash(sha_256(
+            "fn default() -> Self {\n        Self { scale: 1.0 }\n    }"
+        )),
         get_hash(&files, "render.rs", "RenderState::default")
     );
 }
@@ -171,6 +173,74 @@ fn weave_marks_a_private_function_and_opens_it_to_the_crate() {
          versions(0 => crate::exp::tilt::sort_z_index))]\n\
          pub(crate) fn sort_z_index("
     ));
+}
+
+const TO_PATH: &str = "\
+pub trait ToPath {
+    fn to_path(&self, scale: f32) -> f32;
+}
+
+impl ToPath for Shape {
+    fn to_path(&self, scale: f32) -> f32 {
+        self.size * scale
+    }
+}
+";
+
+#[test]
+fn weave_moves_a_trait_method_body_to_an_overridable_inherent_method() {
+    let input = WeaveInput {
+        files: files(&[("shapes.rs", TO_PATH)]),
+        overrides: vec![override_of(
+            "shapes.rs",
+            "Shape::to_path",
+            vec![version(3, "crate::exp::star::to_path")],
+        )],
+        ..Default::default()
+    };
+    let output = weave(&input);
+    assert_eq!(Vec::<String>::new(), output.problems);
+    assert_eq!(
+        "\
+pub trait ToPath {
+    fn to_path(&self, scale: f32) -> f32;
+}
+
+impl ToPath for Shape {
+    fn to_path(&self, scale: f32) -> f32 {
+        Self::__kitchen_to_path(self, scale)
+    }
+}
+
+// Kitchen: the body of `ToPath`'s `to_path`, so experiments can override it.
+impl Shape {
+    #[macros::overridable(target = \"shapes.rs::Shape::__kitchen_to_path\", \
+versions(3 => crate::exp::star::to_path))]
+    pub(crate) fn __kitchen_to_path(&self, scale: f32) -> f32 {
+        self.size * scale
+    }
+}
+",
+        output.files["shapes.rs"]
+    );
+}
+
+#[test]
+fn a_trait_method_with_a_pattern_argument_has_a_problem() {
+    let text = "impl ToPath for Shape {\n    fn to_path(&self, (a, b): (f32, f32)) -> f32 {\n        a + b\n    }\n}\n";
+    let input = WeaveInput {
+        files: files(&[("shapes.rs", text)]),
+        overrides: vec![override_of(
+            "shapes.rs",
+            "Shape::to_path",
+            vec![version(3, "crate::exp::star::to_path")],
+        )],
+        ..Default::default()
+    };
+    assert_eq!(
+        vec!["shapes.rs: to_path takes an argument that isn't a plain name".to_string()],
+        weave(&input).problems
+    );
 }
 
 #[test]

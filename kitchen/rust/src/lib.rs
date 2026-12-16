@@ -192,13 +192,15 @@ fn find_in<'a>(items: &'a [syn::Item], path: &[&str], found: &mut Vec<FoundItem<
                     }
                     syn::Item::Impl(block)
                         if rest.len() == 1
-                            && block.trait_.is_none()
                             && type_name(&block.self_ty).as_deref() == Some(first) =>
                     {
                         for member in &block.items {
                             if let syn::ImplItem::Fn(method) = member {
                                 if method.sig.ident == rest[0] {
-                                    found.push(FoundItem::Method(method));
+                                    found.push(match block.trait_ {
+                                        None => FoundItem::Method(method),
+                                        Some(_) => FoundItem::TraitMethod(block, method),
+                                    });
                                 }
                             }
                         }
@@ -214,6 +216,126 @@ fn find_in<'a>(items: &'a [syn::Item], path: &[&str], found: &mut Vec<FoundItem<
 enum FoundItem<'a> {
     Fn(&'a syn::ItemFn),
     Method(&'a syn::ImplItemFn),
+    /// A method of a trait impl.
+    TraitMethod(&'a syn::ItemImpl, &'a syn::ImplItemFn),
+}
+
+/// The name of the inherent method a trait method's body moves to.
+fn get_moved_name(method: &syn::ImplItemFn) -> String {
+    format!("__kitchen_{}", method.sig.ident)
+}
+
+/// The edits that move the body of the trait method `method` of `block`
+/// to an inherent method of the same type, and make the trait method
+/// call it: a trait impl can only hold the trait's items, and the
+/// override's dispatch adds items next to the function it wraps.
+fn move_edits(
+    text: &str,
+    lines: &Lines,
+    block: &syn::ItemImpl,
+    method: &syn::ImplItemFn,
+) -> Result<Vec<Edit>, String> {
+    let name = get_moved_name(method);
+    let offset = |span: proc_macro2::Span| lines.offset(text, span.start());
+    let end = |span: proc_macro2::Span| lines.offset(text, span.end());
+
+    let mut args = Vec::new();
+    for input in &method.sig.inputs {
+        match input {
+            syn::FnArg::Receiver(_) => args.push("self".to_string()),
+            syn::FnArg::Typed(typed) => match &*typed.pat {
+                syn::Pat::Ident(pat) if pat.by_ref.is_none() && pat.subpat.is_none() => {
+                    args.push(pat.ident.to_string())
+                }
+                _ => {
+                    return Err(format!(
+                        "{} takes an argument that isn't a plain name",
+                        method.sig.ident
+                    ))
+                }
+            },
+        }
+    }
+
+    let sig = &text[offset(method.sig.span())..offset(method.block.span())];
+    let sig = sig.replacen(
+        &format!("fn {}", method.sig.ident),
+        &format!("fn {name}"),
+        1,
+    );
+    let body = &text[offset(method.block.span())..end(method.block.span())];
+    let span_text = |span: proc_macro2::Span| &text[offset(span)..end(span)];
+    let generics = match (&block.generics.lt_token, &block.generics.gt_token) {
+        (Some(lt), Some(gt)) => &text[offset(lt.span())..end(gt.span())],
+        _ => "",
+    };
+    let where_clause = block
+        .generics
+        .where_clause
+        .as_ref()
+        .map_or(String::new(), |clause| {
+            format!(" {}", span_text(clause.span()))
+        });
+    let trait_path = span_text(block.trait_.as_ref().expect("a trait impl").1.span());
+    let self_ty = &text[offset(block.self_ty.span())..end(block.self_ty.span())];
+    let indent = lines.indent(text, offset(method.sig.span()));
+    let call = format!(
+        "{{\n{indent}    Self::{name}({})\n{indent}}}",
+        args.join(", ")
+    );
+    let open = format!(
+        "\n\n// Kitchen: the body of `{}`'s `{}`, so experiments can override it.\n\
+         impl{generics} {self_ty}{where_clause} {{\n",
+        trait_path, method.sig.ident,
+    );
+    Ok(vec![
+        Edit {
+            start: offset(method.block.span()),
+            end: end(method.block.span()),
+            text: call,
+        },
+        Edit {
+            start: end(block.span()),
+            end: end(block.span()),
+            text: format!("{open}    {sig}{body}\n}}"),
+        },
+    ])
+}
+
+/// Moves the body of each trait method `overrides` target to an
+/// inherent method (see `move_edits`), and points the target at it.
+/// Returns the files and overrides the rest of the weave works on.
+fn move_trait_methods(
+    input: &WeaveInput,
+    problems: &mut Vec<String>,
+) -> (BTreeMap<String, String>, Vec<Override>) {
+    let mut files = input.files.clone();
+    let mut overrides = input.overrides.clone();
+    for item in &mut overrides {
+        let target = &item.target;
+        let Some(text) = files.get(&target.file) else {
+            continue;
+        };
+        let Ok(ast) = parse(&target.file, text) else {
+            continue;
+        };
+        let path: Vec<&str> = target.item.split("::").collect();
+        let mut found = Vec::new();
+        find_in(&ast.items, &path, &mut found);
+        if let [FoundItem::TraitMethod(block, method)] = found.as_slice() {
+            match move_edits(text, &Lines::new(text), block, method) {
+                Ok(edits) => {
+                    let moved = apply(text, edits);
+                    let name = get_moved_name(method);
+                    let owner = path[..path.len() - 1].join("::");
+                    files.insert(target.file.clone(), moved);
+                    item.target.item = format!("{owner}::{name}");
+                }
+                Err(problem) => problems.push(format!("{}: {problem}", target.file)),
+            }
+        }
+    }
+    (files, overrides)
 }
 
 fn parse(file: &str, text: &str) -> Result<syn::File, String> {
@@ -245,6 +367,9 @@ fn find(target: &Target, text: &str, ast: &syn::File) -> Result<Found, String> {
                     head_span(&method.vis, &method.sig),
                     method.vis.clone(),
                 ),
+                FoundItem::TraitMethod(_, method) => {
+                    (method.span(), method.sig.span(), syn::Visibility::Inherited)
+                }
             };
             let (start, end) = range(span);
             Ok(Found {
@@ -971,6 +1096,13 @@ fn open_edits(text: &str, ast: &syn::File, open: &Target) -> Result<Vec<Edit>, S
 /// files that changed. Any problem leaves every file as it was.
 pub fn weave(input: &WeaveInput) -> WeaveOutput {
     let mut problems = Vec::new();
+    let (files, overrides) = move_trait_methods(input, &mut problems);
+    let moved = WeaveInput {
+        files,
+        overrides,
+        ..input.clone()
+    };
+    let input = &moved;
     let mut edits: BTreeMap<String, Vec<Edit>> = BTreeMap::new();
     let mut asts = BTreeMap::new();
     for (file, text) in &input.files {
