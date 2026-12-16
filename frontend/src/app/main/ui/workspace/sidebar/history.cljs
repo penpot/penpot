@@ -16,6 +16,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr] :as i18n]
    [cuerdas.core :as str]
@@ -353,9 +354,10 @@
        (when (or label relative-time author)
          [:div {:class (stl/css :history-entry-meta)}
           (when label
-            [:span {:class (stl/css :history-entry-hash)
-                    :title (dm/str (:undo-group entry))}
-             label])
+            [:> tooltip* {:content (dm/str (:undo-group entry))
+                          :class (stl/css :history-entry-hash-tooltip)}
+             [:span {:class (stl/css :history-entry-hash)}
+              label]])
           (when (and label relative-time)
             [:span {:class (stl/css :history-entry-meta-sep)} " · "])
           (when relative-time
