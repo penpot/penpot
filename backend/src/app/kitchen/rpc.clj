@@ -8,12 +8,14 @@
   "Kitchen in the RPC layer. Core never calls this namespace: in the
   woven tree, the weaver extends definitions of `app.rpc` with the
   functions here (see `kitchen.open-sets`), so the RPC layer also
-  serves the experiments' commands."
+  serves the experiments' commands, binds each request's active set and
+  keeps the params experiments add to core's commands."
   (:require
    [app.common.exceptions :as ex]
    [app.common.kitchen :as ckit]
    [app.common.kitchen.runtime :as ckr]
    [app.common.logging :as l]
+   [app.common.schema :as sm]
    [app.kitchen :as kitchen]
    [app.util.services :as sv]
    [cuerdas.core :as str]
@@ -92,3 +94,54 @@
       (fn [cfg params]
         (binding [ckr/*active* (get-request-experiments cfg (-> params meta :app.http/request))]
           (f cfg params))))))
+
+;; ---- Params experiments add to core's commands
+
+(defn get-command-params
+  "Returns the params experiments add to the command `method`, from the
+  `:rpc-params` of their data contributions (see
+  `app.common.kitchen.data`), as `[experiment key schema]`. A key
+  outside its experiment's namespace is left out."
+  [contributions method]
+  (for [{:keys [experiment data]} contributions
+        [key schema] (get-in data [:rpc-params method])
+        :when (or (= (namespace key) (str "exp." (name experiment)))
+                  (l/err :hint "kitchen: rpc param left out, it is outside its experiment's namespace"
+                         :experiment (name experiment)
+                         :param (str key)))]
+    [experiment key schema]))
+
+(defn- get-experiment-params
+  "Returns the params of `extra` the request holds, decoded, for the
+  experiments active in it."
+  [decode extra params]
+  (let [request (-> params meta :app.http/request :params decode)
+        active  (ckr/get-active-experiments)]
+    (into {}
+          (keep (fn [[experiment key _]]
+                  (when (and (contains? active experiment) (contains? request key))
+                    [key (get request key)])))
+          extra)))
+
+(defn extend-params-validation
+  "Returns core's `wrap-params-validation` that also validates the
+  params experiments add to a command, as optional keys, and passes
+  those of active experiments to it. Core drops every qualified key a
+  client sends; server keys never use an `exp.` namespace, so they stay
+  out."
+  [wrap-params-validation contributions]
+  (fn [cfg f mdata]
+    (let [method (keyword (::sv/name mdata))
+          extra  (get-command-params contributions method)
+          schema (::sm/params mdata)]
+      (if (and (seq extra) (some? schema))
+        (let [schema (reduce (fn [schema [_ key value]]
+                               (sm/merge schema [:map [key {:optional true} value]]))
+                             schema
+                             extra)
+              decode (sm/decoder schema sm/json-transformer)]
+          (wrap-params-validation cfg
+                                  (fn [cfg params]
+                                    (f cfg (merge params (get-experiment-params decode extra params))))
+                                  (assoc mdata ::sm/params schema)))
+        (wrap-params-validation cfg f mdata)))))

@@ -119,10 +119,13 @@
 
 (def rpc-files
   "Core files Kitchen extends so the RPC layer serves the experiments'
-  commands and binds each request's active set."
+  commands, binds each request's active set and keeps the params
+  experiments add to core's commands."
   {"backend/src/app/rpc.clj"
-   {:namespaces ["app.kitchen.backend" "app.kitchen.rpc"]
-    :definitions [{:name "wrap"
+   {:namespaces ["app.common.kitchen.data" "app.kitchen.backend" "app.kitchen.rpc"]
+    :definitions [{:name "wrap-params-validation"
+                   :extend "app.kitchen.rpc/extend-params-validation % app.common.kitchen.data/contributions"}
+                  {:name "wrap"
                    :extend "app.kitchen.rpc/extend-wrap %"}
                   {:name "resolve-methods"
                    :extend "app.kitchen.rpc/extend-resolve-methods % app.kitchen.backend/commands process-method wrap"}]}})

@@ -671,6 +671,8 @@
                          "[exp.reactions.rpc]"))
     (t/is (str/includes? rpc "(defn- resolve-methods--core"))
     (t/is (str/includes? rpc "(app.kitchen.rpc/extend-wrap wrap--core)"))
+    (t/is (str/includes? rpc (str "(app.kitchen.rpc/extend-params-validation wrap-params-validation--core "
+                                  "app.common.kitchen.data/contributions)")))
     (t/is (str/includes? rpc (str "(app.kitchen.rpc/extend-resolve-methods resolve-methods--core "
                                   "app.kitchen.backend/commands process-method wrap)")))
     (t/is (str/includes? rpc "[app.kitchen.rpc]"))))

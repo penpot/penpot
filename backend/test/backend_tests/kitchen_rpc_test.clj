@@ -9,6 +9,7 @@
   (:require
    [app.common.kitchen.installed :as installed]
    [app.common.kitchen.runtime :as ckr]
+   [app.common.schema :as sm]
    [app.config :as cf]
    [app.kitchen.rpc :as krpc]
    [app.util.services :as sv]
@@ -102,3 +103,56 @@
   (with-redefs [installed/experiments installed
                 cf/get (fn [key & _] (when (= key :disabled-experiments) ["notes"]))]
     (t/is (= {:demo :default} (call-wrapped "demo:unknown-variant,notes:default,ghost:default")))))
+
+;; ---- Params experiments add to core's commands
+
+(def ^:private contributions
+  [{:experiment :demo
+    :data {:rpc-params {:create-thing {:exp.demo/label [:enum :question :to-do]}}}}
+   {:experiment :notes
+    :data {:rpc-params {:create-thing {:exp.other/stolen :string}}}}])
+
+(defn- core-params-validation
+  "Core's `wrap-params-validation`, reduced: it validates the request
+  params against the method's schema and merges their unqualified keys."
+  [_cfg f mdata]
+  (let [schema (::sm/params mdata)
+        decode (sm/decoder schema sm/json-transformer)]
+    (fn [cfg params]
+      (let [request (-> params meta :app.http/request :params decode)]
+        (when-not (sm/validate schema request)
+          (throw (ex-info "invalid params" {:type :validation})))
+        (f cfg (merge params (into {} (remove (comp qualified-keyword? key)) request)))))))
+
+(defn- call-create-thing
+  "Calls a command `create-thing` that returns its params, with the
+  request params `request-params`."
+  [request-params]
+  (let [wrapped (krpc/extend-params-validation core-params-validation contributions)
+        f       (wrapped {} (fn [_cfg params] params)
+                         {::sv/name "create-thing"
+                          ::sm/params [:map [:name :string]]})]
+    (f {} (with-meta {} {:app.http/request {:params request-params}}))))
+
+(t/deftest a-param-of-an-active-experiment-reaches-the-command
+  (binding [ckr/*active* {:demo :default}]
+    (t/is (= {:name "a" :exp.demo/label :question}
+             (call-create-thing {:name "a" :exp.demo/label "question"})))))
+
+(t/deftest a-param-of-an-inactive-experiment-is-dropped
+  (binding [ckr/*active* {}]
+    (t/is (= {:name "a"} (call-create-thing {:name "a" :exp.demo/label "question"})))))
+
+(t/deftest a-param-outside-its-experiment-s-namespace-is-dropped
+  (binding [ckr/*active* {:demo :default :notes :default}]
+    (t/is (= {:name "a"} (call-create-thing {:name "a" :exp.other/stolen "x"})))))
+
+(t/deftest an-experiment-param-is-validated
+  (binding [ckr/*active* {:demo :default}]
+    (t/is (thrown? clojure.lang.ExceptionInfo
+                   (call-create-thing {:name "a" :exp.demo/label "shout"})))))
+
+(t/deftest a-command-without-experiment-params-keeps-core-s-validation
+  (let [wrapped (krpc/extend-params-validation (fn [_ f _] f) contributions)
+        f       (fn [_cfg params] params)]
+    (t/is (identical? f (wrapped {} f {::sv/name "get-other" ::sm/params [:map]})))))

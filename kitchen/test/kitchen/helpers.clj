@@ -150,6 +150,7 @@
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
     "backend/src/app/rpc.clj" (str "(ns app.rpc\n  (:require\n   [app.db :as db]))\n\n"
+                                   "(defn- wrap-params-validation [_ f mdata] f)\n\n"
                                    "(defn- wrap [cfg f mdata] f)\n\n"
                                    "(defn- process-method [cfg wrap-fn [f mdata]])\n\n"
                                    "(defn- resolve-methods\n  [cfg]\n  {})\n")

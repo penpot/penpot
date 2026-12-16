@@ -33,7 +33,13 @@
        :asset-types  {:exp.notes/styles {:schema [:map-of ::sm/uuid ...]
                                          :ref :exp.notes/style
                                          :sync (fn [shape style] ...)
-                                         :change-types #{:exp.notes/set-style}}}}
+                                         :change-types #{:exp.notes/set-style}}}
+       :rpc-params   {:create-comment-thread {:exp.notes/label [:enum :question :to-do]}}}
+
+  `:rpc-params` adds keys to the params of core's RPC commands, by
+  command: each key is optional and must be in the experiment's
+  namespace. The backend keeps a key only while its experiment is
+  active for the request (see `app.kitchen.rpc`).
 
   A shape type has box geometry, as a rect: x, y, width, height and a
   transform. Its schema holds its own attributes; Kitchen merges it with
