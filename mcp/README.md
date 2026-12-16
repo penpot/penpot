@@ -58,26 +58,6 @@ To run the Penpot MCP server locally, you must
 
 Follow the steps below to enable the integration.
 
-### Optional dedicated desktop app (prototype)
-
-In desktop mode, the local server starts the persistent Electron app with one initial
-tab for login and editing. If the app is already running, it reconnects without adding
-tabs or bringing the window forward. The `desktop_open_tab` tool opens a new tab and
-returns its connected Penpot session ID, relaunching the app if the user has quit it.
-If login is missing, the tool immediately reports an error and shows the login UI;
-the agent retries after the user confirms login. This requires a webapp build containing the desktop
-integration. Use `pnpm run bootstrap --desktop` from the source checkout, or
-`npx @penpot/mcp --desktop` for the published package. See
-[desktop setup, lifecycle and limits](packages/desktop/README.md).
-Without the option, the ordinary local-server setup below remains unchanged.
-
-### Selecting a Penpot session
-
-- `high_level_overview` returns the connected sessions, the elapsed time since their last agent use, and selection guidance. `list_sessions` refreshes this information.
-- Tools that operate on Penpot require an explicit `sessionId`, even when only one session is connected.
-- An agent may select a suitable session with no recorded use. Reusing a previously used session requires the user's approval; if all sessions have been used, the agent asks which may be reused or whether to open a new desktop tab.
-- Usage is advisory, not a reservation. An old timestamp does not prove that the previous agent has finished. History survives reconnects to the same MCP server process, but resets on restart or migration to another process.
-
 ### Prerequisites
 
 The project requires [Node.js](https://nodejs.org/) 20 or later (tested with v22.x).
