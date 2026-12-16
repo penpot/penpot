@@ -513,6 +513,13 @@ async function generateTemplates() {
   await fs.writeFile("./resources/public/rasterizer.html", content);
   collectCspHashes(content, cspHashes);
 
+  // The web app manifest, at the root where the server serves JSON. Core
+  // doesn't link it: a page that wants to be installable links it.
+  await fs.copyFile(
+    "resources/templates/app-manifest.json",
+    "./resources/public/app-manifest.json",
+  );
+
   await fs.writeFile(
     "./resources/public/csp-script-hashes.txt",
     [...cspHashes].join(" ") + "\n",
