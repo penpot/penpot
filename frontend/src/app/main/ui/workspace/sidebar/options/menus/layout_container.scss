@@ -229,8 +229,11 @@
 }
 
 .track-info-value {
+  --input-border-radius: 0;
+
   flex: 1;
   min-inline-size: 0;
+  border-inline-end: $b-1 solid var(--color-background-primary);
 }
 
 .track-info-unit-selector {
