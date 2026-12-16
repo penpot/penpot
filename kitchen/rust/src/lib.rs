@@ -44,6 +44,15 @@ pub struct Override {
     pub versions: Vec<Version>,
 }
 
+/// A shape type an experiment adds: a variant of the renderer's shape
+/// type enum, holding the experiment's own struct (`data`), and a value
+/// of the raw enum the frontend sends.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Variant {
+    pub name: String,
+    pub data: String,
+}
+
 /// A struct that gets the extension field.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Extension {
@@ -61,6 +70,17 @@ pub struct WeaveInput {
     /// opened to the crate, a struct with its fields.
     #[serde(default)]
     pub opens: Vec<Target>,
+    /// Shape types experiments add, in registry order.
+    #[serde(default)]
+    pub variants: Vec<Variant>,
+    /// The renderer's shape type enum, which gets a variant per shape
+    /// type.
+    #[serde(default)]
+    pub type_enum: Option<Target>,
+    /// The raw enum the frontend sends the shape type with, which gets
+    /// a value per shape type, after core's.
+    #[serde(default)]
+    pub raw_enum: Option<Target>,
     /// The name of the field the extensions add.
     #[serde(default = "default_field")]
     pub field: String,
@@ -82,6 +102,10 @@ pub struct WeaveOutput {
     /// The files weaving changed, with their new text.
     pub files: BTreeMap<String, String>,
     pub problems: Vec<String>,
+    /// The raw values given to the shape types experiments add, by
+    /// variant name.
+    #[serde(default)]
+    pub values: BTreeMap<String, u64>,
 }
 
 /// The result of looking a target up: its hash, or why it has none.
@@ -550,6 +574,278 @@ fn extension_edit(
     }
 }
 
+// ---- Shape types
+
+/// The enum named by the last part of `target.item`, at the top of its
+/// file.
+fn find_enum<'a>(ast: &'a syn::File, target: &Target) -> Result<&'a syn::ItemEnum, String> {
+    let found: Vec<&syn::ItemEnum> = ast
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Enum(item) if item.ident == target.item => Some(item),
+            _ => None,
+        })
+        .collect();
+    match found.as_slice() {
+        [item] => Ok(item),
+        _ => Err(format!("{} has no enum {}", target.file, target.item)),
+    }
+}
+
+/// Adds `variants` before the closing brace of `item`, each built by
+/// `format`.
+fn variant_edit(
+    text: &str,
+    item: &syn::ItemEnum,
+    variants: impl Iterator<Item = String>,
+) -> Vec<Edit> {
+    let lines = Lines::new(text);
+    let close = lines.offset(text, item.brace_token.span.close().start());
+    let added: String = variants
+        .map(|variant| format!("    {variant},\n"))
+        .collect();
+    let mut edits = vec![Edit {
+        start: close,
+        end: close,
+        text: added,
+    }];
+    if let Some(last) = item.variants.last() {
+        if !item.variants.trailing_punct() {
+            let end = lines.offset(text, last.span().end());
+            edits.push(Edit {
+                start: end,
+                end,
+                text: ",".to_string(),
+            });
+        }
+    }
+    edits
+}
+
+fn get_last_discriminant(item: &syn::ItemEnum) -> Result<u64, String> {
+    item.variants
+        .iter()
+        .map(|variant| match &variant.discriminant {
+            Some((
+                _,
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(value),
+                    ..
+                }),
+            )) => value.base10_parse::<u64>().map_err(|e| e.to_string()),
+            _ => Err(format!("{} has a value that isn't a number", variant.ident)),
+        })
+        .try_fold(None, |last: Option<u64>, value| {
+            value.map(|value| Some(last.map_or(value, |last| last.max(value))))
+        })?
+        .ok_or_else(|| format!("{} has no values", item.ident))
+}
+
+/// True when `path` names a variant of the enum `name`: `Type::Rect`,
+/// `crate::shapes::Type::Rect`, or `Self::Rect` inside its `impl`.
+fn names_variant(path: &syn::Path, name: &str, inside: bool) -> bool {
+    let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    match segments.as_slice() {
+        [.., enum_name, _] if enum_name == name => true,
+        [first, _] if first == "Self" => inside,
+        _ => false,
+    }
+}
+
+fn pat_names_variant(pat: &syn::Pat, name: &str, inside: bool) -> bool {
+    match pat {
+        syn::Pat::Path(p) => names_variant(&p.path, name, inside),
+        syn::Pat::TupleStruct(p) => {
+            names_variant(&p.path, name, inside)
+                || p.elems.iter().any(|e| pat_names_variant(e, name, inside))
+        }
+        syn::Pat::Struct(p) => names_variant(&p.path, name, inside),
+        syn::Pat::Or(p) => p.cases.iter().any(|c| pat_names_variant(c, name, inside)),
+        syn::Pat::Tuple(p) => p.elems.iter().any(|e| pat_names_variant(e, name, inside)),
+        syn::Pat::Reference(p) => pat_names_variant(&p.pat, name, inside),
+        syn::Pat::Paren(p) => pat_names_variant(&p.pat, name, inside),
+        syn::Pat::Ident(p) => p
+            .subpat
+            .as_ref()
+            .is_some_and(|(_, sub)| pat_names_variant(sub, name, inside)),
+        _ => false,
+    }
+}
+
+/// True when the arm takes every value: `_` or a plain binding, with no
+/// guard.
+fn is_catch_all(arm: &syn::Arm) -> bool {
+    arm.guard.is_none()
+        && match &arm.pat {
+            syn::Pat::Wild(_) => true,
+            syn::Pat::Ident(p) => p.subpat.is_none(),
+            _ => false,
+        }
+}
+
+/// True when the arm's body builds a variant of the enum `name`.
+fn builds_variant(arm: &syn::Arm, name: &str) -> bool {
+    match &*arm.body {
+        syn::Expr::Path(e) => names_variant(&e.path, name, false),
+        syn::Expr::Call(e) => {
+            matches!(&*e.func, syn::Expr::Path(f) if names_variant(&f.path, name, false))
+        }
+        _ => false,
+    }
+}
+
+/// Finds the `match` expressions that list every variant of the shape
+/// type enum, or of the raw enum, and adds what the new variants need:
+/// a conversion arm per variant where every arm turns a raw value into
+/// a shape type, and otherwise an arm that panics.
+struct Matches<'a> {
+    text: &'a str,
+    lines: Lines,
+    type_name: &'a str,
+    raw_name: &'a str,
+    variants: &'a [Variant],
+    impls: Vec<Option<String>>,
+    edits: Vec<Edit>,
+}
+
+impl Matches<'_> {
+    fn insert_before_close(&mut self, expr: &syn::ExprMatch, arms: String) {
+        let offset = self
+            .lines
+            .offset(self.text, expr.brace_token.span.close().start());
+        let comma = match expr.arms.last() {
+            Some(last) if last.comma.is_none() => ",",
+            _ => "",
+        };
+        self.edits.push(Edit {
+            start: offset,
+            end: offset,
+            text: format!("{comma}\n{arms}"),
+        });
+    }
+}
+
+impl<'ast> Visit<'ast> for Matches<'_> {
+    fn visit_item_impl(&mut self, block: &'ast syn::ItemImpl) {
+        self.impls.push(type_name(&block.self_ty));
+        syn::visit::visit_item_impl(self, block);
+        self.impls.pop();
+    }
+
+    fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        let inside =
+            |name: &str| matches!(self.impls.last(), Some(Some(current)) if current == name);
+        let names = |name: &str| {
+            let inside = inside(name);
+            expr.arms
+                .iter()
+                .any(|arm| pat_names_variant(&arm.pat, name, inside))
+        };
+        if !expr.arms.iter().any(is_catch_all) {
+            if names(self.raw_name)
+                && expr
+                    .arms
+                    .iter()
+                    .all(|arm| builds_variant(arm, self.type_name))
+            {
+                let arms: String = self
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        format!(
+                            "{raw}::{name} => {ty}::{name}(::core::default::Default::default()),\n",
+                            raw = self.raw_name,
+                            ty = self.type_name,
+                            name = v.name
+                        )
+                    })
+                    .collect();
+                self.insert_before_close(expr, arms);
+            } else if names(self.type_name) || names(self.raw_name) {
+                self.insert_before_close(
+                    expr,
+                    "#[allow(unreachable_patterns)]\n_ => panic!(\"kitchen: shape type not handled\"),\n"
+                        .to_string(),
+                );
+            }
+        }
+        syn::visit::visit_expr_match(self, expr);
+    }
+}
+
+/// The edits that add the shape types of `input`: the variants, their
+/// raw values, and the arms of every `match` that lists all of them.
+fn variant_edits(
+    input: &WeaveInput,
+    asts: &BTreeMap<String, syn::File>,
+    edits: &mut BTreeMap<String, Vec<Edit>>,
+    values: &mut BTreeMap<String, u64>,
+    problems: &mut Vec<String>,
+) {
+    let (Some(type_enum), Some(raw_enum)) = (&input.type_enum, &input.raw_enum) else {
+        problems.push("shape types need the shape type enum and the raw enum".to_string());
+        return;
+    };
+    for (target, raw) in [(type_enum, false), (raw_enum, true)] {
+        let (Some(text), Some(ast)) = (input.files.get(&target.file), asts.get(&target.file))
+        else {
+            problems.push(format!("{} doesn't exist", target.file));
+            continue;
+        };
+        let item = match find_enum(ast, target) {
+            Ok(item) => item,
+            Err(problem) => {
+                problems.push(problem);
+                continue;
+            }
+        };
+        let added: Vec<String> = if raw {
+            match get_last_discriminant(item) {
+                Ok(last) => input
+                    .variants
+                    .iter()
+                    .zip(last + 1..)
+                    .map(|(variant, value)| {
+                        values.insert(variant.name.clone(), value);
+                        format!("{} = {value}", variant.name)
+                    })
+                    .collect(),
+                Err(problem) => {
+                    problems.push(format!("{}: {problem}", target.file));
+                    continue;
+                }
+            }
+        } else {
+            input
+                .variants
+                .iter()
+                .map(|variant| format!("{}({})", variant.name, variant.data))
+                .collect()
+        };
+        edits
+            .entry(target.file.clone())
+            .or_default()
+            .extend(variant_edit(text, item, added.into_iter()));
+    }
+    for (file, ast) in asts {
+        let text = &input.files[file];
+        let mut matches = Matches {
+            text,
+            lines: Lines::new(text),
+            type_name: &type_enum.item,
+            raw_name: &raw_enum.item,
+            variants: &input.variants,
+            impls: Vec::new(),
+            edits: Vec::new(),
+        };
+        matches.visit_file(ast);
+        if !matches.edits.is_empty() {
+            edits.entry(file.clone()).or_default().extend(matches.edits);
+        }
+    }
+}
+
 // ---- Opening items to the crate
 
 /// The edit that makes an item with `vis`, whose first token after its
@@ -770,10 +1066,16 @@ pub fn weave(input: &WeaveInput) -> WeaveOutput {
         }
     }
 
+    let mut values = BTreeMap::new();
+    if !input.variants.is_empty() {
+        variant_edits(input, &asts, &mut edits, &mut values, &mut problems);
+    }
+
     if !problems.is_empty() {
         return WeaveOutput {
             files: BTreeMap::new(),
             problems,
+            values: BTreeMap::new(),
         };
     }
     let files = edits
@@ -786,6 +1088,7 @@ pub fn weave(input: &WeaveInput) -> WeaveOutput {
     WeaveOutput {
         files,
         problems: Vec::new(),
+        values,
     }
 }
 

@@ -181,16 +181,20 @@ export function buildAsync(wovenDir, target, mode, { log, onLine, onStart }) {
   });
 }
 
-// True when the build in `builtDir` has the shared constants of core's
-// frontend: experiments may not change them, since the woven frontend
-// reads core's.
-export function hasCoreShared(builtDir) {
-  const core = path.join(repoDir, "frontend/src/app/render_wasm/api/shared.js");
+// True when the build in `builtDir` has the shared constants of the
+// woven frontend in `wovenDir`: core's, with the raw values of the shape
+// types experiments add, which the weave writes. Experiments may not
+// change them otherwise.
+export function hasWovenShared(wovenDir, builtDir) {
+  const woven = path.join(
+    wovenDir,
+    "frontend/src/app/render_wasm/api/shared.js",
+  );
   return (
-    fs.existsSync(core) &&
+    fs.existsSync(woven) &&
     fs
       .readFileSync(path.join(builtDir, files.shared))
-      .equals(fs.readFileSync(core))
+      .equals(fs.readFileSync(woven))
   );
 }
 

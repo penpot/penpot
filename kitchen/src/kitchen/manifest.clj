@@ -108,6 +108,10 @@
                            :with (some-> (:with feed) str)})
                         (get-in data [:wasm :feeds]))
      :opens       (mapv str (get-in data [:wasm :opens]))
+     :shape-types (mapv (fn [shape-type]
+                          {:type (some-> (:type shape-type) str)
+                           :data (some-> (:data shape-type) str)})
+                        (get-in data [:wasm :shape-types]))
      :overrides   (mapv (fn [override]
                           {:target (some-> (:target override) str)
                            :with   (some-> (:with override) str)
@@ -167,11 +171,22 @@
                 (str/starts-with? with (get-namespace-prefix id))))
       (conj (str "feed of " attr ": with must be a function of the experiment, starting with " (get-namespace-prefix id))))))
 
+(defn- get-shape-type-problems
+  [id {:keys [type data]}]
+  (cond-> []
+    (not (and (= (some-> type parse-qualified-name :ns) (str "exp." id))
+              (valid-id? (some-> type parse-qualified-name :name))))
+    (conj (str "shape type " (pr-str type) " must be a keyword of the experiment, like exp." id "/name"))
+
+    (not (and (string? data) (str/starts-with? data (rust/get-version-prefix id))))
+    (conj (str "shape type " type ": data must be a struct of the experiment's Rust, starting with "
+               (rust/get-version-prefix id)))))
+
 (defn get-problems
   "Returns the problems that keep the experiment out of the build, as
   sentences; empty when the manifest is valid. `expected-id` is the id
   the registry gives the experiment."
-  [{:keys [id name description variants requires incompatible-with data entries overrides feeds opens marker renders]} expected-id]
+  [{:keys [id name description variants requires incompatible-with data entries overrides feeds opens shape-types marker renders]} expected-id]
   (let [variant-ids (map :id variants)
         targets     (map :target overrides)]
     (cond-> []
@@ -237,6 +252,9 @@
 
       (valid-id? id)
       (into (mapcat #(get-feed-problems id %)) feeds)
+
+      (valid-id? id)
+      (into (mapcat #(get-shape-type-problems id %)) shape-types)
 
       :always
       (into (comp (remove rust/parse-target)

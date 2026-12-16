@@ -533,3 +533,160 @@ fn an_open_of_an_override_target_adds_nothing() {
     assert!(output.files["text.rs"]
         .contains("versions(0 => crate::exp::warp::top))]\n    pub(crate) fn top("));
 }
+
+// ---- Shape types
+
+const SHAPE_TYPES: &str = "\
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    Rect(Rect),
+    Circle,
+}
+
+impl Type {
+    pub fn corners(&self) -> u8 {
+        match self {
+            Self::Rect(_) => 4,
+            Self::Circle => 0,
+        }
+    }
+
+    pub fn is_rect(&self) -> bool {
+        match self {
+            Type::Rect(_) => true,
+            _ => false,
+        }
+    }
+}
+
+pub fn describe(shape_type: &Type, scale: f32) -> u8 {
+    match (shape_type, scale > 1.0) {
+        (Type::Rect(_), true) => 1,
+        (Type::Rect(_), false) => 2,
+        (crate::shapes::Type::Circle, _) => 3,
+    }
+}
+
+pub fn get_size(value: u8) -> u8 {
+    match value {
+        0 => 1,
+        n => n,
+    }
+}
+";
+
+const RAW: &str = "\
+use crate::shapes::Type;
+
+#[repr(u8)]
+pub enum RawShapeType {
+    Rect = 0,
+    Circle = 1
+}
+
+impl From<RawShapeType> for Type {
+    fn from(value: RawShapeType) -> Self {
+        match value {
+            RawShapeType::Rect => Type::Rect(Rect::default()),
+            RawShapeType::Circle => Type::Circle,
+        }
+    }
+}
+
+pub fn name(value: RawShapeType) -> &'static str {
+    match value {
+        RawShapeType::Rect => \"rect\",
+        RawShapeType::Circle => \"circle\",
+    }
+}
+";
+
+fn weave_star() -> WeaveOutput {
+    weave(&WeaveInput {
+        files: files(&[("shapes.rs", SHAPE_TYPES), ("wasm/shapes/mod.rs", RAW)]),
+        variants: vec![Variant {
+            name: "ExpStarStar".to_string(),
+            data: "crate::exp::star::Star".to_string(),
+        }],
+        type_enum: Some(target("shapes.rs", "Type")),
+        raw_enum: Some(target("wasm/shapes/mod.rs", "RawShapeType")),
+        ..WeaveInput::default()
+    })
+}
+
+#[test]
+fn a_shape_type_adds_a_variant_with_its_data() {
+    let output = weave_star();
+    assert_eq!(output.problems, Vec::<String>::new());
+    assert!(output.files["shapes.rs"]
+        .contains("    Circle,\n    ExpStarStar(crate::exp::star::Star),\n}"));
+}
+
+#[test]
+fn a_shape_type_adds_a_raw_value_after_core_ones() {
+    let output = weave_star();
+    assert!(output.files["wasm/shapes/mod.rs"].contains("    Circle = 1,\n    ExpStarStar = 2,\n}"));
+}
+
+#[test]
+fn a_shape_type_reports_its_raw_value() {
+    let output = weave_star();
+    assert_eq!(
+        output.values,
+        BTreeMap::from([("ExpStarStar".to_string(), 2)])
+    );
+}
+
+#[test]
+fn a_shape_type_converts_from_its_raw_value() {
+    let output = weave_star();
+    assert!(output.files["wasm/shapes/mod.rs"].contains(
+        "RawShapeType::ExpStarStar => Type::ExpStarStar(::core::default::Default::default()),"
+    ));
+}
+
+#[test]
+fn matches_that_list_every_variant_get_an_arm_that_panics() {
+    let output = weave_star();
+    let shapes = &output.files["shapes.rs"];
+    let raw = &output.files["wasm/shapes/mod.rs"];
+    let arm = "_ => panic!(\"kitchen: shape type not handled\"),";
+    // `corners`, with `Self::`, and `describe`, on a tuple
+    assert_eq!(shapes.matches(arm).count(), 2);
+    // `name`, which doesn't build a shape type
+    assert_eq!(raw.matches(arm).count(), 1);
+}
+
+#[test]
+fn matches_with_a_catch_all_or_on_other_values_stay() {
+    let output = weave_star();
+    let shapes = &output.files["shapes.rs"];
+    assert!(
+        shapes.contains("            Type::Rect(_) => true,\n            _ => false,\n        }")
+    );
+    assert!(shapes.contains("        0 => 1,\n        n => n,\n    }"));
+}
+
+#[test]
+fn woven_shape_types_still_parse() {
+    let output = weave_star();
+    for (file, text) in &output.files {
+        assert!(syn::parse_file(text).is_ok(), "{file} doesn't parse");
+    }
+}
+
+#[test]
+fn shape_types_without_the_enums_are_a_problem() {
+    let output = weave(&WeaveInput {
+        files: files(&[("shapes.rs", SHAPE_TYPES)]),
+        variants: vec![Variant {
+            name: "ExpStarStar".to_string(),
+            data: "Star".to_string(),
+        }],
+        type_enum: Some(target("shapes.rs", "Type")),
+        raw_enum: Some(target("wasm/shapes/mod.rs", "RawShapeType")),
+        ..WeaveInput::default()
+    });
+    assert_eq!(output.problems, vec!["wasm/shapes/mod.rs doesn't exist"]);
+    assert!(output.files.is_empty());
+}

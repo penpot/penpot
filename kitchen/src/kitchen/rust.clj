@@ -102,6 +102,52 @@
                                {:problem (get lookup "problem")})])))
             targets))))
 
+(def type-enum
+  "The renderer's shape type enum, which gets a variant per shape type
+  experiments add."
+  {"file" "shapes.rs" "item" "Type"})
+
+(def raw-enum
+  "The enum the frontend sends a shape's type with, which gets a value
+  per shape type experiments add."
+  {"file" "wasm/shapes/mod.rs" "item" "RawShapeType"})
+
+(defn- capitalize
+  [part]
+  (str (str/upper-case (subs part 0 1)) (subs part 1)))
+
+(defn get-variant-name
+  "The variant of the renderer's shape type enum for the experiment
+  shape type `type`: `exp.star/star` is `ExpStarStar`."
+  [type]
+  (let [[ns-name type-name] (str/split type #"/")]
+    (->> (concat (str/split ns-name #"[.-]") (str/split type-name #"-"))
+         (map capitalize)
+         (apply str))))
+
+(defn get-shared-key
+  "The key the renderer's generated JavaScript gives the variant `name`:
+  `ExpStarStar` is `exp-star-star`."
+  [name]
+  (-> name
+      (str/replace #"([a-z0-9])([A-Z])" "$1-$2")
+      (str/lower-case)))
+
+(defn add-shared-values
+  "Returns the text of the renderer's generated `shared.js` with the raw
+  shape type `values` (key to number) added to `RawShapeType`. Throws
+  when the text has no `RawShapeType`."
+  [text values]
+  (let [pattern #"(?s)(export const RawShapeType = \{.*?)(\n\};)"]
+    (when-not (re-find pattern text)
+      (throw (ex-info "shared.js has no RawShapeType" {})))
+    (str/replace-first text pattern
+                       (fn [[_ body close]]
+                         (str body
+                              (apply str (map (fn [[key value]] (str "\n  \"" key "\": " value ","))
+                                              (sort-by val values)))
+                              close)))))
+
 (defn weave
   "Weaves `overrides` (`{:target :versions}`, with versions as
   `{:index :path}` in registry order) into `sources`, and the `kitchen`
@@ -109,25 +155,33 @@
   the items of `opens` (targets) to the crate. Returns
   `{:files :problems}`, with the changed files by path under
   `render-wasm/src`."
-  [sources overrides extensions opens]
-  (let [result (run-helper "weave"
-                           {"files" sources
-                            "overrides" (mapv (fn [{:keys [target versions]}]
-                                                (let [{:keys [file item]} (parse-target target)]
-                                                  {"target" {"file" file "item" item}
-                                                   "versions" (mapv (fn [{:keys [index path]}]
-                                                                      {"index" index "path" path})
-                                                                    versions)}))
-                                              overrides)
-                            "extensions" (mapv (fn [{:keys [file name]}]
-                                                 {"file" file "name" name})
-                                               extensions)
-                            "opens" (mapv (fn [open]
-                                            (let [{:keys [file item]} (parse-target open)]
-                                              {"file" file "item" item}))
-                                          opens)})]
-    {:files    (into (sorted-map) (get result "files"))
-     :problems (vec (get result "problems"))}))
+  ([sources overrides extensions opens]
+   (weave sources overrides extensions opens []))
+  ([sources overrides extensions opens variants]
+   (let [result (run-helper "weave"
+                            {"files" sources
+                             "variants" (mapv (fn [{:keys [name data]}]
+                                                {"name" name "data" data})
+                                              variants)
+                             "type_enum" type-enum
+                             "raw_enum" raw-enum
+                             "overrides" (mapv (fn [{:keys [target versions]}]
+                                                 (let [{:keys [file item]} (parse-target target)]
+                                                   {"target" {"file" file "item" item}
+                                                    "versions" (mapv (fn [{:keys [index path]}]
+                                                                       {"index" index "path" path})
+                                                                     versions)}))
+                                               overrides)
+                             "extensions" (mapv (fn [{:keys [file name]}]
+                                                  {"file" file "name" name})
+                                                extensions)
+                             "opens" (mapv (fn [open]
+                                             (let [{:keys [file item]} (parse-target open)]
+                                               {"file" file "item" item}))
+                                           opens)})]
+     {:files    (into (sorted-map) (get result "files"))
+      :problems (vec (get result "problems"))
+      :values   (into (sorted-map) (get result "values"))})))
 
 ;; ---- Checks on an experiment's own Rust
 

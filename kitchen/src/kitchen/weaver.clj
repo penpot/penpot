@@ -430,10 +430,18 @@
        (mapv (fn [[target versions]]
                {:target target :versions versions}))))
 
+(def ^:private shared-path
+  "The constants the renderer's build generates for the frontend, which
+  core's sources hold. They gain the raw values of the shape types
+  experiments add."
+  "frontend/src/app/render_wasm/api/shared.js")
+
 (defn- get-rust-woven
   "Returns the renderer's files the weave writes: the index of each
   installed experiment always, and when an experiment brings Rust, its
-  modules, the overridden files and the `kitchen` field."
+  modules, the overridden files, the `kitchen` field, and the shape
+  types experiments add, in the renderer and in the constants it shares
+  with the frontend."
   [core-files included]
   (let [ids       (mapv :id included)
         index-of  (zipmap ids (range))
@@ -448,11 +456,21 @@
                                       {})))
             sources (get-rust-sources core-files)
             opens   (into [] (comp (mapcat (comp :opens :manifest)) (distinct)) with-rust)
-            {:keys [files problems]}
-            (rust/weave sources (get-rust-overrides with-rust index-of) extended-structs opens)]
+            variants (into []
+                           (comp (mapcat (comp :shape-types :manifest))
+                                 (map (fn [{:keys [type data]}]
+                                        {:name (rust/get-variant-name type) :data data})))
+                           with-rust)
+            {:keys [files problems values]}
+            (rust/weave sources (get-rust-overrides with-rust index-of) extended-structs opens variants)]
         (when (seq problems)
           (throw (ex-info (str "the Rust weave failed: " (str/join "; " problems)) {})))
         (-> installed
+            (cond-> (and (seq values) (contains? core-files shared-path))
+              (assoc shared-path
+                     (-> (to-text (get core-files shared-path))
+                         (rust/add-shared-values (update-keys values rust/get-shared-key))
+                         (to-bytes))))
             (into (map (fn [[path text]] [(str rust/src-root path) (to-bytes text)])) files)
             (assoc main-path (-> (or (get files "main.rs") (get sources "main.rs"))
                                  (declare-exp-module)

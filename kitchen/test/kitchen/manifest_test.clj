@@ -23,6 +23,7 @@
    :entries {:viewer "exp.viewer-board-link.viewer"}
    :feeds []
    :opens []
+   :shape-types []
    :overrides [{:target "app.main.ui.viewer.header/header-options"
                 :with "exp.viewer-board-link.viewer/header-options"
                 :hash (apply str (repeat 64 "a"))}]})
@@ -143,6 +144,28 @@
 
 (t/deftest an-attribute-has-one-feed
   (t/is (problems-mention? (assoc valid :feeds [feed feed]) "only one feed")))
+
+(t/deftest parse-reads-the-wasm-shape-types
+  (t/is (= [{:type "exp.star/star" :data "crate::exp::star::Star"}]
+           (:shape-types (manifest/parse (str "id: star\n"
+                                              "wasm:\n"
+                                              "  shape-types:\n"
+                                              "    - type: exp.star/star\n"
+                                              "      data: crate::exp::star::Star\n"))))))
+
+(def ^:private shape-type
+  {:type "exp.viewer-board-link/sticker" :data "crate::exp::viewer_board_link::Sticker"})
+
+(t/deftest a-shape-type-of-the-experiment-is-valid
+  (t/is (empty? (manifest/get-problems (assoc valid :shape-types [shape-type]) "viewer-board-link"))))
+
+(t/deftest a-shape-type-belongs-to-the-experiment
+  (t/is (problems-mention? (assoc valid :shape-types [(assoc shape-type :type "exp.other/sticker")])
+                           "must be a keyword of the experiment")))
+
+(t/deftest a-shape-type-holds-a-struct-of-the-experiment
+  (t/is (problems-mention? (assoc valid :shape-types [(assoc shape-type :data "crate::shapes::Rect")])
+                           "data must be a struct of the experiment's Rust")))
 
 (t/deftest a-form-is-overridden-once
   (t/is (problems-mention? (update valid :overrides conj (first (:overrides valid)))

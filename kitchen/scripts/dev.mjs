@@ -202,7 +202,7 @@ async function buildRenderer() {
   if (stopping) return;
   if (!builtDir) {
     log("renderer", "build failed: the app keeps the renderer it had");
-  } else if (!renderer.hasCoreShared(builtDir)) {
+  } else if (!renderer.hasWovenShared(wovenDir, builtDir)) {
     log(
       "renderer",
       "the woven renderer changes the constants it shares with the frontend: experiments may not",

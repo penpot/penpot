@@ -138,13 +138,15 @@
   (let [entries     (get-entries options)
         ;; The woven tree links these folders or builds into them, so
         ;; core's content there, a link included, never comes along.
+        ;; The renderer's outputs in core's sources join them, so the
+        ;; weave can add to them.
         core-files  (-> (source/get-files core core-commit weaver/core-paths)
-                        (source/remove-folders (conj linked-folders public-folder)))
+                        (source/remove-folders (conj linked-folders public-folder))
+                        (merge (get-render-wasm-outputs core)))
         experiments (mapv #(read-experiment (io/file cache) pinned-only %) entries)
         result      (weaver/weave core-files experiments {:hashes hashes})
         counts      (tree/sync-tree out
                                     (merge (:files result)
-                                           (get-render-wasm-outputs core)
                                            (get-links core out own-public))
                                     #(.canExecute (io/file core %)))]
     (print-report result counts)))

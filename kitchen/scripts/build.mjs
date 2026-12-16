@@ -173,7 +173,7 @@ function buildWovenRenderer(target) {
     log(`failed: the woven renderer for ${target}`);
     process.exit(1);
   }
-  if (!renderer.hasCoreShared(builtDir)) {
+  if (!renderer.hasWovenShared(outDir, builtDir)) {
     log(
       "the woven renderer changes the constants it shares with the frontend: experiments may not",
     );
