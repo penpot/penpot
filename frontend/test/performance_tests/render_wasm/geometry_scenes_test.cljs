@@ -6,6 +6,9 @@
 
 (ns performance-tests.render-wasm.geometry-scenes-test
   (:require
+   ["node:child_process" :as child-process]
+   ["node:crypto" :as crypto]
+   ["node:path" :as node-path]
    [app.common.data :as d]
    [app.common.geom.rect :as grc]
    [app.common.types.path :as path]
@@ -20,8 +23,7 @@
    [benches.render-wasm.snapshot :as snapshot]
    [cljs.test :as t :include-macros true]
    [clojure.string :as str]
-   [performance-tests.render-wasm.test-helpers :as helpers]
-   [shadow.resource :as resource]))
+   [performance-tests.render-wasm.test-helpers :as helpers]))
 
 (t/deftest curved-paths-use-canonical-content-and-stable-order
   (let [params   {:count 12 :width 1920 :height 1080 :seed 42}
@@ -91,8 +93,7 @@
         {:keys [x1 y1 x2 y2]} (:selrect board)
         swatches     (get-swatches instance)
         ids          (mapv :id swatches)
-        fixture-ids  (str/split-lines
-                      (resource/inline "benches/render_wasm/fixtures/large_board_rectangle_ids.txt"))]
+        capture      (str (str/join "\n" ids) "\n")]
     (t/testing "The swatches fit inside the board"
       (t/is (= 5000 (count swatches)))
       (t/is (every? (fn [{:keys [selrect]}]
@@ -100,11 +101,37 @@
                            (<= y1 (:y1 selrect) (:y2 selrect) y2)))
                     swatches)))
     (t/testing "The swatches replay the fixture in upload order across seeds"
-      (t/is (= fixture-ids (mapv str ids)))
+      (t/is (= "190069237624276664fac4b6942af2e44107f52cf127be08aa7a728c7d95c47f"
+               (crypto/hash "sha256" capture)))
       (t/is (every? #(and (uuid/user-provided? %)
                           (= \8 (nth (str %) 14)))
                     ids))
       (t/is (= ids (mapv :id (get-swatches (build {:seed 43}))))))))
+
+(t/deftest large-board-uuid-generator-contract
+  (let [script (str "const epoch = Date.UTC(2025, 0, 1);\n"
+                    "let now = epoch, byte = 255;\n"
+                    "Date.now = () => now;\n"
+                    "crypto.getRandomValues = buffer => buffer.fill(byte);\n"
+                    "const {next} = await import('./uuid.js');\n"
+                    "for (const [ms, value] of [[0, 255], [0, 17], [0, 33], [1, 42], [1, 67]]) {\n"
+                    "  now = epoch + ms;\n"
+                    "  byte = value;\n"
+                    "  console.log(String(next()));\n"
+                    "}")
+        output (child-process/execFileSync
+                (.-execPath js/process)
+                #js ["--input-type=module" "-e" script]
+                #js {:cwd (node-path/dirname (aget js/process.argv 1))
+                     :encoding "utf8"
+                     :timeout 5000})]
+    (t/is (= ["ffffffff-ffff-80ff-8005-830e78003fff"
+              "ffffffff-ffff-80ff-8005-830e78000000"
+              "ffffffff-ffff-80ff-8005-830e78000001"
+              "ffffffff-ffff-80ff-8005-830e78006a2a"
+              "ffffffff-ffff-80ff-8005-830e78006a2b"]
+             (str/split-lines output))
+          "Review the large-board UUID capture when uuid/next changes.")))
 
 (defn- build-case
   [id]

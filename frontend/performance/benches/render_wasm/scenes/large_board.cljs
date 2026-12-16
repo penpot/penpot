@@ -12,9 +12,7 @@
    [benches.render-wasm.runtime.modifiers :as mod]
    [benches.render-wasm.runtime.render :as render]
    [benches.render-wasm.runtime.scene :as scene]
-   [benches.render-wasm.snapshot :as snapshot]
-   [clojure.string :as str]
-   [shadow.resource :as resource]))
+   [benches.render-wasm.snapshot :as snapshot]))
 
 (def ^:private panel-cols 5)
 (def ^:private panel-rows 4)
@@ -36,16 +34,39 @@
    [{:fill-color "#b14d65"}]
    [{:fill-color "#a16624"}]])
 
+(def ^:private swatch-id-runs
+  [[#uuid "6df91856-520c-80cd-8009-172aa111739c" 4]
+   [#uuid "6df91856-520c-80cd-8009-172aa111a7f2" 415]
+   [#uuid "6df91856-520c-80cd-8009-172aa111c3a7" 305]
+   [#uuid "6df91856-520c-80cd-8009-172aa1120227" 278]
+   [#uuid "6df91856-520c-80cd-8009-172aa11249a9" 277]
+   [#uuid "6df91856-520c-80cd-8009-172aa112ab7b" 447]
+   [#uuid "6df91856-520c-80cd-8009-172aa112ef39" 413]
+   [#uuid "6df91856-520c-80cd-8009-172aa1133763" 386]
+   [#uuid "6df91856-520c-80cd-8009-172aa113730d" 31]
+   [#uuid "6df91856-520c-80cd-8009-172aa1138255" 294]
+   [#uuid "6df91856-520c-80cd-8009-172aa113ec3f" 537]
+   [#uuid "6df91856-520c-80cd-8009-172aa1142d79" 589]
+   [#uuid "6df91856-520c-80cd-8009-172aa11461ee" 457]
+   [#uuid "6df91856-520c-80cd-8009-172aa1149c59" 459]
+   [#uuid "6df91856-520c-80cd-8009-172aa114df6f" 108]])
+
+(defn- expand-id-run
+  [[start length]]
+  (let [high (uuid/get-word-high start)
+        low  (uuid/get-word-low start)]
+    (map #(uuid/custom high (+ low (js/BigInt %))) (range length))))
+
 (def ^:private swatch-ids
   (delay
-    (let [lines    (str/split-lines (resource/inline "../fixtures/large_board_rectangle_ids.txt"))
+    (let [ids      (into [] (mapcat expand-id-run) swatch-id-runs)
           expected (* panel-cols panel-rows swatches-per-panel)]
-      (when-not (= expected (count lines))
+      (when-not (= expected (count ids))
         (throw (ex-info "Unexpected number of large-board rectangle IDs"
                         {:type ::invalid-fixture
                          :expected expected
-                         :actual (count lines)})))
-      (mapv uuid/parse lines))))
+                         :actual (count ids)})))
+      ids)))
 
 (defn- add-panel
   [ids col row]
