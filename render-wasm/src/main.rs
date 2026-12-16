@@ -770,6 +770,7 @@ pub extern "C" fn get_shape_extrect(a: u32, b: u32, c: u32, d: u32) -> Result<*m
     let id = uuid_from_u32_quartet(a, b, c, d);
 
     with_state!(state, {
+        state.shapes.lay_out_texts(&id);
         let Some(shape) = state.shapes.get(&id) else {
             return Err(Error::CriticalError("Shape not found".to_string()));
         };
@@ -828,6 +829,7 @@ pub extern "C" fn export_target(a: u32, b: u32, c: u32, d: u32, scale: f32, form
     };
 
     with_state!(state, {
+        state.shapes.lay_out_texts(&id);
         let Some(shape) = state.shapes.get(&id) else {
             return 1;
         };
