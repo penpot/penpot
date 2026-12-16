@@ -212,8 +212,40 @@
       :else
       (serve-object-measured cfg "by-id" obj))))
 
+(def ^:private sql:share-link-library
+  "Whether the live file of the share link uses the file as a live
+  library, directly or through a library of a library, as the view mode
+  loads them."
+  "WITH RECURSIVE libs AS (
+     SELECT flr.library_file_id AS id
+       FROM share_link AS sl
+       JOIN file AS f ON (f.id = sl.file_id AND f.deleted_at IS NULL)
+       JOIN file_library_rel AS flr ON (flr.file_id = sl.file_id)
+       JOIN file AS l ON (l.id = flr.library_file_id AND l.deleted_at IS NULL)
+      WHERE sl.id = ?::uuid
+
+     UNION
+
+     SELECT flr.library_file_id
+       FROM file_library_rel AS flr
+       JOIN libs ON (flr.file_id = libs.id)
+       JOIN file AS l ON (l.id = flr.library_file_id AND l.deleted_at IS NULL)
+   )
+   SELECT EXISTS (SELECT 1 FROM libs WHERE id = ?::uuid) AS library")
+
+(defn- share-link-library?
+  "True when the share link `share-id` shows the file `file-id` as a
+  library of its file. The view mode draws the components of those
+  libraries, so it needs their media."
+  [pool share-id file-id]
+  (-> (db/exec-one! pool [sql:share-link-library share-id file-id])
+      (:library)
+      (true?)))
+
 (defn- generic-handler
-  "A generic handler helper/common code for file-media based handlers."
+  "A generic handler helper/common code for file-media based handlers.
+  A share link reads the media of its file and of its file's libraries
+  (see `share-link-library?`)."
   [{:keys [::sto/storage] :as cfg} request route kf]
   (let [pool       (::db/pool storage)
         id         (get-id request)
@@ -227,7 +259,8 @@
                            (::actoken/profile-id request))
             share-id   (get-share-id request)
             perms      (perms/get-file-read-permissions pool profile-id file-id share-id)]
-        (if-not (:can-read perms)
+        (if-not (or (:can-read perms)
+                    (and (some? share-id) (share-link-library? pool share-id file-id)))
           ;; The response stays 404 to avoid leaking existence, but the
           ;; metric records the internal 403 outcome.
           (do

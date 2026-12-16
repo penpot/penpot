@@ -1246,3 +1246,61 @@
     404  "not-found"
     429  "error"
     500  "error"))
+
+;; ----------------------------------------------------------------
+;; Tests: file-objects-handler — share links and library media
+;; ----------------------------------------------------------------
+
+(defn- setup-library-media
+  "Creates three files of one owner: `file`, `library` (a library of
+  `file`) and `nested` (a library of `library`), and returns them with
+  the handler's config and the owner."
+  []
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        owner   (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id owner)
+                                       :team-id (:default-team-id owner)})
+        create  (fn [index shared]
+                  (th/create-file* index {:profile-id (:id owner)
+                                          :project-id (:id project)
+                                          :is-shared shared}))
+        file    (create 1 false)
+        library (create 2 true)
+        nested  (create 3 true)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/link-file-to-library* {:file-id (:id library) :library-id (:id nested)})
+    {:storage storage :cfg (make-handler-cfg storage) :owner owner
+     :file file :library library :nested nested}))
+
+(defn- request-media
+  "Shares `shared` and requests, with that share link, a new media
+  object of `target`. Returns the response status."
+  [{:keys [storage cfg owner]} shared target]
+  (let [media (th/create-file-media-object* {:file-id (:id target)
+                                             :media-id (:id (create-storage-object! storage "file-media-object" "media"))})
+        slink (:result (th/command! {::th/type :create-share-link
+                                     ::rpc/profile-id (:id owner)
+                                     :file-id (:id shared)
+                                     :pages #{}
+                                     :who-comment "team"
+                                     :who-inspect "all"}))]
+    (::yres/status (assets/file-objects-handler cfg {:path-params {:id (str (:id media))}
+                                                     :query-params {:share-id (str (:id slink))}}))))
+
+(t/deftest share-link-reads-the-media-of-its-files-libraries
+  (let [{:keys [file library] :as setup} (setup-library-media)]
+    (t/is (= 204 (request-media setup file library)))))
+
+(t/deftest share-link-reads-the-media-of-a-library-of-a-library
+  (let [{:keys [file nested] :as setup} (setup-library-media)]
+    (t/is (= 204 (request-media setup file nested)))))
+
+(t/deftest share-link-doesnt-read-the-media-of-a-deleted-library
+  (let [{:keys [file library] :as setup} (setup-library-media)]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (t/is (= 404 (request-media setup file library)))))
+
+(t/deftest share-link-doesnt-read-the-media-of-the-files-using-its-file
+  (let [{:keys [file library] :as setup} (setup-library-media)]
+    (t/is (= 404 (request-media setup library file)))))
