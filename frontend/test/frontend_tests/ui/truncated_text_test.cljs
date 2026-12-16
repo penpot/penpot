@@ -26,12 +26,13 @@
   (t/is (false? (tt/truncated? #js {:scrollWidth 200 :clientWidth 200})))
   (t/is (false? (tt/truncated? #js {:scrollWidth 120 :clientWidth 200}))))
 
-(defn- ^:async with-mounted-text
-  "Mounts `truncated-text*` with `long-name` in a jsdom document whose
-  elements report `widths` (an atom of `{:scroll n :client n}`), and
-  calls `test-fn` with the container and a function that fires the
-  resize observers, as the browser does when a box changes size."
-  [widths test-fn]
+(defn- ^:async with-mounted-text-props
+  "Mounts `truncated-text*` with `long-name` and the `extra` props in a
+  jsdom document whose elements report `widths` (an atom of
+  `{:scroll n :client n}`), and calls `test-fn` with the container and
+  a function that fires the resize observers, as the browser does when
+  a box changes size."
+  [widths extra test-fn]
   (let [dom          (JSDOM. "<!doctype html><html><body><div id='root'></div></body></html>")
         window       (.-window dom)
         document     (.-document window)
@@ -73,7 +74,9 @@
            (try
              (await (react/act
                      #(.render root (mf/element tt/truncated-text*
-                                                #js {:text long-name :as "div"}))))
+                                                (js/Object.assign
+                                                 #js {:text long-name :as "div"}
+                                                 extra)))))
              (await (test-fn container (fn [] (react/act resize))))
              (finally
                (await (react/act #(.unmount root))))))))
@@ -83,6 +86,11 @@
         (set! (.-document js/globalThis) old-document)
         (set! (.-ResizeObserver js/globalThis) old-observer)
         (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) old-act)))))
+
+(defn- ^:async with-mounted-text
+  "As `with-mounted-text-props`, with no extra props."
+  [widths test-fn]
+  (await (with-mounted-text-props widths #js {} test-fn)))
 
 (defn- tooltip-trigger
   "The element the tooltip listens on: it carries the full text as its
@@ -128,3 +136,13 @@
          (reset! widths {:scroll 320 :client 400})
          (await (resize))
          (t/is (nil? (tooltip-trigger container))))))))
+
+(t/deftest ^:async other-props-go-to-the-text-element
+  ;; Callers find the text by its test id, with or without the tooltip.
+  (doseq [widths [{:scroll 200 :client 200} {:scroll 320 :client 200}]]
+    (await
+     (with-mounted-text-props (atom widths) #js {"data-testid" "page-name"}
+       (fn [container _]
+         (let [node (.querySelector container "[data-testid=\"page-name\"]")]
+           (t/is (some? node))
+           (t/is (= long-name (some-> node .-textContent)))))))))
