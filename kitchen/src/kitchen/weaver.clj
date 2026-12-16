@@ -13,6 +13,7 @@
   An experiment that fails a check is left out and reported; the
   others are woven as if it were not in the registry."
   (:require
+   [clj-yaml.core :as yaml]
    [clojure.string :as str]
    [kitchen.codegen :as codegen]
    [kitchen.conformance :as conformance]
@@ -181,6 +182,56 @@
     (if (seq fragments)
       {codegen/plugin-types-path (to-bytes (codegen/generate-plugin-types fragments))}
       {})))
+
+;; ---- MCP tools
+
+(def mcp-tools-path
+  "The folder of the woven tree that holds the experiments' MCP tools,
+  for the MCP server's `PENPOT_MCP_EXTRA_TOOLS_DIR`."
+  "mcp/extra-tools")
+
+(defn- get-mcp-tools
+  "Returns the `[path name]` of the experiment's MCP tools: the `.yaml`
+  files directly in its `mcp.tools` folder, in path order, with the
+  `name` each gives, nil when it can't be read."
+  [{:keys [mcp-tools]} files]
+  (when mcp-tools
+    (let [folder (str (str/replace mcp-tools #"/$" "") "/")]
+      (->> (keys files)
+           (filter #(and (str/starts-with? % folder)
+                         (not (str/includes? (subs % (count folder)) "/"))
+                         (str/ends-with? % ".yaml")))
+           (sort)
+           (mapv (fn [path]
+                   [path (try
+                           (let [name (:name (yaml/parse-string (to-text (get files path))))]
+                             (when (string? name) name))
+                           (catch Exception _ nil))]))))))
+
+(defn- get-mcp-problems
+  "Each MCP tool must give a name that starts with the experiment's id,
+  once."
+  [id {:keys [mcp-tools] :as manifest} files]
+  (when mcp-tools
+    (let [tools  (get-mcp-tools manifest files)
+          prefix (str id "-")]
+      (if (empty? tools)
+        [(str "mcp.tools: " mcp-tools " holds no .yaml file")]
+        (concat
+         (for [[path name] tools
+               :when (not (and name (str/starts-with? name prefix)))]
+           (str path " must give a name that starts with " prefix))
+         (for [[name n] (frequencies (keep second tools))
+               :when (> n 1)]
+           (str "the MCP tool " name " is defined twice")))))))
+
+(defn- get-mcp-files
+  "Returns the MCP tools of `included`, each at `<mcp-tools-path>/<name>.yaml`."
+  [included]
+  (into {}
+        (for [{:keys [manifest files]} included
+              [path name] (get-mcp-tools manifest files)]
+          [(str mcp-tools-path "/" name ".yaml") (get files path)])))
 
 ;; ---- Migrations
 
@@ -494,6 +545,7 @@
                                           (get-entry-problems parsed files)
                                           (get-backend-entry-problems id parsed files)
                                           (get-plugin-problems parsed files)
+                                          (get-mcp-problems id parsed files)
                                           (get-migration-problems id parsed files)
                                           (get-data-problems id parsed files)
                                           (get-data-contribution-problems parsed files)
@@ -771,7 +823,8 @@
                                             (into [] (keep :manifest) excluded)
                                             (get-migrations included))
                              (get-rust-woven core-files included)
-                             (get-plugin-types included)))]
+                             (get-plugin-types included)
+                             (get-mcp-files included)))]
     {:files    (merge woven
                       (get-opened woven included)
                       (get-fed woven included)

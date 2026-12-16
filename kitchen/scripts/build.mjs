@@ -248,6 +248,13 @@ copyIfPresent(
 
 log(`bundle ${versionTag} in ${path.relative(repoDir, distDir)}`);
 
+const mcpToolsDir = path.join(outDir, "mcp/extra-tools");
+if (fs.existsSync(mcpToolsDir)) {
+  log(
+    `MCP tools of the experiments in ${path.relative(repoDir, mcpToolsDir)}: point the MCP server's PENPOT_MCP_EXTRA_TOOLS_DIR to it`,
+  );
+}
+
 // ---- Backend, as backend/scripts/build makes its jar
 
 if (options.backend) {

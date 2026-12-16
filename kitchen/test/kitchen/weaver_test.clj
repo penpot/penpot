@@ -770,6 +770,48 @@
     (t/is (some #(str/includes? % "plugin.types: plugin/notes.d.ts is missing")
                 (problems-of (weaver/weave h/core-files [untyped]) "notes")))))
 
+;; ---- MCP tools
+
+(defn- with-mcp-tools
+  "An experiment `notes` with the MCP tools `tools`, file name to text."
+  [tools]
+  {:id "notes"
+   :files (h/text-files
+           (into {"experiment.yaml"
+                  (str "id: notes\nname: Notes\ndescription: Notes.\n"
+                       "variants:\n  - id: default\n    name: Default\n"
+                       "mcp:\n  tools: mcp/tools\n")}
+                 (map (fn [[file-name text]] [(str "mcp/tools/" file-name) text]))
+                 tools))})
+
+(def ^:private list-tool
+  "name: notes-list\ndescription: Lists notes.\ncode: return [];\n")
+
+(t/deftest weave-puts-the-mcp-tools-in-their-folder
+  (let [result (weaver/weave h/core-files [(with-mcp-tools {"list.yaml" list-tool})])]
+    (t/is (= ["notes"] (:included result)))
+    (t/is (= list-tool (text-of result "mcp/extra-tools/notes-list.yaml")))
+    (t/is (nil? (get-in result [:files "mcp/tools/list.yaml"])))))
+
+(t/deftest mcp-tool-names-start-with-the-experiment-id
+  (let [result (weaver/weave h/core-files [(with-mcp-tools {"list.yaml" (str/replace list-tool "notes-list" "list")
+                                                            "bad.yaml" "name: [\n"})])]
+    (t/is (= [] (:included result)))
+    (t/is (some #(str/includes? % "mcp/tools/list.yaml must give a name that starts with notes-")
+                (problems-of result "notes")))
+    (t/is (some #(str/includes? % "mcp/tools/bad.yaml must give a name")
+                (problems-of result "notes")))))
+
+(t/deftest an-mcp-tool-is-defined-once
+  (let [result (weaver/weave h/core-files [(with-mcp-tools {"a.yaml" list-tool "b.yaml" list-tool})])]
+    (t/is (some #(str/includes? % "the MCP tool notes-list is defined twice")
+                (problems-of result "notes")))))
+
+(t/deftest an-mcp-tools-folder-holds-tools
+  (let [result (weaver/weave h/core-files [(with-mcp-tools {})])]
+    (t/is (some #(str/includes? % "mcp.tools: mcp/tools holds no .yaml file")
+                (problems-of result "notes")))))
+
 ;; ---- Migrations
 
 (defn- with-migrations
