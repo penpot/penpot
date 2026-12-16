@@ -25,11 +25,17 @@
                                        :schema ...}}
        :change-types {:exp.notes/add-note {:schema [:map ...]
                                            :process (fn [data change] ...)}}
-       :shape-types  {:exp.notes/sticker {:schema [:map ...]}}}
+       :shape-types  {:exp.notes/sticker {:schema [:map ...]
+                                          :editable-attrs #{:x :y ...}
+                                          :read-mode {:measure :shape ...}}}}
 
   A shape type has box geometry, as a rect: x, y, width, height and a
   transform. Its schema holds its own attributes; Kitchen merges it with
-  the attributes every shape of that geometry has.
+  the attributes every shape of that geometry has. Its other keys are
+  its rows in core's tables by type: `:editable-attrs` (what the
+  sidebar edits and whether it rotates) and `:read-mode` (how a
+  multiple selection reads each group of attributes). A row is a value,
+  or a function that receives core's table and returns it.
 
   A shape attribute with `:geometry true` holds coordinates that follow
   the shape: modifiers keep its transformed value, and a shape turned
@@ -199,6 +205,18 @@
   ([core contributions]
    (into core
          (map (fn [[type {:keys [schema]}]] [type schema]))
+         (get-shape-types contributions))))
+
+(defn extend-type-table
+  "Returns core's table by shape type `core` with the row `key` of each
+  shape type experiments add that gives one."
+  ([core key] (extend-type-table core key (get-contributions)))
+  ([core key contributions]
+   (into core
+         (keep (fn [[type entry]]
+                 (when (contains? entry key)
+                   (let [row (get entry key)]
+                     [type (if (fn? row) (row core) row)]))))
          (get-shape-types contributions))))
 
 (defn extend-shape-schema

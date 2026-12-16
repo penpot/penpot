@@ -52,6 +52,14 @@
                   {:name "schema:shape-attrs"
                    :extend "app.common.kitchen.open/extend-shape-schema % [ctsl/schema:layout-child-attrs schema:shape-generic-attrs schema:shape-geom-attrs schema:shape-base-attrs]"}]}
 
+   "common/src/app/common/types/shape/attrs.cljc"
+   {:definitions [{:name "editable-attrs"
+                   :extend "app.common.kitchen.open/extend-type-table % :editable-attrs"}]}
+
+   "frontend/src/app/main/ui/workspace/sidebar/options/shapes/multiple.cljs"
+   {:definitions [{:name "type->read-mode"
+                   :extend "app.common.kitchen.open/extend-type-table % :read-mode"}]}
+
    "common/src/app/common/types/text.cljc"
    {:definitions [{:name "root-attrs"
                    :extend "app.common.kitchen.open/extend-text-attrs :root %"}

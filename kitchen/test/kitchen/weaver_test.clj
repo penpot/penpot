@@ -309,6 +309,10 @@
                          "(def ^:private schema:type-attrs\n  (app.common.kitchen.open/extend-type-attrs schema:type-attrs--core))"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/shape.cljc")
                          "(app.common.kitchen.open/extend-shape-schema schema:shape-attrs--core [ctsl/schema:layout-child-attrs"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/shape/attrs.cljc")
+                         "(app.common.kitchen.open/extend-type-table editable-attrs--core :editable-attrs)"))
+    (t/is (str/includes? (text-of result "frontend/src/app/main/ui/workspace/sidebar/options/shapes/multiple.cljs")
+                         "(app.common.kitchen.open/extend-type-table type->read-mode--core :read-mode)"))
     (doseq [[path name] [["common/src/app/common/types/path/shape_to_path.cljc" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/modifiers.cljs" "transform-attrs"]]]

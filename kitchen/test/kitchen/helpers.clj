@@ -140,6 +140,8 @@
     "common/src/app/common/types/component.cljc" "(ns app.common.types.component)\n\n(def sync-attrs\n  {:name :name-group})\n"
     "common/src/app/common/types/path/shape_to_path.cljc" "(ns app.common.types.path.shape-to-path)\n\n(def ^:private dissoc-attrs\n  [:x :y])\n"
     "frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "(ns app.main.data.workspace.path.shapes-to-path)\n\n(def ^:private dissoc-attrs\n  [:x :y])\n"
+    "common/src/app/common/types/shape/attrs.cljc" "(ns app.common.types.shape.attrs)\n\n(def editable-attrs\n  {:rect #{:x}})\n"
+    "frontend/src/app/main/ui/workspace/sidebar/options/shapes/multiple.cljs" "(ns app.main.ui.workspace.sidebar.options.shapes.multiple)\n\n(def type->read-mode\n  {:rect {}})\n"
     "frontend/src/app/main/data/workspace/modifiers.cljs" "(ns app.main.data.workspace.modifiers)\n\n(def ^:private transform-attrs\n  #{:selrect})\n"
     "common/src/app/common/types/shape.cljc" "(ns app.common.types.shape)\n\n(def shape-types\n  #{:rect})\n\n(def ^:private schema:type-attrs\n  {:rect [:map]})\n\n(def schema:shape-attrs\n  [:multi {:dispatch :type}])\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"

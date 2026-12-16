@@ -79,6 +79,17 @@
     (t/is (= #{:rect :exp.notes/sticker} (set (keys attrs))))
     (t/is (sm/validate (:exp.notes/sticker attrs) {:exp.notes/corners 4}))))
 
+(t/deftest type-tables-gain-the-rows-experiments-give
+  (let [contributions (open/get-contributions
+                       [{:experiment :notes
+                         :data {:shape-types {:exp.notes/sticker {:editable-attrs #{:x}
+                                                                  :read-mode (fn [core] (:rect core))}
+                                              :exp.notes/plain {}}}}])]
+    (t/is (= {:rect #{:x :r1} :exp.notes/sticker #{:x}}
+             (open/extend-type-table {:rect #{:x :r1}} :editable-attrs contributions)))
+    (t/is (= {:rect {:fill :shape} :exp.notes/sticker {:fill :shape}}
+             (open/extend-type-table {:rect {:fill :shape}} :read-mode contributions)))))
+
 (t/deftest process-change-runs-the-experiment-process
   (t/is (= {:exp.notes/notes ["hi"]}
            (open/process-change {} {:type :exp.notes/add-note :text "hi"}
