@@ -202,11 +202,15 @@ export async function watch(baseDir, predicate, callback) {
     debounce: 500,
   });
 
-  watcher.on("change", (path) => {
+  const onEvent = (path) => {
     if (predicate(path)) {
       callback(path);
     }
-  });
+  };
+
+  // New files count too: weaving a Kitchen experiment adds them.
+  watcher.on("change", onEvent);
+  watcher.on("add", onEvent);
 
   watcher.on("error", (cause) => {
     console.log("WATCHER ERROR", cause);

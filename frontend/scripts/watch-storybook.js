@@ -26,6 +26,9 @@ async function compileSass(path) {
 
   try {
     const result = await h.compileSass(worker, path, { modules: true });
+    if (!(result.outputPath in sass.index)) {
+      sass.items.push(result.outputPath);
+    }
     sass.index[result.outputPath] = result.css;
 
     const output = h.concatSass(sass);
