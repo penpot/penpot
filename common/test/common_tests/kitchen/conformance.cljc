@@ -39,6 +39,7 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
@@ -57,8 +58,12 @@
   (d/seek #(= id (:experiment %)) (open/get-contributions)))
 
 (defn- gen-value
+  "Generates a value of `schema`. On the JVM, with a clock of
+  milliseconds: fressian keeps no more, as in the browser."
   [schema]
-  (sg/generate (sg/generator schema)))
+  #?(:clj (binding [ct/*clock* (ct/tick-millis-clock)]
+            (sg/generate (sg/generator schema)))
+     :cljs (sg/generate (sg/generator schema))))
 
 (defn get-validation-error
   "Returns the message of the first problem core's validation finds in
@@ -356,12 +361,12 @@
   {id (-> (d/seek #(= id (:id %)) installed/experiments) :variants first :id)})
 
 (defn- json-round-trip
-  "Returns `shape` after the JSON binfile export writes, as core's
-  schema encodes and decodes it."
-  [shape]
-  (let [encode (sm/encoder cts/schema:shape (sm/json-transformer))
-        decode (sm/decoder cts/schema:shape (sm/json-transformer))]
-    (-> (encode shape)
+  "Returns `value` of `schema` after the JSON binfile export writes, as
+  the schema encodes and decodes it."
+  [schema value]
+  (let [encode (sm/encoder schema (sm/json-transformer))
+        decode (sm/decoder schema (sm/json-transformer))]
+    (-> (encode value)
         (json/encode :key-fn json/write-camel-key)
         (json/decode :key-fn json/read-kebab-key)
         (decode))))
@@ -393,7 +398,7 @@
 
     (t/testing "the encodings files travel in keep it"
       (t/is (= shape (round-trip shape)))
-      (t/is (= shape (json-round-trip shape))))
+      (t/is (= shape (json-round-trip cts/schema:shape shape))))
 
     (t/testing "undo takes it away"
       (t/is (nil? (ths/get-shape (thf/apply-undo-changes file' changes) :shape))))
@@ -432,6 +437,72 @@
     (doseq [[type spec] (:shape-types (get-contribution id))]
       (t/testing (str type)
         (check-shape-type id type spec)))))
+
+;; ---- Asset types
+
+(defn- check-asset-type
+  [id key {:keys [schema ref sync]}]
+  (let [;; A generated map keys each asset by any id: key them by their own
+        assets   (->> (gen-value [:and schema [:fn seq]])
+                      (vals)
+                      (into {} (map (juxt :id identity))))
+        asset    (val (first assets))
+        library  (-> (thf/sample-file :library)
+                     (assoc-in [:data key] assets))
+        file     (-> (thf/sample-file :file)
+                     (tho/add-rect :rect)
+                     (ths/update-shape :rect ref {:id (:id asset) :file-id (:id library)}))
+        libs     {(:id file) file (:id library) library}
+        since    (fn [offset] (ct/inst (+ (inst-ms (:modified-at asset)) offset)))
+        uses?    (fn [file asset-type]
+                   (some #(= asset-type (:asset-type %))
+                         (ctf/used-assets-changed-since (:data file) library (since -1000))))]
+
+    (t/testing "a library that holds them is a valid file"
+      (t/is (nil? (get-validation-error library))))
+
+    (t/testing "the encodings files travel in keep them"
+      (t/is (= assets (get (round-trip (:data library)) key)))
+      (t/is (= assets (json-round-trip schema assets))))
+
+    (t/testing "a file that uses one is valid"
+      (t/is (nil? (get-validation-error file))))
+
+    (t/testing "the file needs to sync while the asset is newer than the last sync"
+      (t/is (uses? file key))
+      (t/is (not (some #(= key (:asset-type %))
+                       (ctf/used-assets-changed-since (:data file) library (since 1000))))))
+
+    (t/testing "sync gives the shape the asset's values"
+      (let [changes (cll/generate-sync-file-changes (pcb/empty-changes) nil key (:id file) nil
+                                                    (:id library) libs (:id file))
+            synced  (thf/apply-changes file changes)]
+        (t/is (= (sync (ths/get-shape file :rect) asset)
+                 (ths/get-shape synced :rect)))))
+
+    (t/testing "absorb copies the asset into the file and points the shape at it"
+      (let [data (ctf/absorb-assets (:data file) (:data library))]
+        (t/is (= asset (get-in data [key (:id asset)])))
+        (t/is (= {:id (:id asset) :file-id (:id file)}
+                 (get (ths/get-shape (assoc file :data data) :rect) ref)))))
+
+    (t/testing "a detached export keeps no reference to the library"
+      (let [file' (ctf/detach-external-references file (:id file))]
+        (t/is (not (contains? (ths/get-shape file' :rect) ref)))
+        (t/is (nil? (get-validation-error file')))))
+
+    (t/testing "removal"
+      (check-removal library id)
+      (check-removal file id))))
+
+(defn check-asset-types
+  "Runs the asset type checks for every asset type the experiment `id`
+  adds."
+  [id]
+  (check-contribution id)
+  (doseq [[key spec] (:asset-types (get-contribution id))]
+    (t/testing (str key)
+      (check-asset-type id key spec))))
 
 ;; ---- Files that require the experiment
 

@@ -26,6 +26,7 @@
    ["change-types" "check-change-types"]
    ["text-attrs"   "check-text-attrs"]
    ["shape-types"  "check-shape-types"]
+   ["asset-types"  "check-asset-types"]
    ["other-users"  "check-other-users"]])
 
 (defn get-test-ns
