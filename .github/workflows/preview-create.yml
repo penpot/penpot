@@ -42,6 +42,16 @@ on:
         type: boolean
         required: false
         default: false
+      auto_update:
+        description: 'Rebuild this environment when its branch gets commits'
+        type: boolean
+        required: false
+        default: true
+      keep:
+        description: 'Exempt this environment from being cleaned up when it goes quiet'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: preview-create-${{ inputs.gh_ref }}
@@ -177,6 +187,8 @@ jobs:
           ADMIN_CONSOLE_BUILD_KEY: ${{ needs.build.outputs.admin_console_build_key }}
           GH_REF: ${{ inputs.gh_ref }}
           NITRATE_REF: ${{ inputs.nitrate_ref }}
+          AUTO_UPDATE: ${{ inputs.auto_update }}
+          KEEP: ${{ inputs.keep }}
           ACTOR: ${{ github.actor }}
           REQUESTED_BY: ${{ inputs.requested_by }}
           SETTINGS: ${{ inputs.settings }}
@@ -306,10 +318,14 @@ jobs:
           # Where this environment came from. Argo CD does not read this file;
           # the lifecycle tooling does. admin_console_ref holds what was
           # built and not what was asked for, so a redeploy that says nothing
-          # about it can put the same branch back instead of develop.
+          # about it can put the same branch back instead of develop; the two
+          # flags below are read the same way, by whatever redeploys or
+          # cleans up, so neither is reset by a dispatch that stays quiet.
           name: ${NAME}
           ref: "${GH_REF}"
           admin_console_ref: "${NITRATE_REF:-develop}"
+          auto_update: ${AUTO_UPDATE}
+          keep: ${KEEP}
           public_uri: ${PREVIEW_PUBLIC_URI}
           build_key: ${BUILD_KEY}
           created_by: ${created_by}
