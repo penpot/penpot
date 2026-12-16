@@ -303,6 +303,10 @@
                          "(app.common.kitchen.open/extend-sync-attrs sync-attrs--core)"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/text.cljc")
                          "(app.common.kitchen.open/extend-text-attrs :span text-node-attrs--core)"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/shape.cljc")
+                         "(def shape-types\n  (app.common.kitchen.open/extend-shape-types shape-types--core))"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/shape.cljc")
+                         "(app.common.kitchen.open/extend-shape-schema schema:shape-attrs--core [ctsl/schema:layout-child-attrs"))
     (doseq [[path name] [["common/src/app/common/types/path/shape_to_path.cljc" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/modifiers.cljs" "transform-attrs"]]]

@@ -44,6 +44,12 @@
    {:definitions [{:name "sync-attrs"
                    :extend "app.common.kitchen.open/extend-sync-attrs %"}]}
 
+   "common/src/app/common/types/shape.cljc"
+   {:definitions [{:name "shape-types"
+                   :extend "app.common.kitchen.open/extend-shape-types %"}
+                  {:name "schema:shape-attrs"
+                   :extend "app.common.kitchen.open/extend-shape-schema % [ctsl/schema:layout-child-attrs schema:shape-generic-attrs schema:shape-geom-attrs schema:shape-base-attrs]"}]}
+
    "common/src/app/common/types/text.cljc"
    {:definitions [{:name "root-attrs"
                    :extend "app.common.kitchen.open/extend-text-attrs :root %"}

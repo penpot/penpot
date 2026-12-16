@@ -24,7 +24,9 @@
            :change-types {:exp.notes/add-note
                           {:schema [:map [:type [:= :exp.notes/add-note]] [:text :string]]
                            :process (fn [data {:keys [text]}]
-                                      (update data :exp.notes/notes (fnil conj []) text))}}}}
+                                      (update data :exp.notes/notes (fnil conj []) text))}}
+           :shape-types {:exp.notes/sticker {:schema [:map [:exp.notes/corners :int]]}
+                         :exp.other/stolen {:schema :any}}}}
    {:experiment :bookmarks
     :data {:change-types {:exp.bookmarks/clear
                           {:schema [:map [:type [:= :exp.bookmarks/clear]]]
@@ -52,6 +54,24 @@
     (t/is (sm/validate schema {:type :exp.bookmarks/clear}))
     (t/is (not (sm/validate schema {:type :exp.notes/add-note})))
     (t/is (not (sm/validate schema {:type :exp.unknown/change})))))
+
+(t/deftest shape-types-gain-the-experiment-types
+  (t/is (= #{:rect :exp.notes/sticker}
+           (open/extend-shape-types #{:rect} (open/get-contributions contributions)))))
+
+(def ^:private core-shape-schema
+  [:multi {:dispatch :type}
+   [:rect [:map [:type [:= :rect]]]]])
+
+(t/deftest shape-schema-gains-a-branch-per-experiment-type
+  (let [schema (open/extend-shape-schema core-shape-schema
+                                         [[:map [:id :int]]]
+                                         (open/get-contributions contributions))]
+    (t/is (sm/validate schema {:type :rect}))
+    (t/is (sm/validate schema {:type :exp.notes/sticker :id 1 :exp.notes/corners 4}))
+    (t/is (not (sm/validate schema {:type :exp.notes/sticker :exp.notes/corners 4})))
+    (t/is (not (sm/validate schema {:type :exp.notes/sticker :id 1})))
+    (t/is (not (sm/validate schema {:type :exp.other/stolen :id 1})))))
 
 (t/deftest process-change-runs-the-experiment-process
   (t/is (= {:exp.notes/notes ["hi"]}

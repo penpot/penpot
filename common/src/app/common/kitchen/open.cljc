@@ -24,7 +24,12 @@
                                        :kind :style      ; or :content
                                        :schema ...}}
        :change-types {:exp.notes/add-note {:schema [:map ...]
-                                           :process (fn [data change] ...)}}}
+                                           :process (fn [data change] ...)}}
+       :shape-types  {:exp.notes/sticker {:schema [:map ...]}}}
+
+  A shape type has box geometry, as a rect: x, y, width, height and a
+  transform. Its schema holds its own attributes; Kitchen merges it with
+  the attributes every shape of that geometry has.
 
   A shape attribute with `:geometry true` holds coordinates that follow
   the shape: modifiers keep its transformed value, and a shape turned
@@ -46,7 +51,7 @@
    [app.common.kitchen.installed :as installed]))
 
 (def ^:private sections
-  [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types])
+  [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types :shape-types])
 
 (defn- own-key?
   [experiment key]
@@ -102,6 +107,11 @@
   :sync-group}`."
   ([] (get-shape-attrs (get-contributions)))
   ([contributions] (get-section contributions :shape-attrs)))
+
+(defn get-shape-types
+  "Returns the shape types experiments add: type to `{:schema}`."
+  ([] (get-shape-types (get-contributions)))
+  ([contributions] (get-section contributions :shape-types)))
 
 (defn get-text-attrs
   "Returns the text content attributes experiments add: attribute to
@@ -174,3 +184,21 @@
                  (when (and (= level attr-level) (= :style kind))
                    attr)))
          (get-text-attrs contributions))))
+
+(defn extend-shape-types
+  "Returns core's set of shape types with the types experiments add."
+  ([core] (extend-shape-types core (get-contributions)))
+  ([core contributions]
+   (into core (keys (get-shape-types contributions)))))
+
+(defn extend-shape-schema
+  "Returns core's shape `:multi` schema with a branch for each shape
+  type experiments add: the type's own schema merged with `parts`, the
+  schemas every shape with box geometry has."
+  ([core parts] (extend-shape-schema core parts (get-contributions)))
+  ([core parts contributions]
+   (into core
+         (map (fn [[type {:keys [schema]}]]
+                [type (into [:merge {:title (str (namespace type) "/" (name type))}]
+                            (conj (vec parts) schema))]))
+         (get-shape-types contributions))))
