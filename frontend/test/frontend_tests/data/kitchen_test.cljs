@@ -255,6 +255,24 @@
         (t/is (= {1 {:name "a" :exp.font-change/note "kept"}}
                  (:objects (#'dwcp/remove-inactive-data state pdata))))))))
 
+(t/deftest a-paste-drops-shapes-of-an-experiment-type-not-on
+  (kitchen/with-installed
+    (fn []
+      (let [state (state-with-file {} nil)
+            top   (uuid/custom 1)
+            star  (uuid/custom 2)
+            child (uuid/custom 3)
+            pdata {:type :copied-shapes
+                   :selected #{top star}
+                   :objects {top   {:id top :type :rect :parent-id uuid/zero}
+                             star  {:id star :type :exp.font-change/star :parent-id uuid/zero
+                                    :shapes [child]}
+                             child {:id child :type :rect :parent-id star}}}
+            pdata (#'dwcp/remove-inactive-data state pdata)]
+        (t/is (= #{top child} (set (keys (:objects pdata)))))
+        (t/is (= uuid/zero (get-in pdata [:objects child :parent-id])))
+        (t/is (= #{top child} (:selected pdata)))))))
+
 (t/deftest experiment-names-come-from-the-build
   (with-redefs [installed/left-out [{:id :layer-bookmarks :name "Layer bookmarks" :requires []}]]
     (kitchen/with-installed

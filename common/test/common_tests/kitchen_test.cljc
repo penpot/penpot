@@ -463,6 +463,147 @@
      (= data (kitchen/remove-experiment-data data #{:absent})))
    {:num 500}))
 
+;; ---- Removing shapes of an experiment's type
+
+(defn- make-objects
+  "Returns an objects map from `[id type parent-id frame-id]` rows, with
+  the root, each parent listing its children in row order."
+  [rows]
+  (reduce (fn [objects [id type parent-id frame-id]]
+            (-> objects
+                (assoc id {:id id :type type :parent-id parent-id :frame-id frame-id})
+                (update-in [parent-id :shapes] (fnil conj []) id)))
+          {uuid/zero {:id uuid/zero :type :frame :parent-id uuid/zero
+                      :frame-id uuid/zero :shapes []}}
+          rows))
+
+(def ^:private a (uuid/custom 1))
+(def ^:private b (uuid/custom 2))
+(def ^:private c (uuid/custom 3))
+(def ^:private e (uuid/custom 4))
+
+(t/deftest a-removed-type-gives-its-place-to-its-children
+  (let [objects (make-objects [[a :rect uuid/zero uuid/zero]
+                               [b :exp.star/star uuid/zero uuid/zero]
+                               [c :rect b uuid/zero]
+                               [e :rect b uuid/zero]
+                               [(uuid/custom 5) :rect uuid/zero uuid/zero]])
+        result  (kitchen/remove-experiment-shapes objects #{:star})]
+    (t/is (not (contains? result b)))
+    (t/is (= [a c e (uuid/custom 5)] (get-in result [uuid/zero :shapes])))
+    (t/is (= uuid/zero (get-in result [c :parent-id])))
+    (t/is (= uuid/zero (get-in result [e :parent-id])))))
+
+(t/deftest the-shapes-a-removed-type-framed-take-its-frame
+  (let [objects (make-objects [[a :frame uuid/zero uuid/zero]
+                               [b :exp.star/star a a]
+                               [c :rect b b]])
+        result  (kitchen/remove-experiment-shapes objects #{:star})]
+    (t/is (= a (get-in result [c :frame-id])))
+    (t/is (= a (get-in result [c :parent-id])))))
+
+(t/deftest a-removed-type-at-the-top-of-a-selection-leaves-its-children
+  ;; A copied selection holds no parent for its top shapes
+  (let [objects {b {:id b :type :exp.star/star :parent-id a :frame-id a :shapes [c]}
+                 c {:id c :type :rect :parent-id b :frame-id a}}]
+    (t/is (= {c {:id c :type :rect :parent-id a :frame-id a}}
+             (kitchen/remove-experiment-shapes objects #{:star})))))
+
+(t/deftest removal-takes-out-shapes-of-the-experiment-type
+  (let [data {:pages-index {a {:objects (make-objects [[b :exp.star/star uuid/zero uuid/zero]
+                                                       [c :rect uuid/zero uuid/zero]])}}}
+        data (kitchen/remove-experiment-data data #{:star})]
+    (t/is (= #{uuid/zero c} (set (keys (get-in data [:pages-index a :objects])))))
+    (t/is (= [c] (get-in data [:pages-index a :objects uuid/zero :shapes])))))
+
+(t/deftest removal-takes-out-components-whose-main-shape-goes
+  (let [data {:pages-index {a {:objects (make-objects [[b :exp.star/star uuid/zero uuid/zero]])}}
+              :components  {c {:id c :main-instance-id b :main-instance-page a}
+                            e {:id e :main-instance-id (uuid/custom 9) :deleted true
+                               :objects {(uuid/custom 9) {:id (uuid/custom 9) :type :exp.star/star}}}}}]
+    (t/is (= {} (:components (kitchen/remove-experiment-data data #{:star}))))))
+
+(def ^:private gen-tree
+  ;; Rows of a shape tree: each shape is a child of the root or of an
+  ;; earlier shape that holds children. `:star` shapes are of the
+  ;; experiment's type, and `:star-frame` ones are also the frame of
+  ;; their children.
+  (sg/fmap (fn [rows]
+             (reduce (fn [result [kind choice]]
+                       (let [id        (uuid/custom (inc (count result)))
+                             holders   (into [uuid/zero]
+                                             (comp (filter #(#{:group :frame :star :star-frame} (:kind %)))
+                                                   (map :id))
+                                             result)
+                             parent-id (nth holders (mod choice (count holders)))
+                             parent    (d/seek #(= parent-id (:id %)) result)
+                             frame-id  (cond
+                                         (nil? parent) uuid/zero
+                                         (#{:frame :star-frame} (:kind parent)) parent-id
+                                         :else (:frame-id parent))]
+                         (conj result {:id id :kind kind :parent-id parent-id :frame-id frame-id})))
+                     []
+                     rows))
+           (tg/vector (tg/tuple (tg/elements [:rect :group :frame :star :star-frame])
+                                tg/nat)
+                      0 16)))
+
+(defn- tree->objects
+  [tree]
+  (make-objects (map (fn [{:keys [id kind parent-id frame-id]}]
+                       [id (case kind
+                             (:star :star-frame) :exp.star/star
+                             kind)
+                        parent-id frame-id])
+                     tree)))
+
+(defn- get-depth-first
+  "Returns the ids of `objects` below the root, depth first."
+  [objects]
+  (letfn [(walk [id]
+            (mapcat (fn [child] (cons child (walk child)))
+                    (get-in objects [id :shapes])))]
+    (vec (walk uuid/zero))))
+
+(defn- get-kept-ancestor
+  "Returns the closest of the shape's ancestors, through `attr`, that
+  isn't of the experiment's type."
+  [objects attr id]
+  (let [up (get-in objects [id attr])]
+    (if (= :exp.star/star (get-in objects [up :type]))
+      (recur objects attr up)
+      up)))
+
+(t/deftest removal-leaves-a-whole-tree
+  (smt/check!
+   (smt/for [tree gen-tree]
+     (let [objects (tree->objects tree)
+           result  (kitchen/remove-experiment-shapes objects #{:star})]
+       (and (not-any? #(= :exp.star/star (:type %)) (vals result))
+            (every? (fn [[id {:keys [parent-id]}]]
+                      (or (= id uuid/zero)
+                          (= 1 (count (filter #{id} (get-in result [parent-id :shapes]))))))
+                    result)
+            (every? (fn [{:keys [id shapes]}]
+                      (every? #(= id (get-in result [% :parent-id])) shapes))
+                    (vals result)))))
+   {:num 300}))
+
+(t/deftest removal-keeps-the-order-and-the-closest-kept-ancestors
+  (smt/check!
+   (smt/for [tree gen-tree]
+     (let [objects (tree->objects tree)
+           result  (kitchen/remove-experiment-shapes objects #{:star})
+           kept?   #(not= :exp.star/star (get-in objects [% :type]))]
+       (and (= (filterv kept? (get-depth-first objects)) (get-depth-first result))
+            (every? (fn [id]
+                      (and (= (get-kept-ancestor objects :parent-id id)
+                              (get-in result [id :parent-id]))
+                           (= (get-kept-ancestor objects :frame-id id)
+                              (get-in result [id :frame-id]))))
+                    (get-depth-first result)))))
+   {:num 300}))
+
 (t/deftest exclusion-drops-the-requirement-and-records-it
   (t/is (= {:required {:one-variant {}} :excluded #{:notes :notes-list :rival}}
            (kitchen/exclude-experiments {:required {:notes {} :notes-list {} :one-variant {}}
@@ -491,6 +632,26 @@
                             {:type :set-touched :touched #{:geometry-group}}]}
               {:type :add-obj :id 3 :obj {:name "c" :exp.other/keep 1}}]
              (kitchen/remove-experiment-changes changes #{:notes})))))
+
+(t/deftest removed-changes-lose-the-shapes-of-the-experiment-type
+  (let [changes [{:type :add-obj :id b :parent-id a :frame-id a
+                  :obj {:id b :type :exp.star/star :parent-id a :frame-id a}}
+                 {:type :add-obj :id c :parent-id b :frame-id b
+                  :obj {:id c :type :rect :parent-id b :frame-id b}}
+                 {:type :mod-obj :id b :operations [{:type :set :attr :name :val "s"}]}
+                 {:type :mov-objects :parent-id a :shapes [b c]}
+                 {:type :mov-objects :parent-id b :shapes [c]}
+                 {:type :del-obj :id b}]]
+    (t/is (= [{:type :add-obj :id c :parent-id a :frame-id a
+               :obj {:id c :type :rect :parent-id a :frame-id a}}
+              {:type :mov-objects :parent-id a :shapes [c]}]
+             (kitchen/remove-experiment-changes changes #{:star})))))
+
+(t/deftest removed-changes-lose-operations-that-set-an-experiment-keyword
+  (t/is (= [{:type :mod-obj :id a :operations []}]
+           (kitchen/remove-experiment-changes
+            [{:type :mod-obj :id a :operations [{:type :set :attr :type :val :exp.star/star}]}]
+            #{:star}))))
 
 (t/deftest unaccepted-ids-are-unknown-disabled-or-excluded
   (t/is (= #{:gone :rival :two-variants}

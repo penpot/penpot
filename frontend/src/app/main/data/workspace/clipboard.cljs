@@ -646,9 +646,20 @@
                      (kitchen/get-experiment-ids (select-keys pdata [:objects :props])))]
     (if (empty? ids)
       pdata
-      (-> pdata
-          (d/update-when :objects kitchen/remove-experiment-data ids)
-          (d/update-when :props kitchen/remove-experiment-data ids)))))
+      (let [pdata (d/update-when pdata :objects kitchen/remove-experiment-shapes ids)
+            ;; A copied shape of an experiment's type leaves its
+            ;; children at the top of the selection
+            pdata (cond-> pdata
+                    (contains? pdata :selected)
+                    (assoc :selected
+                           (let [objects (:objects pdata)]
+                             (into #{}
+                                   (comp (remove #(contains? objects (:parent-id %)))
+                                         (map :id))
+                                   (vals objects)))))]
+        (-> pdata
+            (d/update-when :objects kitchen/remove-experiment-data ids)
+            (d/update-when :props kitchen/remove-experiment-data ids))))))
 
 (defn- paste-transit-shapes
   [{:keys [images] :as pdata}]

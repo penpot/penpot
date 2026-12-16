@@ -388,14 +388,91 @@
                     (some ids (get-closure by-id required))))
           (keys (:required kitchen)))))
 
+(defn- owned-type?
+  [ids shape]
+  (contains? ids (get-experiment-id (:type shape))))
+
+(defn- remove-shape-keeping-children
+  "Returns `objects` without the shape `id`. Its children take its place
+  among its parent's children, and the shapes it was the frame of take
+  its frame."
+  [objects id]
+  (let [{:keys [parent-id frame-id shapes]} (get objects id)
+        objects (reduce-kv (fn [result child-id child]
+                             (cond-> result
+                               (= id (:parent-id child))
+                               (assoc-in [child-id :parent-id] parent-id)
+
+                               (= id (:frame-id child))
+                               (assoc-in [child-id :frame-id] frame-id)))
+                           objects
+                           objects)]
+    (-> objects
+        (d/update-in-when [parent-id :shapes]
+                          (fn [siblings]
+                            (into [] (mapcat #(if (= % id) shapes [%])) siblings)))
+        (dissoc id))))
+
+(defn remove-experiment-shapes
+  "Returns `objects`, a map from shape id to shape, without the shapes
+  whose type belongs to one of the experiments `ids`. The children of
+  each take its place in its parent, so the tree stays whole. Shapes
+  whose parent isn't in `objects`, such as the top of a copied
+  selection, are fine. Needs no experiment code."
+  [objects ids]
+  (let [ids (set ids)]
+    (reduce remove-shape-keeping-children
+            objects
+            (into []
+                  (comp (filter #(owned-type? ids (val %)))
+                        (map key))
+                  objects))))
+
+(defn- get-removed-shape-ids
+  [objects ids]
+  (into #{}
+        (comp (filter #(owned-type? ids (val %)))
+              (map key))
+        objects))
+
+(defn- remove-experiment-containers
+  "Returns the file data `data` without the shapes of the experiments'
+  types, in every page and every deleted component, and without the
+  components whose main shape was one of them."
+  [data ids]
+  (let [removed (into #{}
+                      (mapcat #(get-removed-shape-ids (:objects %) ids))
+                      (vals (:pages-index data)))
+        removed-root?
+        (fn [{:keys [main-instance-id objects]}]
+          (or (contains? removed main-instance-id)
+              (owned-type? ids (get objects main-instance-id))))]
+    (-> data
+        (d/update-when :pages-index d/update-vals
+                       #(d/update-when % :objects remove-experiment-shapes ids))
+        (d/update-when :components
+                       (fn [components]
+                         (reduce-kv (fn [result id component]
+                                      (if (removed-root? component)
+                                        (dissoc result id)
+                                        (assoc result id
+                                               (d/update-when component :objects
+                                                              remove-experiment-shapes ids))))
+                                    components
+                                    components))))))
+
 (defn remove-experiment-data
   "Returns `data` without any data of the experiments `ids`: every map
   entry whose key, or whose value, is a keyword of theirs, and every
   keyword of theirs in a vector or a set (such as a shape's touched
-  groups), at any depth. Records, ordered maps and sets keep their type. Needs no
-  experiment code."
+  groups), at any depth. Records, ordered maps and sets keep their type.
+  When `data` is file data, shapes of the experiments' types go first,
+  as `remove-experiment-shapes` removes them, with the components whose
+  main shape is one of them. Needs no experiment code."
   [data ids]
   (let [ids    (set ids)
+        data   (cond-> data
+                 (map? data) (remove-experiment-containers ids))
         owned? (fn [value]
                  (contains? ids (get-experiment-id value)))]
     (letfn [(walk [value]
@@ -437,11 +514,57 @@
 
 ;; ---- Keeping data out of a file
 
+(defn- remove-experiment-shape-changes
+  "Returns `changes` without the shapes of the experiments' types: their
+  `:add-obj` goes, every later change to them goes, and shapes added
+  inside one of them are added to its parent instead."
+  [changes ids]
+  (let [ids (set ids)]
+    (loop [changes (seq changes)
+           removed {}
+           result  []]
+      (if-let [{:keys [type id obj] :as change} (first changes)]
+        (cond
+          (and (= :add-obj type) (owned-type? ids obj))
+          (recur (rest changes)
+                 (assoc removed id (let [{:keys [parent-id frame-id]} change]
+                                     {:parent-id (or (get-in removed [parent-id :parent-id]) parent-id)
+                                      :frame-id  (or (get-in removed [frame-id :frame-id]) frame-id)}))
+                 result)
+
+          (contains? removed id)
+          (recur (rest changes) removed result)
+
+          (= :add-obj type)
+          (let [{:keys [parent-id frame-id]} change
+                change (cond-> change
+                         (contains? removed parent-id)
+                         (-> (assoc :parent-id (get-in removed [parent-id :parent-id]))
+                             (assoc-in [:obj :parent-id] (get-in removed [parent-id :parent-id])))
+
+                         (contains? removed frame-id)
+                         (-> (assoc :frame-id (get-in removed [frame-id :frame-id]))
+                             (assoc-in [:obj :frame-id] (get-in removed [frame-id :frame-id]))))]
+            (recur (rest changes) removed (conj result change)))
+
+          (= :mov-objects type)
+          (let [shapes (into [] (remove #(contains? removed %)) (:shapes change))]
+            (recur (rest changes)
+                   removed
+                   (if (or (empty? shapes) (contains? removed (:parent-id change)))
+                     result
+                     (conj result (assoc change :shapes shapes)))))
+
+          :else
+          (recur (rest changes) removed (conj result change)))
+        result))))
+
 (defn remove-experiment-changes
-  "Returns `changes` without data of the experiments `ids`: changes of
-  their types go, `:set` operations on their attributes go, and their
-  data inside the other changes is removed as
-  `remove-experiment-data` removes it."
+  "Returns `changes` without data of the experiments `ids`: shapes of
+  their types go, as `remove-experiment-shape-changes` removes them,
+  changes of their types go, `:set` operations on their attributes, or
+  that set one of their keywords, go, and their data inside the other
+  changes is removed as `remove-experiment-data` removes it."
   [changes ids]
   (let [ids    (set ids)
         owned? (fn [value]
@@ -455,10 +578,11 @@
                                  (fn [operations]
                                    (into []
                                          (remove #(and (= :set (:type %))
-                                                       (owned? (:attr %))))
+                                                       (or (owned? (:attr %))
+                                                           (owned? (:val %)))))
                                          operations))))))
                 (map #(remove-experiment-data % ids)))
-          changes)))
+          (remove-experiment-shape-changes changes ids))))
 
 (defn get-unaccepted-ids
   "Returns the set of experiments whose data in `data` a file with the
