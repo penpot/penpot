@@ -21,10 +21,12 @@
 // - the woven asset watcher (styles, translations, templates);
 // - the woven backend, which knows the experiments: it accepts the
 //   changes that carry their data and records what each file
-//   requires. Core's backend rejects that data. It does not reload
-//   when the weaver weaves again: restart the tool after a change to
-//   an experiment's backend or common code. With --core-backend the
-//   tool leaves the backend alone.
+//   requires. Core's backend rejects that data. It restarts when a
+//   weave changes which experiments are woven, since it would reject
+//   the data of one that joined. It does not reload after other
+//   weaves: restart the tool after a change to an experiment's backend
+//   or common code. With --core-backend the tool leaves the backend
+//   alone.
 //
 // - when an experiment brings Rust, the woven renderer, built in debug
 //   mode after every weave that changes it (see renderer.mjs, which
@@ -66,6 +68,9 @@ const shadowPorts = [3447, 3448];
 const backendPort = 6060;
 
 const children = new Map();
+// Children being restarted: their exit starts them again instead of
+// stopping the tool. By name, the function that starts them.
+const restarts = new Map();
 let stopping = false;
 
 function log(name, line) {
@@ -99,7 +104,11 @@ function start(name, command, args, { cwd, onLine } = {}) {
   pipeLines(name, child.stderr, onLine);
   child.on("exit", (code, signal) => {
     children.delete(name);
-    if (!stopping) {
+    const restart = restarts.get(name);
+    restarts.delete(name);
+    if (restart && !stopping) {
+      restart();
+    } else if (!stopping) {
       log(name, `stopped (${signal ?? `exit ${code}`}); stopping the rest`);
       stop(1);
     }
@@ -224,6 +233,47 @@ async function buildRenderer() {
   }
 }
 
+// Resolves once `port` is free, or after `timeout` ms.
+async function waitForFreePort(port, timeout = 60000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end && !(await isPortFree(port))) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+function startBackend() {
+  // Through bash: the woven copy of the script isn't executable.
+  start("backend", "bash", ["./scripts/start-dev"], { cwd: wovenBackendDir });
+}
+
+// Stops the backend and starts it again once its port is free.
+function restartBackend() {
+  const child = children.get("backend");
+  if (!child || restarts.has("backend")) return;
+  log("kitchen", "the woven experiments changed: restarting the backend");
+  restarts.set("backend", async () => {
+    await waitForFreePort(backendPort);
+    if (!stopping) startBackend();
+  });
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    // already gone
+  }
+}
+
+// The experiments of the last weave, as the weaver's `Woven:` line
+// lists them.
+let woven = null;
+
+function onWoven(line) {
+  const list = line.slice("Woven:".length).trim();
+  if (woven !== null && list !== woven && !options["core-backend"]) {
+    restartBackend();
+  }
+  woven = list;
+}
+
 let builds = false;
 
 function startBuilds() {
@@ -239,8 +289,7 @@ function startBuilds() {
     },
   );
   if (!options["core-backend"]) {
-    // Through bash: the woven copy of the script isn't executable.
-    start("backend", "bash", ["./scripts/start-dev"], { cwd: wovenBackendDir });
+    startBackend();
   }
 }
 
@@ -259,6 +308,9 @@ start(
     cwd: kitchenDir,
     // The builds need the woven tree, so they start after the first weave.
     onLine: (line) => {
+      if (line.startsWith("Woven:")) {
+        onWoven(line);
+      }
       if (line.startsWith("Files:")) {
         startBuilds();
         buildRenderer();
