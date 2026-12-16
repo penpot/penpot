@@ -20,17 +20,41 @@
      [writer data & {:as opts}]
      (j/write data writer opts)))
 
+(defn- get-experiment-name
+  "Returns `ns/name` for a keyword of a Kitchen experiment, whose
+  namespace starts with `exp.`, so it keeps its namespace in JSON."
+  [k]
+  (when (keyword? k)
+    (when-let [ns (namespace k)]
+      (when (str/starts-with? ns "exp.")
+        (str ns "/" (name k))))))
+
+(defn- experiment-key?
+  [k]
+  (and (str/starts-with? k "exp.")
+       (str/includes? k "/")))
+
 (defn read-kebab-key
   [k]
-  (if (and (string? k) (not (str/includes? k "/")))
-    (-> k str/kebab keyword)
-    k))
+  (cond
+    (not (string? k))      k
+    (experiment-key? k)    (keyword k)
+    (str/includes? k "/")  k
+    :else                  (-> k str/kebab keyword)))
 
 (defn write-camel-key
   [k]
   (if (or (keyword? k) (symbol? k))
-    (str/camel k)
+    (or (get-experiment-name k) (str/camel k))
     (str k)))
+
+#?(:clj
+   ;; A keyword value keeps the namespace of an experiment: a shape type
+   ;; an experiment adds is one
+   (extend clojure.lang.Keyword
+     j/JSONWriter
+     {:-write (fn [k out options]
+                (j/-write (or (get-experiment-name k) (name k)) out options))}))
 
 #?(:cljs
    (defn ->js
@@ -46,7 +70,7 @@
 
                  (or (keyword? x)
                      (symbol? x))
-                 (name x)
+                 (or (get-experiment-name x) (name x))
 
                  (number? x)
                  x
