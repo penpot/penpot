@@ -23,7 +23,8 @@
        :text-attrs   {:exp.notes/role {:level :span      ; :root, :paragraph
                                        :kind :style      ; or :content
                                        :schema ...}}
-       :fill-attrs   {:exp.notes/faded {:schema :boolean}}
+       :fill-attrs   {:exp.notes/faded {:schema :boolean
+                                        :fill-bit 0}}
        :change-types {:exp.notes/add-note {:schema [:map ...]
                                            :process (fn [data change] ...)}}
        :shape-types  {:exp.notes/sticker {:schema [:map ...]
@@ -55,9 +56,12 @@
 
   A fill attribute lives in a fill map, next to its color, gradient or
   image. Core's fill schema accepts it, and a fill edit that replaces
-  the fill, such as a new color, keeps it. A fill attribute that the
-  renderer needs travels in the fill's bytes: see
-  `app.common.types.fills.impl`.
+  the fill, such as a new color, keeps it. A boolean fill attribute the
+  renderer needs declares a `:fill-bit`, 0 to 7: the bit of the fill's
+  flags byte that carries it to the renderer (see
+  `app.common.types.fills.impl`). The renderer finds the byte with the
+  shape's fills. Two experiments can't share a bit: the first in the
+  registry keeps it.
 
   A shape attribute with `:geometry true` holds coordinates that follow
   the shape: modifiers keep its transformed value, and a shape turned
@@ -298,3 +302,19 @@
                         (get position)
                         (select-keys attrs))]
            (core shape position (merge kept fill))))))))
+
+(defn extend-fill-flag-attrs
+  "Returns core's map from fill attribute to bit of the fill's flags
+  byte with the fill attributes experiments add with a `:fill-bit`. A
+  bit outside 0 to 7, or one already taken, is left out."
+  ([core] (extend-fill-flag-attrs core (get-contributions)))
+  ([core contributions]
+   (reduce (fn [result [attr {:keys [fill-bit]}]]
+             (if (and (int? fill-bit)
+                      (<= 0 fill-bit 7)
+                      (not (some #{fill-bit} (vals result))))
+               (assoc result attr fill-bit)
+               result))
+           core
+           ;; Registry order, which a merged section loses
+           (mapcat (comp sort :fill-attrs) contributions))))

@@ -58,6 +58,10 @@
    {:definitions [{:name "schema:fill-attrs"
                    :extend "app.common.kitchen.open/extend-fill-schema %"}]}
 
+   "common/src/app/common/types/fills/impl.cljc"
+   {:definitions [{:name "fill-flag-attrs"
+                   :extend "app.common.kitchen.open/extend-fill-flag-attrs %"}]}
+
    "frontend/src/app/main/data/workspace/colors.cljs"
    {:definitions [{:name "assoc-shape-fill"
                    :extend "app.common.kitchen.open/extend-assoc-shape-fill %"}]}

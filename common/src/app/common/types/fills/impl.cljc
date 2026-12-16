@@ -170,6 +170,40 @@
         (buf/write-float buffer (+ offset 44) 1.0)))
     (+ offset FILL-U8-SIZE)))
 
+;; ---- Fill flags
+;;
+;; The second byte of each fill, which no fill type uses, holds flags:
+;; boolean fill attributes the renderer needs, one bit each. Core has
+;; none. Kitchen opens `fill-flag-attrs` for the fill attributes
+;; experiments add with a `:fill-bit`.
+
+(def fill-flag-attrs
+  "A map from fill attribute to the bit of the flags byte it sets."
+  {})
+
+(defn- write-fill-flags
+  [offset buffer fill]
+  (let [flags (reduce-kv (fn [flags attr bit]
+                           (if (true? (get fill attr))
+                             (bit-or flags (bit-shift-left 1 bit))
+                             flags))
+                         0
+                         fill-flag-attrs)]
+    (when (pos? flags)
+      (buf/write-byte buffer (+ offset 1) flags))))
+
+(defn- read-fill-flags
+  [fill buffer offset]
+  (if (empty? fill-flag-attrs)
+    fill
+    (let [flags (buf/read-unsigned-byte buffer (+ offset 1))]
+      (reduce-kv (fn [fill attr bit]
+                   (if (zero? (bit-and flags (bit-shift-left 1 bit)))
+                     fill
+                     (assoc fill attr true)))
+                 fill
+                 fill-flag-attrs))))
+
 (defn- write-metadata
   [offset buffer fill]
   (let [ref-id   (:fill-color-ref-id fill)
@@ -263,13 +297,10 @@
                                      (some? transform)
                                      (assoc :transform transform))}))]
 
-    (if refs?
-      (let [ref-file (buf/read-uuid mbuffer (+ moffset 4))
-            ref-id   (buf/read-uuid mbuffer (+ moffset 20))]
-        (-> fill
-            (assoc :fill-color-ref-id ref-id)
-            (assoc :fill-color-ref-file ref-file)))
-      fill)))
+    (cond-> (read-fill-flags fill dbuffer doffset)
+      refs?
+      (assoc :fill-color-ref-id (buf/read-uuid mbuffer (+ moffset 20))
+             :fill-color-ref-file (buf/read-uuid mbuffer (+ moffset 4))))))
 
 (declare from-plain)
 
@@ -460,6 +491,8 @@
               doffset  (+ 4 (* index FILL-U8-SIZE))
               moffset  (* index METADATA-U8-SIZE)
               opacity  (get fill :fill-opacity 1)]
+
+          (write-fill-flags doffset dbuffer fill)
 
           (if-let [color (get fill :fill-color)]
             (do

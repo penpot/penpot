@@ -18,8 +18,9 @@
                          :exp.notes/pin {:schema :any :geometry true}
                          :exp.other/stolen {:schema :string}
                          :name {:schema :string :sync-group :hijacked}}
-           :fill-attrs {:exp.notes/faded {:schema :boolean}
-                        :exp.other/stolen {:schema :any}}
+           :fill-attrs {:exp.notes/faded {:schema :boolean :fill-bit 2}
+                        :exp.notes/plain {:schema :string}
+                        :exp.other/stolen {:schema :any :fill-bit 3}}
            :text-attrs {:exp.notes/role {:level :span :kind :style :schema :string}
                         :exp.notes/reading {:level :span :kind :content :schema :string}
                         :exp.notes/direction {:level :paragraph :kind :style :schema :string}}
@@ -102,6 +103,19 @@
 (t/deftest assoc-shape-fill-stays-core-without-fill-attributes
   (t/is (identical? core-assoc-shape-fill
                     (open/extend-assoc-shape-fill core-assoc-shape-fill []))))
+
+;; Scenario: experiments add fill attributes with and without a bit,
+;; one of them taking a bit another already holds, and one out of range.
+;; Proves: each valid bit goes to the first in registry order; the rest
+;; are left out.
+(t/deftest fill-flag-attrs-gain-the-attributes-with-a-bit
+  (let [contributions (into contributions
+                            [{:experiment :late
+                              :data {:fill-attrs {:exp.late/taken {:schema :boolean :fill-bit 2}
+                                                  :exp.late/wide {:schema :boolean :fill-bit 8}
+                                                  :exp.late/free {:schema :boolean :fill-bit 5}}}}])]
+    (t/is (= {:exp.notes/faded 2 :exp.late/free 5}
+             (open/extend-fill-flag-attrs {} (open/get-contributions contributions))))))
 
 ;; ---- Change types
 

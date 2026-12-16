@@ -311,6 +311,8 @@
                          "(app.common.kitchen.open/extend-shape-schema schema:shape-attrs--core [ctsl/schema:layout-child-attrs"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/fills.cljc")
                          "(def schema:fill-attrs\n  (app.common.kitchen.open/extend-fill-schema schema:fill-attrs--core))"))
+    (t/is (str/includes? (text-of result "common/src/app/common/types/fills/impl.cljc")
+                         "(def fill-flag-attrs\n  (app.common.kitchen.open/extend-fill-flag-attrs fill-flag-attrs--core))"))
     (t/is (str/includes? (text-of result "frontend/src/app/main/data/workspace/colors.cljs")
                          "(app.common.kitchen.open/extend-assoc-shape-fill assoc-shape-fill--core)"))
     (t/is (str/includes? (text-of result "common/src/app/common/types/shape/attrs.cljc")

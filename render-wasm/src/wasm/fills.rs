@@ -95,6 +95,19 @@ pub fn read_fills_from_bytes(buffer: &[u8], num_fills: usize) -> Vec<shapes::Fil
         .collect()
 }
 
+/// The Kitchen flags byte of each fill: the second byte of its slot, which
+/// no fill type uses (it is the enum's padding). Kitchen experiments set
+/// bits of it for the fill attributes they add.
+pub fn read_kitchen_fill_flags_from_bytes(buffer: &[u8], num_fills: usize) -> Vec<u8> {
+    buffer
+        .as_chunks::<RAW_FILL_DATA_SIZE>()
+        .0
+        .iter()
+        .take(num_fills)
+        .map(|bytes| bytes[1])
+        .collect()
+}
+
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn set_shape_fills() -> Result<()> {
@@ -104,7 +117,8 @@ pub extern "C" fn set_shape_fills() -> Result<()> {
         let num_fills = bytes.first().copied().unwrap_or(0) as usize;
         // Skip the first 4 bytes (header with fill count) and parse only the actual fills
         let fills = read_fills_from_bytes(&bytes[4..], num_fills);
-        shape.set_fills(fills);
+        let flags = read_kitchen_fill_flags_from_bytes(&bytes[4..], num_fills);
+        shape.set_fills_with_kitchen_flags(fills, flags);
         mem::free_bytes()?;
     });
     Ok(())
@@ -115,7 +129,8 @@ pub extern "C" fn add_shape_fill() {
     with_current_shape_mut!(state, |shape: &mut Shape| {
         let bytes = mem::bytes();
         let raw_fill = RawFillData::try_from(&bytes[..]).expect("Invalid fill data");
-        shape.add_fill(raw_fill.into());
+        let flags = bytes.get(1).copied().unwrap_or(0);
+        shape.add_fill_with_kitchen_flags(raw_fill.into(), flags);
     });
 }
 
@@ -129,6 +144,24 @@ pub extern "C" fn clear_shape_fills() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kitchen_flags_are_the_second_byte_of_each_fill() {
+        let mut bytes = vec![0u8; RAW_FILL_DATA_SIZE * 2];
+        bytes[1] = 0b1;
+        bytes[RAW_FILL_DATA_SIZE + 1] = 0b1000_0000;
+        assert_eq!(
+            read_kitchen_fill_flags_from_bytes(&bytes, 2),
+            vec![0b1, 0b1000_0000]
+        );
+        // The flags don't change the fill they travel with
+        assert_eq!(read_fills_from_bytes(&bytes, 2), {
+            let mut plain = bytes.clone();
+            plain[1] = 0;
+            plain[RAW_FILL_DATA_SIZE + 1] = 0;
+            read_fills_from_bytes(&plain, 2)
+        });
+    }
 
     #[test]
     fn test_raw_fill_data_layout() {

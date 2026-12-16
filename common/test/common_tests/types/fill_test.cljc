@@ -11,6 +11,7 @@
    [app.common.schema.generators :as sg]
    [app.common.schema.test :as smt]
    [app.common.types.fills :as types.fills]
+   [app.common.types.fills.impl :as impl]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
@@ -222,3 +223,55 @@
           sentinel ::not-found]
       (t/is (= sentinel (nth fills 1 sentinel)))
       (t/is (= sentinel (nth fills -1 sentinel))))))
+
+;; ---- Fill flags
+
+(def ^:private flag-attrs
+  {:exp.test/first 0
+   :exp.test/last 7})
+
+(defn- core-fill-generator
+  []
+  (->> (sg/generator types.fills/schema:fill)
+       (sg/fmap d/without-nils)
+       (sg/fmap #(dissoc % :fill-color-ref-id :fill-color-ref-file))))
+
+;; Scenario: fills of any type, in a build where no experiment adds flags.
+;; Proves: core writes nothing in the flags byte and reads no flag back.
+(t/deftest core-fills-carry-no-flags
+  (smt/check!
+   (smt/for [fill (core-fill-generator)]
+     (let [fill' (first (impl/from-plain [fill]))]
+       (and (not (contains? fill' :exp.test/first))
+            (not (contains? fill' :exp.test/last)))))
+   {:num 200}))
+
+;; Scenario: fills of any type with flag attributes set or unset, in a
+;; build where experiments add two flags.
+;; Proves: the bytes keep each flag that is true, drop each that isn't,
+;; and leave the rest of the fill as it was.
+(t/deftest fill-flags-travel-in-the-bytes
+  (with-redefs [impl/fill-flag-attrs flag-attrs]
+    (smt/check!
+     ;; clj-kondo doesn't know smt/for binds its names
+     #_{:clj-kondo/ignore [:unresolved-symbol]}
+     (smt/for [fill   (core-fill-generator)
+               first? sg/boolean
+               last?  sg/boolean]
+       (let [fill  (cond-> fill
+                     first? (assoc :exp.test/first true)
+                     last?  (assoc :exp.test/last true))
+             fill' (first (impl/from-plain [fill]))]
+         (and (= first? (contains? fill' :exp.test/first))
+              (= last? (contains? fill' :exp.test/last))
+              (equivalent-fill? fill' fill))))
+     {:num 500})))
+
+;; Scenario: two fills, only the second flagged.
+;; Proves: each fill's flags stay with that fill.
+(t/deftest fill-flags-stay-with-their-fill
+  (with-redefs [impl/fill-flag-attrs flag-attrs]
+    (let [fills (impl/from-plain [{:fill-color "#000000" :fill-opacity 1}
+                                  {:fill-color "#ffffff" :fill-opacity 1 :exp.test/last true}])]
+      (t/is (not (contains? (nth fills 0) :exp.test/last)))
+      (t/is (true? (:exp.test/last (nth fills 1)))))))

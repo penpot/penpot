@@ -30,7 +30,9 @@ use crate::mem;
 use crate::shapes::{Blur, BlurType, Shadow, ShadowStyle, Stroke, Type};
 use crate::utils::{decode_optional_f32, uuid_from_u32_quartet};
 use crate::uuid::Uuid;
-use crate::wasm::fills::{read_fills_from_bytes, RawFillData, RAW_FILL_DATA_SIZE};
+use crate::wasm::fills::{
+    read_fills_from_bytes, read_kitchen_fill_flags_from_bytes, RawFillData, RAW_FILL_DATA_SIZE,
+};
 use crate::wasm::layouts::{
     RawAlignContent, RawAlignItems, RawAlignSelf, RawFlexDirection, RawJustifyContent,
     RawJustifyItems, RawSizing, RawWrapType,
@@ -348,14 +350,14 @@ fn apply_shape_payload(payload: &[u8]) -> Result<()> {
     });
 
     if mask & SECTION_FILLS != 0 {
-        let fills = parse_fills(&mut cur)?;
+        let (fills, flags) = parse_fills(&mut cur)?;
         if is_text_shape {
             with_current_shape_mut!(state, |shape: &mut Shape| {
                 shape.set_deferred_batch_fills(fills);
             });
         } else {
             with_current_shape_mut!(state, |shape: &mut Shape| {
-                shape.set_fills(fills);
+                shape.set_fills_with_kitchen_flags(fills, flags);
             });
         }
     }
@@ -379,7 +381,8 @@ fn apply_shape_payload(payload: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn parse_fills(cur: &mut Cursor<'_>) -> Result<Vec<crate::shapes::Fill>> {
+/// The fills of a batch record, with the Kitchen flags byte of each.
+fn parse_fills(cur: &mut Cursor<'_>) -> Result<(Vec<crate::shapes::Fill>, Vec<u8>)> {
     let header = cur.take(4)?;
     let n = header[0] as usize;
     let bytes = if n == 0 {
@@ -387,7 +390,10 @@ fn parse_fills(cur: &mut Cursor<'_>) -> Result<Vec<crate::shapes::Fill>> {
     } else {
         cur.take(n * RAW_FILL_DATA_SIZE)?
     };
-    Ok(read_fills_from_bytes(bytes, n))
+    Ok((
+        read_fills_from_bytes(bytes, n),
+        read_kitchen_fill_flags_from_bytes(bytes, n),
+    ))
 }
 
 fn parse_strokes(cur: &mut Cursor<'_>) -> Result<Vec<Stroke>> {

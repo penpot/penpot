@@ -208,6 +208,10 @@ pub struct Shape {
     deferred_batch_fills: Option<Vec<Fill>>,
     /// Strokes from a cold-load batch, applied together with deferred fills.
     deferred_batch_strokes: Option<Vec<Stroke>>,
+    /// The flags byte of each fill, as Kitchen experiments write it: one
+    /// bit per fill attribute they add (see `kitchen_fill_flag`). Only the
+    /// fill uploads set it; empty otherwise.
+    kitchen_fill_flags: Vec<u8>,
 }
 
 // Returns all ancestor shapes of this shape, traversing up the parent hierarchy
@@ -313,6 +317,7 @@ impl Shape {
             deleted: false,
             deferred_batch_fills: None,
             deferred_batch_strokes: None,
+            kitchen_fill_flags: Vec::new(),
         }
     }
 
@@ -714,17 +719,47 @@ impl Shape {
         self.fills.iter()
     }
 
+    /// Replaces the fills. Their Kitchen flags go: a fill without flags
+    /// draws as core draws it.
     pub fn set_fills(&mut self, fills: Vec<Fill>) {
         self.deferred_batch_fills = None;
         self.fills = fills;
+        self.kitchen_fill_flags.clear();
+    }
+
+    /// Replaces the fills with `fills` and the Kitchen flags byte of each,
+    /// `flags`, as a fill upload gives them.
+    pub fn set_fills_with_kitchen_flags(&mut self, fills: Vec<Fill>, flags: Vec<u8>) {
+        self.set_fills(fills);
+        if flags.iter().any(|flag| *flag != 0) {
+            self.kitchen_fill_flags = flags;
+        }
     }
 
     pub fn add_fill(&mut self, f: Fill) {
+        self.add_fill_with_kitchen_flags(f, 0);
+    }
+
+    /// Adds a fill with its Kitchen flags byte.
+    pub fn add_fill_with_kitchen_flags(&mut self, f: Fill, flags: u8) {
+        if flags != 0 || !self.kitchen_fill_flags.is_empty() {
+            self.kitchen_fill_flags.resize(self.fills.len(), 0);
+            self.kitchen_fill_flags.push(flags);
+        }
         self.fills.push(f);
     }
 
     pub fn clear_fills(&mut self) {
         self.fills.clear();
+        self.kitchen_fill_flags.clear();
+    }
+
+    /// The Kitchen flags byte of the fill at `index`: 0 when it has none.
+    /// An experiment reads the bit its fill attribute declares; core
+    /// doesn't, so it is unused in a build without experiments.
+    #[allow(dead_code)]
+    pub fn kitchen_fill_flag(&self, index: usize) -> u8 {
+        self.kitchen_fill_flags.get(index).copied().unwrap_or(0)
     }
 
     pub fn visible_strokes(&self) -> impl DoubleEndedIterator<Item = &Stroke> {
@@ -2277,6 +2312,42 @@ mod tests {
         shape.children = ids.clone();
         add_child(&mut shape, new_id, 3);
         assert_eq!(shape.children, [ids, vec![new_id]].concat());
+    }
+
+    #[test]
+    fn a_fill_upload_keeps_the_kitchen_flags_of_each_fill() {
+        let mut shape = any_shape();
+        let fill = Fill::Solid(SolidColor(Color::TRANSPARENT));
+        shape.set_fills_with_kitchen_flags(vec![fill.clone(), fill.clone()], vec![0, 0b100]);
+        assert_eq!(shape.kitchen_fill_flag(0), 0);
+        assert_eq!(shape.kitchen_fill_flag(1), 0b100);
+        assert_eq!(shape.kitchen_fill_flag(2), 0);
+    }
+
+    #[test]
+    fn replacing_or_clearing_fills_drops_their_kitchen_flags() {
+        let mut shape = any_shape();
+        let fill = Fill::Solid(SolidColor(Color::TRANSPARENT));
+        shape.set_fills_with_kitchen_flags(vec![fill.clone()], vec![1]);
+        shape.set_fills(vec![fill.clone()]);
+        assert_eq!(shape.kitchen_fill_flag(0), 0);
+
+        shape.set_fills_with_kitchen_flags(vec![fill.clone()], vec![1]);
+        shape.clear_fills();
+        shape.add_fill(fill.clone());
+        assert_eq!(shape.kitchen_fill_flag(0), 0);
+    }
+
+    #[test]
+    fn an_added_fill_keeps_its_kitchen_flags_after_the_others() {
+        let mut shape = any_shape();
+        let fill = Fill::Solid(SolidColor(Color::TRANSPARENT));
+        shape.add_fill(fill.clone());
+        shape.add_fill_with_kitchen_flags(fill.clone(), 0b10);
+        shape.add_fill(fill.clone());
+        assert_eq!(shape.kitchen_fill_flag(0), 0);
+        assert_eq!(shape.kitchen_fill_flag(1), 0b10);
+        assert_eq!(shape.kitchen_fill_flag(2), 0);
     }
 
     #[test]
