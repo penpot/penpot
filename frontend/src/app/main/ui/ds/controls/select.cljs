@@ -369,7 +369,15 @@
                              (dom/set-css-property! dropdown-node "bottom" "unset")
                              (dom/set-css-property! dropdown-node "top" (str top "px"))))
                          (dom/set-css-property! dropdown-node "left" (str (:left select-rect) "px"))
-                         (dom/set-css-property! dropdown-node "width" (str (:width select-rect) "px"))
+                         ;; The list leaves the select, so it cannot inherit
+                         ;; --dropdown-width: read it from the select.
+                         (let [width (-> (js/getComputedStyle select-node)
+                                         (.getPropertyValue "--dropdown-width")
+                                         (str/trim))]
+                           (dom/set-css-property! dropdown-node "width"
+                                                  (if (str/blank? width)
+                                                    (str (:width select-rect) "px")
+                                                    width)))
                          (dom/set-css-property! dropdown-node "position" "fixed")))))))]
 
           (.addEventListener js/document "mousedown" handler)
