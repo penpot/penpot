@@ -3903,6 +3903,7 @@ export interface PluginData {
    *
    * Non-null writes require a non-empty key containing only ASCII letters,
    * digits, `.`, `_` or `-`. Existing keys remain readable and can be deleted.
+   * The value is required: `undefined` and omitted values are rejected.
    *
    * @param key The key for which to set the data.
    * @param value The data to set, or null to delete the entry.
@@ -3947,6 +3948,7 @@ export interface PluginData {
    *
    * Non-null writes require a non-empty namespace and key containing only ASCII
    * letters, digits, `.`, `_` or `-`. Existing names remain readable and can be deleted.
+   * The value is required: `undefined` and omitted values are rejected.
    *
    * @param namespace The namespace for the shared data.
    * @param key The key for which to set the data.

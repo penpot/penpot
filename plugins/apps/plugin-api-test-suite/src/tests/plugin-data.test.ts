@@ -1,9 +1,102 @@
 import { expect } from '../framework/expect';
 import { describe, test } from '../framework/registry';
+import type { PluginData } from '@penpot/plugin-types';
+import type { TestContext } from '../framework/types';
+import { removeLibraryAsset } from './fixtures';
 
 // Plugin data and local storage.
 
 describe('Plugin data', () => {
+  const targets: [string, (ctx: TestContext) => [PluginData, () => void]][] = [
+    [
+      'file',
+      (ctx) => {
+        const file = ctx.penpot.currentFile;
+        if (!file) throw new Error('Expected an open file');
+        return [file, () => {}];
+      },
+    ],
+    [
+      'page',
+      (ctx) => {
+        const page = ctx.penpot.currentPage;
+        if (!page) throw new Error('Expected an open page');
+        return [page, () => {}];
+      },
+    ],
+    [
+      'shape',
+      (ctx) => {
+        const shape = ctx.penpot.createRectangle();
+        ctx.board.appendChild(shape);
+        return [shape, () => {}];
+      },
+    ],
+    ['library', (ctx) => [ctx.penpot.library.local, () => {}]],
+    [
+      'color',
+      (ctx) => {
+        const color = ctx.penpot.library.local.createColor();
+        return [color, () => removeLibraryAsset(color)];
+      },
+    ],
+    [
+      'typography',
+      (ctx) => {
+        const typography = ctx.penpot.library.local.createTypography();
+        return [typography, () => removeLibraryAsset(typography)];
+      },
+    ],
+    [
+      'component',
+      (ctx) => {
+        const shape = ctx.penpot.createRectangle();
+        ctx.board.appendChild(shape);
+        const component = ctx.penpot.library.local.createComponent([shape]);
+        return [component, () => component.remove()];
+      },
+    ],
+  ];
+
+  for (const [name, create] of targets) {
+    test(`${name} rejects undefined and omitted plugin data values`, (ctx) => {
+      const [target, cleanup] = create(ctx);
+      try {
+        target.setPluginData('f6-key', 'private');
+        target.setSharedPluginData('f6-ns', 'f6-key', 'shared');
+        expect(() =>
+          target.setPluginData('f6-key', undefined as unknown as string),
+        ).toThrow();
+        expect(() =>
+          (target.setPluginData as (key: string) => void)('f6-key'),
+        ).toThrow();
+        expect(() =>
+          target.setSharedPluginData(
+            'f6-ns',
+            'f6-key',
+            undefined as unknown as string,
+          ),
+        ).toThrow();
+        expect(() =>
+          (
+            target.setSharedPluginData as (
+              namespace: string,
+              key: string,
+            ) => void
+          )('f6-ns', 'f6-key'),
+        ).toThrow();
+        expect(target.getPluginData('f6-key')).toBe('private');
+        expect(target.getSharedPluginData('f6-ns', 'f6-key')).toBe('shared');
+        target.setPluginData('f6-key', null);
+        target.setSharedPluginData('f6-ns', 'f6-key', null);
+        expect(target.getPluginData('f6-key')).toBeFalsy();
+        expect(target.getSharedPluginData('f6-ns', 'f6-key')).toBeFalsy();
+      } finally {
+        cleanup();
+      }
+    });
+  }
+
   test('plugin data round-trips on a shape', (ctx) => {
     const rect = ctx.penpot.createRectangle();
     ctx.board.appendChild(rect);

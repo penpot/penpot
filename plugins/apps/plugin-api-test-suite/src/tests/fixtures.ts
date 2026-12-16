@@ -1,6 +1,17 @@
 // Shared test fixtures. Not a `*.test.ts`, so the runner's glob doesn't pick it
 // up as a test file; it's only imported by the tests that need it.
 
+import type { LibraryColor, LibraryTypography } from '@penpot/plugin-types';
+
+// Both proxies implement remove at runtime, but the public types omit it.
+export function removeLibraryAsset(
+  asset: LibraryColor | LibraryTypography,
+): void {
+  const remove = Reflect.get(asset, 'remove');
+  if (typeof remove !== 'function') throw new Error('Asset cannot be removed');
+  Reflect.apply(remove, asset, []);
+}
+
 // A valid 1x1 PNG (opaque red, RGBA), so uploadMediaData needs no network. The
 // bytes must form a well-formed PNG — the backend processes the image with
 // ImageMagick, which rejects a malformed IDAT chunk (bad CRC / extra data).

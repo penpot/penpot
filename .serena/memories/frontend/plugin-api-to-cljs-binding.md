@@ -1,6 +1,6 @@
 # Frontend Plugin API Runtime Subtleties
 
-- Plugin-data setters accept nonempty ASCII letters, digits, `.`, `_` and `-` for keys and shared namespaces when writing a value. Getters and null deletion still accept legacy names; File also supports null deletion. Preserve existing permission and locality checks.
+- Plugin-data setters accept nonempty ASCII letters, digits, `.`, `_` and `-` for keys and shared namespaces when writing a value. Only JavaScript `null` deletes; omitted or `undefined` values are invalid. Getters and null deletion still accept legacy names; File also supports null deletion. Preserve existing permission and locality checks.
 
 ## Type declarations vs runtime
 

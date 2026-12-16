@@ -2,7 +2,7 @@ import { expect } from '../framework/expect';
 import { describe, test } from '../framework/registry';
 import type { Board, Text } from '@penpot/plugin-types';
 import type { TestContext } from '../framework/types';
-import { PNG_1X1 } from './fixtures';
+import { PNG_1X1, removeLibraryAsset } from './fixtures';
 
 // Library colors, typographies and components.
 // Assets are created in the local library (self-provisioned). Reached through
@@ -52,21 +52,28 @@ describe('Library', () => {
     const rect = ctx.penpot.createRectangle();
     ctx.board.appendChild(rect);
     const component = lib.createComponent([rect]);
-    for (const target of [lib, color, typography, component]) {
-      target.setPluginData('valid.key', 'value');
-      target.setSharedPluginData('valid-ns', 'valid_key', 'value');
-      expect(() => target.setPluginData('invalid/key', 'value')).toThrow();
-      expect(() =>
-        target.setSharedPluginData('invalid/ns', 'key', 'value'),
-      ).toThrow();
-      target.setPluginData('valid.key', null);
-      target.setSharedPluginData('valid-ns', 'valid_key', null);
-      expect(target.getPluginData('valid.key')).toBeFalsy();
-      expect(target.getSharedPluginData('valid-ns', 'valid_key')).toBeFalsy();
+    try {
+      for (const target of [lib, color, typography, component]) {
+        target.setPluginData('valid.key', 'value');
+        target.setSharedPluginData('valid-ns', 'valid_key', 'value');
+        expect(() => target.setPluginData('invalid/key', 'value')).toThrow();
+        expect(() =>
+          target.setSharedPluginData('invalid/ns', 'key', 'value'),
+        ).toThrow();
+        target.setPluginData('valid.key', null);
+        target.setSharedPluginData('valid-ns', 'valid_key', null);
+        expect(target.getPluginData('valid.key')).toBeFalsy();
+        expect(target.getSharedPluginData('valid-ns', 'valid_key')).toBeFalsy();
+      }
+    } finally {
+      removeLibraryAsset(color);
+      removeLibraryAsset(typography);
+      component.remove();
     }
-    color.remove();
-    typography.remove();
-    component.remove();
+    expect(lib.colors.some((item) => item.id === color.id)).toBe(false);
+    expect(lib.typographies.some((item) => item.id === typography.id)).toBe(
+      false,
+    );
   });
 
   test('local library stores shared plugin data', (ctx) => {
