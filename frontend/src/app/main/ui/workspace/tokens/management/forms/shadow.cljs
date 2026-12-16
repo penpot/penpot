@@ -12,8 +12,8 @@
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.main.data.workspace.tokens.errors :as wte]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.forms :as forms]
    [app.main.ui.hooks :as hooks]
@@ -293,7 +293,18 @@
          (mf/deps value-subfield)
          (fn [index event]
            (dom/prevent-default event)
-           (swap! form update-in [:data :value value-subfield] #(d/remove-at-index % index))))]
+           (swap! form update-in [:data :value value-subfield] #(d/remove-at-index % index))))
+
+        tab-options
+        (mf/with-memo []
+          [{:id "composite-opt"
+            :icon i/layers
+            :label (tr "workspace.tokens.individual-tokens")
+            :value "composite"}
+           {:id "reference-opt"
+            :icon i/tokens
+            :label (tr "workspace.tokens.use-reference")
+            :value "reference"}])]
 
     [:*
      [:div {:class (stl/css :title-bar)}
@@ -303,18 +314,10 @@
                         :aria-label (tr "workspace.tokens.shadow-add-shadow")
                         :on-click on-add-shadow-block
                         :icon i/add}]
-      [:& radio-buttons {:class (stl/css :listing-options)
-                         :selected (d/name tab)
-                         :on-change handle-toggle
-                         :name "reference-composite-tab"}
-       [:& radio-button {:icon i/layers
-                         :value "composite"
-                         :title (tr "workspace.tokens.individual-tokens")
-                         :id "composite-opt"}]
-       [:& radio-button {:icon i/tokens
-                         :value "reference"
-                         :title (tr "workspace.tokens.use-reference")
-                         :id "reference-opt"}]]]
+      [:> radio-buttons* {:selected (d/name tab)
+                          :on-change handle-toggle
+                          :name "reference-composite-tab"
+                          :options tab-options}]]
 
      (if (= tab :composite)
        [:> composite-form* {:token composite-token
