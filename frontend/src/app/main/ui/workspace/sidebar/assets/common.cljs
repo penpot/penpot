@@ -602,7 +602,8 @@
                          :action do-restore-component})
                       (when can-show-component?
                         {:title (tr "workspace.shape.menu.show-main")
-                         :action do-show-component})
+                         :action do-show-component
+                         :shortcut :show-main-component})
                       (when can-update-main?
                         {:title (tr "workspace.shape.menu.update-main")
                          :action do-update-component})

@@ -5708,6 +5708,10 @@ msgstr "Seleccionar capa anterior"
 msgid "shortcuts.separate-nodes"
 msgstr "Separar nodos"
 
+#: src/app/main/data/workspace/shortcuts.cljs
+msgid "shortcuts.show-main-component"
+msgstr "Ver componente principal"
+
 #: src/app/main/data/workspace/shortcuts.cljs:169
 msgid "shortcuts.show-measure"
 msgstr "Mostrar medidas"

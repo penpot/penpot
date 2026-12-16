@@ -804,6 +804,33 @@
                 (select-and-zoom ids)
                 (redirect-to-page page-id ids)))))))))
 
+(def show-selected-main-component
+  "Shows the main component of the selected copy: selects it on its page
+  in this file, or opens its library file in a new tab."
+  (ptk/reify ::show-selected-main-component
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [file-id    (:current-file-id state)
+            objects    (dsh/lookup-page-objects state)
+            selected   (dsh/lookup-selected state)
+            shape      (when (= 1 (count selected))
+                         (get objects (first selected)))
+            file       (dsh/lookup-file state file-id)
+            libraries  (dsh/lookup-libraries state)
+            library-id (:component-file shape)
+            component  (when (and (ctk/instance-head? shape)
+                                  (not (ctk/main-instance? shape)))
+                         (ctf/resolve-component shape file libraries))]
+        (cond
+          (nil? component)
+          (rx/empty)
+
+          (= library-id file-id)
+          (rx/of (go-to-local-component :id (:id component)))
+
+          :else
+          (rx/of (go-to-component-file library-id component false)))))))
+
 (defn library-thumbnails-fetched
   [thumbnails]
   (ptk/reify ::library-thumbnails-fetched

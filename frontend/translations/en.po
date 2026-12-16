@@ -5658,6 +5658,10 @@ msgstr "Select previous layer"
 msgid "shortcuts.separate-nodes"
 msgstr "Separate nodes"
 
+#: src/app/main/data/workspace/shortcuts.cljs
+msgid "shortcuts.show-main-component"
+msgstr "Show main component"
+
 #: src/app/main/data/workspace/shortcuts.cljs:169
 msgid "shortcuts.show-measure"
 msgstr "Show measurements"
