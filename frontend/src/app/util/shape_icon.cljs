@@ -41,7 +41,10 @@
     "board"))
 
 (defn get-shape-icon
-  "Returns the icon for a shape based on its type and properties"
+  "Returns the icon for a shape based on its type and properties. A
+  type core doesn't know, such as one of a Kitchen experiment that was
+  turned off while its shapes are still on screen, gets the path icon:
+  those shapes become paths when the experiment leaves the file."
   [shape]
   (if (ctk/instance-head? shape)
     (if (ctk/main-instance? shape)
@@ -70,7 +73,7 @@
                "group")
       :bool (get-bool-icon shape)
       :svg-raw "img"
-      nil)))
+      "path")))
 
 (defn get-shape-icon-by-type
   "Returns the icon for a shape based on its type"
