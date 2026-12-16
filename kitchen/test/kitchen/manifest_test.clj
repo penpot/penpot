@@ -32,6 +32,8 @@
    :plugin-entry nil
    :plugin-types nil
    :mcp-tools nil
+   :mcp-instructions nil
+   :mcp-api-types nil
    :core-commit nil
    :npm {}
    :bundles []

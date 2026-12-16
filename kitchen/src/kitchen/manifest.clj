@@ -160,6 +160,8 @@
      :plugin-entry (some-> (get-in data [:plugin :entry]) str)
      :plugin-types (some-> (get-in data [:plugin :types]) str)
      :mcp-tools   (some-> (get-in data [:mcp :tools]) str)
+     :mcp-instructions (some-> (get-in data [:mcp :instructions]) str)
+     :mcp-api-types (some-> (get-in data [:mcp :api-types]) str)
      :core-commit (some-> (:core-commit data) str)
      :overrides   (mapv (fn [override]
                           {:target (some-> (:target override) str)
@@ -295,7 +297,7 @@
     (conj (str "backend.migrations must be a folder in " (get-migrations-prefix id)))))
 
 (defn- get-plugin-problems
-  [id {:keys [plugin-entry plugin-types mcp-tools]}]
+  [id {:keys [plugin-entry plugin-types mcp-tools mcp-instructions mcp-api-types]}]
   (cond-> []
     (and (some? plugin-entry)
          (not (str/starts-with? plugin-entry (get-namespace-prefix id))))
@@ -310,7 +312,17 @@
     (and (some? mcp-tools)
          (not (and (str/starts-with? mcp-tools "mcp/")
                    (not (str/includes? mcp-tools "..")))))
-    (conj "mcp.tools must be a folder in mcp/")))
+    (conj "mcp.tools must be a folder in mcp/")
+
+    (and (some? mcp-instructions)
+         (not (and (str/starts-with? mcp-instructions "mcp/")
+                   (not (str/includes? mcp-instructions "..")))))
+    (conj "mcp.instructions must be a file in mcp/")
+
+    (and (some? mcp-api-types)
+         (not (and (str/starts-with? mcp-api-types "mcp/")
+                   (not (str/includes? mcp-api-types "..")))))
+    (conj "mcp.api-types must be a file in mcp/")))
 
 (defn get-problems
   "Returns the problems that keep the experiment out of the build, as

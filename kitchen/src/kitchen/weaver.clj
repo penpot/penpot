@@ -242,6 +242,53 @@
               [path name] (get-mcp-tools manifest files)]
           [(str mcp-tools-path "/" name ".yaml") (get files path)])))
 
+;; ---- MCP documentation
+
+(def mcp-docs-path
+  "The folder of the woven tree that holds the experiments' MCP
+  instructions and API types, for the MCP server's
+  `PENPOT_MCP_EXTRA_DOCS_DIR`."
+  "mcp/extra-docs")
+
+(defn- get-mcp-docs-problems
+  "The instructions must be a Markdown file of the experiment, and the
+  API types a YAML map of type names to `{:overview :members}`, as the
+  server's `api_types.yml`."
+  [{:keys [mcp-instructions mcp-api-types]} files]
+  (concat
+   (when mcp-instructions
+     (cond
+       (not (str/ends-with? mcp-instructions ".md"))
+       [(str "mcp.instructions: " mcp-instructions " must be a .md file")]
+
+       (not (contains? files mcp-instructions))
+       [(str "mcp.instructions: " mcp-instructions " is missing")]))
+   (when mcp-api-types
+     (cond
+       (not (str/ends-with? mcp-api-types ".yml"))
+       [(str "mcp.api-types: " mcp-api-types " must be a .yml file")]
+
+       (not (contains? files mcp-api-types))
+       [(str "mcp.api-types: " mcp-api-types " is missing")]
+
+       :else
+       (let [data (try
+                    (yaml/parse-string (to-text (get files mcp-api-types)))
+                    (catch Exception _ ::invalid))]
+         (when-not (and (map? data)
+                        (every? (fn [[_ value]] (and (map? value) (string? (:overview value)))) data))
+           [(str "mcp.api-types: " mcp-api-types " must map type names to an overview and members")]))))))
+
+(defn- get-mcp-docs-files
+  "Returns the MCP instructions and API types of `included`, each at
+  `<mcp-docs-path>/<id>.md` or `.yml`."
+  [included]
+  (into {}
+        (for [{:keys [id files] {:keys [mcp-instructions mcp-api-types]} :manifest} included
+              [path extension] [[mcp-instructions ".md"] [mcp-api-types ".yml"]]
+              :when (some? path)]
+          [(str mcp-docs-path "/" id extension) (get files path)])))
+
 ;; ---- npm packages
 
 (def npm-path
@@ -691,6 +738,7 @@
                                           (get-backend-entry-problems id parsed files)
                                           (get-plugin-problems parsed files)
                                           (get-mcp-problems id parsed files)
+                                          (get-mcp-docs-problems parsed files)
                                           (get-npm-problems parsed core-files)
                                           (get-module-problems id parsed files core-files)
                                           (get-icon-problems id files core-files)
@@ -993,6 +1041,7 @@
                              (get-rust-woven core-files included)
                              (get-plugin-types included)
                              (get-mcp-files included)
+                             (get-mcp-docs-files included)
                              (get-npm-files included)
                              (get-modules-files core-files included)))]
     {:files    (merge woven

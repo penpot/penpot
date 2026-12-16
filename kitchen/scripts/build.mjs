@@ -264,6 +264,13 @@ if (fs.existsSync(mcpToolsDir)) {
   );
 }
 
+const mcpDocsDir = path.join(outDir, "mcp/extra-docs");
+if (fs.existsSync(mcpDocsDir)) {
+  log(
+    `MCP instructions and API types of the experiments in ${path.relative(repoDir, mcpDocsDir)}: point the MCP server's PENPOT_MCP_EXTRA_DOCS_DIR to it`,
+  );
+}
+
 // ---- Backend, as backend/scripts/build makes its jar
 
 if (options.backend) {

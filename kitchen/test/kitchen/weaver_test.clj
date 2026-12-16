@@ -1080,3 +1080,36 @@
   (let [result (weaver/weave core-with-icons [(with-static {"frontend/resources/images/exp/tilt/poster.svg" "<svg/>"})])]
     (t/is (some #(str/starts-with? % "frontend/resources/images/exp/tilt/poster.svg is outside")
                 (problems-of result "motion")))))
+
+;; ---- MCP documentation
+
+(defn- with-mcp-docs
+  [yaml files]
+  {:id "notes"
+   :files (h/text-files
+           (merge {"experiment.yaml"
+                   (str "id: notes\nname: Notes\ndescription: Notes.\n"
+                        "variants:\n  - id: default\n    name: Default\n"
+                        "mcp:\n" yaml)}
+                  files))})
+
+(def ^:private notes-types
+  "NotesList:\n  overview: |-\n    interface NotesList { items: Note[]; }\n  members:\n    Properties:\n      items: The notes.\n")
+
+(t/deftest weave-puts-the-mcp-docs-in-their-folder
+  (let [result (weaver/weave h/core-files [(with-mcp-docs "  instructions: mcp/notes.md\n  api-types: mcp/types.yml\n"
+                                             {"mcp/notes.md" "## Notes\n" "mcp/types.yml" notes-types})])]
+    (t/is (= ["notes"] (:included result)))
+    (t/is (= "## Notes\n" (text-of result "mcp/extra-docs/notes.md")))
+    (t/is (= notes-types (text-of result "mcp/extra-docs/notes.yml")))))
+
+(t/deftest mcp-docs-are-checked
+  (let [problems #(problems-of (weaver/weave h/core-files [(with-mcp-docs %1 %2)]) "notes")]
+    (t/is (= ["mcp.instructions: mcp/notes.md is missing"]
+             (problems "  instructions: mcp/notes.md\n" {})))
+    (t/is (= ["mcp.instructions must be a file in mcp/"]
+             (problems "  instructions: docs/notes.md\n" {"docs/notes.md" "x"})))
+    (t/is (= ["mcp.api-types: mcp/types.yml must map type names to an overview and members"]
+             (problems "  api-types: mcp/types.yml\n" {"mcp/types.yml" "- a list\n"})))
+    (t/is (= ["mcp.api-types: mcp/types.yaml must be a .yml file"]
+             (problems "  api-types: mcp/types.yaml\n" {"mcp/types.yaml" notes-types})))))
