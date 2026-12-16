@@ -457,11 +457,13 @@
   (sm/check-fn schema:handle-file-kitchen-change))
 
 (defn handle-file-kitchen-change
-  "Stores the new Kitchen data of the open file. A peer's save or a
+  "Takes the new Kitchen data of the open file. A peer's save or a
   removal changed the experiments the file requires, so the other
   sessions reload the file to run with them; the session that saved
   already does. Without a session id (a removal), every session
-  reloads."
+  reloads. A session that reloads takes the data with the file, not
+  before: turning an experiment off while the shapes it draws are
+  still loaded would break them."
   [{:keys [file-id session-id kitchen] :as msg}]
 
   (assert (check-file-kitchen-change-params msg)
@@ -471,13 +473,11 @@
     ptk/WatchEvent
     (watch [_ state _]
       (if (= file-id (:current-file-id state))
-        (rx/concat
-         (rx/of (dkit/file-kitchen-changed file-id kitchen))
-         ;; A file still loading gets the new data anyway
-         (if (or (= session-id (:session-id state))
-                 (nil? (dm/get-in state [:files file-id :data])))
-           (rx/empty)
-           (rx/of (ptk/event ::dw/reload-current-file))))
+        ;; A file still loading gets the new data anyway
+        (if (or (= session-id (:session-id state))
+                (nil? (dm/get-in state [:files file-id :data])))
+          (rx/of (dkit/file-kitchen-changed file-id kitchen))
+          (rx/of (ptk/event ::dw/reload-current-file)))
         (rx/empty)))))
 
 (def ^:private schema:handle-library-change

@@ -397,21 +397,17 @@
         (.then (fn [_] @events)))))
 
 ;; Scenario: a peer's save makes the open file require an experiment.
-;; Proves: this session stores the new data and reloads the file.
+;; Proves: this session reloads the file, which brings the new data.
 (t/deftest ^:async a-peer-kitchen-change-reloads-the-file
   (let [file-id (uuid/next)
         state   {:current-file-id file-id
                  :session-id (uuid/next)
                  :files {file-id {:id file-id :data {}}}}
-        kitchen {:required {:notes {:variant :default}}}
         events  (await (kitchen-change-events state {:type :file-kitchen-change
                                                      :file-id file-id
                                                      :session-id (uuid/next)
-                                                     :kitchen kitchen}))]
-    (t/is (= [::dkit/file-kitchen-changed ::dw/reload-current-file]
-             (mapv ptk/type events)))
-    (t/is (= kitchen (get-in (ptk/update (first events) state)
-                             [:files file-id :kitchen])))))
+                                                     :kitchen {:required {:notes {:variant :default}}}}))]
+    (t/is (= [::dw/reload-current-file] (mapv ptk/type events)))))
 
 ;; Scenario: this session's own save makes the file require an experiment.
 ;; Proves: it stores the new data without reloading.
@@ -449,15 +445,20 @@
                                                      :kitchen {:required {}}}))]
     (t/is (= [::dkit/file-kitchen-changed] (mapv ptk/type events)))))
 
-;; Scenario: a removal while this session has the file open.
-;; Proves: a message without a session id reloads every session.
+;; Scenario: a removal leaves an experiment out of the open file, whose
+;; shapes of that experiment's type are still loaded.
+;; Proves: a message without a session id reloads every session, and the
+;; session doesn't turn the experiment off before the reload, which
+;; would leave those shapes without the code that draws them.
 (t/deftest ^:async a-removal-reloads-every-session
   (let [file-id (uuid/next)
         state   {:current-file-id file-id
                  :session-id (uuid/next)
-                 :files {file-id {:id file-id :data {}}}}
+                 :files {file-id {:id file-id
+                                  :data {}
+                                  :kitchen {:required {:star {:variant :default}}}}}}
         events  (await (kitchen-change-events state {:type :file-kitchen-change
                                                      :file-id file-id
-                                                     :kitchen {:required {}}}))]
-    (t/is (= [::dkit/file-kitchen-changed ::dw/reload-current-file]
-             (mapv ptk/type events)))))
+                                                     :kitchen {:required {}
+                                                               :excluded #{:star}}}))]
+    (t/is (= [::dw/reload-current-file] (mapv ptk/type events)))))
