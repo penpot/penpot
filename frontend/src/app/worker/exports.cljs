@@ -15,6 +15,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as cc]
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.exports.wasm :as wasm.exports]
    [app.render-wasm.api :as wasm.api]
    [app.util.webapi :as wapi]
@@ -137,7 +138,9 @@
     (str (or export-name "export") ".zip")))
 
 (defn- run-local-export
-  [{:keys [job-id kind exports objects background] export-name :name}]
+  [{:keys [job-id kind exports objects background experiments] export-name :name}]
+  ;; The worker has no user: the page sends its active set
+  (kitchen/use-experiments experiments)
   (let [exports (mapv export-entry exports)]
     (->> (rx/from @wwasm/module)
          (rx/mapcat

@@ -7,6 +7,7 @@
 (ns frontend-tests.data.exports-assets-test
   (:require
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.exports.assets :as de]
    [app.main.data.exports.wasm :as wasm.exports]
    [app.main.data.persistence :as dwp]
@@ -253,6 +254,31 @@
        (t/is (empty? @cmd-calls) "no exporter RPC")
        (t/is (= :single @worker-kind))
        (t/is (= ["layer.png" "image/png" "blob:png"] @downloaded))))))
+
+(t/deftest ^:async wasm-export-sends-the-active-experiments-to-the-worker
+  ;; The worker has no store: without the page's set its renderer
+  ;; would draw the shapes as core does
+  (let [message (atom nil)
+        store   (export-store (wasm-state) (atom []))
+        one     (assoc export :enabled true :name "layer"
+                       :page-id (uuid/next) :file-id (uuid/next))]
+    (await
+     (mock/with-mocks*
+       {kitchen/get-state-active-experiments (mock/stub (constantly {:star "default"}))
+        wasm.api/export-target               (mock/stub (constantly :client))
+        de/collect-export-objects            (mock/stub (fn [_ _] {}))
+        mw/ask-many!                         (mock/stub (fn [msg]
+                                                          (reset! message msg)
+                                                          (rx/of {:type :done
+                                                                  :filename "layer.png"
+                                                                  :mtype "image/png"
+                                                                  :blob (js/Blob.)})))
+        wapi/create-uri                      (mock/stub (constantly "blob:png"))
+        dom/trigger-download-uri             (mock/stub (fn [_ _ _]))
+        st/ongoing-tasks                     (atom #{})}
+       (ptk/emit! store (de/request-simple-export {:export one}))
+       (await (async/wait-for #(some? @message) "the worker gets the export"))
+       (t/is (= {:star "default"} (:experiments @message)))))))
 
 ;; Scenario: WASM says the raster is too big for the GPU (legacy `:exporter`
 ;; code). Proves: still local worker download, no server RPC — CPU raster

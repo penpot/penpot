@@ -9,6 +9,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -486,7 +487,10 @@
                       :exports entries
                       :objects objects
                       :background background
-                      :name name})
+                      :name name
+                      ;; The worker has no store: the renderer there needs
+                      ;; the page's set to draw the experiments
+                      :experiments (kitchen/get-state-active-experiments state)})
                     (rx/mapcat
                      (fn [{:keys [type] :as message}]
                        (when (contains? #{:done :cancelled :error} type)
