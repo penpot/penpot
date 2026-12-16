@@ -9411,7 +9411,9 @@ FontsContext:
         findById(id: string): Font | null
         ```
 
-        Finds a font by its unique identifier.
+        Finds a font by its unique identifier. The font whose ID equals `id`,
+        ignoring case, comes first; without one, the first font whose ID contains
+        it.
 
         Parameters
 
@@ -9435,7 +9437,9 @@ FontsContext:
         findByName(name: string): Font | null
         ```
 
-        Finds a font by its name.
+        Finds a font by its name. The font whose name equals `name`, ignoring
+        case, comes first (`'Inter'` finds Inter, not Inter Tight); without one,
+        the first font whose name contains it.
 
         Parameters
 
@@ -9459,7 +9463,8 @@ FontsContext:
         findAllById(id: string): Font[]
         ```
 
-        Finds all fonts matching a specific ID.
+        Finds all fonts matching a specific ID: every font whose ID contains `id`,
+        ignoring case.
 
         Parameters
 
@@ -9481,7 +9486,8 @@ FontsContext:
         findAllByName(name: string): Font[]
         ```
 
-        Finds all fonts matching a specific name.
+        Finds all fonts matching a specific name: every font whose name contains
+        `name`, ignoring case (`'Inter'` finds Inter and Inter Tight).
 
         Parameters
 
