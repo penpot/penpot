@@ -200,6 +200,9 @@ export async function watch(baseDir, predicate, callback) {
     persistent: true,
     recursive: true,
     debounce: 500,
+    // Files already there at start are not new: the first build
+    // compiled them.
+    ignoreInitial: true,
   });
 
   const onEvent = (path) => {
