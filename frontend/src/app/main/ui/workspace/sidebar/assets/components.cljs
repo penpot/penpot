@@ -28,6 +28,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.main.ui.workspace.sidebar.assets.groups :as grp]
@@ -172,10 +173,14 @@
           :is-hidden (not visible?)}]
 
         (when (ctc/is-variant? component)
-          [:span {:class (stl/css-case :component-item-variant-mark true
-                                       :component-item-grid-variant-mark is-listing-thumbs)
-                  :title (tr "workspace.assets.components.num-variants" num-variants)}
-           [:> icon* {:icon-id i/variant :size "s"}]])])]))
+          ;; The tooltip takes the place of the mark in the item; the mark
+          ;; keeps its look.
+          [:> tooltip* {:content (tr "workspace.assets.components.num-variants" num-variants)
+                        :class (stl/css-case :component-item-variant-mark-tooltip true
+                                             :component-item-grid-variant-mark-tooltip is-listing-thumbs)}
+           [:span {:class (stl/css-case :component-item-variant-mark true
+                                        :component-item-grid-variant-mark is-listing-thumbs)}
+            [:> icon* {:icon-id i/variant :size "s"}]]])])]))
 
 (defn- count-leaves
   "Counts the total number of leaf elements in a nested map structure.

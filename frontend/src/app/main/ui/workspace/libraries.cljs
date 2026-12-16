@@ -1145,9 +1145,8 @@
                                           :class (stl/css :component-svg)
                                           :objects (:objects component)}]
                        [:div {:class (stl/css :name-block)}
-                        [:span {:class (stl/css :item-name)
-                                :title (:name component)}
-                         (:name component)]]])])
+                        [:> truncated-text* {:class (stl/css :item-name)
+                                             :text (:name component)}]]])])
                  (when (:components exceeded)
                    [:div {:class (stl/css :libraries-updates-item)
                           :key (uuid/next)}
@@ -1169,9 +1168,8 @@
                                                      :id (:id color)
                                                      :opacity (:opacity color)}}]
                        [:div {:class (stl/css :name-block)}
-                        [:span {:class (stl/css :item-name)
-                                :title (:name color)}
-                         (:name color)]
+                        [:> truncated-text* {:class (stl/css :item-name)
+                                             :text (:name color)}]
                         (when-not (= (:name color) default-name)
                           [:span.color-value (:color color)])]]]))
                  (when (:colors exceeded)
@@ -1192,9 +1190,8 @@
                                     :font-style (:font-style typography)}}
                       (tr "workspace.assets.typography.sample")]
                      [:div {:class (stl/css :name-block)}
-                      [:span {:class (stl/css :item-name)
-                              :title (:name typography)}
-                       (:name typography)]]]])
+                      [:> truncated-text* {:class (stl/css :item-name)
+                                           :text (:name typography)}]]]])
                  (when (:typographies exceeded)
                    [:div {:class (stl/css :libraries-updates-item)
                           :key (uuid/next)}
