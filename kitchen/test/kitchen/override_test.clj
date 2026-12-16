@@ -143,6 +143,17 @@
     (t/is (str/includes? text "(def ^:private kept--core\n  #{:name})"))
     (t/is (str/includes? text "(def ^:private kept\n  (ext/kept kept--core))"))))
 
+(t/deftest extend-definitions-declares-a-function-that-calls-itself
+  (let [text (str "(ns app.common.sync)\n\n"
+                  "(defn sync-all\n  ([a] (sync-all a false))\n  ([a b] b))\n")
+        text (override/extend-definitions text [{:name "sync-all" :extend "ext/sync-all %"}] [] ["ext"])]
+    (t/is (str/includes? text "(declare sync-all)\n\n(defn sync-all--core\n  ([a] (sync-all a false))"))
+    (t/is (str/includes? text "(def sync-all\n  (ext/sync-all sync-all--core))"))))
+
+(t/deftest extend-definitions-declares-nothing-for-a-value
+  (let [text (override/extend-definitions sets [{:name "groups" :extend "ext/groups %"}] [] ["ext"])]
+    (t/is (not (str/includes? text "(declare")))))
+
 (t/deftest extend-definitions-appends-forms
   (let [text (override/extend-definitions sets [] ["(defmethod m :default [x] x)"] ["ext"])]
     (t/is (str/ends-with? text "(def groups {:name :name-group})\n\n(defmethod m :default [x] x)\n"))))

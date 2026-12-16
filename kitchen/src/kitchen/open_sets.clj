@@ -71,6 +71,30 @@
                   {:name "read-file-data"
                    :extend "app.binfile.kitchen/extend-read-file-data % get-zip-entry* read-entry"}]}
 
+   "common/src/app/common/types/file.cljc"
+   {:namespaces ["app.common.kitchen.assets"]
+    :definitions [{:name "used-assets-changed-since"
+                   :extend "app.common.kitchen.assets/extend-used-assets-changed-since %"}
+                  {:name "absorb-assets"
+                   :extend "app.common.kitchen.assets/extend-absorb-assets %"}
+                  {:name "detach-external-references"
+                   :extend "app.common.kitchen.assets/extend-detach-external-references %"}]}
+
+   "common/src/app/common/logic/libraries.cljc"
+   {:namespaces ["app.common.kitchen.asset-sync"]
+    :definitions [{:name "generate-sync-file-changes"
+                   :extend "app.common.kitchen.asset-sync/extend-sync-file-changes %"}]}
+
+   "backend/src/app/rpc/commands/files_update.clj"
+   {:namespaces ["app.common.kitchen.assets"]
+    :definitions [{:name "library-change?"
+                   :extend "app.common.kitchen.assets/extend-library-change %"}]}
+
+   "frontend/src/app/main/data/workspace/libraries.cljs"
+   {:namespaces ["app.common.kitchen.assets"]
+    :definitions [{:name "valid-asset-types"
+                   :extend "app.common.kitchen.assets/extend-asset-type-keys %"}]}
+
    "common/src/app/common/types/text.cljc"
    {:definitions [{:name "root-attrs"
                    :extend "app.common.kitchen.open/extend-text-attrs :root %"}

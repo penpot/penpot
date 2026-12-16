@@ -27,7 +27,11 @@
                                            :process (fn [data change] ...)}}
        :shape-types  {:exp.notes/sticker {:schema [:map ...]
                                           :editable-attrs #{:x :y ...}
-                                          :read-mode {:measure :shape ...}}}}
+                                          :read-mode {:measure :shape ...}}}
+       :asset-types  {:exp.notes/styles {:schema [:map-of ::sm/uuid ...]
+                                         :ref :exp.notes/style
+                                         :sync (fn [shape style] ...)
+                                         :change-types #{:exp.notes/set-style}}}}
 
   A shape type has box geometry, as a rect: x, y, width, height and a
   transform. Its schema holds its own attributes; Kitchen merges it with
@@ -36,6 +40,17 @@
   sidebar edits and whether it rotates) and `:read-mode` (how a
   multiple selection reads each group of attributes). A row is a value,
   or a function that receives core's table and returns it.
+
+  An asset type is a file data attribute, its key, that holds assets by
+  id, each with an `:id` and a `:modified-at`. A shape uses one with its
+  `:ref` attribute, `{:id <asset id> :file-id <file that holds it>}`,
+  and keeps a copy of what the asset gives it: `:sync` returns the shape
+  with the asset's values. `:change-types` are the experiment's change
+  types that edit its assets, which a library's users hear about. With
+  these Kitchen syncs, absorbs and detaches the assets as core does its
+  own (see `app.common.kitchen.assets`), and binfile carries them as a
+  file data attribute. Core's binfile import already gives a `:file-id`
+  the new id of its file.
 
   A shape attribute with `:geometry true` holds coordinates that follow
   the shape: modifiers keep its transformed value, and a shape turned
@@ -57,7 +72,8 @@
    [app.common.kitchen.installed :as installed]))
 
 (def ^:private sections
-  [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types :shape-types])
+  [:shape-attrs :page-attrs :file-attrs :text-attrs :change-types :shape-types
+   :asset-types])
 
 (defn- own-key?
   [experiment key]
@@ -119,11 +135,19 @@
   ([] (get-shape-types (get-contributions)))
   ([contributions] (get-section contributions :shape-types)))
 
+(defn get-asset-types
+  "Returns the asset types experiments add: the file data attribute that
+  holds them to `{:schema :ref :sync :change-types}`."
+  ([] (get-asset-types (get-contributions)))
+  ([contributions] (get-section contributions :asset-types)))
+
 (defn get-file-attrs
-  "Returns the file data attributes experiments add: attribute to
-  `{:schema}`."
+  "Returns the file data attributes experiments add, their asset types
+  included: attribute to `{:schema}`."
   ([] (get-file-attrs (get-contributions)))
-  ([contributions] (get-section contributions :file-attrs)))
+  ([contributions]
+   (merge (get-section contributions :file-attrs)
+          (update-vals (get-asset-types contributions) #(select-keys % [:schema])))))
 
 (defn get-text-attrs
   "Returns the text content attributes experiments add: attribute to

@@ -146,6 +146,13 @@
     "common/src/app/common/types/shape.cljc" "(ns app.common.types.shape)\n\n(def shape-types\n  #{:rect})\n\n(def ^:private schema:type-attrs\n  {:rect [:map]})\n\n(def schema:shape-attrs\n  [:multi {:dispatch :type}])\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
+    "common/src/app/common/types/file.cljc" (str "(ns app.common.types.file)\n\n"
+                                                 "(defn used-assets-changed-since [file-data library since-date])\n\n"
+                                                 "(defn absorb-assets [file-data library-data])\n\n"
+                                                 "(defn detach-external-references [file file-id])\n")
+    "common/src/app/common/logic/libraries.cljc" "(ns app.common.logic.libraries)\n\n(defn generate-sync-file-changes\n  ([a] a)\n  ([a b] b))\n"
+    "backend/src/app/rpc/commands/files_update.clj" "(ns app.rpc.commands.files-update)\n\n(defn- library-change?\n  [change]\n  false)\n"
+    "frontend/src/app/main/data/workspace/libraries.cljs" "(ns app.main.data.workspace.libraries)\n\n(def valid-asset-types\n  #{:colors})\n"
     "backend/src/app/binfile/v3.clj" (str "(ns app.binfile.v3\n  (:require\n   [app.db :as db]))\n\n"
                                           "(defn- write-entry! [output path data])\n\n"
                                           "(defn- get-zip-entry* [input path])\n\n"

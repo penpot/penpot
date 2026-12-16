@@ -259,7 +259,17 @@
   "Heads of the forms Kitchen can extend."
   #{'def 'defn 'defn-})
 
+(defn- refers-to?
+  "Whether the form at `zloc` holds the symbol `name`."
+  [zloc name]
+  (let [sym (symbol name)]
+    (some #(and (= :token (n/tag %)) (= sym (n/sexpr %)))
+          (tree-seq n/inner? n/children (z/node zloc)))))
+
 (defn- extend-form
+  "Renames the definition `name` of `text` to its core name, and defines
+  `name` after it. A core function that calls itself by name, as a
+  function of several arities does, gets `name` declared before it."
   [text {:keys [name extend]}]
   (let [zloc     (find-form (z/of-string text) name)
         head     (some-> zloc get-head)
@@ -269,7 +279,11 @@
         private  (or (= 'defn- head) (private-def? zloc))
         core     (get-core-name name)
         zloc     (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol core))))
-        zloc     (if (= :meta (z/tag zloc)) (z/up zloc) zloc)]
+        zloc     (if (= :meta (z/tag zloc)) (z/up zloc) zloc)
+        zloc     (cond-> zloc
+                   (refers-to? zloc name)
+                   (-> (z/insert-left* (parse-form (str "(declare " name ")")))
+                       (z/insert-left* (n/newlines 2))))]
     (-> zloc
         (z/insert-right* (parse-form (str "(def " (when private "^:private ") name "\n"
                                           "  (" (str/replace extend "%" core) "))")))

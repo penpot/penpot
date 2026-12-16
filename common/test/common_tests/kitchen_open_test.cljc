@@ -28,7 +28,10 @@
            :shape-types {:exp.notes/sticker {:schema [:map [:exp.notes/corners :int]]}
                          :exp.other/stolen {:schema :any}}
            :file-attrs {:exp.notes/settings {:schema [:map [:mode :keyword]]}
-                        :exp.other/stolen {:schema :any}}}}
+                        :exp.other/stolen {:schema :any}}
+           :asset-types {:exp.notes/styles {:schema [:map-of :uuid :any]
+                                            :ref :exp.notes/style
+                                            :sync (fn [shape _] shape)}}}}
    {:experiment :bookmarks
     :data {:change-types {:exp.bookmarks/clear
                           {:schema [:map [:type [:= :exp.bookmarks/clear]]]
@@ -44,8 +47,9 @@
   (t/is (= #{:exp.notes/note :exp.notes/color :exp.notes/pin}
            (set (keys (open/get-shape-attrs (open/get-contributions contributions)))))))
 
-(t/deftest file-attrs-are-the-experiments-own
-  (t/is (= {:exp.notes/settings {:schema [:map [:mode :keyword]]}}
+(t/deftest file-attrs-are-the-experiments-own-with-their-asset-types
+  (t/is (= {:exp.notes/settings {:schema [:map [:mode :keyword]]}
+            :exp.notes/styles {:schema [:map-of :uuid :any]}}
            (open/get-file-attrs (open/get-contributions contributions)))))
 
 (t/deftest core-ships-no-contributions
