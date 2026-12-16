@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.logging :as l]
+   [app.common.media :as cm]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -67,7 +68,7 @@
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id file-id content] :as params}]
   (files/check-edition-permissions! pool profile-id file-id)
   (media.v/check-upload-path content)
-  (media.v/check-media-type content)
+  (media.v/check-media-type content (cm/get-upload-image-types cf/flags))
   (media.v/check-media-size content)
 
   (let [team-id (:team-id (db/exec-one! pool [sql:get-team-id-for-file file-id]))]
@@ -587,7 +588,7 @@
                       content (-> content
                                   (assoc :filename (str "upload:" name))
                                   (assoc :mtype mtype)
-                                  (media.v/check-media-type)
+                                  (media.v/check-media-type (cm/get-upload-image-types cf/flags))
                                   (media.v/check-media-size))
                       mobj    (create-file-media-object cfg (assoc params
                                                                    :from-chunks? true

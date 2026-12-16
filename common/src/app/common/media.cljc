@@ -22,6 +22,19 @@
     "image/gif"
     "image/svg+xml"})
 
+(def avif-image-types
+  "Image types uploads accept only with the `:avif-uploads` flag: AVIF,
+  which browsers decode and ImageMagick reads."
+  #{"image/avif"})
+
+(defn get-upload-image-types
+  "Returns the image types an uploaded image can have with the instance
+  `flags`: `image-types`, and AVIF with `:avif-uploads`."
+  [flags]
+  (if (contains? flags :avif-uploads)
+    (into image-types avif-image-types)
+    image-types))
+
 (def tempfile-types
   (conj image-types "application/pdf" "application/zip"))
 
@@ -37,6 +50,7 @@
   variants keep importing while unknown types are rejected."
   (into (sorted-set)
         (concat image-types
+                avif-image-types
                 font-types
                 ["application/octet-stream"
                  "application/pdf"
@@ -49,6 +63,7 @@
     :jpeg ".jpg"
     :webp ".webp"
     :gif ".gif"
+    :avif ".avif"
     :svg  ".svg"))
 
 (defn format->mtype
@@ -59,6 +74,7 @@
     :jpg  "image/jpeg"
     :webp "image/webp"
     :gif "image/gif"
+    :avif "image/avif"
     :svg  "image/svg+xml"
     "application/octet-stream"))
 
@@ -69,6 +85,7 @@
     "image/jpeg"    :jpeg
     "image/webp"    :webp
     "image/gif"     :gif
+    "image/avif"    :avif
     "image/svg+xml" :svg
     nil))
 

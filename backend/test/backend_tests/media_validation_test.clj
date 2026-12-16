@@ -224,3 +224,26 @@
       (t/is (thrown? clojure.lang.ExceptionInfo (media.v/check-upload-path traversal)))
       (finally
         (fs/delete outside)))))
+
+(t/deftest avif-is-sniffed-from-its-ftyp-box
+  (let [path (th/tempfile "backend_tests/test_files/sample.avif")]
+    (t/is (= "image/avif" (media.v/detect-mtype path)))))
+
+(t/deftest avif-uploads-need-the-flag
+  (let [path   (th/tempfile "backend_tests/test_files/sample.avif")
+        upload {:filename "sample.avif" :size 353 :path path :mtype "image/avif"}]
+    (t/is (= upload (media.v/check-media-type upload (cm/get-upload-image-types #{:avif-uploads}))))
+    (let [cause (try
+                  (media.v/check-media-type upload (cm/get-upload-image-types #{}))
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (= :media-type-not-allowed (:code (ex-data cause)))))))
+
+(t/deftest a-png-declared-as-avif-is-rejected
+  (let [path   (th/tempfile "backend_tests/test_files/sample.png")
+        upload {:filename "sample.avif" :size 1234 :path path :mtype "image/avif"}
+        cause  (try
+                 (media.v/check-media-type upload (cm/get-upload-image-types #{:avif-uploads}))
+                 nil
+                 (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= :media-type-mismatch (:code (ex-data cause))))))

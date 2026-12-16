@@ -7,6 +7,7 @@
 (ns backend-tests.rpc-media-test
   (:require
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.http.client :as http]
    [app.media :as media]
@@ -1456,3 +1457,36 @@
                                      :path (fs/path "/etc/passwd")
                                      :mtype "image/jpeg"}})]
     (t/is (th/ex-of-code? (:error out) :params-validation))))
+
+(defn- upload-avif
+  []
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)
+                                 :is-shared false})]
+    (th/multipart-command! {::th/type :upload-file-media-object
+                            ::rpc/profile-id (:id prof)
+                            :file-id (:id file)
+                            :is-local true
+                            :name "avif"
+                            :content {:filename "sample.avif"
+                                      :path (th/tempfile "backend_tests/test_files/sample.avif")
+                                      :mtype "image/avif"
+                                      :size 353}})))
+
+(t/deftest avif-upload-with-the-flag
+  (with-redefs [cf/flags (conj cf/flags :avif-uploads)]
+    (let [out (upload-avif)]
+      (t/is (nil? (:error out)))
+      (let [{:keys [media-id thumbnail-id] :as result} (:result out)]
+        (t/is (= "image/avif" (:mtype result)))
+        (t/is (= 200 (:width result)))
+        (t/is (= 150 (:height result)))
+        (t/is (= "image/avif" (:content-type (meta (sto/get-object (:app.storage/storage th/*system*) media-id)))))
+        (t/is (= "image/jpeg" (:content-type (meta (sto/get-object (:app.storage/storage th/*system*) thumbnail-id)))))))))
+
+(t/deftest avif-upload-without-the-flag
+  (with-redefs [cf/flags (disj cf/flags :avif-uploads)]
+    (let [out (upload-avif)]
+      (t/is (= :validation (th/ex-type (:error out))))
+      (t/is (= :media-type-not-allowed (th/ex-code (:error out)))))))

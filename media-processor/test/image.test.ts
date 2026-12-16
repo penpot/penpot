@@ -59,6 +59,19 @@ describe("getImageInfo", () => {
     expect(info.mtype).toBe("image/webp");
   });
 
+  it("returns correct info for an AVIF", async () => {
+    const buffer = await sharp({
+      create: { width: 120, height: 90, channels: 3, background: { r: 0, g: 128, b: 255 } },
+    })
+      .avif()
+      .toBuffer();
+
+    const info = await getImageInfo(buffer, buffer.length);
+    expect(info.width).toBe(120);
+    expect(info.height).toBe(90);
+    expect(info.mtype).toBe("image/avif");
+  });
+
   it("throws on invalid image data", async () => {
     const buffer = Buffer.from("not an image");
     await expect(getImageInfo(buffer, buffer.length)).rejects.toThrow();
@@ -254,6 +267,25 @@ describe("generateThumbnail", () => {
     const meta = await sharp(data).metadata();
     expect(meta.width).toBeLessThanOrEqual(200);
     expect(meta.height).toBeLessThanOrEqual(200);
+    expect(mtype).toBe("image/jpeg");
+  });
+
+  it("makes a JPEG thumbnail of an AVIF", async () => {
+    const buffer = await sharp({
+      create: { width: 400, height: 300, channels: 3, background: { r: 0, g: 128, b: 255 } },
+    })
+      .avif()
+      .toBuffer();
+    const { data, mtype } = await generateThumbnail(buffer, {
+      width: 100,
+      height: 100,
+      quality: 85,
+      format: "jpeg",
+      mode: "fit",
+    });
+    const meta = await sharp(data).metadata();
+    expect(meta.width).toBe(100);
+    expect(meta.height).toBe(75);
     expect(mtype).toBe("image/jpeg");
   });
 

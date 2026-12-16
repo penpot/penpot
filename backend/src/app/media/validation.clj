@@ -111,6 +111,25 @@
   {"wOFF" "font/woff"
    "wOF2" "font/woff2"})
 
+(defn- read-ftyp-brand
+  "Reads the major brand of an ISO base media file at `path`: the four
+  bytes after its leading `ftyp` box type. The magic database names
+  these files only `ISO`, without a mime. Returns nil when the file
+  doesn't start with an `ftyp` box or can't be read."
+  [^Path path]
+  (try
+    (with-open [in (java.io.FileInputStream. (str path))]
+      (let [buf (byte-array 12)
+            n   (.read in buf)]
+        (when (and (= n 12) (= "ftyp" (String. ^bytes buf (int 4) (int 4) "US-ASCII")))
+          (String. ^bytes buf (int 8) (int 4) "US-ASCII"))))
+    (catch Exception _ nil)))
+
+(def ^:private ftyp-brand->mtype
+  "AVIF stills and sequences."
+  {"avif" "image/avif"
+   "avis" "image/avif"})
+
 (def ^:private svg-probe-bytes
   "How many leading bytes the SVG root probe reads. The root element
   of a real document sits at the top; 64KB leaves room for a long
@@ -229,7 +248,8 @@
           (let [raw (normalize-mtype (.getMimeType info))]
             (if (some? raw)
               (get simplemagic-aliases raw raw)
-              (get magic-name->mtype (.getName info))))
+              (or (get magic-name->mtype (.getName info))
+                  (get ftyp-brand->mtype (read-ftyp-brand path)))))
           (get four-cc->mtype (read-four-cc path)))))
     (catch Exception _ nil)))
 

@@ -62,7 +62,7 @@
               ;; Fast fail on the declared header type and size; the
               ;; downloaded bytes are strictly verified after the write
               ;; (there is no file on disk yet to measure or sniff).
-              (when-not (contains? cm/image-types mtype)
+              (when-not (contains? (cm/get-upload-image-types cf/flags) mtype)
                 (ex/raise :type :validation
                           :code :media-type-not-allowed
                           :hint "seems like you are uploading an invalid media object"))
@@ -120,7 +120,7 @@
                   upload   {:path path :mtype mtype :size new-size}]
               ;; Strict: the downloaded bytes must be what the remote
               ;; header claimed, same rule as direct uploads.
-              (validation/check-media-type upload)
+              (validation/check-media-type upload (cm/get-upload-image-types cf/flags))
               {:path  path
                :mtype mtype
                :size  new-size})))

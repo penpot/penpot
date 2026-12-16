@@ -14,7 +14,19 @@
     (t/is (every? #(contains? media/storage-object-types %) media/image-types))
     (t/is (every? #(contains? media/storage-object-types %) media/font-types))
     (t/is (contains? media/storage-object-types "image/svg+xml"))
-    (t/is (contains? media/storage-object-types "application/octet-stream"))))
+    (t/is (contains? media/storage-object-types "application/octet-stream"))
+    (t/is (every? #(contains? media/storage-object-types %) media/avif-image-types))))
+
+(t/deftest upload-image-types-add-avif-with-the-flag
+  (t/is (= media/image-types (media/get-upload-image-types #{})))
+  (t/is (contains? (media/get-upload-image-types #{:avif-uploads}) "image/avif"))
+  (t/is (every? #(contains? (media/get-upload-image-types #{:avif-uploads}) %) media/image-types))
+  (t/is (not (contains? media/image-types "image/avif"))))
+
+(t/deftest avif-has-a-format
+  (t/is (= :avif (media/mtype->format "image/avif")))
+  (t/is (= "image/avif" (media/format->mtype :avif)))
+  (t/is (= ".avif" (media/format->extension :avif))))
 
 (t/deftest test-parse-font-weight
   (t/testing "matches weight tokens with proper boundaries"

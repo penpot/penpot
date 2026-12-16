@@ -1,11 +1,24 @@
-import sharp from "sharp";
+import sharp, { type Metadata } from "sharp";
 import type { FileInput, ImageInfo, ThumbnailParams } from "../types.js";
 import { throwValidation, throwRestriction } from "./errors.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("image");
 
-const SUPPORTED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+// The backend decides which types an upload can have: AVIF only with
+// its `avif-uploads` flag. This service only reads what it receives.
+const SUPPORTED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"]);
+
+// Sharp reports AVIF as HEIF with AV1 compression.
+function getMimeType(metadata: Metadata): string | undefined {
+  if (!metadata.format) {
+    return undefined;
+  }
+  if (metadata.format === "heif" && metadata.compression === "av1") {
+    return "image/avif";
+  }
+  return `image/${metadata.format}`;
+}
 
 function orientationSwapDimensions(
   width: number,
@@ -73,7 +86,7 @@ export async function getImageInfo(input: FileInput, size: number, signal?: Abor
     throwValidation("invalid-image", "Could not read image dimensions");
   }
 
-  const mtype = metadata.format ? `image/${metadata.format}` : undefined;
+  const mtype = getMimeType(metadata);
   if (!mtype || !SUPPORTED_MIMES.has(mtype)) {
     throwValidation("invalid-image", `Unsupported image format: ${metadata.format}`);
   }
@@ -132,7 +145,8 @@ export async function generateThumbnail(
   }
 
   // Validate source image format
-  if (srcMeta.format && !SUPPORTED_MIMES.has(`image/${srcMeta.format}`)) {
+  const srcMtype = getMimeType(srcMeta);
+  if (srcMtype && !SUPPORTED_MIMES.has(srcMtype)) {
     throwValidation("unsupported-image-format", `Unsupported image format: ${srcMeta.format}`);
   }
 
