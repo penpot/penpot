@@ -174,12 +174,40 @@
 
 (mf/defc ^:private text-icon*
   "Text label at the start of the field. A label too long for the
-  field is cut with an ellipsis; the tooltip shows it whole."
+  field is cut with an ellipsis; only then, the tooltip shows it whole."
   [{:keys [text]}]
-  [:> tooltip* {:content text
-                :class (stl/css :text-icon-wrapper)}
-   [:div {:class (stl/css :text-icon)}
-    text]])
+  (let [text-ref   (mf/use-ref nil)
+        truncated* (mf/use-state false)
+        truncated  (deref truncated*)
+
+        check-truncated
+        (mf/use-fn
+         (fn []
+           (when-let [node (mf/ref-val text-ref)]
+             (reset! truncated* (> (.-scrollWidth node) (.-clientWidth node))))))
+
+        label
+        (mf/html
+         [:div {:class (stl/css :text-icon)
+                :ref text-ref}
+          text])]
+
+    ;; Adding or removing the tooltip mounts a new label node, so the
+    ;; observer is set up again whenever `truncated` changes.
+    (mf/with-effect [text truncated]
+      (check-truncated)
+      (when-let [node (mf/ref-val text-ref)]
+        (let [observer (js/ResizeObserver. check-truncated)]
+          (.observe observer node)
+          #(.disconnect observer))))
+
+    (if ^boolean truncated
+      [:> tooltip* {:content text
+                    :trigger-ref text-ref
+                    :class (stl/css :text-icon-wrapper)}
+       label]
+      [:div {:class (stl/css :text-icon-wrapper)}
+       label])))
 
 (mf/defc numeric-input*
   {::mf/schema schema:numeric-input}

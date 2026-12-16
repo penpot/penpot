@@ -433,3 +433,28 @@ export const TestLongTextIconIsCut = {
     });
   },
 };
+
+export const TestShortTextIconHasNoTooltip = {
+  args: {
+    icon: undefined,
+    textIcon: "Blur",
+    property: "Blur",
+    value: 12,
+  },
+  render: ({ ...args }) => (
+    <div style={{ inlineSize: "240px" }}>
+      <NumericInput {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement, step }) => {
+    const canvas = within(canvasElement);
+    const label = canvas.getByText("Blur");
+
+    await step("A label that fits shows no tooltip", async () => {
+      await userEvent.hover(label);
+      await expect(
+        within(document.body).findByRole("tooltip", {}, { timeout: 1500 }),
+      ).rejects.toThrow();
+    });
+  },
+};
