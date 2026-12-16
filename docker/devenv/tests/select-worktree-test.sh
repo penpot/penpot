@@ -98,6 +98,8 @@ make_checkout "$WORKDIR_ROOT/worktrees/feature"
 mkdir -p "$WORKDIR_ROOT/not-a-checkout"
 make_checkout "$TMP_DIR/outside"
 make_checkout "$WORKDIR_ROOT/unsafe \"checkout"
+make_checkout "$DEFAULT_CHECKOUT/.worktrees/review" no-bundle
+make_checkout "$DEFAULT_CHECKOUT/.worktrees/feature"
 resolved="$(resolve_checkout penpot)"
 assert_eq "$DEFAULT_CHECKOUT" "$resolved" "default checkout takes priority"
 
@@ -109,6 +111,15 @@ assert_eq "$WORKDIR_ROOT/feature" "$resolved" "checkout without index or bundle 
 
 resolved="$(resolve_checkout index-only)"
 assert_eq "$WORKDIR_ROOT/worktrees/index-only" "$resolved" "worktree with an index but no bundle is accepted"
+
+resolved="$(resolve_checkout review)"
+assert_eq "$DEFAULT_CHECKOUT/.worktrees/review" "$resolved" "worktree in the default checkout's .worktrees is accepted"
+
+resolved="$(resolve_checkout feature)"
+assert_eq "$WORKDIR_ROOT/feature" "$resolved" "the workdir takes priority over .worktrees"
+
+ln -s "$TMP_DIR/outside" "$DEFAULT_CHECKOUT/.worktrees/escape-checkout"
+assert_fails "checkout symlink escaping .worktrees" resolve_checkout escape-checkout
 
 ln -s "$TMP_DIR/outside" "$WORKDIR_ROOT/worktrees/escape"
 ln -s "$WORKDIR_ROOT/unsafe \"checkout" "$WORKDIR_ROOT/worktrees/unsafe"
@@ -125,6 +136,14 @@ make_checkout "$TMP_DIR/outside-worktrees/escape-root"
 ln -s "$TMP_DIR/outside-worktrees" "$WORKDIR_ROOT/worktrees"
 assert_fails "worktrees root symlink escaping workdir" resolve_checkout escape-root
 WORKDIR_ROOT="$TMP_DIR/home/workdir"
+
+saved_checkout="$DEFAULT_CHECKOUT"
+DEFAULT_CHECKOUT="$TMP_DIR/home/escape-checkout"
+make_checkout "$DEFAULT_CHECKOUT"
+make_checkout "$TMP_DIR/outside-dot-worktrees/escape-dot"
+ln -s "$TMP_DIR/outside-dot-worktrees" "$DEFAULT_CHECKOUT/.worktrees"
+assert_fails ".worktrees symlink escaping the checkout" resolve_checkout escape-dot
+DEFAULT_CHECKOUT="$saved_checkout"
 
 export NGINX_TEST_STATUS=1
 previous_config="$(cat "$ACTIVE_CHECKOUT_CONFIG")"

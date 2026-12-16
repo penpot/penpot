@@ -33,7 +33,7 @@ valid_checkout() {
 
 resolve_checkout() {
     local name="$1"
-    local workdir_root worktrees_root candidate canonical_path
+    local workdir_root worktrees_root checkout_root candidate canonical_path
     local -a candidates=()
 
     if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
@@ -46,7 +46,7 @@ resolve_checkout() {
     if [[ "$name" == "$(basename "$DEFAULT_CHECKOUT")" ]]; then
         candidates+=("$DEFAULT_CHECKOUT")
     fi
-    candidates+=("$WORKDIR_ROOT/$name" "$WORKDIR_ROOT/worktrees/$name")
+    candidates+=("$WORKDIR_ROOT/$name" "$WORKDIR_ROOT/worktrees/$name" "$DEFAULT_CHECKOUT/.worktrees/$name")
 
     for candidate in "${candidates[@]}"; do
         [[ -d "$candidate" ]] || continue
@@ -56,6 +56,11 @@ resolve_checkout() {
             valid_checkout "$canonical_path" "$(dirname "$DEFAULT_CHECKOUT")" || continue
         elif [[ "$candidate" == "$WORKDIR_ROOT/$name" ]]; then
             valid_checkout "$canonical_path" "$workdir_root" || continue
+        elif [[ "$candidate" == "$DEFAULT_CHECKOUT/.worktrees/$name" ]]; then
+            checkout_root="$(realpath -e "$DEFAULT_CHECKOUT" 2>/dev/null)" || continue
+            worktrees_root="$(realpath -e "$DEFAULT_CHECKOUT/.worktrees" 2>/dev/null)" || continue
+            is_within "$worktrees_root" "$checkout_root" || continue
+            valid_checkout "$canonical_path" "$worktrees_root" || continue
         else
             worktrees_root="$(realpath -e "$workdir_root/worktrees" 2>/dev/null)" || continue
             is_within "$worktrees_root" "$workdir_root" || continue
