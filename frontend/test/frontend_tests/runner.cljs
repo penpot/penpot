@@ -1,6 +1,8 @@
 (ns frontend-tests.runner
   (:require
    [app.common.logging :as l]
+   [app.main.data.workspace.thumbnails :as dwth]
+   [beicon.v2.core :as rx]
    [cljs.test :as t]
    [clojure.string :as str]
    [clojure.tools.cli :refer [parse-opts]]
@@ -275,7 +277,8 @@
    [frontend-tests.worker.messages-test]
    [frontend-tests.worker.selection-test]
    [frontend-tests.worker.trim-test]
-   [goog.object :as gobj]))
+   [goog.object :as gobj]
+   [potok.v2.core :as ptk]))
 
 (enable-console-print!)
 
@@ -690,6 +693,20 @@
   [focus]
   (run-test-vars! [(selected-tests (parse-focus focus))]))
 
+(defn- noop-update-thumbnail
+  [& _]
+  (ptk/reify ::noop-update-thumbnail
+    ptk/WatchEvent
+    (watch [_ _ _] (rx/empty))))
+
+(defn- disable-thumbnail-rendering
+  "A thumbnail render needs a DOM that this runner lacks. A store watcher
+  left alive by a test can request one seconds later, inside another test,
+  and crash the whole run. Fixtures that stub the function only cover their
+  own test, so the runner disables it for the whole run."
+  []
+  (set! dwth/update-thumbnail noop-update-thumbnail))
+
 (defn init
   []
   (let [{:keys [options errors summary]} (parse-opts (argv) cli-options)]
@@ -705,6 +722,7 @@
       :else
       (do
         (l/setup! {:app (or (:log-level options) :warn)})
+        (disable-thumbnail-rendering)
 
         (if (:focus options)
           (run-focused-test! (:focus options))
