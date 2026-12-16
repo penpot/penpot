@@ -10,11 +10,16 @@
    ["os" :as os]
    ["path" :as path]
    [app.common.transit :as transit]
+   [benches.render-wasm.cases :as cases]
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.features.plan :as feature-plan]
+   [benches.render-wasm.identity :as identity]
+   [benches.render-wasm.node.catalog.entry :as entry]
    [benches.render-wasm.node.catalog.loader :as catalog]
    [benches.render-wasm.node.cli.deferred :as deferred]
    [benches.render-wasm.node.cli.request :as request]
+   [benches.render-wasm.node.cli.resolve :as cli]
+   [benches.render-wasm.node.esm :as esm]
    [benches.render-wasm.node.log :as log]
    [benches.render-wasm.node.process :as process]
    [benches.render-wasm.node.runner.browser :as browser]
@@ -28,7 +33,8 @@
    [benches.render-wasm.result :as result]
    [cljs.test :as t :include-macros true]
    [clojure.string :as str]
-   [frontend-tests.helpers.mock :as mock]))
+   [frontend-tests.helpers.mock :as mock]
+   [performance-tests.render-wasm.test-helpers :as helpers]))
 
 (def ^:private temporary-root (atom nil))
 
@@ -230,6 +236,31 @@
 (defn- saved-record
   [result]
   (result/decode (fs/readFileSync (get-in result [:home :record-path]) "utf8")))
+
+(defn- get-exact-case-options
+  [args]
+  (:options (cli/parse-resolve
+             (into args ["--case=rects/load" "--case" "flex/resize-row"
+                         "--warmups" "0" "--repetitions" "1"]))))
+
+(defn- assert-exact-case-order
+  [saved]
+  (let [expected [:rects/load :flex/resize-row]]
+    (t/is (= expected (mapv :id (get-in saved [:plan :cases]))))
+    (t/is (= expected (mapv :case-id (:attempts saved))))))
+
+(t/deftest ^:async run-executes-exact-cases-in-flag-order
+  (let [opts     (get-exact-case-options ["run" "--build" identity/build-id])
+        browser  (:service (fake-browser {}))
+        response (await
+                  (mock/with-mocks*
+                    {artifacts/load-build (fn [_ id] (selected-build (build-dir) id))
+                     esm/import-module (fn [_]
+                                         #js {:buildIdentity entry/build-identity
+                                              :collectCases entry/collect-cases})}
+                    (await (run/run @temporary-root opts nil {:browser browser}))))]
+    (t/is (zero? (:exit-code response)))
+    (assert-exact-case-order (saved-record response))))
 
 (t/deftest ^:async retained-run-keeps-all-progress-levels-in-its-log
   (doseq [level [:info :warn :debug]]
@@ -1383,6 +1414,30 @@
     (on-created build)
     (js/Promise.resolve build)))
 
+(defn- execute-comparison
+  [root prepared fake collect-catalog]
+  (feature-comparison/execute
+   root prepared nil
+   {:services
+    {:prepare-build prepare-comparison-build
+     :collect-catalog collect-catalog
+     :execute-run
+     (fn [root home selected cases opts signal]
+       (run/execute root home selected cases (assoc opts :browser (:service fake)) signal))}}))
+
+(t/deftest ^:async ab-executes-exact-cases-in-flag-order
+  (let [root     (helpers/create-feature-project @temporary-root)
+        opts     (get-exact-case-options ["ab" "--features" "a"])
+        prepared (await (feature-comparison/prepare root opts nil))
+        response (await (execute-comparison root prepared (fake-browser {})
+                                            (fn [_ selection] (cases/collect-cases selection))))
+        configs  (get-in response [:comparison :configurations])]
+    (t/is (zero? (:exit-code response)))
+    (t/is (= [[] ["a"]] (mapv :effective-features configs)))
+    (doseq [{:keys [slug run]} configs]
+      (t/testing (str "Configuration " slug)
+        (assert-exact-case-order (runs/get-record (:record-path run)))))))
+
 (t/deftest ^:async feature-comparison-completes-with-managed-output
   (let [root     @temporary-root
         cases    [(collected :case/a :fresh)]
@@ -1391,16 +1446,7 @@
                   :cases cases
                   :output-dir nil
                   :options (dissoc (options nil nil) :browser)}
-        response (await
-                  (feature-comparison/execute
-                   root prepared nil
-                   {:services
-                    {:prepare-build prepare-comparison-build
-                     :collect-catalog (fn [_ _] cases)
-                     :execute-run
-                     (fn [root home selected cases opts signal]
-                       (run/execute root home selected cases
-                                    (assoc opts :browser (:service fake)) signal))}}))
+        response (await (execute-comparison root prepared fake (fn [_ _] cases)))
         saved    (result/decode (fs/readFileSync (get-in response [:home :record-path]) "utf8"))]
     (t/is (= 0 (:exit-code response)))
     (t/is (= [:completed :completed] (mapv :status (:configurations saved))))
@@ -1417,16 +1463,7 @@
                   :cases cases
                   :output-dir nil
                   :options (assoc (dissoc (options nil nil) :browser) :filter "case/")}
-        response (await
-                  (feature-comparison/execute
-                   root prepared nil
-                   {:services
-                    {:prepare-build prepare-comparison-build
-                     :collect-catalog (fn [_ _] cases)
-                     :execute-run
-                     (fn [root home selected cases opts signal]
-                       (run/execute root home selected cases
-                                    (assoc opts :browser (:service fake)) signal))}}))
+        response (await (execute-comparison root prepared fake (fn [_ _] cases)))
         home     (:home response)
         saved    (result/decode (fs/readFileSync (:record-path home) "utf8"))
         config   (first (:configurations saved))

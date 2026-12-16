@@ -26,7 +26,8 @@
    [benches.render-wasm.result :as result]
    [cljs.test :as t :include-macros true]
    [clojure.string :as str]
-   [frontend-tests.helpers.mock :as mock]))
+   [frontend-tests.helpers.mock :as mock]
+   [performance-tests.render-wasm.test-helpers :as helpers]))
 
 (def ^:private temporary-root (atom nil))
 
@@ -41,14 +42,7 @@
 
 (defn- write-cargo-fixture
   []
-  (fs/mkdirSync (frontend-root))
-  (fs/mkdirSync (renderer-root))
-  (fs/writeFileSync (path/join (renderer-root) "Cargo.toml")
-                    (str "[package]\nname = 'feature-plan-fixture'\nversion = '0.1.0'\nedition = '2021'\n"
-                         "[lib]\npath = 'lib.rs'\n[features]\ndefault = []\na = []\nb = ['a']\n"))
-  (fs/writeFileSync (path/join (renderer-root) "lib.rs") "")
-  (fs/writeFileSync (path/join (renderer-root) "Cargo.lock")
-                    "version = 4\n[[package]]\nname = 'feature-plan-fixture'\nversion = '0.1.0'\n"))
+  (helpers/create-feature-project @temporary-root))
 
 (defn- planning-options
   []
@@ -182,13 +176,6 @@
                     (js/Promise.resolve (metadata-output {"default" [] "a" [] "b" ["a"]})))}
      (let [ready (await (feature-comparison/prepare (frontend-root) (planning-options) nil))]
        (t/is (= ["a" "b"] (get-in ready [:plan :features])))))))
-
-(t/deftest ^:async feature-plans-use-exact-case-ids-in-request-order
-  (write-cargo-fixture)
-  (let [opts  (assoc (planning-options) :filter nil :dry-run false
-                     :case-ids ["flex/resize-column" "flex/resize-row"])
-        ready (await (feature-comparison/prepare (frontend-root) opts nil))]
-    (t/is (= [:flex/resize-column :flex/resize-row] (mapv :id (:cases ready))))))
 
 (t/deftest ^:async collected-custom-case-data-and-order-survive-planning
   (write-cargo-fixture)

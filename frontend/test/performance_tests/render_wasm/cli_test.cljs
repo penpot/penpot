@@ -103,10 +103,6 @@
              "--startup-timeout-ms" "2000" "--output-dir" " ./runs "
              "--screenshots" "--remove" "--require-gpu" "--memory" "--no-color"]))))
 
-(t/deftest run-selects-exact-cases-in-flag-order
-  (let [request (cli/parse-resolve ["run" "--case=flex/resize-column" "--case" "flex/resize-row"])]
-    (t/is (= ["flex/resize-column" "flex/resize-row"] (get-in request [:options :case-ids])))))
-
 (t/deftest exact-cases-cannot-mix-with-a-filter
   (let [error (failure ["ab" "--features" "cache" "--case" "rects/load" "--filter" "rects"])]
     (t/is (= ::cli/invalid-args (:type (ex-data error))))))
