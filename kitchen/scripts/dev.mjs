@@ -9,7 +9,7 @@
 // devenv's usual address (https://localhost:3449). Run it inside the
 // devenv:
 //
-//   node kitchen/scripts/dev.mjs [--core-backend]
+//   node kitchen/scripts/dev.mjs [--core-backend] [--exporter]
 //
 // Stop the normal frontend watch (tmux window "frontend watch",
 // `./scripts/watch app`) and the backend (tmux window "backend") first:
@@ -34,6 +34,15 @@
 //   core's renderer: run `render-wasm/build frontend` after stopping
 //   the tool to put core's back.
 //
+// - with --exporter, the woven exporter, in place of core's (tmux
+//   window "exporter": stop it first): shadow-cljs watch of its `main`
+//   build, then `node target/app.js`. When an experiment brings Rust,
+//   the woven renderer is built for the exporter too, into the woven
+//   exporter's `resources/wasm`. Exports then draw the experiments.
+//   Its render workers load the renderer when they start, and the
+//   pool replaces them every few minutes: restart the tool to export
+//   with a new renderer at once.
+//
 // The woven tree links `frontend/resources/public` to core's, so the
 // woven build writes where nginx serves from. Ctrl-C stops everything;
 // then start the normal watch again, which rebuilds core.
@@ -51,6 +60,7 @@ const { values: options } = parseArgs({
       default: "tmp/kitchen/penpot-kitchen-registry/registry.yaml",
     },
     "core-backend": { type: "boolean", default: false },
+    exporter: { type: "boolean", default: false },
   },
 });
 
@@ -58,6 +68,7 @@ const repoDir = path.resolve(import.meta.dirname, "../..");
 const kitchenDir = path.join(repoDir, "kitchen");
 const wovenFrontendDir = path.join(repoDir, "tmp/kitchen/woven/frontend");
 const wovenBackendDir = path.join(repoDir, "tmp/kitchen/woven/backend");
+const wovenExporterDir = path.join(repoDir, "tmp/kitchen/woven/exporter");
 const wovenDir = path.join(repoDir, "tmp/kitchen/woven");
 const publicJsDir = path.join(repoDir, "frontend/resources/public/js");
 
@@ -66,6 +77,10 @@ const shadowPorts = [3447, 3448];
 
 // The backend's HTTP port (PENPOT_HTTP_SERVER_PORT's default).
 const backendPort = 6060;
+
+// The exporter's HTTP port, and its shadow-cljs server's (the default:
+// exporter/shadow-cljs.edn sets none).
+const exporterPorts = [6061, 9630];
 
 const children = new Map();
 // Children being restarted: their exit starts them again instead of
@@ -126,11 +141,13 @@ function stop(code = 0) {
       // already gone
     }
   }
-  if (rendererBuild.child) {
-    try {
-      process.kill(-rendererBuild.child.pid, "SIGTERM");
-    } catch {
-      // already gone
+  for (const build of Object.values(rendererBuilds)) {
+    if (build.child) {
+      try {
+        process.kill(-build.child.pid, "SIGTERM");
+      } catch {
+        // already gone
+      }
     }
   }
   log(
@@ -139,7 +156,10 @@ function stop(code = 0) {
       (options["core-backend"]
         ? ""
         : ", and the backend: ./scripts/start-dev in tmux window 'backend'") +
-      (rendererBuild.placed
+      (options.exporter
+        ? ", and the exporter: ./scripts/watch and ./scripts/wait-and-start.sh in tmux window 'exporter'"
+        : "") +
+      (rendererBuilds.frontend.placed
         ? ". The woven renderer replaced core's: run render-wasm/build frontend"
         : ""),
   );
@@ -177,60 +197,111 @@ if (!options["core-backend"] && !(await isPortFree(backendPort))) {
   process.exit(1);
 }
 
+if (options.exporter) {
+  const busyExporter = [];
+  for (const port of exporterPorts) {
+    if (!(await isPortFree(port))) busyExporter.push(port);
+  }
+  if (busyExporter.length > 0) {
+    log(
+      "kitchen",
+      `port ${busyExporter.join(" and ")} is in use: core's exporter is running. ` +
+        "Stop it first (Ctrl-C in both panes of tmux window 'exporter'), then run this again.",
+    );
+    process.exit(1);
+  }
+}
+
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
-// The woven renderer's build: the process running, the hash last
-// placed, and whether one was placed at all.
-const rendererBuild = {
-  child: null,
-  running: false,
-  again: false,
-  hash: null,
-  placed: false,
+// The woven renderer's builds, by target: the process running, the
+// hash last placed, and whether one was placed at all.
+const rendererBuilds = {
+  frontend: {
+    child: null,
+    running: false,
+    again: false,
+    hash: null,
+    placed: false,
+  },
+  exporter: {
+    child: null,
+    running: false,
+    again: false,
+    hash: null,
+    placed: false,
+  },
 };
 
-async function buildRenderer() {
-  if (rendererBuild.running) {
-    rendererBuild.again = true;
-    return;
+// Puts the build in `builtDir` where the app of `target` loads it.
+// Returns true when it did.
+function placeRenderer(target, builtDir) {
+  const wasmUrl = `render-wasm.wasm?version=${process.env.VERSION_TAG ?? "develop"}`;
+  if (target === "exporter") {
+    renderer.placeExporter(
+      builtDir,
+      path.join(wovenExporterDir, "resources/wasm"),
+      wasmUrl,
+    );
+    return true;
   }
-  if (!renderer.hasRust(wovenDir)) return;
-  const hash = renderer.getHash(wovenDir);
-  if (hash === rendererBuild.hash) return;
-  rendererBuild.running = true;
-  const builtDir = await renderer.buildAsync(wovenDir, "frontend", "debug", {
-    log: (line) => log("renderer", line),
-    onLine: (line) => log("renderer", line),
-    onStart: (child) => {
-      rendererBuild.child = child;
-    },
-  });
-  rendererBuild.child = null;
-  rendererBuild.running = false;
-  if (stopping) return;
-  if (!builtDir) {
-    log("renderer", "build failed: the app keeps the renderer it had");
-  } else if (!renderer.hasWovenShared(wovenDir, builtDir)) {
+  if (!renderer.hasWovenShared(wovenDir, builtDir)) {
     log(
       "renderer",
       "the woven renderer changes the constants it shares with the frontend: experiments may not",
     );
-  } else if (
-    renderer.placeFrontend(
-      builtDir,
-      publicJsDir,
-      `render-wasm.wasm?version=${process.env.VERSION_TAG ?? "develop"}`,
-    )
-  ) {
-    rendererBuild.hash = hash;
-    rendererBuild.placed = true;
-    log("renderer", "woven renderer in place: reload the page");
+    return false;
   }
-  if (rendererBuild.again) {
-    rendererBuild.again = false;
-    buildRenderer();
+  return renderer.placeFrontend(builtDir, publicJsDir, wasmUrl);
+}
+
+async function buildRenderer(target = "frontend") {
+  const build = rendererBuilds[target];
+  if (build.running) {
+    build.again = true;
+    return;
   }
+  if (!renderer.hasRust(wovenDir)) return;
+  const hash = renderer.getHash(wovenDir);
+  if (hash === build.hash) return;
+  build.running = true;
+  const builtDir = await renderer.buildAsync(wovenDir, target, "debug", {
+    log: (line) => log("renderer", line),
+    onLine: (line) => log("renderer", line),
+    onStart: (child) => {
+      build.child = child;
+    },
+  });
+  build.child = null;
+  build.running = false;
+  if (stopping) return;
+  if (!builtDir) {
+    log(
+      "renderer",
+      `${target} build failed: the ${target} keeps the renderer it had`,
+    );
+  } else if (placeRenderer(target, builtDir)) {
+    build.hash = hash;
+    build.placed = true;
+    log(
+      "renderer",
+      target === "exporter"
+        ? "woven renderer in place for the exporter"
+        : "woven renderer in place: reload the page",
+    );
+  }
+  if (build.again) {
+    build.again = false;
+    buildRenderer(target);
+  }
+}
+
+// The frontend's renderer first: the exporter's waits for it, as they
+// share cargo's lock.
+async function buildRenderers() {
+  await buildRenderer("frontend");
+  if (options.exporter) await buildRenderer("exporter");
 }
 
 // Resolves once `port` is free, or after `timeout` ms.
@@ -291,6 +362,19 @@ function startBuilds() {
   if (!options["core-backend"]) {
     startBackend();
   }
+  if (options.exporter) {
+    start(
+      "exporter-shadow",
+      "clojure",
+      ["-M:dev:shadow-cljs", "watch", "main"],
+      { cwd: wovenExporterDir },
+    );
+    // Through bash, after shadow-cljs's first build: it waits for
+    // shadow-cljs's port and for target/app.js, as core's does.
+    start("exporter", "bash", ["./scripts/wait-and-start.sh"], {
+      cwd: wovenExporterDir,
+    });
+  }
 }
 
 start(
@@ -313,7 +397,7 @@ start(
       }
       if (line.startsWith("Files:")) {
         startBuilds();
-        buildRenderer();
+        buildRenderers();
       }
     },
   },

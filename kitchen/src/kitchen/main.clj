@@ -82,7 +82,8 @@
   "Folders of the woven tree that link to core's: the packages, so the
   woven tree builds without installing them again."
   ["frontend/node_modules"
-   "common/node_modules"])
+   "common/node_modules"
+   "exporter/node_modules"])
 
 (def ^:private public-folder
   "The frontend's public folder. By default it links to core's, so the
@@ -103,11 +104,12 @@
             (not own-public?) (conj public-folder)))))
 
 (def ^:private render-wasm-outputs
-  "Files `render-wasm/build frontend` writes into core's sources. Git
-  ignores them, so the woven tree takes them from core's last build:
-  v0 weaves no Rust code. Its other outputs live in
-  `resources/public`, which the woven tree links."
-  ["frontend/src/app/render_wasm/api/shared.js"])
+  "Files `render-wasm/build frontend` and `render-wasm/build exporter`
+  write into core's sources. Git ignores them, so the woven tree takes
+  them from core's last builds. The frontend build's other outputs
+  live in `resources/public`, which the woven tree links."
+  ["frontend/src/app/render_wasm/api/shared.js"
+   "exporter/src/app/wasm/shared.js"])
 
 (defn- get-render-wasm-outputs
   [core]
@@ -116,7 +118,7 @@
                 (let [file (io/file core path)]
                   (if (.isFile file)
                     [path (java.nio.file.Files/readAllBytes (.toPath file))]
-                    (println "Warning: missing" path "- run render-wasm/build frontend in core")))))
+                    (println "Warning: missing" path "- run render-wasm/build frontend and exporter in core")))))
         render-wasm-outputs))
 
 (defn- print-report

@@ -462,11 +462,12 @@
        (mapv (fn [[target versions]]
                {:target target :versions versions}))))
 
-(def ^:private shared-path
-  "The constants the renderer's build generates for the frontend, which
-  core's sources hold. They gain the raw values of the shape types
-  experiments add."
-  "frontend/src/app/render_wasm/api/shared.js")
+(def ^:private shared-paths
+  "The constants the renderer's build generates for the frontend and
+  the exporter, which core's sources hold. They gain the raw values of
+  the shape types experiments add."
+  ["frontend/src/app/render_wasm/api/shared.js"
+   "exporter/src/app/wasm/shared.js"])
 
 (defn- get-rust-woven
   "Returns the renderer's files the weave writes: the index of each
@@ -498,11 +499,12 @@
         (when (seq problems)
           (throw (ex-info (str "the Rust weave failed: " (str/join "; " problems)) {})))
         (-> installed
-            (cond-> (and (seq values) (contains? core-files shared-path))
-              (assoc shared-path
-                     (-> (to-text (get core-files shared-path))
-                         (rust/add-shared-values (update-keys values rust/get-shared-key))
-                         (to-bytes))))
+            (into (keep (fn [path]
+                          (when (and (seq values) (contains? core-files path))
+                            [path (-> (to-text (get core-files path))
+                                      (rust/add-shared-values (update-keys values rust/get-shared-key))
+                                      (to-bytes))])))
+                  shared-paths)
             (into (map (fn [[path text]] [(str rust/src-root path) (to-bytes text)])) files)
             (assoc main-path (-> (or (get files "main.rs") (get sources "main.rs"))
                                  (declare-exp-module)
