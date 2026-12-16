@@ -307,3 +307,50 @@
             (t/is (= "open" (:status row)) (:name branch))))
         (t/is (= (-> tasked :branch :branch-file-id)
                  (:file-id (th/db-get :file-task {:id (:id task)}))))))))
+
+;; --- Ending a branch keeps the source's saved versions
+
+(defn- save-version*
+  [profile file-id label]
+  (:result (th/command! {::th/type :create-file-snapshot
+                         ::rpc/profile-id (:id profile)
+                         :file-id file-id
+                         :label label})))
+
+(defn- get-visible-versions
+  [profile file-id]
+  (:result (th/command! {::th/type :get-file-snapshots
+                         ::rpc/profile-id (:id profile)
+                         :file-id file-id})))
+
+(t/deftest ending-a-branch-keeps-a-version-saved-at-its-base
+  (with-redefs [cf/flags (flags)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          version (save-version* profile (:id file) "Client review")
+          branch  (create-branch* profile (:id file) "checkout")
+          out     (end* profile branch)]
+      (t/is (nil? (:error out)))
+      (t/is (contains? #{:merged :deleted} (-> out :result :status)))
+      (let [row (some #(when (= (:id version) (:id %)) %)
+                      (get-visible-versions profile (:id file)))]
+        (t/is (some? row))
+        (t/is (= "Client review" (:label row)))
+        (t/is (= "user" (:created-by row)))))))
+
+(t/deftest ending-a-branch-keeps-a-version-promoted-from-its-base
+  (with-redefs [cf/flags (flags)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          branch  (create-branch* profile (:id file) "checkout")
+          version (save-version* profile (:id file) "Client review")
+          out     (end* profile branch)]
+      (t/is (nil? (:error out)))
+      (t/is (contains? #{:merged :deleted} (-> out :result :status)))
+      (let [row (some #(when (= (:id version) (:id %)) %)
+                      (get-visible-versions profile (:id file)))]
+        (t/is (some? row))
+        (t/is (= "Client review" (:label row)))
+        (t/is (= "user" (:created-by row)))))))

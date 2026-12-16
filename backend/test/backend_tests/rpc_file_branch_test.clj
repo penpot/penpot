@@ -4124,3 +4124,91 @@
       (let [out (apply-branch* profile (:id branch))]
         (t/is (some? (:error out)))
         (t/is (contains? #{:branch-not-found :branch-not-open} (th/ex-code (:error out))))))))
+
+(t/deftest a-second-branch-from-an-unmoved-source-is-created
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          first   (th/command! {::th/type :create-file-branch
+                                ::rpc/profile-id (:id profile)
+                                :file-id (:id file)
+                                :name "checkout"})
+          second  (th/command! {::th/type :create-file-branch
+                                ::rpc/profile-id (:id profile)
+                                :file-id (:id file)
+                                :name "pricing"})]
+      (t/is (nil? (:error first)))
+      (t/is (nil? (:error second)))
+      (doseq [[out name] [[first "checkout"] [second "pricing"]]]
+        (let [branch-id (:id (:result out))
+              row       (th/db-get :file-branch {:id branch-id})
+              base-id   (:base-snapshot-id row)
+              base      (some #(when (= base-id (:id %)) %)
+                              (th/db-query :file-change {:file-id (:id file)}))]
+          (t/is (uuid? base-id))
+          (t/is (= (str "branch-base/" name) (:label base)))
+          (t/is (= (:id file) (:file-id base))))))))
+
+(t/deftest apply-from-an-unmoved-source-succeeds
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file branch]} (setup-branch* "unmoved-apply")
+          branch-file-id (:branch-file-id branch)
+          color-id       (uuid/random)]
+      (t/is (nil? (:error (apply-change* profile branch-file-id
+                                         (add-color-change color-id "Applied")))))
+      (let [out (apply-branch* profile (:id branch))]
+        (t/is (nil? (:error out)))
+        (t/is (= :applied (-> out :result :status))))
+      (t/is (contains? (colors-of profile (:id file)) color-id)))))
+
+(t/deftest two-branches-update-from-the-same-source-state
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [profile  (th/create-profile* 1 {:is-active true})
+          file     (th/create-file* 1 {:profile-id (:id profile)
+                                       :project-id (:default-project-id profile)})
+          ;; the two branches are cut at different revisions, so only the
+          ;; update brings both bases to one source revision
+          first    (:result (th/command! {::th/type :create-file-branch
+                                          ::rpc/profile-id (:id profile)
+                                          :file-id (:id file)
+                                          :name "first"}))
+          _        (t/is (nil? (:error (apply-change* profile (:id file)
+                                                      (add-color-change (uuid/random) "Before")))))
+          second   (:result (th/command! {::th/type :create-file-branch
+                                          ::rpc/profile-id (:id profile)
+                                          :file-id (:id file)
+                                          :name "second"}))
+          color-id (uuid/random)]
+      (t/is (some? (:id second)))
+      (t/is (nil? (:error (apply-change* profile (:id file)
+                                         (add-color-change color-id "Main")))))
+      (doseq [branch [first second]]
+        (let [out (th/command! {::th/type :update-file-branch-from-source
+                                ::rpc/profile-id (:id profile)
+                                :branch-id (:id branch)})]
+          (t/is (nil? (:error out)))
+          (t/is (= :updated (-> out :result :status)))
+          (t/is (contains? (colors-of profile (:branch-file-id branch)) color-id)))))))
+
+(t/deftest updating-a-branch-keeps-a-version-at-its-old-base
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file branch]} (setup-branch* "keep-version")
+          version (:result (th/command! {::th/type :create-file-snapshot
+                                         ::rpc/profile-id (:id profile)
+                                         :file-id (:id file)
+                                         :label "Client review"}))]
+      (t/is (nil? (:error version)))
+      (t/is (nil? (:error (apply-change* profile (:id file)
+                                         (add-color-change (uuid/random) "Main")))))
+      (let [out (th/command! {::th/type :update-file-branch-from-source
+                              ::rpc/profile-id (:id profile)
+                              :branch-id (:id branch)})]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status))))
+      (let [versions (:result (th/command! {::th/type :get-file-snapshots
+                                            ::rpc/profile-id (:id profile)
+                                            :file-id (:id file)}))
+            row      (first (filter #(= (:id version) (:id %)) versions))]
+        (t/is (some? row))
+        (t/is (= "Client review" (:label row)))))))
