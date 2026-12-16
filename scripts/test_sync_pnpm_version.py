@@ -151,6 +151,22 @@ class SyncPnpmVersionTests(unittest.TestCase):
         # The stale copy must not make --check fail either.
         self.assertEqual(self.stamp("--check").returncode, 0)
 
+    def test_worktrees_are_never_stamped(self):
+        other = self.tmp / ".worktrees" / "review"
+        other.mkdir(parents=True)
+        package = other / "package.json"
+        package.write_text(
+            '{\n'
+            '  "name": "other-checkout",\n'
+            '  "packageManager": "pnpm@10.0.0+sha512.' + "00" * 64 + '"\n'
+            '}\n'
+        )
+        before = package.read_bytes()
+
+        self.assertEqual(self.stamp().returncode, 0)
+        self.assertEqual(package.read_bytes(), before)
+        self.assertEqual(self.stamp("--check").returncode, 0)
+
     def test_stamp_is_idempotent(self):
         self.assertEqual(self.stamp().returncode, 0)
         first = {

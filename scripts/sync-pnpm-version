@@ -90,7 +90,7 @@ cd "$ROOT"
 mapfile -t files < <(
   find . \
     \( -name .git -o -name node_modules -o -name .pnpm-store \
-       -o -name external -o -name .opencode -o -name bundles \
+       -o -name external -o -name .opencode -o -name .worktrees -o -name bundles \
        -o -name target -o -name .angular \) -type d -prune \
     -o -path './docker/images/bundle-*' -prune \
     -o -name package.json -type f -print | sort

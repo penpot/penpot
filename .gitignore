@@ -106,6 +106,7 @@ opencode.json
 /**/node_modules
 /**/.yarn/*
 /.pnpm-store
+/.worktrees/
 /.vscode
 /.idea
 *.iml

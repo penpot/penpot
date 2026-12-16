@@ -7,7 +7,8 @@
 # workspace root (root, backend, common, docs, exporter, frontend, library,
 # mcp, media-processor, plugins, render-wasm).
 #
-# external/ (vendored dependency trees) and .opencode/ are always ignored.
+# external/ (vendored dependency trees), .opencode/ and .worktrees/ (other
+# checkouts, each with its own node_modules) are always ignored.
 # The pnpm content-addressable store lives at <repo>/.pnpm-store, outside
 # node_modules, and survives a default clean. `--store` removes it too;
 # the next install re-downloads what it held.
@@ -27,7 +28,8 @@ Options:
                  The next install re-downloads everything it held.
   -h, --help     Show this help.
 
-external/ (vendored dependency trees) and .opencode/ are always ignored.
+external/ (vendored dependency trees), .opencode/ and .worktrees/ (other
+checkouts, each with its own node_modules) are always ignored.
 EOF
 }
 
@@ -64,7 +66,7 @@ fi
 # -prune stops the descent, so only the top-most node_modules of each tree
 # matches; nested dependency copies inside it die with their parent.
 mapfile -t dirs < <(
-  find . \( -name .git -o -name external -o -name .opencode \) -type d -prune \
+  find . \( -name .git -o -name external -o -name .opencode -o -name .worktrees \) -type d -prune \
     -o \( -name node_modules -type d -prune -print \)
 )
 
