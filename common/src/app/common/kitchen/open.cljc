@@ -119,6 +119,12 @@
   ([] (get-shape-types (get-contributions)))
   ([contributions] (get-section contributions :shape-types)))
 
+(defn get-file-attrs
+  "Returns the file data attributes experiments add: attribute to
+  `{:schema}`."
+  ([] (get-file-attrs (get-contributions)))
+  ([contributions] (get-section contributions :file-attrs)))
+
 (defn get-text-attrs
   "Returns the text content attributes experiments add: attribute to
   `{:level :kind :schema}`."

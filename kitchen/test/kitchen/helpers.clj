@@ -146,6 +146,13 @@
     "common/src/app/common/types/shape.cljc" "(ns app.common.types.shape)\n\n(def shape-types\n  #{:rect})\n\n(def ^:private schema:type-attrs\n  {:rect [:map]})\n\n(def schema:shape-attrs\n  [:multi {:dispatch :type}])\n"
     "common/src/app/common/types/text.cljc" "(ns app.common.types.text)\n\n(def root-attrs [:vertical-align])\n\n(def paragraph-attrs [:text-align])\n\n(def text-node-attrs [:font-id])\n"
     "backend/src/app/main.clj" "(ns app.main)\n"
+    "backend/src/app/binfile/v3.clj" (str "(ns app.binfile.v3\n  (:require\n   [app.db :as db]))\n\n"
+                                          "(defn- write-entry! [output path data])\n\n"
+                                          "(defn- get-zip-entry* [input path])\n\n"
+                                          "(defn- read-entry [cfg input entry])\n\n"
+                                          "(defn- get-file [cfg file-id])\n\n"
+                                          "(defn- export-file [cfg])\n\n"
+                                          "(defn- read-file-data [cfg file-id tokens-source])\n")
     "common/src/app/common/kitchen/installed.cljc" "(ns app.common.kitchen.installed)\n\n(def experiments [])\n"
     "frontend/src/app/kitchen/registry/settings.cljs" "(ns app.kitchen.registry.settings)\n\n(def contributions [])\n"
     "frontend/src/app/main.cljs" "(ns app.main)\n"

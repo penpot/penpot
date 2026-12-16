@@ -313,6 +313,11 @@
                          "(app.common.kitchen.open/extend-type-table editable-attrs--core :editable-attrs)"))
     (t/is (str/includes? (text-of result "frontend/src/app/main/ui/workspace/sidebar/options/shapes/multiple.cljs")
                          "(app.common.kitchen.open/extend-type-table type->read-mode--core :read-mode)"))
+    (let [binfile (text-of result "backend/src/app/binfile/v3.clj")]
+      (t/is (str/includes? binfile "[app.binfile.kitchen]"))
+      (t/is (not (str/includes? binfile "[app.common.kitchen.open]")))
+      (t/is (str/includes? binfile "(def ^:private export-file\n  (app.binfile.kitchen/extend-export-file export-file--core write-entry!))"))
+      (t/is (str/includes? binfile "(app.binfile.kitchen/extend-read-file-data read-file-data--core get-zip-entry* read-entry)")))
     (doseq [[path name] [["common/src/app/common/types/path/shape_to_path.cljc" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/path/shapes_to_path.cljs" "dissoc-attrs"]
                          ["frontend/src/app/main/data/workspace/modifiers.cljs" "transform-attrs"]]]

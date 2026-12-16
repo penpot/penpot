@@ -20,7 +20,9 @@
 
 (def files
   "Core files Kitchen extends: their definitions, where `%` in `extend`
-  stands for the core value, and forms appended at the end."
+  stands for the core value, and forms appended at the end. A file
+  whose extensions live outside `app.common.kitchen.open` names their
+  namespaces."
   {"common/src/app/common/files/changes.cljc"
    {:definitions [{:name "schema:change"
                    :extend "app.common.kitchen.open/extend-change-schema %"}
@@ -59,6 +61,15 @@
    "frontend/src/app/main/ui/workspace/sidebar/options/shapes/multiple.cljs"
    {:definitions [{:name "type->read-mode"
                    :extend "app.common.kitchen.open/extend-type-table % :read-mode"}]}
+
+   "backend/src/app/binfile/v3.clj"
+   {:namespaces ["app.binfile.kitchen"]
+    :definitions [{:name "get-file"
+                   :extend "app.binfile.kitchen/extend-get-file %"}
+                  {:name "export-file"
+                   :extend "app.binfile.kitchen/extend-export-file % write-entry!"}
+                  {:name "read-file-data"
+                   :extend "app.binfile.kitchen/extend-read-file-data % get-zip-entry* read-entry"}]}
 
    "common/src/app/common/types/text.cljc"
    {:definitions [{:name "root-attrs"
@@ -107,9 +118,9 @@
   the definitions."
   [core-files]
   (into {}
-        (map (fn [[path {:keys [definitions forms]}]]
+        (map (fn [[path {:keys [definitions forms namespaces]}]]
                [path (override/extend-definitions (get core-files path)
                                                   definitions
                                                   forms
-                                                  [open-namespace])]))
+                                                  (or namespaces [open-namespace]))]))
         files))
