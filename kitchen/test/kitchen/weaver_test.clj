@@ -379,6 +379,12 @@
     (t/is (str/includes? interactions "(app.common.kitchen.open/extend-allowed-animation allowed-animation?--core)"))
     (t/is (str/includes? interactions "(app.common.kitchen.open/extend-set-animation-type set-animation-type--core)"))))
 
+(t/deftest weave-opens-the-media-references-for-data-experiments
+  (let [helpers (text-of (weaver/weave h/core-files [(with-data "notes" notes-data)])
+                         "common/src/app/common/files/helpers.cljc")]
+    (t/is (str/includes? helpers "(def collect-used-media\n  (app.common.kitchen.open/extend-collect-used-media collect-used-media--core))"))
+    (t/is (str/includes? helpers "(def relink-refs\n  (app.common.kitchen.open/extend-relink-refs relink-refs--core))"))))
+
 (t/deftest weave-keeps-core-sets-closed-without-data-experiments
   (let [result (weaver/weave h/core-files [(h/hello-kitchen)])]
     (t/is (= h/changes (text-of result changes-path)))))

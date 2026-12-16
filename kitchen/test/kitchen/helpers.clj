@@ -97,7 +97,15 @@
        "\n"
        "(defn get-name\n"
        "  [shape]\n"
-       "  (:name shape))\n"))
+       "  (:name shape))\n"
+       "\n"
+       "(defn collect-used-media\n"
+       "  [data]\n"
+       "  (set (keys (:media data))))\n"
+       "\n"
+       "(defn relink-refs\n"
+       "  [data lookup-index]\n"
+       "  data)\n"))
 
 (def render-rs
   "The renderer's file with a function to override."

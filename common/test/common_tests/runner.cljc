@@ -78,6 +78,7 @@
    [common-tests.json-test]
    [common-tests.kitchen-assets-test]
    [common-tests.kitchen-interactions-test]
+   [common-tests.kitchen-media-refs-test]
    [common-tests.kitchen-open-test]
    [common-tests.kitchen-test]
    [common-tests.kitchen-tokens-test]
@@ -226,6 +227,7 @@
    'common-tests.json-test
    'common-tests.kitchen-assets-test
    'common-tests.kitchen-interactions-test
+   'common-tests.kitchen-media-refs-test
    'common-tests.kitchen-open-test
    'common-tests.kitchen-test
    'common-tests.kitchen-tokens-test

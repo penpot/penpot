@@ -66,6 +66,15 @@
   allowed on, all when left out. The viewer plays them through the
   experiment's overrides of the viewer's functions.
 
+  Experiment data that refers to media objects (uploaded images or
+  sounds) declares it under `:media-refs`, by a key of its own:
+  `:collect` returns the ids of the media objects the file data uses,
+  and `:relink` returns the file data with each of those ids replaced
+  by `(lookup id)`. Kitchen adds them to core's `collect-used-media`,
+  so export carries the media and the garbage collector keeps it, and
+  to core's `relink-refs` on file data, so import points them at the
+  new media objects.
+
   `:rpc-params` adds keys to the params of core's RPC commands, by
   command: each key is optional and must be in the experiment's
   namespace. The backend keeps a key only while its experiment is
@@ -137,7 +146,7 @@
 (def ^:private sections
   [:shape-attrs :page-attrs :file-attrs :text-attrs :fill-attrs :change-types
    :shape-types :asset-types :token-types :token-attrs :interaction-actions
-   :interaction-animations])
+   :interaction-animations :media-refs])
 
 (defn- own-key?
   [experiment key]
@@ -511,6 +520,38 @@
                  (fn [animation]
                    (merge defaults (assoc animation :animation-type animation-type)))))
        (core interaction animation-type)))))
+
+;; ---- Media references
+
+(defn get-media-refs
+  "Returns the media references experiments declare: key to `{:collect
+  :relink}`."
+  ([] (get-media-refs (get-contributions)))
+  ([contributions] (get-section contributions :media-refs)))
+
+(defn extend-collect-used-media
+  "Extends core's `collect-used-media` with the media objects experiment
+  data uses."
+  ([core] (extend-collect-used-media core (get-media-refs)))
+  ([core media-refs]
+   (fn [data]
+     (into (core data)
+           (mapcat (fn [{:keys [collect]}] (collect data)))
+           (vals media-refs)))))
+
+(defn extend-relink-refs
+  "Extends core's `relink-refs`: on file data (a map with
+  `:pages-index`), the experiments' `:relink` run after core's. Core
+  also relinks single shapes, which experiment data doesn't live in."
+  ([core] (extend-relink-refs core (get-media-refs)))
+  ([core media-refs]
+   (fn [data lookup-index]
+     (let [data (core data lookup-index)]
+       (if (contains? data :pages-index)
+         (reduce (fn [data {:keys [relink]}] (relink data lookup-index))
+                 data
+                 (vals media-refs))
+         data)))))
 
 ;; ---- Tokens
 

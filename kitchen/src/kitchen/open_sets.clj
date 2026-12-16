@@ -107,6 +107,12 @@
     :definitions [{:name "valid-asset-types"
                    :extend "app.common.kitchen.assets/extend-asset-type-keys %"}]}
 
+   "common/src/app/common/files/helpers.cljc"
+   {:definitions [{:name "collect-used-media"
+                   :extend "app.common.kitchen.open/extend-collect-used-media %"}
+                  {:name "relink-refs"
+                   :extend "app.common.kitchen.open/extend-relink-refs %"}]}
+
    "common/src/app/common/types/shape/interactions.cljc"
    {:definitions [{:name "action-types"
                    :extend "app.common.kitchen.open/extend-action-types %"}
