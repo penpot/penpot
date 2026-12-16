@@ -25,6 +25,7 @@
    [app.common.types.shape.attrs :refer [editable-attrs]]
    [app.common.types.shape.layout :as ctl]
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.comments :as-alias dwcm]
    [app.main.data.workspace.guides :as-alias dwg]
@@ -1203,7 +1204,9 @@
                                 :objects objects
                                 :geometry-entries geometry-entries
                                 :structure-modifiers structure-entries
-                                :snap-pixel? snap-pixel?}))
+                                :snap-pixel? snap-pixel?
+                                ;; The worker has no store
+                                :experiments (kitchen/get-state-active-experiments state)}))
            (rx/mapcat (fn [result]
                         (let [transforms (or (:transforms result) {})]
                           (cond

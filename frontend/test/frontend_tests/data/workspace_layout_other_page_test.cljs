@@ -17,6 +17,7 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
@@ -103,7 +104,8 @@
                       (rx/of {:transforms {child-id child-mtx}})))]
       (mock/with-mocks
         {mw/instance (js-obj)
-         mw/ask! ask!}
+         mw/ask! ask!
+         kitchen/get-state-active-experiments (mock/stub (constantly {:star "default"}))}
         (fn [inner-done]
           (ths/run-store
            store inner-done [event]
@@ -119,7 +121,9 @@
                (t/is (seq layout-asks)
                      "other-page layout asks the worker")
                (t/is (contains? (:objects (first layout-asks)) (cthi/id :board))
-                     "worker receives the other page's objects")))))
+                     "worker receives the other page's objects")
+               (t/is (= {:star "default"} (:experiments (first layout-asks)))
+                     "the worker has no store: it receives the page's active set")))))
         done))))
 
 (defn- bump-page-objects

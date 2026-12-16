@@ -16,6 +16,7 @@
    [app.common.logging :as log]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as cc]
+   [app.kitchen.runtime :as kitchen]
    [app.render-wasm.api :as wasm.api]
    [app.worker.impl :as impl]
    [app.worker.wasm :as wwasm]
@@ -33,7 +34,9 @@
         entries))
 
 (defn- run-propagate
-  [{:keys [objects geometry-entries structure-modifiers snap-pixel?]}]
+  [{:keys [objects geometry-entries structure-modifiers snap-pixel? experiments]}]
+  ;; The worker has no user: the page sends its active set
+  (kitchen/use-experiments experiments)
   ;; 1. `@wwasm/module` must resolve before init (same as exports/thumbnails).
   ;; 2. On failure, push `{:transforms {} :error ...}`, not `rx/error!`.
   ;;    A worker error reply ends the main-thread `ask!` with no value, so

@@ -12,6 +12,7 @@
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.thumbnails-wasm :as dwt.wasm]
    [app.main.worker :as mw]
@@ -33,14 +34,17 @@
         sent    (atom [])]
     (await
      (mock/with-mocks*
-       {mw/emit! (mock/stub (fn [message] (swap! sent conj message) (rx/empty)))}
+       {mw/emit! (mock/stub (fn [message] (swap! sent conj message) (rx/empty)))
+        ;; The worker has no store: the page's set goes with the shapes
+        kitchen/get-state-active-experiments (mock/stub (constantly {:star "default"}))}
        (ptk/effect (dwt.wasm/render-thumbnail (:id file) page-id (cthi/id :root) :persist? true)
                    state nil)))
     (t/is (= [{:cmd :thumbnails/render-component
                :file-id (:id file)
                :page-id page-id
                :root-id (cthi/id :root)
-               :persist? true}]
+               :persist? true
+               :experiments {:star "default"}}]
              (mapv #(dissoc % :objects) @sent)))
     (t/is (= #{(cthi/id :root) (cthi/id :child)}
              (set (keys (:objects (first @sent))))))))

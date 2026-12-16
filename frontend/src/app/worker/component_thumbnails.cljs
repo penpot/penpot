@@ -16,6 +16,7 @@
    [app.common.thumbnails :as thc]
    [app.common.uri :as u]
    [app.config :as cf]
+   [app.kitchen.runtime :as kitchen]
    [app.render-wasm.api :as wasm.api]
    [app.util.http :as http]
    [app.util.webapi :as wapi]
@@ -57,6 +58,9 @@
   stream of requests, and with it every later render, so it is logged and
   the batch ends."
   [requests]
+  ;; The worker has no user: the page sends its active set. Every
+  ;; request of a batch comes from the same page.
+  (kitchen/use-experiments (:experiments (first requests)))
   (let [objects (into {} (mapcat :objects) requests)]
     (->> (rx/from @wwasm/module)
          (rx/mapcat
@@ -137,7 +141,7 @@
 
 (defmethod impl/handler :thumbnails/render-component
   [message _]
-  (rx/push! requests (select-keys message [:file-id :page-id :root-id :objects :persist?]))
+  (rx/push! requests (select-keys message [:file-id :page-id :root-id :objects :persist? :experiments]))
   nil)
 
 (defmethod impl/handler :thumbnails/watch-components

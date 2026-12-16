@@ -7,11 +7,13 @@
 (ns frontend-tests.worker.exports-test
   (:require
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen]
    [app.worker.exports :as wexports]
    [app.worker.wasm :as wwasm]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.helpers.async :as async]))
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]))
 
 ;; Record order inside `work`: `submit` starts before any subscriber, so
 ;; tapping the returned bus can miss values. Plain Promise (not promesa):
@@ -99,3 +101,18 @@
       (swap! steps conj :page-2))
     (t/is (= [:page-1 :stopped] @steps))
     (wwasm/clear-cancel job-id)))
+
+(t/deftest ^:async an-export-renders-with-the-page-s-experiments
+  ;; The worker has no store: the job uses the set the page sends
+  (let [used (atom ::none)]
+    (await
+     (mock/with-mocks*
+       {kitchen/use-experiments (mock/stub #(reset! used %))
+        wwasm/module            (delay (js/Promise.reject (ex-info "no module" {})))}
+       (await (async/observe (#'wexports/run-local-export {:job-id (uuid/next)
+                                                           :kind :single
+                                                           :exports []
+                                                           :objects {}
+                                                           :experiments {:star "default"}})
+                             :on-error (fn [_])))))
+    (t/is (= {:star "default"} @used))))

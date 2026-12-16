@@ -11,6 +11,7 @@
   (:require
    [app.common.thumbnails :as thc]
    [app.common.uuid :as uuid]
+   [app.kitchen.runtime :as kitchen]
    [app.util.http :as http]
    [app.util.webapi :as wapi]
    [app.worker.component-thumbnails :as wct]
@@ -93,3 +94,15 @@
                :object-id (thc/fmt-object-id file-id page-id edited "component")
                :tag "component"}]
              (mapv :query @requests)))))
+
+(t/deftest ^:async a-batch-renders-with-the-page-s-experiments
+  ;; The worker has no store: the batch uses the set the page sends
+  (let [used (atom ::none)]
+    (await
+     (mock/with-mocks*
+       {kitchen/use-experiments (mock/stub #(reset! used %))
+        wwasm/module            (delay (js/Promise.resolve nil))}
+       (await (async/observe (#'wct/render-batch [{:root-id (uuid/next)
+                                                   :objects {}
+                                                   :experiments {:star "default"}}])))))
+    (t/is (= {:star "default"} @used))))

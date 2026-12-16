@@ -10,6 +10,7 @@
   uploads the ones asked for."
   (:require
    [app.common.files.helpers :as cfh]
+   [app.kitchen.runtime :as kitchen]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.thumbnails :as dwt]
    [app.main.worker :as mw]
@@ -35,7 +36,9 @@
                        :page-id page-id
                        :root-id root-id
                        :persist? persist?
-                       :objects (into {} (map (juxt :id identity)) shapes)})))))))
+                       :objects (into {} (map (juxt :id identity)) shapes)
+                       ;; The worker has no store
+                       :experiments (kitchen/get-state-active-experiments state)})))))))
 
 (defn component-thumbnail-events
   "Shows each component thumbnail the worker renders for
