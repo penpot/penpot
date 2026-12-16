@@ -6,7 +6,7 @@
 
 (ns common-tests.files.validate-test
   "Exhaustive tests for the change-scoped partial validation functions in
-   app.common.files.validate:
+   app.common.files.validate and their JVM selection and local checks:
 
      - validate-file-affected   – returns nil or list of errors
      - validate-file-affected!  – same but raises on non-empty errors
@@ -20,6 +20,9 @@
    pages / components and confirming that only the expected entities are
    validated."
   (:require
+   #?(:clj [app.common.test-helpers.variants :as thv])
+   #?(:clj [app.common.types.page :as ctp])
+   #?(:clj [app.common.types.shape :as cts])
    [app.common.files.changes :as ch]
    [app.common.files.validate :as cfv]
    [app.common.test-helpers.components :as thc]
@@ -712,3 +715,263 @@
                      :context "test"}]]
        (t/is (= data (ch/process-changes data changes true {(:id file) file}))))))
 
+;; ----------------------------------------------------------------
+;; 13. JVM scope and local validation
+;; ----------------------------------------------------------------
+
+#?(:clj
+   (do
+     (t/deftest plugin-shape-selects-only-page-schema
+       (let [id (uuid/next)]
+         (t/is (= {:pages #{} :components #{} :schema #{id}}
+                  (cfv/get-affected-scope [{:type :set-plugin-data :object-type :shape
+                                            :page-id id :object-id (uuid/next)}])))))
+
+     (t/deftest plugin-page-selects-its-object-id
+       (let [id (uuid/next)]
+         (t/is (= #{id} (:schema (cfv/get-affected-scope
+                                  [{:type :set-plugin-data :object-type :page :object-id id}]))))))
+
+     (t/deftest restore-selects-page-and-component-but-not-page-schema
+       (let [page (uuid/next)
+             comp (uuid/next)]
+         (t/is (= {:pages #{page} :components #{comp} :schema #{}}
+                  (cfv/get-affected-scope [{:type :restore-component :page-id page :id comp}])))))
+
+     (t/deftest embedded-page-id-wins-in-both-selections
+       (let [id (uuid/next)]
+         (t/is (= {:pages #{id} :components #{} :schema #{id}}
+                  (cfv/get-affected-scope [{:type :add-page :id (uuid/next) :page {:id id}}])))))
+
+     (t/deftest file-change-selects-no-pages
+       (t/is (= {:pages #{} :components #{} :schema #{}}
+                (cfv/get-affected-scope [{:type :set-token}]))))
+
+     (t/deftest frontend-validation-marker-selects-no-server-checks
+       (let [page    (uuid/next)
+             changes [{:type :validate-shapes :page-id page
+                       :shape-ids [uuid/zero] :context "test"}]]
+         (t/is (= {:pages #{} :components #{} :schema #{}}
+                  (cfv/get-affected-scope changes)))))
+
+     (t/deftest unknown-change-keeps-referential-scope-and-checks-all-page-schemas
+       (let [id (uuid/next)]
+         (t/is (= {:pages #{id} :components #{} :schema nil}
+                  (cfv/get-affected-scope [{:type :mod-page :id id} {:type :future}])))))
+
+     (t/deftest own-token-status-is-not-in-the-file-level-exceptions
+       (let [file    (-> (thf/sample-file :file :page-label :p) (inject-invalid-page :p))
+             changes [{:type :set-own-tokens-status}]]
+         (t/is (nil? (:schema (cfv/get-affected-scope changes))))
+         (t/is (schema-error? file changes))))
+
+     (t/deftest equal-page-unions-can-have-different-obligations
+       (let [id (uuid/next)
+             a  (cfv/get-affected-scope [{:type :mod-page :id id}])
+             b  (cfv/get-affected-scope [{:type :set-guide :page-id id}])]
+         (t/is (= (into (:pages a) (:schema a)) (into (:pages b) (:schema b))))
+         (t/is (not= a b))))
+
+     (t/deftest missing-pages-are-selected-but-not-visited
+       (let [id    (uuid/next)
+             scope (cfv/get-affected-scope [{:type :mod-page :id id}])]
+         (t/is (= #{id} (:pages scope)))
+         (t/is (= {:pages [] :components []}
+                  (cfv/get-affected-order {:pages-index {} :components (lazy-seq (throw (AssertionError.)))}
+                                          scope)))))
+
+     (t/deftest affected-order-matches-ordinary-errors-not-redo-order
+       (let [file    (-> (thf/sample-file :file :page-label :p)
+                         (thf/add-sample-page :q)
+                         (inject-broken-child :p)
+                         (inject-broken-child :q)
+                         (inject-broken-component :a)
+                         (inject-broken-component :b))
+             p       (thi/id :p)
+             q       (thi/id :q)
+             a       (thi/id :a)
+             b       (thi/id :b)
+             file    (-> file
+                         (update-in [:data :pages-index] #(array-map q (get % q) p (get % p)))
+                         (update-in [:data :components] #(array-map b (get % b) a (get % a))))
+             changes [{:type :mod-component :id a} {:type :mod-page :id p}
+                      {:type :mod-component :id b} {:type :mod-page :id q}]
+             order   (cfv/get-affected-order (:data file) (cfv/get-affected-scope changes))
+             errors  (cfv/validate-file-affected file {} changes)]
+         (t/is (= {:pages [q p] :components [b a]} order))
+         (t/is (= (into (:pages order) (:components order))
+                  (mapv #(or (:page-id %) (:shape-id %)) errors)))))
+
+     (t/deftest geometry-is-local-and-does-not-validate-the-subtree
+       (let [file   (-> (thf/sample-file :file :page-label :p)
+                        (tho/add-frame-with-child :frame :child))
+             page   (thi/id :p)
+             frame  (thi/id :frame)
+             broken (assoc-in file [:data :pages-index page :objects (thi/id :child) :width] nil)]
+         (t/is (cfv/valid-local-checks? broken {} [[page {:geometry [frame]}]]))
+         (t/is (false? (cfv/valid-local-checks? broken {} [[page {:subtree [frame]}]])))))
+
+     (t/deftest local-failure-does-not-leak-into-the-next-pass
+       (let [file   (thf/sample-file :file :page-label :p)
+             page   (thi/id :p)
+             broken (assoc-in file [:data :pages-index page :objects uuid/zero :width] nil)
+             checks [[page {:geometry [uuid/zero]}]]]
+         (t/is (false? (cfv/valid-local-checks? broken {} checks)))
+         (t/is (cfv/valid-local-checks? file {} checks))
+         (t/is (nil? (cfv/validate-file-affected file {} [{:type :mod-page :id page}])))))
+
+     (t/deftest frame-check-reads-the-parent-even-when-the-target-is-a-frame
+       (let [file   (-> (thf/sample-file :file :page-label :p)
+                        (tho/add-frame-with-child :frame :child))
+             page   (thi/id :p)
+             child  (thi/id :child)
+             broken (assoc-in file [:data :pages-index page :objects child :frame-id] uuid/zero)
+             checks [[page {:frame [child]}]]]
+         (t/is (cfv/valid-local-checks? file {} checks))
+         (t/is (false? (cfv/valid-local-checks? broken {} checks)))
+         (t/is (= [:invalid-frame] (mapv :code (cfv/validate-file-affected broken {} [{:type :mod-page :id page}]))))))
+
+     (t/deftest touched-check-reads-the-content-group
+       (let [file   (-> (thf/sample-file :file :page-label :p)
+                        (tho/add-minimal-component-with-copy :comp :main :copy))
+             page   (thi/id :p)
+             copy   (thi/id :copy)
+             path   [:data :pages-index page :objects copy :touched]
+             broken (assoc-in file path #{:text-content-attribute})
+             checks [[page {:touched [copy]}]]]
+         (t/is (false? (cfv/valid-local-checks? broken {} checks)))
+         (t/is (cfv/valid-local-checks? (update-in broken path conj :content-group) {} checks))))
+
+     (t/deftest equal-copy-ids-on-two-pages-do-not-share-reference-results
+       (let [file   (-> (thf/sample-file :file :page-label :p)
+                        (tho/add-minimal-component-with-copy :comp :main :copy))
+             page   (thi/id :p)
+             copy   (thi/id :copy)
+             other  (uuid/next)
+             broken (-> (thf/get-page file :p)
+                        (assoc :id other)
+                        (assoc-in [:objects copy :shape-ref] (uuid/next)))
+             file   (assoc-in file [:data :pages-index other] broken)
+             checks {:subtree [copy]}
+             lookup ctf/find-ref-shape
+             reads  (volatile! [])]
+         (t/is (cfv/valid-local-checks? file {} [[page checks]]))
+         ;; Both the reference and head checks ask for the same target.
+         ;; Share that read (including a miss), but never between pages.
+         (with-redefs [ctf/find-ref-shape (fn [file page & args]
+                                            (vswap! reads conj (:id page))
+                                            (apply lookup file page args))]
+           (t/is (false? (cfv/valid-local-checks? file {} [[page checks] [other checks]]))))
+         (t/is (= [page other] @reads))))
+
+     (t/deftest variant-members-are-checked-again-in-a-new-pass
+       (let [file   (-> (thf/sample-file :file :page-label :p)
+                        (thv/add-variant :board :a :main-a :b :main-b))
+             broken (thc/update-component file :a {:variant-properties [{:name "Bad=Name" :value "Value1"}]})
+             checks [[(thi/id :p) {:subtree [(thi/id :board)]}]]]
+         (t/is (= [:invalid-variant-properties]
+                  (mapv :code (cfv/validate-file-affected broken {} [{:type :mod-page :id (thi/id :p)}]))))
+         (t/is (cfv/valid-local-checks? file {} checks))
+         (t/is (false? (cfv/valid-local-checks? broken {} checks)))))
+
+     (t/deftest mismatched-shape-id-cannot-redirect-a-subtree-check
+       (let [file   (thf/sample-file :file :page-label :p)
+             page   (thi/id :p)
+             broken (assoc-in file [:data :pages-index page :objects uuid/zero :id] (uuid/next))]
+         (t/is (false? (cfv/valid-local-checks? broken {} [[page {:subtree [uuid/zero]}]])))))
+
+     (t/deftest missing-local-target-is-not-success
+       (let [file (thf/sample-file :file :page-label :p)]
+         (t/is (false? (cfv/valid-local-checks? file {} [[(thi/id :p) {:frame [(uuid/next)]}]])))))
+
+     (t/deftest unknown-local-rule-is-not-success
+       (let [file (thf/sample-file :file :page-label :p)]
+         (t/is (false? (cfv/valid-local-checks? file {} [[(thi/id :p) {:future [uuid/zero]}]])))))
+
+     ;; Review the rule version even for changes that reuse an existing code.
+     (t/deftest affected-rule-inventory
+       (let [families
+             {:tree #{:root-not-found :parent-not-found :child-not-in-parent
+                      :duplicated-children :child-not-found :invalid-parent}
+              :frame #{:frame-not-found :invalid-frame}
+              :geometry #{:invalid-geometry}
+              :touched #{:invalid-text-touched}
+              :slots #{:component-duplicate-slot :duplicate-slot :misplaced-slot :missing-slot}
+              :role #{:component-not-main :component-main-external :component-not-found
+                      :invalid-main-instance-id :invalid-main-instance-page :invalid-main-instance-name
+                      :invalid-main-instance :component-main :should-be-component-root
+                      :should-not-be-component-root :instance-head-not-frame :root-main-not-allowed
+                      :nested-main-not-allowed :root-copy-not-allowed :nested-copy-not-allowed
+                      :not-head-main-not-allowed :not-head-copy-not-allowed :not-component-not-allowed}
+              :references #{:ref-shape-not-found :ref-shape-is-head :ref-shape-is-not-head
+                            :shape-ref-in-main :component-id-mismatch :shape-ref-cycle}
+              :components #{:component-nil-objects-not-allowed :non-deleted-component-cannot-have-objects
+                            :component-main-not-found}
+              :variants #{:main-instance-not-a-variant :variant-container-child-not-main
+                          :main-instance-invalid-variant-id :invalid-variant-properties :variant-not-main
+                          :parent-not-variant :variant-container-bad-name :variant-main-bad-name
+                          :variant-main-bad-variant-name :variant-component-bad-name
+                          :variant-component-bad-id :variant-main-outside-board}
+              :full-file-only #{:missing-tokens-status}}]
+         (t/is (= 2 (:version cfv/affected-rules)))
+         (t/is (= cfv/error-codes (into #{} cat (vals families))))))
+
+     (t/deftest reviewed-shape-reader-inputs
+       (let [readers (:shape-readers cfv/affected-rules)
+             inputs  (fn [rule] (into #{} (keep (fn [[attr reader]] (when (= rule reader) attr))) readers))]
+         (t/is (= #{:schema :geometry :tree :name :touched :context} (set (vals readers))))
+         (t/is (= #{:x :y :width :height :selrect :points} (inputs :geometry)))
+         (t/is (= #{:parent-id :frame-id :shapes} (inputs :tree)))
+         (t/is (= #{:name} (inputs :name)))
+         (t/is (= #{:touched} (inputs :touched)))
+         (t/is (= #{:id :type :component-id :component-file :main-instance :component-root
+                    :shape-ref :variant-id :variant-name :is-variant-container}
+                  (inputs :context)))
+         (t/is (= #{:opacity :fills :strokes :shadow :blend-mode :hidden :blocked :content
+                    :position-data :token-values :rotation :transform :transform-inverse
+                    :flip-x :flip-y :svg-viewbox :applied-tokens :layout :layout-grid-dir
+                    :layout-grid-cells :layout-grid-rows :layout-grid-columns :layout-gap
+                    :layout-padding :layout-item-h-sizing :layout-item-v-sizing :layout-item-margin
+                    :plugin-data}
+                  (inputs :schema)))))
+
+     (defn- schema-keys
+       [schema]
+       (into #{} (map first) (drop 2 schema)))
+
+     (t/deftest reviewed-change-handlers-and-schemas
+       (let [changes #{:add-obj :mod-obj :del-obj :fix-obj :mov-objects :reorder-children :reg-objects
+                       :set-guide :set-flow :set-default-grid :set-comment-thread-position :set-plugin-data
+                       :add-page :mod-page :del-page :mov-page :add-color :mod-color :del-color
+                       :add-media :mod-media :del-media :add-component :mod-component :del-component
+                       :restore-component :purge-component :add-typography :mod-typography :del-typography
+                       :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
+                       :set-own-tokens-status :rename-token-set-group :move-token-set :move-token-set-group
+                       :set-base-font-size :set-tokens-source :validate-shapes}
+             ops     #{:assign :set :set-token-values :set-touched :set-remote-synced}]
+         (t/is (= changes (schema-keys ch/schema:change) (set (keys (methods ch/process-change)))))
+         (t/is (= ops (schema-keys ch/schema:operation) (disj (set (keys (methods ch/process-operation))) :default)))))
+
+     (t/deftest reviewed-page-and-shape-schema-boundaries
+       (t/is (= #{:pages :pages-index :options :colors :components :typographies :plugin-data
+                  :tokens-source :tokens-lib :tokens-status :own-tokens-status}
+                (schema-keys ctf/schema:data)))
+       (t/is (= #{:id :name :index :objects :default-grids :flows :guides :plugin-data :background
+                  :background-token :pixel-grid-color :pixel-grid-opacity :comment-thread-positions}
+                (schema-keys ctp/schema:page)))
+       (t/is (= [:map-of :map-of :and] (mapv first [ctf/schema:pages-index ctp/schema:objects cts/schema:shape])))
+       (t/is (= ctp/schema:page (last ctf/schema:pages-index)))
+       (t/is (= cts/schema:shape (last ctp/schema:objects)))
+       (t/is (= #{:frame :group :bool :rect :path :text :circle :svg-raw :image}
+                (schema-keys cts/schema:shape-attrs))))
+
+     (t/deftest affected-page-schema-rejects-an-incomplete-component-link
+       (let [file    (thf/sample-file :file :page-label :p)
+             page    (thi/id :p)
+             path    [:data :pages-index page :objects uuid/zero]
+             broken  (assoc-in file (conj path :component-id) (uuid/next))
+             changes [{:type :mod-page :id page}]]
+         (t/is (= {:pages #{page} :components #{} :schema #{page}}
+                  (cfv/get-affected-scope changes)))
+         (t/is (not (schema-error? file changes)))
+         (t/is (schema-error? broken changes))))))

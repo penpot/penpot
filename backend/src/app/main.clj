@@ -79,6 +79,12 @@
     ::mdef/help "A total number of bytes processed by update-file."
     ::mdef/type :counter}
 
+   :update-file-page-encoding-v4
+   {::mdef/name "penpot_rpc_update_file_page_encoding_v4_milliseconds"
+    ::mdef/help "Time per streamed v4 page encoding attempt in update-file-v2, including failures and rolled-back saves. Excludes storage and SQL."
+    ::mdef/buckets mtx/default-request-histogram-buckets
+    ::mdef/type :histogram}
+
    :update-file-validation-timing
    {::mdef/name "penpot_rpc_update_file_validation_timing"
     ::mdef/help "update-file validation step timings (milliseconds)."

@@ -37,6 +37,68 @@
   (^:no-doc get-data [this] "retrieve internal data")
   (^:no-doc -hash-for-key [this key] "retrieve a hash for a key"))
 
+#?(:clj
+   (do
+     (defprotocol IEntryComparison
+       (get-entry-candidates [before after max-entries max-candidates]
+         "Compare a base ObjectsMap and its derivative in one thread under
+         unchanged Transit handlers. Not an equality test across reloads.
+         Return :inspected (both counts) and :candidates keyed by UUID.
+         Each candidate includes :before and :after only where present.
+         On unsupported data or exhausted limits return only :reason.
+         Decode cold candidates without populating either cache. Transit
+         errors propagate to the caller."))
+
+     (defn- plain-map?
+       [m]
+       (or (instance? clojure.lang.PersistentArrayMap m)
+           (instance? clojure.lang.PersistentHashMap m)))
+
+     (defn- get-entry-value
+       [data cache id]
+       (if (contains? cache id)
+         (get cache id)
+         (t/decode-str (get data id))))
+
+     (defn- scan-entries
+       [before old-cache after new-cache max-candidates]
+       (letfn [(candidate [ids id]
+                 (if (< (count ids) max-candidates)
+                   (conj ids id)
+                   (reduced :candidate-limit)))
+               (valid? [id raw cache]
+                 (and (uuid? id)
+                      (or (string? raw) (and (nil? raw) (contains? cache id)))))
+               (shared? [id raw]
+                 ;; assoc clears the string and compact allocates a fresh
+                 ;; one. Only the original string can prove a cache fill
+                 ;; on the derivative was a read, even for equal text.
+                 (and (some? raw) (identical? raw (get after id))
+                      (or (not (contains? old-cache id))
+                          (and (contains? new-cache id)
+                               (identical? (get old-cache id) (get new-cache id))))))
+               (compare-old [ids id raw]
+                 (cond
+                   (not (valid? id raw old-cache)) (reduced :representation)
+                   (shared? id raw) ids
+                   :else (candidate ids id)))
+               (find-new [ids id raw]
+                 (cond
+                   (not (valid? id raw new-cache)) (reduced :representation)
+                   (contains? before id) ids
+                   :else (candidate ids id)))
+               (entry [id]
+                 [id (cond-> {}
+                       (contains? before id) (assoc :before (get-entry-value before old-cache id))
+                       (contains? after id) (assoc :after (get-entry-value after new-cache id)))])]
+         ;; Finish both bounded passes before decoding any candidate.
+         (let [ids (reduce-kv compare-old [] before)
+               ids (if (keyword? ids) ids (reduce-kv find-new ids after))]
+           (if (keyword? ids)
+             {:reason ids}
+             {:inspected (+ (count before) (count after))
+              :candidates (into {} (map entry) ids)}))))))
+
 #?(:cljs
    (deftype ObjectsMapEntry [key omap]
      c/IMapEntry
@@ -344,6 +406,16 @@
      Object
      (hashCode [this]
        (.hasheq ^clojure.lang.IHashEq this))
+
+     IEntryComparison
+     (get-entry-candidates [_ other max-entries max-candidates]
+       (if (instance? ObjectsMap other)
+         (let [other-data (.-data ^ObjectsMap other)]
+           (cond
+             (not (and (plain-map? data) (plain-map? other-data))) {:reason :representation}
+             (> (+ (count data) (count other-data)) max-entries) {:reason :entry-limit}
+             :else (scan-entries data cache other-data (.-cache ^ObjectsMap other) max-candidates)))
+         {:reason :representation}))
 
      cp/Datafiable
      (datafy [_]

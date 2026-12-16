@@ -6,9 +6,17 @@
 
 (ns backend-tests.util-blob-test
   (:require
+   [app.common.fressian :as fres]
    [app.util.blob :as blob]
    [clojure.string :as str]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   com.github.luben.zstd.Zstd
+   java.io.ByteArrayOutputStream
+   java.io.IOException
+   java.nio.ByteBuffer
+   java.util.Arrays
+   java.util.Random))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; encode-str / decode-str round-trip
@@ -119,3 +127,79 @@
           (t/is (thrown-with-msg? clojure.lang.ExceptionInfo
                                   #"uncompressed size exceeds limit"
                                   (decode encoded (dec size)))))))))
+
+;; Streamed v4 uses the blob header, not the optional Zstd content size.
+
+(defn- write-fressian
+  [out data]
+  (fres/write! (fres/writer out) data))
+
+(defn- error-code
+  [f]
+  (try
+    (f)
+    nil
+    (catch clojure.lang.ExceptionInfo cause
+      (:code (ex-data cause)))))
+
+(defn- check-stream
+  [^bytes data]
+  (let [raw     (fres/encode data)
+        size    (alength ^bytes raw)
+        encoded (blob/encode-v4-stream write-fressian data)
+        header  (ByteBuffer/wrap encoded)
+        actual  (byte-array size)
+        bounded (blob/decode-bounded encoded size)]
+    (t/is (= 4 (.getShort header)))
+    (t/is (pos? size))
+    (t/is (= size (.getInt header)))
+    (t/is (= size (Zstd/decompressByteArray actual 0 size encoded 6 (- (alength ^bytes encoded) 6))))
+    (t/is (Arrays/equals ^bytes raw actual))
+    (t/is (Arrays/equals data ^bytes (blob/decode encoded :max-size size)))
+    (t/is (Arrays/equals data ^bytes (:data bounded)))
+    (t/is (= size (:uncompressed-size bounded)))
+    (t/is (= :blob-too-large (error-code #(blob/decode encoded :max-size (dec size)))))
+    (t/is (= :blob-too-large (error-code #(blob/decode-bounded encoded (dec size)))))
+    size))
+
+(t/deftest streamed-v4-flushes-a-short-block
+  (t/is (< (check-stream (byte-array 42)) 131072)))
+
+(t/deftest streamed-v4-fills-an-exact-block
+  ;; Two Fressian byte chunks, each with a one-byte tag and three-byte count.
+  (t/is (= 131072 (check-stream (byte-array (- 131072 8))))))
+
+(t/deftest streamed-v4-keeps-incompressible-blocks-and-their-tail
+  (let [data (byte-array 400000)]
+    (.nextBytes (Random. 42) data)
+    (t/is (< (* 3 131072) (check-stream data) (* 4 131072)))))
+
+(t/deftest streamed-v4-never-returns-a-partial-write
+  (let [closed  (volatile! false)
+        sink    (proxy [ByteArrayOutputStream] []
+                  (close [] (vreset! closed true)))
+        payload @#'blob/write-v4-payload
+        write   (fn [out data]
+                  (write-fressian out data)
+                  (throw (IOException. "Interrupted serialization")))]
+    (with-redefs [blob/write-v4-payload (fn [_ f data] (payload sink f data))]
+      (t/is (thrown-with-msg? IOException #"Interrupted serialization"
+                              (blob/encode-v4-stream write (byte-array 200000)))))
+    (t/is @closed)))
+
+(t/deftest streamed-v4-propagates-compressor-finalization-failure
+  (let [sink    (proxy [ByteArrayOutputStream] []
+                  (close [] (throw (IOException. "Failed to close"))))
+        payload @#'blob/write-v4-payload]
+    (with-redefs [blob/write-v4-payload (fn [_ f data] (payload sink f data))]
+      (t/is (thrown-with-msg? IOException #"Failed to close"
+                              (blob/encode-v4-stream write-fressian {:name "Page"}))))))
+
+(t/deftest streamed-v4-rejects-a-saturated-byte-count
+  (with-redefs [blob/write-v4-payload (constantly Integer/MAX_VALUE)]
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid uncompressed size"
+                            (blob/encode-v4-stream write-fressian {})))))
+
+(t/deftest streamed-v4-rejects-an-empty-payload
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid uncompressed size"
+                          (blob/encode-v4-stream (constantly nil) {}))))

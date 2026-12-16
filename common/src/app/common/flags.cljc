@@ -100,6 +100,10 @@
     :file-validation
     ;; Reports the referential integrity validation errors internally.
     :soft-file-validation
+    ;; Opt in to validation evidence for strict update-file-v2 saves.
+    :incremental-file-validation
+    ;; Stream modified v4 page fragments on update-file-v2 saves.
+    :file-page-encoding-v4
     ;; Disabled by default; never enable it in production. Lets a save
     ;; carry a marker that makes the backend fail it with a chosen error
     ;; (frontend `debug.failNextSave`).
@@ -242,6 +246,7 @@
    :enable-token-typography-row
    :enable-inspect-styles
    :enable-feature-fdata-objects-map
+   :enable-file-page-encoding-v4
    :enable-feature-render-wasm
    :enable-feature-text-editor-wasm-html-paste
    :enable-token-import-from-library
