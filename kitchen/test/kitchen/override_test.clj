@@ -194,3 +194,15 @@
     (t/is (str/includes? text (str "    [app.common.data :as d]\n"
                                    "    [app.common.kitchen.open]\n"
                                    "    [app.common.math :as mth]))")))))
+
+(t/deftest only-the-frontend-cljs-files-use-the-frontend-runtime
+  (t/is (= override/frontend-runtime
+           (override/get-runtime "frontend/src/app/main/ui/workspace.cljs")))
+  ;; Common's .cljs files load in the exporter too, which has no
+  ;; frontend runtime
+  (t/is (= override/common-runtime
+           (override/get-runtime "common/src/app/common/render_wasm/serializers.cljs")))
+  (t/is (= override/common-runtime
+           (override/get-runtime "common/src/app/common/files/helpers.cljc")))
+  (t/is (= override/common-runtime
+           (override/get-runtime "exporter/src/app/wasm/render.cljs"))))

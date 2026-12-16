@@ -113,19 +113,22 @@
        "])"))
 
 (def frontend-runtime
-  "The runtime dispatchers in `.cljs` files call: it handles components
-  and functions."
+  "The runtime dispatchers in the frontend's `.cljs` files call: it
+  handles components and functions."
   "app.kitchen.runtime")
 
 (def common-runtime
-  "The runtime dispatchers in `.clj` and `.cljc` files call: functions
-  only."
+  "The runtime every other dispatcher calls: functions only. Common's
+  `.cljs` files load in the exporter too, which has no frontend
+  runtime."
   "app.common.kitchen.runtime")
 
 (defn get-runtime
   "Returns the runtime namespace for a core file at `path`."
   [path]
-  (if (str/ends-with? path ".cljs") frontend-runtime common-runtime))
+  (if (and (str/starts-with? path "frontend/") (str/ends-with? path ".cljs"))
+    frontend-runtime
+    common-runtime))
 
 (defn- generate-dispatcher
   [var-name kind runtime]
