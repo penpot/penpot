@@ -5,8 +5,7 @@
 # Only `pnpm` and `node` are required (plus registry access to resolve the
 # integrity hash, unless --field is given).
 #
-# Run it from the repo root with the log redirected to a file (never pipe
-# tool output through filters).
+# Run it from the repo root; never pipe tool output through filters.
 
 set -euo pipefail
 

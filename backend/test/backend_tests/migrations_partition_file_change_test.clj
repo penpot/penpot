@@ -17,6 +17,7 @@
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
+   [clojure.string :as str]
    [clojure.test :as t]))
 
 (t/use-fixtures :once th/state-init)
@@ -74,6 +75,12 @@
   [conn]
   (let [sql (slurp (io/resource "app/migrations/sql/0158-partition-file-change.sql"))]
     (db/exec! conn [sql])))
+
+(t/deftest large-table-guard-points-to-the-unified-runbook
+  (let [sql (slurp (io/resource "app/migrations/sql/0158-partition-file-change.sql"))]
+    (t/is (str/includes? sql "OR (SELECT reltuples FROM pg_class WHERE oid = 'file_change'::regclass) > 2000000"))
+    (t/is (str/includes? sql "pg_total_relation_size('file_change'::regclass) > 10::bigint * 1024 * 1024 * 1024"))
+    (t/is (str/includes? sql "follow operations/2.20.0-unified.md"))))
 
 (t/deftest copies-the-rows-into-the-partitioned-table
   ;; The migration runs in its own schema, with the shape of the table before

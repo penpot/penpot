@@ -6,8 +6,13 @@
 
 (ns frontend-tests.ui.static-test
   (:require
+   [app.common.uuid :as uuid]
+   [app.main.router :as rt]
    [app.main.ui.static :as static]
-   [cljs.test :as t :include-macros true]))
+   [beicon.v2.core :as rx]
+   [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
+   [potok.v2.core :as ptk]))
 
 (t/deftest screen-kind-classifies-known-screens
   ;; Regression test (penpot/penpot#11224): the exception page shows the
@@ -52,3 +57,49 @@
   ;; scalar the same way the router does instead of crashing on it.
   (t/is (= :dashboard
            (static/screen-kind {:screen ["dashboard-recent" "dashboard-recent"]}))))
+
+;; --- Error page header (penpot/penpot#13141)
+
+(defn- workspace-state
+  "A slice of the store an error inside a file leaves behind: the
+  workspace route names the team that owns the file, and the profile
+  has another team as its default."
+  [route-team-id default-team-id]
+  {:profile {:id (uuid/next) :default-team-id default-team-id}
+   :route   {:data {:name :workspace}
+             :params {:path {} :query {:team-id (str route-team-id)}}
+             :query-params {:team-id (str route-team-id)}}})
+
+(defn- ^:async dashboard-team-id
+  "Runs the header's navigation event against `state` and returns the
+  team of the dashboard it navigates to."
+  [event state]
+  (let [events (atom [])]
+    (await (async/observe (ptk/watch event state (rx/subject))
+                          :on-next #(swap! events conj %)))
+    (some->> @events
+             (filter #(= ::rt/navigate (ptk/type %)))
+             (last)
+             (deref)
+             (:params)
+             (:team-id))))
+
+(t/deftest ^:async internal-error-header-goes-to-the-team-of-the-file
+  (let [route-team-id   (uuid/next)
+        default-team-id (uuid/next)
+        state           (workspace-state route-team-id default-team-id)
+        event           (static/go-back-event (:profile state) true)]
+    (t/is (= route-team-id (await (dashboard-team-id event state))))))
+
+(t/deftest ^:async other-error-headers-go-to-the-default-team
+  ;; The not-found and no-permission pages keep the personal team: the
+  ;; team on screen may be the one the user cannot open.
+  (let [default-team-id (uuid/next)
+        state           (workspace-state (uuid/next) default-team-id)
+        event           (static/go-back-event (:profile state) false)]
+    (t/is (= default-team-id (await (dashboard-team-id event state))))))
+
+(t/deftest error-header-without-profile-goes-to-the-root
+  (doseq [is-team-scoped [true false]]
+    (t/is (= ::rt/nav-root (ptk/type (static/go-back-event nil is-team-scoped)))
+          (str "is-team-scoped: " is-team-scoped))))

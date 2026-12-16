@@ -9,11 +9,13 @@
   (:require
    [app.common.data.undo-stack :as u]
    [app.common.geom.point :as gpt]
+   [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.path :as path]
    [app.main.data.workspace.drawing.common :as dwdc]
    [app.main.data.workspace.edition :as dwe]
+   [app.main.data.workspace.notifications :as dwntf]
    [app.main.data.workspace.path.changes :as path.changes]
    [app.main.data.workspace.path.common :as path.common]
    [app.main.data.workspace.path.drawing :as path.drawing]
@@ -359,6 +361,57 @@
            (t/is (= expected-shape stored-shape))
            (t/is (= :path (:type stored-shape)))
            (t/is (nil? (get-in new-state [:workspace-drawing :object])))))))))
+
+(defn- remote-delete-msg
+  "A peer's change that removes the shape `id` of the current page."
+  [file id]
+  {:type :file-change
+   :profile-id (random-uuid)
+   :file-id (:id file)
+   :session-id (random-uuid)
+   :revn 1
+   :vern 0
+   :changes [{:type :del-obj
+              :id id
+              :page-id (cthf/current-page-id file)}]})
+
+;; Scenario: a peer deletes the path being edited here. Proves: this
+;; workspace leaves path edit mode, with no node editor left for a shape
+;; that no longer exists.
+(t/deftest path-removed-by-a-peer-leaves-edition
+  (t/async
+    done
+    (let [file   (pth/setup-rect-file)
+          id     (:id (cths/get-shape file :rect1))
+          store  (ths/setup-store file)
+          events (conj (pth/start-path-edition-events id)
+                       (dwntf/handle-file-change (remote-delete-msg file id)))]
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (t/is (nil? (cths/get-shape (ths/get-file-from-state new-state) :rect1)))
+         (t/is (nil? (get-in new-state [:workspace-local :edition])))
+         (t/is (nil? (get-in new-state [:workspace-local :edit-path id])))
+         (t/is (nil? (get-in new-state [:workspace-drawing :object]))))))))
+
+;; Scenario: a peer changes another shape while a path is edited here.
+;; Proves: edition stays open.
+(t/deftest peer-change-elsewhere-keeps-path-edition
+  (t/async
+    done
+    (let [file   (-> (pth/setup-rect-file)
+                     (ctho/add-rect :rect2))
+          id     (:id (cths/get-shape file :rect1))
+          other  (:id (cths/get-shape file :rect2))
+          store  (ths/setup-store file)
+          events (conj (pth/start-path-edition-events id)
+                       (dwntf/handle-file-change (remote-delete-msg file other)))]
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (t/is (nil? (cths/get-shape (ths/get-file-from-state new-state) :rect2)))
+         (t/is (= id (get-in new-state [:workspace-local :edition])))
+         (t/is (some? (get-in new-state [:workspace-local :edit-path id]))))))))
 
 (t/deftest created-path-edition-cleans-drawing-state-on-exit
   (t/async

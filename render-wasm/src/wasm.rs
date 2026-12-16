@@ -2,6 +2,7 @@ pub mod blend;
 pub mod blurs;
 pub mod fills;
 pub mod fonts;
+pub mod frame_grids;
 pub mod layouts;
 pub mod mem;
 pub mod paths;

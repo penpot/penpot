@@ -7,8 +7,11 @@ set -euo pipefail
 #
 # Uses git name-rev to find the nearest ref (branch/tag) that is an ancestor of
 # HEAD, falling back to a graph walk if name-rev returns the current branch.
-# The ref description is normalized to a local branch name and checked
-# against the local branches before it is printed.
+# When several branches point at the same commit, one published to a remote
+# beats a local-only one (a stale local branch can alias the integration
+# branch), and staging/develop/main beat the rest. The ref description is
+# normalized to a local branch name and checked against the local branches
+# before it is printed.
 #
 # Pure local — no remote, no SSH, no network. Works even when the current
 # branch shares its tip commit with the target (not yet diverged).
@@ -69,12 +72,35 @@ target=$(normalize_ref "$raw")
 
 # If name-rev returned the current branch itself, walk backwards
 if [ "$target" = "$current" ] || [ -z "$target" ]; then
+  declare -A published_branches=()
+  while IFS= read -r ref; do
+    [ -n "$ref" ] && published_branches["${ref#*/}"]=1
+  done < <(git for-each-ref --format='%(refname:short)' refs/remotes/ 2>/dev/null || true)
+
+  # Sort key: published first, then integration names, then the name.
+  rank_branch() {
+    local name="$1" published=1 integration=1
+    [ -n "${published_branches[$name]:-}" ] && published=0
+    case "$name" in
+      staging|develop|main) integration=0 ;;
+    esac
+    printf '%s%s %s' "$published" "$integration" "$name"
+  }
+
   target=$(git rev-list HEAD | while read commit; do
-    branch=$(git branch --points-at="$commit" --format='%(refname:short)' 2>/dev/null \
-      | grep -v "^$current$" \
-      | head -1 || true)
-    if [ -n "$branch" ]; then
-      echo "$branch"
+    best=""
+    best_key=""
+    while IFS= read -r branch; do
+      [ -z "$branch" ] && continue
+      [ "$branch" = "$current" ] && continue
+      key=$(rank_branch "$branch")
+      if [ -z "$best" ] || [[ "$key" < "$best_key" ]]; then
+        best=$branch
+        best_key=$key
+      fi
+    done < <(git branch --points-at="$commit" --format='%(refname:short)' 2>/dev/null || true)
+    if [ -n "$best" ]; then
+      echo "$best"
       break
     fi
   done || true)

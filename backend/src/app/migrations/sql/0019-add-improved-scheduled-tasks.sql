@@ -10,7 +10,7 @@ CREATE TABLE scheduled_task (
 );
 
 CREATE TABLE scheduled_task_history (
-  id uuid DEFAULT uuid_generate_v4(),
+  id uuid DEFAULT gen_random_uuid(),
   task_id text NOT NULL REFERENCES scheduled_task(id),
 
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),

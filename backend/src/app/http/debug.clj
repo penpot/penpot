@@ -359,7 +359,7 @@
                 :code :missing-arguments))
 
     (let [path (tmp/tempfile :prefix "penpot.export." :min-age "30m")]
-      (with-open [output (io/output-stream path)]
+      (with-open [^java.io.OutputStream output (io/output-stream path)]
         (-> cfg
             (assoc ::bfc/file-ids file-ids)
             (assoc ::bfc/embed-assets embed?)
@@ -993,4 +993,3 @@
 
     [["/readyz" {:handler (partial health-handler cfg)}]
      dbg]))
-

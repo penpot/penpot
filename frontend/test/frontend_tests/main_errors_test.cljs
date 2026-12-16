@@ -20,12 +20,16 @@
       ntf/show is emitted synchronously
     - organization SSO recovery   – expired SSO sessions go back to the provider
     - invalid-sso-config handler  – requires :organization-id to promote to :sso-error
+    - referential-integrity handler – reports it as unhandled with a sticky
+      toast and never shows the error page
     - save failure notification   – sticky toast carrying the error report
     - delegated save failures     – causes handled by the handler for their type"
   (:require
    [app.common.exceptions :as ex]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.event :as ev]
+   [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as-alias dw]
    [app.main.errors :as errors]
@@ -34,6 +38,7 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.util.dom :as dom]
+   [app.util.globals :as g]
    [app.util.i18n :as i18n]
    [app.util.timers :as tm]
    [app.util.webapi :as wapi]
@@ -81,6 +86,18 @@
     (let [err (js/Error. "foo$cljs$cst$bar is not a function")]
       (t/is (true? (boolean (errors/stale-asset-error? err)))))))
 
+(t/deftest stale-asset-error-chrome-dynamic-import
+  (let [err (js/TypeError. "Failed to fetch dynamically imported module: https://example.com/js/old/main-workspace.js")]
+    (t/is (true? (boolean (errors/stale-asset-error? err))))))
+
+(t/deftest stale-asset-error-firefox-dynamic-import
+  (let [err (js/TypeError. "error loading dynamically imported module: https://example.com/js/old/render-wasm.js")]
+    (t/is (true? (boolean (errors/stale-asset-error? err))))))
+
+(t/deftest stale-asset-error-safari-dynamic-import
+  (let [err (js/TypeError. "Importing a module script failed.")]
+    (t/is (true? (boolean (errors/stale-asset-error? err))))))
+
 (t/deftest stale-asset-error-unrelated-message
   (t/testing "ordinary error without stale-asset signature is NOT recognised"
     (let [err (js/Error. "Cannot read properties of undefined (reading 'foo')")]
@@ -90,6 +107,43 @@
   (t/testing "error with $cljs$cst$ but no undefined/null/not-a-function keyword is not recognised"
     (let [err (js/Error. "foo$cljs$cst$bar exploded")]
       (t/is (not (errors/stale-asset-error? err))))))
+
+(defn- dispatch-uncaught-error
+  [event-type cause]
+  (with-redefs [g/window (js/EventTarget.)]
+    (let [event   (js/Event. event-type #js {:cancelable true})
+          field   (if (= event-type "error") "error" "reason")
+          cleanup (errors/install-uncaught-error-handler)]
+      (try
+        (js/Object.defineProperty event field #js {:value cause})
+        (.dispatchEvent ^js g/window event)
+        (finally
+          (cleanup))))))
+
+(t/deftest plugin-dynamic-import-rejection-does-not-reload
+  (let [cause   (js/TypeError. "Failed to fetch dynamically imported module")
+        reloads (atom [])]
+    (with-redefs [errors/is-plugin-error? (constantly true)
+                  ex/print-throwable     quiet-throwable
+                  cf/throttled-reload    (fn [& args] (swap! reloads conj (vec args)))]
+      (dispatch-uncaught-error "unhandledrejection" cause)
+      (t/is (empty? @reloads)))))
+
+(t/deftest extension-dynamic-import-error-does-not-reload
+  (let [cause   (js/TypeError. "Failed to fetch dynamically imported module")
+        reloads (atom [])]
+    (set! (.-stack cause) "TypeError\n    at load (chrome-extension://abc/script.js:1:1)")
+    (with-redefs [cf/throttled-reload (fn [& args] (swap! reloads conj (vec args)))]
+      (dispatch-uncaught-error "error" cause)
+      (t/is (empty? @reloads)))))
+
+(t/deftest application-dynamic-import-rejection-reloads
+  (let [cause   (js/TypeError. "Failed to fetch dynamically imported module")
+        reloads (atom [])]
+    (set! (.-stack cause) "TypeError\n    at load (https://example.com/js/app.js:1:1)")
+    (with-redefs [cf/throttled-reload (fn [& args] (swap! reloads conj (vec args)))]
+      (dispatch-uncaught-error "unhandledrejection" cause)
+      (t/is (= [[:reason (ex-message cause)]] @reloads)))))
 
 ;; ---------------------------------------------------------------------------
 ;; exception->error-data
@@ -183,7 +237,8 @@
 (t/deftest environment-error-classification
   (t/testing "environment failures are recognised"
     (doseq [type [:network :offline :bad-gateway :service-unavailable
-                  :gateway-error :nitrate-unavailable :nitrate-not-configured]]
+                  :gateway-error :nitrate-unavailable :nitrate-not-configured
+                  :module-load]]
       (t/is (true? (errors/environment-error? (error-cause :type type)))
             (str "expected environment error: " type))))
   (t/testing "application defects are not environment failures"
@@ -863,6 +918,51 @@
       (t/is (= :validation (:type assigned)))
       (t/is (nil? (:organization-id assigned)))
       (t/is (= :invalid-sso-config (:code assigned))))))
+
+;; ---------------------------------------------------------------------------
+;; :validation / :referential-integrity
+;;
+;; A change rejected while applying it locally (the :validate-shapes change
+;; aborts the commit) must not show the internal error page: the user keeps
+;; working, and the edit simply was not applied. It is reported as unhandled
+;; with a sticky toast, so the validation details reach the reports.
+;; ---------------------------------------------------------------------------
+
+(t/deftest referential-integrity-reports-instead-of-the-error-page
+  (t/testing "a rejected local change is reported as unhandled and never assigns the exception"
+    (let [events   (atom [])
+          assigned (atom nil)
+          cause    (ex-info "error on validating shapes: test"
+                            {:type :validation
+                             :code :referential-integrity
+                             :hint "error on validating shapes: test"
+                             :details [{:code :child-not-found}]})
+          error    (errors/exception->error-data cause)]
+      (with-redefs [st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
+                    st/format-last-events (mock/stub (fn [& _] "(stub last events)"))
+                    rt/assign-exception   (mock/stub (fn [err] (reset! assigned err)))
+                    rt/get-current-href   (constantly "https://penpot.example.com/#/workspace")
+                    tm/schedule           (mock/stub (fn [f] (f)))
+                    i18n/tr               (fn ([key] key)
+                                            ([key & _] key))]
+        (ptk/handle-error error))
+
+      ;; The exception is never assigned to the page.
+      (t/is (nil? @assigned))
+
+      ;; The rejected change is reported as an unhandled error, carrying the
+      ;; validation context the internal report needs, with a sticky toast.
+      (let [reports (report-events @events)]
+        (t/is (= 1 (count reports)))
+        (let [props (deref (first reports))]
+          (t/is (= "unhandled-exception" (::ev/name props)))
+          (t/is (str/includes? (:report props) "error on validating shapes: test"))))
+      (let [toast (some #(when (= ::ntf/show (ptk/type %)) %) @events)]
+        (t/is (some? toast))
+        (when (some? toast)
+          (let [state (ptk/update toast {})]
+            (t/is (= "errors.referential-integrity" (get-in state [:notification :content])))
+            (t/is (nil? (get-in state [:notification :timeout])))))))))
 
 (t/deftest persistence-notifications-do-not-expire-but-other-flashes-do
   (doseq [[notify timeout] [[#(errors/flash :hint "Ordinary error") 5000]

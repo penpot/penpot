@@ -1,6 +1,7 @@
 import * as esbuild from "esbuild";
 import { readFile } from "node:fs/promises";
 import { execSync } from "node:child_process";
+import { assetPaths } from "./asset-paths.js";
 
 /**
  * esbuild plugin to watch a directory recursively
@@ -53,7 +54,7 @@ const config = {
   banner: {
     js: '"use strict";\nvar global = globalThis;',
   },
-  outfile: "resources/public/js/libs.js",
+  outfile: `${assetPaths(process.env.VERSION_TAG, process.env.PENPOT_VERSIONED_ASSETS === "true").outputJs}/libs.js`,
   plugins: [fixReactVirtualized, rebuildNotify, watchExtraDirPlugin],
 };
 

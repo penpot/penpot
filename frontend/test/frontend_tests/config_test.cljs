@@ -7,11 +7,84 @@
 (ns frontend-tests.config-test
   (:require
    [app.common.flags :as flags]
+   [app.common.uri :as u]
    [app.config :as cf]
+   [app.main.worker :as main-worker]
+   [app.util.worker :as uw]
+   [app.worker.impl :as worker]
    [cljs.test :as t :include-macros true]))
 
 (def ^:private apply-devenv-defaults @#'cf/apply-devenv-defaults)
 (def ^:private resolve-public-uri @#'cf/resolve-public-uri)
+(def ^:private asset-href @#'cf/asset-href)
+
+(t/deftest release-assets-use-the-build-directory
+  (t/is (= "/penpot/js/build-123/worker/main.js"
+           (asset-href (u/uri "https://example.com/penpot/") "build-123" true "js/worker/main.js")))
+  (t/is (= "/js/build-123/render-wasm.wasm"
+           (asset-href (u/uri "https://example.com/") "build-123" true "js/render-wasm.wasm")))
+  (t/is (= "/penpot/js/build-123/render-wasm.js"
+           (asset-href (u/uri "https://example.com/penpot/") "build-123" true "js/render-wasm.js"))))
+
+(t/deftest development-assets-retain-version-queries
+  (t/is (= "/penpot/js/worker/main.js?version=develop"
+           (asset-href (u/uri "https://example.com/penpot/") "develop" false "js/worker/main.js")))
+  (t/is (= "/js/render-wasm.wasm?version=develop"
+           (asset-href (u/uri "https://example.com/") "develop" false "js/render-wasm.wasm"))))
+
+(t/deftest worker-configuration-precedes-asset-resolution
+  (let [old-uri cf/public-uri
+        old-tag cf/version-tag]
+    (try
+      (worker/handler {:cmd :configure
+                       :config {:public-uri (u/uri "https://example.com/penpot/")
+                                :version-tag "worker-build"}})
+      (t/is (= "/penpot/js/render-wasm.wasm?version=worker-build"
+               (cf/resolve-asset-href "js/render-wasm.wasm")))
+      (finally
+        (set! cf/public-uri old-uri)
+        (set! cf/version-tag old-tag)))))
+
+(t/deftest versioned-worker-uses-the-configured-build-tag
+  (let [old-uri cf/public-uri
+        old-tag cf/version-tag]
+    (try
+      (worker/handler {:cmd :configure
+                       :config {:public-uri (u/uri "https://example.com/penpot/")
+                                :version-tag "worker-build"}})
+      (with-redefs [cf/versioned-assets true
+                    cf/target :webworker]
+        (t/is (= "/penpot/js/worker-build/render-wasm.wasm"
+                 (cf/resolve-asset-href "js/render-wasm.wasm"))))
+      (finally
+        (set! cf/public-uri old-uri)
+        (set! cf/version-tag old-tag)))))
+
+(t/deftest versioned-browser-uses-the-compiled-build-tag
+  (with-redefs [cf/versioned-assets true
+                cf/target :browser
+                cf/public-uri (u/uri "https://example.com/")
+                cf/version-tag "html-build"
+                cf/compiled-version-tag "compiled-build"]
+    (t/is (= "/js/compiled-build/worker/main.js"
+             (cf/resolve-asset-href "js/worker/main.js")))))
+
+(t/deftest worker-initialization-sends-the-compiled-release-tag
+  (let [message* (atom nil)
+        old-instance main-worker/instance]
+    (try
+      (with-redefs [cf/versioned-assets true
+                    cf/compiled-version-tag "compiled-build"
+                    cf/version-tag "html-build"
+                    uw/init (fn [_ _] :worker)
+                    uw/ask! (fn
+                              ([_ message] (reset! message* message))
+                              ([_ message _] (reset! message* message)))]
+        (main-worker/init!)
+        (t/is (= "compiled-build" (get-in @message* [:config :version-tag])))
+        (t/is (= cf/public-uri (get-in @message* [:config :public-uri]))))
+      (finally
+        (set! main-worker/instance old-instance)))))
 
 (t/deftest public-uri-uses-only-a-configured-alternate-origin
   (let [base    "https://primary.example:8443/penpot"

@@ -750,10 +750,9 @@
   same transaction); nothing is written to `file_data` here."
 
   [cfg {:keys [id] :as file} update-fn & args]
-  (let [file (update file :data (fn [data]
-                                  (-> data
-                                      (blob/decode)
-                                      (assoc :id id))))
+  ;; 2.20 only: decode legacy pointers with their owning file id on saves.
+  (let [file (-> (fdata/decode-file-data cfg file)
+                 (update :data assoc :id id))
         libs (delay (bfc/get-resolved-file-libraries cfg file))
 
         need-migration?
@@ -894,9 +893,10 @@
     (some-> (get-debug-fault changes) (raise-debug-fault)))
   (let [file (with-validation-timing cfg :process-changes-ms "process-changes"
                (update file :data (fn [data]
-                                    (-> data
-                                        (cpc/process-changes changes)
-                                        (d/without-nils)))))]
+                                    (binding [cpc/*reject-invalid-moves* true]
+                                      (-> data
+                                          (cpc/process-changes changes)
+                                          (d/without-nils))))))]
     (validate-file cfg file libs changes skip-validate)
     file))
 
@@ -1072,9 +1072,10 @@
           (let [repaired (with-validation-timing cfg :reprocess-changes-ms "reprocess-changes"
                            (update (:file result) :data
                                    (fn [data]
-                                     (-> data
-                                         (cpc/process-changes changes)
-                                         (d/without-nils)))))
+                                     (binding [cpc/*reject-invalid-moves* true]
+                                       (-> data
+                                           (cpc/process-changes changes)
+                                           (d/without-nils))))))
                 scope    (into repair-changes changes)]
 
             (fdata/with-untracked
@@ -1226,9 +1227,17 @@
        (mapv (fn [row]
                (update row :changes blob/decode)))))
 
+(defn- broadcast-changes
+  "The changes to send to peers. The frontend-only `:validate-shapes` change
+  is stored with the revision but must not reach other sessions: they would
+  run it against their own libraries and pending commits, and could drop the
+  remote change."
+  [changes]
+  (vec (cpc/skip-validate-changes changes)))
+
 (defn- send-repair-notifications
   [cfg {:keys [team session-id] :as params} file repair]
-  (let [changes  (:changes repair)
+  (let [changes  (broadcast-changes (:changes repair))
         lchanges (filter library-change? changes)
         msgbus   (::mbus/msgbus cfg)]
 
@@ -1256,7 +1265,8 @@
 
 (defn- send-notifications!
   [cfg {:keys [team changes session-id] :as params} file]
-  (let [lchanges (filter library-change? changes)
+  (let [changes  (broadcast-changes changes)
+        lchanges (filter library-change? changes)
         msgbus   (::mbus/msgbus cfg)]
 
     (mbus/pub! msgbus

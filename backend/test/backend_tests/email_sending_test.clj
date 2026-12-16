@@ -78,6 +78,23 @@
     (t/is (not (str/includes? (email-text-body result) sso-notice-snippet)))
     (t/is (not (str/includes? (get-in result [:body "text/html"]) sso-notice-snippet)))))
 
+(def ^:private viewer-notice-snippet
+  "as a Viewer. As a Viewer, you can view")
+
+(t/deftest invite-to-organization-tells-a-viewer-what-they-can-do
+  (let [result (emails/render emails/invite-to-organization
+                              (assoc (invite-email-params {:name "Moringa"})
+                                     :invited-as-viewer true))]
+    (t/is (str/includes? (email-text-body result) viewer-notice-snippet))
+    (t/is (str/includes? (get-in result [:body "text/html"]) viewer-notice-snippet))))
+
+(t/deftest invite-to-organization-says-nothing-more-to-an-editor
+  (doseq [params [(invite-email-params {:name "Moringa"})
+                  (assoc (invite-email-params {:name "Moringa"}) :invited-as-viewer false)]]
+    (let [result (emails/render emails/invite-to-organization params)]
+      (t/is (not (str/includes? (email-text-body result) viewer-notice-snippet)))
+      (t/is (not (str/includes? (get-in result [:body "text/html"]) viewer-notice-snippet))))))
+
 (t/deftest invite-to-team-includes-sso-notice-when-active
   (let [result (emails/render emails/invite-to-team
                               {:to "invitee@example.com"

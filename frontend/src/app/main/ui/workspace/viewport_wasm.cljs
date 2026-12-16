@@ -12,12 +12,14 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
    [app.common.render-wasm.api.select :as wselect]
+   [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as clr]
    [app.common.types.component :as ctk]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
+   [app.main.data.notifications :as ntf]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.variants :as dwv]
@@ -34,14 +36,12 @@
    [app.main.ui.workspace.shapes.path.editor :refer [path-editor*]]
    [app.main.ui.workspace.shapes.text.editor :as editor-v1]
    [app.main.ui.workspace.shapes.text.text-edition-outline :refer [text-edition-outline*]]
-   [app.main.ui.workspace.shapes.text.v2-editor :as editor-v2]
    [app.main.ui.workspace.shapes.text.v3-editor :as editor-v3]
    [app.main.ui.workspace.top-toolbar :refer [top-toolbar*]]
    [app.main.ui.workspace.viewport.actions :as actions]
    [app.main.ui.workspace.viewport.comments :as comments]
    [app.main.ui.workspace.viewport.debug :as wvd]
    [app.main.ui.workspace.viewport.drawarea :as drawarea]
-   [app.main.ui.workspace.viewport.frame-grid :as frame-grid]
    [app.main.ui.workspace.viewport.gradients :as gradients]
    [app.main.ui.workspace.viewport.grid-layout-editor :as grid-layout]
    [app.main.ui.workspace.viewport.guides :as guides]
@@ -65,6 +65,7 @@
    [app.render-wasm.api.webgl :as webgl]
    [app.render-wasm.rulers-state :as rs]
    [app.util.debug :as dbg]
+   [app.util.i18n :refer [tr]]
    [app.util.text-editor :as ted]
    [app.util.theme :as theme]
    [app.util.timers :as ts]
@@ -75,8 +76,7 @@
 
 ;; --- Viewport
 
-;; Retries after the first failed WebGL context init before showing the
-;; "WebGL unavailable" modal.
+;; The retry limit counts attempts after the first initialization failure.
 (def ^:private ^:const max-init-retries 3)
 
 (defn- apply-modifiers-to-objects
@@ -267,6 +267,7 @@
 
         ;; STATE REFS
         disable-paste-ref (mf/use-ref false)
+        pointer-down-pos-ref (mf/use-ref nil)
         in-viewport-ref   (mf/use-ref false)
 
         ;; STREAMS
@@ -339,7 +340,7 @@
         ;; commenting tool takes the canvas back
         picking?          (and comparing? (nil? drawing-tool))
 
-        on-click          (actions/on-click hover selected edition path-drawing? drawing-tool space? selrect z?)
+        on-click          (actions/on-click hover selected edition path-drawing? drawing-tool space? selrect z? pointer-down-pos-ref)
         on-context-menu   (actions/on-context-menu hover hover-ids read-only?)
         on-double-click   (actions/on-double-click hover hover-ids selected hover-top-frame-id path-drawing? base-objects edition drawing-tool z? read-only?)
 
@@ -356,6 +357,7 @@
         on-click          (if picking? on-pick on-click)
         on-double-click   (if picking? on-pick-fit on-double-click)
 
+        on-pointer-down-capture (actions/on-pointer-down-capture pointer-down-pos-ref)
         on-pointer-up     (actions/on-pointer-up disable-paste-ref)
 
         on-pointer-enter  (actions/on-pointer-enter in-viewport-ref)
@@ -380,7 +382,8 @@
         show-cursor-tooltip?     tooltip
         show-draw-area?          drawing-obj
         show-gradient-handlers?  (= (count selected) 1)
-        show-grids?              (and (contains? layout :display-guides) (not page-transition?))
+        display-guides?          (contains? layout :display-guides)
+        show-grids?              (and display-guides? (not page-transition?))
 
         show-frame-outline?      (and (= transform :move) (not panning) (not page-transition?))
         show-outlines?           (and (nil? transform)
@@ -485,19 +488,28 @@
       (when-let [canvas (mf/ref-val canvas-ref)]
         (let [timeout-id-ref   (volatile! nil)
               unmounted?       (volatile! false)
-              modal-shown?     (volatile! false)
+              failure-shown?   (volatile! false)
               init-error       (volatile! nil)
 
-              show-unavailable
+              show-init-failure
               (fn []
-                (when-not (or @unmounted? @modal-shown?)
-                  (vreset! modal-shown? true)
+                (when-not (or @unmounted? @failure-shown?)
+                  (vreset! failure-shown? true)
                   (reset! canvas-init? false)
-                  (st/emit! (modal/show {:type :webgl-unavailable})
-                            (ev/event (assoc (webgl/get-environment)
-                                             ::ev/name "webgl-unavailable"
-                                             ::ev/origin "workspace"
-                                             :hint (or @init-error "no webgl2 context"))))))
+                  (let [busy?   (and (nil? @init-error) (webgl/renderer-busy? wasm/internal-module))
+                        notice  (if busy?
+                                  (ntf/error (tr "webgl.renderer-busy.toast"))
+                                  (modal/show {:type :webgl-unavailable}))
+                        context (assoc (webgl/get-environment) ::ev/origin "workspace")
+                        failure (if busy?
+                                  (assoc context
+                                         ::ev/name "wasm-renderer-busy"
+                                         :hint "renderer already owns state"
+                                         :canvas-present (some? wasm/canvas))
+                                  (assoc context
+                                         ::ev/name "webgl-unavailable"
+                                         :hint (or @init-error "no webgl2 context")))]
+                    (st/emit! notice (ev/event failure)))))
 
               try-init
               (fn try-init [retries]
@@ -518,7 +530,7 @@
                                (js/setTimeout #(try-init (dec retries)) 200))
 
                       :else
-                      (show-unavailable)))))]
+                      (show-init-failure)))))]
           (reset! canvas-init? false)
           (->> @wasm.api/module
                (p/fmap (fn [ready?]
@@ -674,6 +686,12 @@
       (when @canvas-init?
         (wasm.api/set-guides wasm-guides objects)))
 
+    ;; Not tied to `page-transition?`: the grids are drawn into the tiles, so
+    ;; the snapshot a page transition shows keeps them.
+    (with-wasm-effect [@canvas-init? display-guides?]
+      (when @canvas-init?
+        (wasm.api/set-frame-grids-visible display-guides?)))
+
     (hooks/setup-dom-events zoom disable-paste-ref in-viewport-ref read-only? drawing-tool path-drawing?)
     (hooks/setup-viewport-size vport viewport-ref)
     (hooks/setup-cursor cursor alt? mod? space? panning drawing-tool path-drawing? path-editing? (get path-bar-state :drag-cursor) z? read-only? can-alt-duplicate?)
@@ -804,6 +822,7 @@
        :on-drag-end      on-drag-end
        :on-drop          on-drop
        :on-pointer-down  on-pointer-down
+       :on-pointer-down-capture on-pointer-down-capture
        :on-pointer-enter on-pointer-enter
        :on-pointer-leave on-pointer-leave
        :on-pointer-move  on-pointer-move
@@ -826,11 +845,6 @@
            [:> editor-v3/text-editor* {:shape editing-shape
                                        :canvas-ref canvas-ref
                                        :ref text-editor-ref}]
-
-           (features/active-feature? @st/state "text-editor/v2")
-           [:& editor-v2/text-editor {:shape editing-shape
-                                      :canvas-ref canvas-ref
-                                      :ref text-editor-ref}]
 
            :else [:& editor-v1/text-editor-svg {:shape editing-shape
                                                 :ref text-editor-ref}]))
@@ -959,15 +973,6 @@
           {:shape draw-area-shape
            :zoom zoom
            :tool drawing-tool}])
-
-       (when show-grids?
-         [:> frame-grid/frame-grid*
-          {:zoom zoom
-           :selected selected
-           :transform transform
-           :focus focus
-           :vbox vbox
-           :clip-rulers show-rulers?}])
 
        (when show-pixel-grid?
          [:> widgets/pixel-grid* {:vbox vbox

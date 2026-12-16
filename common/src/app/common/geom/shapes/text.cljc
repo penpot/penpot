@@ -13,18 +13,29 @@
    [app.common.math :as mth]
    [app.common.types.shape.layout :as ctl]))
 
+(defn grows-width?
+  "True when the text content sets the width: only :auto-width, and only
+  when the width does not fill its layout parent."
+  [{:keys [grow-type] :as shape}]
+  (and (= :auto-width grow-type)
+       (not (ctl/fill-width? shape))))
+
+(defn grows-height?
+  "True when the text content sets the height: both auto-grow types, and
+  only when the height does not fill its layout parent."
+  [{:keys [grow-type] :as shape}]
+  (and (contains? #{:auto-width :auto-height} grow-type)
+       (not (ctl/fill-height? shape))))
+
 (defn text-size-drifted?
   "True when a measured auto-grow size is off the stored one by more than
-  `tolerance` on an axis that grows (width for :auto-width, height for both
-  auto-grow types). An axis that fills its layout parent takes its size
-  from the layout, so it never drifts. Other grow types never drift."
-  [{:keys [grow-type width height] :as shape} new-width new-height tolerance]
+  `tolerance` on an axis that grows (see `grows-width?` and
+  `grows-height?`). Other axes never drift."
+  [{:keys [width height] :as shape} new-width new-height tolerance]
   (boolean
-   (or (and (= :auto-width grow-type)
-            (not (ctl/fill-width? shape))
+   (or (and (grows-width? shape)
             (not (mth/close? width new-width tolerance)))
-       (and (contains? #{:auto-width :auto-height} grow-type)
-            (not (ctl/fill-height? shape))
+       (and (grows-height? shape)
             (not (mth/close? height new-height tolerance))))))
 
 (defn position-data->rect

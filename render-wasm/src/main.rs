@@ -63,10 +63,15 @@ pub extern "C" fn set_canvas_background(raw_color: u32) -> Result<()> {
     Ok(())
 }
 
+/// Advances page rendering. Returns `FrameType::None` before the page root is loaded.
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn render(timestamp: i32, flags: u8) -> Result<FrameType> {
     with_state!(state, {
+        if !state.shapes.has(&Uuid::nil()) {
+            return Ok(FrameType::None);
+        }
+
         let render_state = get_render_state();
         state.rebuild_touched_tiles();
         // Drain the throttled modifier-tile invalidation accumulated
@@ -770,6 +775,7 @@ pub extern "C" fn get_shape_extrect(a: u32, b: u32, c: u32, d: u32) -> Result<*m
     let id = uuid_from_u32_quartet(a, b, c, d);
 
     with_state!(state, {
+        state.shapes.lay_out_texts(&id);
         let Some(shape) = state.shapes.get(&id) else {
             return Err(Error::CriticalError("Shape not found".to_string()));
         };
@@ -828,6 +834,7 @@ pub extern "C" fn export_target(a: u32, b: u32, c: u32, d: u32, scale: f32, form
     };
 
     with_state!(state, {
+        state.shapes.lay_out_texts(&id);
         let Some(shape) = state.shapes.get(&id) else {
             return 1;
         };

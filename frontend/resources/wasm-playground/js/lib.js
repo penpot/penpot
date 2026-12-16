@@ -13,6 +13,9 @@ export function init(moduleInstance) {
 }
 
 export function assignCanvas(canvas) {
+  if (Module._has_renderer_state?.()) {
+    throw new Error("The WASM module already has renderer state");
+  }
   const glModule = Module.GL;
   const context = canvas.getContext("webgl2", {
     antialias: true,

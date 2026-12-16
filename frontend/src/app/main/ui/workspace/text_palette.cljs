@@ -17,7 +17,6 @@
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
-   [app.util.object :as obj]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
@@ -80,7 +79,6 @@
         offset         (:offset @state 0)
         max-offset     (- (count current-typographies)
                           visible)
-        container (mf/use-ref nil)
 
 
         on-left-arrow-click
@@ -120,11 +118,6 @@
        (let [fonts (into #{} (keep :font-id) current-typographies)]
          (run! f/ensure-loaded! fonts))))
 
-    (mf/use-layout-effect
-     #(let [dom   (mf/ref-val container)
-            width (obj/get dom "clientWidth")]
-        (swap! state assoc :width width)))
-
     (mf/with-effect [width selected]
       (when (not= 0 (:offset @state))
         (swap! state assoc :offset 0)))
@@ -138,7 +131,6 @@
         [:> icon* {:icon-id i/arrow :class (stl/css :arrow-icon)}]])
 
      [:div {:class (stl/css :text-palette-content)
-            :ref container
             :on-wheel on-wheel}
       (if (empty? current-typographies)
         [:div {:class (stl/css :text-palette-empty)

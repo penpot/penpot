@@ -23,6 +23,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.auth :as da]
    [app.main.data.changes :as dch]
+   [app.main.data.common :as dc]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
    [app.main.data.persistence.commits :as pcm]
@@ -135,6 +136,37 @@
                               {:persistence pstate})]
     (t/is (identical? data (get-in loaded [:files file-id :data])))
     (t/is (identical? pstate (:persistence loaded)))))
+
+;; Scenario: a queued edit carries the frontend-only :validate-shapes change
+;; and the loaded data would fail it (the root lists a missing child). The
+;; pending replay has no libraries, so the validation is skipped and the edit
+;; still shows in the loaded data.
+(t/deftest reopening-restores-a-pending-edit-without-validating-it
+  (let [file-id   (uuid/next)
+        page-id   (uuid/next)
+        shape-id  (uuid/next)
+        commit-id (uuid/next)
+        data      {:pages [page-id]
+                   :pages-index {page-id {:id page-id :name "Page"
+                                          :objects {uuid/zero
+                                                    (cts/setup-shape {:id uuid/zero :type :frame
+                                                                      :shapes [shape-id (uuid/next)]})
+                                                    shape-id
+                                                    (cts/setup-shape {:id shape-id :type :rect :name "Original"
+                                                                      :parent-id uuid/zero :frame-id uuid/zero})}}}}
+        file      {:id file-id :vern 0 :data data}
+        pstate    {:status :saving
+                   :queue (into #queue [] [commit-id])
+                   :index {commit-id {:file-id file-id :file-vern 0
+                                      :commits [{:redo-changes [(thp/rename page-id shape-id "Edited")
+                                                                {:type :validate-shapes
+                                                                 :page-id page-id
+                                                                 :shape-ids [uuid/zero]
+                                                                 :context "test"}]}]}}}
+        loaded    (ptk/update (#'dw/bundle-fetched {:file file :file-id file-id :thumbnails {}})
+                              {:persistence pstate})]
+    (t/is (= "Edited"
+             (get-in loaded [:files file-id :data :pages-index page-id :objects shape-id :name])))))
 
 (defn- ^:async run-read-only-phases
   "Drives the read-only save scenario presuming asynchronous APIs: every
@@ -625,6 +657,60 @@
          (t/is (empty? (get-in @store [:workspace-undo :items]))
                "the released edit leaves the history")
          (t/is (empty? @requests) "the released edit is not sent"))))))
+
+;; Scenario: the open file belongs to team A and its save failed for lost
+;; permission. The user's permissions then change in team B, another team
+;; open in no file. Proves: a change in team B neither releases the queued
+;; edit nor reverts the canvas; the same change in team A does.
+(t/deftest ^:async a-permissions-change-in-another-team-keeps-the-failed-edit
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id requests failures store]}]
+       (let [page-id    (uuid/next)
+             shape-id   (uuid/next)
+             team-a     (uuid/next)
+             team-b     (uuid/next)
+             commit     (thp/rename-commit file-id page-id shape-id "A" "B")
+             can-edit   {:is-owner true :is-admin true :can-edit true}]
+         (ptk/emit! store
+                    #(assoc % :current-team-id team-a)
+                    (thp/open-file file-id page-id (thp/file-data page-id shape-id "B"))
+                    #(assoc % :workspace-undo {:items [(thp/undo-entry commit)] :index 0})
+                    commit
+                    #(assoc-in % [:permissions :can-edit] false)
+                    ::dps/force-persist)
+         (await (async/wait-for-store store #(= :error (get-in @store [:persistence :status]))
+                                      "lost permission fails the save"))
+
+         (ptk/emit! store
+                    #(assoc-in % [:permissions :can-edit] true)
+                    (dc/change-team-permissions {:team-id team-b :permissions can-edit}))
+         (await (async/settle))
+         (t/is (= :error (get-in @store [:persistence :status]))
+               "a change in team B leaves the failure in place")
+         (t/is (= 1 (count (get-in @store [:persistence :queue])))
+               "the edit stays queued")
+         (t/is (= "B" (thp/shape-name store file-id page-id shape-id))
+               "the canvas keeps the edit")
+         (t/is (= 1 (count @failures)) "no notice for a change in team B")
+
+         (ptk/emit! store (dc/change-team-permissions {:team-id team-a :permissions can-edit}))
+         (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
+                                                  (empty? (get-in @store [:persistence :queue])))
+                                      "the same change in team A releases the edit"))
+         (t/is (= "A" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (empty? @requests) "the released edit is not sent"))))))
+
+(t/deftest open-file-team-change-matches-only-the-open-file-team
+  (let [team-a (uuid/next)
+        team-b (uuid/next)
+        state  {:current-team-id team-a}]
+    (t/is (dps/open-file-team-change? state (dc/change-team-role {:team-id team-a :role :viewer})))
+    (t/is (dps/open-file-team-change? state (dc/change-team-permissions {:team-id team-a :permissions {}})))
+    (t/is (not (dps/open-file-team-change? state (dc/change-team-role {:team-id team-b :role :viewer}))))
+    (t/is (not (dps/open-file-team-change? state (dc/change-team-permissions {:team-id team-b :permissions {}}))))
+    (t/is (not (dps/open-file-team-change? state (ptk/data-event ::dps/resume-persistence {:team-id team-a})))
+          "only team permission changes count")))
 
 ;; Answers every save with an unexpected server error, a terminal failure.
 (defn- server-error
@@ -1365,6 +1451,30 @@
          (t/is (= "A" (thp/shape-name store file-id page-id shape-id))
                "the library edit is not replayed on this file"))))))
 
+;; Scenario: an old tab still sends the frontend-only :validate-shapes change
+;; inside a peer commit, and the local file is in a state that validation
+;; would reject. Proves: a remote replay does not run the validation, so the
+;; remote change is applied instead of dropped.
+(t/deftest ^:async a-remote-commit-does-not-replay-validate-shapes
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store]}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             ;; The root lists a child that does not exist, so validating it
+             ;; reports :child-not-found.
+             broken   (update-in (thp/file-data page-id shape-id "Original")
+                                 [:pages-index page-id :objects uuid/zero :shapes]
+                                 conj (uuid/next))
+             validate {:type :validate-shapes
+                       :page-id page-id
+                       :shape-ids [uuid/zero]
+                       :context "remote"}]
+         (ptk/emit! store (thp/open-file file-id page-id broken))
+         (ptk/emit! store (thp/remote-commit file-id 1 [(thp/rename page-id shape-id "Remote") validate]))
+         (await (async/settle))
+         (t/is (= "Remote" (thp/shape-name store file-id page-id shape-id))))))))
+
 ;; Changes the server stored before a save.
 
 (def ^:private repair-session-id
@@ -1539,6 +1649,68 @@
          (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
+
+;; Scenario: an edit carries the frontend-only :validate-shapes change. The
+;; backend stores it and strips it from the peer broadcast; the save must
+;; send it as usual. Proves: the save keeps it in the request.
+(t/deftest ^:async a-save-keeps-validate-shapes-changes
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
+       (let [page-id  (uuid/next)
+             edit     {:type :mod-page :id page-id :name "Edited"}
+             validate {:type :validate-shapes
+                       :page-id page-id
+                       :shape-ids []
+                       :context "test"}
+             commit   (ptk/data-event ::dch/commit
+                                      {:id (uuid/next)
+                                       :file-id file-id
+                                       :file-revn 0
+                                       :file-vern 0
+                                       :source :local
+                                       :features #{}
+                                       :redo-changes [edit validate]
+                                       :undo-changes []})]
+         (ptk/emit! store commit ::dps/force-persist)
+         (await (async/wait-for #(= 1 (count @requests)) "the edit is sent" {:signal requests$}))
+         (t/is (= [edit validate] (get-in (first @requests) [1 :changes-with-metadata 0 :changes])))
+         (await (thp/answer! response answers {:revn 1}))
+         (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                      "the save lands")))))))
+
+;; Scenario: a local edit carries the frontend-only :validate-shapes change
+;; and the validation rejects it. Proves: the commit is never emitted, so it
+;; is not buffered and nothing reaches the request stream.
+(t/deftest ^:async a-locally-rejected-commit-is-not-queued
+  (let [errors (atom [])]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests store]}]
+         (let [page-id  (uuid/next)
+               shape-id (uuid/next)
+               ;; The root lists a child that does not exist, so the
+               ;; :validate-shapes change reports :child-not-found.
+               broken   (-> (thp/file-data page-id shape-id "Original")
+                            (assoc :id file-id)
+                            (update-in [:pages-index page-id :objects uuid/zero :shapes]
+                                       conj (uuid/next)))]
+           (ptk/emit! store (thp/open-file file-id page-id broken))
+           (ptk/emit! store (dch/commit-changes
+                             {:file-id file-id
+                              :redo-changes [{:type :mod-page :id page-id :name "Edited"}
+                                             {:type :validate-shapes
+                                              :page-id page-id
+                                              :shape-ids [uuid/zero]
+                                              :context "test"}]
+                              :undo-changes []}))
+           (await (async/settle))
+           (t/is (empty? @requests) "the rejected commit is not sent")
+           (t/is (not (seq (get-in @store [:persistence :buffer])))
+                 "the rejected commit is not buffered")
+           (t/is (= :referential-integrity (some-> (first @errors) ex-data :code)))))
+       nil
+       #(swap! errors conj %)))))
 
 ;; Scenario: a save is in flight while a later edit waits in the buffer, and
 ;; something waits for the edits to be saved (as a library sync does before

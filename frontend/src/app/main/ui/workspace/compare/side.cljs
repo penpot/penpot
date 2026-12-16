@@ -145,9 +145,9 @@
   [canvas main roots get-scale]
   (when (and (seq roots) (wasm.api/initialized?))
     (let [ids (changed-ids canvas main)]
-      (wasm.api/process-objects (into [] (keep #(get main %)) ids))
+      (wasm.api/process-objects (into [] (keep #(get main %)) ids) main)
       (let [pictures (into [] (keep #(draw-picture main % get-scale)) roots)]
-        (wasm.api/process-objects (into [] (keep #(get canvas %)) ids))
+        (wasm.api/process-objects (into [] (keep #(get canvas %)) ids) canvas)
         (wasm.api/request-render "compare-side")
         pictures))))
 

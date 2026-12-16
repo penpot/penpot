@@ -8,11 +8,11 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data :as d]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.workspace.tokens.format :refer [category-dictionary
                                                   format-token-value]]
    [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.inspect.styles.property-detail-copiable :refer [property-detail-copiable*]]
-   [app.util.clipboard :as clipboard]
    [app.util.i18n :refer [tr]]
    [app.util.timers :as tm]
    [cuerdas.core :as str]
@@ -41,11 +41,12 @@
 
         copy-attr
         (mf/use-fn
-         (mf/deps copied)
+         (mf/deps copiable-value)
          (fn []
-           (reset! copied* true)
-           (clipboard/to-clipboard copiable-value)
-           (tm/schedule 1000 #(reset! copied* false))))]
+           (dclp/copy-text copiable-value
+                           (fn []
+                             (reset! copied* true)
+                             (tm/schedule 1000 #(reset! copied* false))))))]
     [:dl {:class [(stl/css :property-row) class]
           :data-testid "property-row"}
      [:dt {:class (stl/css :property-term)} term]

@@ -393,10 +393,24 @@
         :show-grids? true
         :is-hidden is-hidden}])))
 
+(defn broken-copy?
+  "True when the shape is a component copy whose main component cannot
+  be found: its library is not connected to the file, or the component
+  was deleted. `component` is the one the shape resolves to, deleted
+  components included."
+  [shape component]
+  (and (not (ctk/main-instance? shape))
+       (or (nil? component)
+           (true? (:deleted component)))))
+
 (defn generate-components-menu-entries
   [shapes & {:keys [for-design-tab?]}]
   (let [multi               (> (count shapes) 1)
-        copies              (filter ctk/in-component-copy? shapes)
+        ;; Only the heads of the copies: the layers inside a copy also
+        ;; have a shape-ref, but they are not components themselves
+        copies              (filter #(and (ctk/in-component-copy? %)
+                                          (ctk/instance-head? %))
+                                    shapes)
 
         current-file-id     (mf/use-ctx ctx/current-file-id)
         current-page-id     (mf/use-ctx ctx/current-page-id)
@@ -416,13 +430,23 @@
                                 (or (= library-id current-file-id)
                                     (some? (get libraries library-id)))))
 
-        restorable-copies   (->> copies
-                                 (filter #(nil? (find-component % false)))
-                                 (filter #(local-or-exists %)))
+        dangling-copies     (filter #(broken-copy? % (find-component % true)) copies)
+
+        restorable-copies   (filter local-or-exists dangling-copies)
+
+        ;; A selection only gets the actions that every component in it
+        ;; allows. Mains and copies share none, and a broken copy nested
+        ;; in another copy has none at all.
+        no-common-actions?  (or (and (some ctk/main-instance? shapes) (seq copies))
+                                (some #(ctn/has-any-copy-parent? objects %) dangling-copies))
 
         touched-not-dangling (filter #(and (cfh/component-touched? objects (:id %))
                                            (find-component % false)) copies)
-        can-reset-overrides? (seq touched-not-dangling)
+        can-reset-overrides? (and (seq touched-not-dangling)
+                                  (empty? dangling-copies))
+
+        can-restore?        (and (seq restorable-copies)
+                                 (= (count restorable-copies) (count copies)))
 
 
         ;; For when it's only one shape
@@ -570,7 +594,7 @@
                       (when can-reset-overrides?
                         {:title (tr "workspace.shape.menu.reset-overrides")
                          :action do-reset-component})
-                      (when (seq restorable-copies)
+                      (when can-restore?
                         {:title
                          (if restorable-variants?
                            (tr "workspace.shape.menu.restore-variant")
@@ -589,4 +613,5 @@
                       (when (and same-variant? main-instance? variant-id for-design-tab?)
                         {:title (tr "workspace.shape.menu.add-variant-property")
                          :action do-add-new-property})]]
-    (filter (complement nil?) menu-entries)))
+    (when-not no-common-actions?
+      (filter (complement nil?) menu-entries))))

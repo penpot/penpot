@@ -1,5 +1,5 @@
 CREATE TABLE storage_object (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 
   created_at timestamptz NOT NULL DEFAULT now(),
   deleted_at timestamptz NULL DEFAULT NULL,
@@ -33,4 +33,3 @@ CREATE TABLE storage_pending (
 
   PRIMARY KEY (created_at, id)
 );
-

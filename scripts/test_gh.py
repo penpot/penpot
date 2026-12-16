@@ -257,6 +257,58 @@ class CreatePrBaseDetectionTests(unittest.TestCase):
         self.assertEqual(gh.detect_target_branch(), "staging")
 
     @patch.object(gh, "run_git")
+    def test_prefers_published_branch_over_local_only(self, run_git):
+        def fake(*args):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "topic"
+            if args == ("name-rev", "--name-only", "HEAD"):
+                return "topic"
+            if args == ("rev-list", "HEAD"):
+                return "a\nb\n"
+            if args[:2] == ("branch", "--points-at"):
+                return "issue-12504\nstaging\n" if args[2] == "b" else ""
+            if args[:1] == ("for-each-ref",):
+                return "origin/staging\nupstream/staging\n"
+            return ""
+        run_git.side_effect = fake
+
+        self.assertEqual(gh.detect_target_branch(), "staging")
+
+    @patch.object(gh, "run_git")
+    def test_prefers_integration_branch_among_published(self, run_git):
+        def fake(*args):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "topic"
+            if args == ("name-rev", "--name-only", "HEAD"):
+                return "topic"
+            if args == ("rev-list", "HEAD"):
+                return "a\nb\n"
+            if args[:2] == ("branch", "--points-at"):
+                return "feature\nstaging\n" if args[2] == "b" else ""
+            if args[:1] == ("for-each-ref",):
+                return "origin/feature\norigin/staging\n"
+            return ""
+        run_git.side_effect = fake
+
+        self.assertEqual(gh.detect_target_branch(), "staging")
+
+    @patch.object(gh, "run_git")
+    def test_keeps_alphabetical_order_without_remotes(self, run_git):
+        def fake(*args):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "topic"
+            if args == ("name-rev", "--name-only", "HEAD"):
+                return "topic"
+            if args == ("rev-list", "HEAD"):
+                return "a\nb\n"
+            if args[:2] == ("branch", "--points-at"):
+                return "zeta\nalpha\n" if args[2] == "b" else ""
+            return ""
+        run_git.side_effect = fake
+
+        self.assertEqual(gh.detect_target_branch(), "alpha")
+
+    @patch.object(gh, "run_git")
     def test_tolerates_name_rev_failure(self, run_git):
         def fake(*args):
             if args == ("name-rev", "--name-only", "HEAD"):
@@ -367,6 +419,88 @@ class CreatePrTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--head") + 1], "custom")
         self.assertIn("--draft", cmd)
         self.assertIsNone(result["linked_issue"])
+
+    def test_remote_owner_parses_github_urls(self):
+        cases = [
+            ("git@github.com:niwinz/penpot.git", "niwinz"),
+            ("https://github.com/penpot/penpot.git", "penpot"),
+            ("ssh://git@github.com/niwinz/penpot.git", "niwinz"),
+            ("/home/user/repo.git", None),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                self.assertEqual(gh.remote_owner(url), expected)
+
+    @patch.object(gh, "run_gh_command")
+    @patch.object(gh, "run_git")
+    @patch.object(gh, "detect_target_branch", return_value="staging")
+    def test_create_pr_prefixes_fork_head_owner(
+        self, _detect, run_git, run_command
+    ):
+        run_command.return_value = self.create_response
+
+        def fake(*args):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "topic"
+            if args == ("config", "branch.topic.remote"):
+                return "origin"
+            if args == ("remote", "get-url", "--push", "origin"):
+                return "git@github.com:niwinz/penpot.git"
+            return ""
+        run_git.side_effect = fake
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = gh.create_pr("T", "/tmp/pr-body.md")
+
+        self.assertEqual(result["head"], "niwinz:topic")
+        cmd = run_command.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--head") + 1], "niwinz:topic")
+
+    @patch.object(gh, "run_gh_command")
+    @patch.object(gh, "run_git")
+    @patch.object(gh, "detect_target_branch", return_value="staging")
+    def test_create_pr_keeps_plain_head_for_base_repo(
+        self, _detect, run_git, run_command
+    ):
+        run_command.return_value = self.create_response
+
+        def fake(*args):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "topic"
+            if args == ("config", "branch.topic.remote"):
+                return "origin"
+            if args == ("remote", "get-url", "--push", "origin"):
+                return "https://github.com/penpot/penpot.git"
+            return ""
+        run_git.side_effect = fake
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = gh.create_pr("T", "/tmp/pr-body.md")
+
+        self.assertEqual(result["head"], "topic")
+
+    @patch.object(gh, "run_gh_command")
+    @patch.object(gh, "run_git")
+    @patch.object(gh, "detect_target_branch", return_value="staging")
+    def test_create_pr_falls_back_to_origin_without_branch_remote(
+        self, _detect, run_git, run_command
+    ):
+        run_command.return_value = self.create_response
+
+        def fake(*args):
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "topic"
+            if args == ("config", "branch.topic.remote"):
+                raise gh.GhCommandFailed("unset")
+            if args == ("remote", "get-url", "--push", "origin"):
+                return "https://github.com/penpot/penpot.git"
+            return ""
+        run_git.side_effect = fake
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = gh.create_pr("T", "/tmp/pr-body.md")
+
+        self.assertEqual(result["head"], "topic")
 
     @patch.object(gh, "run_gh_command")
     @patch.object(gh, "detect_target_branch")

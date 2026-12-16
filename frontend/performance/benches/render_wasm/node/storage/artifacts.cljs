@@ -16,7 +16,9 @@
    [app.common.transit :as transit]
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.errors :as errors]
+   [benches.render-wasm.font-fixtures :as fixtures]
    [benches.render-wasm.node.files :as files]
+   [benches.render-wasm.node.storage.font-files :as font-files]
    [benches.render-wasm.node.time :as time]
    [clojure.string :as str]))
 
@@ -31,7 +33,8 @@
    [:environment {:optional true} [:map-of :string :string]]
    [:failure {:optional true} errors/schema:diagnostic]
    [:functional :map]
-   [:provenance :map]])
+   [:provenance [:map
+                 [:font-digests {:optional true} [:map-of [:fn fixtures/filename?] [:fn fixtures/digest?]]]]]])
 
 (defn executable-dir
   "Returns the directory of the Node entry point.
@@ -260,22 +263,27 @@
     resolved))
 
 (defn check-files
-  "Checks required files and selected directory containment; returns build.
+  "Checks required files, font digests and directory containment; returns build.
 
   build is a reference from create-build or load-build. This check neither
   reads nor changes manifest status. The build helper must also check catalog
   and browser identities before writing its terminal :ready manifest."
   [build]
   ;; Build directories use <frontend>/target/performance/render-wasm/builds/<id>.
-  (let [root    (path/resolve (:dir build) ".." ".." ".." ".." "..")
-        managed (fs/realpathSync (managed-root root))
-        dir     (checked-path managed (:dir build))]
+  (let [root       (path/resolve (:dir build) ".." ".." ".." ".." "..")
+        managed    (fs/realpathSync (managed-root root))
+        dir        (checked-path managed (:dir build))
+        provenance (get-in build [:manifest :provenance])]
     (require-file dir (:cases-path build))
     (require-file dir (path/join (:browser-dir build) "browser.js"))
     (require-file dir (path/join (:renderer-dir build) "render-wasm.js"))
     (require-file dir (path/join (:renderer-dir build) "render-wasm.wasm"))
     (require-file dir (path/join (:renderer-dir build) "shared.js"))
     (require-file dir (:index-path build))
+    (doseq [file (font-files/get-output-paths dir provenance)]
+      (let [resolved (require-file dir file)]
+        (when-some [expected (get (:font-digests provenance) (path/basename file))]
+          (font-files/check-digest resolved expected))))
     build))
 
 (defn load-build
@@ -319,9 +327,24 @@
         (when-not (contains? #{"ENOENT" "ENOTDIR"} (.-code error))
           (throw error))))))
 
+(defn- get-owned-font-paths
+  [dir]
+  (let [fonts (path/join dir "fonts")
+        saved (path/join dir "build.transit")
+        stat  #(fs/lstatSync % #js {:throwIfNoEntry false})]
+    (when (and (some-> ^js (stat fonts) .isDirectory)
+               (some-> ^js (stat saved) .isFile))
+      (let [encoded  (fs/readFileSync saved "utf8")
+            manifest (try (transit/decode-str encoded) (catch :default _ nil))]
+        (when (and (= (:id manifest) (path/basename dir))
+                   (sm/validate schema:build manifest))
+          (font-files/get-output-paths dir (:provenance manifest)))))))
+
 (defn- clean-build
   [dir]
   (when (directory? dir)
+    (doseq [file (get-owned-font-paths dir)]
+      (unlink-if-present file))
     (doseq [file build-outputs]
       (unlink-if-present (path/join dir file)))))
 

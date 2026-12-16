@@ -25,6 +25,7 @@
    (throw (ex-info "MCP OAuth request rejected" {:oauth-error error :status status}))))
 
 (defn uri
+  ^URI
   [value]
   (when (and (string? value) (<= 1 (count value) 2048))
     (try (URI. value) (catch Exception _ nil))))

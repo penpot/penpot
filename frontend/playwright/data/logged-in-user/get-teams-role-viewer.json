@@ -12,8 +12,8 @@
         },
         "~:permissions": {
             "~:type": "~:membership",
-            "~:is-owner": true,
-            "~:is-admin": true,
+            "~:is-owner": false,
+            "~:is-admin": false,
             "~:can-edit": false
         },
         "~:name": "Default",

@@ -93,20 +93,15 @@ pub fn split_intersections(segment: Bezier, intersections: &[f64]) -> Vec<Bezier
 
     for t_i in &intersections {
         // Skip duplicated split points (the same crossing can be reported by
-        // two adjacent opposing segments that share an endpoint): re-splitting
-        // at (almost) the same t would emit a zero-length sliver segment whose
+        // two adjacent opposing segments that share an endpoint) and splits at
+        // the segment end: either would emit a zero-length sliver segment whose
         // midpoint containment test is unstable in union/difference/intersection.
-        if *t_i - prev < 1e-6 {
-            continue;
-        }
-        let denom = 1.0 - prev;
-        // Degenerate split (prev already at the segment end); nothing left to cut.
-        if denom <= f64::EPSILON {
+        if *t_i - prev < 1e-6 || 1.0 - *t_i < 1e-6 {
             continue;
         }
         // Re-normalize the global t into the remaining segment, clamped so float
         // noise / out-of-order duplicates can never push it outside [0,1].
-        let rti = ((t_i - prev) / denom).clamp(0.0, 1.0);
+        let rti = ((t_i - prev) / (1.0 - prev)).clamp(0.0, 1.0);
         let [s, rest] = cur_segment.split(TValue::Parametric(rti));
         prev = *t_i;
         cur_segment = rest;
@@ -193,85 +188,62 @@ pub fn split_segments(path_a: &Path, path_b: &Path) -> (Vec<Bezier>, Vec<Bezier>
     (result_a, result_b)
 }
 
-fn union(
-    path_a: &Path,
-    segments_a: Vec<Bezier>,
-    path_b: &Path,
-    segments_b: Vec<Bezier>,
-) -> Vec<(BezierSource, Bezier)> {
-    let mut result = Vec::new();
-
-    result.extend(
-        segments_a
-            .iter()
-            .filter(|s| !path_b.contains(to_point(s.evaluate(TValue::Parametric(0.5)))))
-            .copied()
-            .map(|b| (BezierSource::A, b)),
-    );
-
-    result.extend(
-        segments_b
-            .iter()
-            .filter(|s| !path_a.contains(to_point(s.evaluate(TValue::Parametric(0.5)))))
-            .copied()
-            .map(|b| (BezierSource::B, b)),
-    );
-
-    result
+#[derive(PartialEq)]
+enum Overlap {
+    Same,
+    Opposite,
 }
 
-fn intersection(
-    path_a: &Path,
-    segments_a: Vec<Bezier>,
-    path_b: &Path,
-    segments_b: Vec<Bezier>,
-) -> Vec<(BezierSource, Bezier)> {
-    let mut result = Vec::new();
-
-    result.extend(
-        segments_a
-            .iter()
-            .filter(|s| path_b.contains(to_point(s.evaluate(TValue::Parametric(0.5)))))
-            .copied()
-            .map(|b| (BezierSource::A, b)),
-    );
-
-    result.extend(
-        segments_b
-            .iter()
-            .filter(|s| path_a.contains(to_point(s.evaluate(TValue::Parametric(0.5)))))
-            .copied()
-            .map(|b| (BezierSource::B, b)),
-    );
-
-    result
+// Whether `bezier` runs along a fragment of `others`, and in which direction.
+fn find_overlap(bezier: &Bezier, others: &[Bezier]) -> Option<Overlap> {
+    let max_dist_sq = f64::from(INTERSECT_THRESHOLD_SAME).powi(2);
+    let near = |p: DVec2, q: DVec2| p.distance_squared(q) <= max_dist_sq;
+    others.iter().find_map(|other| {
+        let overlap = if near(bezier.start, other.start) && near(bezier.end, other.end) {
+            Overlap::Same
+        } else if near(bezier.start, other.end) && near(bezier.end, other.start) {
+            Overlap::Opposite
+        } else {
+            return None;
+        };
+        let mid = TValue::Parametric(0.5);
+        near(bezier.evaluate(mid), other.evaluate(mid)).then_some(overlap)
+    })
 }
 
-fn difference(
+// Keeps the fragments whose midpoint is inside (or outside) the other operand. A
+// fragment both operands share is on the boundary of both, where `contains` cannot
+// decide: it is kept once (from A) when both run the same way, and dropped otherwise.
+fn select_fragments(
     path_a: &Path,
     segments_a: Vec<Bezier>,
+    keep_a_inside_b: bool,
     path_b: &Path,
     segments_b: Vec<Bezier>,
+    keep_b_inside_a: bool,
 ) -> Vec<(BezierSource, Bezier)> {
-    let mut result = Vec::new();
+    let kept_a = segments_a
+        .iter()
+        .copied()
+        .filter(|s| match find_overlap(s, &segments_b) {
+            Some(overlap) => overlap == Overlap::Same,
+            None => is_midpoint_inside(path_b, s) == keep_a_inside_b,
+        })
+        .map(|s| (BezierSource::A, s));
+    let kept_b = segments_b
+        .iter()
+        .copied()
+        .filter(|s| {
+            find_overlap(s, &segments_a).is_none()
+                && is_midpoint_inside(path_a, s) == keep_b_inside_a
+        })
+        .map(|s| (BezierSource::B, s));
 
-    result.extend(
-        segments_a
-            .iter()
-            .filter(|s| !path_b.contains(to_point(s.evaluate(TValue::Parametric(0.5)))))
-            .copied()
-            .map(|b| (BezierSource::A, b)),
-    );
+    kept_a.chain(kept_b).collect()
+}
 
-    result.extend(
-        segments_b
-            .iter()
-            .filter(|s| path_a.contains(to_point(s.evaluate(TValue::Parametric(0.5)))))
-            .copied()
-            .map(|b| (BezierSource::B, b)),
-    );
-
-    result
+fn is_midpoint_inside(path: &Path, bezier: &Bezier) -> bool {
+    path.contains(to_point(bezier.evaluate(TValue::Parametric(0.5))))
 }
 
 fn exclusion(segments_a: Vec<Bezier>, segments_b: Vec<Bezier>) -> Vec<(BezierSource, Bezier)> {
@@ -459,9 +431,9 @@ fn bool_beziers(
     }
 
     let beziers = match bool_type {
-        BoolType::Union => union(path_a, segs_a, path_b, segs_b),
-        BoolType::Difference => difference(path_a, segs_a, path_b, segs_b),
-        BoolType::Intersection => intersection(path_a, segs_a, path_b, segs_b),
+        BoolType::Union => select_fragments(path_a, segs_a, false, path_b, segs_b, false),
+        BoolType::Difference => select_fragments(path_a, segs_a, false, path_b, segs_b, true),
+        BoolType::Intersection => select_fragments(path_a, segs_a, true, path_b, segs_b, true),
         BoolType::Exclusion => exclusion(segs_a, segs_b),
     };
 
@@ -815,6 +787,74 @@ mod tests {
         assert_eq!(count(segments, is_close), 1);
         assert!((signed_area(segments) - 70000.0).abs() < 1.0);
         assert!(is_clockwise(&result));
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Path {
+        polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+    }
+
+    // #13641: operands whose edges run along each other, fully or in part. Each case
+    // folds a 100x100 rect at the origin with the others and expects the areas of
+    // [union, difference, intersection]: one closed path, or nothing when 0.
+    #[test]
+    fn test_bools_of_rects_sharing_edges() {
+        let cases = [
+            (
+                "overlap",
+                vec![rect(70.0, 0.0, 100.0, 100.0)],
+                [17000.0, 7000.0, 3000.0],
+            ),
+            (
+                "touching",
+                vec![rect(100.0, 0.0, 100.0, 100.0)],
+                [20000.0, 10000.0, 0.0],
+            ),
+            (
+                "identical",
+                vec![rect(0.0, 0.0, 100.0, 100.0)],
+                [10000.0, 0.0, 10000.0],
+            ),
+            (
+                "inside",
+                vec![rect(30.0, 0.0, 40.0, 40.0)],
+                [10000.0, 8400.0, 1600.0],
+            ),
+            (
+                "same top",
+                vec![rect(70.0, 0.0, 100.0, 50.0)],
+                [13500.0, 8500.0, 1500.0],
+            ),
+            (
+                "three",
+                vec![
+                    rect(70.0, 0.0, 100.0, 100.0),
+                    rect(140.0, 0.0, 100.0, 100.0),
+                ],
+                [24000.0, 7000.0, 0.0],
+            ),
+        ];
+        let bool_types = [
+            BoolType::Union,
+            BoolType::Difference,
+            BoolType::Intersection,
+        ];
+
+        for (name, others, areas) in cases {
+            let mut paths = vec![rect(0.0, 0.0, 100.0, 100.0)];
+            paths.extend(others);
+
+            for (bool_type, area) in bool_types.into_iter().zip(areas) {
+                let result = bool_fold(bool_type, &paths);
+                let segments = result.segments();
+                let label = format!("{name} {bool_type:?}");
+
+                if area > 0.0 {
+                    assert_eq!(count(segments, is_move_to), 1, "{label}");
+                    assert_eq!(count(segments, is_close), 1, "{label}");
+                }
+                assert!((signed_area(segments).abs() - area).abs() < 1.0, "{label}");
+            }
+        }
     }
 
     // The second fold step must compare against A's winding, not against the winding of

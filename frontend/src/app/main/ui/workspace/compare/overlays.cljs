@@ -308,11 +308,11 @@
       (let [ids (into []
                       (filter #(not (identical? (get objects %) (get projected %))))
                       (distinct (concat (keys projected) (keys objects))))]
-        (wasm.api/process-objects (into [] (keep #(get projected %)) ids))
+        (wasm.api/process-objects (into [] (keep #(get projected %)) ids) projected)
         (wasm.api/request-render "compare-projection")
         (fn []
           (when (wasm.api/initialized?)
-            (wasm.api/process-objects (into [] (keep #(get objects %)) ids))
+            (wasm.api/process-objects (into [] (keep #(get objects %)) ids) objects)
             (wasm.api/request-render "compare-projection")))))))
 
 (mf/defc compare-overlays*

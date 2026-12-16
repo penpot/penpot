@@ -250,6 +250,7 @@ consigue
 contactarnos
 contener
 contiene
+contienen
 contexto
 contraer
 convertirla
@@ -262,6 +263,7 @@ deseleccionar
 desuscripción
 durante
 editarla
+editarlos
 editores
 eje
 eliminarla

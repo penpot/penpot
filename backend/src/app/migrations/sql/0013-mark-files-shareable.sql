@@ -5,5 +5,4 @@ UPDATE file
    SET is_shared = true
  WHERE project_id IN (SELECT id
                         FROM project
-                       WHERE team_id = uuid_nil());
-
+                       WHERE team_id = '00000000-0000-0000-0000-000000000000'::uuid);

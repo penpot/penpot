@@ -388,6 +388,12 @@ msgstr "Create new team"
 msgid "dashboard.create-team-in-organization"
 msgstr "Create new team in %s"
 
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't create "
+"teams in it."
+
 #: src/app/main/ui/workspace/main_menu.cljs:712
 msgid "dashboard.create-version-menu"
 msgstr "Pin this version"
@@ -761,6 +767,34 @@ msgid_plural "dashboard.import.importing.title"
 msgstr[0] "Importing 1 file"
 msgstr[1] "Importing %s files"
 
+#: src/app/main/data/imports.cljs:78
+msgid "dashboard.import.limit-admin"
+msgstr "Your Penpot administrator can raise this limit."
+
+#: src/app/main/data/imports.cljs:57
+msgid "dashboard.import.limit-binary-entry"
+msgstr "An image in this file is larger than the import limit of %s. Replace it with a smaller version in the original file, then export and import the file again."
+
+#: src/app/main/data/imports.cljs:62
+msgid "dashboard.import.limit-entries"
+msgstr "This file has more layers and assets than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "This file is larger than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
+#: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
+msgid "dashboard.import.limit-size"
+msgstr "This file is larger than an import limit."
+
+#: src/app/main/data/imports.cljs:47
+msgid "dashboard.import.limit-text-entry"
+msgstr "Part of this file (a layer, a component or the design tokens) is larger than the import limit of %s. Simplify it in the original file, then export and import the file again."
+
+#: src/app/main/data/imports.cljs:52
+msgid "dashboard.import.limit-text-total"
+msgstr "This file and the libraries exported with it hold more design data than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
 #: src/app/main/ui/dashboard/import.cljs:815
 msgid "dashboard.import.next-file"
 msgstr "Next file"
@@ -1075,6 +1109,12 @@ msgstr "You are now a viewer on this team."
 msgid "dashboard.personal-projects"
 msgstr "Personal Projects"
 
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. You can view and comment on these files, but you "
+"can't edit them."
+
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
 msgstr "Pin"
@@ -1212,6 +1252,12 @@ msgstr "Select an organization"
 #: src/app/main/data/nitrate.cljs:526, src/app/main/data/nitrate.cljs:546, src/app/main/ui/dashboard/team_form.cljs:161
 msgid "dashboard.select-organization-modal.title"
 msgstr "Add team to an organization"
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't bring teams "
+"into it."
 
 #: src/app/main/ui/settings/options.cljs:69
 msgid "dashboard.select-ui-language"
@@ -1628,6 +1674,10 @@ msgstr ""
 "Clipboard API is unavailable. Serve Penpot over HTTPS to enable clipboard "
 "access"
 
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "Could not copy to the clipboard"
+
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
 msgstr "Your browser cannot do this operation"
@@ -1827,6 +1877,14 @@ msgstr "The profile you inviting has emails muted (spam reports or high bounces)
 msgid "errors.migration-in-progress"
 msgstr "Migration in progress"
 
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr "Check your internet connection and any browser extension, proxy or antivirus that may block scripts, then reload the page."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "Part of Penpot could not be downloaded"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Only the version creator can lock it"
@@ -1872,6 +1930,12 @@ msgid "errors.profile-props-too-large"
 msgstr ""
 "Your profile settings are too large to save. Remove some plugins and try "
 "again."
+
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"The change was not applied because it would leave the file in an invalid "
+"state."
 
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
@@ -2286,6 +2350,10 @@ msgstr "Idea"
 #: src/app/main/ui/settings/feedback.cljs:115
 msgid "feedback.type.issue"
 msgstr "Issue"
+
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "Select a type"
 
 #: src/app/main/ui/exports/files.cljs:392
 msgid "files-download-modal.unsaved-changes"
@@ -2859,6 +2927,10 @@ msgstr "The token will expire on %s"
 msgid "integrations.token.will-not-expire"
 msgstr "The token has no expiration date"
 
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "The operation may have started and could continue in the background."
+
 #: src/app/main/ui/exports/files.cljs:223
 msgid "jobs.export-cancelled"
 msgstr "Export cancelled"
@@ -3293,6 +3365,10 @@ msgstr "Something bad happened."
 #: src/app/main/ui/static.cljs:429
 msgid "labels.internal-error.desc-message-second"
 msgstr "You can retry the operation or contact support to report the error."
+
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "Go to team page"
 
 #: src/app/main/ui/static.cljs:425
 msgid "labels.internal-error.main-message"
@@ -5583,6 +5659,10 @@ msgstr "Paste properties"
 msgid "shortcuts.paste-replace"
 msgstr "Paste and replace"
 
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "Paste without formatting"
+
 #: src/app/main/ui/settings/shortcuts.cljs:343, src/app/main/ui/settings/shortcuts.cljs:574
 msgid "shortcuts.personalized"
 msgstr "Custom"
@@ -6496,6 +6576,10 @@ msgstr "Follow our "
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL troubleshooting guide"
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "The canvas renderer couldn't start. Reload the page to try again."
 
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
@@ -7717,6 +7801,10 @@ msgstr ""
 msgid "workspace.clipboard.copying"
 msgstr "Copying image…"
 
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "ID copied to the clipboard"
+
 #: src/app/main/data/workspace/clipboard.cljs:1264
 msgid "workspace.clipboard.image-copied"
 msgstr "Image copied to the clipboard"
@@ -8524,6 +8612,10 @@ msgstr "Component"
 msgid "workspace.options.component.annotation"
 msgstr "Annotation"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:908
+msgid "workspace.options.component.broken"
+msgstr "Main component not found. This copy won’t receive updates."
+
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1048
 msgid "workspace.options.component.copy"
 msgstr "Copy"
@@ -8547,10 +8639,6 @@ msgstr "Swap component"
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:826
 msgid "workspace.options.component.swap.empty"
 msgstr "There are no assets in this library yet"
-
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
-msgid "workspace.options.component.unlinked"
-msgstr "Unlinked"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:588
 msgid "workspace.options.component.variant.duplicated.copy.locate"
@@ -10329,6 +10417,10 @@ msgstr "Paste"
 msgid "workspace.shape.menu.paste-props"
 msgstr "Paste properties"
 
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "Paste without formatting"
+
 #: src/app/main/ui/workspace/context_menu.cljs:532
 msgid "workspace.shape.menu.path"
 msgstr "Path"
@@ -11268,6 +11360,10 @@ msgid "workspace.undo.entry.show-details"
 msgstr "Show details"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:132
+msgid "workspace.undo.entry.single.bool"
+msgstr "boolean"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:132
 msgid "workspace.undo.entry.single.circle"
 msgstr "circle"
 
@@ -11318,6 +11414,10 @@ msgstr "rectangle"
 #: src/app/main/ui/workspace/sidebar/history.cljs:144
 msgid "workspace.undo.entry.single.shape"
 msgstr "shape"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:146
+msgid "workspace.undo.entry.single.svg-raw"
+msgstr "SVG"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:145
 msgid "workspace.undo.entry.single.text"

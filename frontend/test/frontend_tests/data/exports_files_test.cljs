@@ -76,6 +76,17 @@
                (or (:uri result) (:error result))))
         results))
 
+(t/deftest ^:async stopped-export-does-not-create-a-job
+  (let [commands (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [command _] (swap! commands conj command) (rx/empty)))}
+       (await (hva/observe (fexp/export-files :files [(file "Stopped")]
+                                              :type :detach-libraries
+                                              :can-start (constantly false))
+                           {:on-next (constantly nil)}))
+       (t/is (empty? @commands))))))
+
 (t/deftest ^:async a-file-is-exported-as-its-own-job
   (let [ws-stream (rx/subject)
         calls     (atom [])
@@ -291,6 +302,26 @@
            (await done)
            (t/is (= {:file-id (:id target) :cancelled true} (last @seen)))
            (t/is (not-any? :uri @seen))))))))
+
+(t/deftest ^:async creation-failure-is-distinguished-from-a-job-failure
+  (let [target (file "Lost response")
+        create (rx/subject)
+        seen   (atom [])
+        phases (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state (atom {})
+        rp/cmd! (mock/stub (fn [_ _] (->> create (rx/observe-on :async))))}
+       (let [done (hva/observe (fexp/export-files :files [target]
+                                                  :type :detach-libraries
+                                                  :on-create-start #(swap! phases conj [:start %])
+                                                  :on-create-error (fn [file-id _] (swap! phases conj [:error file-id])))
+                               {:on-next #(swap! seen conj %)})]
+         (t/is (= [[:start (:id target)]] @phases))
+         (rx/error! create (ex-info "Response lost" {}))
+         (await done)
+         (t/is (= [[:start (:id target)] [:error (:id target)]] @phases))
+         (t/is (:error (last @seen))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; DOWNLOAD DIALOG

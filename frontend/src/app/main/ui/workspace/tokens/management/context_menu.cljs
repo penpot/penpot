@@ -12,6 +12,7 @@
    [app.common.files.tokens :as cfo]
    [app.common.types.shape.layout :as ctsl]
    [app.common.types.token :as ctt]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.tokens.application :as dwta]
@@ -24,7 +25,6 @@
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.workspace.sidebar.options.menus.stroke :as stroke]
-   [app.util.clipboard :as clipboard]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [app.util.timers :as timers]
@@ -408,7 +408,7 @@
         can-edit-tokens?
         (mf/use-ctx ctx/can-edit-tokens?)
 
-        on-copy-name #(clipboard/to-clipboard (:name token))
+        on-copy-name #(dclp/copy-text (:name token))
         on-duplicate-token #(st/emit! (dwtl/duplicate-token (:id token)))]
     (concat
      []

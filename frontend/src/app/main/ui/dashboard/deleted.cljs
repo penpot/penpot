@@ -13,12 +13,14 @@
    [app.main.data.dashboard :as dd]
    [app.main.data.modal :as modal]
    [app.main.data.nitrate :as dnt]
+   [app.main.data.team :as dtm]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.context-menu-a11y :refer [context-menu*]]
    [app.main.ui.components.mcp-menu :refer [dashboard-mcp-menu*]]
    [app.main.ui.dashboard.grid :refer [grid*]]
    [app.main.ui.dashboard.layout-toggle :as lt :refer [layout-toggle*]]
+   [app.main.ui.dashboard.organization-viewer-banner :refer [organization-viewer-banner*]]
    [app.main.ui.dashboard.subscription :refer [get-subscription-type]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
@@ -73,7 +75,7 @@
 
 (mf/defc project-context-menu*
   {::mf/private true}
-  [{:keys [project  show on-close top left]}]
+  [{:keys [project can-recover can-delete show on-close top left]}]
   (let [top  (d/nilv top 0)
         left (d/nilv left 0)
 
@@ -88,13 +90,17 @@
          (partial on-delete-project project))
 
         options
-        (mf/with-memo [on-restore-project on-delete-project]
-          [{:name   (tr "dashboard.restore-project-button")
-            :id     "project-restore"
-            :handler on-restore-project}
-           {:name   (tr "dashboard.delete-project-button")
-            :id     "project-delete"
-            :handler on-delete-project}])]
+        (mf/with-memo [on-restore-project on-delete-project can-recover can-delete]
+          (cond-> []
+            can-recover
+            (conj {:name   (tr "dashboard.restore-project-button")
+                   :id     "project-restore"
+                   :handler on-restore-project})
+
+            can-delete
+            (conj {:name   (tr "dashboard.delete-project-button")
+                   :id     "project-delete"
+                   :handler on-delete-project})))]
 
     [:> context-menu* {:on-close on-close
                        :show show
@@ -106,7 +112,7 @@
 
 (mf/defc deleted-project-item*
   {::mf/private true}
-  [{:keys [project files layout]}]
+  [{:keys [project files layout can-recover can-delete]}]
   (let [project-files  (filterv #(= (:project-id %) (:id project)) files)
 
         empty?         (empty? project-files)
@@ -173,6 +179,8 @@
           (when (:menu-open @local)
             [:> project-context-menu*
              {:project project
+              :can-recover can-recover
+              :can-delete can-delete
               :show (:menu-open @local)
               :left (+ 24 (:x (:menu-pos @local)))
               :top (:y (:menu-pos @local))
@@ -248,6 +256,17 @@
         team-id
         (get team :id)
 
+        ;; A Viewer in an organization can empty the trash of their
+        ;; Personal Projects, but can't restore anything there
+        permissions
+        (get team :permissions)
+
+        can-recover
+        (true? (:can-edit permissions))
+
+        can-delete
+        (dtm/can-delete-content? permissions)
+
         ;; Calculate deletion days based on team subscription
         deletion-days
         (let [profile           (mf/deref refs/profile)
@@ -263,12 +282,13 @@
 
         on-delete-all
         (mf/use-fn
-         (mf/deps team-id deleted-map)
+         (mf/deps team-id deleted-map projects)
          (fn []
            (when-let [ids (not-empty (into #{} (map key) deleted-map))]
              (let [on-accept #(st/emit! (dd/delete-files-immediately
                                          {:team-id team-id
-                                          :ids ids}))]
+                                          :ids ids
+                                          :project-ids (into #{} (map :id) projects)}))]
                (st/emit! (modal/show {:type :confirm
                                       :title (tr "dashboard.delete-forever-confirmation.title")
                                       :message (tr "dashboard.delete-all-forever-confirmation.description" (count ids))
@@ -303,6 +323,8 @@
       [:*
        [:div {:class (stl/css :no-bg)}
 
+        [:> organization-viewer-banner* {:team team}]
+
         [:> menu* {:team-id team-id
                    :section :dashboard-deleted}]
 
@@ -314,18 +336,22 @@
              [:span {:class (stl/css :info-text-highlight)}
               (tr "dashboard.trash-info-text-part2" deletion-days)]
              (tr "dashboard.trash-info-text-part3")
-             [:br]
-             (tr "dashboard.trash-info-text-part4")]
+             (when can-recover
+               [:*
+                [:br]
+                (tr "dashboard.trash-info-text-part4")])]
             [:div {:class (stl/css :deleted-options)}
-             [:> button* {:variant "ghost"
-                          :type "button"
-                          :on-click on-restore-all}
-              (tr "dashboard.restore-all-deleted-button")]
-             [:> button* {:variant "destructive"
-                          :type "button"
-                          :icon "delete"
-                          :on-click on-delete-all}
-              (tr "dashboard.clear-trash-button")]]]
+             (when can-recover
+               [:> button* {:variant "ghost"
+                            :type "button"
+                            :on-click on-restore-all}
+                (tr "dashboard.restore-all-deleted-button")])
+             (when can-delete
+               [:> button* {:variant "destructive"
+                            :type "button"
+                            :icon "delete"
+                            :on-click on-delete-all}
+                (tr "dashboard.clear-trash-button")])]]
 
            (for [{:keys [id] :as project} projects]
              (let [files (when deleted-map
@@ -334,6 +360,8 @@
                                 (sort-by :modified-at #(compare %2 %1))))]
                [:> deleted-project-item* {:project project
                                           :files files
+                                          :can-recover can-recover
+                                          :can-delete can-delete
                                           :layout layout
                                           :key id}]))]
 

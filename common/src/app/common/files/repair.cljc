@@ -14,11 +14,13 @@
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.logging :as log]
+   [app.common.logic.variant-properties :as clvp]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.page :as ctp]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.variant :as ctv]
@@ -40,6 +42,16 @@
       (pcb/with-container {:id (:id component) :type :component})
       (pcb/with-objects objects)
       (pcb/update-shapes ids update-fn {:ignore-touched true})))
+
+(defmethod repair-error :root-not-found
+  [_ {:keys [page-id]} file-data _]
+  ;; Add a new root that lists every top-level shape of the page
+  (log/debug :hint "repairing page :root-not-found" :page-id page-id)
+  (let [objects (dm/get-in file-data [:pages-index page-id :objects])
+        root    (ctp/make-root-shape objects)]
+    (-> (pcb/empty-changes nil page-id)
+        (pcb/with-file-data file-data)
+        (pcb/add-object root {:ignore-touched true}))))
 
 (defmethod repair-error :invalid-geometry
   [_ {:keys [shape page-id] :as error} file-data _]
@@ -948,7 +960,7 @@
     (-> (pcb/empty-changes nil page-id)
         (pcb/with-file-data file-data)
         (pcb/with-library-data file-data)
-        (cfv/generate-detach-variant main new-name))))
+        (clvp/generate-detach-variant main new-name))))
 
 (defmethod repair-error :variant-not-main
   [_ {:keys [shape page-id]} file-data _]

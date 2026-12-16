@@ -208,6 +208,39 @@
     (t/is (false? (get-in state [:teams current-team-id :permissions :can-edit])))
     (t/is (true? (get-in state [:teams other-team-id :permissions :can-edit])))))
 
+(def ^:private read-only-owner
+  {:is-owner true :is-admin false :can-edit false})
+
+(t/deftest change-team-permissions-of-the-current-team-sets-the-exact-flags
+  (let [current-team-id (uuid/next)
+        other-team-id   (uuid/next)
+        editor          (get ctt/permissions-for-role :editor)
+        state           (ptk/update (dcm/change-team-permissions {:team-id current-team-id
+                                                                  :permissions read-only-owner})
+                                    (role-state current-team-id other-team-id))]
+    ;; Unlike a viewer role change, the owner flag stays
+    (t/is (= read-only-owner (select-keys (:permissions state) (keys read-only-owner))))
+    (t/is (= read-only-owner (select-keys (get-in state [:team :permissions]) (keys read-only-owner))))
+    (t/is (= read-only-owner (select-keys (get-in state [:teams current-team-id :permissions])
+                                          (keys read-only-owner))))
+    (t/is (= editor (get-in state [:teams other-team-id :permissions])))))
+
+(t/deftest change-team-permissions-of-another-team-keeps-the-session-permissions
+  (let [current-team-id (uuid/next)
+        other-team-id   (uuid/next)
+        editor          (get ctt/permissions-for-role :editor)
+        owner           (get ctt/permissions-for-role :owner)
+        state           (-> (role-state current-team-id other-team-id)
+                            (assoc-in [:teams other-team-id :permissions] read-only-owner)
+                            (as-> state
+                                  (ptk/update (dcm/change-team-permissions {:team-id other-team-id
+                                                                            :permissions owner})
+                                              state)))]
+    (t/is (= editor (:permissions state)))
+    (t/is (= editor (get-in state [:team :permissions])))
+    (t/is (true? (get-in state [:teams other-team-id :permissions :can-edit])))
+    (t/is (true? (get-in state [:teams other-team-id :permissions :is-owner])))))
+
 ;; --- Progress notification
 
 (def ^:private progress-hints

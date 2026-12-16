@@ -234,3 +234,52 @@
 (t/deftest ^:async select-prev-frame-stays-on-the-first-frame
   (t/is (empty? (await (watch-events dv/select-prev-frame
                                      (base-state {:frames [{} {} {}] :index 0}))))))
+
+(defn- route-with-page-id
+  "A share-link route whose `page-id` query value is `raw-page-id`."
+  [raw-page-id]
+  (let [query {:file-id (str (uuid/custom 2 2))
+               :share-id (str (uuid/custom 4 1))
+               :page-id raw-page-id
+               :frame-id (str (uuid/custom 5 1))
+               :index "0"}]
+    {:route {:params {:query query} :query-params query}}))
+
+(t/deftest ^:async bundle-fetched-with-decoded-section-recovers-the-route
+  ;; Some tools decode `&section=` in a shared link as the HTML entity
+  ;; `&sect;`, so the section arrives inside the page-id value.
+  (let [page   (uuid/custom 3 2)
+        bundle (minimal-bundle [(uuid/custom 3 1) page])]
+    (doseq [section ["interactions" "inspect" "comments"]]
+      (t/testing (str "section " section)
+        (let [events (await (watch-events (dv/bundle-fetched bundle)
+                                          (route-with-page-id
+                                           (str page "§ion=" section))))
+              {:keys [id params options]} (some-> (first events) deref)]
+          (t/is (= 1 (count events)))
+          (t/is (= :viewer id))
+          (t/is (= page (:page-id params)))
+          (t/is (= section (:section params)))
+          (t/is (= (str (uuid/custom 5 1)) (:frame-id params)))
+          (t/is (= "0" (:index params)))
+          (t/is (true? (::rt/replace options)))))))
+
+  (t/testing "an unknown section is not restored"
+    (let [page   (uuid/custom 3 2)
+          events (await (watch-events (dv/bundle-fetched
+                                       (minimal-bundle [(uuid/custom 3 1) page]))
+                                      (route-with-page-id (str page "§ion=bogus"))))
+          {:keys [params]} (some-> (first events) deref)]
+      (t/is (= 1 (count events)))
+      (t/is (= page (:page-id params)))
+      (t/is (not (contains? params :section)))))
+
+  (t/testing "an unrecoverable value names the first page"
+    (let [first-page (uuid/custom 3 1)
+          events     (await (watch-events (dv/bundle-fetched
+                                           (minimal-bundle [first-page (uuid/custom 3 2)]))
+                                          (route-with-page-id "not-a-uuid")))
+          {:keys [params options]} (some-> (first events) deref)]
+      (t/is (= 1 (count events)))
+      (t/is (= first-page (:page-id params)))
+      (t/is (true? (::rt/replace options))))))

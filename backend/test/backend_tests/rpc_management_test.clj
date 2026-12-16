@@ -69,7 +69,7 @@
 (t/deftest upload-tempfile-rejects-html-content-type
   ;; N2-13: upload-tempfile must reject non-allowed content types
   (let [profile (th/create-profile* 1 {:is-active true})
-        path    (fs/create-tempfile :dir "/tmp/penpot" :prefix "test-upload-tempfile-")
+        path    (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "test-upload-tempfile-")
         _       (io/write* path "<script>alert(1)</script>")
         params  {::th/type :upload-tempfile
                  ::rpc/profile-id (:id profile)

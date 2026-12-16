@@ -10,15 +10,20 @@
    [app.common.geom.point :as gpt]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.schema :as sm]
+   [app.common.uuid :as uuid]
    [benches.render-wasm.builder :as builder]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.runtime.camera :as camera]
    [benches.render-wasm.runtime.commands :as cmd :refer [defcommand]]
+   [benches.render-wasm.runtime.memory :as memory]
    [benches.render-wasm.runtime.modifiers :as modifiers]
    [benches.render-wasm.runtime.render :as render]
-   [cljs.test :as t]))
+   [benches.render-wasm.runtime.text :as text]
+   [benches.render-wasm.snapshot :as snapshot]
+   [cljs.test :as t]
+   [performance-tests.render-wasm.test-helpers :as helpers]))
 
 (defcommand move
   "Adds the supplied offsets to the command context's view."
@@ -81,6 +86,27 @@
            :set-view (fn [_])
            :set-view-start (fn [])
            :set-view-end #(vswap! clock + 3)}})
+
+(t/deftest ^:async text-layout-measures-only-the-starred-call
+  (let [clock (volatile! 0)
+        calls (volatile! [])
+        scene (builder/scene {:seed 1}
+                             (builder/text :a {:x 20 :y 20 :width 60 :height 40})
+                             (builder/text :b {:x 20 :y 60 :width 60 :height 40}))
+        a     (snapshot/ref-id scene :a)
+        b     (snapshot/ref-id scene :b)
+        rtx   (-> (context clock)
+                  (assoc :scene scene)
+                  (assoc-in [:hooks :layout-text-for]
+                            (fn [id] (vswap! calls conj id) (vswap! clock + 4))))
+        run   (fn [rtx] (-> rtx (text/layout [a]) (text/layout* [a b])))
+        {:keys [outcome events]} (await (cmd/execute rtx run))]
+    (t/is (= :completed outcome))
+    (t/is (= [a a b] @calls))
+    (t/is (= [{:command ::text/layout :metrics {:command/elapsed [8]}}] events))
+    (doseq [ids [[] [(random-uuid)] [uuid/zero]]]
+      (let [result (await (cmd/execute rtx #(text/layout* % ids)))]
+        (t/is (= :failed (:outcome result)))))))
 
 (t/deftest ^:async measurement-uses-core-time
   (let [clock (volatile! 0)
@@ -616,6 +642,48 @@
     (t/is (= 2 @frames))
     (t/is (empty? (:events result)))))
 
+(defn- board-context
+  []
+  (let [scene (builder/scene {:seed 1}
+                             (builder/frame :board {:x 10 :y 20 :width 100 :height 80}
+                                            (builder/group :group {}
+                                                           (builder/rect :tile {:x 15 :y 30 :width 10 :height 8})
+                                                           (builder/rect {:x 35 :y 40 :width 10 :height 8})))
+                             (builder/rect :sibling {:x 150 :y 20 :width 10 :height 8}))]
+    (-> (context (volatile! 0))
+        (assoc :scene scene)
+        (update :hooks assoc
+                :apply-modifier-preview (fn [_])
+                :set-base-geometry (fn [_])))))
+
+(t/deftest ^:async translations-move-the-board-and-its-descendants-from-the-last-commit
+  (let [rtx     (board-context)
+        refs    (get-in rtx [:scene :refs])
+        board   (:board refs)
+        result  (await (cmd/execute rtx #(-> %
+                                             (modifiers/translate* board 2 12 6)
+                                             modifiers/commit
+                                             (modifiers/translate board 3 -3 9)
+                                             modifiers/commit)))
+        metrics (get-in result [:events 0 :metrics])
+        objects (get-in result [:context :scene :objects])
+        sibling (:sibling refs)]
+    (t/is (= :completed (:outcome result)))
+    (t/is (= 2 (count (:modifier/apply-preview-elapsed metrics))))
+    (t/is (= 2 (count (:renderer/call-elapsed metrics))))
+    (t/is (= [19 35 100 80] (helpers/selrect (get objects board))))
+    (t/is (= [24 45 30 18] (helpers/selrect (get objects (:group refs)))))
+    (t/is (= [24 45 10 8] (helpers/selrect (get objects (:tile refs)))))
+    (t/is (= (get-in rtx [:scene :objects sibling]) (get objects sibling)))))
+
+(t/deftest ^:async translation-rejects-pixel-snapping
+  (let [rtx    (board-context)
+        board  (get-in rtx [:scene :refs :board])
+        result (await (cmd/execute rtx #(-> %
+                                            (modifiers/set-snap true)
+                                            (modifiers/translate* board 2 12 6))))]
+    (t/is (= ::cmd/invalid-arguments (:type (ex-data (:error result)))))))
+
 (t/deftest ^:async resize-commits-scaling-about-the-anchor
   (let [draws  (volatile! [])
         scene  (builder/scene {:seed 1}
@@ -757,6 +825,19 @@
     (t/is (= ::cmd/ownership-lost (:type (ex-data (:error result)))))
     (t/is (= [] (:events result)))
     (t/is (= ::cmd/missing-execution (:type (ex-data cause))))))
+
+(t/deftest ^:async memory-sampling-rejects-a-context-after-its-phase
+  (try
+    (let [sampled (volatile! [])
+          result  (await (cmd/execute (context (volatile! 0))
+                                      #(memory/sample % :in-phase)
+                                      #(vswap! sampled conj %)))
+          cause   (await (.then (memory/sample (:context result) :late) (constantly nil) identity))]
+      (t/is (= :completed (:outcome result)))
+      (t/is (= ::cmd/inactive-execution (:type (ex-data cause))))
+      (t/is (= [:in-phase] @sampled)))
+    (catch :default cause
+      (t/do-report {:type :error :message "Could not exercise the memory sampler" :actual cause}))))
 
 (t/deftest ^:async completed-context-starts-a-new-execution
   (let [first-result (await (cmd/execute (context (volatile! 0))

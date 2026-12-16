@@ -9,6 +9,7 @@
   (:require
    [app.common.schema :as sm]
    [benches.render-wasm.errors :as errors]
+   [benches.render-wasm.memory :as memory]
    [benches.render-wasm.result :as result]))
 
 (def ^:private schema:response
@@ -40,6 +41,15 @@
         out)
       out)))
 
+(defn partial-memory-samples
+  "Returns the valid prefix of delivered memory samples for the allowed phases."
+  [samples phases]
+  (let [allowed (set phases)]
+    (into []
+          (take-while #(and (contains? allowed (:phase %))
+                            (sm/validate memory/schema:sample %)))
+          (when (sequential? samples) samples))))
+
 (defn check-response
   "Returns checked bridge evidence or an invalid-output failure.
 
@@ -58,12 +68,14 @@
     (if (= "stale" (:status response))
       (assoc response :phase (name phase) :message "browser context was superseded")
       response)
-    (assoc (errors/fail-data
-            (errors/evidence :invalid-output
-                             (ex-info "invalid bridge response"
-                                      {:type ::invalid-response :partial {:response response}})))
-           :phases (partial-phases (:phases response) preparation-id
-                                   (if (= :preparation phase) [:preparation] [:main :reset])))))
+    (let [order   (if (= :preparation phase) [:preparation] [:main :reset])
+          samples (partial-memory-samples (:memory-samples response) order)]
+      (cond-> (assoc (errors/fail-data
+                      (errors/evidence :invalid-output
+                                       (ex-info "invalid bridge response"
+                                                {:type ::invalid-response :partial {:response response}})))
+                     :phases (partial-phases (:phases response) preparation-id order))
+        (seq samples) (assoc :memory-samples samples)))))
 
 (defn attempt
   "Returns an attempt with raw phase histories and available failure evidence.
@@ -72,7 +84,8 @@
     case-id: saved case identifier.
     preparation-id: preparation identifier, or nil for an early failure.
     warmup?: whether this execution occupies a warmup slot.
-    evidence: browser response with status, phases and optional failure details.
+    evidence: browser response with status, phases and optional memory and
+      failure details.
 
   Returns:
     An attempt ready for chronological recording."
@@ -82,4 +95,5 @@
            :phases (or (:phases evidence) [])}
     (not= "ok" (:status evidence))
     (assoc :failure (dissoc (errors/project-diagnostic evidence) :partial))
-    (:partial evidence) (assoc :partial (:partial evidence))))
+    (:partial evidence) (assoc :partial (:partial evidence))
+    (:memory-samples evidence) (assoc :memory-samples (:memory-samples evidence))))

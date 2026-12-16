@@ -13,6 +13,7 @@
    [app.common.uuid :as uuid]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.worker :as mw]
    [app.plugins.file :as file]
    [app.plugins.register :as r]
    [beicon.v2.core :as rx]
@@ -199,3 +200,15 @@
                     (assoc :library-of (:id file))
                     (assoc-in [:data :components] {}))]
     (t/is (contains? (set (await (validation-codes file [linked]))) "component-not-found"))))
+
+(t/deftest ^:async file-export-rejects-when-the-worker-ends-without-a-result
+  ;; A worker error reply ends the export stream with no message.
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        outcome (await
+                 (mock/with-mocks*
+                   {st/state     store
+                    mw/ask-many! (mock/stub (fn [_] (rx/empty)))}
+                   (-> (.export (file/file-proxy plugin-id (:id file)) "penpot" "all")
+                       (.then (constantly :resolved) (constantly :rejected)))))]
+    (t/is (= :rejected outcome))))

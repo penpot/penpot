@@ -50,12 +50,15 @@
     "plugins/runtime"
     "tokens/numeric-input"
     "design-tokens/v1"
-    "text-editor/v2-html-paste"
-    "text-editor/v2"
+    "text-editor/v2-html-paste" ; legacy
+    "text-editor/v2" ; legacy
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
-    "variants/v1"})
+    "variants/v1"
+    ;; Enabled by a flag on newer versions. Known here so files that a
+    ;; newer version has opened keep opening on a shared database.
+    "token-values/v1"})
 
 ;; A set of features enabled by default
 (def default-features
@@ -76,8 +79,8 @@
 (def frontend-only-features
   #{"styles/v2"
     "plugins/runtime"
-    "text-editor/v2-html-paste"
-    "text-editor/v2"
+    "text-editor/v2-html-paste" ; legacy
+    "text-editor/v2" ; legacy
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "tokens/numeric-input"
@@ -105,7 +108,8 @@
         "fdata/shape-data-type"
         "fdata/path-data"
         "tokens/numeric-input"
-        "variants/v1"}
+        "variants/v1"
+        "token-values/v1"}
       (into frontend-only-features)
       (into backend-only-features)))
 
@@ -127,8 +131,6 @@
     :feature-fdata-pointer-map "fdata/pointer-map"
     :feature-plugins "plugins/runtime"
     :feature-design-tokens "design-tokens/v1"
-    :feature-text-editor-v2 "text-editor/v2"
-    :feature-text-editor-v2-html-paste "text-editor/v2-html-paste"
     :feature-text-editor-wasm "text-editor-wasm/v1"
     :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"

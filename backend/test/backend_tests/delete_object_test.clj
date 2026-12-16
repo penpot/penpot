@@ -56,17 +56,17 @@
             (t/is (= "team" (name (:object props))))
             (t/is (= (:id team) (:id props)))
             (t/is (= deleted-at (:deleted-at props)))
-            ;; The shape is the contract: only the team ids go flat, the
-            ;; rest stays under `:cascade`.
-            (t/is (= #{:object :id :deleted-at :team-ids :cascade}
+            ;; Flat team ids identify related teams; affected objects
+            ;; live under `:objects`.
+            (t/is (= #{:object :id :deleted-at :team-ids :objects}
                      (set (keys props))))
             ;; Flat team ids for team-keyed consumers, next to the
             ;; per-entity cascade breakdown.
             (t/is (= #{(:id team)} (set (:team-ids props))))
-            (t/is (= #{(:id team)} (set (get-in props [:cascade :team-ids]))))
+            (t/is (= #{(:id team)} (set (get-in props [:objects :team-ids]))))
             (t/is (= #{(:default-project-id team) (:id project)}
-                     (set (get-in props [:cascade :project-ids]))))
-            (t/is (= #{(:id file)} (set (get-in props [:cascade :file-ids]))))))))))
+                     (set (get-in props [:objects :project-ids]))))
+            (t/is (= #{(:id file)} (set (get-in props [:objects :file-ids]))))))))))
 
 (t/deftest delete-object-file-cascade-emits-event
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
@@ -87,9 +87,9 @@
           (let [props (:props (first events))]
             (t/is (= "file" (name (:object props))))
             (t/is (= (:id file) (:id props)))
-            (t/is (= [] (get-in props [:cascade :team-ids])))
-            (t/is (= [] (get-in props [:cascade :project-ids])))
-            (t/is (= [(:id file)] (get-in props [:cascade :file-ids])))
+            (t/is (= [] (get-in props [:objects :team-ids])))
+            (t/is (= [] (get-in props [:objects :project-ids])))
+            (t/is (= [(:id file)] (get-in props [:objects :file-ids])))
             (t/is (= #{(:id team)} (set (:team-ids props))))))))))
 
 (t/deftest delete-object-missing-row-emits-nothing

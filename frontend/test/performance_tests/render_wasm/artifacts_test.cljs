@@ -15,6 +15,7 @@
    [benches.render-wasm.identity :as identity]
    [benches.render-wasm.node.catalog.loader :as catalog]
    [benches.render-wasm.node.storage.artifacts :as artifacts]
+   [benches.render-wasm.node.storage.font-files :as font-files]
    [cljs.test :as t :include-macros true]))
 
 (def ^:private temporary-root (atom nil))
@@ -34,6 +35,35 @@
   [file content]
   (fs/mkdirSync (path/dirname file) #js {:recursive true})
   (fs/writeFileSync file content "utf8"))
+
+(t/deftest resolves-and-copies-only-the-declared-font-files
+  (let [root    @temporary-root
+        built   (path/join root "resources" "fonts")
+        first   (path/join root "first")
+        second  (path/join root "second")
+        cases   [{:params {:font-fixtures [{:file "WorkSans-Regular.ttf"} {:file "Extra.ttf"}]}}
+                 {:params {:font-fixtures [{:file "Extra.ttf"}]}}]
+        build   (create-build)
+        fontdir (path/join (:dir build) "fonts")]
+    (write-file (path/join built "WorkSans-Regular.ttf") "built-in")
+    (write-file (path/join built "Extra.TTF") "different filename")
+    (write-file (path/join first "WorkSans-Regular.ttf") "shadow")
+    (write-file (path/join first "Extra.ttf") "first directory")
+    (write-file (path/join second "Extra.ttf") "second directory")
+    (let [assets (font-files/get-assets root [first second] cases)]
+      (font-files/write-assets (:dir build) assets (constantly nil))
+      (t/is (= {"WorkSans-Regular.ttf" "5c73a5c73dc13ecfc980360fd350c74b6f118d464b142e6f5fe69d79ea34ae49"
+                "Extra.ttf" "b9840b0b0113526f8d5a8efe5589e429d7924b394215ec83fdd001adf900b5e1"}
+               (:font-digests (font-files/get-provenance assets))))
+      (t/is (= #{"WorkSans-Regular.ttf" "Extra.ttf"} (set (array-seq (fs/readdirSync fontdir)))))
+      (t/is (= "built-in" (fs/readFileSync (path/join fontdir "WorkSans-Regular.ttf") "utf8")))
+      (t/is (= "first directory" (fs/readFileSync (path/join fontdir "Extra.ttf") "utf8"))))
+    (let [cause (try
+                  (font-files/get-assets root [(path/join root "missing")] cases)
+                  (catch :default cause cause))]
+      (t/is (= {:type ::font-files/missing-fixture :path "Extra.ttf"
+                :directories [built (path/join root "missing")]}
+               (ex-data cause))))))
 
 (defn- complete-files
   [build]
@@ -123,6 +153,52 @@
         loaded (artifacts/load-build @temporary-root (:id build))]
     (t/is (= build loaded))
     (t/is (= (path/join (:dir build) "index.html") (:index-path loaded)))))
+
+(t/deftest retained-font-copies-are-validated-and-owned-by-the-build
+  (let [root    @temporary-root
+        source  (path/join root "resources" "fonts" "Sample.ttf")
+        build   (complete-files (create-build))
+        fontdir (path/join (:dir build) "fonts")
+        file    (path/join fontdir "Sample.ttf")
+        extra   (path/join fontdir "Keep.ttf")
+        cases   [{:params {:font-fixtures [{:file "Sample.ttf"}]}}]]
+    (write-file source "retained")
+    (let [assets   (font-files/get-assets root [] cases)
+          manifest (update (:manifest build) :provenance merge (font-files/get-provenance assets))]
+      (font-files/write-assets (:dir build) assets #(artifacts/write-manifest build manifest))
+      (artifacts/write-manifest build (assoc manifest :status :ready)))
+    (fs/unlinkSync source)
+    (let [retained (artifacts/load-build root (:id build))]
+      (t/is (= "retained" (fs/readFileSync (path/join (:dir retained) "fonts" "Sample.ttf") "utf8"))))
+    (write-file file "tampered bytes")
+    (t/is (= ::font-files/digest-mismatch
+             (:type (ex-data (failure #(artifacts/load-build root (:id build)))))))
+    (fs/unlinkSync file)
+    (t/is (= "ENOENT" (.-code (failure #(artifacts/load-build root (:id build))))))
+    (write-file file "retained")
+    (write-file extra "unrelated")
+    (artifacts/remove-builds root [(:id build)])
+    (t/is (= ["Keep.ttf"] (vec (array-seq (fs/readdirSync fontdir)))))))
+
+(t/deftest failed-font-install-preserves-an-existing-font-directory
+  (let [build    (create-build)
+        file     (path/join (:dir build) "fonts" "Sample.ttf")
+        assets   {:fonts {"Sample.ttf" (js/Buffer.from "replacement")}}
+        manifest (update (:manifest build) :provenance merge (font-files/get-provenance assets))
+        publish  #(artifacts/write-manifest build manifest)]
+    (write-file file "unrelated")
+    (t/is (some? (failure #(font-files/write-assets (:dir build) assets publish))))
+    (artifacts/remove-builds @temporary-root [(:id build)])
+    (t/is (= "unrelated" (fs/readFileSync file "utf8")))))
+
+(t/deftest failed-font-install-removes-files-copied-before-the-error
+  (let [build    (create-build)
+        fontdir  (path/join (:dir build) "fonts")
+        too-long (str (apply str (repeat 256 "a")) ".ttf")
+        bytes    (js/Buffer.from "font")
+        assets   {:fonts (array-map "First.ttf" bytes too-long bytes)}]
+    (t/is (some? (failure #(font-files/write-assets (:dir build) assets (constantly nil)))))
+    (t/is (= [] (vec (array-seq (fs/readdirSync fontdir)))))))
 
 (t/deftest complete-building-files-can-be-checked-before-publishing-ready
   (let [build (complete-files (create-build))]

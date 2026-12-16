@@ -10,7 +10,6 @@
    [app.auth.login-lockout :as lol]
    [app.auth.oidc :as oidc]
    [app.common.flags :as flags]
-   [app.common.generic-pool :as gpool]
    [app.common.time :as ct]
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
@@ -18,7 +17,6 @@
    [app.http :as-alias http]
    [app.http.session :as session]
    [app.loggers.audit :as-alias audit]
-   [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.ldap :as ldap-cmd]
@@ -28,9 +26,7 @@
    [clojure.test :as t]
    [datoteka.io :as io]
    [mockery.core :refer [with-mocks]]
-   [yetti.response :as yres])
-  (:import
-   java.lang.AutoCloseable))
+   [yetti.response :as yres]))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -199,12 +195,8 @@
 
 (defn- cleanup-redis
   [profile-id]
-  (let [pool (get-in th/*system* [:app.redis/pool])
-        conn (gpool/get pool)]
-    (try
-      (rds/del @conn (str "penpot.login-lockout." profile-id))
-      (finally
-        (.close ^AutoCloseable conn)))))
+  (with-redefs [app.config/flags (flags/parse flags/default [:enable-account-lockout])]
+    (lol/clear-attempts! th/*system* profile-id)))
 
 (t/deftest login-with-password-locks-after-max-attempts
   (with-redefs [app.config/flags (flags/parse flags/default [:enable-account-lockout :disable-admin-console])]

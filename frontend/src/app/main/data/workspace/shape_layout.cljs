@@ -25,7 +25,6 @@
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
-   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.colors :as cl]
    [app.main.data.workspace.grid-layout.editor :as dwge]
    [app.main.data.workspace.modifiers :as dwm]
@@ -111,18 +110,38 @@
             objects    (dsh/lookup-page-objects state page-id)
             ids        (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
             save-undo? (not (false? save-undo?))
+            ;; A board laid out again because of a pending undo action (a
+            ;; token theme switch changed its padding) moves its children
+            ;; in that action's history entry, whatever was done since
+            undo-group (or undo-group
+                           (when save-undo?
+                             (dch/action-undo-group state (set ids))))
+            wasm?      (features/active-feature? state "render-wasm/v1")
+            worker?    (and wasm? (not= page-id (:current-page-id state)))
 
             update-positions-stream
             (if (d/not-empty? ids)
               (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
-                (if (and (features/active-feature? state "render-wasm/v1")
-                         (= page-id (:current-page-id state)))
+                (cond
+                  (and wasm? (not worker?))
                   (rx/of (dwm/apply-wasm-modifiers modif-tree
                                                    :stack-undo? true
                                                    :save-undo? save-undo?
                                                    :skip-component-sync? skip-component-sync?
                                                    :undo-group undo-group
                                                    :ignore-touched true))
+
+                  worker?
+                  ;; Async worker stream (not `rx/of` + nested event): otherwise
+                  ;; `reflow-tasks` finalize would run before transforms commit.
+                  (dwm/layout-other-page state page-id modif-tree
+                                         :stack-undo? true
+                                         :save-undo? save-undo?
+                                         :skip-component-sync? skip-component-sync?
+                                         :undo-group undo-group
+                                         :ignore-touched true)
+
+                  :else
                   (rx/of (dwm/apply-modifiers {:page-id page-id
                                                :modifiers modif-tree
                                                :stack-undo? true
@@ -134,16 +153,13 @@
 
             ;; The apply events above are dispatched and applied synchronously,
             ;; except while a shape-update buffer is open (token propagation),
-            ;; where the commit lands on `update-shapes-buffer-commit`.
+            ;; where the commit lands on `update-shapes-buffer-commit`. The
+            ;; worker commit is async, so it checks the buffer when it lands.
             drain-stream
             (if (and (::dwsh/update-shapes-buffer state)
-                     (d/not-empty? ids))
-              (->> stream
-                   (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-commit))
-                   (rx/take 1)
-                   (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream))
-                   ;; No events are derived from this
-                   (rx/ignore))
+                     (d/not-empty? ids)
+                     (not worker?))
+              (dwsh/wait-buffer-commit stream)
               (rx/empty))]
 
         (cond->> (rx/concat update-positions-stream drain-stream)
@@ -171,7 +187,14 @@
                        (-> (deref event)
                            (update :ids without-root-board))))
              (rx/filter #(d/not-empty? (:ids %)))
-             (rx/map #(assoc % ::reflow-task (wrf/start! :layout (:ids %))))
+             ;; Other-page updates carry :page-id (e.g. component sync); those
+             ;; open as :layout-worker. Updates without it are current-page
+             ;; :layout. Do not resolve the page from app.main.store here.
+             (rx/map (fn [{:keys [page-id ids] :as payload}]
+                       (let [kind (if (some? page-id)
+                                    :layout-worker
+                                    :layout)]
+                         (assoc payload ::reflow-task (wrf/start! kind ids)))))
              (rx/buffer-time 100)
              (rx/filter #(d/not-empty? %))
              (rx/mapcat
@@ -214,7 +237,8 @@
             layout-initializer (get-layout-initializer type from-frame? calculate-params?)]
 
         (rx/of (dwu/start-undo-transaction undo-id)
-               (dwsh/update-shapes [id] layout-initializer {:with-objects? true})
+               (dwsh/update-shapes [id] layout-initializer {:with-objects? true
+                                                            :extra-context (str "create-layout-from-id: " id)})
                (dwsh/update-shapes (dm/get-prop parent :shapes) #(dissoc % :constraints-h :constraints-v))
                (ptk/data-event :layout/update {:ids [id]})
                (dwu/commit-undo-transaction undo-id))))))

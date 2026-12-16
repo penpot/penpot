@@ -71,7 +71,7 @@ flowchart TB
 | Drawing target | Many GPU surfaces, then composited | One Skia PDF canvas |
 | Final z-order | Surface composite order (`draw_shape_surface_stack_into`) | Order of draw calls |
 | Drop shadows | Rendered at tree level into a separate surface (`render_element_drop_shadows_and_composite`) | Drawn inline per shape/container (`draw_drop_shadows` / `render_container_drop_shadows`) |
-| Images | GPU textures | CPU image copies (`get_cpu_image`) |
+| Images | GPU textures (images over the GPU texture limit are scaled down to it) | CPU image copies (`get_cpu_image`); scaled-down images are decoded from their original bytes |
 | Blur / blurred shadow | GPU filter passes | Rasterised by Skia's PDF backend |
 | Perf machinery | tiles, `fast_mode`, `can_render_directly` | none (one-shot export) |
 

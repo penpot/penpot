@@ -81,7 +81,7 @@
   output)
 
 (defn- scope-context
-  [rtx events diagnostics active]
+  [rtx events diagnostics active sample-memory]
   (check-context rtx)
   (let [previous-check (get-in rtx [:hooks :check])
         previous-owner (.get owners previous-check)
@@ -94,7 +94,8 @@
         scoped         (assoc-in rtx [:hooks :check] check)]
     (.set owners check {:base-check base-check
                         :record #(do (check) (vswap! events conj %))
-                        :diagnose #(when @active (vswap! diagnostics conj %))})
+                        :diagnose #(when @active (vswap! diagnostics conj %))
+                        :sample-memory sample-memory})
     (check)
     scoped))
 
@@ -111,14 +112,15 @@
   context to another execution establishes a new authorization. Repeated calls
   to asynchronous completion callbacks can supply `:diagnostics` while the
   execution is active. Returned contexts must retain this execution's `:check`
-  guard. A changed guard rejects completion."
-  [rtx run]
+  guard. A changed guard rejects completion. The optional sampler records
+  memory evidence for the current phase."
+  [rtx run & [sample-memory]]
   (let [events      (volatile! [])
         diagnostics (volatile! [])
         active      (volatile! true)
         result      (try
                       (attempt :catch-fatal
-                               (let [scoped (scope-context (await rtx) events diagnostics active)]
+                               (let [scoped (scope-context (await rtx) events diagnostics active sample-memory)]
                                  (check-output scoped (await (run scoped)))))
                       (finally
                         (vreset! active false)))]
@@ -126,6 +128,19 @@
               {:outcome :failed :error result :events @events}
               {:outcome :completed :context result :events @events})
       (seq @diagnostics) (assoc :diagnostics @diagnostics))))
+
+(defn ^:no-doc record-memory-sample
+  "Records a tagged memory snapshot in the active execution when enabled."
+  [rtx tag]
+  (check-context rtx)
+  (let [check (get-in rtx [:hooks :check])
+        owner (.get owners check)]
+    (check)
+    (when-not owner
+      (throw (ex-info "memory sampling requires an execution"
+                      {:type ::missing-execution :tag tag})))
+    (when-some [sample-memory (:sample-memory owner)]
+      (sample-memory tag))))
 
 (defn- prepare-invocation
   [{:keys [command measured] :as invocation} rtx prepare args]

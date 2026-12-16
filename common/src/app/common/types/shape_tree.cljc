@@ -55,7 +55,8 @@
                               (assoc :frame-id frame-id)
                               (assoc :parent-id parent-id)
                               (assoc :id id)))
-                (update parent-id update-parent))))
+                (cond-> (not= id parent-id)
+                  (d/update-when parent-id update-parent)))))
 
         parent-id (or parent-id frame-id)]
 
@@ -365,10 +366,6 @@
               (if all-frames?
                 (map identity)
                 (remove :hide-in-viewer))))))
-
-(defn start-page-index
-  [objects]
-  (with-meta objects {::index-frames (into [] (get-frames objects {:ignore-index? true}))}))
 
 (defn update-page-index
   "Lazy, so pages that are not open are not decoded. The index reads

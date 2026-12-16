@@ -29,7 +29,10 @@
    [app.loggers.audit.consumers :as consumers]
    [app.metrics :as mtx]
    [app.setup :as-alias setup]
-   [integrant.core :as ig]))
+   [integrant.core :as ig])
+  (:import
+   (java.io IOException)
+   (java.net.http HttpTimeoutException)))
 
 (defn- generate-uri
   "Joins relative path segments to the Nexus backend URI, same shape
@@ -61,11 +64,37 @@
         (subs s 0 limit)
         s))))
 
+(defn- raise-send-failure
+  [type cause n]
+  (ex/raise :type type
+            :code :nexus-send-failed
+            :hint "unable to send events to nexus"
+            :cause cause
+            :events n))
+
+(defn- raise-chunk-refusal
+  [type status body n]
+  (ex/raise :type type
+            :code :consumer-chunk-refused
+            :hint "nexus refused archive chunk"
+            :resp-status status
+            :resp-body (truncate-body body 500)
+            :events n))
+
+(defn- retryable-status?
+  "Nexus answers 429 or 5xx while it is unavailable. The same chunk can be
+   sent again. Other statuses are refusals that retrying cannot fix."
+  [status]
+  (or (= 429 status)
+      (and (integer? status) (<= 500 status 599))))
+
 (defn- send-events
   "POST events to Nexus. Returns the number of events sent; throws on
   transport failure or non-204 refusal, carrying the attempted count
   as :events in the error data so the caller records the failure.
-  No metrics or logs here: the loop reports the aborted pass."
+  Only 204 confirms delivery. Timeouts, I/O errors and 429/5xx answers
+  raise a retry signal; every other failure raises an internal error.
+  Either way the cursor stays where it was."
   [cfg events]
   (let [uri    (::uri cfg)
         n      (count events)
@@ -80,20 +109,28 @@
                 :body body}
         resp   (try
                  (http/req cfg params {:skip-ssrf-check? true})
+                 (catch HttpTimeoutException cause
+                   (l/wrn :hint "nexus audit request timed out, retrying after the pause"
+                          :events n
+                          :cause cause)
+                   (raise-send-failure ::consumers/retry cause n))
+                 (catch IOException cause
+                   (l/wrn :hint "nexus audit request failed, retrying after the pause"
+                          :events n
+                          :cause cause)
+                   (raise-send-failure ::consumers/retry cause n))
                  (catch Throwable cause
-                   (throw (ex/raise :type :internal
-                                    :code :nexus-send-failed
-                                    :hint "unable to send events to nexus"
-                                    :cause cause
-                                    :events n))))]
-    (if (= (:status resp) 204)
+                   (raise-send-failure :internal cause n)))
+        status (:status resp)]
+    (if (= status 204)
       n
-      (throw (ex/raise :type :internal
-                       :code :consumer-chunk-refused
-                       :hint "nexus refused archive chunk"
-                       :resp-status (:status resp)
-                       :resp-body (truncate-body (:body resp) 500)
-                       :events n)))))
+      (if (retryable-status? status)
+        (do
+          (l/wrn :hint "nexus refused archive chunk, retrying after the pause"
+                 :status status
+                 :events n)
+          (raise-chunk-refusal ::consumers/retry status (:body resp) n))
+        (raise-chunk-refusal :internal status (:body resp) n)))))
 
 (defn- process-chunk
   "Send one chunk of the stream to Nexus. The telemetry shadows count as
@@ -142,6 +179,7 @@
   {:id      consumers/nexus
    :flag    :nexus
    :label   "nexus"
+   :options {:pause-ms 60000}
    :prepare prepare
    :process process-chunk})
 

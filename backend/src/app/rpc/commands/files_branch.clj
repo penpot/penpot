@@ -903,9 +903,12 @@
   component id. Every other type (a page or component deletion, page
   order, colors, typographies, tokens, file-level plugin data) is real in
   a diff and invisible to that reducer, so a log containing one has no
-  complete affected set and cannot bound a comparison."
+  complete affected set and cannot bound a comparison. `:validate-shapes`
+  changes no data (the backend applies it as a no-op), so it adds nothing
+  to the set and leaves it complete."
   #{:add-obj :mod-obj :del-obj :fix-obj :mov-objects :reorder-children :reg-objects
-    :add-page :mod-page :add-component :mod-component :restore-component})
+    :add-page :mod-page :add-component :mod-component :restore-component
+    :validate-shapes})
 
 (defn- scoped-change?
   [{:keys [type page-id component-id id]}]
@@ -919,6 +922,9 @@
          ;; be complete
          :restore-component
          (and (some? id) (some? page-id))
+
+         :validate-shapes
+         true
 
          ;; a shape op carries either a page or a component; one without
          ;; both scopes to nothing the reducer can name

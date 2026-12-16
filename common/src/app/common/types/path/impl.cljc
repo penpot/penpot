@@ -546,7 +546,7 @@
 (def ^:private schema:segment
   [:multi {:title "PathSegment"
            :dispatch :command
-           :decode/json #(update % :command keyword)}
+           :decode/json #(cond-> % (map? %) (update :command keyword))}
    [:line-to schema:line-to-segment]
    [:close-path schema:close-path-segment]
    [:move-to schema:move-to-segment]

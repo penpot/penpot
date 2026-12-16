@@ -88,14 +88,46 @@
                            ^boolean (mth/nan? (:y p))))
                      points)))
 
-(defn shape->points
-  [{:keys [transform points]}]
-  (if (gmt/unit? transform)
-    ;; Fix problem with precision could skew the shape
-    ;; when there are no transforms the points are the selrect shape
-    (let [p0 (nth points 0) ;; left top
-          p2 (nth points 2) ;; right bottom
-          p1 (gpt/point (:x p2) (:y p0))
-          p3 (gpt/point (:x p0) (:y p2))]
-      [p0 p1 p2 p3])
+(defn- flat-points?
+  "True when `points` have no area: a side of length 0, or both sides on
+  one line, as a rotated shape squashed along a global axis leaves them."
+  [[p0 p1 _ p3]]
+  (let [dx1 (- (:x p1) (:x p0))
+        dy1 (- (:y p1) (:y p0))
+        dx3 (- (:x p3) (:x p0))
+        dy3 (- (:y p3) (:y p0))]
+    (or (mth/almost-zero? (gpt/distance p0 p1))
+        (mth/almost-zero? (gpt/distance p0 p3))
+        (mth/almost-zero? (- (* dx1 dy3) (* dy1 dx3))))))
+
+(def ^:private flat-allowed-types
+  "Shapes whose points can be flat: a path or a bool can be a straight
+  line, and a group takes its geometry from its children."
+  #{:path :bool :group})
+
+(defn get-points-with-area
+  "Points of `shape`. A transform that collapses a shape leaves its
+  points with no area (a side of length 0, or all of them on one line
+  when the shape is rotated), while its selrect keeps an area (at least
+  the minimum size of 0.01). Layouts and later transforms need both
+  axes, so in that case the points are rebuilt from the selrect and the
+  transform, which are what the shape is drawn from."
+  [{:keys [type points selrect transform]}]
+  (if (and (not (contains? flat-allowed-types type)) (flat-points? points))
+    (transform-points (grc/rect->points selrect)
+                      (grc/rect->center selrect)
+                      (d/nilv transform (gmt/matrix)))
     points))
+
+(defn shape->points
+  [{:keys [transform] :as shape}]
+  (let [points (get-points-with-area shape)]
+    (if (gmt/unit? transform)
+      ;; Fix problem with precision could skew the shape
+      ;; when there are no transforms the points are the selrect shape
+      (let [p0 (nth points 0) ;; left top
+            p2 (nth points 2) ;; right bottom
+            p1 (gpt/point (:x p2) (:y p0))
+            p3 (gpt/point (:x p0) (:y p2))]
+        [p0 p1 p2 p3])
+      points)))

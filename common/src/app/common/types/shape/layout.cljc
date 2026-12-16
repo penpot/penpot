@@ -252,6 +252,11 @@
         frame (get objects frame-id)]
     (any-layout? frame)))
 
+(defn any-layout-descent-id? [objects id]
+  (let [frame-id (dm/get-in objects [id :frame-id])
+        frame (get objects frame-id)]
+    (any-layout? frame)))
+
 (defn inside-layout?
   "Check if the shape is inside a layout"
   [objects shape]

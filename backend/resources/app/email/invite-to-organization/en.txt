@@ -1,7 +1,9 @@
 Hello!
 
 {{invited-by|abbreviate:25}} has invited you to join the organization “{{ organization.name|abbreviate:50 }}”.
-
+{% if invited-as-viewer %}
+You're invited to join {{ organization.name|abbreviate:50 }} as a Viewer. As a Viewer, you can view and comment on files, but not edit them.
+{% endif %}
 {% if organization.sso-active %}
 "{{ organization.name|abbreviate:50 }}" has set up single sign-on (SSO) in Penpot. Access to its teams and files now goes
 through your organization's identity provider.

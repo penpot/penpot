@@ -13,6 +13,7 @@
    [app.common.geom.shapes :as gsh]
    [app.common.types.shape-tree :as ctst]
    [app.config :as cfg]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
@@ -26,7 +27,6 @@
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.hooks.resize :refer [use-resize-hook]]
    [app.main.ui.shapes.text.fontfaces :refer [shapes->fonts]]
-   [app.util.clipboard :as clipboard]
    [app.util.code-beautify :as cb]
    [app.util.code-gen :as cg]
    [app.util.code-gen.markup-svg-wasm :as svg.wasm]
@@ -213,14 +213,16 @@
         (mf/use-fn
          (mf/deps style-code markup-code images-data fonts-data)
          (fn []
-           (clipboard/to-clipboard (gen-all-code style-code markup-code images-data fonts-data))
-           (let [origin (if (= :workspace from)
-                          "workspace"
-                          "viewer")]
-             (st/emit! (ev/event
-                        {::ev/name "copy-inspect-code"
-                         ::ev/origin origin
-                         :type "all"})))))
+           (dclp/copy-text
+            (gen-all-code style-code markup-code images-data fonts-data)
+            (fn []
+              (let [origin (if (= :workspace from)
+                             "workspace"
+                             "viewer")]
+                (st/emit! (ev/event
+                           {::ev/name "copy-inspect-code"
+                            ::ev/origin origin
+                            :type "all"})))))))
 
         ;;handle-open-review
         ;;(mf/use-fn

@@ -5,12 +5,13 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.render-wasm.set-objects-async-test
-  "The async page loader must stop once its renderer is torn down, so a page
-  left mid-load does not write into the next page's renderer."
+  "The async page loader stops once its renderer is torn down, and the
+  editor's text content cache keeps only the shapes the renderer holds."
   (:require
    [app.common.render-wasm.serialize-shape :as serialize-shape]
    [app.common.render-wasm.wasm :as wasm]
    [app.render-wasm.api :as wasm.api]
+   [app.render-wasm.text-editor :as text-editor]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as thasync]
    [frontend-tests.helpers.mock :as mock]))
@@ -108,4 +109,38 @@
        (t/is (= 1 @new-ready))
        (t/is (= [:begin-loading :end-loading :set-view-end] @new-calls))
        (t/is (false? @wasm.api/shapes-loading?))))
+    (restore-module module initialized)))
+
+(t/deftest ^:async loading-a-page-drops-the-cached-contents-of-other-shapes
+  (let [module      wasm/internal-module
+        initialized wasm/context-initialized?
+        objects     (make-objects)
+        kept-id     (first (keys objects))
+        stale-id    (random-uuid)
+        ready       (atom 0)]
+    (install-live-module (atom []))
+    (text-editor/cache-shape-text-content! kept-id {:type "root"})
+    (text-editor/cache-shape-text-content! stale-id {:type "root"})
+    (await
+     (mock/with-mocks*
+       {serialize-shape/serialize-shapes-batch (fn [shapes _opts] (vec shapes))}
+
+       (wasm.api/set-objects objects (fn [] nil) #(swap! ready inc) false)
+       (await (thasync/wait-for #(pos? @ready) "on-shapes-ready"))
+       (await (thasync/settle))
+
+       (t/is (some? (text-editor/get-cached-content kept-id))
+             "a shape still on the page keeps its content")
+       (t/is (nil? (text-editor/get-cached-content stale-id)))))
+    (text-editor/clear-cached-contents)
+    (restore-module module initialized)))
+
+(t/deftest clearing-the-canvas-empties-the-cached-contents
+  (let [module      wasm/internal-module
+        initialized wasm/context-initialized?
+        id          (random-uuid)]
+    (install-live-module (atom []))
+    (text-editor/cache-shape-text-content! id {:type "root"})
+    (wasm.api/clear-canvas)
+    (t/is (nil? (text-editor/get-cached-content id)))
     (restore-module module initialized)))

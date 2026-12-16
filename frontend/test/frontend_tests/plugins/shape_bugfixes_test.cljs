@@ -661,3 +661,59 @@
         result (await (reset-overrides-on setup :copy-child))]
     (t/is (re-find #"not a component copy head" (:error result)))
     (t/is (empty? (:events result)))))
+
+(t/deftest remove-rejects-the-page-root
+  ;; `page.findShapes()` returns the page root, so a plugin that removes
+  ;; every shape it finds used to delete the root and leave the page
+  ;; without one (penpot/penpot#13416). Removing the root must be rejected
+  ;; while any other shape is still removed.
+  (let [file-id  (uuid/next)
+        page-id  (uuid/next)
+        shape-id (uuid/next)
+        errors   (atom [])
+        emitted  (atom [])]
+    (set! st/state (atom {:current-file-id file-id
+                          :current-page-id page-id
+                          :permissions {:can-edit true}}))
+    (with-redefs [u/not-valid (mock/stub (fn [pid prop msg]
+                                           (swap! errors conj [pid prop msg])))
+                  st/emit!    (mock/stub (fn [event]
+                                           (swap! emitted conj event)))]
+      (.remove (shape/shape-proxy plugin-id file-id page-id uuid/zero))
+      (t/is (= [[plugin-id :remove (str "Cannot remove the root shape of a page; "
+                                        "to clear a page, remove the children of "
+                                        "page.root")]]
+               @errors))
+      (t/is (empty? @emitted))
+
+      (.remove (shape/shape-proxy plugin-id file-id page-id shape-id))
+      (t/is (= 1 (count @errors)))
+      (t/is (= [:app.main.data.workspace.shapes/delete-shapes]
+               (map ptk/type @emitted))))))
+
+(t/deftest ungroup-rejects-the-page-root
+  ;; The root is a frame, so ungrouping it moved its children to its own
+  ;; parent and then deleted it, the same corruption as removing it
+  ;; (penpot/penpot#13416).
+  (let [file-id  (uuid/next)
+        page-id  (uuid/next)
+        board-id (uuid/next)
+        errors   (atom [])
+        emitted  (atom [])
+        context  (api/create-context plugin-id)]
+    (set! st/state (atom {:current-file-id file-id
+                          :current-page-id page-id
+                          :permissions {:can-edit true}}))
+    (with-redefs [u/not-valid (mock/stub (fn [pid prop msg]
+                                           (swap! errors conj [pid prop msg])))
+                  st/emit!    (mock/stub (fn [event]
+                                           (swap! emitted conj event)))]
+      (.ungroup context (shape/shape-proxy plugin-id file-id page-id uuid/zero))
+      (t/is (= [[plugin-id :ungroup "Cannot ungroup the root shape of a page"]]
+               @errors))
+      (t/is (empty? @emitted))
+
+      (.ungroup context (shape/shape-proxy plugin-id file-id page-id board-id))
+      (t/is (= 1 (count @errors)))
+      (t/is (= [:app.main.data.workspace.groups/ungroup-shapes]
+               (map ptk/type @emitted))))))

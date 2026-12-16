@@ -12,6 +12,7 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.transit :as transit]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.text :as ctst]
@@ -317,8 +318,8 @@
 (t/deftest updating-the-content-of-a-removed-text-commits-nothing
   (let [state  (-> @(ths/setup-store (cthf/sample-file :file1))
                    (assoc :features #{}))
-        event  (dwt/v2-update-text-shape-content (uuid/next) (txt/change-text nil "hello")
-                                                 :finalize? true)
+        event  (dwt/update-text-shape-content (uuid/next) (txt/change-text nil "hello")
+                                              :finalize? true)
         events (atom [])]
     (rx/subs! #(swap! events conj %) (ptk/watch event state (rx/subject)))
     (t/is (not-any? #(and (ptk/event? %)
@@ -344,8 +345,8 @@
           final  (txt/change-text (:content copy) "changed")
           ;; Non-finalize first so session geom is stored; otherwise finalize
           ;; is treated as a no-op and skips the geometry commit path.
-          events [(dwt/v2-update-text-shape-content copy-id mid :finalize? false)
-                  (dwt/v2-update-text-shape-content copy-id final :finalize? true)]]
+          events [(dwt/update-text-shape-content copy-id mid :finalize? false)
+                  (dwt/update-text-shape-content copy-id final :finalize? true)]]
 
       (ths/run-store
        store done events
@@ -514,7 +515,7 @@
 ;; Root cause of #10925: typography assets are file-specific references, but
 ;; save-default-font used to write :typography-ref-id / :typography-ref-file into the
 ;; session-global [:workspace-global :default-font]. That state survives a file
-;; switch, and v2-default-text-content bakes it into brand-new text shapes in
+;; switch, and default-text-content bakes it into brand-new text shapes in
 ;; the other file, so they got a non-existent typography asset instead of the
 ;; default Penpot font. save-default-font now strips those two keys.
 ;; ---------------------------------------------------------------------------
@@ -624,6 +625,14 @@
       (t/is (vector? (:children fixed)))
       (t/is (pos? (count (:children fixed))))
       (t/is (= "center" (:vertical-align fixed))))))
+
+(t/deftest ensure-valid-text-content-empty-paragraph-set-repaired
+  (t/testing "paragraph-set with no paragraphs is repaired to canonical tree"
+    (let [broken {:type     "root"
+                  :children [{:type "paragraph-set" :children []}]}
+          fixed  (dwt/ensure-valid-text-content broken)]
+      (t/is (= "paragraph" (get-in fixed [:children 0 :children 0 :type])))
+      (t/is (= "" (get-in fixed [:children 0 :children 0 :children 0 :text]))))))
 
 (t/deftest ensure-valid-text-content-healthy-tree-unchanged
   (t/testing "a well-formed content is returned unchanged"
@@ -762,31 +771,36 @@
       (t/is (not (contains? (#'dwt/copied-shapes->payload data) :geometry))))))
 
 ;; ---------------------------------------------------------------------------
-;; Tests: values read from a disposed v2 editor
+;; unformatted-text
 ;; ---------------------------------------------------------------------------
 
-(defn- disposed-v2-editor
-  "A v2 editor after `dispose!`: reading its style throws."
-  []
-  (let [editor #js {}]
-    (js/Object.defineProperty editor "currentStyle"
-                              #js {:get (fn [] (throw (js/TypeError. "Cannot read properties of null (reading 'currentStyle')")))})
-    editor))
+(defn- copied-shapes-text
+  "Clipboard text of a canvas copy of `shapes`, all selected."
+  [& shapes]
+  (transit/encode-str {:type     :copied-shapes
+                       :file-id  (uuid/next)
+                       :selected (into #{} (map :id) shapes)
+                       :objects  (into {} (map (juxt :id identity)) shapes)}
+                      {:type :json-verbose}))
 
-;; Scenario: the sidebar renders once more with the editor it saw last,
-;; after closing the text editor disposed it. Proves: the values come from
-;; the shape instead of crashing the workspace.
-(t/deftest current-values-of-a-disposed-v2-editor-come-from-the-shape
-  (let [shape  (make-text-shape)
-        editor (disposed-v2-editor)]
-    (t/is (= (dwt/current-text-values {:shape shape :attrs txt/text-node-attrs})
-             (dwt/current-text-values {:editor-instance editor
-                                       :shape shape
-                                       :attrs txt/text-node-attrs})))
-    (t/is (= (dwt/current-paragraph-values {:shape shape :attrs txt/paragraph-attrs})
-             (dwt/current-paragraph-values {:editor-instance editor
-                                            :shape shape
-                                            :attrs txt/paragraph-attrs})))))
+(t/deftest unformatted-text-keeps-plain-text
+  (t/is (= "Hello\nworld" (dwt/unformatted-text "Hello\nworld"))))
+
+(t/deftest unformatted-text-takes-the-words-of-copied-texts
+  (let [top    (copied-text (uuid/next) 0 "Hel" "lo")
+        bottom (copied-text (uuid/next) 50 "world")]
+    (t/is (= "Hello\nworld" (dwt/unformatted-text (copied-shapes-text bottom top))))))
+
+(t/deftest unformatted-text-is-nil-for-copied-shapes-without-texts
+  (let [text (copied-shapes-text {:id (uuid/next) :type :rect :x 0 :y 0})]
+    (t/is (nil? (dwt/unformatted-text text)))))
+
+(t/deftest paste-without-formatting-ignores-copied-shapes-without-texts
+  (let [text (copied-shapes-text {:id (uuid/next) :type :rect :x 0 :y 0})]
+    (t/is (nil? (#'dwt/clipboard->paste {} nil text true)))))
+
+(t/deftest unformatted-text-keeps-invalid-json
+  (t/is (= "{not json" (dwt/unformatted-text "{not json"))))
 
 ;; ---------------------------------------------------------------------------
 ;; same-styled-text?

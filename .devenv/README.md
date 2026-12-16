@@ -61,6 +61,8 @@ built fresh from `shared/codex.toml` + `templates/codex.toml` at launch.
   and only the entries we manage (`penpot`, `serena-devenv`, `playwright`) are
   (re)written to the current ports. On `ws1+` the file doesn't exist yet, so it
   is created from scratch.
+  In workdir mode, ws0's active checkout is `DIR/penpot-0`, so its files are
+  generated there.
 * **`scripts/merge-mcp-config.py`** is the generator. Its `json` mode does the
   JSON deep-merge (with `--merge-into-existing` for the VS Code path); its
   `codex-args` mode prints the `-c` assignments for Codex. `manage.sh`'s
@@ -90,6 +92,8 @@ target instance is running and its MCP config has been generated:
 # wiring. --ws and --bin may come in any order.
 ./manage.sh start-coding-agent claude --bin claude-alt
 ```
+
+When ws0 runs in workdir mode, the launcher inspects its container mounts and opens the active `DIR/penpot-0` host checkout, even if invoked from another checkout. It fails on missing, ambiguous, or inaccessible mount information rather than opening a different checkout. See the [workdir guide](../docs/technical-guide/developer/devenv.md#workdir-mode) for startup and mount constraints.
 
 Equivalents by hand (run from inside the workspace directory):
 

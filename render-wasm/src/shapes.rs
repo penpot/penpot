@@ -128,7 +128,9 @@ impl Type {
             }) => {
                 corners::scale_corners(corners, value);
             }
-            Type::Frame(Frame { corners, layout }) => {
+            Type::Frame(Frame {
+                corners, layout, ..
+            }) => {
                 if let Some(corners) = corners {
                     corners::scale_corners(corners, value);
                 }
@@ -429,6 +431,21 @@ impl Shape {
     pub fn set_clip(&mut self, value: bool) {
         self.clip_content = value;
         self.invalidate_extrect();
+    }
+
+    /// Replaces the displayed grids of a board. Other shapes have no grids,
+    /// so it does nothing on them.
+    pub fn set_frame_grids(&mut self, grids: Vec<FrameGrid>) {
+        if let Type::Frame(frame) = &mut self.shape_type {
+            frame.grids = grids;
+        }
+    }
+
+    pub fn frame_grids(&self) -> &[FrameGrid] {
+        match &self.shape_type {
+            Type::Frame(frame) => &frame.grids,
+            _ => &[],
+        }
     }
 
     pub fn set_rotation(&mut self, angle: f32) {
@@ -1895,61 +1912,6 @@ impl Shape {
         Vec::new()
     }
 
-    /// Determines if this frame or group can be flattened (doesn't affect children visually)
-    /// A container can be flattened if it has no visual effects that affect its children
-    /// and doesn't render its own content (no fills/strokes)
-    pub fn can_flatten(&self) -> bool {
-        // Only frames and groups can be flattened
-        if !matches!(self.shape_type, Type::Frame(_) | Type::Group(_)) {
-            return false;
-        }
-
-        // Cannot flatten if it has visual effects that affect children:
-
-        if self.clip_content {
-            return false;
-        }
-
-        if !self.transform.is_identity() {
-            return false;
-        }
-
-        if self.opacity != 1.0 {
-            return false;
-        }
-
-        if self.blend_mode() != BlendMode::default() {
-            return false;
-        }
-
-        if self.blur.is_some() || self.background_blur.is_some() {
-            return false;
-        }
-
-        if !self.shadows.is_empty() {
-            return false;
-        }
-
-        if let Type::Group(group) = &self.shape_type {
-            if group.masked {
-                return false;
-            }
-        }
-
-        if self.hidden {
-            return false;
-        }
-
-        // If the container itself has fills/strokes, it renders something visible
-        // We cannot flatten containers that render their own background/border
-        // because they need to be rendered even if they don't affect children
-        if self.has_fills() || self.has_visible_strokes() {
-            return false;
-        }
-
-        true
-    }
-
     /// Checks if this shape needs a layer for rendering due to visual effects
     /// (opacity < 1.0, non-default blend mode, or frame clip layer blur)
     pub fn needs_layer(&self) -> bool {
@@ -2188,11 +2150,14 @@ impl Shape {
 
     /// When true, the container's own fill shadow mask is enough and descendant
     /// silhouettes can be skipped (same geometry assumption as the direct path).
+    /// A clipping frame covers its content wherever it goes; any other frame
+    /// needs every descendant inside it.
     /// Image-only fills never cover: PNG alpha can leave holes over children.
     pub fn container_fill_covers_shadow_descendants(&self, tree: ShapesPoolRef) -> bool {
         self.is_filled_frame()
             && !self.has_only_image_fills()
-            && self.descendants_contained_for_frame_shadow(tree, self.selrect())
+            && (self.clip_content
+                || self.descendants_contained_for_frame_shadow(tree, self.selrect()))
     }
 
     fn is_filled_frame(&self) -> bool {
@@ -2909,6 +2874,7 @@ mod tests {
 
         let frame = pool.get(&frame_id).expect("frame");
         assert!(frame.uses_direct_container_drop_shadow(&pool));
+        assert!(frame.container_fill_covers_shadow_descendants(&pool));
     }
 
     #[test]

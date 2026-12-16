@@ -994,8 +994,10 @@
                                   (let [other-options
                                         (mapv (fn [organization]
                                                 (let [organization-id (:id organization)
-                                                      enabled? (or (nil? organizations-allowed)
-                                                                   (true? (get organizations-allowed organization-id)))]
+                                                      viewer?  (cto/viewer? organization)
+                                                      enabled? (and (not viewer?)
+                                                                    (or (nil? organizations-allowed)
+                                                                        (true? (get organizations-allowed organization-id))))]
                                                   (cond-> {:id (str organization-id)
                                                            :label (:name organization)
                                                            :disabled (not enabled?)
@@ -1003,7 +1005,12 @@
                                                            :avatar {:render-fn render-organization-combobox-avatar*
                                                                     :organization organization
                                                                     :size "xl"}}
-                                                    (not enabled?)
+                                                    viewer?
+                                                    (assoc :hint (tr "labels.viewer")
+                                                           :info (tr "dashboard.select-organization-modal.viewer-info"
+                                                                     (:name organization)))
+
+                                                    (and (not enabled?) (not viewer?))
                                                     (assoc :title (tr "dashboard.team-organization.disabled-organization-tooltip")))))
                                               valid-organizations)]
                                     (if has-current-org?

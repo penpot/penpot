@@ -44,11 +44,13 @@ Managed output: frontend/target/performance/render-wasm/runs/<run-id>/run.transi
   "Selects an existing build or a preparation branch from supplied flags."
   [options arguments]
   (shared/check-arguments arguments 0)
-  (let [preparation (select-keys options [:default-features :features :build-timeout-ms])]
+  (let [build-options [:default-features :features :build-timeout-ms :font-dirs]
+        preparation   (select-keys options build-options)]
     (when (and (contains? options :build-id) (seq preparation))
-      (throw (ex-info "--build cannot be combined with --features, --[no-]default-features or --build-timeout-ms"
+      (throw (ex-info (str "--build cannot be combined with --features, --[no-]default-features, "
+                           "--build-timeout-ms or --font-dir")
                       {:type ::shared/invalid-args})))
-    (assoc (dissoc options :build-id :default-features :features :build-timeout-ms)
+    (assoc (apply dissoc options :build-id build-options)
            :build (if (contains? options :build-id)
                     {:kind :existing :id (:build-id options)}
                     (assoc preparation :kind :prepare)))))
@@ -56,6 +58,7 @@ Managed output: frontend/target/performance/render-wasm/runs/<run-id>/run.transi
 (defn check-options
   "Checks measurement feature policy for the selected build source."
   [options]
+  (shared/check-case-selection options)
   (when (= :prepare (get-in options [:build :kind]))
     (build/check-options (:build options)))
   options)

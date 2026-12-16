@@ -30,6 +30,20 @@
 
 (def raster-export-types #{:png :jpeg :webp})
 
+(def ^:private preset-scales
+  [0.5 0.75 1 1.5 2 3 4 6])
+
+(defn scale-options
+  "Options of the export scale select: the preset scales, plus `scale`
+  in its place when it is not one of them (the API accepts any positive
+  scale), so the select shows the scale the export uses."
+  [scale]
+  (let [scales (if (and (number? scale)
+                        (not (some #(== % scale) preset-scales)))
+                 (sort (conj preset-scales scale))
+                 preset-scales)]
+    (mapv (fn [scale] {:id (str scale) :label (str scale "x")}) scales)))
+
 (def default-timeout 5000)
 
 ;; Longest wait for the pending changes of the exported files to be saved.
@@ -452,7 +466,8 @@
             background  (export-page-background state exports)
             entries     (worker-export-entries exports)
             clear-later (->> (rx/of (clear-export-state resource-id))
-                             (rx/delay default-timeout))]
+                             (rx/delay default-timeout))
+            ended       (volatile! false)]
         (reset! local-export-job-id* job-id)
         (swap! st/ongoing-tasks conj :export)
 
@@ -463,52 +478,63 @@
                                            :total total
                                            :status "running"
                                            :backend "local"}))
-         (->> (mw/ask-many!
-               {:cmd :exports/run-local
-                :job-id job-id
-                :kind kind
-                :exports entries
-                :objects objects
-                :background background
-                :name name})
-              (rx/mapcat
-               (fn [{:keys [type] :as message}]
-                 ;; Cancel clears `local-export-job-id*` and settles the
-                 ;; widget locally. Ignore every later worker message so a
-                 ;; stray `:progress` cannot flip the UI back to "running".
-                 (if (nil? @local-export-job-id*)
-                   (rx/empty)
-                   (case type
-                     :progress
-                     (rx/of (update-export-status {:status "running"
-                                                   :done (:done message)
-                                                   :total (:total message)}))
+         (->> (rx/concat
+               (->> (mw/ask-many!
+                     {:cmd :exports/run-local
+                      :job-id job-id
+                      :kind kind
+                      :exports entries
+                      :objects objects
+                      :background background
+                      :name name})
+                    (rx/mapcat
+                     (fn [{:keys [type] :as message}]
+                       (when (contains? #{:done :cancelled :error} type)
+                         (vreset! ended true))
+                       ;; Cancel clears `local-export-job-id*` and settles the
+                       ;; widget locally. Ignore every later worker message so a
+                       ;; stray `:progress` cannot flip the UI back to "running".
+                       (if (nil? @local-export-job-id*)
+                         (rx/empty)
+                         (case type
+                           :progress
+                           (rx/of (update-export-status {:status "running"
+                                                         :done (:done message)
+                                                         :total (:total message)}))
 
-                     :done
-                     (let [uri (wapi/create-uri (:blob message))]
-                       (rx/concat
-                        (rx/of (update-export-status
-                                {:status "ended"
-                                 :done total
-                                 :filename (:filename message)
-                                 :mtype (:mtype message)
-                                 :resource-uri uri}))
-                        clear-later))
+                           :done
+                           (let [uri (wapi/create-uri (:blob message))]
+                             (rx/concat
+                              (rx/of (update-export-status
+                                      {:status "ended"
+                                       :done total
+                                       :filename (:filename message)
+                                       :mtype (:mtype message)
+                                       :resource-uri uri}))
+                              clear-later))
 
-                     :cancelled
-                     (rx/concat
-                      (rx/of (update-export-status {:status "cancelled"}))
-                      clear-later)
+                           :cancelled
+                           (rx/concat
+                            (rx/of (update-export-status {:status "cancelled"}))
+                            clear-later)
 
-                     :error
-                     (rx/of (export-widget-failed
-                             exports cmd
-                             (ex-info (or (:hint message) "worker export failed")
-                                      (or (:data message)
-                                          {:type :internal
-                                           :code :worker-export-error}))))
+                           :error
+                           (rx/of (export-widget-failed
+                                   exports cmd
+                                   (ex-info (or (:hint message) "worker export failed")
+                                            (or (:data message)
+                                                {:type :internal
+                                                 :code :worker-export-error}))))
 
-                     (rx/empty)))))
+                           (rx/empty))))))
+               ;; A worker error reply ends the stream with no message.
+               (rx/defer #(if (or @ended (nil? @local-export-job-id*))
+                            (rx/empty)
+                            (rx/of (export-widget-failed
+                                    exports cmd
+                                    (ex-info "worker export ended without a result"
+                                             {:type :internal
+                                              :code :worker-error}))))))
               (rx/catch
                (fn [cause]
                  (if (= :export-cancelled (:type (ex-data cause)))
