@@ -22,6 +22,7 @@
    [app.features.fdata :as feat.fdata]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.profile :as profile]
@@ -315,7 +316,7 @@
 (sv/defmethod ::get-comment-threads
   {::doc/added "1.15"
    ::sm/params schema:get-comment-threads
-   ::rpc/sso-refs get-file-comment-sso-refs}
+   ::nitrate/sso-refs get-file-comment-sso-refs}
   [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)
@@ -426,7 +427,7 @@
 (sv/defmethod ::get-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:get-comment-thread
-   ::rpc/sso-refs get-comment-thread-sso-refs}
+   ::nitrate/sso-refs get-comment-thread-sso-refs}
   [cfg {:keys [::rpc/profile-id file-id id share-id] :as params}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (let [perms  (files/check-comment-permissions! cfg profile-id file-id share-id)
@@ -449,7 +450,7 @@
 (sv/defmethod ::get-comments
   {::doc/added "1.15"
    ::sm/params schema:get-comments
-   ::rpc/sso-refs (get-thread-sso-refs :thread-id)}
+   ::nitrate/sso-refs (get-thread-sso-refs :thread-id)}
   [cfg {:keys [::rpc/profile-id thread-id share-id]}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (let [{:keys [file-id page-id]} (get-comment-thread conn thread-id)
@@ -538,7 +539,7 @@
    ::doc/changes ["1.15" "Imported from queries and renamed."
                   "2.19" "With a share link, only the participants on the pages granted by the link are returned."]
    ::sm/params schema:get-profiles-for-file-comments
-   ::rpc/sso-refs get-file-comment-sso-refs}
+   ::nitrate/sso-refs get-file-comment-sso-refs}
   [cfg {:keys [::rpc/profile-id file-id share-id]}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
@@ -583,7 +584,7 @@
    ::rtry/enabled true
    ::rtry/when rtry/conflict-exception?
    ::sm/params schema:create-comment-thread
-   ::rpc/sso-refs get-page-comment-sso-refs}
+   ::nitrate/sso-refs get-page-comment-sso-refs}
   [cfg {:keys [::rpc/profile-id file-id page-id share-id] :as params}]
   (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
     (check-page-scope perms page-id)
@@ -669,7 +670,7 @@
 (sv/defmethod ::update-comment-thread-status
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-status
-   ::rpc/sso-refs (get-thread-sso-refs :id)
+   ::nitrate/sso-refs (get-thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -689,7 +690,7 @@
 (sv/defmethod ::update-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread
-   ::rpc/sso-refs (get-thread-sso-refs :id)
+   ::nitrate/sso-refs (get-thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id is-resolved share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -714,7 +715,7 @@
   {::doc/added "1.15"
    ::webhooks/event? true
    ::sm/params schema:create-comment
-   ::rpc/sso-refs (get-thread-sso-refs :thread-id)
+   ::nitrate/sso-refs (get-thread-sso-refs :thread-id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id share-id content mentions]}]
   (let [{:keys [file-id page-id] :as thread}
@@ -788,7 +789,7 @@
 (sv/defmethod ::update-comment
   {::doc/added "1.15"
    ::sm/params schema:update-comment
-   ::rpc/sso-refs get-comment-sso-refs
+   ::nitrate/sso-refs get-comment-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id share-id content mentions]}]
   (let [{:keys [thread-id owner-id] :as comment}
@@ -835,7 +836,7 @@
 (sv/defmethod ::delete-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:delete-comment-thread
-   ::rpc/sso-refs (get-thread-sso-refs :id)
+   ::nitrate/sso-refs (get-thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
   (let [{:keys [owner-id file-id page-id] :as thread}
@@ -864,7 +865,7 @@
 (sv/defmethod ::delete-comment
   {::doc/added "1.15"
    ::sm/params schema:delete-comment
-   ::rpc/sso-refs get-comment-sso-refs
+   ::nitrate/sso-refs get-comment-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
   (let [{:keys [owner-id thread-id] :as comment}
@@ -897,7 +898,7 @@
 (sv/defmethod ::update-comment-thread-position
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-position
-   ::rpc/sso-refs (get-thread-sso-refs :id)
+   ::nitrate/sso-refs (get-thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id position frame-id share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -923,7 +924,7 @@
 (sv/defmethod ::update-comment-thread-frame
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-frame
-   ::rpc/sso-refs (get-thread-sso-refs :id)
+   ::nitrate/sso-refs (get-thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id frame-id share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -1012,7 +1013,7 @@
   {::doc/added "1.15"
    ::doc/changes [["2.19" "The caller needs access to the file that owns every thread and the number of threads is limited to 500"]]
    ::sm/params schema:mark-all-threads-as-read
-   ::rpc/sso-refs get-threads-sso-refs}
+   ::nitrate/sso-refs get-threads-sso-refs}
   [cfg {:keys [::rpc/profile-id threads]}]
   (let [thread-ids (distinct threads)]
     ;; Nothing to check and nothing to write: an empty list must not open a

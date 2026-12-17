@@ -25,6 +25,7 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
@@ -398,7 +399,7 @@
    ::climit/id [[:file-thumbnail-ops/by-profile ::rpc/profile-id]
                 [:file-thumbnail-ops/global]]
    ::sm/params schema:delete-file-object-thumbnails
-   ::rpc/sso-refs get-delete-file-object-thumbnails-sso-refs
+   ::nitrate/sso-refs get-delete-file-object-thumbnails-sso-refs
    ::audit/skip true}
   [cfg {:keys [::rpc/profile-id object-ids]}]
   (when (seq object-ids)

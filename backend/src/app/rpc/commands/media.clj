@@ -18,6 +18,7 @@
    [app.media :as media]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as climit]
    [app.rpc.commands.files :as files]
@@ -295,7 +296,7 @@
 (sv/defmethod ::clone-file-media-object
   {::doc/added "1.17"
    ::sm/params schema:clone-file-media-object
-   ::rpc/sso-refs get-clone-file-media-object-sso-refs
+   ::nitrate/sso-refs get-clone-file-media-object-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
   (files/check-edition-permissions! conn profile-id file-id)

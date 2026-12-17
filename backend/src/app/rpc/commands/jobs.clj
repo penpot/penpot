@@ -22,6 +22,7 @@
    [app.jobs :as jobs]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
@@ -167,7 +168,7 @@
   {::doc/added "2.20"
    ::webhooks/event? true
    ::sm/params schema:create-export-binfile-job
-   ::rpc/sso-refs get-export-sso-refs
+   ::nitrate/sso-refs get-export-sso-refs
    ::sm/result schema:job-summary}
   [cfg {:keys [::rpc/profile-id] :as envelope}]
   (let [job-def   (resolve-job-def cfg :export :export-binfile)
@@ -216,7 +217,7 @@
   {::doc/added "2.20"
    ::webhooks/event? true
    ::sm/params schema:create-import-binfile-job
-   ::rpc/sso-refs get-import-sso-refs
+   ::nitrate/sso-refs get-import-sso-refs
    ::sm/result schema:job-summary
    ::climit/id [[:create-import-binfile-job/by-profile ::rpc/profile-id]
                 [:create-import-binfile-job/global]]}
@@ -331,7 +332,7 @@
   progress from the websocket, and the event log still has no read surface."
   {::doc/added "2.20"
    ::sm/params schema:get-job
-   ::rpc/sso-refs get-job-sso-refs
+   ::nitrate/sso-refs get-job-sso-refs
    ::sm/result schema:job-detail}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (get-job-detail cfg profile-id (:id params)))
@@ -355,7 +356,7 @@
   not exist."
   {::doc/added "2.20"
    ::sm/params schema:cancel-job
-   ::rpc/sso-refs get-job-sso-refs
+   ::nitrate/sso-refs get-job-sso-refs
    ::sm/result schema:job-summary}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (let [job-id (:id params)

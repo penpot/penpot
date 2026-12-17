@@ -13,6 +13,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.loggers.audit :as-alias audit]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.doc :as-alias doc]
@@ -82,7 +83,7 @@
   {::doc/added "1.18"
    ::doc/module ::files
    ::sm/params schema:delete-share-link
-   ::rpc/sso-refs get-delete-share-link-sso-refs
+   ::nitrate/sso-refs get-delete-share-link-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (let [slink (db/get-by-id conn :share-link id)]

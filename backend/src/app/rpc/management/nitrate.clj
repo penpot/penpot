@@ -31,6 +31,7 @@
    [app.media.validation :as media.v]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.files :as files]
@@ -248,7 +249,7 @@
   (let [team         (select-keys team [:id :is-your-penpot :organization])
         notification (when-not (get-in team [:organization :id])
                        "dashboard.team-no-longer-belong-organization")]
-    (rpc/invalidate-organization-sso-cache-by-team (:id team))
+    (sso/invalidate-organization-sso-cache-by-team (:id team))
     (notifications/notify-team-change cfg team notification))
   nil)
 
@@ -1521,7 +1522,7 @@ RETURNING id")
   [{:keys [::db/pool] :as cfg}
    {:keys [organization-id updated-props announce-activation] :as params}]
   (when updated-props
-    (rpc/invalidate-organization-sso-cache-by-organization! organization-id)
+    (sso/invalidate-organization-sso-cache-by-organization! organization-id)
     (session/clear-organization-sso-sessions! pool organization-id)
     (let [request (-> params meta ::http/request)
           context (-> (audit/prepare-context-from-request request)
@@ -1582,7 +1583,7 @@ RETURNING id")
    ::rpc/auth false}
   [cfg {:keys [organization-id profile-id email]}]
   (when profile-id
-    (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id))
+    (sso/invalidate-organization-sso-cache-for-profile organization-id profile-id))
   (when-let [email (or email
                        (when profile-id
                          (:email (db/get-by-id cfg :profile profile-id {:columns [:id :email :deleted-at]

@@ -20,6 +20,7 @@
    [app.db :as db]
    [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
@@ -384,7 +385,7 @@
     (doseq [team-id detach-from-organization-team-ids]
       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
                                                         :organization-id id})
-      (rpc/invalidate-organization-sso-cache-by-team team-id))
+      (sso/invalidate-organization-sso-cache-by-team team-id))
 
     ;; Api call to nitrate. When there is editing to give back, a rejection
     ;; raises and the whole leave rolls back, so the member stays a Viewer
@@ -401,7 +402,7 @@
 
     ;; Leaving takes the profile off the organization's SSO exceptions list,
     ;; so a cached pass must not outlive it if the profile is invited back.
-    (rpc/invalidate-organization-sso-cache-for-profile id profile-id)
+    (sso/invalidate-organization-sso-cache-for-profile id profile-id)
 
     nil))
 
@@ -497,7 +498,7 @@
 
   ;; Api call to nitrate
   (nitrate/call cfg :remove-team-from-organization {:team-id team-id :organization-id organization-id})
-  (rpc/invalidate-organization-sso-cache-by-team team-id)
+  (sso/invalidate-organization-sso-cache-by-team team-id)
 
   ;; Notify connected users
   (notifications/notify-team-change cfg {:id team-id :organization {:name organization-name}} "dashboard.team-no-longer-belong-organization")
@@ -640,7 +641,7 @@
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
                                                            :organization-id organization-id
                                                            :is-default false})]
-        (rpc/invalidate-organization-sso-cache-by-team team-id)
+        (sso/invalidate-organization-sso-cache-by-team team-id)
         ;; Notify connected users
         (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
 

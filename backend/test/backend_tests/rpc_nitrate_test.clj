@@ -23,6 +23,7 @@
    [app.http.session :as session]
    [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.climit :as climit]
    [app.rpc.commands.nitrate]
@@ -162,7 +163,7 @@
   [mdata params cfg]
   (let [handler (fn [_cfg _params] ::handler-called)
         wrapped (binding [cf/flags (conj cf/flags :admin-console)]
-                  (#'rpc/wrap-nitrate-sso nil handler mdata))]
+                  (#'sso/wrap-nitrate-sso nil handler mdata))]
     (try
       (wrapped cfg (with-meta params {::http/request {}}))
       nil
@@ -592,7 +593,7 @@
   around a handler that answers ::handler-called."
   []
   (binding [cf/flags (conj cf/flags :admin-console)]
-    (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) team-and-organization-mdata)))
+    (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) team-and-organization-mdata)))
 
 (defn- sso-gate-params
   "Request params for `profile-id` in `organization-id`, with a session that
@@ -644,7 +645,7 @@
                   audit/submit (constantly nil)]
       (t/is (= ::handler-called (gate th/*system* params)))
       (reset! exempt false)
-      (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id)
+      (sso/invalidate-organization-sso-cache-for-profile organization-id profile-id)
       (let [cause (try (gate th/*system* params) nil
                        (catch Throwable cause cause))]
         (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
@@ -665,7 +666,7 @@
                                      :exempt true})))
                   audit/submit (constantly nil)]
       (gate th/*system* (sso-gate-params other-id organization-id))
-      (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id)
+      (sso/invalidate-organization-sso-cache-for-profile organization-id profile-id)
       (gate th/*system* (sso-gate-params other-id organization-id))
       (t/is (= 1 @lookups)))))
 
@@ -826,7 +827,7 @@
   [type]
   (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
     (binding [cf/flags (conj cf/flags :admin-console)]
-      (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))))
+      (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))))
 
 (defn- organization-sso-mock
   "Nitrate where `team-sso` answers for the organization of `team-id`, and
@@ -1421,10 +1422,10 @@
         ;; The file is checked before the waiting team, when the profile
         ;; cannot reach it yet, and again once every lookup has run.
         gate                                          (binding [cf/flags (conj cf/flags :admin-console)]
-                                                        (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                                                                {::sm/params    [:map [:file-id ::sm/uuid]]
-                                                                                 ::rpc/sso-refs (fn [_cfg _params]
-                                                                                                  [[:team waiting-team-id]])}))
+                                                        (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                                                                                {::sm/params        [:map [:file-id ::sm/uuid]]
+                                                                                 ::nitrate/sso-refs (fn [_cfg _params]
+                                                                                                      [[:team waiting-team-id]])}))
         cause                                         (move-file-during-the-waiting-lookup
                                                        fixture gate {:file-id file-id})]
     (t/is (= :nitrate-unavailable (:type (ex-data cause))))))
@@ -1436,11 +1437,11 @@
         ;; The waiting team is checked first. Another file of the team
         ;; of the moved file stays there, and comes before it.
         gate                                                     (binding [cf/flags (conj cf/flags :admin-console)]
-                                                                   (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                                                                           {::sm/params    [:map [:file-ids [:vector ::sm/uuid]]]
-                                                                                            ::rpc/sso-refs (fn [_cfg {:keys [file-ids]}]
-                                                                                                             (cons [:team waiting-team-id]
-                                                                                                                   (map (partial vector :file) file-ids)))}))
+                                                                   (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                                                                                           {::sm/params        [:map [:file-ids [:vector ::sm/uuid]]]
+                                                                                            ::nitrate/sso-refs (fn [_cfg {:keys [file-ids]}]
+                                                                                                                 (cons [:team waiting-team-id]
+                                                                                                                       (map (partial vector :file) file-ids)))}))
         cause                                                    (move-file-during-the-waiting-lookup
                                                                   fixture gate {:file-ids [(:id other-file) file-id]})]
     (t/is (= :nitrate-unavailable (:type (ex-data cause))))))
@@ -1555,7 +1556,7 @@
                                 (fn [_cfg method _params]
                                   (when (= method :get-organization-sso)
                                     (when @changing
-                                      (rpc/invalidate-organization-sso-cache-by-organization! organization-id))
+                                      (sso/invalidate-organization-sso-cache-by-organization! organization-id))
                                     {:active false
                                      :organization-id organization-id})))]
       (t/is (= :nitrate-unavailable (:type (ex-data (sso-gate-result gate params)))))
@@ -1793,9 +1794,9 @@
 (t/deftest sso-gate-refuses-an-unknown-reference-type
   (let [{:keys [profile-id]} (organization-sso-fixture)
         gate                 (binding [cf/flags (conj cf/flags :admin-console)]
-                               (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                                       {::rpc/sso-refs (fn [_cfg _params]
-                                                                         [[:thread (uuid/random)]])}))
+                               (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                                                       {::nitrate/sso-refs (fn [_cfg _params]
+                                                                             [[:thread (uuid/random)]])}))
         cause                (sso-gate-call gate profile-id {})]
     (t/is (= :invalid-sso-ref (:code (ex-data cause))))))
 
@@ -1806,7 +1807,7 @@
 (t/deftest sso-gate-refuses-to-wrap-a-params-schema-it-cannot-read
   (let [cause (try
                 (binding [cf/flags (conj cf/flags :admin-console)]
-                  (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                  (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
                                           {::sm/params [:multi {:dispatch :kind}
                                                         [:team [:map
                                                                 [:kind :keyword]
@@ -1818,7 +1819,7 @@
 (t/deftest sso-gate-wraps-every-method-of-the-registry
   (binding [cf/flags (conj cf/flags :admin-console)]
     (doseq [[type [mdata _]] (:app.rpc/methods th/*system*)]
-      (t/is (fn? (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))
+      (t/is (fn? (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))
             (str "wraps " (name type))))))
 
 (t/deftest sso-gate-get-file-plugin-data-checks-the-file
@@ -4391,7 +4392,7 @@
   answers ::handler-called."
   [mdata]
   (binding [cf/flags (conj cf/flags :admin-console)]
-    (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)))
+    (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)))
 
 (t/deftest sso-gate-looks-up-a-team-once-for-two-of-its-resources
   (let [profile (th/create-profile* 806 {:is-active true})
@@ -4744,7 +4745,7 @@
         ;; The file of the profile is restored once the gate is done, and
         ;; the method runs after it.
         gate                                                                   (binding [cf/flags (conj cf/flags :admin-console)]
-                                                                                 (#'rpc/wrap-nitrate-sso nil
+                                                                                 (#'sso/wrap-nitrate-sso nil
                                                                                                          (fn [_cfg _params]
                                                                                                            (th/db-update! :file {:deleted-at nil} {:id (:id own-file)})
                                                                                                            (th/command! data))
@@ -4836,7 +4837,7 @@
   [type change]
   (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
     (binding [cf/flags (conj cf/flags :admin-console)]
-      (#'rpc/wrap-nitrate-sso nil
+      (#'sso/wrap-nitrate-sso nil
                               (fn [_cfg params]
                                 (change)
                                 (th/command! (-> params (with-meta nil) (assoc ::th/type type))))
@@ -4914,7 +4915,7 @@
                   audit/submit (constantly nil)]
       (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:team-id team-id})))
       (reset! team-sso (active-sso organization-id))
-      (rpc/invalidate-organization-sso-cache-by-organization! organization-id)
+      (sso/invalidate-organization-sso-cache-by-organization! organization-id)
       (let [data (ex-data (sso-gate-call gate (:id profile) {:team-id team-id}))]
         (t/is (= :nitrate-sso-required (:code data)))
         (t/is (= organization-id (:organization-id data)))))))
@@ -4927,7 +4928,7 @@
     (with-redefs [nitrate/call (fn [_cfg method params]
                                  (when (and (= method :get-organization-sso-by-team)
                                             (= team-id (:team-id params)))
-                                   (rpc/invalidate-organization-sso-cache-by-team (uuid/random))
+                                   (sso/invalidate-organization-sso-cache-by-team (uuid/random))
                                    nil))
                   audit/submit (constantly nil)]
       (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:team-id team-id}))))))
@@ -4945,7 +4946,7 @@
                                                  (= team-id (:team-id params)))
                                         (swap! reads inc)
                                         (swap! clock + (seconds->nanos 1))
-                                        (rpc/invalidate-organization-sso-cache-by-organization! (uuid/random))
+                                        (sso/invalidate-organization-sso-cache-by-organization! (uuid/random))
                                         nil))
                   nitrate/now-nanos (fn [] @clock)
                   audit/submit      (constantly nil)]
@@ -4971,7 +4972,7 @@
                                    (let [current @team-sso]
                                      (when (nil? current)
                                        (reset! team-sso (active-sso organization-id))
-                                       (rpc/invalidate-organization-sso-cache-by-organization! organization-id))
+                                       (sso/invalidate-organization-sso-cache-by-organization! organization-id))
                                      current)))
                   audit/submit (constantly nil)]
       (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:team-id team-id})))
@@ -4991,7 +4992,7 @@
                                  (when (and (= method :get-organization-sso-by-team)
                                             (= team-id (:team-id params)))
                                    (when (= 1 (swap! reads inc))
-                                     (rpc/invalidate-organization-sso-cache-by-organization! organization-id))
+                                     (sso/invalidate-organization-sso-cache-by-organization! organization-id))
                                    {:active          false
                                     :organization-id organization-id}))
                   audit/submit (constantly nil)]
@@ -5018,7 +5019,7 @@
                                    (let [current @team-sso]
                                      (when (nil? current)
                                        (reset! team-sso (active-sso organization-id))
-                                       (rpc/invalidate-organization-sso-cache-by-team team-id))
+                                       (sso/invalidate-organization-sso-cache-by-team team-id))
                                      current)))
                   audit/submit (constantly nil)]
       (let [data (ex-data (sso-gate-call gate (:id profile) {:team-id team-id}))]
@@ -5036,7 +5037,7 @@
         ;; The cache is wrapped to start the other request at the exact
         ;; moment a read stores a policy, an interleaving no public call
         ;; can force.
-        inner           @#'rpc/organization-sso-policy-cache]
+        inner           @#'sso/organization-sso-policy-cache]
     (with-redefs [nitrate/call                      (fn [_cfg method params]
                                                       (when (and (= method :get-organization-sso-by-team)
                                                                  (= team-id (:team-id params)))
@@ -5045,9 +5046,9 @@
                                                           ;; while the first read is in flight.
                                                           (when (nil? current)
                                                             (reset! team-sso (active-sso organization-id))
-                                                            (rpc/invalidate-organization-sso-cache-by-team team-id))
+                                                            (sso/invalidate-organization-sso-cache-by-team team-id))
                                                           current)))
-                  rpc/organization-sso-policy-cache (reify cache/ICache
+                  sso/organization-sso-policy-cache (reify cache/ICache
                                                       (get [_ k]
                                                         (cache/get inner k))
                                                       (get [_ k f]

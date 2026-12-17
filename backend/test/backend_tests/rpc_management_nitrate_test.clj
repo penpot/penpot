@@ -20,6 +20,7 @@
    [app.media.svg :as svg]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
@@ -433,7 +434,7 @@
   (let [organization-id (uuid/random)
         team-sso        (atom nil)
         [mdata _]       (get-in th/*system* [:app.rpc/methods :get-team])
-        gate            (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
+        gate            (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
     (with-redefs [nitrate/call (fn [_cfg method _params]
                                  (when (= method :get-organization-sso-by-team)
                                    @team-sso))
@@ -473,7 +474,7 @@
         started         (promise)
         release         (promise)
         [mdata _]       (get-in th/*system* [:app.rpc/methods :get-team])
-        gate            (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
+        gate            (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
     ;; The first lookup reads the team before it moves, and waits until
     ;; Nitrate has announced the move.
     (with-redefs [nitrate/call (fn [_cfg method _params]

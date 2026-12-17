@@ -20,6 +20,7 @@
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.projects :as proj]
@@ -420,7 +421,7 @@
   {::doc/added "1.16"
    ::doc/changes [["2.20" "Files from more than one source team are rejected with :cant-move-from-multiple-teams"]]
    ::webhooks/event? true
-   ::rpc/sso-refs get-move-files-sso-refs
+   ::nitrate/sso-refs get-move-files-sso-refs
    ::sm/params schema:move-files}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg move-files (assoc params :profile-id profile-id)))
@@ -518,7 +519,7 @@
   "Move projects between teams"
   {::doc/added "1.16"
    ::webhooks/event? true
-   ::rpc/sso-refs get-move-project-sso-refs
+   ::nitrate/sso-refs get-move-project-sso-refs
    ::sm/params schema:move-project}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg #(move-project % (assoc params :profile-id profile-id))))

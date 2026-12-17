@@ -22,6 +22,7 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.media :as media]
    [app.media.validation :as media.v]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
@@ -382,7 +383,7 @@
   "Download the font file. Returns a http redirect to the asset resource uri."
   {::doc/added "2.15"
    ::sm/params schema:download-font
-   ::rpc/sso-refs get-download-font-sso-refs}
+   ::nitrate/sso-refs get-download-font-sso-refs}
   [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id id]}]
   (let [variant (db/get pool :team-font-variant {:id id})]
     (teams/check-read-permissions! cfg profile-id (:team-id variant))
