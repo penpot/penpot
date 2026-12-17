@@ -183,17 +183,19 @@ Use Java Flight Recorder (JFR) to collect a short diagnostic recording from one 
 
 | HTTP method and path suffix | Credentials | Parameters and result |
 | --- | --- | --- |
-| `POST start-jfr-recording` | Superuser session or Admin API token with `admin:start-jfr-recording` | Accepts only `durationSeconds`: an integer from 1 to 120 (default 30). Returns `instanceId`, `recordingId`, `status`, `startedAt`, and `endsAt` in JSON. |
-| `GET get-jfr-recording-status` | Superuser session or Admin API token with `admin:get-jfr-recording-status` | Takes `instance-id` and `recording-id` (UUIDs) in the query string. Returns the IDs, `status` (`recording`, `finalizing`, `ready`, or `failed`), timestamps and, when available, `expiresAt`, `sizeBytes`, or a failure code. |
-| `GET get-jfr-recording` | Superuser session or Admin API token with `admin:get-jfr-recording` | Takes the same two query parameters. Returns a complete `.jfr` only when `ready`, as `application/octet-stream` with a server-generated attachment name and `Cache-Control: no-store`. |
+| `POST start-jfr-recording` | Superuser session or Admin API token with `admin:start-jfr-recording` | Accepts only `durationSeconds`: an integer from 1 to 120 (default 30). Returns `recordingId`, `status`, `startedAt`, and `endsAt` in JSON. |
+| `GET get-jfr-recording-status` | Superuser session or Admin API token with `admin:get-jfr-recording-status` | Takes `recording-id` in the query string. Returns the same `recordingId`, `status` (`recording`, `finalizing`, `ready`, or `failed`), timestamps and, when available, `expiresAt`, `sizeBytes`, or a failure code. |
+| `GET get-jfr-recording` | Superuser session or Admin API token with `admin:get-jfr-recording` | Takes the same `recording-id` query parameter. Returns a complete `.jfr` only when `ready`, as `application/octet-stream` with a server-generated attachment name and `Cache-Control: no-store`. |
 
-The permissions are independent and apply to the method, not to the owner of a recording. Grant download access only to operators who may read any recording on the replicas they can reach. The backend persists audit events for starts and authorized downloads, with the actor, token ID and type if applicable, instance and recording IDs, and time. The download event records authorization, not successful delivery. If the audit write fails, the backend discards the new recording or withholds the download, respectively.
+Copy `recordingId` from the start response and use it as `recording-id` for both reads. Treat it as an opaque string: it identifies the recording and the JVM that started it, but it is not a credential and does not route requests to that JVM.
+
+The permissions are independent and apply to the method, not to the owner of a recording. Grant download access only to operators who may read any recording on the replicas they can reach. The backend persists audit events for starts and authorized downloads, with the actor, token ID and type if applicable, the internal JVM and recording UUIDs, and time. The download event records authorization, not successful delivery. If the audit write fails, the backend discards the new recording or withholds the download, respectively.
 
 The JVM uses the `default` JFR configuration with a 64 MiB retention target. It stops recording at the requested duration and the backend finalizes it without a status request. There is no manual stop method. Only one recording can be active per JVM, including finalization. The backend keeps at most two completed recordings, each up to 128 MiB. Access expires one hour after a recording becomes `ready`; status checks and downloads do not extend that deadline. `jfr-capacity-exceeded` means there is no room for a new recording; the backend does not evict a recording before expiry to make room.
 
 The backend queues a private `.jfr` for deletion only after the file is complete. If the shared cleaner's queue rejects it, the backend does not make it available for download. Cleanup by the shared cleaner is best effort; the JFR service still expires access on time and cleans up local files if the shared cleaner stalls.
 
-If the instance ID differs, the backend returns `jfr-instance-mismatch` before looking up the recording. Check that you reached the original replica. If its JVM restarted or was lost, the recording is not recoverable. `jfr-recording-not-found` means the recording is unknown or has been purged; `jfr-recording-not-ready` means it cannot be downloaded yet. If the start request disconnects, do not repeat it automatically: the JVM might already have started recording.
+If `recording-id` belongs to a different JVM, the backend returns `jfr-instance-mismatch` before looking up the recording. Check that you reached the original replica. If its JVM restarted or was lost, the recording is not recoverable. `jfr-recording-not-found` means the recording is unknown or has been purged; `jfr-recording-not-ready` means it cannot be downloaded yet. If the start request disconnects, do not repeat it automatically: the JVM might already have started recording.
 
 #### Sandbox smoke check
 
@@ -213,13 +215,12 @@ Run this check only on a non-production replica with synthetic data. Use the tar
      "$ADMIN_API/start-jfr-recording"
    ```
 
-2. Set `INSTANCE_ID` and `RECORDING_ID` from the `instanceId` and `recordingId` in the response. Check status until `ready`, stopping on `failed`, expiry, or an operator-set timeout. Do not start a second recording to check progress.
+2. Set `RECORDING_ID` from `recordingId` in the response. Check status until `ready`, stopping on `failed`, expiry, or an operator-set timeout. Do not start a second recording to check progress.
 
    ```bash
    curl --fail-with-body --get \
      -H "Authorization: Token $ADMIN_TOKEN" \
      -H 'X-Client: jfr-smoke-check' -H 'Accept: application/json' \
-     --data-urlencode "instance-id=$INSTANCE_ID" \
      --data-urlencode "recording-id=$RECORDING_ID" \
      "$ADMIN_API/get-jfr-recording-status"
    ```
@@ -231,7 +232,6 @@ Run this check only on a non-production replica with synthetic data. Use the tar
    curl --fail --get --output recording.jfr \
      -H "Authorization: Token $ADMIN_TOKEN" \
      -H 'X-Client: jfr-smoke-check' \
-     --data-urlencode "instance-id=$INSTANCE_ID" \
      --data-urlencode "recording-id=$RECORDING_ID" \
      "$ADMIN_API/get-jfr-recording" &&
    jfr summary recording.jfr

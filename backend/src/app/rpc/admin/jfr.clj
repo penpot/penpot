@@ -9,6 +9,7 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as-alias sm]
    [app.common.time :as ct]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.features.jfr :as jfr]
    [app.loggers.audit :as audit]
@@ -24,27 +25,52 @@
    io.undertow.server.HttpServerExchange
    java.io.IOException
    java.io.OutputStream
-   java.util.concurrent.Future))
+   java.nio.ByteBuffer
+   java.util.Base64
+   java.util.concurrent.Future
+   java.util.UUID))
 
 (def ^:private schema:start-params
   [:map {:title "start-jfr-recording-params" :closed true}
    [:duration-seconds {:optional true} [:int {:min 1 :max 120}]]])
 
+(def ^:private schema:recording-id
+  ;; Two UUIDs in unpadded Base64url. The last character has two zero padding bits.
+  [:and [:string {:min 43 :max 43}]
+   [:re #"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"]])
+
 (def ^:private schema:recording-params
   [:map {:title "jfr-recording-params" :closed true}
-   [:instance-id ::sm/uuid]
-   [:recording-id ::sm/uuid]])
+   [:recording-id schema:recording-id]])
 
 (def ^:private schema:status
   [:map
-   [:instance-id ::sm/uuid]
-   [:recording-id ::sm/uuid]
+   [:recording-id schema:recording-id]
    [:status [:enum :recording :finalizing :ready :failed]]
    [:started-at ct/schema:inst]
    [:ends-at ct/schema:inst]
    [:expires-at {:optional true} ct/schema:inst]
    [:size-bytes {:optional true} ::sm/int]
    [:failure-code {:optional true} :keyword]])
+
+(defn- encode-recording-id
+  [instance-id recording-id]
+  (let [buffer (ByteBuffer/allocate 32)]
+    (.put buffer ^bytes (uuid/get-bytes instance-id))
+    (.put buffer ^bytes (uuid/get-bytes recording-id))
+    (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) (.array buffer))))
+
+(defn- decode-recording-id
+  [^String id]
+  (let [buffer (ByteBuffer/wrap (.decode (Base64/getUrlDecoder) id))]
+    [(UUID. (.getLong buffer) (.getLong buffer))
+     (UUID. (.getLong buffer) (.getLong buffer))]))
+
+(defn- public-status
+  [{:keys [instance-id recording-id] :as recording}]
+  (-> recording
+      (dissoc :instance-id)
+      (assoc :recording-id (encode-recording-id instance-id recording-id))))
 
 (defn- audit-recording
   [cfg params name recording]
@@ -63,17 +89,19 @@
    ::sm/params schema:start-params
    ::sm/result schema:status}
   [{:keys [::jfr/service] :as cfg} {:keys [duration-seconds] :or {duration-seconds 30} :as params}]
-  (jfr/start service duration-seconds
-             (fn [record]
-               (audit-recording cfg params "admin-start-jfr-recording" record))))
+  (public-status
+   (jfr/start service duration-seconds
+              (fn [record]
+                (audit-recording cfg params "admin-start-jfr-recording" record)))))
 
 (sv/defmethod ::get-jfr-recording-status
   {::doc/added "2.20"
    ::audit/skip true
    ::sm/params schema:recording-params
    ::sm/result schema:status}
-  [{:keys [::jfr/service]} {:keys [instance-id recording-id]}]
-  (jfr/get-status service instance-id recording-id))
+  [{:keys [::jfr/service]} {:keys [recording-id]}]
+  (let [[instance id] (decode-recording-id recording-id)]
+    (public-status (jfr/get-status service instance id))))
 
 (defn- download-headers
   [id size]
@@ -124,17 +152,19 @@
   {::doc/added "2.20"
    ::audit/skip true
    ::sm/params schema:recording-params}
-  [{:keys [::jfr/service] :as cfg} {:keys [instance-id recording-id] :as params}]
-  (fn [request]
-    (if (= :head (:method request))
-      {::yres/status 200
-       ::yres/headers (download-headers recording-id (jfr/get-download-size service instance-id recording-id))}
-      (let [{:keys [size-bytes release] :as download} (jfr/open-download service instance-id recording-id)]
-        (try
-          (audit-recording cfg params "admin-download-jfr-recording" params)
-          {::yres/status 200
-           ::yres/headers (download-headers recording-id size-bytes)
-           ::yres/body (stream-download service request download)}
-          (catch Throwable cause
-            (release)
-            (throw cause)))))))
+  [{:keys [::jfr/service] :as cfg} {:keys [recording-id] :as params}]
+  (let [[instance id] (decode-recording-id recording-id)]
+    (fn [request]
+      (if (= :head (:method request))
+        {::yres/status 200
+         ::yres/headers (download-headers recording-id (jfr/get-download-size service instance id))}
+        (let [{:keys [size-bytes release] :as download} (jfr/open-download service instance id)]
+          (try
+            (audit-recording cfg params "admin-download-jfr-recording"
+                             {:instance-id instance :recording-id id})
+            {::yres/status 200
+             ::yres/headers (download-headers recording-id size-bytes)
+             ::yres/body (stream-download service request download)}
+            (catch Throwable cause
+              (release)
+              (throw cause))))))))
