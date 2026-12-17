@@ -81,3 +81,19 @@
     (t/is (= profile-id (:id props)))
     (t/is (= profile-id (:team-id props)))
     (t/is (not (contains? props :activation)))))
+
+(t/deftest organization-sso-exception-access-keeps-only-ids-in-telemetry
+  (let [organization-id (uuid/next)
+        team-id         (uuid/next)
+        props           (shadow-props {:source "backend"
+                                       :type "action"
+                                       :name "organization-sso-exception-access"
+                                       :props {:organization-id organization-id
+                                               :team-id team-id
+                                               :method "get-file"
+                                               :resources [{:type :file
+                                                            :id (uuid/next)}]}})]
+    (t/is (= organization-id (:organization-id props)))
+    (t/is (= team-id (:team-id props)))
+    (t/is (not (contains? props :method)))
+    (t/is (not (contains? props :resources)))))

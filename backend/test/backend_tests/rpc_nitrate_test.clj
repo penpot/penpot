@@ -153,7 +153,8 @@
 
 (def ^:private team-and-organization-mdata
   "Metadata of a method that takes a team and an organization."
-  {::sm/params [:map
+  {::sv/name   "team-and-organization"
+   ::sm/params [:map
                 [:team-id ::sm/uuid]
                 [:organization-id ::sm/uuid]]})
 
@@ -626,7 +627,10 @@
       (t/is (= [profile-id] (map ::rpc/profile-id @lookups)))
       (t/is (= [{:name "organization-sso-exception-access"
                  :profile-id profile-id
-                 :props {:organization-id organization-id}}]
+                 :props {:organization-id organization-id
+                         :method "team-and-organization"
+                         :resources [{:type :organization
+                                      :id organization-id}]}}]
                (map #(select-keys % [:name :profile-id :props]) @events))))))
 
 (t/deftest sso-gate-checks-a-profile-again-after-it-leaves-the-exceptions-list
@@ -753,7 +757,164 @@
                   audit/submit (fn [_cfg event] (swap! events conj event) nil)]
       (t/is (= ::handler-called (gate th/*system* (params-for-team (:default-team-id profile)))))
       (t/is (= ::handler-called (gate th/*system* (params-for-team (:id team)))))
-      (t/is (= ["organization-sso-exception-access"] (map :name @events))))))
+      (t/is (= [{:name "organization-sso-exception-access"
+                 :profile-id profile-id
+                 :props {:organization-id organization-id
+                         :team-id (:default-team-id profile)
+                         :method "team-and-organization"
+                         :resources [{:type :team
+                                      :id (:default-team-id profile)}]}}]
+               (map #(select-keys % [:name :profile-id :props]) @events))))))
+
+(t/deftest sso-gate-records-exception-access-with-method-and-check-resources
+  (let [profile         (th/create-profile* 701 {:is-active true})
+        profile-id      (:id profile)
+        other-team      (th/create-team* 702 {:profile-id profile-id})
+        other-project   (th/create-project* 702 {:profile-id profile-id
+                                                 :team-id (:id other-team)})
+        other-file      (th/create-file* 702 {:profile-id profile-id
+                                              :project-id (:id other-project)})
+        organization-id (uuid/random)
+        share-id        (uuid/random)
+        secret          "must-not-be-audited"
+        events          (atom [])
+        gate            (binding [cf/flags (conj cf/flags :admin-console)]
+                          (#'sso/wrap-nitrate-sso
+                           nil
+                           (fn [_cfg _params] ::handler-called)
+                           {::sv/name   "update-file"
+                            ::sm/params [:map
+                                         [:team-id ::sm/uuid]
+                                         [:file-id ::sm/uuid]
+                                         [:share-id {:optional true} ::sm/uuid]]}))
+        params          (with-meta {::rpc/profile-id profile-id
+                                    :team-id (:default-team-id profile)
+                                    :file-id (:id other-file)
+                                    :share-id share-id
+                                    :secret secret}
+                          {::http/request {::session/session {:profile-id profile-id}}})]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso-by-team)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt true}))
+                  audit/submit (fn [_cfg event] (swap! events conj event) nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (= [{:name "organization-sso-exception-access"
+                 :profile-id profile-id
+                 :props {:organization-id organization-id
+                         :team-id (:default-team-id profile)
+                         :method "update-file"
+                         :resources [{:type :team
+                                      :id (:default-team-id profile)}]}}]
+               (map #(select-keys % [:name :profile-id :props]) @events))))))
+
+(t/deftest sso-gate-records-exception-access-per-organization-not-per-method
+  (let [profile         (th/create-profile* 703 {:is-active true})
+        profile-id      (:id profile)
+        first-team      (:default-team-id profile)
+        second-team     (th/create-team* 704 {:profile-id profile-id})
+        third-team      (th/create-team* 705 {:profile-id profile-id})
+        first-org-id    (uuid/random)
+        second-org-id   (uuid/random)
+        events          (atom [])
+        gate            (fn [method-name]
+                          (binding [cf/flags (conj cf/flags :admin-console)]
+                            (#'sso/wrap-nitrate-sso
+                             nil
+                             (fn [_cfg _params] ::handler-called)
+                             {::sv/name   method-name
+                              ::sm/params [:map [:team-id ::sm/uuid]]})))
+        params          (fn [team-id]
+                          (with-meta {::rpc/profile-id profile-id
+                                      :team-id team-id}
+                            {::http/request {::session/session {:profile-id profile-id}}}))]
+    (with-redefs [nitrate/call (fn [_cfg method params]
+                                 (when (= method :get-organization-sso-by-team)
+                                   (if (#{first-team (:id second-team)} (:team-id params))
+                                     {:active true
+                                      :issuer "https://idp.example.com"
+                                      :organization-id first-org-id
+                                      :exempt true}
+                                     {:active true
+                                      :issuer "https://idp.example.com"
+                                      :organization-id second-org-id
+                                      :exempt true})))
+                  audit/submit (fn [_cfg event] (swap! events conj event) nil)]
+      (t/is (= ::handler-called ((gate "method-a") th/*system* (params first-team))))
+      (t/is (= ::handler-called ((gate "method-b") th/*system* (params (:id second-team)))))
+      (t/is (= ::handler-called ((gate "method-b") th/*system* (params (:id third-team)))))
+      (t/is (= [{:name "organization-sso-exception-access"
+                 :profile-id profile-id
+                 :props {:organization-id first-org-id
+                         :team-id first-team
+                         :method "method-a"
+                         :resources [{:type :team
+                                      :id first-team}]}}
+                {:name "organization-sso-exception-access"
+                 :profile-id profile-id
+                 :props {:organization-id second-org-id
+                         :team-id (:id third-team)
+                         :method "method-b"
+                         :resources [{:type :team
+                                      :id (:id third-team)}]}}]
+               (map #(select-keys % [:name :profile-id :props]) @events))))))
+
+(t/deftest sso-gate-records-exception-access-again-after-profile-invalidation
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        events          (atom [])
+        gate            (sso-gate)
+        params          (sso-gate-params profile-id organization-id)]
+    (with-redefs [nitrate/call (as-organization-member
+                                (fn [_cfg method _params]
+                                  (when (= method :get-organization-sso)
+                                    {:active true
+                                     :issuer "https://idp.example.com"
+                                     :organization-id organization-id
+                                     :exempt true})))
+                  audit/submit (fn [_cfg event] (swap! events conj event) nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (= 1 (count @events)))
+      (sso/invalidate-organization-sso-cache-for-profile organization-id profile-id)
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (= 2 (count @events)))
+      (t/is (= ["organization-sso-exception-access"
+                "organization-sso-exception-access"]
+               (map :name @events))))))
+
+(t/deftest sso-gate-records-exception-access-again-after-audit-failure
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        attempts        (atom 0)
+        events          (atom [])
+        gate            (sso-gate)
+        params          (sso-gate-params profile-id organization-id)]
+    (with-redefs [nitrate/call (as-organization-member
+                                (fn [_cfg method _params]
+                                  (when (= method :get-organization-sso)
+                                    {:active true
+                                     :issuer "https://idp.example.com"
+                                     :organization-id organization-id
+                                     :exempt true})))
+                  audit/submit (fn [_cfg event]
+                                 (when (= 1 (swap! attempts inc))
+                                   (ex/raise :type :internal
+                                             :hint "audit unavailable"))
+                                 (swap! events conj event)
+                                 nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (= 2 @attempts))
+      (t/is (= [{:name "organization-sso-exception-access"
+                 :profile-id profile-id
+                 :props {:organization-id organization-id
+                         :method "team-and-organization"
+                         :resources [{:type :organization
+                                      :id organization-id}]}}]
+               (map #(select-keys % [:name :profile-id :props]) @events))))))
 
 (t/deftest sso-gate-denies-when-the-exceptions-lookup-fails
   (let [profile-id      (uuid/random)

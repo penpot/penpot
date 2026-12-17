@@ -24,7 +24,8 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.permissions :as perms]
    [app.util.cache :as cache]
-   [app.util.inet :as inet]))
+   [app.util.inet :as inet]
+   [app.util.services :as-alias sv]))
 
 (defonce ^:private organization-sso-policy-cache
   (cache/create :expire "15m" :max-size 1024))
@@ -93,23 +94,36 @@
                                               (= (:profile-id %) profile-id))))
 
 (defn- submit-sso-exception-access-event
-  "Records that a profile on the organization's SSO exceptions list reached the
-  organization's teams and files without SSO. It is recorded once per profile
-  and organization every 15 minutes rather than on every request. A failure
-  to record is logged, does not block the request, and is retried on the
-  next request. `team-id` is a delay, forced only when the event is
+  "Records that a profile on the organization's SSO exceptions list reached
+  the organization's teams and files without an SSO session grant. Here
+  \"exception\" means a profile on the organization's SSO exceptions list
+  (an exemption from the SSO policy), not an application error. The event
+  names the RPC `method` and the distinct `resources` of the check that
+  triggered it. It is recorded once per profile and organization every 15
+  minutes rather than on every request, so it is a rate-limited signal of
+  exemption use, not a per-request audit trail. A failure to record is
+  logged, does not block the request, and is retried on the next request.
+  `team-id` and `resources` are delays, forced only when the event is
   recorded."
-  [cfg request profile-id organization-id team-id]
+  [cfg request profile-id organization-id team-id method resources]
   (cache/get organization-sso-exception-access-cache [profile-id organization-id]
              (fn [_]
                (try
                  (audit/submit cfg {:type "action"
+                                    ;; "Exception" is the profile's place on
+                                    ;; the SSO exceptions list (an exemption
+                                    ;; from the policy), not an error.
                                     :name "organization-sso-exception-access"
                                     :profile-id profile-id
                                     :ip-addr (inet/parse-request request)
                                     :props (d/without-nils
                                             {:organization-id organization-id
-                                             :team-id (force team-id)})
+                                             :team-id         (force team-id)
+                                             :method          method
+                                             :resources       (mapv (fn [[type id]]
+                                                                      {:type type
+                                                                       :id   id})
+                                                                    (force resources))})
                                     :context (audit/prepare-context-from-request request)})
                  true
                  (catch Throwable cause
@@ -220,11 +234,14 @@
 
 (defn- sso-check
   "Returns `check` with :access, a function that runs the access check of
-  its references, and :applies, the delayed result of that function."
+  its references and answers a map with :applies and :resources, plus
+  :applies and :resources as delayed results of that function."
   [check access]
-  (assoc check
-         :access  access
-         :applies (delay (access))))
+  (let [result (delay (access))]
+    (assoc check
+           :access    access
+           :applies   (delay (:applies (force result)))
+           :resources (delay (:resources (force result))))))
 
 (defn- recheck-sso-access
   "Returns `check` with its access check to run again, for a check that
@@ -238,19 +255,24 @@
   resources of the request it owns. The check of a team applies when the
   profile may reach one of its resources. Its access check runs the reach
   of every resource of the team, not only until one passes, so each of
-  them is read again."
+  them is read again, and collects the distinct reachable references for
+  the audit event."
   [team-refs]
   (let [refs-by-team (group-by first team-refs)]
     (->> team-refs
          (map first)
          (distinct)
          (mapv (fn [team-id]
-                 (sso-check {:team-id team-id}
-                            (fn []
-                              (reduce (fn [reached [_ {:keys [reach]}]]
-                                        (or (reach) reached))
-                                      false
-                                      (get refs-by-team team-id)))))))))
+                 (sso-check
+                  {:team-id team-id}
+                  (fn []
+                    (let [resources (->> (get refs-by-team team-id)
+                                         (filter (fn [[_ {:keys [reach]}]] (reach)))
+                                         (map (comp :ref second))
+                                         distinct
+                                         vec)]
+                      {:applies   (boolean (seq resources))
+                       :resources resources}))))))))
 
 (defn- organization-sso-check
   "Builds the SSO check of an organization the request names. It applies
@@ -258,20 +280,22 @@
   the client needs to restart the SSO flow, is the first team that
   `resource-checks` let the profile reach."
   [cfg profile-id organization-id resource-checks]
-  (sso-check {:organization-id organization-id
-              :team-id         (delay (some (fn [{:keys [team-id applies]}]
-                                              (when (force applies)
-                                                team-id))
-                                            resource-checks))}
-             (fn []
-               (nitrate/organization-access? cfg profile-id organization-id))))
+  (-> (sso-check
+       {:organization-id organization-id
+        :team-id         (delay (some (fn [{:keys [team-id applies]}]
+                                        (when (force applies)
+                                          team-id))
+                                      resource-checks))}
+       (fn []
+         {:applies (boolean (nitrate/organization-access? cfg profile-id organization-id))}))
+      (assoc :resources (delay [[:organization organization-id]]))))
 
 (defn- get-sso-checks
   "Returns the SSO checks of a request, in the order the gate runs them:
   the organization the request names, then the teams that own the teams,
   projects, and files it reaches, each team once. See `wrap-nitrate-sso`
   for where they come from."
-  [cfg profile-id params {:keys [direct-params organization-param share-id-param sso-refs]}]
+  [cfg profile-id params {:keys [direct-params organization-param share-id-param sso-refs method]}]
   (let [share-id        (when share-id-param
                           (uuid/coerce (:share-id params)))
         method-refs     (when sso-refs
@@ -294,12 +318,14 @@
                                                                  (or (access cfg profile-id)
                                                                      (and team-access
                                                                           (teams/has-read-permissions? cfg profile-id team-id)))))])))
-        resource-checks (get-team-sso-checks team-refs)
+        resource-checks (->> (get-team-sso-checks team-refs)
+                             (mapv #(assoc % :method method)))
         organization-id (when organization-param
                           (uuid/coerce (:organization-id params)))]
     (cond->> resource-checks
       (some? organization-id)
-      (cons (organization-sso-check cfg profile-id organization-id resource-checks)))))
+      (cons (assoc (organization-sso-check cfg profile-id organization-id resource-checks)
+                   :method method)))))
 
 (defn- get-request-session
   "Returns the session that authenticated the request of `profile-id`, or
@@ -384,7 +410,7 @@
   serves only when it lets the request through. Otherwise, and when none
   is cached, the policy is read from Nitrate once the access check of the
   reference lets the profile reach it."
-  [cfg request profile-id {:keys [organization-id team-id applies]}]
+  [cfg request profile-id {:keys [organization-id team-id applies method resources]}]
   (when-let [ref (if (some? organization-id)
                    [:organization organization-id]
                    (some->> (force team-id) (vector :team)))]
@@ -403,7 +429,8 @@
       (when (some? result)
         (when (:exception result)
           (submit-sso-exception-access-event cfg request profile-id
-                                             (:organization-id result) team-id))
+                                             (:organization-id result) team-id
+                                             method resources))
         (assoc result :team-id (force team-id))))))
 
 (defn- run-sso-check
@@ -541,7 +568,8 @@
                                           (conj [:id id-type]))
                     :organization-param (contains? declared :organization-id)
                     :share-id-param     (contains? declared :share-id)
-                    :sso-refs           (::nitrate/sso-refs mdata)}
+                    :sso-refs           (::nitrate/sso-refs mdata)
+                    :method             (::sv/name mdata)}
           complete (::nitrate/sso-params mdata)]
       (fn [cfg params]
         (if-let [profile-id (::rpc/profile-id params)]
