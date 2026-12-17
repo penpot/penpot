@@ -683,6 +683,12 @@
 
 // WEBHOOKS MODAL
 
+// Wraps header, content and footer of the DS dialog: it takes no room in the
+// DS layout.
+.dialog-form {
+  display: contents;
+}
+
 .modal-overlay {
   display: flex;
   justify-content: center;
@@ -708,16 +714,6 @@
   max-block-size: $sz-512;
 }
 
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-title {
-  @include use-typography("title-small");
-
-  color: var(--color-foreground-primary);
-}
-
 // Tooltip wrapper of the modal close buttons: it places them in the corner.
 .modal-close-btn {
   position: absolute;
@@ -732,6 +728,14 @@
   flex-direction: column;
   gap: var(--sp-xxl);
   margin-block-end: var(--sp-xxl);
+}
+
+.webhook-content {
+  @include use-typography("body-small");
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxl);
 }
 
 .fields-row {
@@ -765,30 +769,13 @@
 
 // INVITATION MODAL
 
-.modal-invitation-container {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.modal-invitation-header {
-  margin-block-end: var(--sp-xxxl);
-}
-
-.modal-invitation-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
-}
-
 .modal-invitation-content {
   @include use-typography("body-medium");
 
-  overflow: auto;
   color: var(--color-foreground-secondary);
 }
 
-.invitation-list p {
+.invitation-item {
   margin: 0;
 }
 
@@ -799,27 +786,10 @@
 
 // INVITE RESTRICTED MEMBERS MODAL
 
-.modal-restricted-container {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  color: var(--color-foreground-secondary);
-}
-
-.modal-restricted-header {
-  margin-block-end: var(--sp-xxxl);
-}
-
-.modal-restricted-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
-}
-
 .modal-restricted-content {
   @include use-typography("body-medium");
 
-  margin-block-end: 0;
+  color: var(--color-foreground-secondary);
 }
 
 .restricted-warning {
@@ -1003,14 +973,4 @@
 
 a {
   color: var(--color-accent-primary);
-}
-
-// Wraps header, content and footer of a DS dialog: it takes no room in the
-// DS layout.
-.dialog-form {
-  display: contents;
-}
-
-.invitation-item {
-  margin: 0;
 }

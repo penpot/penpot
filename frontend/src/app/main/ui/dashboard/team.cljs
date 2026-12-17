@@ -1446,7 +1446,7 @@
                                   (tr "modals.edit-webhook.title")
                                   (tr "modals.create-webhook.title"))}]
 
-      [:> modal-content* {:class (stl/css :modal-content)}
+      [:> modal-content* {:class (stl/css :webhook-content)}
        [:div {:class (stl/css :fields-row)}
         [:& fm/input {:type "text"
                       :auto-focus? true
