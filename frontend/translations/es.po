@@ -5233,19 +5233,19 @@ msgstr "Unión"
 
 #: src/app/main/data/workspace/shortcuts.cljs:281
 msgid "shortcuts.bring-back"
-msgstr "Enviar detrás"
+msgstr "Enviar al fondo"
 
 #: src/app/main/data/workspace/shortcuts.cljs:267
 msgid "shortcuts.bring-backward"
-msgstr "Enviar al fondo"
+msgstr "Enviar atrás"
 
 #: src/app/main/data/workspace/shortcuts.cljs:260
 msgid "shortcuts.bring-forward"
-msgstr "Mover al frente"
+msgstr "Mover hacia delante"
 
 #: src/app/main/data/workspace/shortcuts.cljs:274
 msgid "shortcuts.bring-front"
-msgstr "Mover hacia adelante"
+msgstr "Mover al frente"
 
 #: src/app/main/data/workspace/shortcuts.cljs:87
 msgid "shortcuts.clear-undo"
