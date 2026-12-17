@@ -2215,6 +2215,25 @@
                                 :font-id font-id})]
         (t/is (refused-by-the-handler? fixture out :font-family-in-several-teams))))))
 
+(t/deftest download-font-family-zips-the-prepared-variants-after-a-change-during-sso-lookup
+  (let [profile (th/create-profile* 2001 {:is-active true})
+        team-id (:default-team-id profile)
+        font-id (uuid/random)
+        variant (create-stored-font-variant* team-id font-id 400)]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso-by-team)
+                                   (th/db-update! :team-font-variant
+                                                  {:font-weight 900}
+                                                  {:id (:id variant)})
+                                   {:active false
+                                    :organization-id (uuid/random)}))]
+      (let [out (gated-command {::th/type :download-font-family
+                                ::rpc/profile-id (:id profile)
+                                :font-id font-id
+                                :team-id team-id})]
+        (t/is (th/success? out))
+        (t/is (= ["Sample-400.ttf"] (zip-entry-names (:result out))))))))
+
 (t/deftest download-font-leaves-a-variant-the-profile-cannot-read-to-the-handler
   (let [{:keys [profile-id sso-team-id nitrate-call] :as fixture} (hidden-sso-team-fixture 871)
         variant                                                  (create-stored-font-variant* sso-team-id (uuid/random) 400)]

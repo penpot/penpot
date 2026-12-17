@@ -22,7 +22,6 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.media :as media]
    [app.media.validation :as media.v]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
@@ -32,6 +31,7 @@
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
    [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.rpc.quotes :as quotes]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -372,33 +372,37 @@
   [:map {:title "download-font"}
    [:id ::sm/uuid]])
 
-(defn- get-download-font-sso-refs
-  "SSO gate references of download-font: the team of the font variant,
-  which the profile must be able to read."
-  [cfg {:keys [id]}]
-  (when-let [{:keys [team-id]} (db/get* cfg :team-font-variant {:id id})]
-    [[:team team-id]]))
+(defn- prepare-download-font
+  "Preparation of download-font: resolves the variant and its team, checks
+  team read access once, and keeps the variant in the prepared context."
+  [cfg {:keys [::rpc/profile-id id] :as params}]
+  (let [variant (db/get cfg :team-font-variant {:id id})
+        team-id (:team-id variant)]
+    (perms/authorize cfg profile-id {:resource [:team team-id]
+                                     :access   :read})
+    {:params   params
+     :context  {:variant variant
+                :team-id team-id}
+     :sso-refs [{:type :team :id team-id :team-id team-id}]}))
 
 (sv/defmethod ::download-font
   "Download the font file. Returns a http redirect to the asset resource uri."
   {::doc/added "2.15"
    ::sm/params schema:download-font
-   ::nitrate/sso-refs get-download-font-sso-refs}
-  [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id id]}]
-  (let [variant (db/get pool :team-font-variant {:id id})]
-    (teams/check-read-permissions! cfg profile-id (:team-id variant))
+   ::rpc/prepare prepare-download-font}
+  [{:keys [::sto/storage] :as cfg} params]
+  (let [variant  (:variant (prepare/get-context params))
+        ;; Try to get the best available font format (prefer TTF for broader compatibility).
+        media-id (or (:ttf-file-id variant)
+                     (:otf-file-id variant)
+                     (:woff2-file-id variant)
+                     (:woff1-file-id variant))
+        sobj     (sto/get-object storage media-id)
+        mtype    (-> sobj meta :content-type)]
 
-    ;; Try to get the best available font format (prefer TTF for broader compatibility).
-    (let [media-id (or (:ttf-file-id variant)
-                       (:otf-file-id variant)
-                       (:woff2-file-id variant)
-                       (:woff1-file-id variant))
-          sobj     (sto/get-object storage media-id)
-          mtype    (-> sobj meta :content-type)]
-
-      {:id (:id sobj)
-       :uri (files/resolve-public-uri (:id sobj))
-       :name (make-variant-filename variant mtype)})))
+    {:id (:id sobj)
+     :uri (files/resolve-public-uri (:id sobj))
+     :name (make-variant-filename variant mtype)}))
 
 (def ^:private schema:download-font-family
   [:map {:title "download-font-family"}
@@ -438,6 +442,17 @@
 
     (val (first families))))
 
+(defn- prepare-download-font-family
+  "Preparation of download-font-family: chooses or validates the team,
+  checks read access, and keeps the family variants for the handler."
+  [cfg {:keys [::rpc/profile-id font-id team-id] :as params}]
+  (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)
+        team-id  (:team-id (first variants))]
+    {:params   (assoc params :team-id team-id)
+     :context  {:variants variants
+                :team-id team-id}
+     :sso-refs [{:type :team :id team-id :team-id team-id}]}))
+
 (sv/defmethod ::download-font-family
   "Download the entire font family as a zip file. Returns the zip
   bytes on the body, without encoding it on transit or json.
@@ -447,15 +462,12 @@
   {::doc/added "2.15"
    ::doc/changes [["2.21" "Add optional :team-id param"]]
    ::sm/params schema:download-font-family
-   ;; The SSO gate resolves the team the way the handler does, so it
-   ;; refuses a request that the handler would refuse, with its error.
-   ;; The handler gets the team the gate checked, and cannot choose
-   ;; another one when the teams of the profile change in between.
-   ::nitrate/sso-params (fn [cfg {:keys [::rpc/profile-id font-id team-id] :as params}]
-                          (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)]
-                            (assoc params :team-id (:team-id (first variants)))))}
-  [{:keys [::sto/storage] :as cfg} {:keys [::rpc/profile-id font-id team-id]}]
-  (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)
+   ;; Preparation resolves the team the way the handler used to, so a
+   ;; request the handler would refuse fails with its error before any
+   ;; SSO lookup. The handler zips the variants and team it prepared.
+   ::rpc/prepare prepare-download-font-family}
+  [{:keys [::sto/storage] :as cfg} {:keys [::rpc/profile-id] :as params}]
+  (let [variants (:variants (prepare/get-context params))
         tempfile (tmp/tempfile :suffix ".zip")
         ffamily  (-> variants first :font-family)]
 

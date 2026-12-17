@@ -98,27 +98,22 @@
         (some? (perms/get-team-read-permissions cfg profile-id team-id)))))
 
 (defn- get-direct-resource-refs
-  [cfg profile-id params direct-params share-id]
-  (let [refs (->> direct-params
-                  (keep (fn [[param type]]
-                          (when-let [id (uuid/coerce (get params param))]
-                            [type id])))
-                  distinct)]
-    (reduce
-     (fn [{:keys [reachable skipped] :as acc} [type id :as ref]]
-       (if-let [team-id (perms/get-team-id-for-resource cfg ref :include-deleted? true)]
-         (let [access (fn [access-cfg]
-                        (resource-readable? access-cfg profile-id ref team-id share-id))]
-           (if (access cfg)
-             (update acc :reachable conj {:type    type
-                                          :id      id
-                                          :team-id team-id})
-             (update acc :skipped conj {:ref ref
-                                        :team-id team-id
-                                        :access access})))
-         acc))
-     {:reachable [] :skipped []}
-     refs)))
+  [cfg profile-id refs share-id]
+  (reduce
+   (fn [{:keys [reachable skipped] :as acc} [type id :as ref]]
+     (if-let [team-id (perms/get-team-id-for-resource cfg ref :include-deleted? true)]
+       (let [access (fn [access-cfg]
+                      (resource-readable? access-cfg profile-id ref team-id share-id))]
+         (if (access cfg)
+           (update acc :reachable conj {:type    type
+                                        :id      id
+                                        :team-id team-id})
+           (update acc :skipped conj {:ref ref
+                                      :team-id team-id
+                                      :access access})))
+       acc))
+   {:reachable [] :skipped []}
+   refs))
 
 (defn- normalize-custom-ref
   [ref]
@@ -148,14 +143,15 @@
   (update result :sso-refs #(mapv normalize-custom-ref %)))
 
 (defn- get-organization-candidate
-  [cfg profile-id params declared]
+  [cfg profile-id params declared custom-org-ids]
   (when (contains? declared :organization-id)
     (when-let [organization-id (uuid/coerce (:organization-id params))]
-      (let [access (fn [access-cfg]
-                     (nitrate/organization-access? access-cfg profile-id organization-id))]
-        {:id organization-id
-         :access access
-         :accessible? (access cfg)}))))
+      (when-not (contains? custom-org-ids organization-id)
+        (let [access (fn [access-cfg]
+                       (nitrate/organization-access? access-cfg profile-id organization-id))]
+          {:id organization-id
+           :access access
+           :accessible? (access cfg)})))))
 
 (defn- merge-prepared-refs
   [cfg mdata profile-id params custom-refs]
@@ -164,13 +160,19 @@
                           #{})
         share-id        (when (contains? declared :share-id)
                           (uuid/coerce (:share-id params)))
-        direct-params   (get-direct-params mdata declared)
-        direct          (get-direct-resource-refs cfg profile-id params direct-params share-id)
-        org-candidate   (get-organization-candidate cfg profile-id params declared)
         custom-orgs     (filterv #(= :organization (:type %)) custom-refs)
         custom-res      (remove #(= :organization (:type %)) custom-refs)
         custom-org-ids  (into #{} (map :id) custom-orgs)
         custom-res-ids  (into #{} (map (juxt :type :id)) custom-res)
+        direct-refs     (->> (get-direct-params mdata declared)
+                             (keep (fn [[param type]]
+                                     (when-let [id (uuid/coerce (get params param))]
+                                       [type id])))
+                             distinct
+                             (remove (fn [ref]
+                                       (contains? custom-res-ids ref))))
+        direct          (get-direct-resource-refs cfg profile-id direct-refs share-id)
+        org-candidate   (get-organization-candidate cfg profile-id params declared custom-org-ids)
         direct-refs     (remove (fn [{:keys [type id]}]
                                   (contains? custom-res-ids [type id]))
                                 (:reachable direct))

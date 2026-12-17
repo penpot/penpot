@@ -942,3 +942,34 @@
     (th/db-update! :team-font-variant {:deleted-at (ct/now)} {:id (:id variant)})
     (let [out (download-font-family (:id prof) {:font-id font-id})]
       (t/is (th/ex-of-type? (:error out) :not-found)))))
+
+(t/deftest download-font-family-queries-variants-once
+  (let [prof         (th/create-profile* 1 {:is-active true})
+        team-a       (:default-team-id prof)
+        team-b       (:id (th/create-team* 1 {:profile-id (:id prof)}))
+        font-id      (uuid/random)
+        original     db/query
+        query-count  (atom 0)]
+    (create-stored-font-variant* team-a font-id 400)
+    (create-stored-font-variant* team-b font-id 700)
+    (with-redefs [db/query (fn [cfg table & args]
+                             (when (= :team-font-variant table)
+                               (swap! query-count inc))
+                             (apply original cfg table args))]
+      (let [out (download-font-family (:id prof) {:font-id font-id :team-id team-b})]
+        (t/is (th/success? out))
+        (t/is (= ["Sample-700.ttf"] (zip-entry-names (:result out))))))
+    (t/is (= 1 @query-count))))
+
+(defn- download-font
+  [profile-id id]
+  (th/command! {::th/type :download-font
+                ::rpc/profile-id profile-id
+                :id id}))
+
+(t/deftest download-font-uses-the-prepared-variant-with-admin-console-off
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        variant (create-stored-font-variant* (:default-team-id prof) (uuid/random) 400)]
+    (let [out (download-font (:id prof) (:id variant))]
+      (t/is (th/success? out))
+      (t/is (= "Sample-400.ttf" (-> out :result :name))))))
