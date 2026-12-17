@@ -5,8 +5,19 @@ ENV LANG='C.UTF-8' \
     DEBIAN_FRONTEND=noninteractive
 
 RUN set -ex; \
+    # git from trixie-backports: worktrees with relative paths, which git reads
+    # from the host and from the container alike, need git 2.48 or later, and
+    # trixie has 2.47.
+    printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://deb.debian.org/debian' \
+        'Suites: trixie-backports' \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        > /etc/apt/sources.list.d/backports.sources; \
     apt-get -qq update; \
     apt-get -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dist-upgrade; \
+    apt-get -qqy --no-install-recommends install -t trixie-backports git; \
     apt-get -qqy --no-install-recommends install \
         python3 \
         unzip \
@@ -19,7 +30,6 @@ RUN set -ex; \
         vim \
         curl \
         bash \
-        git \
         openssh-client \
         ripgrep \
         \
