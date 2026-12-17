@@ -78,7 +78,8 @@
              (partial events/unlistenByKey))))
 
 
-    [:> dialog* {:size "small"
+    ;; A list of components needs more room than a plain question.
+    [:> dialog* {:size (if (seq items) "medium" "small")
                  :on-close cancel}
      [:> modal-header* {:title title}]
 
