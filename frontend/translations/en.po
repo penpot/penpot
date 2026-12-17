@@ -11684,12 +11684,6 @@ msgid_plural "workspace.branches.resolve.tag.conflicts"
 msgstr[0] "1 conflict"
 msgstr[1] "%s conflicts"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:631
-msgid "workspace.branches.compare.action.merge"
-msgid_plural "workspace.branches.compare.action.merge"
-msgstr[0] "Merge 1 change"
-msgstr[1] "Merge %s changes"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:299
 msgid "workspace.branches.resolve.tag.independent"
 msgid_plural "workspace.branches.resolve.tag.independent"
@@ -11963,12 +11957,6 @@ msgstr "Pages"
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.empty-page"
 msgstr "Empty page"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.left-out-lost"
-msgid_plural "workspace.branches.merge.left-out-lost"
-msgstr[0] "The change you left out is lost when the branch is deleted."
-msgstr[1] "The %s changes you left out are lost when the branch is deleted."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
 msgid "workspace.branches.resolve.drops.main-short"

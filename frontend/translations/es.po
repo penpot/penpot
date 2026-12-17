@@ -8074,12 +8074,6 @@ msgid_plural "workspace.branches.resolve.tag.conflicts"
 msgstr[0] "1 conflicto"
 msgstr[1] "%s conflictos"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:631
-msgid "workspace.branches.compare.action.merge"
-msgid_plural "workspace.branches.compare.action.merge"
-msgstr[0] "Fusionar 1 cambio"
-msgstr[1] "Fusionar %s cambios"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:299
 msgid "workspace.branches.resolve.tag.independent"
 msgid_plural "workspace.branches.resolve.tag.independent"
@@ -8358,12 +8352,6 @@ msgstr "Páginas"
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.empty-page"
 msgstr "Página vacía"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.left-out-lost"
-msgid_plural "workspace.branches.merge.left-out-lost"
-msgstr[0] "El cambio que dejaste fuera se pierde al eliminar la rama."
-msgstr[1] "Los %s cambios que dejaste fuera se pierden al eliminar la rama."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
 msgid "workspace.branches.resolve.drops.main-short"
