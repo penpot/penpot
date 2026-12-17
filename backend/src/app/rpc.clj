@@ -32,6 +32,7 @@
    [app.rpc.cond :as cond]
    [app.rpc.doc :as doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.prepare :as prepare]
    [app.rpc.retry :as retry]
    [app.rpc.rlimit :as rlimit]
    [app.setup :as-alias setup]
@@ -297,11 +298,11 @@
     f))
 
 
-;; The SSO gate runs inside the rate and concurrency limits, so a refused
-;; request makes no Nitrate lookup and the permit covers the lookups. It
-;; runs before the conditional check, so a cached response never skips it,
-;; and outside the transaction of the method, so no transaction waits on
-;; Nitrate.
+;; The preparation and SSO gate run inside the rate and concurrency limits,
+;; so a refused request makes no Nitrate lookup and the permit covers the
+;; lookups. They run before the conditional check, so a cached response
+;; never skips them, and outside the transaction of the method, so no
+;; transaction waits on Nitrate.
 (defn- wrap
   [cfg f mdata]
   (as-> f $
@@ -309,6 +310,7 @@
     (cond/wrap cfg $ mdata)
     (retry/wrap-retry cfg $ mdata)
     (sso/wrap-nitrate-sso cfg $ mdata)
+    (prepare/wrap-prepare cfg $ mdata)
     (climit/wrap cfg $ mdata)
     (wrap-metrics cfg $ mdata)
     (rlimit/wrap cfg $ mdata)
@@ -345,6 +347,7 @@
     (retry/wrap-retry cfg $ mdata)
     ;; Inside the concurrency limit, as in `wrap`
     (sso/wrap-nitrate-sso cfg $ mdata)
+    (prepare/wrap-prepare cfg $ mdata)
     (climit/wrap cfg $ mdata)
     (wrap-metrics cfg $ mdata)
     (wrap-audit cfg $ mdata)

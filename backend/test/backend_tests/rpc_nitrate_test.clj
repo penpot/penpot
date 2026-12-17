@@ -30,6 +30,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as cond]
    [app.rpc.helpers :as rph]
+   [app.rpc.prepare :as prepare]
    [app.rpc.rlimit :as rlimit]
    [app.setup :as-alias setup]
    [app.storage :as sto]
@@ -158,13 +159,20 @@
                 [:team-id ::sm/uuid]
                 [:organization-id ::sm/uuid]]})
 
+(defn- wrap-sso-pipeline
+  "Builds the production preparation and SSO gate pipeline around `handler`
+  for method metadata `mdata`."
+  [handler mdata]
+  (let [gate (#'sso/wrap-nitrate-sso nil handler mdata)]
+    (#'prepare/wrap-prepare nil gate mdata)))
+
 (defn- sso-gate-error
   "Builds the SSO gate around a handler that must never be reached, and
   returns the exception it raises for `params`."
   [mdata params cfg]
   (let [handler (fn [_cfg _params] ::handler-called)
         wrapped (binding [cf/flags (conj cf/flags :admin-console)]
-                  (#'sso/wrap-nitrate-sso nil handler mdata))]
+                  (wrap-sso-pipeline handler mdata))]
     (try
       (wrapped cfg (with-meta params {::http/request {}}))
       nil
@@ -594,7 +602,7 @@
   around a handler that answers ::handler-called."
   []
   (binding [cf/flags (conj cf/flags :admin-console)]
-    (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) team-and-organization-mdata)))
+    (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) team-and-organization-mdata)))
 
 (defn- sso-gate-params
   "Request params for `profile-id` in `organization-id`, with a session that
@@ -779,8 +787,7 @@
         secret          "must-not-be-audited"
         events          (atom [])
         gate            (binding [cf/flags (conj cf/flags :admin-console)]
-                          (#'sso/wrap-nitrate-sso
-                           nil
+                          (wrap-sso-pipeline
                            (fn [_cfg _params] ::handler-called)
                            {::sv/name   "update-file"
                             ::sm/params [:map
@@ -821,8 +828,7 @@
         events          (atom [])
         gate            (fn [method-name]
                           (binding [cf/flags (conj cf/flags :admin-console)]
-                            (#'sso/wrap-nitrate-sso
-                             nil
+                            (wrap-sso-pipeline
                              (fn [_cfg _params] ::handler-called)
                              {::sv/name   method-name
                               ::sm/params [:map [:team-id ::sm/uuid]]})))
@@ -988,7 +994,7 @@
   [type]
   (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
     (binding [cf/flags (conj cf/flags :admin-console)]
-      (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))))
+      (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) mdata))))
 
 (defn- organization-sso-mock
   "Nitrate where `team-sso` answers for the organization of `team-id`, and
@@ -1590,10 +1596,10 @@
         ;; The file is checked before the waiting team, when the profile
         ;; cannot reach it yet, and again once every lookup has run.
         gate (binding [cf/flags (conj cf/flags :admin-console)]
-               (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                       {::sm/params        [:map [:file-id ::sm/uuid]]
-                                        ::nitrate/sso-refs (fn [_cfg _params]
-                                                             [[:team waiting-team-id]])}))
+               (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
+                                  {::sm/params        [:map [:file-id ::sm/uuid]]
+                                   ::nitrate/sso-refs (fn [_cfg _params]
+                                                        [[:team waiting-team-id]])}))
         params {:file-id file-id}]
     (with-redefs [nitrate/call (:nitrate-call fixture)
                   audit/submit (constantly nil)]
@@ -1611,11 +1617,11 @@
         ;; The waiting team is checked first. Another file of the team
         ;; of the moved file stays there, and comes before it.
         gate                                                     (binding [cf/flags (conj cf/flags :admin-console)]
-                                                                   (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                                                                           {::sm/params        [:map [:file-ids [:vector ::sm/uuid]]]
-                                                                                            ::nitrate/sso-refs (fn [_cfg {:keys [file-ids]}]
-                                                                                                                 (cons [:team waiting-team-id]
-                                                                                                                       (map (partial vector :file) file-ids)))}))
+                                                                   (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
+                                                                                      {::sm/params        [:map [:file-ids [:vector ::sm/uuid]]]
+                                                                                       ::nitrate/sso-refs (fn [_cfg {:keys [file-ids]}]
+                                                                                                            (cons [:team waiting-team-id]
+                                                                                                                  (map (partial vector :file) file-ids)))}))
         params                                                   {:file-ids [(:id other-file) file-id]}]
     (with-redefs [nitrate/call (:nitrate-call fixture)
                   audit/submit (constantly nil)]
@@ -1974,9 +1980,9 @@
 (t/deftest sso-gate-refuses-an-unknown-reference-type
   (let [{:keys [profile-id]} (organization-sso-fixture)
         gate                 (binding [cf/flags (conj cf/flags :admin-console)]
-                               (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                                       {::nitrate/sso-refs (fn [_cfg _params]
-                                                                             [[:thread (uuid/random)]])}))
+                               (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
+                                                  {::nitrate/sso-refs (fn [_cfg _params]
+                                                                        [[:thread (uuid/random)]])}))
         cause                (sso-gate-call gate profile-id {})]
     (t/is (= :invalid-sso-ref (:code (ex-data cause))))))
 
@@ -1987,11 +1993,11 @@
 (t/deftest sso-gate-refuses-to-wrap-a-params-schema-it-cannot-read
   (let [cause (try
                 (binding [cf/flags (conj cf/flags :admin-console)]
-                  (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                          {::sm/params [:multi {:dispatch :kind}
-                                                        [:team [:map
-                                                                [:kind :keyword]
-                                                                [:team-id ::sm/uuid]]]]}))
+                  (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
+                                     {::sm/params [:multi {:dispatch :kind}
+                                                   [:team [:map
+                                                           [:kind :keyword]
+                                                           [:team-id ::sm/uuid]]]]}))
                 (catch Throwable cause
                   cause))]
     (t/is (= :unknown-params-schema (:code (ex-data cause))))))
@@ -1999,7 +2005,7 @@
 (t/deftest sso-gate-wraps-every-method-of-the-registry
   (binding [cf/flags (conj cf/flags :admin-console)]
     (doseq [[type [mdata _]] (:app.rpc/methods th/*system*)]
-      (t/is (fn? (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))
+      (t/is (fn? (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) mdata))
             (str "wraps " (name type))))))
 
 (t/deftest sso-gate-get-file-plugin-data-checks-the-file
@@ -4572,7 +4578,7 @@
   answers ::handler-called."
   [mdata]
   (binding [cf/flags (conj cf/flags :admin-console)]
-    (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)))
+    (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) mdata)))
 
 (t/deftest sso-gate-looks-up-a-team-once-for-two-of-its-resources
   (let [profile (th/create-profile* 806 {:is-active true})
@@ -4925,11 +4931,11 @@
         ;; The file of the profile is restored once the gate is done, and
         ;; the method runs after it.
         gate                                                                   (binding [cf/flags (conj cf/flags :admin-console)]
-                                                                                 (#'sso/wrap-nitrate-sso nil
-                                                                                                         (fn [_cfg _params]
-                                                                                                           (th/db-update! :file {:deleted-at nil} {:id (:id own-file)})
-                                                                                                           (th/command! data))
-                                                                                                         mdata))]
+                                                                                 (wrap-sso-pipeline
+                                                                                  (fn [_cfg _params]
+                                                                                    (th/db-update! :file {:deleted-at nil} {:id (:id own-file)})
+                                                                                    (th/command! data))
+                                                                                  mdata))]
     ;; A viewer of the team with SSO, whose own file is deleted.
     (th/create-team-role* {:team-id    sso-team-id
                            :profile-id profile-id
@@ -5017,11 +5023,11 @@
   [type change]
   (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
     (binding [cf/flags (conj cf/flags :admin-console)]
-      (#'sso/wrap-nitrate-sso nil
-                              (fn [_cfg params]
-                                (change)
-                                (th/command! (-> params (with-meta nil) (assoc ::th/type type))))
-                              mdata))))
+      (wrap-sso-pipeline
+       (fn [_cfg params]
+         (change)
+         (th/command! (-> params (with-meta nil) (assoc ::th/type type))))
+       mdata))))
 
 (t/deftest clone-file-media-object-refuses-a-source-that-comes-in-reach-after-the-gate
   (let [{:keys [profile-id project-id sso-team-id file-id lookups nitrate-call]} (hidden-sso-team-fixture 961)

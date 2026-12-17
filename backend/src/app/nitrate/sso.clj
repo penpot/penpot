@@ -448,6 +448,70 @@
                 :hint "organization SSO authentication required"))
     result))
 
+(defn- get-prepared-checks
+  "Builds the SSO checks of a prepared request from its prepared
+  references. Prepared references are already reachable, so no access
+  predicate runs here. Organization references come first, and resource
+  references are grouped by owning team in first-seen order."
+  [method refs]
+  (when-not (sequential? refs)
+    (ex/raise :type :internal
+              :code :invalid-prepared-refs
+              :hint "prepared SSO references must be sequential"))
+  (doseq [ref refs]
+    (when-not (and (map? ref)
+                   (contains? #{:team :project :file :organization} (:type ref))
+                   (uuid? (:id ref))
+                   (or (= :organization (:type ref))
+                       (uuid? (:team-id ref))))
+      (ex/raise :type :internal
+                :code :invalid-prepared-refs
+                :hint "prepared SSO references are invalid")))
+  (let [org-refs      (filterv #(= :organization (:type %)) refs)
+        resource-refs (remove #(= :organization (:type %)) refs)
+        teams         (->> resource-refs (map :team-id) distinct)
+        org-checks    (mapv (fn [org-ref]
+                              (let [first-team (or (:team-id org-ref)
+                                                   (some :team-id resource-refs))]
+                                {:organization-id (:id org-ref)
+                                 :team-id         (delay first-team)
+                                 :method          method
+                                 :resources       (delay [[:organization (:id org-ref)]])
+                                 :applies         (delay true)}))
+                            org-refs)
+        team-checks   (mapv (fn [team-id]
+                              (let [team-refs (->> resource-refs
+                                                   (filter #(= team-id (:team-id %)))
+                                                   (map (juxt :type :id))
+                                                   distinct
+                                                   vec)]
+                                {:team-id   team-id
+                                 :method    method
+                                 :resources (delay team-refs)
+                                 :applies   (delay true)}))
+                            teams)]
+    (into org-checks team-checks)))
+
+(defn- run-prepared-sso
+  [cfg request profile-id method params]
+  (let [meta-data (meta params)
+        refs      (::rpc/sso-refs meta-data)]
+    (when-not (and (true? (::rpc/prepared meta-data))
+                   (sequential? refs))
+      (ex/raise :type :internal
+                :code :missing-prepared-request
+                :hint "active prepared SSO path is missing its prepared references"))
+    (let [gate-cfg (if-let [deadline (::nitrate/deadline meta-data)]
+                     (assoc cfg ::nitrate/deadline deadline)
+                     (nitrate/with-request-budget cfg))
+          checks   (get-prepared-checks method refs)]
+      (run! (partial run-sso-check gate-cfg request profile-id) checks)
+      (when-let [recheck (::rpc/recheck meta-data)]
+        (let [gained (recheck gate-cfg)]
+          (when (seq gained)
+            (run! (partial run-sso-check gate-cfg request profile-id)
+                  (get-prepared-checks method gained))))))))
+
 (defn wrap-nitrate-sso
   "Enforce Nitrate organization SSO authentication for RPC handlers.
 
@@ -535,14 +599,15 @@
    does not fail the request, and the next request reads the policy again.
    An invalidation that does not match the policy leaves the read alone.
 
-   The gate runs after the rate and concurrency limits and before the
-   conditional check and the transaction of the method (see `wrap`). Its
-   Nitrate calls, the ones of the access checks included, share one time
-   budget, the default request timeout of the HTTP client, retries and
-   the wait for each response included (nitrate/with-request-budget). A
-   policy read fails as :nitrate-unavailable when the budget runs out or
-   Nitrate gives no conclusive answer: only a valid policy or the absence
-   that the endpoint confirms is cached and decided.
+   The preparation phase and the gate run after the rate and concurrency
+   limits and before the conditional check and the transaction of the
+   method (see `wrap`). Their Nitrate calls, the ones of the access checks
+   included, share one time budget, the default request timeout of the
+   HTTP client, retries and the wait for each response included
+   (nitrate/with-request-budget). A policy read fails as
+   :nitrate-unavailable when the budget runs out or Nitrate gives no
+   conclusive answer: only a valid policy or the absence that the endpoint
+   confirms is cached and decided.
 
    Only activates when:
    - The :admin-console flag is enabled
@@ -570,25 +635,33 @@
                     :share-id-param     (contains? declared :share-id)
                     :sso-refs           (::nitrate/sso-refs mdata)
                     :method             (::sv/name mdata)}
-          complete (::nitrate/sso-params mdata)]
+          complete (::nitrate/sso-params mdata)
+          legacy?  (or (some? (::nitrate/sso-refs mdata))
+                       (some? (::nitrate/sso-params mdata)))
+          method   (::sv/name mdata)]
       (fn [cfg params]
         (if-let [profile-id (::rpc/profile-id params)]
-          (let [request  (-> (meta params) (get ::http/request))
-                ;; Only the gate runs under the budget: the handler gets
-                ;; the cfg of the request untouched.
-                gate-cfg (nitrate/with-request-budget cfg)
-                params   (cond->> params
-                           (some? complete) (complete gate-cfg))]
-            (let [skipped (into []
-                                (remove (partial run-sso-check gate-cfg request profile-id))
-                                (get-sso-checks gate-cfg profile-id params options))
-                  ;; The access checks run again, all of them before any
-                  ;; lookup, for the access gained while the lookups ran.
-                  gained  (into []
-                                (comp (map recheck-sso-access)
-                                      (filter (comp force :applies)))
-                                skipped)]
-              (run! (partial run-sso-check gate-cfg request profile-id) gained))
-            (f cfg params))
+          (if legacy?
+            (let [request  (-> (meta params) (get ::http/request))
+                  ;; Only the gate runs under the budget: the handler gets
+                  ;; the cfg of the request untouched.
+                  gate-cfg (nitrate/with-request-budget cfg)
+                  params   (cond->> params
+                             (some? complete) (complete gate-cfg))]
+              (let [skipped (into []
+                                  (remove (partial run-sso-check gate-cfg request profile-id))
+                                  (get-sso-checks gate-cfg profile-id params options))
+                    ;; The access checks run again, all of them before any
+                    ;; lookup, for the access gained while the lookups ran.
+                    gained  (into []
+                                  (comp (map recheck-sso-access)
+                                        (filter (comp force :applies)))
+                                  skipped)]
+                (run! (partial run-sso-check gate-cfg request profile-id) gained))
+              (f cfg params))
+            (do
+              (run-prepared-sso cfg (-> (meta params) (get ::http/request))
+                                profile-id method params)
+              (f cfg params)))
           (f cfg params))))
     f))

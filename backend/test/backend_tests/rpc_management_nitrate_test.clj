@@ -23,6 +23,7 @@
    [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.commands.profile :as profile]
+   [app.rpc.prepare :as prepare]
    [app.storage :as sto]
    [app.util.ssrf :as ssrf]
    [backend-tests.helpers :as th]
@@ -37,6 +38,11 @@
                        th/init-system))
 
 (t/use-fixtures :each th/database-reset)
+
+(defn- wrap-sso-pipeline
+  [handler mdata]
+  (let [gate (#'sso/wrap-nitrate-sso nil handler mdata)]
+    (#'prepare/wrap-prepare nil gate mdata)))
 
 (t/deftest authenticate-success
   (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
@@ -434,7 +440,7 @@
   (let [organization-id (uuid/random)
         team-sso        (atom nil)
         [mdata _]       (get-in th/*system* [:app.rpc/methods :get-team])
-        gate            (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
+        gate            (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) mdata)]
     (with-redefs [nitrate/call (fn [_cfg method _params]
                                  (when (= method :get-organization-sso-by-team)
                                    @team-sso))
@@ -474,7 +480,7 @@
         started         (promise)
         release         (promise)
         [mdata _]       (get-in th/*system* [:app.rpc/methods :get-team])
-        gate            (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
+        gate            (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) mdata)]
     ;; The first lookup reads the team before it moves, and waits until
     ;; Nitrate has announced the move.
     (with-redefs [nitrate/call (fn [_cfg method _params]
