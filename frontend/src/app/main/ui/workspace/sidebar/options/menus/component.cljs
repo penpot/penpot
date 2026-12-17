@@ -30,7 +30,6 @@
    [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.reorder-handler :refer [reorder-handler*]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
@@ -751,16 +750,18 @@
                               (->> (concat groups components)
                                    (sort-by :name)))
 
-        libraries-options  (map (fn [library] {:value (:id library)
-                                               :label (:name library)})
-                                (vals libraries))
+        libraries-options
+        (mf/with-memo [libraries]
+          (mapv (fn [library] {:id (str (:id library))
+                               :label (:name library)})
+                (vals libraries)))
 
         on-library-change
         (mf/use-fn
          (fn [id]
            ;; Keep the search term: it describes what the user is looking
            ;; for, not where, so it applies to the newly selected library.
-           (swap! filters* assoc :file-id id :path "")))
+           (swap! filters* assoc :file-id (uuid/parse id) :path "")))
 
         on-search-term-change
         (mf/use-fn
@@ -798,9 +799,9 @@
                         :placeholder (str (tr "labels.search") " " (get-in libraries [current-library-id :name]))
                         :on-change on-search-term-change
                         :on-clear on-search-clear-click}]
-       [:& select {:default-value current-library-id
-                   :options libraries-options
-                   :on-change on-library-change}]]
+       [:> select* {:default-selected (str current-library-id)
+                    :options libraries-options
+                    :on-change on-library-change}]]
 
       [:div  {:class (stl/css :swap-library)}
        [:div {:class (stl/css :swap-library-title)}
