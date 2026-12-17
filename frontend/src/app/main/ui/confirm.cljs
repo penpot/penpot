@@ -78,7 +78,7 @@
              (partial events/unlistenByKey))))
 
 
-    [:> dialog* {:size "medium"
+    [:> dialog* {:size "small"
                  :on-close cancel}
      [:> modal-header* {:title title}]
 
