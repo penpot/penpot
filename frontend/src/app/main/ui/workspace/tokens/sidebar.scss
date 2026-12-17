@@ -63,31 +63,6 @@
   inline-size: px2rem(192);
 }
 
-.import-export-menu-item {
-  @include use-typography(body-small);
-
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  inline-size: 100%;
-  block-size: $sz-28;
-  padding: px2rem(6);
-  border-radius: $br-8;
-  cursor: pointer;
-
-  &:hover {
-    background-color: var(--menu-background-color-hover);
-    color: var(--menu-foreground-color-hover);
-  }
-}
-
-.import-menu-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex: 1;
-}
-
 .resize-area-horiz {
   position: absolute;
   inset-inline-start: 0;
