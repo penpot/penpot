@@ -134,84 +134,52 @@ with all the power of Clojure data structures.
 
 #### Order of the controls
 
-<code class="language-text">app.rpc/wrap</code> wraps every method in a fixed order of controls. A request
-goes through them from the outside in:
+<code class="language-text">app.rpc/wrap</code> wraps every method in a fixed order of controls. A request goes through them from the outside in:
 
-  1. Authentication: a logged-in profile, and the access token type and
-     permissions some methods require.
+  1. Authentication: a logged-in profile, and the access token type and permissions some methods require.
   2. Validation of the params against the method schema.
   3. Audit.
   4. Rate limit.
   5. Metrics.
   6. Concurrency limit.
-  7. Organization SSO gate (only with the <code class="language-text">admin-console</code> flag).
-  8. Retry, for the methods that enable it.
-  9. Conditional response (ETag).
-  10. Database transaction, when the method asks for one.
+  7. Preparation phase.
+  8. Organization SSO gate (only with the <code class="language-text">admin-console</code> flag).
+  9. Retry, for the methods that enable it.
+  10. Conditional response (ETag).
+  11. Database transaction, when the method asks for one.
 
-The SSO gate sits inside the limits, so a refused request never calls the
-admin console (Nitrate) and the concurrency permit covers its calls. It runs
-before the conditional response, so a cached response never skips it, and
-outside the transaction, so no transaction waits on Nitrate. Management
-methods have no rate limit or conditional response, and check the shared key
-before anything else.
+The preparation phase and the SSO gate sit inside the rate and concurrency limits, so a refused request never calls the admin console (Nitrate) and the concurrency permit covers their calls. They run before the conditional response, so a cached response never skips them, and outside the transaction, so no transaction waits on Nitrate. Preparation runs before the gate and shares its Nitrate time budget; the handler receives the original <code class="language-text">cfg</code>. Management methods have no rate limit or conditional response, keep shared-key authorization before everything else, and place preparation between the concurrency limit and the SSO gate.
 
-The SSO gate checks the organization that owns each team, project and file
-the request reaches, and any organization it names. It takes them only from
-params the method schema declares and from the references the method
-metadata lists, and checks that the profile may reach each one before it asks
-Nitrate. When the profile cannot reach a resource, the gate skips it and the
-method answers with its own error, so the answer says nothing about the
-organization. Right before the method runs, the gate checks again whether the
-profile can reach the resources it skipped, and checks the organization of
-any it now reaches. A method that acts on several resources at once, such as an
-export or a move of files, runs its own checks in the gate before it asks
-Nitrate: when one resource is out of reach, the gate refuses the request with
-the method's own error, and otherwise it checks the organization of every
-resource. A method that chooses a resource the request leaves out, such as
-the team of a font family, makes that choice in the gate, and then acts on the
-resource the gate checked. The gate does not replace the method's own
-permission checks.
+#### Preparation and permissions
+
+The preparation phase (<code class="language-text">app.rpc.prepare/wrap-prepare</code>) resolves the resources a request reaches, checks that the profile can reach them, completes parameters, and builds the SSO references. A method may declare a <code class="language-text">::rpc/prepare</code> function that receives the budgeted <code class="language-text">cfg</code> and the params and returns <code class="language-text">{:params ... :context ... :sso-refs ...}</code>; it always runs, even with <code class="language-text">:admin-console</code> off. Otherwise default preparation runs when the gate can be active and derives direct references from the resource keys the params schema declares (<code class="language-text">:organization-id</code>, <code class="language-text">:team-id</code>, <code class="language-text">:project-id</code>, <code class="language-text">:file-id</code>, and <code class="language-text">:id</code> with <code class="language-text">::rpc/id-type</code>). A schema whose keys cannot be read fails closed. Only declared keys count; an extra key an open schema lets through never does.
+
+Prepared references are maps with <code class="language-text">:type</code> (<code class="language-text">:team</code>, <code class="language-text">:project</code>, <code class="language-text">:file</code>, or <code class="language-text">:organization</code>), <code class="language-text">:id</code>, and for resources the <code class="language-text">:team-id</code> that owns them. Organization references come first; resource references keep direct references, then custom non-file references, then custom file references, and a custom reference replaces only a matching direct reference. Resolved rows, permissions, choices, the Nitrate deadline, and the recheck of skipped access travel in server-only metadata; handlers read context through <code class="language-text">app.rpc.prepare/get-context</code>. Client body fields are never trusted as prepared data, and the context and references never leak into serialized responses, audit props, or stored jobs.
+
+The shared authorizer (<code class="language-text">app.rpc.permissions/authorize</code>) resolves a team, project, or file to its owning team and applies read, edit, comment, or delete rules, share-link page scope, the organization-owner fallback, and optional deleted-row lookup, returning the resource, team, and permissions or raising the standard not-found error. Preparation and profile-aware internal helpers use it; low-level primitives keep a documented caller-authorized contract, and queued jobs recheck permissions where the design requires it. Handlers keep their authoritative mutation checks inside transactions and locks. Preparation checks resource resolution and access only, not business rules such as quotas, uniqueness, state transitions, content, locks, or transaction consistency; those stay in handlers.
+
+Access before challenge is decided during preparation. A missing or unreachable reference is skipped, so the handler answers with its own error and the answer says nothing about the organization; a batch method runs its whole-batch check in preparation and refuses with the handler's error before any Nitrate lookup. After the SSO lookups, preparation rechecks the skipped access and sends newly reachable targets through the gate before the handler; access gained between that last check and the handler is an accepted residual. A resource is resolved to its team when preparation runs: a concurrent move lets the current request complete against the team resolved at arrival, and the next request resolves the new team, with no post-access team re-read.
+
+#### Organization SSO gate
+
+The SSO gate (<code class="language-text">app.nitrate.sso/wrap-nitrate-sso</code>) consumes only the prepared references and performs no resource resolution or access check. It requires the prepared marker and fails closed with <code class="language-text">:missing-prepared-request</code> when an active request lacks it; an explicitly empty reference list runs no policy lookup. It checks organization references first, then resource references grouped by their owning team in first-seen order, each team once. An organization reference applies when the profile belongs to the organization or owns it. Each check decides the organization SSO policy against the session that authenticated the request. The gate raises <code class="language-text">:nitrate-sso-required</code> with the failing organization and team id when a check refuses the request.
+
+The preparation phase and the gate share one Nitrate time budget, the default request timeout of the HTTP client, retries and the wait for each response included (<code class="language-text">nitrate/with-request-budget</code>). Preparation's access checks, including the organization-owner fallback, use that budget too. A policy read fails as <code class="language-text">:nitrate-unavailable</code> when the budget runs out or Nitrate gives no conclusive answer: only a valid policy or the absence that the endpoint confirms is cached and decided. The handler never runs after failed preparation or a failed policy lookup.
 
 #### SSO policy and session
 
 The gate keeps two things apart:
 
-* **Policy.** Whether the organization has SSO active, and whether the profile
-  is on its SSO exceptions list. The backend reads it from Nitrate and keeps it
-  in memory for 15 minutes, per profile and team or organization. It holds no
-  provider credentials.
-* **Session.** Whether the session that authenticated this request holds an
-  unexpired SSO grant for the organization. The gate decides this on every
-  request and never caches it, so a grant never passes to another session or
-  to an access token.
+* **Policy.** Whether the organization has SSO active, and whether the profile is on its SSO exceptions list. The backend reads it from Nitrate and keeps it in memory for 15 minutes, per profile and team or organization. It holds no provider credentials.
+* **Session.** Whether the session that authenticated this request holds an unexpired SSO grant for the organization. The gate decides this on every request and never caches it, so a grant never passes to another session or to an access token.
 
-A cached policy can only let a request through: when it refuses one, the gate
-reads it again before it refuses. A team that joins or leaves an organization,
-a change of the organization's SSO, and a profile that leaves the exceptions
-list or the organization drop the cached policies on the instance that gets
-the notice. A change of an organization's SSO also drops the teams that
-Nitrate reported in no organization with SSO, since its first SSO
-configuration can make them teams of that organization. A read that overlaps
-one of those changes, and whose policy the change affects, is read again
-before it is cached or used, and the request fails when changes affect three
-reads of it in a row; a change that affects other policies leaves it alone.
-The read of a team in no organization with SSO that only the change of
-another organization overlaps is served once, uncached, because it was
-correct when the request began; the next request reads it again. Other
-instances keep their entries until they expire.
+A cached policy can only let a request through: when it refuses one, the gate reads it again before it refuses. A team that joins or leaves an organization, a change of the organization's SSO, and a profile that leaves the exceptions list or the organization drop the cached policies on the instance that gets the notice. A change of an organization's SSO also drops the teams that Nitrate reported in no organization with SSO, since its first SSO configuration can make them teams of that organization. A read that overlaps one of those changes, and whose policy the change affects, is read again before it is cached or used, and the request fails when changes affect three reads of it in a row; a change that affects other policies leaves it alone. The read of a team in no organization with SSO that only the change of another organization overlaps is served once, uncached, because it was correct when the request began; the next request reads it again. Other instances keep their entries until they expire.
+
+When only the organization's SSO exceptions list lets a profile through, the gate records an <code class="language-text">organization-sso-exception-access</code> action event, at most once per profile and organization every 15 minutes, with the RPC method and the distinct resource references of the check that triggered it. "Exception" here means exemption from the SSO policy, not an error; the event is a rate-limited signal of exemption use, not a per-request audit trail.
 
 #### When the policy lookup fails
 
-The policy counts only when Nitrate answers with a valid policy, or confirms
-that there is none with the 404 error the endpoint documents. Any other answer
-(a timeout, another error status, an invalid body) fails the request with
-<code class="language-text">:nitrate-unavailable</code> as a temporary error, and nothing is cached. All the
-Nitrate calls of one request share one time budget, the default timeout of
-the HTTP client, retries included; when it runs out, the request fails the same
-way, as it does when the policy keeps changing while the gate reads it, or
-when a resource the request reaches moves to another team while the gate
-checks it. The method never runs after a failed lookup.
+The policy counts only when Nitrate answers with a valid policy, or confirms that there is none with the 404 error the endpoint documents. Any other answer (a timeout, another error status, an invalid body) fails the request with <code class="language-text">:nitrate-unavailable</code> as a temporary error, and nothing is cached. All the Nitrate calls of one request, preparation's access checks included, share one time budget, the default timeout of the HTTP client, retries included; when it runs out, the request fails the same way, as it does when the policy keeps changing while the gate reads it. The method never runs after a failed lookup or preparation.
 
 ### PubSub
 
