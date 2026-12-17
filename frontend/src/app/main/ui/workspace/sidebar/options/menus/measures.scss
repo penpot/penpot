@@ -4,9 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for the presets dropdown (%asset-element, %dropdown-*) and the
-// inputs (%input-element, %disabled-input): they move to the DS with the
-// selects and inputs groups.
+// Only for the presets dropdown (%asset-element, %dropdown-*): it moves to
+// the DS with the menus group.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 @use "ds/_utils.scss" as *;
@@ -162,20 +161,6 @@
   display: grid;
   grid-template-columns: subgrid;
   grid-column: 1/-1;
-}
-
-.x-position,
-.y-position {
-  @extend %input-element;
-  @include deprecated.body-small-typography;
-
-  .icon-text {
-    padding-top: deprecated.$s-1;
-  }
-
-  &.disabled {
-    @extend %disabled-input;
-  }
 }
 
 .border-radius {
