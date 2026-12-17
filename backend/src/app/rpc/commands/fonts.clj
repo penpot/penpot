@@ -451,9 +451,9 @@
    ;; refuses a request that the handler would refuse, with its error.
    ;; The handler gets the team the gate checked, and cannot choose
    ;; another one when the teams of the profile change in between.
-   ::rpc/sso-params (fn [cfg {:keys [::rpc/profile-id font-id team-id] :as params}]
-                      (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)]
-                        (assoc params :team-id (:team-id (first variants)))))}
+   ::nitrate/sso-params (fn [cfg {:keys [::rpc/profile-id font-id team-id] :as params}]
+                          (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)]
+                            (assoc params :team-id (:team-id (first variants)))))}
   [{:keys [::sto/storage] :as cfg} {:keys [::rpc/profile-id font-id team-id]}]
   (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)
         tempfile (tmp/tempfile :suffix ".zip")

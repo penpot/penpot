@@ -512,7 +512,7 @@
    files read at once, and each team is checked once.
 
    A method whose handler would choose a resource the request leaves out
-   declares a ::rpc/sso-params function, called with cfg and params, that
+   declares a ::nitrate/sso-params function, called with cfg and params, that
    makes that choice and returns the params with it. The gate reads the
    references of the completed params and passes them to the handler, so
    the handler acts on the resource the gate checked, and a change made
@@ -587,7 +587,7 @@
                     :organization-param (contains? declared :organization-id)
                     :share-id-param     (contains? declared :share-id)
                     :sso-refs           (::nitrate/sso-refs mdata)}
-          complete (::rpc/sso-params mdata)]
+          complete (::nitrate/sso-params mdata)]
       (fn [cfg params]
         (if-let [profile-id (::rpc/profile-id params)]
           (let [request  (-> (meta params) (get ::http/request))
