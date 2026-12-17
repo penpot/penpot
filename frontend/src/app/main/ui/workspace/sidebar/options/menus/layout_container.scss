@@ -11,8 +11,8 @@
 @use "ds/spacing.scss" as *;
 @use "ds/mixins.scss" as *;
 
-// Only for %input-element and %disabled-input (numeric inputs) and the
-// secondary and tertiary placeholders of the raw track header buttons.
+// Only for the secondary and tertiary placeholders of the raw track
+// header buttons.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 
@@ -98,24 +98,6 @@
   grid-column: span 3;
   display: grid;
   grid-template-columns: subgrid;
-}
-
-// TODO: Remove when activating token numeric inputs
-.column-gap,
-.row-gap {
-  @extend %input-element;
-  @include t.use-typography("body-small");
-
-  &.disabled {
-    @extend %disabled-input;
-  }
-}
-
-// TODO: Remove when activating token numeric inputs
-.padding-simple,
-.padding-multiple {
-  @include t.use-typography("body-small");
-  @extend %input-element;
 }
 
 .padding-group {
@@ -247,10 +229,10 @@
 }
 
 .track-info-value {
-  @extend %input-element;
-  @include t.use-typography("body-small");
+  --input-border-radius: 0;
 
-  border-radius: 0;
+  flex: 1;
+  min-inline-size: 0;
   border-inline-end: $b-1 solid var(--color-background-primary);
 }
 

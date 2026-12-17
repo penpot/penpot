@@ -24,7 +24,10 @@
   inline-size: 100%;
   block-size: var(--token-field-height);
   background: var(--token-field-bg-color);
-  border-radius: $br-8;
+
+  // Same corners as the input field, so a parent that sets
+  // --input-border-radius keeps them when a token is applied.
+  border-radius: var(--input-border-radius, #{$br-8});
   padding: 0 var(--input-padding-size, var(--sp-s));
   outline: $b-1 solid var(--token-field-outline-color);
   position: relative;

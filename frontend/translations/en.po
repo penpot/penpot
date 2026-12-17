@@ -7219,6 +7219,10 @@ msgstr "Locate grid layout"
 msgid "workspace.layout-grid.editor.track-options"
 msgstr "Track options"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "Track value"
+
 #: src/app/main/ui/workspace/libraries.cljs:921
 msgid "workspace.libraries.add-shared-library"
 msgstr "Add a shared library"

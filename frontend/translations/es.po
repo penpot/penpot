@@ -7295,6 +7295,10 @@ msgstr "Mostrar grid layout"
 msgid "workspace.layout-grid.editor.track-options"
 msgstr "Opciones de la pista"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "Valor de la pista"
+
 #: src/app/main/ui/workspace/libraries.cljs:921
 msgid "workspace.libraries.add-shared-library"
 msgstr "Añadir una biblioteca compartida"
