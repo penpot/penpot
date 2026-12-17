@@ -15,9 +15,9 @@
    [clojure.test :as t]))
 
 (t/deftest grantable-permissions-follow-method-registration
-  (let [methods [[nil {::sv/name "get-team"}]
-                 [nil {::sv/name "get-project"}]
-                 [nil {::sv/name "create-admin-token" ::perms/session-only true}]]]
+  (let [methods [{::sv/name "get-team"}
+                 {::sv/name "get-project"}
+                 {::sv/name "create-admin-token" ::perms/session-only true}]]
     (t/is (= #{"admin:get-team" "admin:get-project"}
              (perms/grantable-perms methods)))))
 

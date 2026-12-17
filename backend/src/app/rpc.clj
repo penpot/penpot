@@ -647,7 +647,7 @@
                        ::module "admin"
                        ::type "command"
                        ::metrics-id :rpc-admin-timing
-                       ::admin.perms/grantable (admin.perms/grantable-perms methods))]
+                       ::admin.perms/grantable (admin.perms/grantable-perms (map second methods)))]
     (into {} (map (partial process-method cfg wrap)) methods)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

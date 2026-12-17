@@ -156,6 +156,21 @@ curl --fail-with-body --cookie "$SESSION_COOKIE_JAR" \
   "$ADMIN_API/revoke-admin-token"
 ```
 
+### Operator REPL
+
+In the trusted backend SREPL (`app.srepl.main`), `(get-access-token-permissions "admin")` returns the set of grantable admin permissions. Use `"personal"` for personal tokens. The catalog does not require a session and does not show token secrets.
+
+```clojure
+(def issued-token
+  (create-access-token owner-id
+                       :name "Team metadata integration"
+                       :type "admin"
+                       :expiration "24h"
+                       :perms #{"admin:get-team"}))
+```
+
+`owner-id` is the profile UUID. The required `:name` is a label for the token, not a permission. This helper applies the same admin token validation as HTTP creation. Its result contains the secret, so keep it private. To grant a permission to an existing token, use `(grant-access-token-perm token-id "admin:get-team")`. The helper checks the existing token's type and returns its ID and permissions, not its secret.
+
 ### Upgrade and rollback
 
 Finish upgrading all backends before relying on the Admin API. Older backends do not accept the new credentials: Admin API tokens have a distinct issuer (`urn:penpot:admin-token`). Older versions' ordinary token methods remain unchanged: they can list and delete an Admin API token row belonging to the signed-in profile, but do not return its secret. The new version reserves the `admin` type for the Admin API. Any pre-existing token of type `admin` with a personal issuer stops authenticating on the new version; it does not become an Admin API token.

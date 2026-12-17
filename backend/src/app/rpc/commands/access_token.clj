@@ -6,14 +6,17 @@
 
 (ns app.rpc.commands.access-token
   (:require
+   [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.http.access-token :as actoken]
    [app.main :as-alias main]
    [app.rpc :as-alias rpc]
+   [app.rpc.admin.perms :as admin.perms]
    [app.rpc.commands.profile :as profile]
    [app.rpc.doc :as-alias doc]
    [app.rpc.quotes :as quotes]
@@ -97,9 +100,83 @@
       (decode-row token)
       (create-access-token cfg profile-id "MCP" nil "mcp"))))
 
+(defn get-token-permissions
+  "Return the grantable permission set for a token type from the running RPC registry."
+  [system type]
+  (if (= type "admin")
+    (admin.perms/grantable-perms (map first (vals (::rpc/admin-methods system))))
+    (into #{}
+          (comp (map first)
+                (filter (fn [mdata]
+                          (= (::rpc/token-type mdata)
+                             (when (= type "mcp") "mcp"))))
+                (mapcat ::rpc/perms))
+          (vals (::rpc/methods system)))))
+
+(defn- check-permissions
+  [grantable requested]
+  (when-not (every? grantable requested)
+    (ex/raise :type :validation
+              :code :unknown-permission
+              :hint "unknown permission for this token type")))
+
+(defn create-admin-access-token
+  "Issue an admin token in the caller's transaction using the registered permissions."
+  [cfg owner-id name expiration requested grantable]
+  (when-not (contains? cf/flags :access-tokens)
+    (ex/raise :type :restriction
+              :code :access-tokens-disabled
+              :hint "access tokens are disabled"))
+  (let [requested (set requested)]
+    (when (empty? requested)
+      (ex/raise :type :validation
+                :code :missing-perms
+                :hint "admin tokens require at least one permission"))
+    (when (contains? requested "superuser")
+      (ex/raise :type :validation
+                :code :superuser-not-grantable
+                :hint "the superuser scope cannot be granted on a token"))
+    (check-permissions grantable requested)
+    (let [owner (db/get* cfg :profile {:id owner-id}
+                         {::db/for-share true
+                          :columns [:id :is-active :is-blocked :deleted-at]})]
+      (cond
+        (nil? owner)
+        (ex/raise :type :not-found
+                  :code :profile-not-found
+                  :hint "owner profile not found")
+
+        (:is-blocked owner)
+        (ex/raise :type :authorization
+                  :code :profile-blocked
+                  :hint "token owner profile is marked as blocked")
+
+        (not (:is-active owner))
+        (ex/raise :type :authorization
+                  :code :profile-inactive
+                  :hint "token owner profile is not active")))
+    (quotes/check! cfg {::quotes/id ::quotes/access-tokens-per-profile
+                        ::quotes/profile-id owner-id})
+    (let [perms (vec (sort requested))]
+      (-> (create-access-token cfg owner-id name expiration "admin" perms)
+          (d/without-nils)
+          (assoc :perms perms)))))
+
 (defn repl:create-access-token
-  [cfg profile-id name expiration]
-  (db/tx-run! cfg create-access-token profile-id name expiration))
+  "Issue a personal or admin token from the running system."
+  ([system profile-id name expiration]
+   (repl:create-access-token system profile-id name expiration {}))
+  ([system profile-id name expiration {:keys [type perms]}]
+   (when-not (contains? #{nil "personal" "admin"} type)
+     (ex/raise :type :validation
+               :code :unsupported-token-type
+               :hint "the REPL can issue personal and admin tokens"))
+   (let [grantable (get-token-permissions system type)]
+     (if (= type "admin")
+       (db/tx-run! system create-admin-access-token profile-id name expiration perms grantable)
+       (do
+         (check-permissions grantable perms)
+         (db/tx-run! system create-access-token profile-id name expiration nil (into [] (distinct) perms)))))))
 
 (def ^:private sql:grant-access-token-perm
   "UPDATE access_token
@@ -113,14 +190,21 @@
 RETURNING id, perms")
 
 (defn repl:grant-access-token-perm
-  "Append a permission string to an access token (operator/SQL path).
+  "Append a registered permission to a token of the matching type.
 
   Example: (repl:grant-access-token-perm cfg token-id \"error-reports:read\")"
-  [cfg token-id perm]
-  (db/tx-run! cfg
+  [system token-id perm]
+  (db/tx-run! system
               (fn [{:keys [::db/conn]}]
-                (let [row (db/exec-one! conn [sql:grant-access-token-perm perm token-id])]
-                  (some-> row (update :perms db/decode-pgarray #{}))))))
+                (if-let [token (db/get* conn :access-token {:id token-id}
+                                        {::db/for-update true :columns [:type]})]
+                  (do
+                    (check-permissions (get-token-permissions system (:type token)) [perm])
+                    (-> (db/exec-one! conn [sql:grant-access-token-perm perm token-id])
+                        (update :perms db/decode-pgarray #{})))
+                  (ex/raise :type :not-found
+                            :code :access-token-not-found
+                            :hint "access token not found")))))
 
 (def ^:private schema:create-access-token
   [:map {:title "create-access-token"}
