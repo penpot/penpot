@@ -40,11 +40,7 @@
 }
 
 .area-input {
-  @extend %input-element;
-  @include use-typography("body-small");
-
   inline-size: 100%;
-  padding: var(--sp-s);
 }
 
 .grid-coord-group {
