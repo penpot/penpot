@@ -442,7 +442,7 @@ backend/scripts/test-repl eval '(+ 1 2)'               # evaluate in the test JV
 backend/scripts/test-repl cancel                       # stop the current run before its next namespace
 ```
 
-Calls take turns through a lock and wait for it up to `PENPOT_TEST_REPL_TIMEOUT` seconds (default 1800). A run starts no namespace after that timeout. The JVM restarts by itself when `backend/deps.edn` or `common/deps.edn` changes. The exit status says what happened: 0 passed, 1 a test failed, 2 the JVM did not start, 3 the reload failed, 124 timed out, 130 cancelled.
+Calls take turns through a lock and wait for it up to `PENPOT_TEST_REPL_TIMEOUT` seconds (default 1800). A run starts no namespace after that timeout. The JVM restarts by itself when `backend/deps.edn` or `common/deps.edn` changes. Its heap is capped at 2 GiB, which the whole suite fits in with room to spare; set `PENPOT_TEST_REPL_HEAP` (for example `3g`) and run `test-repl stop` to start it with another cap. A `-Xmx` in `_JAVA_OPTIONS` takes precedence over both. The exit status says what happened: 0 passed, 1 a test failed, 2 the JVM did not start, 3 the reload failed, 124 timed out, 130 cancelled.
 
 #### Backend development process
 

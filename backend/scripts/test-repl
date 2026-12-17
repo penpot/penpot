@@ -27,6 +27,7 @@ ROOT_DIR=$(dirname "$BACKEND_DIR")
 
 PORT=${PENPOT_TEST_NREPL_PORT:-6067}
 TIMEOUT=${PENPOT_TEST_REPL_TIMEOUT:-1800}
+HEAP=${PENPOT_TEST_REPL_HEAP:-2g}
 LOG=/tmp/penpot-test-repl-$PORT.log
 LOCK=/tmp/penpot-test-repl-$PORT.lock
 HOLDER=/tmp/penpot-test-repl-$PORT.holder
@@ -81,11 +82,12 @@ start_jvm() {
   deps_stamp >"$DEPS_STAMP"
   # The JVM must not inherit the lock descriptor, or it keeps the lock.
   # Without -Xmx the JVM sizes its heap from the host's memory and keeps
-  # what it grows to; the whole suite needs well under 2 GiB.
+  # what it grows to. The whole suite peaks under 1 GiB of old generation,
+  # so the 2 GiB default leaves room; PENPOT_TEST_REPL_HEAP overrides it.
   (exec 9>&-
    cd "$BACKEND_DIR"
    PENPOT_FLAGS="enable-backend-asserts" nohup clojure \
-     -J-Xmx2g -J-XX:+ExitOnOutOfMemoryError \
+     -J-Xmx"$HEAP" -J-XX:+ExitOnOutOfMemoryError \
      -J-Dlog4j2.configurationFile=log4j2-devenv-repl.xml \
      -M:dev -m nrepl.cmdline --bind 127.0.0.1 --port "$PORT" \
      >"$LOG" 2>&1 &)
