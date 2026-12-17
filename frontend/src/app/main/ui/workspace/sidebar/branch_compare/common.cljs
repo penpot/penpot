@@ -852,18 +852,6 @@
         (seq (dropped-paragraphs conflict :source))
         (seq (dropped-paragraphs conflict :branch)))))
 
-(defn pending-attr
-  "The property of `conflict` in turn under resolution `res`: `attr` when
-  it is one of its conflicting properties, else the first one without a
-  choice, else the first one. Nil for a conflict that cannot be split by
-  property."
-  [conflict res attr]
-  (when (per-attr? conflict)
-    (let [attrs (conflicting-attrs (conflict-attr-rows conflict))]
-      (or (some #{attr} attrs)
-          (some #(when (nil? (attr-choice res %)) %) attrs)
-          (first attrs)))))
-
 (defn conflict-model
   "How far along the `conflicts` of a merge or an update are under
   `resolutions`: the ones that still wait for a choice (`:pending`), the

@@ -29,7 +29,6 @@
      :hovered   the key of the change or conflict under the pointer, and
      :hovered-from where the pointer is: its row (`:list`) or its layer
                 (`:canvas`)
-     :attr      the property in turn while resolving a conflict
      :peek      true while the canvas shows main in place of the branch
      :filter    the filter of the list, one of `filters`
      :collapsed the ids of the groups folded in the list
@@ -195,7 +194,6 @@
                 :side-mode (get-stored-side-mode)
                 :hidden    false
                 :selected  nil
-                :attr      nil
                 :filter    :all
                 :collapsed #{}})
         state))
@@ -240,7 +238,6 @@
       (d/update-when state :workspace-compare assoc
                      :phase :compare
                      :selected nil
-                     :attr nil
                      :filter :all))
 
     ptk/WatchEvent
@@ -338,8 +335,7 @@
      ptk/UpdateEvent
      (update [_ state]
        (d/update-when state :workspace-compare assoc
-                      :selected item-key
-                      :attr nil))
+                      :selected item-key))
 
      ptk/WatchEvent
      (watch [_ state _]
@@ -440,14 +436,6 @@
                (fit-selected))
         (rx/empty)))))
 
-(defn set-attr
-  "Take the property `attr` of the conflict chosen as the one in turn."
-  [attr]
-  (ptk/reify ::set-attr
-    ptk/UpdateEvent
-    (update [_ state]
-      (d/update-when state :workspace-compare assoc :attr attr))))
-
 (defn set-peek
   "Show main on the canvas in place of the branch, or the branch again."
   [peek]
@@ -498,8 +486,7 @@
                                mode
                                {:branch   (select-keys branch [:id :name :branch-file-id])
                                 :phase    :resolve
-                                :selected nil
-                                :attr     nil}))))
+                                :selected nil}))))
           ;; the conflicts wait for their branch file to open
           (d/update-when state :workspace-branch-conflicts assoc :pending true))))
 
@@ -538,8 +525,7 @@
     (update [_ state]
       (d/update-when state :workspace-compare assoc
                      :phase :compare
-                     :selected nil
-                     :attr nil))
+                     :selected nil))
 
     ptk/WatchEvent
     (watch [_ _ _]

@@ -118,6 +118,16 @@
      [:span {:aria-hidden true}
       [:> shortcuts-keys* {:content "r" :command :compare-mark-viewed}]]]))
 
+(mf/defc resolve-verdict*
+  "Goes to resolve the conflicts, the main action on a conflict: it waits
+  for a choice and is never only viewed."
+  {::mf/private true}
+  []
+  [:> button* {:variant "primary"
+               :class (stl/css :wide-action)
+               :on-click on-resolve}
+   (tr "workspace.compare.action.resolve")])
+
 (mf/defc change*
   "The change chosen while comparing, with what can be done about it."
   {::mf/private true}
@@ -141,11 +151,12 @@
                             :branch-name (:name branch)
                             :is-review is-review
                             :navigator (mf/html [:> navigator* {:comparison comparison}])
-                            :verdict (mf/html [:> viewed-verdict* {:comparison comparison}])
+                            :verdict (if (= :resolve (cc/verdict item))
+                                       (mf/html [:> resolve-verdict*])
+                                       (mf/html [:> viewed-verdict* {:comparison comparison}]))
                             :on-edit (when editable? on-edit)
                             :on-toggle (when selectable? on-toggle)
-                            :toggle-key "x"
-                            :on-resolve (when (brc/conflict? item) on-resolve)}]))
+                            :toggle-key "x"}]))
 
 (mf/defc conflict*
   "The conflict chosen while resolving."

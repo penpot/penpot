@@ -6,13 +6,14 @@
 
 (ns frontend-tests.ui.compare-navigator-test
   "Where the navigator of the compare mode goes next: after a change is
-  marked as viewed or loses the mark, and after a side is kept for the
-  conflict in turn."
+  marked as viewed or loses the mark, and between the conflicts while
+  they are resolved."
   (:require
    [app.main.data.workspace.compare :as dwcp]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [potok.v2.core :as ptk]))
 
 ;; --- Changes
 
@@ -98,19 +99,40 @@
      :selected (dwcp/item-key item)
      :item item
      :res (get resolutions id)
-     :attr nil
      :resolutions resolutions}))
 
-(t/deftest keeping-a-side-goes-to-the-next-property-of-the-conflict
-  (let [comparison           (resolving [card header] {} :card)
-        [in-turn other-attr] (brc/conflicting-attrs (brc/conflict-attr-rows card))]
-    (t/is (= in-turn (brc/pending-attr card nil nil)))
-    (t/is (= {:attr other-attr} (cc/pending-target comparison)))))
+(t/deftest the-next-key-comes-back-to-a-conflict-left-half-decided
+  (let [[first-attr] (brc/conflicting-attrs (brc/conflict-attr-rows card))
+        res          {:card {first-attr :source}}
+        comparison   (resolving [card header gone] res :card)]
+    (t/is (= {:key (dwcp/item-key header)} (cc/pending-target comparison))
+          "a conflict with a property still to decide is left")
+    (t/is (= {:key (dwcp/item-key card)}
+             (cc/pending-target (resolving [card header gone] res :footer)))
+          "the round comes back to it, as it still waits")))
+
+(t/deftest stepping-back-goes-to-the-conflict-before-whatever-waits
+  (let [{:keys [rows]} (resolving [card header gone] {} :card)
+        key-of         #(dwcp/item-key (some (fn [row] (when (= % (:id row)) row)) rows))]
+    (t/is (= (key-of :card) (brc/step rows (key-of :header) -1))
+          "the card waits on two properties and is still reached")
+    (t/is (= (key-of :footer) (brc/step rows (key-of :card) -1))
+          "going round at the start")
+    (t/is (= (key-of :header) (brc/step rows (key-of :card) 1)))))
+
+(t/deftest choosing-another-conflict-keeps-the-choices-made
+  (let [[first-attr] (brc/conflicting-attrs (brc/conflict-attr-rows card))
+        resolutions  {:card {first-attr :source} :header :branch}
+        state        {:workspace-compare {:selected (dwcp/item-key card)}
+                      :workspace-branch-diff {:resolutions resolutions}}
+        state'       (ptk/update (dwcp/select (dwcp/item-key header)) state)]
+    (t/is (= (dwcp/item-key header) (get-in state' [:workspace-compare :selected])))
+    (t/is (= resolutions (get-in state' [:workspace-branch-diff :resolutions])))))
 
 (t/deftest keeping-the-last-property-goes-to-the-next-conflict
-  (let [[in-turn other-attr] (brc/conflicting-attrs (brc/conflict-attr-rows card))
-        res                  {:card {other-attr :source :width :branch}}
-        comparison           (assoc (resolving [card header] res :card) :attr in-turn)]
+  (let [[_ other-attr] (brc/conflicting-attrs (brc/conflict-attr-rows card))
+        res            {:card {other-attr :source :width :branch}}
+        comparison     (resolving [card header] res :card)]
     (t/is (= {:key (dwcp/item-key header)} (cc/pending-target comparison)))))
 
 (t/deftest keeping-a-side-of-a-whole-conflict-goes-to-the-next-conflict
@@ -121,3 +143,16 @@
   (let [res        {:header (brc/choose-side header :source)}
         comparison (resolving [gone header] res :footer)]
     (t/is (nil? (cc/pending-target comparison)))))
+
+(t/deftest the-next-key-leaves-a-conflict-with-two-properties-to-decide
+  (let [[first-attr second-attr] (brc/conflicting-attrs (brc/conflict-attr-rows card))
+        comparison               (resolving [card header] {} :card)]
+    (t/is (some? first-attr))
+    (t/is (some? second-attr) "the card waits for a choice on two properties")
+    (t/is (= {:key (dwcp/item-key header)} (cc/pending-target comparison)))))
+
+;; --- The main action on the entry chosen
+
+(t/deftest a-conflict-is-resolved-not-marked-as-viewed
+  (t/is (= :resolve (cc/verdict {:kind :shape :status :conflict :id :floor})))
+  (t/is (= :viewed (cc/verdict (change :title)))))

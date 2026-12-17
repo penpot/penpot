@@ -38,7 +38,7 @@
   "The comparison of the compare mode, put together from the store:
 
     `:mode`        the `:workspace-compare` entry, and from it `:branch`,
-                   `:phase`, `:selected`, `:hovered` and `:attr`;
+                   `:phase`, `:selected` and `:hovered`;
     `:status`      of the diff (`:loading`, `:loaded`, `:error`);
     `:incoming`    true when the changes listed are main's;
     `:excluded`, `:viewed`, `:resolutions`  the marks on the diff;
@@ -91,7 +91,6 @@
      :selected    selected
      :hovered     (:hovered mode)
      :hovered-from (:hovered-from mode)
-     :attr        (:attr mode)
      :status      status
      :incoming    incoming?
      :excluded    excluded
@@ -261,6 +260,13 @@
                     #(or (bm/settled? %)
                          (contains? viewed (dwcp/item-key %)))))
 
+(defn verdict
+  "The main action on the entry `item` chosen while comparing:
+  `:resolve` for a conflict, which waits for a choice and is never only
+  viewed, `:viewed` for any other change."
+  [item]
+  (if (brc/conflict? item) :resolve :viewed))
+
 (defn viewed?
   "Whether the change chosen is marked as viewed."
   [{:keys [selected viewed]}]
@@ -331,31 +337,23 @@
                    (:conflicts conflicts)))))
 
 (defn pending-target
-  "The next thing to decide after the property in turn of the conflict
-  chosen: `{:attr attr}` for another property of it without a choice,
-  `{:key item-key}` for the next conflict that waits for one, or nil
-  when nothing else waits."
-  [{:keys [rows selected item res attr resolutions]}]
-  (let [current (when (some? item) (brc/pending-attr item res attr))
-        another (when (some? item)
-                  (->> (brc/conflicting-attrs (brc/conflict-attr-rows item))
-                       (remove #{current})
-                       (some #(when (nil? (brc/attr-choice res %)) %))))]
-    (if (and (some? another) (brc/per-attr? item))
-      {:attr another}
-      (when-let [item-key (brc/next-pending rows selected
-                                            #(bm/conflict-resolved? % (get resolutions (:id %))))]
-        {:key item-key}))))
+  "Where the next key goes from the conflict chosen: `{:key item-key}`
+  for the next conflict, going round, that waits for a choice, or nil
+  when no other one waits. The conflict chosen is left even when some of
+  its properties still wait: a choice made on it stays, and the round
+  comes back to it."
+  [{:keys [rows selected resolutions]}]
+  (when-let [item-key (brc/next-pending rows selected
+                                        #(bm/conflict-resolved? % (get resolutions (:id %))))]
+    {:key item-key}))
 
 (defn- go-to-target
-  [{:keys [attr] :as target}]
-  (cond
-    (some? attr)   (st/emit! (dwcp/set-attr attr))
-    (some? target) (st/emit! (dwcp/select (:key target)))))
+  [target]
+  (when (some? target)
+    (st/emit! (dwcp/select (:key target)))))
 
 (defn next-pending
-  "Go to the next thing to decide: the next property without a choice of
-  the conflict chosen, or the next conflict that waits for one."
+  "Go to the next conflict that waits for a choice."
   [comparison]
   (go-to-target (pending-target comparison)))
 
@@ -378,13 +376,15 @@
   (st/emit! (dwcp/apply-resolutions)))
 
 (defn- apply-action
+  "The action that applies the kept changes to main, or nil while there
+  is none to apply."
   [branch excluded kept]
-  {:id :apply
-   :label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
-   :icon i/git-branch
-   :merge true
-   :disabled (zero? kept)
-   :on-click #(brc/open-apply-dialog branch excluded)})
+  (when (pos? kept)
+    {:id :apply
+     :label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
+     :icon i/git-branch
+     :merge true
+     :on-click #(brc/open-apply-dialog branch excluded)}))
 
 (defn- request-review-action
   [branch]
@@ -429,11 +429,13 @@
                 :icon i/git-merge-conflict
                 :on-click on-resolve}
 
+               ;; no update is offered while there is no change of main
+               ;; to take
                incoming
-               {:label (tr "workspace.branches.compare.action.update" (i18n/c kept))
-                :icon i/status-update
-                :disabled (zero? kept)
-                :on-click #(brc/confirm-update! branch excluded)}
+               (when (pos? kept)
+                 {:label (tr "workspace.branches.compare.action.update" (i18n/c kept))
+                  :icon i/status-update
+                  :on-click #(brc/confirm-update! branch excluded)})
 
                ;; a branch without a review asks for one first: applying
                ;; stays one step away, as the secondary action

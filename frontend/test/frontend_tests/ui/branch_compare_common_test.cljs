@@ -413,16 +413,3 @@
   (let [card (assoc card :id :card)
         seed (brc/prefill-resolutions [card (assoc card :id :chosen)] {:chosen :source})]
     (t/is (= {:card {:width :branch :opacity :source}} seed))))
-
-(t/deftest the-property-in-turn-is-the-first-without-a-choice
-  (let [both (assoc card
-                    :base {:rx 8 :width 320 :opacity 1 :fills :a}
-                    :source (assoc (:source card) :fills :b)
-                    :branch (assoc (:branch card) :fills :c)
-                    :changed-attrs (assoc (:changed-attrs card) :fills {:source :b :branch :c}))
-        [first-attr second-attr] (brc/conflicting-attrs (brc/conflict-attr-rows both))]
-    (t/is (= first-attr (brc/pending-attr both nil nil)))
-    (t/is (= second-attr (brc/pending-attr both nil second-attr)) "the one the user took")
-    (t/is (= second-attr (brc/pending-attr both {first-attr :source} nil)))
-    (t/is (nil? (brc/pending-attr (assoc card :source nil) nil nil))
-          "a conflict that does not split by property has none")))
