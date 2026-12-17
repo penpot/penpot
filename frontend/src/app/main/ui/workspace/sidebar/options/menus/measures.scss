@@ -164,11 +164,8 @@
   grid-column: 1/-1;
 }
 
-.height,
-.width,
 .x-position,
-.y-position,
-.rotation {
+.y-position {
   @extend %input-element;
   @include deprecated.body-small-typography;
 
