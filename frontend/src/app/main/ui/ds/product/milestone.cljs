@@ -16,8 +16,11 @@
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.menu :refer [menu*]]
    [app.main.ui.ds.product.avatar :refer [avatar*]]
+   [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
+   [app.util.keyboard :as kbd]
    [rumext.v2 :as mf]))
 
 (def ^:private schema:callback
@@ -32,16 +35,40 @@
    [:profile {:optional true} schema:profile]
    [:label :string]
    [:created-at ::ct/inst]
-   [:on-open-menu {:optional true} schema:callback]
-   [:on-focus-menu {:optional true} schema:callback]
-   [:on-blur-menu {:optional true} schema:callback]
+   [:is-menu-open {:optional true} :boolean]
+   [:on-menu-open-change {:optional true} schema:callback]
+   [:on-menu-action {:optional true} schema:callback]
    [:on-key-down-input {:optional true} schema:callback]])
 
 (mf/defc milestone*
+  "A version entry of the History panel. Its options button opens a DS
+  menu with the `children` (menu items); `on-menu-action` gets the id of
+  the chosen item."
   {::mf/schema (sm/schema schema:milestone)}
   [{:keys [class active editing locked label created-at profile
-           on-open-menu on-focus-input on-blur-input on-key-down-input] :rest props}]
-  (let [class'
+           is-menu-open on-menu-open-change on-menu-action
+           on-focus-input on-blur-input on-key-down-input children] :rest props}]
+  (let [is-menu-open (true? is-menu-open)
+
+        on-menu-button-click
+        (mf/use-fn
+         (mf/deps is-menu-open on-menu-open-change)
+         (fn []
+           (when (fn? on-menu-open-change)
+             (on-menu-open-change (not is-menu-open)))))
+
+        ;; The workspace takes Enter and Space as shortcuts before the
+        ;; button turns them into a click, so open the menu here.
+        on-menu-button-key-down
+        (mf/use-fn
+         (mf/deps on-menu-button-click)
+         (fn [event]
+           (when (or (kbd/enter? event) (kbd/space? event))
+             (dom/prevent-default event)
+             (dom/stop-propagation event)
+             (on-menu-button-click))))
+
+        class'
         (stl/css-case :milestone true
                       :is-selected active)
         props
@@ -78,10 +105,18 @@
        (ct/timeago created-at)]
 
       [:div {:class (stl/css :milestone-buttons)}
-       [:> icon-button* {:class (stl/css :menu-button)
-                         :variant "ghost"
-                         :icon i/menu
-                         :aria-label (tr "workspace.versions.version-menu")
-                         :on-click on-open-menu}]]]]))
+       [:> menu* {:is-open is-menu-open
+                  :on-open-change on-menu-open-change
+                  :on-action on-menu-action
+                  :placement "bottom end"
+                  :trigger
+                  (mf/html
+                   [:> icon-button* {:class (stl/css :menu-button)
+                                     :variant "ghost"
+                                     :icon i/menu
+                                     :aria-label (tr "workspace.versions.version-menu")
+                                     :on-click on-menu-button-click
+                                     :on-key-down on-menu-button-key-down}])}
+        children]]]]))
 
 
