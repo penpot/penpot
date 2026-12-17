@@ -69,7 +69,9 @@
           :role "option"
           :id id
           :aria-describedby info-id
-          :title title
+          ;; The tooltip trigger around the label carries the title as
+          ;; its aria-label: keep the label as the option's name.
+          :aria-label (when (some? title) label)
           :on-click (when-not disabled on-click)
           :data-id id
           :data-testid "dropdown-option"}
@@ -85,9 +87,15 @@
      (when (fn? render-avatar-fn)
        [:> render-avatar-fn {:avatar avatar}])
 
-     [:span {:class (stl/css-case :option-text true
-                                  :option-text-dimmed dimmed)}
-      label]
+     (if (some? title)
+       [:> tooltip* {:content title
+                     :class (stl/css :option-text-tooltip)}
+        [:span {:class (stl/css-case :option-text true
+                                     :option-text-dimmed dimmed)}
+         label]]
+       [:span {:class (stl/css-case :option-text true
+                                    :option-text-dimmed dimmed)}
+        label])
 
      (when ^boolean has-aside
        [:div {:class (stl/css :option-aside)}

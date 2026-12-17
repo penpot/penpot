@@ -1,5 +1,6 @@
 import * as React from "react";
 import Components from "@target/components";
+import { userEvent, within, expect } from "storybook/test";
 
 const { Avatar } = Components;
 
@@ -69,5 +70,26 @@ export const Large = {
 export const Selected = {
   args: {
     selected: true,
+  },
+};
+
+export const TestNameTooltip = {
+  play: async ({ canvasElement, step }) => {
+    const canvas = within(canvasElement);
+    const image = canvas.getByRole("img", { name: "Ada Lovelace" });
+
+    await step("The avatar has no native title", async () => {
+      expect(canvasElement.querySelector("[title]")).toBeNull();
+    });
+
+    await step("Hovering the avatar shows the name in a tooltip", async () => {
+      await userEvent.hover(image);
+      const tooltip = await within(document.body).findByRole(
+        "tooltip",
+        {},
+        { timeout: 2000 },
+      );
+      expect(tooltip).toHaveTextContent("Ada Lovelace");
+    });
   },
 };

@@ -126,3 +126,36 @@ export const TestHoverLeavesForDisabledOption = {
     await expect(canvas.getByText("Hovered option: none")).toBeTruthy();
   },
 };
+
+export const TestOptionTitleTooltip = {
+  args: {
+    options: [
+      { id: "option-code", label: "Code" },
+      {
+        id: "option-design",
+        label: "Design",
+        disabled: true,
+        dimmed: true,
+        title: "Not available in your plan",
+      },
+      { id: "option-menu", label: "Menu" },
+    ],
+    defaultSelected: "option-code",
+  },
+  play: async ({ canvasElement, step }) => {
+    const canvas = within(canvasElement);
+    const body = within(document.body);
+    await userEvent.click(canvas.getByRole("combobox"));
+    const option = await body.findByRole("option", { name: "Design" });
+
+    await step("The option has no native title", async () => {
+      expect(option).not.toHaveAttribute("title");
+    });
+
+    await step("Hovering its label shows the title in a tooltip", async () => {
+      await userEvent.hover(within(option).getByText("Design"));
+      const tooltip = await body.findByRole("tooltip", {}, { timeout: 2000 });
+      expect(tooltip).toHaveTextContent("Not available in your plan");
+    });
+  },
+};
