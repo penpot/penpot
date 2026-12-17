@@ -4,45 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/_utils.scss" as *;
-@use "ds/_sizes.scss" as *;
-@use "ds/_borders.scss" as *;
 @use "ds/typography.scss" as *;
-
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-index-set);
-  background-color: var(--color-overlay-default);
-}
-
-.modal-container {
-  position: relative;
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  border: $b-2 solid var(--color-background-quaternary);
-  min-inline-size: px2rem(364);
-  min-block-size: $sz-192;
-  max-inline-size: $sz-512;
-  max-block-size: $sz-512;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xxl);
-}
-
-.modal-title {
-  color: var(--color-foreground-primary);
-}
-
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-m);
-  inset-inline-end: var(--sp-m);
-}
 
 .modal-content {
   @include use-typography("body-large");
@@ -67,13 +29,6 @@
   color: var(--color-foreground-secondary);
 }
 
-.modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-l);
-}
-
-// TODO: `.modal-subtitle` appears unused in `confirm.cljs` — verify before removal
 .modal-scd-msg,
 .modal-subtitle,
 .modal-msg {

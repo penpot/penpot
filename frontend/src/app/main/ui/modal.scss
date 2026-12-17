@@ -4,6 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+// Only for %new-scrollbar: it also styles the scrollbars and selection of
+// every legacy dialog inside the wrapper. It goes with the last modal.
 @use "refactor/common-refactor.scss" as deprecated;
 
 :global(:root) {
