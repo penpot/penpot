@@ -1004,3 +1004,13 @@
 a {
   color: var(--color-accent-primary);
 }
+
+// Wraps header, content and footer of a DS dialog: it takes no room in the
+// DS layout.
+.dialog-form {
+  display: contents;
+}
+
+.invitation-item {
+  margin: 0;
+}
