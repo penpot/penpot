@@ -283,6 +283,10 @@
             (process-permissions))))))
 
 (defn get-team
+  "Returns the team reached through `:team-id`, `:project-id`, or
+  `:file-id` with the permissions of `profile-id`, which is mandatory.
+  Authorizes read by membership or the organization-owner viewer
+  fallback, and raises :not-found otherwise."
   [cfg & {:keys [profile-id team-id project-id file-id] :as params}]
 
   (assert (uuid? profile-id) "profile-id is mandatory")
@@ -928,6 +932,10 @@
         (get-in [:organization :owner-id]))))
 
 (defn leave-team
+  "Removes `profile-id` from team `id`, applying the owner and read-only
+  owner rules from the membership permissions it loads. The caller runs
+  it inside the team transaction; the RPC command authenticates the
+  profile and `leave-organization` validates the teams it passes."
   [{:keys [::db/conn ::mbus/msgbus] :as cfg} {:keys [profile-id id reassign-to]}]
   (let [perms   (get-permissions conn profile-id id)
         members (get-team-members conn id)
@@ -1017,60 +1025,69 @@
 ;; --- Mutation: Delete Team
 
 (defn delete-team
-  "Mark a team for deletion"
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id] :as params}]
+  "Mark a team for deletion. Authorizes `profile-id` with the team
+  permissions read by `get-team`: a read-only owner cannot delete the
+  team unless the server-controlled `:allow-read-only-owner?` option is
+  set, which `leave-organization` uses to remove an organization Viewer's
+  empty Personal Projects team. The read-only owner guard runs before
+  organization enrichment and keeps the :only-owner-can-delete-team error."
+  [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id allow-read-only-owner?] :as params}]
 
   (let [team  (get-team conn :profile-id profile-id :team-id team-id)
-        team  (if (contains? cf/flags :admin-console)
-                (nitrate/add-organization-info-to-team cfg team params)
-                team)
-        perms (get team :permissions)
-        organization   (:organization team)
-        in-organization? (and (contains? cf/flags :admin-console) organization)
-        can-delete?
-        (if in-organization?
-          (cto/allowed? :delete-team
-                        {:organization-perms organization
-                         :profile-id profile-id
-                         :team-perms perms})
-          (boolean (:is-owner perms)))]
-
-    (when-not can-delete?
+        perms (get team :permissions)]
+    (when (and (not allow-read-only-owner?)
+               (types.team/read-only-owner? perms))
       (ex/raise :type :validation
                 :code :only-owner-can-delete-team))
 
-    ;; Protect the user's personal default team from deletion.
-    ;; Organization-scoped default teams ("Personal Projects") are allowed to be deleted when they have no files.
-    (when (and (:is-default team) (not in-organization?))
-      (ex/raise :type :validation
-                :code :non-deletable-team
-                :hint "impossible to delete default team"))
+    (let [team             (if (contains? cf/flags :admin-console)
+                             (nitrate/add-organization-info-to-team cfg team params)
+                             team)
+          organization     (:organization team)
+          in-organization? (and (contains? cf/flags :admin-console) organization)
+          can-delete?      (if in-organization?
+                             (cto/allowed? :delete-team
+                                           {:organization-perms organization
+                                            :profile-id profile-id
+                                            :team-perms perms})
+                             (boolean (:is-owner perms)))]
 
-    (let [delay           (ldel/get-deletion-delay team)
-          organization-id (dm/get-in team [:organization :id])
-          team-name       (:name team)
-          team            (db/update! conn :team
-                                      {:deleted-at (ct/in-future delay)}
-                                      {:id team-id}
-                                      {::db/return-keys true})]
+      (when-not can-delete?
+        (ex/raise :type :validation
+                  :code :only-owner-can-delete-team))
 
-      ;; Api call to nitrate
-      (when (contains? cf/flags :admin-console)
-        (nitrate/call cfg :delete-team {:profile-id profile-id :team-id team-id}))
+      ;; Protect the user's personal default team from deletion.
+      ;; Organization-scoped default teams ("Personal Projects") are allowed to be deleted when they have no files.
+      (when (and (:is-default team) (not in-organization?))
+        (ex/raise :type :validation
+                  :code :non-deletable-team
+                  :hint "impossible to delete default team"))
 
-      (jobs/submit cfg
-                   {::jobs/name :delete-object
-                    ::jobs/params {:object :team
-                                   :deleted-at (:deleted-at team)
-                                   :id team-id}})
-      ;; The team is soft-deleted, so every subscription its members hold
-      ;; loses its authorization at once. One event: the watcher resolves
-      ;; the members itself.
-      (ntf/notify-team-permissions-changed cfg team-id)
-      (rph/with-meta (rph/wrap team)
-        {::audit/props {:organization-id organization-id
-                        :team-id team-id
-                        :team-name team-name}}))))
+      (let [delay           (ldel/get-deletion-delay team)
+            organization-id (dm/get-in team [:organization :id])
+            team-name       (:name team)
+            team            (db/update! conn :team
+                                        {:deleted-at (ct/in-future delay)}
+                                        {:id team-id}
+                                        {::db/return-keys true})]
+
+        ;; Api call to nitrate
+        (when (contains? cf/flags :admin-console)
+          (nitrate/call cfg :delete-team {:profile-id profile-id :team-id team-id}))
+
+        (jobs/submit cfg
+                     {::jobs/name :delete-object
+                      ::jobs/params {:object :team
+                                     :deleted-at (:deleted-at team)
+                                     :id team-id}})
+        ;; The team is soft-deleted, so every subscription its members hold
+        ;; loses its authorization at once. One event: the watcher resolves
+        ;; the members itself.
+        (ntf/notify-team-permissions-changed cfg team-id)
+        (rph/with-meta (rph/wrap team)
+          {::audit/props {:organization-id organization-id
+                          :team-id team-id
+                          :team-name team-name}})))))
 
 (def ^:private schema:delete-team
   [:map {:title "delete-team"}
@@ -1083,10 +1100,7 @@
    ::rpc/id-type :team
    ::sm/params schema:delete-team
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
-  (when (types.team/read-only-owner? (get-permissions conn profile-id id))
-    (ex/raise :type :validation
-              :code :only-owner-can-delete-team))
+  [cfg {:keys [::rpc/profile-id id] :as params}]
   (let [result (delete-team cfg {:team-id id :profile-id profile-id})
         team   (rph/unwrap result)]
     ;; The client keeps receiving nil; the audit event carries the deleted row.

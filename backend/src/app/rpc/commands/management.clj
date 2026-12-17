@@ -37,6 +37,10 @@
 ;; --- COMMAND: Duplicate File
 
 (defn duplicate-file
+  "Duplicates `file-id` in its project. When `profile-id` is a uuid, it
+  authorizes edit on the source project through the shared authorizer; a
+  nil `profile-id` is a trusted profile-less SREPL caller and omits both
+  the check and the new owner relation."
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} {:keys [profile-id file-id name reset-shared-flag] :as params}]
   (let [;; We don't touch the original file on duplication
         file       (bfc/get-file cfg file-id :realize? true)
@@ -53,7 +57,8 @@
         fmeds  (bfc/get-file-media cfg file)]
 
     (when (uuid? profile-id)
-      (proj/check-edition-permissions! conn profile-id project-id))
+      (perms/authorize cfg profile-id {:resource [:project project-id]
+                                       :access   :edit}))
 
     (vswap! bfc/*state* update :index bfc/update-index fmeds :id)
 
@@ -122,6 +127,10 @@
 ;; --- COMMAND: Duplicate Project
 
 (defn duplicate-project
+  "Duplicates `project-id` and its files in the same team. Authorizes edit
+  on the source team for `profile-id`; each duplicated file also checks
+  edit on its source project through `duplicate-file` when the profile is
+  present."
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} {:keys [profile-id project-id name] :as params}]
   (binding [bfc/*state* (volatile! {:index {project-id (uuid/next)}})]
     (let [project (-> (db/get-by-id conn :project project-id)
@@ -195,6 +204,10 @@
                         (duplicate-project (assoc params :profile-id profile-id))))))
 
 (defn duplicate-team
+  "Duplicates `team-id`. When `profile-id` is a uuid, authorizes read on
+  the source team, and each duplicated file authorizes edit on its source
+  project through `duplicate-file`. A nil `profile-id` is a trusted
+  profile-less SREPL caller and omits those checks and owner relations."
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} & {:keys [profile-id team-id name] :as params}]
 
   ;; Check if the source team-id allowed to be read by the user if

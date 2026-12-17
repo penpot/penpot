@@ -195,6 +195,10 @@
      :detach-from-organization-team-ids to-detach}))
 
 (defn get-leave-organization-summary
+  "Returns the summary counts of the teams a leave would delete, transfer,
+  exit, or detach. It does not authorize callers: the RPC command
+  validates the teams through `get-valid-teams`, and the trusted
+  management summary passes service input."
   [cfg default-team-id teams-to-delete teams-to-transfer-count teams-to-exit-count]
   (let [{:keys [deletable-team-ids detach-from-organization-team-ids]}
         (build-leave-organization-plan cfg default-team-id teams-to-delete nil)]
@@ -341,6 +345,11 @@
 
 
 (defn leave-organization
+  "Removes `profile-id` from the organization `id` and deletes, leaves, or
+  detaches its teams. Always authorizes organization membership through
+  `nitrate/assert-membership`. Unless `:skip-validation` is true, it also
+  validates the requested teams against Nitrate; only the trusted
+  management removal path sets `:skip-validation true`."
   [{:keys [::db/conn] :as cfg}
    {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team-requested?
            user-who-delete-member deleted-by-role]}]
@@ -365,7 +374,8 @@
     ;; delete only eligible teams (non-protected and without files)
     (doseq [id deletable-team-ids]
       (teams/delete-team cfg {:profile-id profile-id
-                              :team-id id}))
+                              :team-id id
+                              :allow-read-only-owner? true}))
 
     ;; leave the teams-to-leave
     (doseq [{:keys [id reassign-to]} teams-to-leave]
@@ -376,7 +386,8 @@
       (if keep-default-team?
         (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
         (teams/delete-team cfg {:profile-id profile-id
-                                :team-id default-team-id})))
+                                :team-id default-team-id
+                                :allow-read-only-owner? true})))
 
     ;; Detach retained owned teams from the organization in Nitrate.
     ;; Nitrate will rehome them to its fallback/default organization.
