@@ -49,6 +49,7 @@ that breaks them is wrong, even if the code is right.
 
 **AI-assisted-by trailer rules:**
 - Optional; when present, every trailer must use the bare canonical model ID as a lowercase slug, e.g. `gpt-6.1-terra`, `mimo-v2.5`, `deepseek-v4-flash`.
+- One trailer line per model; never a comma-separated list.
 - Use lowercase ASCII letters and digits separated by single `-` or `.` characters; no provider prefix, display name, or guessed ID. `scripts/check-commit` checks the format, not whether the ID exists.
 
 ## Commit Type Emojis

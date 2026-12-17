@@ -22,6 +22,7 @@
    [app.main.store :as st]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.hooks :as h]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.compare.side :refer [side-view*]]
    [app.main.ui.workspace.review.overlays :as rvo]
@@ -223,10 +224,11 @@
         side?      (and wasm? (= :side (:view mode)))
         aligned?   (and side? (= :aligned (:side-mode mode)))
         objects    (or (:objects projection) objects)
-        ;; kept the same between renders: the side view takes its pictures
-        ;; of main again when they change
-        page-items (mf/with-memo [model page-id]
-                     (filterv #(= page-id (:page-id %)) (:items model)))
+        ;; kept the same while they stay equal, so that a filter, a change
+        ;; left out, or a diff load that leaves them equal keeps `main`
+        page-items (h/use-equal-memo
+                    (mf/with-memo [model page-id]
+                      (filterv #(= page-id (:page-id %)) (:items model))))
         main       (mf/with-memo [side? live page-id page-items (:other-changes mode) incoming]
                      (when side?
                        (cc/main-objects live page-id page-items (:other-changes mode) incoming)))

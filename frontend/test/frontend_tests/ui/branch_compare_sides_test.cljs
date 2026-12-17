@@ -296,28 +296,55 @@
   (t/is (= [board-id card-id] (side/context-roots page-objects [])))
   (t/is (= [] (side/context-roots {} [])) "no page"))
 
-(t/deftest a-layer-that-differs-from-the-canvas-is-drawn-as-main-has-it
-  (let [main (assoc-in page-objects [label-id :name] "title")]
-    (t/is (= #{card-id} (side/differing-roots [board-id card-id] page-objects main))
-          "a change inside the board counts for the board")
-    (t/is (= #{} (side/differing-roots [board-id] page-objects main)))
-    (t/is (= #{} (side/differing-roots [board-id card-id] main main)))
-    (t/is (= #{card-id}
-             (side/differing-roots [card-id] (dissoc page-objects label-id) page-objects))
-          "a layer the canvas lacks counts where main has it")))
+(t/deftest a-picture-is-of-the-layer-and-what-it-holds
+  (let [contents (side/layer-contents page-objects [board-id card-id] nil)
+        renamed  (side/layer-contents (assoc-in page-objects [label-id :name] "title")
+                                      [board-id card-id] contents)
+        rebuilt  (side/layer-contents (assoc-in page-objects [card-id :name] "Card")
+                                      [board-id card-id] contents)]
+    (t/is (= [card-id label-id] (mapv :id (get contents card-id))))
+    (t/is (identical? (get contents board-id) (get renamed board-id))
+          "a change in another board leaves this one as it was")
+    (t/is (not= (get contents card-id) (get renamed card-id))
+          "a change inside the board is a change of the board")
+    (t/is (identical? (get contents card-id) (get rebuilt card-id))
+          "a layer built again with the same value keeps the content it had")))
 
-(t/deftest a-layer-without-changes-is-drawn-small
-  (t/is (= 1 (side/context-scale {:width 300 :height 200})) "never enlarged")
-  (t/is (= 0.5 (side/context-scale {:width 1024 :height 200})))
-  (t/is (= 0.25 (side/context-scale {:width 100 :height 2048})))
-  (t/is (= 1 (side/context-scale {:width 0 :height 0}))))
+(t/deftest main-in-sight-is-the-spot-of-the-second-half
+  (let [vbox {:x 100 :y 50 :width 400 :height 300}]
+    (t/is (= {:x 300 :y 50 :width 200 :height 300} (side/main-area vbox nil)))
+    (t/is (= {:x 290 :y 70 :width 200 :height 300} (side/main-area vbox {:x 10 :y -20}))
+          "main moved by the offset shows the spot the offset takes it from")))
+
+(t/deftest only-the-layers-near-the-view-are-drawn
+  (let [contents (side/layer-contents page-objects [board-id card-id] nil)
+        ids      [board-id card-id]]
+    (t/is (= [card-id]
+             (side/roots-to-draw page-objects ids contents {} {:x 200 :y 0 :width 100 :height 100}))
+          "a layer past half a view away waits")
+    (t/is (= [] (side/roots-to-draw page-objects ids contents {} {:x 2000 :y 0 :width 100 :height 100})))
+    (t/is (= [] (side/roots-to-draw page-objects [] contents {} {:x 200 :y 0 :width 100 :height 100})))))
 
 (t/deftest the-layer-closest-to-the-view-is-drawn-first
-  (let [vbox {:x 180 :y 0 :width 100 :height 100}]
-    (t/is (= card-id (side/closest-root page-objects [board-id card-id] vbox)))
-    (t/is (= board-id (side/closest-root page-objects [board-id card-id]
-                                         (assoc vbox :x -50))))
-    (t/is (nil? (side/closest-root page-objects [] vbox)))))
+  (let [contents (side/layer-contents page-objects [board-id card-id] nil)
+        ids      [card-id board-id]]
+    (t/is (= [board-id card-id]
+             (side/roots-to-draw page-objects ids contents {} {:x 100 :y 0 :width 100 :height 100})))
+    (t/is (= [card-id board-id]
+             (side/roots-to-draw page-objects ids contents {} {:x 160 :y 0 :width 100 :height 100})))))
+
+(t/deftest a-picture-is-drawn-again-only-when-its-layer-changes
+  (let [ids      [board-id card-id]
+        area     {:x 100 :y 0 :width 100 :height 100}
+        contents (side/layer-contents page-objects ids nil)
+        pictures {board-id {:content (get contents board-id) :uri "blob:board"}
+                  card-id  {:content (get contents card-id)}}
+        renamed  (assoc-in page-objects [label-id :name] "title")]
+    (t/is (= [] (side/roots-to-draw page-objects ids contents pictures area))
+          "a picture of the content the layer has, or a layer that drew nothing, is kept")
+    (t/is (= [card-id]
+             (side/roots-to-draw renamed ids (side/layer-contents renamed ids contents) pictures area))
+          "a change inside the board draws that board again and no other")))
 
 ;; --- Main lined up with the change chosen
 

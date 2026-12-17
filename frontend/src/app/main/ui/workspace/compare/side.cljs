@@ -10,24 +10,28 @@
   itself; main is a picture of each board with changes, drawn off screen
   by the same render and placed over the first half so that both halves
   show the same spot. The rest of main is there too, dimmed: a box for
-  each top layer without changes, and then a small picture of it, drawn
-  one at a time while the browser is idle. Both follow the one
-  viewport, so zoom and pan are linked; lined up with the change chosen
-  (`:side-mode :aligned`), main is moved by how far that layer moved."
+  each top layer without changes in or near the view, and then a small
+  picture of it, which the worker draws from main's shapes a few at a
+  time. Both follow the one viewport, so zoom and pan are linked; lined
+  up with the change chosen (`:side-mode :aligned`), main is moved by
+  how far that layer moved."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.colors :as clr]
    [app.common.data.macros :as dm]
+   [app.common.files.helpers :as cfh]
    [app.common.uuid :as uuid]
    [app.main.ui.ds.product.branch-pill :refer [branch-pill*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.review.overlays :as rvo]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.viewport.rulers :as rulers]
+   [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
    [app.util.i18n :refer [tr]]
    [app.util.timers :as ts]
    [app.util.webapi :as wapi]
+   [beicon.v2.core :as rx]
    [rumext.v2 :as mf]))
 
 (def ^:private max-scale
@@ -53,8 +57,14 @@
 
 (def ^:private context-size
   "The longest side, in pixels, of the picture of a layer without
-  changes. It is drawn once and kept through every zoom."
+  changes. It is drawn once and kept through every zoom; a smaller layer
+  is not enlarged."
   512)
+
+(def ^:private batch-size
+  "How many pictures of layers without changes the worker draws in one
+  job, so that a job of other work waits for a few at most."
+  4)
 
 (defn context-roots
   "The ids of the top layers of `main` (the page as main has it) that
@@ -69,57 +79,69 @@
                             (or (nil? shape) (:hidden shape))))))
           (:shapes (get main uuid/zero)))))
 
-(defn context-scale
-  "The scale the picture of a layer without changes is drawn at, from
-  its `rect`: its longest side takes `context-size` pixels, and a
-  smaller layer is not enlarged."
-  [{:keys [width height]}]
-  (let [longest (max width height)]
-    (if (pos? longest)
-      (min 1 (/ context-size longest))
-      1)))
+(defn layer-contents
+  "What the picture of each layer of `ids` is drawn from, by id: the
+  layer and every layer inside it, as `main` has them. A picture is good
+  for as long as the content of its layer stays equal. A content equal
+  to the one `previous` holds for the layer is answered as `previous`
+  holds it, so that comparing it again is cheap."
+  [main ids previous]
+  (into {}
+        (map (fn [id]
+               (let [content (cfh/get-children-with-self main id)
+                     before  (get previous id)]
+                 [id (if (= before content) before content)])))
+        ids))
 
-(defn closest-root
-  "The id of `ids` whose layer of `main` is closest to the middle of
-  `vbox`, nil with none."
-  [main ids vbox]
-  (let [cx       (+ (:x vbox) (/ (:width vbox) 2))
-        cy       (+ (:y vbox) (/ (:height vbox) 2))
+(defn main-area
+  "The part of main in sight, in canvas coordinates: main shows the spot
+  of the page that the second half of `vbox` shows, moved by `offset`
+  (nil for none)."
+  [vbox offset]
+  (let [half (/ (:width vbox) 2)]
+    {:x (- (+ (:x vbox) half) (:x offset 0))
+     :y (- (:y vbox) (:y offset 0))
+     :width half
+     :height (:height vbox)}))
+
+(defn- near?
+  "Whether `rect` reaches into `area` grown by half its size on every
+  side."
+  [{:keys [x y width height]} area]
+  (let [mx (/ (:width area) 2)
+        my (/ (:height area) 2)]
+    (and (< (- (:x area) mx) (+ x width))
+         (< x (+ (:x area) (:width area) mx))
+         (< (- (:y area) my) (+ y height))
+         (< y (+ (:y area) (:height area) my)))))
+
+(defn roots-to-draw
+  "The ids of `ids` (top layers of `main`) to draw a picture of, the
+  closest to the middle of `area` first: the ones in or near `area`
+  whose picture in `pictures` (`{:content}` by id) is of another content
+  than the one in `contents` (`layer-contents`), or that have none."
+  [main ids contents pictures area]
+  (let [cx       (+ (:x area) (/ (:width area) 2))
+        cy       (+ (:y area) (/ (:height area) 2))
         distance (fn [id]
                    (let [{:keys [x y width height]} (dm/get-in main [id :selrect])
                          dx (- (+ x (/ width 2)) cx)
                          dy (- (+ y (/ height 2)) cy)]
                      (+ (* dx dx) (* dy dy))))]
-    (when (seq ids)
-      (apply min-key distance ids))))
+    (->> ids
+         (filter (fn [id]
+                   (let [rect (dm/get-in main [id :selrect])]
+                     (and (some? rect)
+                          (near? rect area)
+                          (not= (get contents id) (:content (get pictures id)))))))
+         (sort-by distance)
+         (vec))))
 
 (defn- changed-ids
   [from to]
   (into []
         (filter #(not (identical? (get from %) (get to %))))
         (distinct (concat (keys from) (keys to)))))
-
-(defn- get-top-id
-  "The id of the top layer that holds layer `id` in `objects`, itself
-  when it is one; nil for a layer `objects` lacks."
-  [objects id]
-  (loop [id id depth 0]
-    (let [parent-id (:parent-id (get objects id))]
-      (cond
-        (or (nil? parent-id) (= id uuid/zero) (> depth 64)) nil
-        (= parent-id uuid/zero) id
-        :else (recur parent-id (inc depth))))))
-
-(defn differing-roots
-  "The ids of `ids` (top layers of `main`) that the canvas does not show
-  as main has them: something in them differs between `canvas` (the
-  page as the canvas shows it) and `main`."
-  [ids canvas main]
-  (let [ids (set ids)]
-    (into #{}
-          (comp (mapcat (fn [id] [(get-top-id main id) (get-top-id canvas id)]))
-                (filter ids))
-          (changed-ids canvas main))))
 
 (defn- draw-picture
   "Draw layer `id` as the render holds it, off screen, at the scale
@@ -177,75 +199,100 @@
 
 (mf/defc context*
   "The top layers of `main` without changes (`ids`), dimmed: a box where
-  each one is, and its picture in place of the box once it is drawn. A
-  layer the canvas shows as main has it is drawn from the canvas, one
-  at a time while the browser is idle, the closest to the view first;
-  the others are drawn at once, with main in the render. A picture is
-  kept for as long as `main` is the same, whatever the zoom."
-  {::mf/private true}
-  [{:keys [canvas main ids vbox zoom]}]
-  (let [;; `{:main :pictures}`: the pictures drawn so far, by id, and
-        ;; the `main` they are of
-        store    (mf/use-ref nil)
+  each one is, and its picture in place of the box once it is drawn. The
+  worker draws the pictures from main's shapes, once their images and
+  fonts are in, a few at a time while the browser is idle: the layers in
+  or near `area` (`main-area`), the closest to its middle first. A
+  picture is kept, whatever the zoom, for as long as the content of its
+  layer stays equal (`layer-contents`)."
+  {::mf/private true
+   ::mf/memo true}
+  [{:keys [main ids area zoom]}]
+  (let [previous (mf/use-ref nil)
+        contents (mf/with-memo [main ids]
+                   (layer-contents main ids (mf/ref-val previous)))
+        ;; the pictures drawn so far, by id, as `{:content :rect :uri}`;
+        ;; no `:uri` for a layer that drew nothing
+        store    (mf/use-ref {})
+        ;; what the next batch is taken from
+        inputs   (mf/use-ref nil)
+        ;; the batch on the worker or the idle callback that takes the
+        ;; next one; nil once nothing is left to draw
+        running  (mf/use-ref nil)
+        ;; bumped on each picture, to render it
         drawn*   (mf/use-state 0)
-        vbox-ref (mf/use-ref vbox)
-        pictures (:pictures (mf/ref-val store))
-        revoke   (mf/use-fn
-                  (fn []
-                    (run! #(wapi/revoke-uri (:uri %))
-                          (vals (:pictures (mf/ref-val store))))
-                    (mf/set-ref-val! store nil)))
+        pictures (mf/ref-val store)
         add      (mf/use-fn
-                  (fn [taken]
-                    (when (seq taken)
-                      (mf/set-ref-val! store
-                                       (update (mf/ref-val store) :pictures
-                                               into (map (juxt :id identity)) taken))
-                      (swap! drawn* inc))))]
+                  (fn [id picture]
+                    (some-> (get (mf/ref-val store) id) :uri wapi/revoke-uri)
+                    (mf/set-ref-val! store (assoc (mf/ref-val store) id picture))
+                    (swap! drawn* inc)))
+        step     (mf/use-fn
+                  (fn step []
+                    (mf/set-ref-val! running nil)
+                    (let [{:keys [main ids contents area]} (mf/ref-val inputs)
+                          batch (into [] (take batch-size)
+                                      (roots-to-draw main ids contents (mf/ref-val store) area))]
+                      (when (seq batch)
+                        (let [drawn (volatile! #{})
+                              done  (fn []
+                                      (doseq [id batch :when (not (contains? @drawn id))]
+                                        (add id {:content (get contents id)}))
+                                      (mf/set-ref-val! running (ts/schedule-on-idle step)))
+                              sub   (->> (mw/ask-many!
+                                          {:cmd :thumbnails/render-layers
+                                           :objects (into {}
+                                                          (comp (mapcat contents)
+                                                                (map (juxt :id identity)))
+                                                          batch)
+                                           :ids batch
+                                           :size context-size})
+                                         (rx/subs! (fn [{:keys [id rect blob]}]
+                                                     (vswap! drawn conj id)
+                                                     (add id {:content (get contents id)
+                                                              :rect rect
+                                                              :uri (wapi/create-uri blob)}))
+                                                   (fn [_] (done))
+                                                   done))]
+                          ;; nil unless the batch is over already
+                          (when (nil? (mf/ref-val running))
+                            (mf/set-ref-val! running sub)))))))]
 
-    (mf/with-effect [vbox]
-      (mf/set-ref-val! vbox-ref vbox))
+    (mf/with-effect [contents]
+      (mf/set-ref-val! previous contents))
+
+    (mf/with-effect [main ids contents area]
+      (mf/set-ref-val! inputs {:main main :ids ids :contents contents :area area})
+      (when (nil? (mf/ref-val running))
+        (mf/set-ref-val! running (ts/schedule-on-idle step))))
 
     (mf/with-effect []
-      revoke)
+      (fn []
+        (some-> (mf/ref-val running) rx/dispose!)
+        (mf/set-ref-val! running nil)
+        (run! #(some-> (:uri %) wapi/revoke-uri) (vals (mf/ref-val store)))
+        (mf/set-ref-val! store {})))
 
-    (mf/with-effect [canvas main ids]
-      (when-not (identical? main (:main (mf/ref-val store)))
-        (revoke)
-        (mf/set-ref-val! store {:main main :pictures {}})
-        (swap! drawn* inc))
-      (let [pending (into [] (remove (:pictures (mf/ref-val store))) ids)
-            differ  (differing-roots pending canvas main)
-            queue   (volatile! (into #{} (remove differ) pending))
-            timer   (volatile! nil)
-            step    (fn step []
-                      (when (and (seq @queue) (wasm.api/initialized?))
-                        (let [id (closest-root main @queue (mf/ref-val vbox-ref))]
-                          (vswap! queue disj id)
-                          (add (some-> (draw-picture main id context-scale) (vector)))
-                          (vreset! timer (ts/schedule-on-idle step)))))]
-        (add (take-pictures canvas main (filterv differ pending) context-scale))
-        (vreset! timer (ts/schedule-on-idle step))
-        (fn []
-          (some-> @timer ts/dispose!))))
-
-    [:*
-     (for [id ids
-           :let [picture (get pictures id)
-                 shape   (get main id)]]
-       (if (some? picture)
-         [:img {:key (str id)
-                :class (stl/css :picture :is-context)
-                :alt ""
-                :src (:uri picture)
-                :style (rvo/screen-rect (:rect picture) zoom)}]
-         (when-let [rect (:selrect shape)]
-           (let [style (rvo/screen-rect rect zoom)]
-             (when-let [color (placeholder-color shape)]
-               (unchecked-set style "backgroundColor" color))
-             [:div {:key (str id)
-                    :class (stl/css :placeholder)
-                    :style style}]))))]))
+    (mf/with-memo [ids main contents pictures zoom]
+      (mf/html
+       [:*
+        (for [id ids
+              :let [picture (get pictures id)
+                    shape   (get main id)]]
+          (if (and (some? (:uri picture))
+                   (= (:content picture) (get contents id)))
+            [:img {:key (str id)
+                   :class (stl/css :picture :is-context)
+                   :alt ""
+                   :src (:uri picture)
+                   :style (rvo/screen-rect (:rect picture) zoom)}]
+            (when-let [rect (:selrect shape)]
+              (let [style (rvo/screen-rect rect zoom)]
+                (when-let [color (placeholder-color shape)]
+                  (unchecked-set style "backgroundColor" color))
+                [:div {:key (str id)
+                       :class (stl/css :placeholder)
+                       :style style}]))))]))))
 
 (mf/defc side-view*
   "`objects` is the page as the open branch has it, `canvas` as the
@@ -262,6 +309,11 @@
         ;; main slides to the change chosen for a moment after it is
         ;; chosen, and follows pan and zoom at once the rest of the time
         sliding  (not= selected (use-settled selected 250))
+        ;; the part of main in sight once the pan rests, so that the
+        ;; layers without changes are not rendered again on every frame
+        settled  (use-settled vbox 250)
+        area     (mf/with-memo [settled offset]
+                   (main-area settled offset))
         roots    (mf/with-memo [items main objects]
                    (picture-roots items main objects))
         ;; the rest of main, dimmed behind the boards with changes
@@ -302,10 +354,9 @@
               :style #js {:transform (dm/fmt "translate(%px, %px)"
                                              (* (:x offset 0) zoom)
                                              (* (:y offset 0) zoom))}}
-        [:> context* {:canvas canvas
-                      :main main
+        [:> context* {:main main
                       :ids context
-                      :vbox vbox
+                      :area area
                       :zoom zoom}]
         (for [{:keys [id rect uri]} pictures]
           [:img {:key (str id)
