@@ -101,3 +101,63 @@ This is an example of a curl command that you can run at the console to access y
 ```bash
 curl -H "Authorization: Token <replace-this-with-token>" https://design.penpot.app/api/rpc/command/get-profile
 ```
+
+## Admin API
+
+Use the Admin API to let an integration read basic team metadata without sharing an operator's session. Configure [superusers and access tokens](/technical-guide/configuration/#admin-api) on the backend first. The API is available over HTTP and does not require an admin panel.
+
+Each method is under `/api/admin/methods` relative to your Penpot base URL. Use a valid session for a configured superuser to manage tokens. Ordinary sessions, personal tokens, MCP tokens, and management shared keys do not grant Admin API access. If `enable-client-header-check-middleware` is active, every call must include an `X-Client` header, or the backend responds with HTTP 403. `X-Client` does not authenticate the request.
+
+| HTTP method and path suffix | Credentials | Parameters and result |
+| --- | --- | --- |
+| `GET get-admin-permissions` | Superuser session | Lists the permissions you can grant. The only one is `admin:get-team`. |
+| `POST create-admin-token` | Superuser session | Takes `name` and `perms` (a list of permission strings). Optional `profileId` (UUID) sets the owner; it defaults to the signed-in profile. Optional `expiration` is a duration such as `24h`; omit it for no expiration. Returns token metadata and the secret in `token`. |
+| `GET get-admin-tokens` | Superuser session | Lists token metadata without secrets. Optionally filter by owner with `profile-id` (UUID) in the query string. |
+| `POST revoke-admin-token` | Superuser session | Takes `id` (the token UUID, not the secret). Revokes only Admin API tokens. |
+| `GET get-team` | Superuser session or Admin API token with `admin:get-team` | Takes a team `id` (UUID) in the query string. Returns only `id`, `name`, `createdAt`, and `modifiedAt` in JSON. A missing team or one marked for deletion returns `team-not-found`. |
+
+The `admin:get-team` permission lets the holder read this metadata for any active team whose ID they supply. It does not list teams or expose their members or projects. The token cannot call any token management method, even if its owner is a superuser. The owner must remain active, unblocked, and not marked for deletion. Admin API tokens share the owner's quota with other access tokens.
+
+### Issue, use, and revoke a token
+
+Sign in as a configured superuser using your instance's login method. The first and last examples assume `SESSION_COOKIE_JAR` points to a private curl cookie jar with that valid session. Set `PENPOT_URL` to your HTTPS base URL without a trailing slash, keeping any subpath (for example, `https://design.example.com/penpot`).
+
+If password login is enabled, you can obtain the session by sending a JSON `POST` with `email` and `password` to `$PENPOT_URL/api/main/methods/login-with-password` and saving the session cookie with curl's `--cookie-jar`. Include `X-Client` on the login request too if the header check is active. Keep the password and cookie jar private.
+
+```bash
+ADMIN_API="${PENPOT_URL}/api/admin/methods"
+
+curl --fail-with-body --cookie "$SESSION_COOKIE_JAR" \
+  -H 'X-Client: admin-script' -H 'Accept: application/json' \
+  -H 'Content-Type: application/json' \
+  --data '{"name":"Team metadata integration","perms":["admin:get-team"],"expiration":"24h"}' \
+  "$ADMIN_API/create-admin-token"
+```
+
+Save the returned `id` for revocation and store `token` in a secret store. The creation response is the only time the API returns the secret. Do not log that response or the `Authorization` header.
+
+Set `ADMIN_TOKEN` to the secret and `TEAM_ID` to the team UUID. Send `Authorization: Token <secret>` and **do not send a session cookie**: a session takes priority over the token.
+
+```bash
+curl --fail-with-body --get \
+  -H "Authorization: Token $ADMIN_TOKEN" \
+  -H 'X-Client: admin-script' -H 'Accept: application/json' \
+  --data-urlencode "id=$TEAM_ID" \
+  "$ADMIN_API/get-team"
+```
+
+To stop access, use the superuser session again and pass the token ID as `ADMIN_TOKEN_ID`. Subsequent calls with the revoked secret fail.
+
+```bash
+curl --fail-with-body --cookie "$SESSION_COOKIE_JAR" \
+  -H 'X-Client: admin-script' -H 'Accept: application/json' \
+  -H 'Content-Type: application/json' \
+  --data "{\"id\":\"$ADMIN_TOKEN_ID\"}" \
+  "$ADMIN_API/revoke-admin-token"
+```
+
+### Upgrade and rollback
+
+Finish upgrading all backends before relying on the Admin API. Older backends do not accept the new credentials: Admin API tokens have a distinct issuer (`urn:penpot:admin-token`). Older versions' ordinary token methods remain unchanged: they can list and delete an Admin API token row belonging to the signed-in profile, but do not return its secret. The new version reserves the `admin` type for the Admin API. Any pre-existing token of type `admin` with a personal issuer stops authenticating on the new version; it does not become an Admin API token.
+
+Rolling back does not revoke tokens or remove their rows. An unrevoked, unexpired token may work again when you reinstall a version with Admin API support. Revoke tokens before rollback if they must stay unusable after a later upgrade.

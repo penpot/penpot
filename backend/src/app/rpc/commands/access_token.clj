@@ -40,41 +40,41 @@
     LIMIT 1")
 
 (defn create-access-token
-  "Create an access token with empty perms.
+  "Create an access token in the caller's transaction. Permissions default
+  to empty; only trusted callers may pass an explicit permission list."
+  ([cfg profile-id name expiration type]
+   (create-access-token cfg profile-id name expiration type []))
+  ([{:keys [::db/conn] :as cfg} profile-id name expiration type perms]
+   ;; Serialize regeneration with OAuth provisioning for the same profile.
+   (when (= type "mcp")
+     (db/get-by-id conn :profile profile-id {::db/for-update true}))
+   (let [token-id   (uuid/next)
+         expires-at (some-> expiration (ct/in-future))
+         created-at (ct/now)
+         token-iss  (actoken/issuer-for-type type)
+         token      (tokens/generate cfg {:iss token-iss
+                                          :uid profile-id
+                                          :iat created-at
+                                          :tid token-id})
 
-  Elevated permissions (e.g. error-reports:read) are not assignable via
-  the public API; grant them with SQL or `repl:grant-access-token-perm`."
-  [{:keys [::db/conn] :as cfg} profile-id name expiration type]
-  ;; Serialize regeneration with OAuth provisioning for the same profile.
-  (when (= type "mcp")
-    (db/get-by-id conn :profile profile-id {::db/for-update true}))
-  (let [token-id   (uuid/next)
-        expires-at (some-> expiration (ct/in-future))
-        created-at (ct/now)
-        token-iss  (if (= type "mcp") actoken/mcp-token-issuer "access-token")
-        token      (tokens/generate cfg {:iss token-iss
-                                         :uid profile-id
-                                         :iat created-at
-                                         :tid token-id})
+         token      (db/insert! conn :access-token
+                                {:id token-id
+                                 :name name
+                                 :token token
+                                 :type type
+                                 :profile-id profile-id
+                                 :created-at created-at
+                                 :updated-at created-at
+                                 :expires-at expires-at
+                                 :perms (db/create-array conn "text" perms)})]
 
-        token      (db/insert! conn :access-token
-                               {:id token-id
-                                :name name
-                                :token token
-                                :type type
-                                :profile-id profile-id
-                                :created-at created-at
-                                :updated-at created-at
-                                :expires-at expires-at
-                                :perms (db/create-array conn "text" [])})]
+     ;; If the created token is of mcp type, we should proceed to
+     ;; delete all other mcp tokens on the table for the current
+     ;; profile.
+     (when (= type "mcp")
+       (db/exec! conn [sql:clean-old-mcp-tokens profile-id (:id token)]))
 
-    ;; If the created token is of mcp type, we should proceed to
-    ;; delete all other mcp tokens on the table for the current
-    ;; profile.
-    (when (= type "mcp")
-      (db/exec! conn [sql:clean-old-mcp-tokens profile-id (:id token)]))
-
-    (decode-row token)))
+     (decode-row token))))
 
 (defn ensure-mcp-access!
   "Enable MCP and return the profile's unexpired token, creating it if absent.
@@ -133,6 +133,11 @@ RETURNING id, perms")
    ::sm/params schema:create-access-token}
   [cfg {:keys [::rpc/profile-id name expiration type]}]
 
+  (when (= type "admin")
+    (ex/raise :type :validation
+              :code :reserved-token-type
+              :hint "admin tokens must be issued through the admin API"))
+
   (quotes/check! cfg {::quotes/id ::quotes/access-tokens-per-profile
                       ::quotes/profile-id profile-id})
 
@@ -146,7 +151,8 @@ RETURNING id, perms")
   {::doc/added "1.18"
    ::sm/params schema:delete-access-token}
   [{:keys [::db/pool]} {:keys [::rpc/profile-id id]}]
-  (db/delete! pool :access-token {:id id :profile-id profile-id})
+  (db/delete! pool :access-token ["id = ? AND profile_id = ? AND type IS DISTINCT FROM 'admin'"
+                                  id profile-id])
   nil)
 
 (def ^:private schema:get-access-tokens
@@ -157,7 +163,7 @@ RETURNING id, perms")
    ::sm/params schema:get-access-tokens}
   [{:keys [::db/pool]} {:keys [::rpc/profile-id]}]
   (->> (db/query pool :access-token
-                 {:profile-id profile-id}
+                 ["profile_id = ? AND type IS DISTINCT FROM 'admin'" profile-id]
                  {:order-by [[:expires-at :asc] [:created-at :asc]]
                   :columns [:id :name :perms :type :created-at :updated-at :expires-at :token]})
        (map decode-row)

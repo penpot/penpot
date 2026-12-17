@@ -13,7 +13,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.http :as-alias http]
-   [app.http.access-token]
+   [app.http.access-token :as actoken]
    [app.http.errors :as http-errors]
    [app.http.middleware :as mw]
    [app.http.session :as session]
@@ -132,6 +132,51 @@
     ;; Existing assertions still pass
     (t/is (= #{} (:app.http.access-token/perms response)))
     (t/is (= (:id profile) (:app.http.access-token/profile-id response)))))
+
+(defn- admin-token-request
+  [profile-id]
+  (let [token (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token
+                          profile-id "admin test" nil "admin" ["admin:get-team"])]
+    {::http/auth-data {:type :token
+                       :claims (actoken/decode-token th/*system* (:token token))}}))
+
+(defn- authorize-admin-token
+  [request]
+  (let [handler (#'actoken/wrap-authz identity (assoc th/*system* ::actoken/allow-admin true))]
+    (handler request)))
+
+(t/deftest admin-token-authz-needs-access-tokens-flag
+  (let [{:keys [id]} (th/create-profile* 1 {:is-active true})
+        request (admin-token-request id)]
+    (t/is (= id (::actoken/profile-id (authorize-admin-token request))))
+    (with-redefs [cf/flags #{:mcp}]
+      (t/is (nil? (::actoken/id (authorize-admin-token request)))))))
+
+(t/deftest admin-token-authz-rejects-personal-issuer-on-admin-row
+  (let [{:keys [id]} (th/create-profile* 1 {:is-active true})
+        request (admin-token-request id)
+        request (assoc-in request [::http/auth-data :claims :iss] "access-token")]
+    (t/is (nil? (::actoken/id (authorize-admin-token request))))))
+
+(t/deftest admin-token-authz-rejects-personal-row-with-admin-issuer
+  (let [{:keys [id]} (th/create-profile* 1 {:is-active true})
+        request  (admin-token-request id)
+        token-id (get-in request [::http/auth-data :claims :tid])]
+    (th/db-update! :access-token {:type nil} {:id token-id})
+    (t/is (nil? (::actoken/id (authorize-admin-token request))))))
+
+(t/deftest admin-token-authz-rejects-claims-for-another-owner
+  (let [{:keys [id]} (th/create-profile* 1 {:is-active true})
+        request (admin-token-request id)
+        request (assoc-in request [::http/auth-data :claims :uid] (uuid/next))]
+    (t/is (nil? (::actoken/id (authorize-admin-token request))))))
+
+(t/deftest admin-token-authz-rejects-expired-row
+  (let [{:keys [id]} (th/create-profile* 1 {:is-active true})
+        request  (admin-token-request id)
+        token-id (get-in request [::http/auth-data :claims :tid])]
+    (th/db-update! :access-token {:expires-at (ct/in-past "1h")} {:id token-id})
+    (t/is (nil? (::actoken/id (authorize-admin-token request))))))
 
 (t/deftest access-token-authz-follows-flags
   (let [profile  (th/create-profile* 1)
