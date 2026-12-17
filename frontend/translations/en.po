@@ -8266,6 +8266,14 @@ msgstr "No matching size preset"
 msgid "workspace.options.opacity"
 msgstr "Opacity"
 
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101
+msgid "workspace.options.orientation.horizontal"
+msgstr "Horizontal"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97
+msgid "workspace.options.orientation.vertical"
+msgstr "Vertical"
+
 #: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
 msgid "workspace.options.pixel-grid-color"
 msgstr "Pixel grid color"
