@@ -14,7 +14,9 @@
 ## App and tab lifetime
 
 - Desktop mode is optional. The local MCP server starts or reuses the app, which can outlive the server.
-  - On server restart, update the status callback without opening, selecting or reloading tabs.
+  - A running app uses one Penpot URL, one loopback WebSocket endpoint and at most one status callback.
+  - On server restart, replace the callback without opening, selecting or reloading tabs. Reject a different Penpot URL or WebSocket endpoint to keep existing sessions on their original server.
+  - A manual launch reveals the running app and preserves its server callback.
   - A user can quit the app independently, so `desktop_open_tab` must also handle launching it.
 - Tabs share a persistent login profile. Each tab has its own JavaScript environment.
   - Disable background throttling for every Penpot view. Keep the view alive when hiding it.
@@ -28,13 +30,20 @@
   - The connection target determines token handling and response limits. Never forward a hosted MCP token to the local server.
   - Electron’s network policy and the server’s `RequestGuard` must both allow the configured Penpot origin and loopback connection.
 
+## Security boundaries
+
+- Only the bundled shell’s main frame may control tabs. Accept status reports only from each Penpot view’s main frame at the configured origin.
+- Scope local network permissions and Content Security Policy changes to the configured Penpot origin. Keep mixed-content support limited to the Penpot view and retain TLS certificate validation.
+
 ## Tab readiness and session selection
 
 - The webapp exposes read-only status through `window.penpotHost` before login or plugin startup. See `mem:frontend/host-integration`.
   - `desktop_status` covers disconnected tabs too. Determine login from Penpot’s authentication state, independently of connection and workspace status.
   - When login is required, show the app and fail `desktop_open_tab` immediately. The agent retries after the user confirms login.
+- A temporary request ID links `desktop_open_tab` to the new tab.
+  - Return its `sessionId` only once the server confirms the plugin connection.
+  - Keep the desktop app’s tab creation timeout shorter than the server’s so its error can reach the agent before the server times out.
 - Several agents can share one local HTTP server. Each should use a separate Penpot session.
-  - A temporary request ID links `desktop_open_tab` to the new tab. Return its `sessionId` only once the server confirms the plugin connection.
   - Subsequent plugin calls require an explicit `sessionId`, even with one connection. Selection does not reserve a session. See `mem:mcp/connections` for usage tracking.
 
 ## Electron launch constraints
