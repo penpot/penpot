@@ -8,12 +8,15 @@
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.http :as http]
    [app.http.access-token :as actoken]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.access-token :as access-token]
+   [app.srepl.main :as srepl]
    [app.storage :as sto]
+   [app.system :as sys]
    [app.tokens :as tokens]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
@@ -21,6 +24,79 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- error-code
+  [f]
+  (try
+    (f)
+    (catch clojure.lang.ExceptionInfo cause
+      (th/ex-code cause))))
+
+(t/deftest srepl-catalog-separates-registered-token-permissions
+  (with-redefs [sys/system th/*system*]
+    (t/is (= #{"admin:get-team"} (srepl/get-access-token-permissions "admin")))
+    (t/is (= #{"error-reports:read"} (srepl/get-access-token-permissions "personal")))
+    (t/is (empty? (srepl/get-access-token-permissions "mcp")))))
+
+(t/deftest srepl-issues-an-admin-token-with-registered-permissions
+  (let [profile (th/create-profile* 1 {:is-active true})]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :access-tokens)]
+      (let [token (srepl/create-access-token (:id profile)
+                                             :name "admin reader"
+                                             :type "admin"
+                                             :expiration "24h"
+                                             :perms #{"admin:get-team"})
+            row   (th/db-get :access-token {:id (:id token)})]
+        (t/is (= "admin" (:type row)))
+        (t/is (= "admin reader" (:name row)))
+        (t/is (some? (:expires-at row)))
+        (t/is (= actoken/admin-token-issuer
+                 (:iss (actoken/decode-token th/*system* (:token token)))))
+        (t/is (= #{"admin:get-team"} (db/decode-pgarray (:perms row) #{})))))))
+
+(t/deftest srepl-refuses-to-issue-admin-token-with-personal-permissions
+  (let [profile (th/create-profile* 1 {:is-active true})]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :access-tokens)]
+      (t/is (= :unknown-permission
+               (error-code #(srepl/create-access-token (:id profile)
+                                                       :name "admin reader"
+                                                       :type "admin"
+                                                       :perms #{"error-reports:read"}))))
+      (t/is (zero? (count (db/query th/*pool* :access-token {:profile-id (:id profile)})))))))
+
+(t/deftest srepl-token-creation-requires-a-name
+  (let [profile (th/create-profile* 1)]
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :invalid-token-name
+               (error-code #(srepl/create-access-token (:id profile) :type "personal"))))
+      (t/is (zero? (count (db/query th/*pool* :access-token {:profile-id (:id profile)})))))))
+
+(t/deftest srepl-grants-only-permissions-of-the-existing-token-type
+  (let [profile (th/create-profile* 1)
+        token   (access-token/repl:create-access-token th/*system* (:id profile) "reader" nil)]
+    (with-redefs [sys/system th/*system*]
+      (t/is (= #{"error-reports:read"}
+               (:perms (srepl/grant-access-token-perm (:id token) "error-reports:read"))))
+      (t/is (= :unknown-permission
+               (error-code #(srepl/grant-access-token-perm (:id token) "admin:get-team"))))
+      (let [row (th/db-get :access-token {:id (:id token)})]
+        (t/is (= #{"error-reports:read"} (db/decode-pgarray (:perms row) #{})))))))
+
+(t/deftest srepl-rejects-an-unregistered-permission-when-granting-to-admin-token
+  (let [profile (th/create-profile* 1 {:is-active true})]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :access-tokens)]
+      (let [id (:id (srepl/create-access-token (:id profile)
+                                               :name "admin reader"
+                                               :type "admin"
+                                               :perms #{"admin:get-team"}))]
+        (t/is (= #{"admin:get-team"} (:perms (srepl/grant-access-token-perm id "admin:get-team"))))
+        (t/is (= :unknown-permission (error-code #(srepl/grant-access-token-perm id "admin:get-file"))))
+        (t/is (= :unknown-permission (error-code #(srepl/grant-access-token-perm id "superuser"))))
+        (t/is (= #{"admin:get-team"}
+                 (db/decode-pgarray (:perms (th/db-get :access-token {:id id})) #{})))))))
 
 (t/deftest product-cannot-create-an-admin-token
   (let [profile (th/create-profile* 1)

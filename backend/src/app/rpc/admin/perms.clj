@@ -13,10 +13,9 @@
   (str "admin:" (::sv/name mdata)))
 
 (defn grantable-perms
-  "Derive token permissions from the same method entries the router registers."
-  [methods]
+  "Derive token permissions from the metadata of registered methods."
+  [metadata]
   (into #{}
-        (comp (map second)
-              (remove ::session-only)
+        (comp (remove ::session-only)
               (map method-perm))
-        methods))
+        metadata))

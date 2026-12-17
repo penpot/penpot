@@ -30,6 +30,7 @@
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.msgbus :as mbus]
+   [app.rpc.commands.access-token :as access-token]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.management :as mgmt]
@@ -52,6 +53,26 @@
    [promesa.exec.csp :as sp]
    [promesa.exec.semaphore :as ps]
    [promesa.util :as pu]))
+
+(defn get-access-token-permissions
+  "List grantable scope strings for the specified token type."
+  [type]
+  (access-token/get-token-permissions sys/system type))
+
+(defn create-access-token
+  "Issue a personal or admin token. Keep the returned secret private."
+  [profile-id & {:keys [name type expiration perms]}]
+  (when-not (and (string? name) (<= 1 (count name) 250))
+    (ex/raise :type :validation
+              :code :invalid-token-name
+              :hint "name must be a string between 1 and 250 characters"))
+  (access-token/repl:create-access-token sys/system (h/parse-uuid profile-id) name expiration
+                                         {:type type :perms perms}))
+
+(defn grant-access-token-perm
+  "Grant a registered permission to an existing token of the matching type."
+  [token-id perm]
+  (access-token/repl:grant-access-token-perm sys/system (h/parse-uuid token-id) perm))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TASKS

@@ -10,7 +10,6 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as-alias sm]
    [app.common.time :as ct]
-   [app.config :as cf]
    [app.db :as db]
    [app.loggers.audit :as-alias audit]
    [app.rpc :as-alias rpc]
@@ -18,7 +17,6 @@
    [app.rpc.commands.access-token :as access-token]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
-   [app.rpc.quotes :as quotes]
    [app.util.services :as sv]))
 
 (def ^:private schema:create-admin-token-params
@@ -43,27 +41,6 @@
   [:merge schema:admin-token
    [:map [:token ::sm/text]]])
 
-(defn- check-owner
-  [cfg id]
-  (let [owner (db/get* cfg :profile {:id id}
-                       {::db/for-share true
-                        :columns [:id :is-active :is-blocked :deleted-at]})]
-    (cond
-      (nil? owner)
-      (ex/raise :type :not-found
-                :code :profile-not-found
-                :hint "owner profile not found")
-
-      (:is-blocked owner)
-      (ex/raise :type :authorization
-                :code :profile-blocked
-                :hint "token owner profile is marked as blocked")
-
-      (not (:is-active owner))
-      (ex/raise :type :authorization
-                :code :profile-inactive
-                :hint "token owner profile is not active"))))
-
 (sv/defmethod ::create-admin-token
   {::doc/added "2.20"
    ::perms/session-only true
@@ -71,31 +48,14 @@
    ::sm/params schema:create-admin-token-params
    ::sm/result schema:admin-token-created}
   [cfg {actor-id ::rpc/profile-id :keys [profile-id name expiration perms]}]
-  (when-not (contains? cf/flags :access-tokens)
-    (ex/raise :type :restriction
-              :code :access-tokens-disabled
-              :hint "access tokens are disabled"))
   (let [owner-id  (or profile-id actor-id)
-        grantable (::perms/grantable cfg)
-        requested (set perms)]
-    (when (contains? requested "superuser")
-      (ex/raise :type :validation
-                :code :superuser-not-grantable
-                :hint "the superuser scope cannot be granted on a token"))
-    (when-not (every? grantable requested)
-      (ex/raise :type :validation
-                :code :unknown-permission
-                :hint "unknown admin permission"))
-    (check-owner cfg owner-id)
-    (quotes/check! cfg {::quotes/id ::quotes/access-tokens-per-profile
-                        ::quotes/profile-id owner-id})
-    (let [perms (vec (sort requested))
-          token (access-token/create-access-token cfg owner-id name expiration "admin" perms)]
-      (-> (assoc (d/without-nils token) :perms perms)
-          (rph/with-meta {::audit/replace-props {:access-token-id (:id token)
-                                                 :owner-id owner-id
-                                                 :perms perms}})
-          (rph/with-header "cache-control" "no-store")))))
+        token     (access-token/create-admin-access-token cfg owner-id name expiration perms
+                                                          (::perms/grantable cfg))]
+    (-> token
+        (rph/with-meta {::audit/replace-props {:access-token-id (:id token)
+                                               :owner-id owner-id
+                                               :perms (:perms token)}})
+        (rph/with-header "cache-control" "no-store"))))
 
 (sv/defmethod ::get-admin-permissions
   {::doc/added "2.20"
