@@ -22,6 +22,7 @@
    [app.rpc.commands.files :as files]
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
+   [app.rpc.permissions :as perms]
    [app.util.cache :as cache]
    [app.util.inet :as inet]))
 
@@ -197,68 +198,25 @@
        :access access}
       (default-sso-ref [type id] share-id))))
 
-(def ^:private sql:get-team-id-for-sso-file
-  "SELECT p.team_id
-     FROM file AS f
-     JOIN project AS p ON (p.id = f.project_id)
-    WHERE f.id = ?")
-
-(defn- get-sso-team-id
-  "Returns the team that owns the resource of a `[type id]` reference, or
-  nil when the id names none. A soft-deleted row resolves too: whether the
-  profile may still reach it is for the access check to say."
-  [cfg [type id]]
-  (case type
-    :team    (:id (db/exec-one! cfg ["SELECT id FROM team WHERE id = ?" id]))
-    :project (:team-id (db/exec-one! cfg ["SELECT team_id FROM project WHERE id = ?" id]))
-    :file    (:team-id (db/exec-one! cfg [sql:get-team-id-for-sso-file id]))))
-
-(def ^:private sql:get-team-ids-for-sso-files
-  "SELECT f.id, p.team_id
-     FROM file AS f
-     JOIN project AS p ON (p.id = f.project_id)
-    WHERE f.id = ANY(?)")
-
-(defn- get-sso-team-ids-for-files
-  "Returns a map from each of `file-ids` that names a file to the id of the
-  team that owns it."
-  [cfg file-ids]
-  (db/run! cfg (fn [{:keys [::db/conn]}]
-                 (->> (db/exec! conn [sql:get-team-ids-for-sso-files
-                                      (db/create-array conn "uuid" file-ids)])
-                      (into {} (map (juxt :id :team-id)))))))
-
 (defn- get-sso-ref-teams
   "Resolves each of the parsed `refs` to the team that owns its resource,
   and returns `[team-id ref]` pairs in the order of `refs`, without the
-  refs whose id names nothing. The teams of the files are read at once."
+  refs whose id names nothing. The teams of the files are read at once. A
+  soft-deleted row resolves too: whether the profile may still reach it is
+  for the access check to say."
   [cfg refs]
   (let [file-ref?  (fn [{[type] :ref}] (= :file type))
         file-ids   (into [] (comp (filter file-ref?) (map (comp second :ref))) refs)
         file-teams (if (seq file-ids)
-                     (get-sso-team-ids-for-files cfg file-ids)
+                     (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)
                      {})]
     (into []
           (keep (fn [{[_ id :as ref] :ref :as sso-ref}]
                   (when-let [team-id (if (file-ref? sso-ref)
                                        (get file-teams id)
-                                       (get-sso-team-id cfg ref))]
+                                       (perms/get-team-id-for-resource cfg ref :include-deleted? true))]
                     [team-id sso-ref])))
           refs)))
-
-(defn- check-sso-ref-team
-  "Returns true when the resource of the parsed `ref` still belongs to
-  `team-id`, the team the gate resolved it to, or no longer exists. Raises
-  :nitrate-unavailable when it moved to another team: its access check
-  ran against where it is now, and the gate would check the team it left.
-  The request fails as temporary, and the next one resolves the new team."
-  [cfg {[type :as ref] :ref} team-id]
-  (or (= :team type)
-      (let [current (get-sso-team-id cfg ref)]
-        (when (and (some? current) (not= team-id current))
-          (ex/raise :type :nitrate-unavailable
-                    :hint "a resource of the request moved to another team while it was checked"))
-        true)))
 
 (defn- sso-check
   "Returns `check` with :access, a function that runs the access check of
@@ -280,8 +238,7 @@
   resources of the request it owns. The check of a team applies when the
   profile may reach one of its resources. Its access check runs the reach
   of every resource of the team, not only until one passes, so each of
-  them is read again, and one that moved to another team while the gate
-  ran fails the request."
+  them is read again."
   [team-refs]
   (let [refs-by-team (group-by first team-refs)]
     (->> team-refs
@@ -334,10 +291,9 @@
                              (get-sso-ref-teams cfg)
                              (map (fn [[team-id {:keys [access team-access] :as ref}]]
                                     [team-id (assoc ref :reach (fn []
-                                                                 (and (or (access cfg profile-id)
-                                                                          (and team-access
-                                                                               (teams/has-read-permissions? cfg profile-id team-id)))
-                                                                      (check-sso-ref-team cfg ref team-id))))])))
+                                                                 (or (access cfg profile-id)
+                                                                     (and team-access
+                                                                          (teams/has-read-permissions? cfg profile-id team-id)))))])))
         resource-checks (get-team-sso-checks team-refs)
         organization-id (when organization-param
                           (uuid/coerce (:organization-id params)))]
@@ -529,10 +485,9 @@
    the profile cannot reach is still left to the handler.
 
    A team, project, or file is checked against the team that owns it when
-   the request arrives. Once its access check passes, its team is read
-   again, the final access checks included: when it moved to another team
-   in between, the request fails as :nitrate-unavailable rather than check
-   the team it left, and the next request resolves the new one. Each check
+   the request arrives. If it moves to another team while the request
+   runs, the request may complete against the team resolved at arrival,
+   and the next request resolves the new team. Each check
    reads the policy of its organization or team with
    nitrate/get-sso-policy, and caches it by [profile-id organization or
    team] for 15 minutes. The cache keeps no decision: every request

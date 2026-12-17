@@ -1372,7 +1372,9 @@
                              :role :editor}))
     {:profile-id      (:id profile)
      :owner-id        (:id owner)
+     :organization-id organization-id
      :file-id         (:id file)
+     :sso-team-id     (:id sso-team)
      :sso-project-id  (:id sso-project)
      :waiting-team-id (:id waiting-team)
      :started         started
@@ -1403,34 +1405,45 @@
       (deliver release true)
       (deref in-flight 10000 ::timeout))))
 
-;; A file that moves to another team after the gate resolved its team, and
-;; whose access check passes where it is now, fails the request as
-;; temporary instead of being checked against the team it left.
+;; A file that moves to another team after the gate resolved its team
+;; completes against the team resolved when the request arrived; the next
+;; request resolves the team it moved to.
 
-(t/deftest sso-gate-fails-a-file-reached-after-it-moved-to-another-team
-  (let [{:keys [file-id waiting-team-id] :as fixture} (moved-file-fixture 1005 1005)
+(t/deftest sso-gate-answers-for-the-team-resolved-before-a-file-moved-to-another-team
+  (let [{:keys [profile-id file-id waiting-team-id] :as fixture} (moved-file-fixture 1005 1005)
         ;; The team param is checked before the file, which the profile
         ;; reaches in both teams.
-        cause                                         (move-file-during-the-waiting-lookup
-                                                       fixture
-                                                       (method-sso-gate :get-comment-threads)
-                                                       {:team-id waiting-team-id :file-id file-id})]
-    (t/is (= :nitrate-unavailable (:type (ex-data cause))))))
+        gate (method-sso-gate :get-comment-threads)
+        params {:team-id waiting-team-id :file-id file-id}]
+    (with-redefs [nitrate/call (:nitrate-call fixture)
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (move-file-during-the-waiting-lookup fixture gate params)))
+      (let [{:keys [organization-id sso-team-id]} fixture
+            data (ex-data (sso-gate-call gate profile-id params))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))))))
 
-(t/deftest sso-gate-fails-a-file-reached-on-the-final-check-after-it-moved-to-another-team
-  (let [{:keys [file-id waiting-team-id] :as fixture} (moved-file-fixture 1007 1009)
+(t/deftest sso-gate-answers-for-the-team-resolved-before-a-gained-file-moved-to-another-team
+  (let [{:keys [profile-id file-id waiting-team-id] :as fixture} (moved-file-fixture 1007 1009)
         ;; The file is checked before the waiting team, when the profile
         ;; cannot reach it yet, and again once every lookup has run.
-        gate                                          (binding [cf/flags (conj cf/flags :admin-console)]
-                                                        (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
-                                                                                {::sm/params        [:map [:file-id ::sm/uuid]]
-                                                                                 ::nitrate/sso-refs (fn [_cfg _params]
-                                                                                                      [[:team waiting-team-id]])}))
-        cause                                         (move-file-during-the-waiting-lookup
-                                                       fixture gate {:file-id file-id})]
-    (t/is (= :nitrate-unavailable (:type (ex-data cause))))))
+        gate (binding [cf/flags (conj cf/flags :admin-console)]
+               (#'sso/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                                       {::sm/params        [:map [:file-id ::sm/uuid]]
+                                        ::nitrate/sso-refs (fn [_cfg _params]
+                                                             [[:team waiting-team-id]])}))
+        params {:file-id file-id}]
+    (with-redefs [nitrate/call (:nitrate-call fixture)
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (move-file-during-the-waiting-lookup fixture gate params)))
+      (let [{:keys [organization-id sso-team-id]} fixture
+            data (ex-data (sso-gate-call gate profile-id params))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))))))
 
-(t/deftest sso-gate-fails-a-second-file-of-a-team-that-moved-to-another-team
+(t/deftest sso-gate-answers-for-the-team-resolved-before-a-second-file-moved-to-another-team
   (let [{:keys [profile-id file-id waiting-team-id] :as fixture} (moved-file-fixture 1011 1011)
         other-file                                               (th/create-file* 1013 {:profile-id profile-id
                                                                                         :project-id (:project-id (th/db-get :file {:id file-id}))})
@@ -1442,9 +1455,15 @@
                                                                                             ::nitrate/sso-refs (fn [_cfg {:keys [file-ids]}]
                                                                                                                  (cons [:team waiting-team-id]
                                                                                                                        (map (partial vector :file) file-ids)))}))
-        cause                                                    (move-file-during-the-waiting-lookup
-                                                                  fixture gate {:file-ids [(:id other-file) file-id]})]
-    (t/is (= :nitrate-unavailable (:type (ex-data cause))))))
+        params                                                   {:file-ids [(:id other-file) file-id]}]
+    (with-redefs [nitrate/call (:nitrate-call fixture)
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (move-file-during-the-waiting-lookup fixture gate params)))
+      (let [{:keys [organization-id sso-team-id]} fixture
+            data (ex-data (sso-gate-call gate profile-id params))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))))))
 
 (defn- session-sso-params
   "Request params for `profile-id` in `organization-id` from the session

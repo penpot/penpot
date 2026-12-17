@@ -118,27 +118,67 @@
    :is-admin false
    :can-edit false})
 
-(def ^:private sql:get-team-id-for-project
-  "SELECT team_id FROM project WHERE id = ?
-     AND deleted_at IS NULL")
+(defn get-team-id-for-resource
+  "Returns the team that owns the resource of a `[type id]` reference,
+  where type is :team, :project, or :file, or nil when the id names none.
+  By default, soft-deleted teams, projects, and files resolve to nil; pass
+  `:include-deleted? true` to resolve the ownership of a soft-deleted row
+  too. The project and file branches return their owner team id without
+  checking that the team row exists."
+  [cfg [type id] & {:keys [include-deleted?]}]
+  (case type
+    :team
+    (some-> (db/exec-one! cfg [(str "SELECT id FROM team WHERE id = ?"
+                                    (when-not include-deleted?
+                                      " AND deleted_at IS NULL"))
+                               id])
+            :id)
 
-(def ^:private sql:get-team-id-for-file
-  "SELECT p.team_id
-     FROM file AS f
-     JOIN project AS p ON (p.id = f.project_id)
-    WHERE f.id = ?
-      AND f.deleted_at IS NULL
-      AND p.deleted_at IS NULL")
+    :project
+    (some-> (db/exec-one! cfg [(str "SELECT team_id FROM project WHERE id = ?"
+                                    (when-not include-deleted?
+                                      " AND deleted_at IS NULL"))
+                               id])
+            :team-id)
+
+    :file
+    (some-> (db/exec-one! cfg [(str "SELECT p.team_id"
+                                    " FROM file AS f"
+                                    " JOIN project AS p ON (p.id = f.project_id)"
+                                    " WHERE f.id = ?"
+                                    (when-not include-deleted?
+                                      " AND f.deleted_at IS NULL AND p.deleted_at IS NULL"))
+                               id])
+            :team-id)
+
+    (ex/raise :type :internal
+              :code :invalid-resource-type
+              :hint (str "unknown resource type: " (pr-str type)))))
+
+(defn get-team-ids-for-files
+  "Returns a map from each of `file-ids` that names a file to the id of
+  the team that owns it. By default, soft-deleted files and projects are
+  omitted; pass `:include-deleted? true` to resolve them too."
+  [cfg file-ids & {:keys [include-deleted?]}]
+  (if (empty? file-ids)
+    {}
+    (db/run! cfg (fn [{:keys [::db/conn]}]
+                   (let [sql (str "SELECT f.id, p.team_id"
+                                  " FROM file AS f"
+                                  " JOIN project AS p ON (p.id = f.project_id)"
+                                  " WHERE f.id = ANY(?)"
+                                  (when-not include-deleted?
+                                    " AND f.deleted_at IS NULL AND p.deleted_at IS NULL"))]
+                     (->> (db/exec! conn [sql (db/create-array conn "uuid" file-ids)])
+                          (into {} (map (juxt :id :team-id)))))))))
 
 (defn get-team-id-for-project
   [cfg project-id]
-  (some-> (db/exec-one! cfg [sql:get-team-id-for-project project-id])
-          (:team-id)))
+  (get-team-id-for-resource cfg [:project project-id]))
 
 (defn get-team-id-for-file
   [cfg file-id]
-  (some-> (db/exec-one! cfg [sql:get-team-id-for-file file-id])
-          (:team-id)))
+  (get-team-id-for-resource cfg [:file file-id]))
 
 (defn resolve-team-id
   "Resolves the team that owns the project/file `params` references, or
