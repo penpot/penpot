@@ -31,6 +31,7 @@
    java.time.Duration
    java.time.Instant
    java.util.Arrays
+   java.util.Base64
    java.util.concurrent.Executors))
 
 (def ^:dynamic *base-uri* nil)
@@ -154,9 +155,23 @@
   (admin "start-jfr-recording" auth :method :post
          :params {:duration-seconds duration}))
 
+(defn- encode-id
+  [^bytes bytes]
+  (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) bytes))
+
+(defn- decode-id
+  [^String id]
+  (.decode (Base64/getUrlDecoder) id))
+
 (defn- recording-query
-  [{:keys [instance-id recording-id]}]
-  (str "instance-id=" instance-id "&recording-id=" recording-id))
+  [{:keys [recording-id]}]
+  (str "recording-id=" recording-id))
+
+(defn- change-id-byte
+  [capture offset]
+  (let [bytes (decode-id (:recording-id capture))]
+    (aset-byte bytes offset (byte (bit-xor (aget bytes offset) 1)))
+    (assoc capture :recording-id (encode-id bytes))))
 
 (defn- get-ready-recording
   [auth query]
@@ -197,7 +212,7 @@
       (with-router (disj (conj cf/flags :nexus) :admin-jfr)
         (fn []
           (let [operator (session-auth *operator*)
-                query    (recording-query {:instance-id (uuid/next) :recording-id (uuid/next)})]
+                query    (recording-query {:recording-id (encode-id (byte-array 32))})]
             (t/is (= ["admin:get-team"] (get-body (admin "get-admin-permissions" operator))))
             (t/is (= 404 (:status (start-recording operator 1))))
             (t/is (= 404 (:status (admin "get-jfr-recording-status" operator :query query))))
@@ -229,14 +244,43 @@
   (with-jfr-router
     (fn []
       (let [operator (session-auth *operator*)
-            query    (recording-query {:instance-id (uuid/next) :recording-id (uuid/next)})]
+            query    (recording-query {:recording-id (encode-id (byte-array 32))})]
         (t/is (= 400 (:status (start-recording operator 0))))
         (t/is (= 400 (:status (start-recording operator 121))))
         (t/is (= 400 (:status (admin "start-jfr-recording" operator :method :post
                                      :params {:duration-seconds 1 :path "recording.jfr"}))))
         (t/is (= 400 (:status (admin "get-jfr-recording-status" operator))))
         (t/is (= 400 (:status (admin "get-jfr-recording" operator :query (str query "&path=recording.jfr")))))
+        (t/is (= 400 (:status (admin "get-jfr-recording-status" operator
+                                     :query (str query "&instance-id=" (uuid/next))))))
         (t/is (empty? (get-audit-events)))))))
+
+(t/deftest jfr-rejects-a-malformed-recording-id
+  (with-jfr-router
+    (fn []
+      (let [operator (session-auth *operator*)
+            response (admin "get-jfr-recording-status" operator :query "recording-id=invalid")]
+        (t/is (= 400 (:status response)))
+        (t/is (= "params-validation" (:code (get-body response))))))))
+
+(t/deftest jfr-rejects-a-noncanonical-recording-id
+  (with-jfr-router
+    (fn []
+      (let [operator (session-auth *operator*)
+            id       (encode-id (byte-array 32))
+            query    (str "recording-id=" (subs id 0 42) "B")
+            response (admin "get-jfr-recording" operator :query query)]
+        (t/is (= 400 (:status response)))
+        (t/is (= "params-validation" (:code (get-body response))))))))
+
+(t/deftest jfr-rejects-extra-characters-around-a-recording-id
+  (with-jfr-router
+    (fn []
+      (let [operator (session-auth *operator*)
+            query    (str "recording-id=" (encode-id (byte-array 32)) "AA")
+            response (admin "get-jfr-recording-status" operator :query query)]
+        (t/is (= 400 (:status response)))
+        (t/is (= "params-validation" (:code (get-body response))))))))
 
 (t/deftest jfr-rejects-wrong-jvm-unknown-capture-and-premature-download
   (with-jfr-router
@@ -252,12 +296,12 @@
         (let [response (admin "get-jfr-recording" operator :query query)]
           (t/is (= 400 (:status response)))
           (t/is (= "jfr-recording-not-ready" (:code (get-body response)))))
-        (let [wrong-jvm (recording-query (assoc capture :instance-id (uuid/next)))
+        (let [wrong-jvm (recording-query (change-id-byte capture 0))
               status    (admin "get-jfr-recording-status" operator :query wrong-jvm)
               download  (admin "get-jfr-recording" operator :query wrong-jvm)]
           (t/is (= 400 (:status status) (:status download)))
           (t/is (= "jfr-instance-mismatch" (:code (get-body status)) (:code (get-body download)))))
-        (let [missing  (recording-query (assoc capture :recording-id (uuid/next)))
+        (let [missing  (recording-query (change-id-byte capture 16))
               status   (admin "get-jfr-recording-status" operator :query missing)
               download (admin "get-jfr-recording" operator :query missing)]
           (t/is (= 404 (:status status) (:status download)))
@@ -281,8 +325,8 @@
                    "admin:get-jfr-recording-status" "admin:get-jfr-recording"}
                  (set permissions)))
         (t/is (= 200 (:status started)))
-        (t/is (uuid/parse* (:instance-id capture)))
-        (t/is (uuid/parse* (:recording-id capture)))
+        (t/is (re-matches #"[A-Za-z0-9_-]{43}" (:recording-id capture)))
+        (t/is (not (contains? capture :instance-id)))
         (t/is (= "recording" (:status capture)))
         (t/is (some? (:started-at capture)))
         (t/is (some? (:ends-at capture)))
@@ -295,6 +339,8 @@
         (t/is (= 403 (:status (admin "get-jfr-recording-status" reader :query query))))
         (let [ready (get-ready-recording status query)]
           (t/is (= "ready" (:status ready)) (pr-str ready))
+          (t/is (= (:recording-id capture) (:recording-id ready)))
+          (t/is (not (contains? ready :instance-id)))
           (when (= "ready" (:status ready))
             (let [download       (admin "get-jfr-recording" reader :query query :response-type :byte-array)
                   headers        (:headers download)
@@ -313,7 +359,9 @@
                 (t/is (Arrays/equals (Files/readAllBytes file) bytes)))
 
               (let [events (get-audit-events)
-                    ids    (update-vals (select-keys capture [:instance-id :recording-id]) uuid/parse)]
+                    bytes  (decode-id (:recording-id capture))
+                    ids    {:instance-id (uuid/from-bytes (Arrays/copyOfRange bytes 0 16))
+                            :recording-id (uuid/from-bytes (Arrays/copyOfRange bytes 16 32))}]
                 (t/is (= {"admin-start-jfr-recording" 1 "admin-download-jfr-recording" 1}
                          (frequencies (map :name events))))
                 (doseq [{:keys [name source profile-id props context tracked-at]} events]
