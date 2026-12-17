@@ -13,15 +13,13 @@
    [app.main.data.workspace :as udw]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.tokens.application :as dwta]
-   [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
-   [app.main.ui.icons :as deprecated-icon]
    [app.main.ui.workspace.sidebar.options.common :as soc]
    [app.main.ui.workspace.sidebar.options.menus.input-wrapper-tokens :refer [numeric-input-wrapper*]]
    [app.main.ui.workspace.sidebar.options.menus.layout-container :refer [get-layout-flex-icon]]
@@ -52,10 +50,7 @@
 
 (mf/defc margin-simple*
   [{:keys [value on-change on-blur applied-tokens ids]}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        m1 (:m1 value)
+  (let [m1 (:m1 value)
         m2 (:m2 value)
         m3 (:m3 value)
         m4 (:m4 value)
@@ -137,73 +132,42 @@
         (mf/use-fn (mf/deps on-change') #(on-change' % :m2))]
 
     [:div {:class (stl/css :margin-simple)}
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-m1-change
-         :on-detach on-detach-vertical
-         :class (stl/css :vertical-margin-wrapper)
-         :on-blur on-blur
-         :on-focus on-focus-m1
-         :placeholder m1-placeholder
-         :icon i/margin-top-bottom
-         :attr :m1
-         :default nil
-         :input-type :vertical-margin
-         :property "Vertical margin "
-         :nillable true
-         :applied-token token-applied-m1
-         :value m1}]
+     [:> numeric-input-wrapper*
+      {:on-change on-m1-change
+       :on-detach on-detach-vertical
+       :class (stl/css :vertical-margin-wrapper)
+       :on-blur on-blur
+       :on-focus on-focus-m1
+       :placeholder m1-placeholder
+       :icon i/margin-top-bottom
+       :attr :m1
+       :default nil
+       :input-type :vertical-margin
+       :property "Vertical margin "
+       :nillable true
+       :applied-token token-applied-m1
+       :value m1}]
 
-       [:div {:class (stl/css :vertical-margin)
-              :title "Vertical margin"}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/margin-top-bottom]
-        [:> deprecated-input/numeric-input* {:class (stl/css :numeric-input)
-                                             :placeholder m1-placeholder
-                                             :data-name "m1"
-                                             :on-focus on-focus-m1
-                                             :on-change on-m1-change
-                                             :on-blur on-blur
-                                             :is-nillable true
-                                             :value m1}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-m2-change
-         :on-detach on-detach-horizontal
-         :on-blur on-blur
-         :on-focus on-focus-m2
-         :placeholder m2-placeholder
-         :icon i/margin-left-right
-         :class (stl/css :horizontal-margin-wrapper)
-         :attr :m2
-         :align :right
-         :default nil
-         :input-type :horizontal-margin
-         :property "Horizontal margin"
-         :nillable true
-         :applied-token token-applied-m2
-         :value m2}]
-
-       [:div {:class (stl/css :horizontal-margin)
-              :title "Horizontal margin"}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/margin-left-right]
-        [:> deprecated-input/numeric-input* {:class (stl/css :numeric-input)
-                                             :placeholder m2-placeholder
-                                             :data-name "m2"
-                                             :on-focus on-focus-m2
-                                             :on-change on-m2-change
-                                             :on-blur on-blur
-                                             :is-nillable true
-                                             :value m2}]])]))
+     [:> numeric-input-wrapper*
+      {:on-change on-m2-change
+       :on-detach on-detach-horizontal
+       :on-blur on-blur
+       :on-focus on-focus-m2
+       :placeholder m2-placeholder
+       :icon i/margin-left-right
+       :class (stl/css :horizontal-margin-wrapper)
+       :attr :m2
+       :align :right
+       :default nil
+       :input-type :horizontal-margin
+       :property "Horizontal margin"
+       :nillable true
+       :applied-token token-applied-m2
+       :value m2}]]))
 
 (mf/defc margin-multiple*
   [{:keys [value on-change on-blur applied-tokens ids]}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        m1     (:m1 value)
+  (let [m1     (:m1 value)
         m2     (:m2 value)
         m3     (:m3 value)
         m4     (:m4 value)
@@ -262,122 +226,66 @@
         (mf/use-fn (mf/deps on-change') #(on-change' % :m4))]
 
     [:div {:class (stl/css :margin-multiple)}
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-m1-change
-         :on-detach on-detach-token
-         :on-blur on-blur
-         :on-focus on-focus-m1
-         :icon i/margin-top
-         :class (stl/css :top-margin-wrapper)
-         :default nil
-         :attr :m1
-         :input-type :vertical-margin
-         :property "Top margin"
-         :nillable true
-         :applied-token applied-token-to-m1
-         :value m1}]
+     [:> numeric-input-wrapper*
+      {:on-change on-m1-change
+       :on-detach on-detach-token
+       :on-blur on-blur
+       :on-focus on-focus-m1
+       :icon i/margin-top
+       :class (stl/css :top-margin-wrapper)
+       :default nil
+       :attr :m1
+       :input-type :vertical-margin
+       :property "Top margin"
+       :nillable true
+       :applied-token applied-token-to-m1
+       :value m1}]
+     [:> numeric-input-wrapper*
+      {:on-change on-m2-change
+       :on-detach on-detach-token
+       :on-blur on-blur
+       :on-focus on-focus-m2
+       :icon i/margin-right
+       :class (stl/css :right-margin-wrapper)
+       :default nil
+       :attr :m2
+       :align :right
+       :input-type :horizontal-margin
+       :property "Right margin"
+       :nillable true
+       :applied-token applied-token-to-m2
+       :value m2}]
 
-       [:div {:class (stl/css :top-margin)
-              :title "Top margin"}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/margin-top]
-        [:> deprecated-input/numeric-input* {:class (stl/css :numeric-input)
-                                             :placeholder "--"
-                                             :data-name "m1"
-                                             :on-focus on-focus-m1
-                                             :on-change on-m1-change
-                                             :on-blur on-blur
-                                             :is-nillable true
-                                             :value m1}]])
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-m2-change
-         :on-detach on-detach-token
-         :on-blur on-blur
-         :on-focus on-focus-m2
-         :icon i/margin-right
-         :class (stl/css :right-margin-wrapper)
-         :default nil
-         :attr :m2
-         :align :right
-         :input-type :horizontal-margin
-         :property "Right margin"
-         :nillable true
-         :applied-token applied-token-to-m2
-         :value m2}]
+     [:> numeric-input-wrapper*
+      {:on-change on-m3-change
+       :on-detach on-detach-token
+       :on-blur on-blur
+       :on-focus on-focus-m3
+       :icon i/margin-bottom
+       :class (stl/css :bottom-margin-wrapper)
+       :attr :m3
+       :default nil
+       :input-type :vertical-margin
+       :property "Bottom margin"
+       :nillable true
+       :applied-token applied-token-to-m3
+       :value m3}]
 
-       [:div {:class (stl/css :right-margin)
-              :title "Right margin"}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/margin-right]
-        [:> deprecated-input/numeric-input* {:class (stl/css :numeric-input)
-                                             :placeholder "--"
-                                             :data-name "m2"
-                                             :on-focus on-focus-m2
-                                             :on-change on-m2-change
-                                             :on-blur on-blur
-                                             :is-nillable true
-                                             :value m2}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-m3-change
-         :on-detach on-detach-token
-         :on-blur on-blur
-         :on-focus on-focus-m3
-         :icon i/margin-bottom
-         :class (stl/css :bottom-margin-wrapper)
-         :attr :m3
-         :default nil
-         :input-type :vertical-margin
-         :property "Bottom margin"
-         :nillable true
-         :applied-token applied-token-to-m3
-         :value m3}]
-
-       [:div {:class (stl/css :bottom-margin)
-              :title "Bottom margin"}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/margin-bottom]
-        [:> deprecated-input/numeric-input* {:class (stl/css :numeric-input)
-                                             :placeholder "--"
-                                             :data-name "m3"
-                                             :on-focus on-focus-m3
-                                             :on-change on-m3-change
-                                             :on-blur on-blur
-                                             :is-nillable true
-                                             :value m3}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-m4-change
-         :on-detach on-detach-token
-         :on-blur on-blur
-         :on-focus on-focus-m4
-         :icon i/margin-left
-         :class (stl/css :left-margin-wrapper)
-         :default nil
-         :attr :m4
-         :align :right
-         :property "Left margin"
-         :input-type :horizontal-margin
-         :nillable true
-         :applied-token applied-token-to-m4
-         :value m4}]
-
-       [:div {:class (stl/css :left-margin)
-              :title "Left margin"}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/margin-left]
-        [:> deprecated-input/numeric-input* {:class (stl/css :numeric-input)
-                                             :placeholder "--"
-                                             :data-name "m4"
-                                             :on-focus on-focus-m4
-                                             :on-change on-m4-change
-                                             :on-blur on-blur
-                                             :is-nillable true
-                                             :value m4}]])]))
+     [:> numeric-input-wrapper*
+      {:on-change on-m4-change
+       :on-detach on-detach-token
+       :on-blur on-blur
+       :on-focus on-focus-m4
+       :icon i/margin-left
+       :class (stl/css :left-margin-wrapper)
+       :default nil
+       :attr :m4
+       :align :right
+       :property "Left margin"
+       :input-type :horizontal-margin
+       :nillable true
+       :applied-token applied-token-to-m4
+       :value m4}]]))
 
 (mf/defc margin-section*
   {::mf/private true
@@ -565,10 +473,7 @@
   {::mf/private true
    ::mf/schema (sm/schema schema:layout-size-constraints)}
   [{:keys [values ids applied-tokens] :as props}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        v-sizing
+  (let [v-sizing
         (:layout-item-v-sizing values)
 
         min-w (get values :layout-item-min-w)
@@ -620,124 +525,58 @@
                :aria-label "Layout item size constraints"}
      (when (constrained-sizing? (:layout-item-h-sizing values))
        [:div {:class (stl/css :horizontal-fill)}
-        (if token-numeric-inputs
-          [:> numeric-input-wrapper*
-           {:on-change on-layout-item-min-w-change
-            :on-detach on-detach-token
-            :min 0
-            :attr :layout-item-min-w
-            :property (tr "workspace.options.layout-item.layout-item-min-w")
-            :text-icon "MIN W"
-            :input-type :min-width
-            :nillable true
-            :applied-token applied-token-to-min-w
-            :value min-w}]
+        [:> numeric-input-wrapper*
+         {:on-change on-layout-item-min-w-change
+          :on-detach on-detach-token
+          :min 0
+          :attr :layout-item-min-w
+          :property (tr "workspace.options.layout-item.layout-item-min-w")
+          :text-icon "MIN W"
+          :input-type :min-width
+          :nillable true
+          :applied-token applied-token-to-min-w
+          :value min-w}]
 
-          [:div {:class (stl/css :layout-item-min-w)
-                 :title (tr "workspace.options.layout-item.layout-item-min-w")}
-
-           [:span {:class (stl/css :icon-text)} "MIN W"]
-           [:> deprecated-input/numeric-input*
-            {:class (stl/css :numeric-input)
-             :no-validate true
-             :min 0
-             :data-wrap true
-             :placeholder "--"
-             :data-attr "layout-item-min-w"
-             :on-focus dom/select-target
-             :on-change on-layout-item-min-w-change
-             :value (get values :layout-item-min-w)
-             :is-nillable true}]])
-
-        (if token-numeric-inputs
-          [:> numeric-input-wrapper*
-           {:on-change on-layout-item-max-w-change
-            :on-detach on-detach-token
-            :text-icon "MAX W"
-            :min 0
-            :align :right
-            :input-type :max-width
-            :attr :layout-item-max-w
-            :property (tr "workspace.options.layout-item.layout-item-max-w")
-            :nillable true
-            :applied-token applied-token-to-max-w
-            :value max-w}]
-
-          [:div {:class (stl/css :layout-item-max-w)
-                 :title (tr "workspace.options.layout-item.layout-item-max-w")}
-           [:span {:class (stl/css :icon-text)} "MAX W"]
-           [:> deprecated-input/numeric-input*
-            {:class (stl/css :numeric-input)
-             :no-validate true
-             :min 0
-             :data-wrap true
-             :placeholder "--"
-             :data-attr "layout-item-max-w"
-             :on-focus dom/select-target
-             :on-change on-layout-item-max-w-change
-             :value (get values :layout-item-max-w)
-             :is-nillable true}]])])
+        [:> numeric-input-wrapper*
+         {:on-change on-layout-item-max-w-change
+          :on-detach on-detach-token
+          :text-icon "MAX W"
+          :min 0
+          :align :right
+          :input-type :max-width
+          :attr :layout-item-max-w
+          :property (tr "workspace.options.layout-item.layout-item-max-w")
+          :nillable true
+          :applied-token applied-token-to-max-w
+          :value max-w}]])
 
      (when (constrained-sizing? v-sizing)
        [:div {:class (stl/css :vertical-fill)}
-        (if token-numeric-inputs
-          [:> numeric-input-wrapper*
-           {:on-change on-layout-item-min-h-change
-            :on-detach on-detach-token
-            :text-icon "MIN H"
-            :input-type :max-height
-            :min 0
-            :attr :layout-item-min-h
-            :property (tr "workspace.options.layout-item.layout-item-min-h")
-            :nillable true
+        [:> numeric-input-wrapper*
+         {:on-change on-layout-item-min-h-change
+          :on-detach on-detach-token
+          :text-icon "MIN H"
+          :input-type :max-height
+          :min 0
+          :attr :layout-item-min-h
+          :property (tr "workspace.options.layout-item.layout-item-min-h")
+          :nillable true
 
-            :applied-token applied-token-to-min-h
-            :value min-h}]
+          :applied-token applied-token-to-min-h
+          :value min-h}]
 
-          [:div {:class (stl/css :layout-item-min-h)
-                 :title (tr "workspace.options.layout-item.layout-item-min-h")}
-           [:span {:class (stl/css :icon-text)} "MIN H"]
-           [:> deprecated-input/numeric-input*
-            {:class (stl/css :numeric-input)
-             :no-validate true
-             :min 0
-             :data-wrap true
-             :placeholder "--"
-             :data-attr "layout-item-min-h"
-             :on-focus dom/select-target
-             :on-change on-layout-item-min-h-change
-             :value (get values :layout-item-min-h)
-             :is-nillable true}]])
-
-        (if token-numeric-inputs
-          [:> numeric-input-wrapper*
-           {:on-change on-layout-item-max-h-change
-            :on-detach on-detach-token
-            :min 0
-            :text-icon "MAX H"
-            :align :right
-            :input-type :max-height
-            :attr :layout-item-max-h
-            :property (tr "workspace.options.layout-item.layout-item-max-h")
-            :nillable true
-            :applied-token applied-token-to-max-h
-            :value max-h}]
-
-          [:div {:class (stl/css :layout-item-max-h)
-                 :title (tr "workspace.options.layout-item.layout-item-max-h")}
-
-           [:span {:class (stl/css :icon-text)} "MAX H"]
-           [:> deprecated-input/numeric-input*
-            {:class (stl/css :numeric-input)
-             :no-validate true
-             :min 0
-             :data-wrap true
-             :placeholder "--"
-             :data-attr "layout-item-max-h"
-             :on-focus dom/select-target
-             :on-change on-layout-item-max-h-change
-             :value (get values :layout-item-max-h)
-             :is-nillable true}]])])]))
+        [:> numeric-input-wrapper*
+         {:on-change on-layout-item-max-h-change
+          :on-detach on-detach-token
+          :min 0
+          :text-icon "MAX H"
+          :align :right
+          :input-type :max-height
+          :attr :layout-item-max-h
+          :property (tr "workspace.options.layout-item.layout-item-max-h")
+          :nillable true
+          :applied-token applied-token-to-max-h
+          :value max-h}]])]))
 
 (defn- check-layout-item-menu-props
   [old-props new-props]
@@ -934,17 +773,13 @@
                                 :extended  true
                                 :options   position-options}]]
 
-           [:div {:class (stl/css :z-index-wrapper)
-                  :title "z-index"}
-
-            [:span {:class (stl/css :icon-text)} "Z"]
-            [:> deprecated-input/numeric-input*
-             {:class (stl/css :numeric-input)
-              :placeholder "--"
-              :on-focus #(dom/select-target %)
-              :on-change #(on-change-z-index %)
-              :is-nillable true
-              :value (:layout-item-z-index values)}]]])
+           [:> numeric-input* {:class (stl/css :z-index-wrapper)
+                               :text-icon "Z"
+                               :property "z-index"
+                               :placeholder "--"
+                               :nillable true
+                               :on-change on-change-z-index
+                               :value (:layout-item-z-index values)}]])
 
         [:div {:class (stl/css :behavior-row)}
          [:div {:class (stl/css-case
