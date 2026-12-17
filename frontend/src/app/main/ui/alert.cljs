@@ -64,7 +64,7 @@
                   (on-accept props)))]
         (->> (events/listen js/document "keydown" on-keydown)
              (partial events/unlistenByKey))))
-    [:> dialog* {:size "small"
+    [:> dialog* {:size "medium"
                  :on-close accept}
      [:> modal-header* {:title title}]
 
