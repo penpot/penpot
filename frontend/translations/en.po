@@ -8234,6 +8234,10 @@ msgstr "Layer menu section"
 msgid "workspace.options.layer-options.toggle-layer"
 msgstr "Toggle layer visibility"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "Absolute"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
 msgstr "Max height"
@@ -8249,6 +8253,10 @@ msgstr "Min height"
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:609, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:617
 msgid "workspace.options.layout-item.layout-item-min-w"
 msgstr "Min width"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "Static"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/color_selection.cljs:273
 msgid "workspace.options.more-colors"

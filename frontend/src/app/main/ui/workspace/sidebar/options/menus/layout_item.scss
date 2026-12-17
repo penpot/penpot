@@ -4,10 +4,9 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+// Only for %input-element: the inputs move to the DS in their own plan.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
-@use "ds/_borders.scss" as *;
-@use "ds/_sizes.scss" as *;
 @use "ds/typography.scss" as *;
 @use "ds/_utils.scss" as *;
 
@@ -46,11 +45,6 @@
   @extend %input-element;
 
   grid-column: 6 / span 3;
-}
-
-.row {
-  display: flex;
-  gap: var(--sp-xs);
 }
 
 .position-row,

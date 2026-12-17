@@ -8317,6 +8317,10 @@ msgstr "Sección del menú de capas"
 msgid "workspace.options.layer-options.toggle-layer"
 msgstr "Mostrar/ocultar capa"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "Absoluta"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
 msgstr "Altura máx."
@@ -8332,6 +8336,10 @@ msgstr "Altura mín."
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:609, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:617
 msgid "workspace.options.layout-item.layout-item-min-w"
 msgstr "Ancho mín."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "Estática"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/color_selection.cljs:273
 msgid "workspace.options.more-colors"

@@ -8,7 +8,8 @@
   "The minimum and maximum size fields of the layout element menu: shown
   on the axes that fill their parent or fit their content, for a board
   at the top level as for a layout child, and editing one updates that
-  constraint of the selected shape."
+  constraint of the selected shape. Choosing a sizing, a position or an
+  align self option updates the selected shape too."
   (:require
    ["jsdom" :refer [JSDOM]]
    ["react" :as react]
@@ -159,3 +160,55 @@
            (await (type-value container attr "120"))
            (t/testing (str attr ", " (if parent? "layout child" "top level"))
              (t/is (= [{:ids [(:id shape)] :attrs {key 120}}] @emitted)))))))))
+
+(defn- ^:async choose-option
+  "Chooses the radio-buttons* option `id`, calling the change handler of
+  its input directly, as `type-value` does."
+  [container id]
+  (let [input (.querySelector container (str "input[id='" id "']"))
+        props (react-props input)]
+    (await (react/act #((.-onChange props) #js {:target input})))))
+
+(t/deftest ^:async choosing-a-sizing-updates-the-selected-board
+  (let [shape (board :fix :fix)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "behaviour-h-fill"))
+         (await (choose-option container "behaviour-v-auto"))
+         (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-h-sizing :fill}}
+                   {:ids [(:id shape)] :attrs {:layout-item-v-sizing :auto}}]
+                  @emitted)))))))
+
+(t/deftest ^:async choosing-a-position-updates-the-selected-board
+  (let [shape (board :fix :fix)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "absolute-position"))
+         (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-absolute true}}]
+                  @emitted))))))
+  (let [shape (assoc (board :fix :fix) :layout-item-absolute true :layout-item-z-index 3)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "static-position"))
+         (t/testing "static also clears the z-index"
+           (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-z-index nil}}
+                     {:ids [(:id shape)] :attrs {:layout-item-absolute false}}]
+                    @emitted))))))))
+
+(t/deftest ^:async choosing-the-selected-align-self-clears-it
+  (let [shape (assoc (board :fix :fix) :layout-item-align-self :center)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "align-self-center"))
+         (await (choose-option container "align-self-end"))
+         (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-align-self nil}}
+                   {:ids [(:id shape)] :attrs {:layout-item-align-self :end}}]
+                  @emitted)))))))
