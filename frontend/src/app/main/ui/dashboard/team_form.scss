@@ -73,3 +73,15 @@
 .accept-btn {
   @extend %modal-accept-btn;
 }
+
+// Wraps header, content and footer of a DS dialog: it takes no room in the
+// DS layout.
+.dialog-form {
+  display: contents;
+}
+
+.modal-message {
+  @include use-typography("body-large");
+
+  color: var(--color-foreground-secondary);
+}
