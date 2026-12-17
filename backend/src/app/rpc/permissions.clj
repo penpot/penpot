@@ -176,10 +176,10 @@
   "Returns the team that owns the resource of a `[type id]` reference,
   where type is :team, :project, or :file, or nil when the id names none.
   By default, soft-deleted teams, projects, and files resolve to nil; pass
-  the legacy `:include-deleted? true` option, kept for compatibility with
-  storage and binfile callers, to resolve the ownership of a soft-deleted
-  row too. The project and file branches return their owner team id without
-  checking that the team row exists."
+  the legacy `:include-deleted? true` option, following the naming
+  convention of storage and binfile helpers, to resolve the ownership of a
+  soft-deleted row too. The project and file branches return their owner
+  team id without checking that the team row exists."
   [cfg [type id] & {:keys [include-deleted?]}]
   (case type
     :team
@@ -213,8 +213,8 @@
 (defn get-team-ids-for-files
   "Returns a map from each of `file-ids` that names a file to the id of
   the team that owns it. By default, soft-deleted files and projects are
-  omitted; pass the legacy `:include-deleted? true` option, kept for
-  compatibility with storage and binfile callers, to resolve them too."
+  omitted; pass the legacy `:include-deleted? true` option, following the
+  naming convention of storage and binfile helpers, to resolve them too."
   [cfg file-ids & {:keys [include-deleted?]}]
   (if (empty? file-ids)
     {}
@@ -347,9 +347,10 @@
   the profile may not access it. `spec` is a map with `:resource` as
   `[type id]` (:team, :project, or :file), `:access` as one of :read,
   :edit, :comment, or :delete, and optional :share-id, :page-id, and the
-  legacy :include-deleted? option kept for compatibility with storage and
-  binfile callers. Share-link permissions enforce the page scope when
-  :page-id is given. Read-only owners may delete files and projects, not
+  legacy :include-deleted? option, following the naming convention of
+  storage and binfile helpers. Share-link permissions enforce the page
+  scope when :page-id is given. Read-only owners may delete files and
+  projects, not
   teams. Team :delete is membership-level only; product team deletion
   still enforces the organization delete-team policy in
   `app.rpc.commands.teams/delete-team`. This is the shared authorization
