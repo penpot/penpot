@@ -13,3 +13,9 @@
 .modal-wrapper {
   @extend %new-scrollbar;
 }
+
+// Holds the test id of a DS dialog; its children lay out as if it were
+// not there.
+.dialog-body {
+  display: contents;
+}
