@@ -149,6 +149,7 @@
    [frontend-tests.render-wasm.modifiers-test]
    [frontend-tests.render-wasm.process-objects-test]
    [frontend-tests.render-wasm.process-pending-test]
+   [frontend-tests.render-wasm.render-stall-test]
    [frontend-tests.render-wasm.serialization-test]
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
@@ -445,6 +446,7 @@
    'frontend-tests.render-wasm.frame-grids-test
    'frontend-tests.render-wasm.process-objects-test
    'frontend-tests.render-wasm.process-pending-test
+   'frontend-tests.render-wasm.render-stall-test
    'frontend-tests.render-wasm.serialization-test
    'frontend-tests.render-wasm.set-objects-async-test
    'frontend-tests.render-wasm.shape-proxy-test

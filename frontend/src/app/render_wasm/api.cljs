@@ -235,6 +235,11 @@
 ;; Threshold below which we use synchronous processing (no chunking overhead)
 (def ^:const ASYNC_THRESHOLD 100)
 
+;; Bound for the progressive render chain: after this many consecutive frames
+;; without a full frame, while no view gesture is active, `internal-render`
+;; pauses the chain instead of requesting more frames forever.
+(def ^:const RENDER_STALL_FRAME_LIMIT 240)
+
 ;; Text editor events.
 (def ^:const TEXT_EDITOR_EVENT_NONE 0)
 (def ^:const TEXT_EDITOR_EVENT_CONTENT_CHANGED 1)
@@ -328,12 +333,16 @@
 (declare reload-renderer!)
 (declare request-render-preserving-target)
 (declare render-pending?)
+(declare view-gesture-active?)
 
 (defn- needs-more-render-frames?
   "True when WASM still has progressive tile work (visible or interest ring)."
   []
   (or (= wasm/internal-frame-type wasm/FRAME_TYPE_PARTIAL)
       (= wasm/internal-frame-type wasm/FRAME_TYPE_VIEWPORT_READY)))
+
+(defonce ^:private render-stall-frames* (atom 0))
+(defonce ^:private render-stall-warned* (atom false))
 
 (defn- internal-render
   ([]
@@ -342,8 +351,32 @@
    (internal-render timestamp wasm/internal-frame-type))
   ([timestamp flags]
    (set! wasm/internal-frame-type (h/call wasm/internal-module "_render" timestamp flags))
-   (when (needs-more-render-frames?)
-     (request-render "frame-type-partial"))))
+   (cond
+     ;; A full frame means the pipeline converged; the next stall starts with
+     ;; a fresh budget.
+     (= wasm/internal-frame-type wasm/FRAME_TYPE_FULL)
+     (do (reset! render-stall-frames* 0)
+         (reset! render-stall-warned* false))
+
+     ;; Bound the chain: when the tile pipeline stops converging, requesting
+     ;; more frames forever would burn CPU. After the limit, pause while no
+     ;; gesture is active — ViewportReady means the visible viewport is
+     ;; already presented, so the pause leaves no visible holes — and let the
+     ;; next interaction restart it. Active gestures are exempt: a long
+     ;; continuous pan legitimately keeps requesting continuation frames.
+     (needs-more-render-frames?)
+     (let [frames (swap! render-stall-frames* inc)]
+       (if (and (>= frames RENDER_STALL_FRAME_LIMIT)
+                (not (view-gesture-active?)))
+         (when-not @render-stall-warned*
+           (reset! render-stall-warned* true)
+           (js/console.warn "WASM render loop paused after" RENDER_STALL_FRAME_LIMIT
+                            "consecutive frames without a full frame;"
+                            "the next interaction resumes rendering"))
+         (request-render "frame-type-partial")))
+
+     :else
+     nil)))
 
 (defn- build-reload-payload
   "Builds renderer reload payload from current application state.
@@ -644,6 +677,8 @@
   (let [frame-id wasm/internal-frame-id]
     (set! wasm/internal-frame-id nil)
     (reset! pending-render false)
+    (reset! render-stall-frames* 0)
+    (reset! render-stall-warned* false)
     (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE)
     (when frame-id
       (timers/cancel-af! frame-id))))
@@ -1487,6 +1522,9 @@
              (not @page-transition?)
              (not @view-interaction-active?))
     (h/call wasm/internal-module "_set_view_start")
+    ;; A new gesture gets a fresh stall budget.
+    (reset! render-stall-frames* 0)
+    (reset! render-stall-warned* false)
     (reset! view-interaction-active? true)))
 
 (defn view-interaction-end!
@@ -1511,6 +1549,9 @@
    call `internal-render` (and WASM `reset_canvas`) on plain clicks."
   []
   (when (and @view-interaction-active? (initialized?))
+    ;; The post-gesture convergence render gets a fresh stall budget.
+    (reset! render-stall-frames* 0)
+    (reset! render-stall-warned* false)
     (view-interaction-end!)
     ;; Preserve the last presented frame while the new one renders. A plain render
     ;; goes through WASM `reset_canvas`, which clears to the background and
