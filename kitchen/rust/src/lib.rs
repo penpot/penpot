@@ -163,6 +163,9 @@ struct Found {
     end: usize,
     head: usize,
     vis: syn::Visibility,
+    /// Whether the item is an associated function with no receiver,
+    /// which the macro can't tell from a free function.
+    associated: bool,
 }
 
 fn type_name(ty: &syn::Type) -> Option<String> {
@@ -378,6 +381,12 @@ fn find(target: &Target, text: &str, ast: &syn::File) -> Result<Found, String> {
                 end,
                 head: lines.offset(text, head_span.start()),
                 vis,
+                associated: match item {
+                    FoundItem::Fn(_) => false,
+                    FoundItem::Method(method) | FoundItem::TraitMethod(_, method) => {
+                        method.sig.receiver().is_none()
+                    }
+                },
             })
         }
         many => Err(format!(
@@ -583,15 +592,18 @@ fn is_crate_visible(vis: &syn::Visibility) -> bool {
     }
 }
 
-fn format_attribute(target: &Target, versions: &[Version]) -> String {
+fn format_attribute(target: &Target, versions: &[Version], associated: bool) -> String {
     let versions = versions
         .iter()
         .map(|version| format!("{} => {}", version.index, version.path))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "#[macros::overridable(target = \"{}::{}\", versions({}))]",
-        target.file, target.item, versions
+        "#[macros::overridable(target = \"{}::{}\", {}versions({}))]",
+        target.file,
+        target.item,
+        if associated { "associated, " } else { "" },
+        versions
     )
 }
 
@@ -1286,7 +1298,7 @@ pub fn weave(input: &WeaveInput) -> WeaveOutput {
         }
         match find(target, text, ast) {
             Ok(found) => {
-                let attribute = format_attribute(target, &item.versions);
+                let attribute = format_attribute(target, &item.versions, found.associated);
                 let file_edits = edits.entry(target.file.clone()).or_default();
                 file_edits.extend(override_edits(text, &found, attribute));
                 inline_module_edits(text, ast, &target.item, file_edits);
@@ -1412,10 +1424,10 @@ pub fn replacement(input: &ReplacementInput) -> Result<String, String> {
     let path: Vec<&str> = item.split("::").collect();
     let mut found = Vec::new();
     find_in(&ast.items, &path, &mut found);
-    let (sig, block) = match found.as_slice() {
+    let (sig, block, is_method) = match found.as_slice() {
         [] => return Err(format!("{file} has no {item}")),
-        [FoundItem::Fn(function)] => (&function.sig, &*function.block),
-        [FoundItem::Method(method)] => (&method.sig, &method.block),
+        [FoundItem::Fn(function)] => (&function.sig, &*function.block, false),
+        [FoundItem::Method(method)] => (&method.sig, &method.block, true),
         [FoundItem::TraitMethod(..)] => {
             return Err(format!("{item} in {file} is a trait method"));
         }
@@ -1430,10 +1442,15 @@ pub fn replacement(input: &ReplacementInput) -> Result<String, String> {
     let slice = |span: proc_macro2::Span| {
         &text[lines.offset(text, span.start())..lines.offset(text, span.end())]
     };
-    let self_type = if path.len() >= 2 {
+    let self_type = if is_method {
         Some(path[path.len() - 2])
     } else {
         None
+    };
+    // A free function can't say `Self`: it names the type.
+    let named = |ty: &str| match self_type {
+        Some(self_type) => replace_word(ty, "Self", self_type, false),
+        None => ty.to_string(),
     };
     let mut params = Vec::new();
     let mut types = Vec::new();
@@ -1469,7 +1486,7 @@ pub fn replacement(input: &ReplacementInput) -> Result<String, String> {
                 types.push(ty);
             }
             syn::FnArg::Typed(typed) => {
-                let ty = slice(typed.ty.span()).to_string();
+                let ty = named(slice(typed.ty.span()));
                 params.push(format!("{}: {ty}", slice(typed.pat.span())));
                 types.push(ty);
             }
@@ -1487,7 +1504,7 @@ pub fn replacement(input: &ReplacementInput) -> Result<String, String> {
                     "{item} in {file} returns a borrow of its receiver: name its lifetimes by hand"
                 ));
             }
-            format!(" -> {ty}")
+            format!(" -> {}", named(ty))
         }
     };
     let lifetimes: Vec<String> = sig

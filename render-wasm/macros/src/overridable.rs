@@ -17,7 +17,10 @@
 //!   experiment is active, or the next step. The last step is core's.
 //! - A version gets the same arguments, then `next`, a function pointer
 //!   to the following step, then the experiment's variant. A method's
-//!   version gets the receiver first, as an ordinary argument. A version
+//!   version gets the receiver first, as an ordinary argument. The macro
+//!   sees only the function, so an associated function with no receiver
+//!   (`fn new() -> Self`) comes marked `associated`, and its steps go
+//!   through `Self::`. A version
 //!   declares `next`'s type itself: for `fn f(&mut self, a: A) -> R` on
 //!   `T`, `next: fn(&mut T, A) -> R`; when the result borrows from the
 //!   receiver, `next: for<'a> fn(&'a T) -> &'a R`.
@@ -49,14 +52,18 @@ impl Parse for Version {
 
 pub struct Args {
     versions: Vec<Version>,
+    associated: bool,
 }
 
 impl Parse for Args {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut versions = None;
+        let mut associated = false;
         while !input.is_empty() {
             let key: Ident = input.parse()?;
-            if key == "target" {
+            if key == "associated" {
+                associated = true;
+            } else if key == "target" {
                 input.parse::<Token![=]>()?;
                 input.parse::<LitStr>()?;
             } else if key == "versions" {
@@ -67,7 +74,7 @@ impl Parse for Args {
             } else {
                 return Err(syn::Error::new(
                     key.span(),
-                    "expected `target` or `versions`",
+                    "expected `target`, `associated` or `versions`",
                 ));
             }
             if !input.is_empty() {
@@ -75,7 +82,10 @@ impl Parse for Args {
             }
         }
         match versions {
-            Some(versions) if !versions.is_empty() => Ok(Self { versions }),
+            Some(versions) if !versions.is_empty() => Ok(Self {
+                versions,
+                associated,
+            }),
             _ => Err(input.error("`versions(..)` must list at least one version")),
         }
     }
@@ -186,6 +196,7 @@ pub fn expand(args: Args, item: ItemFn) -> TokenStream {
         }
     }
     let is_method = receiver.is_some();
+    let in_impl = is_method || args.associated;
     let borrows_receiver = matches!(&receiver, Some(r) if matches!(r.ty, Type::Reference(_)));
 
     let mut output = sig.output.clone();
@@ -221,7 +232,7 @@ pub fn expand(args: Args, item: ItemFn) -> TokenStream {
         receiver_ty.iter().map(|ty| quote!(#this: #ty)).collect();
     let receiver_arg: Vec<&Ident> = receiver.iter().map(|_| &this).collect();
     let call_path = |ident: &Ident| {
-        if is_method {
+        if in_impl {
             quote!(Self::#ident)
         } else {
             quote!(#ident)

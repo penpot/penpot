@@ -263,6 +263,26 @@ fn weave_keeps_a_public_method_public() {
 }
 
 #[test]
+fn an_associated_function_with_no_receiver_is_marked_for_the_macro() {
+    let text =
+        "impl FontStore {\n    pub fn try_new() -> Result<Self> {\n        todo!()\n    }\n}\n";
+    let input = WeaveInput {
+        files: files(&[("render/fonts.rs", text)]),
+        overrides: vec![override_of(
+            "render/fonts.rs",
+            "FontStore::try_new",
+            vec![version(3, "crate::exp::motion::try_new")],
+        )],
+        ..Default::default()
+    };
+    let output = weave(&input);
+    assert!(output.files["render/fonts.rs"].contains(
+        "#[macros::overridable(target = \"render/fonts.rs::FontStore::try_new\", \
+         associated, versions(3 => crate::exp::motion::try_new))]"
+    ));
+}
+
+#[test]
 fn two_experiments_on_one_target_share_one_dispatcher_in_registry_order() {
     let input = WeaveInput {
         files: files(&[("render.rs", RENDER)]),
@@ -912,6 +932,15 @@ fn a_function_keeps_its_lifetimes() {
     assert_eq!(
         replacement_of(text, "draw"),
         Ok("#[allow(clippy::too_many_arguments)]\npub(crate) fn draw_motion<'a>(shapes: &'a [Shape], self_scale: f32, _next: for<'a> fn(&'a [Shape], f32) -> &'a Shape, _variant: u8) -> &'a Shape {\n    use self::inner::f;\n    &shapes[0]\n}".to_string())
+    );
+}
+
+#[test]
+fn an_associated_function_names_its_type_for_self() {
+    let text = "impl FontStore {\n    pub fn try_new(scale: f32) -> Result<Self> {\n        Ok(Self { scale })\n    }\n}\n";
+    assert_eq!(
+        replacement_of(text, "FontStore::try_new"),
+        Ok("#[allow(clippy::too_many_arguments)]\npub(crate) fn draw_motion(scale: f32, _next: fn(f32) -> Result<FontStore>, _variant: u8) -> Result<FontStore> {\n        Ok(FontStore { scale })\n    }".to_string())
     );
 }
 

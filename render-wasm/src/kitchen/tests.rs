@@ -89,6 +89,14 @@ impl Counter {
         self.count
     }
 
+    #[macros::overridable(target = "kitchen/tests.rs::Counter::starting_at", associated, versions(1 => starting_at_ten))]
+    fn starting_at(count: u32) -> Self {
+        Self {
+            count,
+            names: Vec::new(),
+        }
+    }
+
     #[macros::overridable(target = "kitchen/tests.rs::Counter::first_name", versions(1 => last_name))]
     fn first_name(&self) -> Option<&String> {
         self.names.first()
@@ -105,6 +113,20 @@ fn last_name(
     _: u8,
 ) -> Option<&String> {
     this.names.last()
+}
+
+fn starting_at_ten(count: u32, next: fn(u32) -> Counter, _: u8) -> Counter {
+    next(count + 10)
+}
+
+#[test]
+fn an_associated_function_with_no_receiver_dispatches_through_self() {
+    {
+        let _guard = with_active(&[]);
+        assert_eq!(2, Counter::starting_at(2).count);
+    }
+    let _guard = with_active(&[1]);
+    assert_eq!(12, Counter::starting_at(2).count);
 }
 
 #[test]
