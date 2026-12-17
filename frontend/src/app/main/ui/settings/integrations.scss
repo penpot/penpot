@@ -4,7 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_borders.scss" as *;
 @use "ds/_sizes.scss" as *;
 @use "ds/mixins.scss" as *;
@@ -34,40 +33,10 @@
   gap: var(--sp-s);
 }
 
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-container {
-  @extend %modal-container-base;
-
-  inline-size: $sz-400;
-  max-block-size: fit-content;
-  position: relative;
-}
-
 .modal-content {
   display: flex;
   flex-direction: column;
   gap: var(--sp-xs);
-}
-
-.modal-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xxxl);
-}
-
-.modal-close-button {
-  position: absolute;
-  top: var(--sp-s);
-  right: var(--sp-s);
-}
-
-.modal-footer {
-  display: flex;
-  justify-content: right;
-  gap: var(--sp-s);
 }
 
 .input-copy {
@@ -211,25 +180,6 @@
   block-size: $sz-64;
   inline-size: $sz-48;
   border-radius: 0 var(--sp-s) var(--sp-s) 0;
-}
-
-.textarea {
-  @include t.use-typography("body-small");
-
-  border-radius: $br-8;
-  background-color: var(--color-background-tertiary);
-  color: var(--color-foreground-secondary);
-  padding: var(--sp-xs) var(--sp-s);
-  border: 0;
-  resize: none;
-
-  &:hover {
-    background-color: var(--color-background-quaternary);
-  }
-
-  &:focus-visible {
-    outline: $b-1 solid var(--color-accent-primary);
-  }
 }
 
 // Wraps header, content and footer of the DS dialog: it takes no room in the
