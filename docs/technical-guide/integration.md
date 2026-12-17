@@ -104,13 +104,13 @@ curl -H "Authorization: Token <replace-this-with-token>" https://design.penpot.a
 
 ## Admin API
 
-Use the Admin API to let an integration read basic team metadata without sharing an operator's session. Configure [superusers and access tokens](/technical-guide/configuration/#admin-api) on the backend first. The API is available over HTTP and does not require an admin panel.
+Use the Admin API to delegate operations such as reading basic team metadata without sharing an operator's session. Configure [superusers and access tokens](/technical-guide/configuration/#admin-api) on the backend first. The API is available over HTTP and does not require an admin panel.
 
 Each method is under `/api/admin/methods` relative to your Penpot base URL. Use a valid session for a configured superuser to manage tokens. Ordinary sessions, personal tokens, MCP tokens, and management shared keys do not grant Admin API access. If `enable-client-header-check-middleware` is active, every call must include an `X-Client` header, or the backend responds with HTTP 403. `X-Client` does not authenticate the request.
 
 | HTTP method and path suffix | Credentials | Parameters and result |
 | --- | --- | --- |
-| `GET get-admin-permissions` | Superuser session | Lists the permissions you can grant. The only one is `admin:get-team`. |
+| `GET get-admin-permissions` | Superuser session | Lists the permissions you can grant on this backend. The catalog includes `admin:get-team` and adds the JFR permissions only when the backend provides the JFR methods. |
 | `POST create-admin-token` | Superuser session | Takes `name` and `perms` (a list of permission strings). Optional `profileId` (UUID) sets the owner; it defaults to the signed-in profile. Optional `expiration` is a duration such as `24h`; omit it for no expiration. Returns token metadata and the secret in `token`. |
 | `GET get-admin-tokens` | Superuser session | Lists token metadata without secrets. Optionally filter by owner with `profile-id` (UUID) in the query string. |
 | `POST revoke-admin-token` | Superuser session | Takes `id` (the token UUID, not the secret). Revokes only Admin API tokens. |
@@ -176,3 +176,67 @@ In the trusted backend SREPL (`app.srepl.main`), `(get-access-token-permissions 
 Finish upgrading all backends before relying on the Admin API. Older backends do not accept the new credentials: Admin API tokens have a distinct issuer (`urn:penpot:admin-token`). Older versions' ordinary token methods remain unchanged: they can list and delete an Admin API token row belonging to the signed-in profile, but do not return its secret. The new version reserves the `admin` type for the Admin API. Any pre-existing token of type `admin` with a personal issuer stops authenticating on the new version; it does not become an Admin API token.
 
 Rolling back does not revoke tokens or remove their rows. An unrevoked, unexpired token may work again when you reinstall a version with Admin API support. Revoke tokens before rollback if they must stay unusable after a later upgrade.
+
+### Java Flight Recorder (JFR)
+
+Use Java Flight Recorder (JFR) to collect a short diagnostic recording from one backend JVM. Complete the [backend configuration](/technical-guide/configuration/#java-flight-recorder) first. Use the same existing internal HTTPS base URL for all requests, directed to the selected replica. No VPN, proxy, or load balancer changes are needed.
+
+| HTTP method and path suffix | Credentials | Parameters and result |
+| --- | --- | --- |
+| `POST start-jfr-recording` | Superuser session or Admin API token with `admin:start-jfr-recording` | Accepts only `durationSeconds`: an integer from 1 to 120 (default 30). Returns `instanceId`, `recordingId`, `status`, `startedAt`, and `endsAt` in JSON. |
+| `GET get-jfr-recording-status` | Superuser session or Admin API token with `admin:get-jfr-recording-status` | Takes `instance-id` and `recording-id` (UUIDs) in the query string. Returns the IDs, `status` (`recording`, `finalizing`, `ready`, or `failed`), timestamps and, when available, `expiresAt`, `sizeBytes`, or a failure code. |
+| `GET get-jfr-recording` | Superuser session or Admin API token with `admin:get-jfr-recording` | Takes the same two query parameters. Returns a complete `.jfr` only when `ready`, as `application/octet-stream` with a server-generated attachment name and `Cache-Control: no-store`. |
+
+The permissions are independent and apply to the method, not to the owner of a recording. Grant download access only to operators who may read any recording on the replicas they can reach. The backend persists audit events for starts and authorized downloads, with the actor, token ID and type if applicable, instance and recording IDs, and time. The download event records authorization, not successful delivery. If the audit write fails, the backend discards the new recording or withholds the download, respectively.
+
+The JVM uses the `default` JFR configuration with a 64 MiB retention target. It stops recording at the requested duration and the backend finalizes it without a status request. There is no manual stop method. Only one recording can be active per JVM, including finalization. The backend keeps at most two completed recordings, each up to 128 MiB. Access expires one hour after a recording becomes `ready`; status checks and downloads do not extend that deadline. `jfr-capacity-exceeded` means there is no room for a new recording; the backend does not evict a recording before expiry to make room.
+
+The backend queues a private `.jfr` for deletion only after the file is complete. If the shared cleaner's queue rejects it, the backend does not make it available for download. Cleanup by the shared cleaner is best effort; the JFR service still expires access on time and cleans up local files if the shared cleaner stalls.
+
+If the instance ID differs, the backend returns `jfr-instance-mismatch` before looking up the recording. Check that you reached the original replica. If its JVM restarted or was lost, the recording is not recoverable. `jfr-recording-not-found` means the recording is unknown or has been purged; `jfr-recording-not-ready` means it cannot be downloaded yet. If the start request disconnects, do not repeat it automatically: the JVM might already have started recording.
+
+#### Sandbox smoke check
+
+Run this check only on a non-production replica with synthetic data. Use the target backend image and the dedicated volume and quota from the [backend configuration](/technical-guide/configuration/#java-flight-recorder).
+
+1. On the sandbox replica, use the [token issuance example](#issue-use-and-revoke-a-token) with a short expiration and `perms` set to `["admin:start-jfr-recording","admin:get-jfr-recording-status","admin:get-jfr-recording"]`. Set `ADMIN_TOKEN` to the issued secret and set the base URL to that replica's internal HTTPS URL. Do not send a session cookie in the recording requests.
+
+   ```bash
+   PENPOT_URL='https://sandbox-backend.example.com'
+   ADMIN_API="${PENPOT_URL}/api/admin/methods"
+
+   curl --fail-with-body \
+     -H "Authorization: Token $ADMIN_TOKEN" \
+     -H 'X-Client: jfr-smoke-check' -H 'Accept: application/json' \
+     -H 'Content-Type: application/json' \
+     --data '{"durationSeconds":5}' \
+     "$ADMIN_API/start-jfr-recording"
+   ```
+
+2. Set `INSTANCE_ID` and `RECORDING_ID` from the `instanceId` and `recordingId` in the response. Check status until `ready`, stopping on `failed`, expiry, or an operator-set timeout. Do not start a second recording to check progress.
+
+   ```bash
+   curl --fail-with-body --get \
+     -H "Authorization: Token $ADMIN_TOKEN" \
+     -H 'X-Client: jfr-smoke-check' -H 'Accept: application/json' \
+     --data-urlencode "instance-id=$INSTANCE_ID" \
+     --data-urlencode "recording-id=$RECORDING_ID" \
+     "$ADMIN_API/get-jfr-recording-status"
+   ```
+
+3. Download to a private directory on the operator's machine. Open the recording with the `jfr` tool from a local JDK.
+
+   ```bash
+   umask 077
+   curl --fail --get --output recording.jfr \
+     -H "Authorization: Token $ADMIN_TOKEN" \
+     -H 'X-Client: jfr-smoke-check' \
+     --data-urlencode "instance-id=$INSTANCE_ID" \
+     --data-urlencode "recording-id=$RECORDING_ID" \
+     "$ADMIN_API/get-jfr-recording" &&
+   jfr summary recording.jfr
+   ```
+
+4. While the sandbox recording runs and finalizes, verify at the filesystem or quota level that the JVM's temporary chunks, the partial export, and the final file all count against the same hard limit. With a separate, disposable sandbox volume, verify that writing past the configured limit fails and that a recording that runs out of space does not leave a partial download or an active slot. Do not attempt to fill a shared disk. Record the image version, volume and quota evidence, and whether the file opened; do not attach the recording.
+
+Revoke the sandbox token when finished. JFR files can include sensitive runtime data; keep any downloaded recording private and follow your retention rules. If you have not verified storage placement and the hard limit, leave JFR disabled in production.
