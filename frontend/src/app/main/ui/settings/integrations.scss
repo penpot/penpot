@@ -236,3 +236,15 @@
     outline: $b-1 solid var(--color-accent-primary);
   }
 }
+
+// Wraps header, content and footer of the DS dialog: it takes no room in the
+// DS layout.
+.dialog-form {
+  display: contents;
+}
+
+.modal-form-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxxl);
+}

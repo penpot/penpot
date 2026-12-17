@@ -17,8 +17,8 @@
    [app.main.data.workspace.shortcuts :as wsc]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.shortcuts :as ss]
    [app.util.dom :as dom]
    [cuerdas.core :as str]
@@ -86,86 +86,75 @@
            (st/emit! (ss/import-custom-shortcuts imported-shortcuts all-shortcuts-raw))
            (st/emit! (modal/hide))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:class (stl/css :close-btn)
-                        :variant "ghost"
-                        :aria-label (tr "labels.close")
-                        :on-click handle-close-dialog
-                        :tooltip-class (stl/css :close-btn-tooltip)
-                        :icon i/close}]
-      [:div {:class (stl/css :modal-title)}
-       (tr "import-shortcuts.diff-modal-title")]
+    [:> dialog* {:size "large"}
+     [:> modal-header* {:title (tr "import-shortcuts.diff-modal-title")}]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :modal-content-text)}
-        (tr "import-shortcuts.diff-modal-text")]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:div {:class (stl/css :modal-content-text)}
+       (tr "import-shortcuts.diff-modal-text")]
 
-       (if (seq diff-entries)
-         [:table {:class (stl/css :shortcuts-table)}
-          [:thead
-           [:tr {:class (stl/css :shortcuts-list-header)}
-            [:th {:class (stl/css :shortcut-header-name)}
-             (tr "restore-shortcuts.action")]
-            [:th {:class (stl/css :shortcut-header-command)}
-             (tr "labels.current")]
-            [:th {:class (stl/css :shortcut-header-command)}
-             (tr "import-shortcuts.imported")]]]
-          [:tbody {:class (stl/css :shortcuts-list-body)}
-           (let [last-ctx* (volatile! nil)]
-             (for [entry diff-entries]
-               (let [{:keys [context key current imported customized?]} entry
-                     show-context-label? (not= @last-ctx* context)]
-                 (vreset! last-ctx* context)
-                 [:* {:key (dm/str (name context) "-" (name key) "-group")}
-                  (when show-context-label?
-                    [:tr {:key (dm/str "ctx-" (name context))
-                          :class (stl/css :context-separator)}
-                     [:td {:colSpan 3
-                           :class (stl/css :context-label)}
-                      (get context-name context)]])
-                  [:tr {:key (dm/str (name context) "-" (name key))
-                        :class (stl/css :shortcuts-list-item)}
-                   [:td {:class (stl/css :shortcut-name)}
-                    (ss/translation-keyname :sc key)]
-                   [:td {:class (stl/css :shortcut-command)}
-                    (if (str/blank? current)
-                      [:span {:class (stl/css :shortcut-empty)} "-"]
-                      [:> ss/shortcuts-keys* {:content current
-                                              :command key
-                                              :is-customized customized?
-                                              :light-shortcut true
-                                              :has-conflict? false}])]
-                   [:td {:class (stl/css :shortcut-command)}
-                    (if (str/blank? imported)
-                      [:span {:class (stl/css :shortcut-empty)} "-"]
-                      [:> ss/shortcuts-keys* {:content imported
-                                              :command key
-                                              :light-shortcut true
-                                              :is-customized true
-                                              :has-conflict? false}])]]])))]]
-         [:div {:class (stl/css :no-changes)}
-          (tr "import-shortcuts.no-changes")])
+      (if (seq diff-entries)
+        [:table {:class (stl/css :shortcuts-table)}
+         [:thead
+          [:tr {:class (stl/css :shortcuts-list-header)}
+           [:th {:class (stl/css :shortcut-header-name)}
+            (tr "restore-shortcuts.action")]
+           [:th {:class (stl/css :shortcut-header-command)}
+            (tr "labels.current")]
+           [:th {:class (stl/css :shortcut-header-command)}
+            (tr "import-shortcuts.imported")]]]
+         [:tbody {:class (stl/css :shortcuts-list-body)}
+          (let [last-ctx* (volatile! nil)]
+            (for [entry diff-entries]
+              (let [{:keys [context key current imported customized?]} entry
+                    show-context-label? (not= @last-ctx* context)]
+                (vreset! last-ctx* context)
+                [:* {:key (dm/str (name context) "-" (name key) "-group")}
+                 (when show-context-label?
+                   [:tr {:key (dm/str "ctx-" (name context))
+                         :class (stl/css :context-separator)}
+                    [:td {:colSpan 3
+                          :class (stl/css :context-label)}
+                     (get context-name context)]])
+                 [:tr {:key (dm/str (name context) "-" (name key))
+                       :class (stl/css :shortcuts-list-item)}
+                  [:td {:class (stl/css :shortcut-name)}
+                   (ss/translation-keyname :sc key)]
+                  [:td {:class (stl/css :shortcut-command)}
+                   (if (str/blank? current)
+                     [:span {:class (stl/css :shortcut-empty)} "-"]
+                     [:> ss/shortcuts-keys* {:content current
+                                             :command key
+                                             :is-customized customized?
+                                             :light-shortcut true
+                                             :has-conflict? false}])]
+                  [:td {:class (stl/css :shortcut-command)}
+                   (if (str/blank? imported)
+                     [:span {:class (stl/css :shortcut-empty)} "-"]
+                     [:> ss/shortcuts-keys* {:content imported
+                                             :command key
+                                             :light-shortcut true
+                                             :is-customized true
+                                             :has-conflict? false}])]]])))]]
+        [:div {:class (stl/css :no-changes)}
+         (tr "import-shortcuts.no-changes")])
 
-       (when (seq skipped-entries)
-         [:div {:class (stl/css :skipped-entries)}
-          [:div {:class (stl/css :modal-content-text)}
-           (tr "import-shortcuts.skipped-entries")]
-          [:ul {:class (stl/css :skipped-entries-list)}
-           (for [entry skipped-entries]
-             [:li {:key entry
-                   :class (stl/css :skipped-entry)}
-              entry])]])]
+      (when (seq skipped-entries)
+        [:div {:class (stl/css :skipped-entries)}
+         [:div {:class (stl/css :modal-content-text)}
+          (tr "import-shortcuts.skipped-entries")]
+         [:ul {:class (stl/css :skipped-entries-list)}
+          (for [entry skipped-entries]
+            [:li {:key entry
+                  :class (stl/css :skipped-entry)}
+             entry])]])]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:class (stl/css :cancel-button)
-                     :variant "secondary"
-                     :type "button"
-                     :on-click handle-close-dialog}
-         (tr "labels.cancel")]
-        [:> button* {:class (stl/css :cancel-button)
-                     :variant "primary"
-                     :type "button"
-                     :on-click handle-apply}
-         (tr "import-shortcuts.apply")]]]]]))
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click handle-close-dialog}
+       (tr "labels.cancel")]
+      [:> button* {:variant "primary"
+                   :type "button"
+                   :on-click handle-apply}
+       (tr "import-shortcuts.apply")]]]))

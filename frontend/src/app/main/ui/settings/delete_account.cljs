@@ -15,8 +15,9 @@
    [app.main.store :as st]
    [app.main.ui.components.organization-avatar :refer [organization-avatar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.notifications.context-notification :refer [context-notification]]
    [app.util.i18n :as i18n :refer [tr]]
    [beicon.v2.core :as rx]
@@ -58,58 +59,49 @@
             (rx/dispose! sub)))
         (reset! organizations* [])))
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title (tr "modals.delete-account.title")}]
 
-      [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-title)} (tr "modals.delete-account.title")]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:div {:class (stl/css :warning-notice)}
+       [:& context-notification
+        {:level :warning
+         :content (if has-organizations?
+                    (tr "modals.delete-account.info.with-organizations")
+                    (tr "modals.delete-account.info"))}]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :warning-notice)}
-        [:& context-notification
-         {:level :warning
-          :content (if has-organizations?
-                     (tr "modals.delete-account.info.with-organizations")
-                     (tr "modals.delete-account.info"))}]]
+      (when has-organizations?
+        [:div {:class (stl/css :organizations-section)}
+         [:button {:class (stl/css :organizations-section-toggle)
+                   :type "button"
+                   :aria-expanded expanded?
+                   :on-click on-toggle}
+          [:span {:class (stl/css :organizations-section-title)}
+           (tr "modals.delete-account.owned-organizations.list-title")]
+          [:> icon* {:icon-id i/arrow
+                     :size "s"
+                     :class (stl/css-case :organizations-section-arrow true
+                                          :expanded expanded?)}]]
+         (when expanded?
+           [:ul {:class (stl/css :organization-list)}
+            (for [{:keys [id name team-count member-count] :as organization} organizations]
+              [:li {:class (stl/css :organization-item) :key id}
+               [:> organization-avatar* {:organization organization :size "xxl"}]
+               [:div {:class (stl/css :organization-info)}
+                [:span {:class (stl/css :organization-name)} name]
+                [:div {:class (stl/css :organization-counts)}
+                 [:span (tr "modals.delete-account.owned-organizations.teams-count"
+                            (i18n/c (or team-count 0)))]
+                 [:span (tr "modals.delete-account.owned-organizations.members-count"
+                            (i18n/c (or member-count 0)))]]]])])])]
 
-       (when has-organizations?
-         [:div {:class (stl/css :organizations-section)}
-          [:button {:class (stl/css :organizations-section-toggle)
-                    :type "button"
-                    :aria-expanded expanded?
-                    :on-click on-toggle}
-           [:span {:class (stl/css :organizations-section-title)}
-            (tr "modals.delete-account.owned-organizations.list-title")]
-           [:> icon* {:icon-id i/arrow
-                      :size "s"
-                      :class (stl/css-case :organizations-section-arrow true
-                                           :expanded expanded?)}]]
-          (when expanded?
-            [:ul {:class (stl/css :organization-list)}
-             (for [{:keys [id name team-count member-count] :as organization} organizations]
-               [:li {:class (stl/css :organization-item) :key id}
-                [:> organization-avatar* {:organization organization :size "xxl"}]
-                [:div {:class (stl/css :organization-info)}
-                 [:span {:class (stl/css :organization-name)} name]
-                 [:div {:class (stl/css :organization-counts)}
-                  [:span (tr "modals.delete-account.owned-organizations.teams-count"
-                             (i18n/c (or team-count 0)))]
-                  [:span (tr "modals.delete-account.owned-organizations.members-count"
-                             (i18n/c (or member-count 0)))]]]])])])]
-
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :type "button"
-                     :on-click modal/hide!}
-         (tr "modals.delete-account.cancel")]
-        [:> button* {:variant "destructive"
-                     :type "button"
-                     :on-click on-accept
-                     :data-testid "delete-account-btn"}
-         (tr "modals.delete-account.confirm")]]]]]))
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click modal/hide!}
+       (tr "modals.delete-account.cancel")]
+      [:> button* {:variant "destructive"
+                   :type "button"
+                   :on-click on-accept
+                   :data-testid "delete-account-btn"}
+       (tr "modals.delete-account.confirm")]]]))

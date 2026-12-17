@@ -59,3 +59,9 @@
 .submit-button {
   @extend %modal-accept-btn;
 }
+
+// Wraps header, content and footer of the DS dialog: it takes no room in the
+// DS layout.
+.dialog-form {
+  display: contents;
+}
