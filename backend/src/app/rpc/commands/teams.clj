@@ -42,26 +42,13 @@
 
 ;; --- Helpers & Specs
 
-(def ^:private sql:team-permissions
-  "SELECT tpr.is_owner,
-          tpr.is_admin,
-          tpr.can_edit
-     FROM team_profile_rel AS tpr
-     JOIN team AS t ON (t.id = tpr.team_id)
-    WHERE tpr.profile_id = ?
-      AND tpr.team_id = ?
-      AND t.deleted_at IS NULL")
-
 (defn get-permissions
   [conn profile-id team-id]
-  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
-    (when (seq rows)
-      (assoc (types.team/derive-role-flags rows) :can-read true))))
+  (perms/get-team-permissions conn profile-id team-id))
 
 (defn get-read-permissions
   [cfg profile-id team-id]
-  (or (get-permissions cfg profile-id team-id)
-      (perms/get-organization-owner-permissions cfg profile-id :team-id team-id)))
+  (perms/get-team-read-permissions cfg profile-id team-id))
 
 (def has-admin-permissions?
   (perms/make-admin-predicate-fn get-permissions))

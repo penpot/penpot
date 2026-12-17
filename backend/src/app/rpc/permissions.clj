@@ -10,6 +10,7 @@
    [app.binfile.common :as bfc]
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
+   [app.common.types.team :as ctt]
    [app.db :as db]
    [app.nitrate :as nitrate]))
 
@@ -118,6 +119,61 @@
    :is-admin false
    :can-edit false})
 
+(def ^:private sql:team-permissions
+  "SELECT tpr.is_owner,
+          tpr.is_admin,
+          tpr.can_edit
+     FROM team_profile_rel AS tpr
+     JOIN team AS t ON (t.id = tpr.team_id)
+    WHERE tpr.profile_id = ?
+      AND tpr.team_id = ?
+      AND t.deleted_at IS NULL")
+
+(defn get-team-permissions
+  [conn profile-id team-id]
+  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
+    (when (seq rows)
+      (assoc (ctt/derive-role-flags rows) :can-read true))))
+
+(def ^:private sql:project-permissions
+  "select tpr.is_owner,
+          tpr.is_admin,
+          tpr.can_edit
+     from team_profile_rel as tpr
+    inner join project as p on (p.team_id = tpr.team_id)
+    where p.id = ?
+      and tpr.profile_id = ?
+      and p.deleted_at is null
+      and exists (select 1
+                    from team as t
+                   where t.id = p.team_id
+                     and t.deleted_at is null)
+   union all
+   select ppr.is_owner,
+          ppr.is_admin,
+          ppr.can_edit
+     from project_profile_rel as ppr
+    inner join project as p on (p.id = ppr.project_id)
+    where ppr.project_id = ?
+      and ppr.profile_id = ?
+      and p.deleted_at is null
+      and exists (select 1
+                    from team as t
+                   where t.id = p.team_id
+                     and t.deleted_at is null)
+      and exists (select 1
+                    from team_profile_rel as tpr
+                   where tpr.team_id = p.team_id
+                     and tpr.profile_id = ppr.profile_id)")
+
+(defn get-project-permissions
+  [conn profile-id project-id]
+  (let [rows (db/exec! conn [sql:project-permissions
+                             project-id profile-id
+                             project-id profile-id])]
+    (when (seq rows)
+      (assoc (ctt/derive-role-flags rows) :can-read true))))
+
 (defn get-team-id-for-resource
   "Returns the team that owns the resource of a `[type id]` reference,
   where type is :team, :project, or :file, or nil when the id names none.
@@ -214,3 +270,101 @@
   ([cfg profile-id file-id share-id]
    (or (bfc/get-file-permissions cfg profile-id file-id share-id)
        (get-organization-owner-permissions cfg profile-id :file-id file-id))))
+
+(defn get-team-read-permissions
+  [cfg profile-id team-id]
+  (or (get-team-permissions cfg profile-id team-id)
+      (get-organization-owner-permissions cfg profile-id :team-id team-id)))
+
+(defn get-project-read-permissions
+  [cfg profile-id project-id]
+  (or (get-project-permissions cfg profile-id project-id)
+      (get-organization-owner-permissions cfg profile-id :project-id project-id)))
+
+(defn get-comment-permissions
+  "Returns the permissions of `profile-id` on `file-id`, through its
+  membership or the share link `share-id`, when they allow it to comment;
+  nil otherwise. A share link must allow commenting explicitly; a
+  membership may comment through read permissions."
+  [cfg profile-id file-id share-id]
+  (let [perms (get-file-read-permissions cfg profile-id file-id share-id)]
+    (when (if (= :share-link (:type perms))
+            (and (:is-logged perms) (= (:who-comment perms) "all"))
+            (or (:can-read perms)
+                (and (:is-logged perms) (= (:who-comment perms) "all"))))
+      perms)))
+
+(defn- get-resource-permissions
+  [cfg profile-id [type id] access share-id]
+  (case type
+    :team
+    (case access
+      :read   (get-team-read-permissions cfg profile-id id)
+      :edit   (get-team-permissions cfg profile-id id)
+      :delete (get-team-permissions cfg profile-id id)
+      (ex/raise :type :internal
+                :code :invalid-access-requirement
+                :hint (str "unsupported access requirement for a team: " (pr-str access))))
+
+    :project
+    (case access
+      :read   (get-project-read-permissions cfg profile-id id)
+      :edit   (get-project-permissions cfg profile-id id)
+      :delete (get-project-permissions cfg profile-id id)
+      (ex/raise :type :internal
+                :code :invalid-access-requirement
+                :hint (str "unsupported access requirement for a project: " (pr-str access))))
+
+    :file
+    (case access
+      :read    (get-file-read-permissions cfg profile-id id share-id)
+      :edit    (bfc/get-file-permissions cfg profile-id id)
+      :comment (get-comment-permissions cfg profile-id id share-id)
+      :delete  (bfc/get-file-permissions cfg profile-id id)
+      (ex/raise :type :internal
+                :code :invalid-access-requirement
+                :hint (str "unsupported access requirement for a file: " (pr-str access))))))
+
+(defn- access-allowed?
+  [type access permissions page-id]
+  (and (some? permissions)
+       (case access
+         :read    (:can-read permissions)
+         :edit    (:can-edit permissions)
+         :comment true
+         :delete  (case type
+                    :team              (and (:is-owner permissions)
+                                            (not (ctt/read-only-owner? permissions)))
+                    (:project :file)   (or (:can-edit permissions)
+                                           (:is-owner permissions))))
+       (or (nil? page-id)
+           (not= :share-link (:type permissions))
+           (contains? (or (:pages permissions) #{}) page-id))))
+
+(defn authorize
+  "Returns the resolved resource, owning team id, and permissions of
+  `profile-id` for `spec`, or raises the standard :not-found error when
+  the profile may not access it. `spec` is a map with `:resource` as
+  `[type id]` (:team, :project, or :file), `:access` as one of :read,
+  :edit, :comment, or :delete, and optional :share-id, :page-id, and
+  :include-deleted?. Share-link permissions enforce the page scope when
+  :page-id is given. Read-only owners may delete files and projects, not
+  teams. This is the shared authorization entry point for preparation and
+  profile-aware internal commands; raw primitives keep their
+  caller-authorized contract."
+  [cfg profile-id {:keys [resource access share-id page-id include-deleted?]}]
+  (when-not (contains? #{:read :edit :comment :delete} access)
+    (ex/raise :type :internal
+              :code :invalid-access-requirement
+              :hint (str "unsupported access requirement: " (pr-str access))))
+  (let [team-id (get-team-id-for-resource cfg resource :include-deleted? include-deleted?)
+        perms   (when team-id
+                  (get-resource-permissions cfg profile-id resource access share-id))]
+    (when-not (and team-id
+                   (access-allowed? (first resource) access perms page-id))
+      (ex/raise :type :not-found
+                :code :object-not-found
+                :hint "not found"))
+    {:resource    resource
+     :team-id     team-id
+     :permissions perms}))

@@ -89,9 +89,6 @@
 (def has-read-permissions?
   (perms/make-read-predicate-fn perms/get-file-read-permissions))
 
-(def has-comment-permissions?
-  (perms/make-comment-predicate-fn perms/get-file-read-permissions))
-
 (def has-delete-permissions?
   (perms/make-deletion-predicate-fn bfc/get-file-permissions))
 
@@ -114,12 +111,7 @@
   membership or the share link `share-id`, when they allow it to comment;
   nil otherwise."
   [cfg profile-id file-id share-id]
-  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)]
-    (when (if (= :share-link (:type perms))
-            (has-comment-permissions? perms)
-            (or (has-read-permissions? perms)
-                (has-comment-permissions? perms)))
-      perms)))
+  (perms/get-comment-permissions cfg profile-id file-id share-id))
 
 (defn check-comment-permissions!
   [cfg profile-id file-id share-id]
