@@ -375,7 +375,7 @@
     (doseq [id deletable-team-ids]
       (teams/delete-team cfg {:profile-id profile-id
                               :team-id id
-                              :allow-read-only-owner? true}))
+                              :allow-read-only-owner true}))
 
     ;; leave the teams-to-leave
     (doseq [{:keys [id reassign-to]} teams-to-leave]
@@ -387,7 +387,7 @@
         (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
         (teams/delete-team cfg {:profile-id profile-id
                                 :team-id default-team-id
-                                :allow-read-only-owner? true})))
+                                :allow-read-only-owner true})))
 
     ;; Detach retained owned teams from the organization in Nitrate.
     ;; Nitrate will rehome them to its fallback/default organization.

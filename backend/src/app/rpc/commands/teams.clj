@@ -1027,15 +1027,15 @@
 (defn delete-team
   "Mark a team for deletion. Authorizes `profile-id` with the team
   permissions read by `get-team`: a read-only owner cannot delete the
-  team unless the server-controlled `:allow-read-only-owner?` option is
+  team unless the server-controlled `:allow-read-only-owner` option is
   set, which `leave-organization` uses to remove an organization Viewer's
   empty Personal Projects team. The read-only owner guard runs before
   organization enrichment and keeps the :only-owner-can-delete-team error."
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id allow-read-only-owner?] :as params}]
+  [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id allow-read-only-owner] :as params}]
 
   (let [team  (get-team conn :profile-id profile-id :team-id team-id)
         perms (get team :permissions)]
-    (when (and (not allow-read-only-owner?)
+    (when (and (not allow-read-only-owner)
                (types.team/read-only-owner? perms))
       (ex/raise :type :validation
                 :code :only-owner-can-delete-team))

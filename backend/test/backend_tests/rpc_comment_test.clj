@@ -1063,6 +1063,34 @@
         (t/is (th/success? out))
         (t/is (= 0 (count (:result out))))))))
 
+(t/deftest mark-all-threads-as-read-rejects-a-thread-removed-after-preparation
+  (let [owner     (th/create-profile* 1 {:is-active true})
+        member    (th/create-profile* 2 {:is-active true})
+        team      (th/create-team* 1 {:profile-id (:id owner)})
+        project   (th/create-project* 1 {:team-id (:id team)
+                                         :profile-id (:id owner)})
+        file      (th/create-file* 1 {:profile-id (:id owner)
+                                      :project-id (:id project)})
+        page-id   (get-in file [:data :pages 0])
+        thread    (th/command! {::th/type :create-comment-thread
+                                ::rpc/profile-id (:id owner)
+                                :file-id (:id file)
+                                :page-id page-id
+                                :position (gpt/point 0)
+                                :content "hello"
+                                :frame-id uuid/zero})
+        thread-id (get-in thread [:result :id])
+        params    (with-meta {::rpc/profile-id (:id member)}
+                    {::rpc/context {:thread-ids [thread-id (uuid/random)]}})
+        out       (th/try-on!
+                   (comments/sm$mark-all-threads-as-read th/*system* params))]
+    (t/is (not (th/success? out)))
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (th/ex-of-code? (:error out) :object-not-found))
+    (t/is (nil? (th/db-get :comment-thread-status
+                           {:thread-id thread-id
+                            :profile-id (:id member)})))))
+
 (t/deftest internal-file-map-for-comments-omits-the-storage-object-id
   ;; The comments module builds its file map through `comments/get-file`; the
   ;; storage pointer is internal bookkeeping and must not travel in it. The

@@ -1024,6 +1024,18 @@
                               :team-id (get team-ids file-id)})
                            file-ids)})))))
 
+(defn- check-comment-threads-exist
+  "Raises the standard :not-found error when any of `thread-ids` does not
+  exist."
+  [conn thread-ids]
+  (let [rows  (db/exec! conn [sql:comment-threads-files
+                              (db/create-array conn "uuid" thread-ids)])
+        found (into #{} (map :id) rows)]
+    (when-not (= (count thread-ids) (count found))
+      (ex/raise :type :not-found
+                :code :object-not-found
+                :hint "not found"))))
+
 (defn- upsert-comment-thread-status-batch
   [conn profile-id thread-ids]
   (db/exec! conn [sql:upsert-comment-thread-status-batch
@@ -1046,5 +1058,6 @@
       (db/tx-run!
        cfg
        (fn [{:keys [::db/conn]}]
+         (check-comment-threads-exist conn thread-ids)
          (upsert-comment-thread-status-batch conn profile-id thread-ids)
          nil)))))

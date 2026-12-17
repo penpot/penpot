@@ -97,8 +97,8 @@
   minutes rather than on every request, so it is a rate-limited signal of
   exemption use, not a per-request audit trail. A failure to record is
   logged, does not block the request, and is retried on the next request.
-  `team-id` and `resources` are delays, forced only when the event is
-  recorded."
+  `team-id` and `resources` may be plain values or delays, forced only when
+  the event is recorded."
   [cfg request profile-id organization-id team-id method resources]
   (cache/get organization-sso-exception-access-cache [profile-id organization-id]
              (fn [_]
@@ -207,8 +207,9 @@
   its organization, and a team check by the policy of its team. The
   cached policy is decided again against the session of this request, and
   serves only when it lets the request through. Otherwise, and when none
-  is cached, the policy is read from Nitrate once the access check of the
-  reference lets the profile reach it."
+  is cached, the policy is read from Nitrate when the prepared check
+  applies. Prepared references are already reachable, so the gate runs no
+  access check; `applies` and `team-id` may be plain values or delays."
   [cfg request profile-id {:keys [organization-id team-id applies method resources]}]
   (when-let [ref (if (some? organization-id)
                    [:organization organization-id]

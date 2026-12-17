@@ -151,7 +151,7 @@
                        (nitrate/organization-access? access-cfg profile-id organization-id))]
           {:id organization-id
            :access access
-           :accessible? (access cfg)})))))
+           :accessible (access cfg)})))))
 
 (defn- merge-prepared-refs
   [cfg mdata profile-id params custom-refs]
@@ -192,7 +192,7 @@
                              vec)
         first-team      (some :team-id resource-refs)
         default-org     (when (and org-candidate
-                                   (:accessible? org-candidate)
+                                   (:accessible org-candidate)
                                    (not (contains? custom-org-ids (:id org-candidate))))
                           {:type    :organization
                            :id      (:id org-candidate)
@@ -216,7 +216,7 @@
                                 all-teams  (concat (map :team-id resource-refs)
                                                    (map :team-id gained-res))
                                 gained-org (when (and org-candidate
-                                                      (not (:accessible? org-candidate))
+                                                      (not (:accessible org-candidate))
                                                       (not (contains? custom-org-ids (:id org-candidate)))
                                                       ((:access org-candidate) access-cfg))
                                              {:type    :organization
