@@ -88,6 +88,12 @@
       white-space: nowrap;
     }
 
+    // Keeps the hash inline in the metadata text.
+    .history-entry-hash-tooltip {
+      display: inline-grid;
+      line-height: inherit;
+    }
+
     .history-entry-hash {
       font-family: monospace;
       letter-spacing: 0.03em;
