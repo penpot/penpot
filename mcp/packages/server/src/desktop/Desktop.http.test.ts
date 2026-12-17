@@ -3,9 +3,9 @@ import { once } from "node:events";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import WebSocket from "ws";
-import { PenpotMcpServer } from "./PenpotMcpServer";
+import { PenpotMcpServer } from "../PenpotMcpServer";
 import { DesktopApp } from "./DesktopApp";
-import { SessionDiscoveryError } from "./dispatch/TaskDispatcher";
+import { SessionDiscoveryError } from "../dispatch/TaskDispatcher";
 
 let previousEnv: NodeJS.ProcessEnv;
 let server: PenpotMcpServer | undefined;

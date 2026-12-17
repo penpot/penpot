@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DesktopApp } from "./DesktopApp";
-import { RequestGuard } from "./RequestGuard";
+import { RequestGuard } from "../RequestGuard";
 
 /** Replaces only the OS process boundary; exercises the real request and report lifecycle. */
 class DesktopHarness extends DesktopApp {

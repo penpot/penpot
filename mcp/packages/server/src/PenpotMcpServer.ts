@@ -29,7 +29,7 @@ import { ReplServer } from "./ReplServer";
 import { ApiDocs } from "./ApiDocs";
 import { McpAuthentication } from "./McpAuthentication";
 import { RequestGuard } from "./RequestGuard";
-import { DesktopApp } from "./DesktopApp";
+import { DesktopApp } from "./desktop/DesktopApp";
 import { DesktopStatusTool } from "./tools/DesktopStatusTool";
 import { DesktopOpenTabTool } from "./tools/DesktopOpenTabTool";
 

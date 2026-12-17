@@ -1,12 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { DesktopProcess, getElectronExecutable } from "./DesktopProcess";
 import { z } from "zod";
 import type { DesktopOpenResult, DesktopStatus } from "@penpot/mcp-common";
-import { DesktopOpenTabTool } from "./tools/DesktopOpenTabTool";
-import { createLogger } from "./logger";
+import { DesktopOpenTabTool } from "../tools/DesktopOpenTabTool";
+import { createLogger } from "../logger";
+import { SERVER_PACKAGE_ROOT } from "../paths";
 
 /** Validates the small report sent by the native process; no arbitrary app data is retained. */
 const statusSchema = z.object({
@@ -194,7 +194,7 @@ export class DesktopApp {
     async launch(port: number, openRequestId?: string): Promise<void> {
         this.launched = true;
         this.launchError = null;
-        const desktopRoot = fileURLToPath(new URL("../../desktop/", import.meta.url));
+        const desktopRoot = resolve(SERVER_PACKAGE_ROOT, "../desktop");
         const entry = resolve(desktopRoot, "dist/main.cjs");
         if (!existsSync(entry)) {
             throw new Error("Build the desktop prototype first: pnpm run build:desktop (from mcp/).");
