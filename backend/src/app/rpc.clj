@@ -232,8 +232,12 @@
           cf/telemetry-enabled?)
     (if-not (::audit/skip mdata)
       (fn [cfg params]
-        (let [result (f cfg params)]
-          (->> (audit/prepare-rpc-event cfg mdata params result)
+        (let [exemptions (atom [])
+              policies   (atom {})
+              result     (f cfg (vary-meta params assoc
+                                           ::audit/sso-exemptions exemptions
+                                           ::audit/sso-team-policies policies))]
+          (->> (audit/prepare-rpc-event cfg mdata params result @exemptions @policies)
                (audit/submit cfg))
           result))
       f)

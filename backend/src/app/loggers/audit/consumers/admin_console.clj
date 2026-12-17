@@ -26,6 +26,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.loggers.audit :as audit]
    [app.loggers.audit.consumers :as consumers]
    [app.metrics :as mtx]
    [app.nitrate :as nitrate]
@@ -75,6 +76,7 @@
     "delete-team-invitation"
     "delete-team-member"
     "leave-team"
+    "move-files"
     "move-project"
     "move-team-to-organization"
     "organization-sso-auth-failed"
@@ -258,6 +260,19 @@
                 (maybe-assoc-actor-profile profiles)))
           events)))
 
+(defn- trusted-sso-provenance?
+  [event]
+  (and (= "backend" (:source event))
+       (= "app" (get-in event [:context :initiator]))
+       (= "rpc-v1" (get-in event [:context :sso-audit-provenance]))))
+
+(defn- pending-sso-exemptions?
+  [event]
+  (let [exemptions (get-in event [:props :sso-exemptions])]
+    (and (trusted-sso-provenance? event)
+         (vector? exemptions)
+         (seq exemptions))))
+
 (defn- send-events
   "Ingest rows into the admin console. Returns {:processed :skipped}
   (filtered-out rows count as skipped); throws carrying the attempted
@@ -265,18 +280,42 @@
   DB/decode failure is ours, not the destination's, and must not count as
   a send failure."
   [cfg rows]
-  (let [events   (filterv #(and (contains? event-names (:name %))
+  (let [move-enabled (true? (cf/get :admin-console-move-audit-enabled))
+        events   (filterv #(and (contains? event-names (:name %))
                                 (= "backend" (:source %)))
                           rows)
         total    (count rows)
         skipped  (- total (count events))
         host     (::host cfg)]
+    (when (and (not move-enabled)
+               (some #(or (= "move-files" (:name %))
+                          (pending-sso-exemptions? %))
+                     events))
+      (ex/raise :type ::consumers/retry
+                :code :admin-console-move-audit-disabled
+                :hint "scoped audit delivery awaits opt-in"))
     (if (empty? events)
       {:processed 0 :skipped skipped}
       ;; Enrich first, outside the try: a local DB/decode failure is
       ;; ours, not the destination's, and must not count as
       ;; admin-console/failed.
-      (let [enriched (enrich-events cfg events)
+      ;; The receiver must filter exemptions to the recipient organization.
+      ;; Old rows can contain forged props, and management ingest accepts
+      ;; context, but its initiator is the authenticated shared-key identity.
+      (let [events   (mapv #(update % :props
+                                    (fn [props]
+                                      (let [context (:context %)
+                                            trusted (and (= "backend" (:source %))
+                                                         (= "app" (:initiator context)))
+                                            move    (and trusted
+                                                         (= "move-files" (:name %))
+                                                         (= "rpc-v1" (:move-audit-provenance context)))
+                                            sso     (and move-enabled (trusted-sso-provenance? %))]
+                                        (cond-> (audit/without-private-audit-props props)
+                                          (or move sso) (merge (select-keys props [:sso-exemptions]))
+                                          move (merge (select-keys props [:move-audit-scope]))))))
+                           events)
+            enriched (enrich-events cfg events)
             n        (count events)]
         (try
           (nitrate/call cfg :ingest-audit-log {:events enriched})

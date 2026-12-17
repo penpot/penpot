@@ -153,6 +153,20 @@
     :token
     :client-secret})
 
+(defn- without-audit-props
+  [props names]
+  (into {}
+        (remove (fn [[k _]]
+                  (and (or (keyword? k) (symbol? k) (string? k))
+                       (contains? names
+                                  (str/kebab (if (string? k) k (name k)))))))
+        props))
+
+(defn without-private-audit-props
+  "Remove all wire-name variants of the organization-scoped audit props."
+  [props]
+  (without-audit-props props #{"sso-exemptions" "move-audit-scope"}))
+
 (defn extract-utm-params
   "Extracts additional data from params and namespace them under
   `penpot` ns."
@@ -374,10 +388,13 @@
                       ;; The event travels as an opaque transit blob:
                       ;; transit preserves the instant/UUID/set types
                       ;; that plain JSON props cannot carry.
+                      ;; Exemptions and move scope can name other
+                      ;; organizations and must not reach a team's webhook.
                       ::jobs/params {:event-blob
                                      (t/encode-str
                                       (-> event
                                           (d/without-qualified)
+                                          (update :props without-private-audit-props)
                                           (dissoc :source)
                                           (dissoc :context)
                                           (dissoc :ip-addr)
@@ -575,8 +592,15 @@
       (cond-> props
         (some? team-id) (assoc :team-id team-id)))))
 
+(defn- get-move-audit-side
+  [team-id policies]
+  (let [organization-id (get policies team-id)]
+    {:team-id team-id
+     :organization-id organization-id
+     :status (if (some? organization-id) "known" "unknown")}))
+
 (defn prepare-rpc-event
-  [cfg mdata params result]
+  [cfg mdata params result & [exemptions policies]]
   (let [resultm      (meta result)
         request      (-> params meta ::http/request)
         ;; SECURITY: the event belongs to whoever made the request. The only
@@ -596,9 +620,21 @@
                              (str module "-" sname)
                              sname)))
 
+        trusted-props (or (::replace-props resultm) (::props resultm))
         props        (-> (or (::replace-props resultm)
                              (merge params (::props resultm)))
-                         (clean-props))
+                         (clean-props)
+                         (without-private-audit-props))
+        props        (if (= event-name "move-files")
+                       (merge (without-audit-props props #{"source-team-id" "dest-team-id"})
+                              (select-keys trusted-props [:source-team-id :dest-team-id]))
+                       props)
+        props        (cond-> props
+                       (seq exemptions) (assoc :sso-exemptions exemptions)
+                       (= event-name "move-files")
+                       (assoc :move-audit-scope
+                              {:source (get-move-audit-side (:source-team-id props) policies)
+                               :destination (get-move-audit-side (:dest-team-id props) policies)}))
 
         ;; Resolve the team locally when the event carries a project or file
         ;; id, so the consumers do not need to join production tables.
@@ -607,7 +643,14 @@
 
         context      (-> (::context resultm)
                          (merge (prepare-context-from-request request))
+                         (without-audit-props #{"sso-audit-provenance" "move-audit-provenance"})
                          (assoc :request-id (::rpc/request-id params))
+                         ;; Result metadata and this context are server-owned,
+                         ;; unlike the open RPC params copied into props.
+                         (cond-> (seq exemptions)
+                           (assoc :sso-audit-provenance "rpc-v1"))
+                         (cond-> (= event-name "move-files")
+                           (assoc :move-audit-provenance "rpc-v1"))
                          (d/without-nils))
 
         ip-addr      (inet/parse-request request)]

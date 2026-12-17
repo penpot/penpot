@@ -634,13 +634,7 @@
       (t/is (= ::handler-called (gate th/*system* params)))
       ;; Nitrate needs the profile to tell whether it is on the list.
       (t/is (= [profile-id] (map ::rpc/profile-id @lookups)))
-      (t/is (= [{:name "organization-sso-exception-access"
-                 :profile-id profile-id
-                 :props {:organization-id organization-id
-                         :method "team-and-organization"
-                         :resources [{:type :organization
-                                      :id organization-id}]}}]
-               (map #(select-keys % [:name :profile-id :props]) @events))))))
+      (t/is (empty? @events)))))
 
 (t/deftest sso-gate-checks-a-profile-again-after-it-leaves-the-exceptions-list
   (let [profile-id      (uuid/random)
@@ -690,6 +684,248 @@
   (with-meta {::rpc/profile-id profile-id
               :organization-id organization-id}
     {::http/request {}}))
+
+(defn- audited-prepared-gate
+  [handler mdata]
+  (binding [cf/flags (conj cf/flags :admin-console)
+            cf/audit-persist? true]
+    (#'rpc/wrap-audit nil (#'sso/wrap-nitrate-sso nil handler mdata) mdata)))
+
+(defn- prepared-audit-params
+  [profile-id refs]
+  (with-meta {::rpc/profile-id profile-id}
+    {::http/request {}
+     ::rpc/prepared true
+     ::rpc/sso-refs refs}))
+
+(t/deftest move-audit-scope-uses-the-policy-for-each-handler-team
+  (let [profile-id (uuid/random)
+        source     (uuid/random)
+        dest       (uuid/random)
+        source-org (uuid/random)
+        dest-org   (uuid/random)
+        refs       [{:type :team :id source :team-id source}
+                    {:type :team :id dest :team-id dest}]
+        events     (atom [])
+        calls      (atom 0)
+        gate       (audited-prepared-gate
+                    (fn [_ _]
+                      (with-meta {:ok true}
+                        {::audit/props {:source-team-id source :dest-team-id dest}}))
+                    {::sv/name "move-files"})
+        params     (assoc (prepared-audit-params profile-id refs)
+                          :move-audit-scope :forged)]
+    (with-redefs [nitrate/get-sso-policy (fn [_ _ team-id _]
+                                           (swap! calls inc)
+                                           {:active false
+                                            :organization-id (if (= team-id source) source-org dest-org)})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (gate {::rpc/module "main"} params)
+      ;; The second request uses the cached policies, even if Nitrate is down.
+      (with-redefs [nitrate/get-sso-policy (fn [& _] (throw (ex-info "unavailable" {})))]
+        (gate {::rpc/module "main"} params))
+      (t/is (= 2 @calls))
+      (t/is (= 2 (count @events)))
+      (t/is (every? #(= {:source {:team-id source :organization-id source-org :status "known"}
+                         :destination {:team-id dest :organization-id dest-org :status "known"}}
+                        (get-in % [:props :move-audit-scope]))
+                    @events)))))
+
+(t/deftest move-audit-scope-does-not-associate-a-changed-team-or-absent-config
+  (let [profile-id (uuid/random)
+        prepared   (uuid/random)
+        actual     (uuid/random)
+        dest       (uuid/random)
+        events     (atom [])
+        gate       (audited-prepared-gate
+                    (fn [_ _]
+                      (with-meta {:ok true}
+                        {::audit/props {:source-team-id actual :dest-team-id dest}}))
+                    {::sv/name "move-files"})
+        params     (prepared-audit-params profile-id
+                                          [{:type :team :id prepared :team-id prepared}
+                                           {:type :team :id dest :team-id dest}])]
+    (with-redefs [nitrate/get-sso-policy (fn [_ _ team-id _]
+                                           {:active false
+                                            :organization-id (when (= team-id prepared) (uuid/random))})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (gate {::rpc/module "main"} params)
+      (t/is (= {:source {:team-id actual :organization-id nil :status "unknown"}
+                :destination {:team-id dest :organization-id nil :status "unknown"}}
+               (get-in (first @events) [:props :move-audit-scope]))))))
+
+(t/deftest move-audit-scope-can-name-the-same-organization-on-both-sides
+  (let [profile-id (uuid/random)
+        source     (uuid/random)
+        dest       (uuid/random)
+        org        (uuid/random)
+        events     (atom [])
+        gate       (audited-prepared-gate
+                    (fn [_ _]
+                      (with-meta {:ok true}
+                        {::audit/props {:source-team-id source :dest-team-id dest}}))
+                    {::sv/name "move-files"})
+        params     (prepared-audit-params profile-id
+                                          [{:type :team :id source :team-id source}
+                                           {:type :team :id dest :team-id dest}])]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active false :organization-id org})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (gate {::rpc/module "main"} params)
+      (t/is (= {:source {:team-id source :organization-id org :status "known"}
+                :destination {:team-id dest :organization-id org :status "known"}}
+               (get-in (first @events) [:props :move-audit-scope]))))))
+
+(t/deftest move-audit-policy-outage-preserves-gate-failure
+  (let [profile-id (uuid/random)
+        team-id    (uuid/random)
+        events     (atom [])
+        gate       (audited-prepared-gate (fn [_ _] :unexpected) {::sv/name "move-files"})
+        params     (prepared-audit-params profile-id [{:type :team :id team-id :team-id team-id}])]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] (ex/raise :type :nitrate-unavailable))
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (t/is (= :nitrate-unavailable
+               (:type (ex-data (try (gate {::rpc/module "main"} params)
+                                    (catch Exception e e))))))
+      (t/is (empty? @events)))))
+
+(t/deftest operation-audit-includes-exemptions-from-initial-and-rechecked-references
+  (let [profile-id (uuid/random)
+        org-a      (uuid/random)
+        org-b      (uuid/random)
+        team-a     (uuid/random)
+        team-b     (uuid/random)
+        file-id    (uuid/random)
+        gained-id  (uuid/random)
+        refs       [{:type :team :id team-a :team-id team-a}
+                    {:type :file :id file-id :team-id team-b}]
+        params     (vary-meta (prepared-audit-params profile-id refs)
+                              assoc ::rpc/recheck
+                              (fn [_] [(first refs) (second refs)
+                                       {:type :file :id gained-id :team-id team-b}]))
+        events     (atom [])
+        gate       (audited-prepared-gate
+                    (fn [_ params]
+                      (t/is (nil? (::audit/sso-exemptions (meta params))))
+                      (with-meta {:ok true} {::audit/replace-props {:business true
+                                                                    :sso-exemptions :forged}}))
+                    {::sv/name "test-exemptions"})]
+    (with-redefs [nitrate/get-sso-policy (fn [_ _ team-id _]
+                                           {:active true :has-issuer true :exempt true
+                                            :organization-id (if (= team-id team-a) org-a org-b)})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (t/is (= {:ok true} (gate {::rpc/module "main"} params)))
+      (t/is (= 1 (count @events)))
+      (t/is (= {:business true
+                :sso-exemptions [{:organization-id org-a :team-id team-a
+                                  :resource {:type :team :id team-a}}
+                                 {:organization-id org-b :team-id team-b
+                                  :resource {:type :file :id file-id}}
+                                 {:organization-id org-b :team-id team-b
+                                  :resource {:type :file :id gained-id}}]}
+               (:props (first @events)))))))
+
+(t/deftest operation-audit-does-not-trust-exemption-params-or-share-request-state
+  (let [profile-id (uuid/random)
+        org-id     (uuid/random)
+        team-id    (uuid/random)
+        ref        {:type :team :id team-id :team-id team-id}
+        events     (atom [])
+        gate       (audited-prepared-gate (fn [_ _] {:ok true})
+                                          {::sv/name "test-isolation"})
+        params     (assoc (prepared-audit-params profile-id [ref]) :sso-exemptions :forged)
+        granted    (vary-meta params assoc ::http/request
+                              {::session/session {:profile-id profile-id
+                                                  :props {:sso {org-id (ct/in-future {:hours 1})}}}})]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active true :has-issuer true :exempt true
+                                                    :organization-id org-id})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (gate {::rpc/module "main"} params)
+      (gate {::rpc/module "main"} granted)
+      (t/is (= 2 (count @events)))
+      (t/is (= [{:organization-id org-id :team-id team-id
+                 :resource {:type :team :id team-id}}]
+               (get-in (first @events) [:props :sso-exemptions])))
+      (t/is (= "rpc-v1" (get-in (first @events) [:context :sso-audit-provenance])))
+      (t/is (nil? (get-in (second @events) [:context :sso-audit-provenance])))
+      (t/is (not (contains? (:props (second @events)) :sso-exemptions))))))
+
+(t/deftest operation-audit-does-not-emit-on-denial-or-handler-failure
+  (let [profile-id (uuid/random)
+        org-id     (uuid/random)
+        team-id    (uuid/random)
+        params     (prepared-audit-params profile-id [{:type :team :id team-id :team-id team-id}])
+        events     (atom [])
+        denied     (audited-prepared-gate (fn [_ _] :unexpected) {::sv/name "denied"})
+        failing    (audited-prepared-gate (fn [_ _] (throw (ex-info "failure" {})))
+                                          {::sv/name "failing"})]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active true :has-issuer true :exempt false
+                                                    :organization-id org-id})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (t/is (thrown? Exception (denied {::rpc/module "main"} params))))
+    (sso/invalidate-organization-sso-cache-for-profile org-id profile-id)
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active true :has-issuer true :exempt true
+                                                    :organization-id org-id})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (t/is (thrown? Exception (failing {::rpc/module "main"} params))))
+    (t/is (empty? @events))))
+
+(t/deftest operation-audit-respects-skip-and-disabled-audit
+  (let [profile-id (uuid/random)
+        org-id     (uuid/random)
+        team-id    (uuid/random)
+        params     (prepared-audit-params profile-id [{:type :team :id team-id :team-id team-id}])
+        events     (atom [])
+        handler    (fn [_ params]
+                     (t/is (nil? (::audit/sso-exemptions (meta params))))
+                     :ok)
+        skip       (audited-prepared-gate handler {::sv/name "skip" ::audit/skip true})
+        disabled   (binding [cf/flags (conj cf/flags :admin-console)
+                             cf/audit-persist? false
+                             cf/webhooks-enabled? false
+                             cf/telemetry-enabled? false]
+                     (#'rpc/wrap-audit nil
+                                       (#'sso/wrap-nitrate-sso nil handler {::sv/name "disabled"})
+                                       {::sv/name "disabled"}))]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active true :has-issuer true :exempt true
+                                                    :organization-id org-id})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (t/is (= :ok (skip {::rpc/module "main"} params)))
+      (t/is (= :ok (disabled {::rpc/module "main"} params)))
+      (t/is (empty? @events)))))
+
+(t/deftest concurrent-requests-keep-exemptions-isolated
+  (let [profile-id (uuid/random)
+        org-id     (uuid/random)
+        team-id    (uuid/random)
+        ref        {:type :team :id team-id :team-id team-id}
+        params     (prepared-audit-params profile-id [ref])
+        granted    (vary-meta params assoc ::http/request
+                              {::session/session {:profile-id profile-id
+                                                  :props {:sso {org-id (ct/in-future {:hours 1})}}}})
+        events     (atom [])
+        gate       (audited-prepared-gate (fn [_ _] {:ok true}) {::sv/name "concurrent"})]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active true :has-issuer true :exempt true
+                                                    :organization-id org-id})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (let [first-request  (future (gate {::rpc/module "main"} params))
+            second-request (future (gate {::rpc/module "main"} granted))]
+        @first-request
+        @second-request)
+      (t/is (= 2 (count @events)))
+      (t/is (= 1 (count (filter #(contains? (:props %) :sso-exemptions) @events)))))))
+
+(t/deftest inactive-sso-policy-does-not-add-an-exemption
+  (let [profile-id (uuid/random)
+        team-id    (uuid/random)
+        params     (prepared-audit-params profile-id [{:type :team :id team-id :team-id team-id}])
+        events     (atom [])
+        gate       (audited-prepared-gate (fn [_ _] :ok) {::sv/name "inactive"})]
+    (with-redefs [nitrate/get-sso-policy (fn [& _] {:active false :exempt true
+                                                    :organization-id (uuid/random)})
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (t/is (= :ok (gate {::rpc/module "main"} params)))
+      (t/is (= 1 (count @events)))
+      (t/is (not (contains? (:props (first @events)) :sso-exemptions))))))
 
 (t/deftest sso-gate-lets-an-exempt-profile-through-with-an-access-token
   (let [profile-id      (uuid/random)
@@ -746,7 +982,7 @@
       (t/is (= ::handler-called (gate th/*system* params)))
       (t/is (empty? @events)))))
 
-(t/deftest sso-gate-records-exception-access-once-per-organization
+(t/deftest sso-gate-does-not-emit-separate-exception-events
   (let [profile         (th/create-profile* 603 {:is-active true})
         profile-id      (:id profile)
         team            (th/create-team* 603 {:profile-id profile-id})
@@ -766,16 +1002,9 @@
                   audit/submit (fn [_cfg event] (swap! events conj event) nil)]
       (t/is (= ::handler-called (gate th/*system* (params-for-team (:default-team-id profile)))))
       (t/is (= ::handler-called (gate th/*system* (params-for-team (:id team)))))
-      (t/is (= [{:name "organization-sso-exception-access"
-                 :profile-id profile-id
-                 :props {:organization-id organization-id
-                         :team-id (:default-team-id profile)
-                         :method "team-and-organization"
-                         :resources [{:type :team
-                                      :id (:default-team-id profile)}]}}]
-               (map #(select-keys % [:name :profile-id :props]) @events))))))
+      (t/is (empty? @events)))))
 
-(t/deftest sso-gate-records-exception-access-with-method-and-check-resources
+(t/deftest sso-gate-does-not-emit-separate-events-for-multiple-resources
   (let [profile         (th/create-profile* 701 {:is-active true})
         profile-id      (:id profile)
         other-team      (th/create-team* 702 {:profile-id profile-id})
@@ -809,16 +1038,9 @@
                                     :exempt true}))
                   audit/submit (fn [_cfg event] (swap! events conj event) nil)]
       (t/is (= ::handler-called (gate th/*system* params)))
-      (t/is (= [{:name "organization-sso-exception-access"
-                 :profile-id profile-id
-                 :props {:organization-id organization-id
-                         :team-id (:default-team-id profile)
-                         :method "update-file"
-                         :resources [{:type :team
-                                      :id (:default-team-id profile)}]}}]
-               (map #(select-keys % [:name :profile-id :props]) @events))))))
+      (t/is (empty? @events)))))
 
-(t/deftest sso-gate-records-exception-access-per-organization-not-per-method
+(t/deftest sso-gate-does-not-emit-separate-events-for-multiple-organizations
   (let [profile         (th/create-profile* 703 {:is-active true})
         profile-id      (:id profile)
         first-team      (:default-team-id profile)
@@ -852,23 +1074,9 @@
       (t/is (= ::handler-called ((gate "method-a") th/*system* (params first-team))))
       (t/is (= ::handler-called ((gate "method-b") th/*system* (params (:id second-team)))))
       (t/is (= ::handler-called ((gate "method-b") th/*system* (params (:id third-team)))))
-      (t/is (= [{:name "organization-sso-exception-access"
-                 :profile-id profile-id
-                 :props {:organization-id first-org-id
-                         :team-id first-team
-                         :method "method-a"
-                         :resources [{:type :team
-                                      :id first-team}]}}
-                {:name "organization-sso-exception-access"
-                 :profile-id profile-id
-                 :props {:organization-id second-org-id
-                         :team-id (:id third-team)
-                         :method "method-b"
-                         :resources [{:type :team
-                                      :id (:id third-team)}]}}]
-               (map #(select-keys % [:name :profile-id :props]) @events))))))
+      (t/is (empty? @events)))))
 
-(t/deftest sso-gate-records-exception-access-again-after-profile-invalidation
+(t/deftest sso-gate-does-not-emit-separate-events-after-profile-invalidation
   (let [profile-id      (uuid/random)
         organization-id (uuid/random)
         events          (atom [])
@@ -884,15 +1092,12 @@
                   audit/submit (fn [_cfg event] (swap! events conj event) nil)]
       (t/is (= ::handler-called (gate th/*system* params)))
       (t/is (= ::handler-called (gate th/*system* params)))
-      (t/is (= 1 (count @events)))
+      (t/is (empty? @events))
       (sso/invalidate-organization-sso-cache-for-profile organization-id profile-id)
       (t/is (= ::handler-called (gate th/*system* params)))
-      (t/is (= 2 (count @events)))
-      (t/is (= ["organization-sso-exception-access"
-                "organization-sso-exception-access"]
-               (map :name @events))))))
+      (t/is (empty? @events)))))
 
-(t/deftest sso-gate-records-exception-access-again-after-audit-failure
+(t/deftest sso-gate-does-not-submit-an-independent-audit-event
   (let [profile-id      (uuid/random)
         organization-id (uuid/random)
         attempts        (atom 0)
@@ -914,14 +1119,8 @@
                                  nil)]
       (t/is (= ::handler-called (gate th/*system* params)))
       (t/is (= ::handler-called (gate th/*system* params)))
-      (t/is (= 2 @attempts))
-      (t/is (= [{:name "organization-sso-exception-access"
-                 :profile-id profile-id
-                 :props {:organization-id organization-id
-                         :method "team-and-organization"
-                         :resources [{:type :organization
-                                      :id organization-id}]}}]
-               (map #(select-keys % [:name :profile-id :props]) @events))))))
+      (t/is (zero? @attempts))
+      (t/is (empty? @events)))))
 
 (t/deftest sso-gate-denies-when-the-exceptions-lookup-fails
   (let [profile-id      (uuid/random)

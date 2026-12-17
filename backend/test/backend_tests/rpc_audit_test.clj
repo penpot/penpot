@@ -377,6 +377,27 @@
             (t/is (some? (:id task-event)))
             (t/is (= (:id row) (:id task-event)))))))))
 
+(t/deftest backend-process-event-keeps-exemptions-out-of-webhook-jobs
+  (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+    (th/with-audit-config #{:nexus :webhooks}
+      (let [prof       (th/create-profile* 1 {:is-active true})
+            exemptions [{:organization-id (uuid/next) :resource {:type :file :id (uuid/next)}}]
+            scope      {:source {:team-id (uuid/next) :organization-id (uuid/next) :status "known"}}
+            event      {:type "action" :name "delete-project"
+                        :profile-id (:id prof)
+                        :props {:team-id (:default-team-id prof) :sso-exemptions exemptions
+                                :move-audit-scope scope}
+                        :context {:version "2.0.0" :initiator "app"}
+                        :tracked-at (ct/now) :created-at (ct/now)
+                        :source "backend" :app.loggers.webhooks/event? true}]
+        (audit/submit* th/*system* event)
+        (let [row        (-> (th/db-exec! ["select * from audit_log"]) first decode-row)
+              params     (-> @submit-mock :call-args-list first second ::jobs/params)
+              task-event (transit/decode-str (:event-blob params))]
+          (t/is (= exemptions (get-in row [:props :sso-exemptions])))
+          (t/is (not (contains? (:props task-event) :sso-exemptions)))
+          (t/is (not (contains? (:props task-event) :move-audit-scope))))))))
+
 (t/deftest backend-process-event-telemetry-row-gets-own-id
   ;; When persistence and `:telemetry` are active, the shadow
   ;; telemetry row must not reuse the full row id (shared PK), while

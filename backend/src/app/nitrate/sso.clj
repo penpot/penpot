@@ -7,9 +7,7 @@
 (ns app.nitrate.sso
   "The organization SSO gate of the RPC methods."
   (:require
-   [app.common.data :as d]
    [app.common.exceptions :as ex]
-   [app.common.logging :as l]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.http :as-alias http]
@@ -18,7 +16,6 @@
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.util.cache :as cache]
-   [app.util.inet :as inet]
    [app.util.services :as-alias sv]))
 
 (defonce ^:private organization-sso-policy-cache
@@ -74,57 +71,14 @@
   [team-id]
   (invalidate-organization-sso-policies #(= (:team-id %) team-id)))
 
-(defonce ^:private organization-sso-exception-access-cache
-  (cache/create :expire "15m" :max-size 1024))
-
 (defn invalidate-organization-sso-cache-for-profile
   "Invalidates the organization-SSO policy cache entries of one profile in one
   organization, so its next request is checked against Nitrate again. Used
   when the profile leaves the organization's SSO exceptions list, or the
   organization itself."
   [organization-id profile-id]
-  (cache/invalidate organization-sso-exception-access-cache [profile-id organization-id])
   (invalidate-organization-sso-policies #(and (= (:organization-id %) organization-id)
                                               (= (:profile-id %) profile-id))))
-
-(defn- submit-sso-exception-access-event
-  "Records that a profile on the organization's SSO exceptions list reached
-  the organization's teams and files without an SSO session grant. Here
-  \"exception\" means a profile on the organization's SSO exceptions list
-  (an exemption from the SSO policy), not an application error. The event
-  names the RPC `method` and the distinct `resources` of the check that
-  triggered it. It is recorded once per profile and organization every 15
-  minutes rather than on every request, so it is a rate-limited signal of
-  exemption use, not a per-request audit trail. A failure to record is
-  logged, does not block the request, and is retried on the next request.
-  `team-id` and `resources` may be plain values or delays, forced only when
-  the event is recorded."
-  [cfg request profile-id organization-id team-id method resources]
-  (cache/get organization-sso-exception-access-cache [profile-id organization-id]
-             (fn [_]
-               (try
-                 (audit/submit cfg {:type "action"
-                                    ;; "Exception" is the profile's place on
-                                    ;; the SSO exceptions list (an exemption
-                                    ;; from the policy), not an error.
-                                    :name "organization-sso-exception-access"
-                                    :profile-id profile-id
-                                    :ip-addr (inet/parse-request request)
-                                    :props (d/without-nils
-                                            {:organization-id organization-id
-                                             :team-id         (force team-id)
-                                             :method          method
-                                             :resources       (mapv (fn [[type id]]
-                                                                      {:type type
-                                                                       :id   id})
-                                                                    (force resources))})
-                                    :context (audit/prepare-context-from-request request)})
-                 true
-                 (catch Throwable cause
-                   (l/error :hint "unable to record organization SSO exception access"
-                            :organization-id (str organization-id)
-                            :cause cause)
-                   nil)))))
 
 (defn- get-request-session
   "Returns the session that authenticated the request of `profile-id`, or
@@ -210,7 +164,7 @@
   is cached, the policy is read from Nitrate when the prepared check
   applies. Prepared references are already reachable, so the gate runs no
   access check; `applies` and `team-id` may be plain values or delays."
-  [cfg request profile-id {:keys [organization-id team-id applies method resources]}]
+  [cfg request profile-id {:keys [organization-id team-id applies]}]
   (when-let [ref (if (some? organization-id)
                    [:organization organization-id]
                    (some->> (force team-id) (vector :team)))]
@@ -227,17 +181,13 @@
                                                       (when (nil? organization-id) (force team-id))
                                                       profile-id))))]
       (when (some? result)
-        (when (:exception result)
-          (submit-sso-exception-access-event cfg request profile-id
-                                             (:organization-id result) team-id
-                                             method resources))
         (assoc result :team-id (force team-id))))))
 
 (defn- run-sso-check
   "Runs one SSO check of a request, and raises :nitrate-sso-required when
   it does not let the request through. Returns its result, or nil when
   the check does not apply."
-  [cfg request profile-id check]
+  [cfg request profile-id exemptions policies check]
   (let [result (check-organization-sso cfg request profile-id check)]
     (when (and (some? result)
                (not (:authorized result)))
@@ -246,6 +196,15 @@
                 :organization-id (:organization-id result)
                 :team-id (:team-id result)
                 :hint "organization SSO authentication required"))
+    (when (and exemptions (:exception result))
+      (doseq [[type id] (force (:resources check))]
+        (let [entry (cond-> {:organization-id (:organization-id result)
+                             :resource        {:type type :id id}}
+                      (and (nil? (:organization-id check)) (:team-id result))
+                      (assoc :team-id (:team-id result)))]
+          (swap! exemptions #(if (some #{entry} %) % (conj % entry))))))
+    (when (and policies result (nil? (:organization-id check)) (:team-id result))
+      (swap! policies assoc (:team-id result) (:organization-id result)))
     result))
 
 (defn- get-prepared-checks
@@ -301,15 +260,17 @@
       (ex/raise :type :internal
                 :code :missing-prepared-request
                 :hint "active prepared SSO path is missing its prepared references"))
-    (let [gate-cfg (if-let [deadline (::nitrate/deadline meta-data)]
-                     (assoc cfg ::nitrate/deadline deadline)
-                     (nitrate/with-request-budget cfg))
-          checks   (get-prepared-checks method refs)]
-      (run! (partial run-sso-check gate-cfg request profile-id) checks)
+    (let [gate-cfg    (if-let [deadline (::nitrate/deadline meta-data)]
+                        (assoc cfg ::nitrate/deadline deadline)
+                        (nitrate/with-request-budget cfg))
+          checks      (get-prepared-checks method refs)
+          exemptions  (::audit/sso-exemptions meta-data)
+          policies    (::audit/sso-team-policies meta-data)]
+      (run! (partial run-sso-check gate-cfg request profile-id exemptions policies) checks)
       (when-let [recheck (::rpc/recheck meta-data)]
         (let [gained (recheck gate-cfg)]
           (when (seq gained)
-            (run! (partial run-sso-check gate-cfg request profile-id)
+            (run! (partial run-sso-check gate-cfg request profile-id exemptions policies)
                   (get-prepared-checks method gained))))))))
 
 (defn wrap-nitrate-sso
@@ -388,6 +349,7 @@
           (do
             (run-prepared-sso cfg (-> (meta params) (get ::http/request))
                               profile-id method params)
-            (f cfg params))
-          (f cfg params))))
-    f))
+            (f cfg (vary-meta params dissoc ::audit/sso-exemptions ::audit/sso-team-policies)))
+          (f cfg (vary-meta params dissoc ::audit/sso-exemptions ::audit/sso-team-policies)))))
+    (fn [cfg params]
+      (f cfg (vary-meta params dissoc ::audit/sso-exemptions ::audit/sso-team-policies)))))

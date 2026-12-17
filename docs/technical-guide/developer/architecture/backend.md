@@ -175,7 +175,23 @@ The gate keeps two things apart:
 
 A cached policy can only let a request through: when it refuses one, the gate reads it again before it refuses. A team that joins or leaves an organization, a change of the organization's SSO, and a profile that leaves the exceptions list or the organization drop the cached policies on the instance that gets the notice. A change of an organization's SSO also drops the teams that Nitrate reported in no organization with SSO, since its first SSO configuration can make them teams of that organization. A read that overlaps one of those changes, and whose policy the change affects, is read again before it is cached or used, and the request fails when changes affect three reads of it in a row; a change that affects other policies leaves it alone. The read of a team in no organization with SSO that only the change of another organization overlaps is served once, uncached, because it was correct when the request began; the next request reads it again. Other instances keep their entries until they expire.
 
-When only the organization's SSO exceptions list lets a profile through, the gate records an <code class="language-text">organization-sso-exception-access</code> action event, at most once per profile and organization every 15 minutes, with the RPC method and the distinct resource references of the check that triggered it. "Exception" here means exemption from the SSO policy, not an error; the event is a rate-limited signal of exemption use, not a per-request audit trail.
+When the organization's SSO exceptions list lets a profile through, the successful RPC operation's audit event includes <code class="language-text">:sso-exemptions</code> with the affected organizations and references. An exemption is not an application error. Failed or audit-skipped RPCs do not emit this operation event, so it is not a complete access trail. Webhooks and telemetry do not receive the exemption data. The historical <code class="language-text">organization-sso-exception-access</code> event remains eligible for Admin Console replay but is no longer produced.
+
+For <code class="language-text">move-files</code>, the single Penpot audit event carries source and destination team scope and the organization identities available from the SSO policies used by the gate, including cached policies. An unknown identity is not guessed from a later team membership. Admin Console projects one entry per known organization, or one entry when both sides share an organization; each entry receives only its own permitted data. This is the access-check snapshot, not an atomic record of organization ownership at mutation time: cached policies can retain an earlier organization on another instance until expiry.
+
+The Admin Console consumer forwards <code class="language-text">move-files</code> and trusted RPC events with SSO exemptions only when <code class="language-text">PENPOT_ADMIN_CONSOLE_MOVE_AUDIT_ENABLED</code> is true. It defaults to off: either kind of pending event holds the consumer cursor before its chunk and delays later events until delivery is enabled. Admin Console omits ordinary events carrying trusted SSO exemptions when their recipient scope cannot be established; the full Penpot audit row still contains the event. Before enabling producers, stop or upgrade every old consumer that shares the cursor; old consumers can skip move events or forward unfiltered exemptions. Deploy the compatible Nitrate receiver to every receiving instance before enabling delivery.
+
+Before rolling back any compatible consumer or receiver, stop all producers that can emit backend audit events, including every RPC entry point, and wait for in-flight operations and their audit submissions to finish. Keep all compatible Admin Console receivers and consumers running with delivery enabled until consumer 2 has advanced past every remaining backend row. Check <code class="language-text">audit_log_consumer_cursor</code> and <code class="language-text">audit_log</code> using their <code class="language-text">(xid, seq)</code> ordering, and confirm there are no failed or in-flight deliveries. Disabling delivery before draining holds the cursor instead. If the deployment cannot establish quiescence and drain, do not roll back. The query must target the correct instance and must not alter the cursor:
+
+```sql
+SELECT count(*)
+  FROM audit_log AS a
+  JOIN audit_log_consumer_cursor AS c ON c.consumer = 2
+ WHERE a.source = 'backend'
+   AND (a.xid, a.seq) > (c.xid, c.seq);
+```
+
+A zero count is meaningful only after producers and in-flight requests are quiescent, the cursor exists, and successful delivery has been confirmed. An absent cursor must not be interpreted as a drained queue.
 
 #### When the policy lookup fails
 
