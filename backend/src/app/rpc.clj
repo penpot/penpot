@@ -37,7 +37,9 @@
    [app.rpc.retry :as retry]
    [app.rpc.rlimit :as rlimit]
    [app.setup :as-alias setup]
+   [app.setup.buffer-pool :as buffers]
    [app.storage :as-alias sto]
+   [app.util.blob :as blob]
    [app.util.cache :as cache]
    [app.util.inet :as inet]
    [app.util.services :as sv]
@@ -490,9 +492,12 @@
 (defn- process-method
   [cfg wrap-fn [f mdata]]
   (l/trc :hint "add method" :module (::module cfg) :type (::type cfg) :name (::sv/name mdata))
-  (let [f (wrap-fn cfg f mdata)
-        k (keyword (::sv/name mdata))]
-    [k [mdata (partial f cfg)]]))
+  (let [handler  (partial (wrap-fn cfg f mdata) cfg)
+        borrower (buffers/get-borrower (::buffers/pool cfg) (mtx/instance cfg))
+        method   (fn [params]
+                   (binding [blob/*decompression-buffer-pool* borrower]
+                     (handler params)))]
+    [(keyword (::sv/name mdata)) [mdata method]]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; API METHODS

@@ -1122,6 +1122,30 @@ PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES: 500000
 
 Raise a limit only as far as your server's memory allows: the import reads each design data entry into memory. These limits apply to the current `.penpot` format. Files in the deprecated v1 format keep a fixed 100 MiB limit per media object.
 
+### Blob decompression and page encoding
+
+The backend can reuse temporary decompression buffers for v4 blobs read by RPC methods and the `:export-binfile` job. This pool is disabled unless `PENPOT_BLOB_BUFFER_POOL` is set. One variable carries the whole configuration:
+
+```
+PENPOT_BLOB_BUFFER_POOL=native:1MiB:9,4MiB:4,16MiB:4,48MiB:5,112MiB:3,240MiB:2
+```
+
+The value has the form `<backend>:<capacity>:<slots>,...`:
+
+| Part | Description |
+|------|-------------|
+| `<backend>` | `heap` for JVM byte arrays or `native` for memory segments outside the JVM heap. |
+| `<capacity>` | Slot capacity in bytes, or with a `KiB`, `MiB` or `GiB` suffix. Units are case-insensitive. |
+| `<slots>` | Positive number of buffers reserved at that capacity. |
+
+The budget is the sum of `capacity × slots` and needs no separate variable; the example reserves 1,145 MiB per process. Prefix the value with `@` followed by a path, for example `@/etc/penpot/blob-pool.conf`, to read the same specification from a UTF-8 text file of at most 4 KiB. Leading and trailing whitespace in that file is ignored.
+
+Each backend process reserves the configured slots at startup and keeps them until shutdown. This budget does not include other memory or temporary buffers. If all suitable slots are in use or the blob is larger than every slot, the read uses a temporary heap buffer without waiting for a slot. Both paths reject v4 blobs whose actual decompressed length differs from the stored length.
+
+`penpot_blob_v4_scratch_bytes` measures requested uncompressed output bytes per v4 buffer decision in RPC and `:export-binfile`, even with the pool off. Use `_count` to compare attempts and `_sum` to compare requested bytes by `route`: `pool` borrows a slot and has `reason="none"`; `temporary` allocates on demand and has `reason="disabled"`, `"size"`, `"contention"` or `"closing"`. The bytes do not measure live memory or total heap savings. Separately, `penpot_blob_buffer_pool_hits_total{capacity="..."}` counts loans by actual slot capacity in bytes, not by blob size.
+
+The general Fressian writer stores `ObjectsMap` values as UTF-8 Transit bytes under the tag `penpot/objects-map/v3`. This applies to both full files and fragments, with or without page streaming or the decompression pool. The frontend still receives `penpot/objects-map/v2` in Transit. The change does not migrate existing files or make older binaries able to read the new tag.
+
 ## Frontend
 
 In comparison with backend, frontend only has a small number of runtime configuration

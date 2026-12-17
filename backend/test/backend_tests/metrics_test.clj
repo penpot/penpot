@@ -10,6 +10,8 @@
    [app.main :as main]
    [app.metrics :as mtx]
    [app.metrics.definition :as-alias mdef]
+   [app.setup.buffer-pool :as buffers]
+   [app.util.blob :as blob]
    [clojure.test :as t]
    [integrant.core :as ig]
    [promesa.exec :as px])
@@ -96,6 +98,67 @@
         instance  (reify mtx/IMetrics
                     (get-collector [_ _] collector))]
     (t/is (true? (mtx/run! instance :id :x :inc 1 :labels ["ok"])))))
+
+(defn- scratch-sample
+  [^CollectorRegistry registry suffix route reason]
+  (.getSampleValue registry (str "penpot_blob_v4_scratch_bytes_" suffix)
+                   (into-array String ["route" "reason"])
+                   (into-array String [route reason])))
+
+(t/deftest blob-scratch-metrics-count-attempts-and-bytes-by-route
+  (let [metrics  (ig/init-key ::mtx/metrics {:default main/default-metrics})
+        registry ^CollectorRegistry (mtx/get-registry metrics)
+        pool     (buffers/create {:backend :heap
+                                  :classes [{:capacity 32 :slots 1}]
+                                  :max-bytes 32})
+        borrow   (buffers/get-borrower pool metrics)
+        sample   (fn [metric label value]
+                   (.getSampleValue registry metric
+                                    (into-array String [label])
+                                    (into-array String [(str value)])))
+        hits     #(sample "penpot_blob_buffer_pool_hits_total" "capacity" %)
+        scratch  #(scratch-sample registry %1 %2 %3)]
+    (try
+      (t/is (identical? blob/buffer-miss (borrow 64 identity)))
+      (t/is (= :decoded (borrow 16 (fn [_]
+                                     (t/is (identical? blob/buffer-miss (borrow 16 identity)))
+                                     :decoded))))
+      (t/testing "a 16-byte read that uses the 32-byte slot is counted at its capacity"
+        (t/is (= 1.0 (hits 32)))
+        (t/is (nil? (hits 16))))
+      (t/testing "the histogram counts attempts and sums requested bytes, not slot capacity"
+        (t/is (= 1.0 (scratch "count" "pool" "none")))
+        (t/is (= 16.0 (scratch "sum" "pool" "none")))
+        (t/is (= 1.0 (scratch "count" "temporary" "size")))
+        (t/is (= 64.0 (scratch "sum" "temporary" "size")))
+        (t/is (= 1.0 (scratch "count" "temporary" "contention")))
+        (t/is (= 16.0 (scratch "sum" "temporary" "contention")))
+        (t/is (nil? (scratch "count" "temporary" "disabled"))))
+      (finally
+        (ig/halt-key! ::buffers/pool pool)))))
+
+(t/deftest blob-pool-metrics-count-closing-as-a-lifecycle-miss
+  (let [metrics  (ig/init-key ::mtx/metrics {:default main/default-metrics})
+        registry ^CollectorRegistry (mtx/get-registry metrics)
+        pool     (buffers/create {:backend :heap
+                                  :classes [{:capacity 32 :slots 1}]
+                                  :max-bytes 32})
+        borrow   (buffers/get-borrower pool metrics)]
+    (ig/halt-key! ::buffers/pool pool)
+    (t/is (identical? blob/buffer-miss (borrow 16 identity)))
+    (t/is (= 1.0 (scratch-sample registry "count" "temporary" "closing")))))
+
+(t/deftest blob-scratch-metrics-observe-v4-decodes-without-a-pool
+  (let [metrics (ig/init-key ::mtx/metrics {:default main/default-metrics})
+        registry (mtx/get-registry metrics)
+        value    {:content "file data"}
+        v4       (blob/encode value {:version 4})
+        v5       (blob/encode value {:version 5})]
+    (binding [blob/*decompression-buffer-pool* (buffers/get-borrower nil metrics)]
+      (t/is (= value (blob/decode v4)))
+      (t/is (= value (blob/decode v5))))
+    (t/is (= 1.0 (scratch-sample registry "count" "temporary" "disabled")))
+    (t/is (nil? (scratch-sample registry "count" "pool" "none")))))
 
 (t/deftest instance-resolves-the-metrics-from-a-cfg
   ;; the resolver is a map read and nothing more: it hands back the very

@@ -102,6 +102,7 @@
     :incremental-file-validation
     ;; Stream modified v4 page fragments on update-file-v2 saves.
     :file-page-encoding-v4
+    ;; Use UTF-8 Transit bytes in eligible streamed page fragments.
     ;; Disabled by default; never enable it in production. Lets a save
     ;; carry a marker that makes the backend fail it with a chosen error
     ;; (frontend `debug.failNextSave`).

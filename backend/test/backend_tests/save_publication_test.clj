@@ -19,6 +19,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.save.attempt :as attempt]
    [app.features.save.evidence :as evidence]
    [app.features.save.identity :as sid]
    [app.main :as main]
@@ -163,6 +164,45 @@
       (t/is (double? (get-in (reload-file params) [:data :pages-index page :objects rect :opacity]))))
     (t/is (= 1 (:base @*probe*)))
     (t/is (nil? (:write @*probe*)))))
+
+(t/deftest utf8-page-publishes-from-the-stored-representation
+  (let [params (request)]
+    (t/is (= 2 (:saved-revn (save params))))
+    (check-cold-proof params)))
+
+(t/deftest the-canonical-writer-does-not-enable-incremental-validation
+  (let [params (request)
+        _      (t/is (= 2 (:saved-revn (save params))))
+        _      (t/is (some? (lookup params)))
+        next   (assoc params :revn 2 :commits [(th/editor-commit [(change :name "Next")] 2)])
+        checks (atom [])
+        wrap   (fn [k f] (fn [& args] (swap! checks conj k) (apply f args)))]
+    (with-redefs [val/validate-file-affected! (wrap :referential val/validate-file-affected!)
+                  val/validate-file-schema-affected! (wrap :schema val/validate-file-schema-affected!)]
+      (t/is (= 3 (:saved-revn (save next :incremental-file-validation)))))
+    (t/is (= [:referential :schema] @checks))))
+
+(t/deftest a-different-utf8-fragment-cannot-certify-the-live-validated-value
+  (let [params (request)
+        encode blob/encode]
+    (binding [cf/flags (conj cf/flags :file-page-encoding-v4)]
+      (with-redefs [blob/encode (fn
+                                  ([data] (encode data nil))
+                                  ([data opts]
+                                   (let [data (cond-> data
+                                                (:stream opts) (assoc-in [:objects rect :name] "Different on disk"))]
+                                     (encode data opts))))]
+        (t/is (= 2 (:saved-revn (save params))))))
+    (t/is (nil? (:write @*probe*)))
+    (fdata/with-pointers th/*system*
+      (t/is (= "Different on disk" (get-in (reload-file params) [:data :pages-index page :objects rect :name]))))))
+
+(t/deftest an-utf8-fragment-outside-the-proof-budget-still-saves
+  (let [params (request)]
+    (with-redefs-fn {#'attempt/page-proof-limit 1}
+      #(t/is (= 2 (:saved-revn (save params)))))
+    (t/is (nil? (:write @*probe*)))
+    (t/is (nil? (lookup params)))))
 
 (t/deftest stored-features-cannot-mask-a-different-effective-context
   (let [params (request)

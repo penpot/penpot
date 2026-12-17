@@ -17,8 +17,10 @@
    [app.jobs.storage :as js]
    [app.metrics :as mtx]
    [app.rpc.commands.files :as files]
+   [app.setup.buffer-pool :as buffers]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.util.blob :as blob]
    [datoteka.fs :as fs]
    [integrant.core :as ig]))
 
@@ -98,11 +100,13 @@
 
 (defmethod ig/init-key ::job-def
   [_ cfg]
-  {::jobs/name          :export-binfile
-   ::jobs/family        :export
-   ::jobs/resource-role :output
-   ::jobs/schema        schema:params
-   ::jobs/handler       (fn [context params]
-                          (execute-export cfg context params))
-   ::jobs/decoder       (sm/decoder schema:params sm/json-transformer)
-   ::jobs/validator     (sm/validator schema:params)})
+  (let [borrower (buffers/get-borrower (::buffers/pool cfg) (mtx/instance cfg))]
+    {::jobs/name          :export-binfile
+     ::jobs/family        :export
+     ::jobs/resource-role :output
+     ::jobs/schema        schema:params
+     ::jobs/handler       (fn [context params]
+                            (binding [blob/*decompression-buffer-pool* borrower]
+                              (execute-export cfg context params)))
+     ::jobs/decoder       (sm/decoder schema:params sm/json-transformer)
+     ::jobs/validator     (sm/validator schema:params)}))

@@ -43,6 +43,7 @@
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.setup :as-alias setup]
+   [app.setup.buffer-pool :as-alias buffers]
    [app.srepl :as-alias srepl]
    [app.storage :as-alias sto]
    [app.storage.fs :as-alias sto.fs]
@@ -82,6 +83,20 @@
    {::mdef/name "penpot_rpc_update_file_page_encoding_v4_milliseconds"
     ::mdef/help "Time per streamed v4 page encoding attempt in update-file-v2, including failures and rolled-back saves. Excludes storage and SQL."
     ::mdef/buckets mtx/default-request-histogram-buckets
+    ::mdef/type :histogram}
+
+   :blob-buffer-pool-hits
+   {::mdef/name "penpot_blob_buffer_pool_hits_total"
+    ::mdef/help "V4 decodes that reused a pool slot, by slot capacity in bytes."
+    ::mdef/labels ["capacity"]
+    ::mdef/type :counter}
+
+   :blob-v4-scratch-bytes
+   {::mdef/name "penpot_blob_v4_scratch_bytes"
+    ::mdef/help "Requested uncompressed output bytes per V4 decode attempt, by scratch buffer route and reason."
+    ::mdef/labels ["route" "reason"]
+    ::mdef/buckets [1048576 4194304 16777216 50331648 117440512
+                    251658240 536870912 1073741824]
     ::mdef/type :histogram}
 
    :update-file-validation-timing
@@ -441,8 +456,15 @@
     ::mdef/type :histogram
     ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000 300000]}})
 
+(defn- get-buffer-pool-config
+  []
+  (cf/read-buffer-pool (cf/get :blob-buffer-pool)))
+
 (def system-config
-  {::db/pool
+  {::buffers/pool
+   (get-buffer-pool-config)
+
+   ::db/pool
    {::db/uri        (cf/get :database-uri)
     ::db/username   (cf/get :database-username)
     ::db/password   (cf/get :database-password)
@@ -631,6 +653,7 @@
 
    :app.rpc/methods
    {::http.client/client (ig/ref ::http.client/client)
+    ::buffers/pool       (ig/ref ::buffers/pool)
     ::jobs/defs           (ig/ref ::jobs/defs)
     ::db/pool            (ig/ref ::db/pool)
     ::rds/pool           (ig/ref ::rds/pool)
@@ -665,6 +688,7 @@
 
    :app.rpc/management-methods
    {::http.client/client (ig/ref ::http.client/client)
+    ::buffers/pool       (ig/ref ::buffers/pool)
     ::jobs/defs          (ig/ref ::jobs/defs)
     ::db/pool            (ig/ref ::db/pool)
     ::rds/pool           (ig/ref ::rds/pool)
@@ -756,6 +780,7 @@
 
    :app.tasks.export-binfile/job-def
    {::db/pool      (ig/ref ::db/pool)
+    ::buffers/pool (ig/ref ::buffers/pool)
     ::sto/storage  (ig/ref ::sto/storage)
     ::mtx/metrics  (ig/ref ::mtx/metrics)
     ;; the job belongs to a profile, so its events are published
@@ -995,6 +1020,21 @@
     ::mtx/metrics        (ig/ref ::mtx/metrics)}})
 
 
+(defn- build-system-with-buffer-cleanup
+  [build previous]
+  (try
+    (build)
+    (catch clojure.lang.ExceptionInfo cause
+      ;; Integrant exposes the partial build in the exception. A failed REPL
+      ;; start or resume keeps the old root instead of installing that build.
+      (when-let [pool (some-> cause ex-data :system ::buffers/pool)]
+        (when-not (identical? pool (::buffers/pool previous))
+          (try
+            (ig/halt-key! ::buffers/pool pool)
+            (catch Throwable cleanup
+              (.addSuppressed cause cleanup)))))
+      (throw cause))))
+
 (defn start
   []
   (cf/validate!)
@@ -1002,11 +1042,13 @@
   (alter-var-root #'app.system/system
                   (fn [sys]
                     (some-> sys not-empty ig/halt!)
-                    (-> system-config
-                        (cond-> (contains? cf/flags :backend-worker)
-                          (merge worker-config))
-                        (ig/expand)
-                        (ig/init))))
+                    (build-system-with-buffer-cleanup
+                     #(-> system-config
+                          (cond-> (contains? cf/flags :backend-worker)
+                            (merge worker-config))
+                          (ig/expand)
+                          (ig/init))
+                     sys)))
 
   (l/inf :hint "welcome to penpot"
          :flags (str/join "," (map name cf/flags))
@@ -1024,9 +1066,11 @@
                                      (cond-> (contains? cf/flags :backend-worker)
                                        (merge worker-config))
                                      (ig/expand))]
-                      (if-let [sys (not-empty sys)]
-                        (ig/resume config sys)
-                        (ig/init config)))))
+                      (build-system-with-buffer-cleanup
+                       #(if-let [sys (not-empty sys)]
+                          (ig/resume config sys)
+                          (ig/init config))
+                       sys))))
   :resume)
 
 (defn start-custom
@@ -1035,9 +1079,9 @@
   (alter-var-root #'app.system/system
                   (fn [sys]
                     (some-> sys not-empty ig/halt!)
-                    (-> config
-                        (ig/expand)
-                        (ig/init)))))
+                    (build-system-with-buffer-cleanup
+                     #(-> config ig/expand ig/init)
+                     sys))))
 
 (defn stop
   []

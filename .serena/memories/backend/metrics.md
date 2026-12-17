@@ -12,6 +12,10 @@
 - For a returned `:rejected` suffix, emit `refused_total` and `rejected_commits_total` only after the save transaction commits. An accepted prefix with no redo is still `partial`; rejecting all commit groups is `refused`. A throw from the save body counts only `refused`, not rejected commits. This includes a failed write of inherited team features after admission (`pre-changes`, `infrastructure` for a database error), not the feature compatibility check. Permission, feature, revision and RPC parameter checks are outside the refusal counter, as are SQL commit and later audit or response failures. The counters cannot tell whether a client timeout rolled the save back.
 - Capture the first hard validation stage before repair or bisection can overwrite the timings. `soft_failure_total` excludes bisection attempts; use the referential validator's closed code set or a declared schema key, never Malli's instance path or the document key it appends to the schema path for `:malli.core/extra-key`.
 
+## Blob decode metrics
+
+- `penpot_blob_v4_scratch_bytes` observes the requested uncompressed output size once per v4 buffer decision in RPC and `:export-binfile`, including when the pool is off. Its label pairs are `pool/none` and `temporary/{disabled,size,contention,closing}` (`route/reason`). `_count` counts buffer decisions and `_sum` sums requested bytes, not live memory or successful decodes. `penpot_blob_buffer_pool_hits_total` separately counts loans by actual slot `capacity` in bytes, not by requested size. Neither collector labels by file or exact blob size. Labeled collectors export no sample until a label is observed.
+
 ## HTTP and process sampling
 
 - A component owns its `app.metrics/create-sampler` scheduler and stops it on halt. A failed sample must not cancel future samples. Start at `app.http/sample-http-metrics`; listener stats depend on Yetti's `:server/statistics` option.

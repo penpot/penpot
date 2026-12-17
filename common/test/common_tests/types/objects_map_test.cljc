@@ -19,7 +19,8 @@
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [clojure.datafy :refer [datafy]]
-   [clojure.test :as t]))
+   [clojure.test :as t]
+   [cuerdas.core :as str]))
 
 (t/deftest basic-operations
   (t/testing "assoc"
@@ -132,8 +133,58 @@
             (omap/objects-map? (:objects res)))))
    {:num 100}))
 
+(t/deftest transit-objects-map-v2-wire-keeps-string-entries
+  (let [id      uuid/zero
+        value   {:name "雪 🎨"}
+        encoded (transit/encode-str (omap/wrap {id value}))
+        decoded (transit/decode-str encoded)]
+    (t/is (str/includes? encoded "penpot/objects-map/v2"))
+    (t/is (omap/objects-map? decoded))
+    (t/is (empty? (:cache (datafy decoded))))
+    (t/is (string? (get (omap/get-data decoded) id)))
+    (t/is (= value (get decoded id)))))
+
 #?(:clj
    (do
+     (t/deftest from-data-owns-bytes
+       (let [raw     (transit/encode {:name "雪 🎨"})
+             objects (omap/from-data {uuid/zero raw})
+             clone   (omap/create objects)]
+         (aset-byte raw 0 (byte 0))
+         (t/is (string? (get-in (datafy objects) [:data uuid/zero])))
+         (t/is (empty? (:cache (datafy objects))))
+         (t/is (= {uuid/zero (transit/encode-str {:name "雪 🎨"})} (omap/get-data objects)))
+         (t/is (= {:name "雪 🎨"} (get clone uuid/zero)))
+         (t/is (= clone objects))
+         (t/is (= (hash clone) (hash objects)))))
+
+     (t/deftest create-preserves-byte-entries-in-a-cold-copy
+       (let [id     (uuid/custom 1)
+             source (-> (omap/from-data {uuid/zero (transit/encode :stored)})
+                        (assoc id :pending))
+             copy   (omap/create source)]
+         (t/is (empty? (omap/get-cache copy)))
+         (t/is (:modified (datafy source)))
+         (with-redefs [transit/decode-str (fn [& _] (throw (ex-info "Unexpected string decode" {})))]
+           (t/is (= :stored (get copy uuid/zero)))
+           (t/is (= :pending (get copy id))))))
+
+     (t/deftest byte-backed-map-operations
+       (let [id      (uuid/custom 1)
+             objects (omap/from-data {uuid/zero (transit/encode false) id (transit/encode nil)})
+             absent  (uuid/custom 2)
+             edited  (-> objects (assoc id 2) (dissoc uuid/zero) omap/compact)]
+         (t/is (empty? (:cache (datafy objects))))
+         (t/is (false? (get objects uuid/zero)))
+         (t/is (false? (get objects uuid/zero)))
+         (t/is (nil? (get objects id :missing)))
+         (t/is (= :missing (get objects absent :missing)))
+         (t/is (nil? (get objects absent)))
+         (t/is (contains? (:cache (datafy objects)) absent))
+         (t/is (= {id 2} (into {} edited)))
+         (t/is (= {id (transit/encode-str 2)} (omap/get-data edited)))
+         (t/is (= (omap/wrap {id 2}) edited))))
+
      (defn- unchanged-state?
        [snapshot objects]
        (let [current (datafy objects)]
@@ -188,6 +239,37 @@
          (t/is (= raw saved))
          (t/is (not (identical? raw saved)))
          (t/is (= {uuid/zero {:before {:x 1} :after {:x 1}}} (compare-entries base edited)))))
+
+     (t/deftest shared-bytes-do-not-decode-but-a-restored-write-is-a-candidate
+       (let [id     (uuid/custom 1)
+             base   (omap/from-data {uuid/zero (transit/encode {:a 1})
+                                     id (transit/encode {:b 2})})
+             edited (assoc base id {:b 2})]
+         (with-redefs [transit/decode (fn [& _] (throw (ex-info "Unexpected decode" {})))]
+           (t/is (= {:inspected 4 :candidates {}} (omap/get-entry-candidates base base 4 0))))
+         (t/is (= {id {:before {:b 2} :after {:b 2}}}
+                  (:candidates (omap/get-entry-candidates base (omap/compact edited) 4 1))))))
+
+     (t/deftest fressian-write-preserves-the-exact-encoding
+       (let [id       (uuid/custom 1)
+             value    {:name "雪 🎨"}
+             text     (transit/encode-str value)
+             base     (omap/from-data {uuid/zero text})
+             live     (assoc base id (int 1))
+             prepared (with-redefs [transit/decode (fn [& _] (throw (ex-info "Unexpected decode" {})))
+                                    transit/decode-str (fn [& _] (throw (ex-info "Unexpected decode" {})))]
+                        (fres/decode (fres/encode live)))]
+         (t/is (empty? (:cache (datafy prepared))))
+         (t/is (= text (get (omap/get-data prepared) uuid/zero)))
+         (t/is (instance? Integer (get live id)))
+         (t/is (instance? Long (omap/get-encoded-entry-value prepared id)))
+         (t/is (empty? (:cache (datafy prepared))))
+         (t/is (= value (get prepared uuid/zero)))))
+
+     (t/deftest fressian-write-rejects-lossy-utf8-conversion
+       (let [raw (String. (char-array [(char 0xD800)]))]
+         (t/is (thrown? java.nio.charset.CharacterCodingException
+                        (fres/encode (omap/from-data {uuid/zero raw}))))))
 
      (t/deftest distinct-strings-with-equal-text-are-not-shared
        (let [raw (transit/encode-str 1)]

@@ -14,6 +14,7 @@
    [app.config :as cf])
   (:import
    com.github.luben.zstd.Zstd
+   com.github.luben.zstd.ZstdDecompressCtx
    com.github.luben.zstd.ZstdOutputStreamNoFinalizer
    java.io.BufferedOutputStream
    java.io.ByteArrayInputStream
@@ -22,17 +23,26 @@
    java.io.DataOutputStream
    java.io.InputStream
    java.io.OutputStream
+   java.lang.foreign.MemorySegment
    java.nio.ByteBuffer
    java.util.Base64
    net.jpountz.lz4.LZ4Compressor
    net.jpountz.lz4.LZ4Factory
    net.jpountz.lz4.LZ4FastDecompressor
    net.jpountz.lz4.LZ4FrameInputStream
-   net.jpountz.lz4.LZ4FrameOutputStream))
+   net.jpountz.lz4.LZ4FrameOutputStream
+   org.fressian.impl.ByteBufferInputStream))
 
 (set! *warn-on-reflection* true)
 
 (def lz4-factory (LZ4Factory/fastestInstance))
+
+(def buffer-miss (Object.))
+
+(def ^:dynamic *decompression-buffer-pool*
+  "Optional (fn [size decode]) for v4 output scratch. Invoke decode with an
+  exclusive byte array or memory segment, or return buffer-miss."
+  nil)
 
 (declare decode-v1)
 (declare decode-v3)
@@ -41,6 +51,7 @@
 (declare encode-v1)
 (declare encode-v3)
 (declare encode-v4)
+(declare encode-v4-stream)
 (declare encode-v5)
 
 (defn get-encoding-version
@@ -49,13 +60,18 @@
    (or version (cf/get :default-blob-version 5))))
 
 (defn encode
+  "Encode data as a blob. :stream true is supported only for v4 and avoids
+  buffering the full uncompressed Fressian payload."
   ([data] (encode data nil))
-  ([data opts]
-   (let [version (get-encoding-version opts)]
+  ([data {:keys [stream] :as opts}]
+   (let [version (get-encoding-version opts)
+         stream? (true? stream)]
+     (when (and stream? (not= 4 (long version)))
+       (throw (ex-info "Streaming requires blob version 4" {:version version})))
      (case (long version)
        1 (encode-v1 data)
        3 (encode-v3 data)
-       4 (encode-v4 data)
+       4 (if stream? (encode-v4-stream data) (encode-v4 data))
        5 (encode-v5 data)
        (throw (ex-info "unsupported version" {:version version}))))))
 
@@ -160,24 +176,21 @@
 (def ^:private v4-block-size (* 128 1024))
 
 (defn- write-v4-payload
-  [^OutputStream output write-data data]
+  [^OutputStream output data]
   ;; Level zero selects Zstd's default compression. Own the native stream
   ;; here and only flush the buffered tail after successful serialization.
   (with-open [compressed (ZstdOutputStreamNoFinalizer. output 0)]
     (let [counter (DataOutputStream. compressed)
           blocks  (BufferedOutputStream. counter v4-block-size)]
-      (write-data blocks data)
+      (fres/write! (fres/writer blocks) data)
       (.flush blocks)
       (.size counter))))
 
-(defn encode-v4-stream
-  "Encode one v4 blob without buffering the full uncompressed payload.
-  (write-data output data) must write one Fressian value without flushing
-  or closing output. Only the blob header supplies the uncompressed size."
-  [write-data data]
+(defn- encode-v4-stream
+  [data]
   (let [output (ByteArrayOutputStream. v4-block-size)]
     (.write output (byte-array 6))
-    (let [size (write-v4-payload output write-data data)]
+    (let [size (write-v4-payload output data)]
       ;; DataOutputStream.size saturates: MAX_VALUE is ambiguous.
       (when-not (< 0 size Integer/MAX_VALUE)
         (throw (ex-info "Invalid uncompressed size for v4 blob" {:size size})))
@@ -187,12 +200,42 @@
           (.putInt (int size)))
         result))))
 
+(defn- check-v4-length
+  [expected actual]
+  (when-not (= expected actual)
+    (throw (ex-info "Invalid uncompressed size for v4 blob"
+                    {:code :invalid-blob-length :expected expected :actual actual}))))
+
+(defn- decode-v4-heap
+  [^bytes cdata ^long ulen ^bytes scratch]
+  (check-v4-length ulen (Zstd/decompressByteArray scratch 0 ulen cdata 6 (- (alength cdata) 6)))
+  (with-open [input (ByteArrayInputStream. scratch 0 (int ulen))]
+    (fres/read! (fres/reader input))))
+
+(defn- decode-v4-native
+  [^bytes cdata ^long ulen ^MemorySegment scratch]
+  (let [output (.asByteBuffer (.asSlice scratch 0 ulen))
+        actual (with-open [ctx (ZstdDecompressCtx.)]
+                 (.decompressByteArrayToDirectByteBuffer ctx output 0 (int ulen)
+                                                         cdata 6 (- (alength cdata) 6)))]
+    (check-v4-length ulen actual)
+    (with-open [input (ByteBufferInputStream. output)]
+      (fres/read! (fres/reader input)))))
+
 (defn- decode-v4
   [^bytes cdata ^long ulen]
-  (let [udata (byte-array ulen)]
-    (Zstd/decompressByteArray ^bytes udata 0 ulen
-                              ^bytes cdata 6 (- (alength cdata) 6))
-    (fres/decode udata)))
+  (when-not (pos? ulen)
+    (throw (ex-info "Invalid uncompressed size for v4 blob"
+                    {:code :invalid-blob-length :expected ulen})))
+  (let [decoded (if-let [borrow *decompression-buffer-pool*]
+                  (borrow ulen (fn [scratch]
+                                 (if (bytes? scratch)
+                                   (decode-v4-heap cdata ulen scratch)
+                                   (decode-v4-native cdata ulen scratch))))
+                  buffer-miss)]
+    (if (identical? decoded buffer-miss)
+      (decode-v4-heap cdata ulen (byte-array ulen))
+      decoded)))
 
 (defn- encode-v5
   [data]

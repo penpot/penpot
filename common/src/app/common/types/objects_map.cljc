@@ -11,9 +11,8 @@
   decode each field separately without the need to decode the whole
   map from the byte-array.
 
-  It works transparently, so no additional dynamic vars are needed.  It
-  only works by reference equality and the hash-code is calculated
-  properly from each value."
+  The JVM can retain Transit strings or owned UTF-8 bytes. Transit
+  always sees strings, and individual values decode on lookup."
 
   (:require
    #?(:clj [app.common.fressian :as fres])
@@ -25,7 +24,11 @@
      (:import
       clojure.lang.Murmur3
       clojure.lang.RT
-      java.util.Iterator)))
+      java.nio.CharBuffer
+      java.nio.charset.StandardCharsets
+      java.util.Iterator
+      linked.map.LinkedMap
+      org.fressian.FressianWriter)))
 
 #?(:clj (set! *warn-on-reflection* true))
 
@@ -34,7 +37,7 @@
 
 (defprotocol IObjectsMap
   (^:no-doc compact [this])
-  (^:no-doc get-data [this] "retrieve internal data")
+  (^:no-doc get-data [this] "Compact and return the encoded entries as Transit strings.")
   (^:no-doc -hash-for-key [this key] "retrieve a hash for a key"))
 
 #?(:clj
@@ -47,7 +50,46 @@
          Each candidate includes :before and :after only where present.
          On unsupported data or exhausted limits return only :reason.
          Decode cold candidates without populating either cache. Transit
-         errors propagate to the caller."))
+          errors propagate to the caller."))
+
+     (defprotocol IByteObjectsMap
+       (^:no-doc -cold-copy [objects])
+       (get-cache [objects]
+         "Return the cached logical values, including missed lookups. Use the
+         ObjectsMap itself to check which keys are present.")
+       (get-encoded-entry-value [objects id]
+         "Decode an encoded entry without consulting or warming the cache.
+         The caller must supply a present, compacted entry.")
+       (^:no-doc -write-byte-data [objects writer]))
+
+     (def ^:private byte-tag "penpot/objects-map/v3")
+
+     (defn- get-utf8-string
+       [^bytes data]
+       (String. data StandardCharsets/UTF_8))
+
+     (defn- get-utf8-bytes
+       [^String text]
+       ;; Do not silently replace unpaired surrogates from legacy strings.
+       (let [buffer (.encode (.newEncoder StandardCharsets/UTF_8) (CharBuffer/wrap text))
+             result (byte-array (.remaining buffer))]
+         (.get buffer result)
+         result))
+
+     (defn- decode-entry
+       [entry]
+       (if (bytes? entry)
+         (t/decode entry)
+         (t/decode-str entry)))
+
+     (defn- update-byte-entries
+       [data f]
+       (reduce-kv (fn [result id entry]
+                    (if (bytes? entry)
+                      (assoc result id (f entry))
+                      result))
+                  data
+                  data))
 
      (defn- plain-map?
        [m]
@@ -58,7 +100,7 @@
        [data cache id]
        (if (contains? cache id)
          (get cache id)
-         (t/decode-str (get data id))))
+         (decode-entry (get data id))))
 
      (defn- scan-entries
        [before old-cache after new-cache max-candidates]
@@ -68,11 +110,13 @@
                    (reduced :candidate-limit)))
                (valid? [id raw cache]
                  (and (uuid? id)
-                      (or (string? raw) (and (nil? raw) (contains? cache id)))))
+                      (or (string? raw)
+                          (and (bytes? raw) (pos? (alength ^bytes raw)))
+                          (and (nil? raw) (contains? cache id)))))
                (shared? [id raw]
-                 ;; assoc clears the string and compact allocates a fresh
-                 ;; one. Only the original string can prove a cache fill
-                 ;; on the derivative was a read, even for equal text.
+                 ;; assoc clears the encoding and compact allocates a new
+                 ;; one. Only the original entry can prove a cache fill on
+                 ;; the derivative was a read, even for equal bytes or text.
                  (and (some? raw) (identical? raw (get after id))
                       (or (not (contains? old-cache id))
                           (and (contains? new-cache id)
@@ -97,7 +141,32 @@
            (if (keyword? ids)
              {:reason ids}
              {:inspected (+ (count before) (count after))
-              :candidates (into {} (map entry) ids)}))))))
+              :candidates (into {} (map entry) ids)}))))
+
+     (defn- write-byte-entries
+       [^FressianWriter writer data]
+       (fres/write-tag! writer byte-tag)
+       (fres/write-tag! writer (if (instance? LinkedMap data) "linked/map" "clj/map"))
+       (fres/begin-closed-list! writer)
+       (reduce-kv (fn [^bytes scratch id entry]
+                    (let [retained (bytes? entry)
+                          ^bytes encoded (if retained entry (get-utf8-bytes entry))
+                          length   (alength encoded)]
+                      (when (zero? length)
+                        (throw (ex-info "Expected nonempty ObjectsMap Transit bytes" {})))
+                      (fres/write-object! writer id true)
+                      (if retained
+                        ;; Do not hand an owned entry to an external writer.
+                        (let [scratch (if (<= length (alength scratch)) scratch (byte-array length))]
+                          (System/arraycopy encoded 0 scratch 0 length)
+                          (.writeBytes writer scratch 0 length)
+                          scratch)
+                        (do
+                          (.writeBytes writer encoded 0 length)
+                          scratch))))
+                  (byte-array 0) data)
+       (fres/end-list! writer)
+       nil)))
 
 #?(:cljs
    (deftype ObjectsMapEntry [key omap]
@@ -251,10 +320,8 @@
      IObjectsMap
      (compact [this]
        (when modified
-         (do-compact data cache
-                     (fn [data']
-                       (set! (.-modified this) false)
-                       (set! (.-data this) data'))))
+         (set! (.-data this) (do-compact data cache t/encode-str))
+         (set! (.-modified this) false))
        this)
 
      (get-data [this]
@@ -398,7 +465,7 @@
         (seq this))))
 
    :clj
-   (deftype ObjectsMap [metadata cache
+   (deftype ObjectsMap [metadata cache utf8
                         ^:unsynchronized-mutable data
                         ^:unsynchronized-mutable modified
                         ^:unsynchronized-mutable hash]
@@ -417,9 +484,28 @@
              :else (scan-entries data cache other-data (.-cache ^ObjectsMap other) max-candidates)))
          {:reason :representation}))
 
+     IByteObjectsMap
+     (-cold-copy [this]
+       (locking this
+         ;; Encoded entries are owned by ObjectsMap and never mutated.
+         (let [entries (if modified
+                         (do-compact data cache (if utf8 t/encode t/encode-str))
+                         data)]
+           (ObjectsMap. {} {} utf8 entries false nil))))
+
+     (get-cache [_]
+       cache)
+
+     (get-encoded-entry-value [_ id]
+       (decode-entry (get data id)))
+
+     (-write-byte-data [this writer]
+       (compact this)
+       (write-byte-entries writer data))
+
      cp/Datafiable
      (datafy [_]
-       {:data data
+       {:data (if utf8 (update-byte-entries data get-utf8-string) data)
         :cache cache
         :modified modified
         :hash hash})
@@ -428,15 +514,13 @@
      (compact [this]
        (locking this
          (when modified
-           (do-compact data cache
-                       (fn [data']
-                         (set! (.-modified this) false)
-                         (set! (.-data this) data')))))
+           (set! (.-data this) (do-compact data cache (if utf8 t/encode t/encode-str)))
+           (set! (.-modified this) false)))
        this)
 
      (get-data [this]
        (compact this)
-       data)
+       (if utf8 (update-byte-entries data get-utf8-string) data))
 
      (-hash-for-key [this key]
        (if (contains? cache key)
@@ -492,16 +576,13 @@
        (ObjectsMapEntry. this key))
 
      (valAt [this key]
-       (or (get cache key)
-           (locking this
-             (if (contains? data key)
-               (let [value (get data key)
-                     value (t/decode-str value)]
-                 (set! (.-cache this) (assoc cache key value))
-                 value)
-               (do
-                 (set! (.-cache this) (assoc cache key nil))
-                 nil)))))
+       (if-let [entry (find cache key)]
+         (val entry)
+         (locking this
+           (let [value (when (contains? data key)
+                         (decode-entry (get data key)))]
+             (set! (.-cache this) (assoc cache key value))
+             value))))
 
      (valAt [this key not-found]
        (if (.containsKey ^clojure.lang.IPersistentMap data key)
@@ -511,6 +592,7 @@
      (assoc [_ key val]
        (ObjectsMap. metadata
                     (assoc cache key val)
+                    utf8
                     (assoc data key nil)
                     true
                     nil))
@@ -522,6 +604,7 @@
      (without [_ key]
        (ObjectsMap. metadata
                     (dissoc cache key)
+                    utf8
                     (dissoc data key)
                     true
                     nil))
@@ -534,35 +617,42 @@
 
 
 (defn- do-compact
-  [data cache update-fn]
-  (let [new-data
-        (persistent!
-         (reduce-kv (fn [data id obj]
-                      (if (nil? obj)
-                        (assoc! data id (t/encode-str (get cache id)))
-                        data))
-                    (transient data)
-                    data))]
-    (update-fn new-data)
-    nil))
+  [data cache encode]
+  (if #?(:clj (instance? clojure.lang.IEditableCollection data) :cljs true)
+    (persistent!
+     (reduce-kv (fn [result id entry]
+                  (if (nil? entry)
+                    (assoc! result id (encode (get cache id)))
+                    result))
+                (transient data)
+                data))
+    (reduce-kv (fn [result id entry]
+                 (if (nil? entry)
+                   (assoc result id (encode (get cache id)))
+                   result))
+               data
+               data)))
 
 (defn from-data
+  "Create a cold map from encoded Transit entries. On the JVM, copy any
+  byte arrays supplied by the caller."
   [data]
-  (ObjectsMap. {} {}
-               data
-               false
-               nil))
+  #?(:cljs (ObjectsMap. {} {} data false nil)
+     :clj (let [owned (update-byte-entries data #(aclone ^bytes %))]
+            (ObjectsMap. {} {} (not (identical? owned data)) owned false nil))))
 
 (defn objects-map?
   [o]
   (instance? ObjectsMap o))
 
 (defn create
+  "Create an empty ObjectsMap or copy its entries without retaining its cache."
   ([] (from-data {}))
   ([other]
    (cond
      (objects-map? other)
-     (-> other get-data from-data)
+     #?(:clj  (-cold-copy other)
+        :cljs (-> other get-data from-data))
 
      :else
      (throw #?(:clj (UnsupportedOperationException. "invalid arguments")
@@ -594,17 +684,49 @@
                       (js/Array.from entries)))))
 
 #?(:clj
-   (fres/add-handlers!
-    {:name "penpot/objects-map/v2"
-     :class ObjectsMap
-     :wfn (fn [n w o]
-            (fres/write-tag! w n)
-            (fres/write-object! w (get-data o)))
-     :rfn (fn [r]
-            (-> r fres/read-object! from-data))}))
+   (do
+     (defn- from-string-data
+       [data]
+       (when-not (and (map? data)
+                      (reduce-kv (fn [_ _ entry]
+                                   (if (string? entry) true (reduced false)))
+                                 true
+                                 data))
+         (throw (ex-info "Expected a map of ObjectsMap Transit strings" {})))
+       (ObjectsMap. {} {} false data false nil))
+
+     (defn- read-byte-data
+       [reader]
+       (let [data (fres/read-object! reader)]
+         (when-not (map? data)
+           (throw (ex-info "Expected a map of ObjectsMap Transit bytes" {})))
+         (let [copy-entry (fn [entry]
+                            (when-not (and (bytes? entry) (pos? (alength ^bytes entry)))
+                              (throw (ex-info "Expected nonempty ObjectsMap Transit bytes" {})))
+                            ;; Fressian can share references within the graph.
+                            (aclone ^bytes entry))
+               owned      (if (instance? clojure.lang.IEditableCollection data)
+                            (persistent!
+                             (reduce-kv (fn [result id entry]
+                                          (assoc! result id (copy-entry entry)))
+                                        (transient data) data))
+                            (reduce-kv (fn [result id entry]
+                                         (assoc result id (copy-entry entry)))
+                                       data data))]
+           (ObjectsMap. {} {} true owned false nil))))
+
+     (fres/add-handlers!
+      {:name "penpot/objects-map/v2"
+       :rfn (comp from-string-data fres/read-object!)}
+
+      {:name byte-tag
+       :class ObjectsMap
+       :components 1
+       :wfn (fn [_ writer objects] (-write-byte-data objects writer))
+       :rfn read-byte-data})))
 
 (t/add-handlers!
  {:id "penpot/objects-map/v2"
   :class ObjectsMap
   :wfn get-data
-  :rfn from-data})
+  :rfn #?(:clj from-string-data :cljs from-data)})

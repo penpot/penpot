@@ -8,11 +8,9 @@
   "Net effects of one application of the complete redo, not a validity proof."
   (:require
    [app.common.time :as ct]
-   [app.common.transit :as transit]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
-   [app.util.pointer-map :as pmap]
-   [clojure.core.protocols :as cp])
+   [app.util.pointer-map :as pmap])
   (:import
    clojure.lang.ExceptionInfo
    clojure.lang.PersistentArrayMap
@@ -105,24 +103,30 @@
     (reduce-kv new-field (reduce-kv old-field #{} before) after)))
 
 (defn compacted-entries-match?
-  "Check the actual Transit strings produced by the writer against the
-  validated entries. Include writes with no net change. Shared entries
-  already came from those strings on the cold base."
-  [data {:keys [pages inspected]}]
-  (let [budget (volatile! (- (:entries limits) inspected))]
-    (try
-      (every?
-       (fn [[id {:keys [added modified unchanged]}]]
-         (let [objects (get-in data [:pages-index id :objects])
-               raw     (:data (cp/datafy objects))]
-           (every? (fn [id]
-                     (let [text (get raw id)]
-                       (and (string? text)
-                            (same-value? budget 0 (get objects id) (transit/decode-str text)))))
-                   (concat added (keys modified) unchanged))))
-       pages)
-      (catch ExceptionInfo cause
-        (if (::ordinary (ex-data cause)) false (throw cause))))))
+  "Check persisted Transit entries against the validated values, including
+  writes with no net change. When a persisted page was captured, use its cold
+  map from the exact blob; otherwise use the compacted map."
+  ([data effect]
+   (compacted-entries-match? data effect nil))
+  ([data {:keys [pages inspected]} encoded-pages]
+   (let [budget (volatile! (- (:entries limits) inspected))]
+     (try
+       (every?
+        (fn [[id {:keys [added modified unchanged]}]]
+          (let [objects (get-in data [:pages-index id :objects])
+                stored  (get encoded-pages id objects)]
+            (when-not (identical? objects stored)
+              (charge budget (+ (count objects) (count stored)))
+              (when-not (= (keys objects) (keys stored))
+                (delegate :representation)))
+            (every? (fn [id]
+                      (and (contains? stored id)
+                           (same-value? budget 0 (get objects id)
+                                        (omap/get-encoded-entry-value stored id))))
+                    (concat added (keys modified) unchanged))))
+        pages)
+       (catch ExceptionInfo cause
+         (if (::ordinary (ex-data cause)) false (throw cause)))))))
 
 (defn- check-owner
   [owner pointer]

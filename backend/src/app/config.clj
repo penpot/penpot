@@ -18,6 +18,7 @@
    [app.util.overrides]
    [clojure.core :as c]
    [clojure.java.io :as io]
+   [clojure.string :as cstr]
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
    [environ.core :refer [env]]
@@ -237,6 +238,7 @@
     [:jobs-request-timeout {:optional true} ::ct/duration]
     [:telemetry-enabled {:optional true} ::sm/boolean]
     [:default-blob-version {:optional true} ::sm/int]
+    [:blob-buffer-pool {:optional true} :string]
     [:allow-demo-users {:optional true} ::sm/boolean]
     [:error-report-webhook {:optional true} :string]
     [:user-feedback-destination {:optional true} :string]
@@ -566,6 +568,94 @@
        result))
    config
    key-file->key))
+
+(def ^:private buffer-pool-max-file-size 4096)
+
+(def ^:private buffer-pool-units
+  {"b" 1
+   "kib" 1024
+   "mib" (* 1024 1024)
+   "gib" (* 1024 1024 1024)})
+
+(defn- raise-buffer-pool-error
+  [hint]
+  (ex/raise :type :validation
+            :code :invalid-buffer-pool
+            :hint hint))
+
+(defn- read-buffer-pool-file
+  [path]
+  (let [file (io/file path)]
+    (when-not (.isFile file)
+      (raise-buffer-pool-error "buffer pool configuration file is missing or not a regular file"))
+    (when (> (.length file) buffer-pool-max-file-size)
+      (raise-buffer-pool-error "buffer pool configuration file is too large"))
+    (try
+      (str/trim (slurp file))
+      (catch Exception cause
+        (ex/raise :type :validation
+                  :code :invalid-buffer-pool
+                  :hint "unable to read buffer pool configuration file"
+                  :cause cause)))))
+
+(defn- parse-buffer-pool-long
+  [value]
+  (try
+    (parse-long value)
+    (catch NumberFormatException _
+      (raise-buffer-pool-error "invalid buffer pool number"))))
+
+(defn- parse-buffer-pool-capacity
+  [value]
+  (if-let [[_ amount unit] (re-matches #"(?i)^([0-9]+)(b|kib|mib|gib)?$" value)]
+    (let [capacity (*' (parse-buffer-pool-long amount)
+                       (c/get buffer-pool-units (str/lower (or unit "b"))))]
+      (when (> capacity Integer/MAX_VALUE)
+        (raise-buffer-pool-error "buffer pool slot capacity is too large"))
+      capacity)
+    (raise-buffer-pool-error "invalid buffer pool slot capacity")))
+
+(defn- parse-buffer-pool-slots
+  [value]
+  (when-not (re-matches #"^[0-9]+$" value)
+    (raise-buffer-pool-error "invalid buffer pool slot count"))
+  (let [slots (parse-buffer-pool-long value)]
+    (when-not (and (pos? slots) (<= slots Integer/MAX_VALUE))
+      (raise-buffer-pool-error "invalid buffer pool slot count"))
+    slots))
+
+(defn read-buffer-pool
+  "Parse the compact `PENPOT_BLOB_BUFFER_POOL` specification into the pool
+  component config. The value is `<backend>:<capacity>:<slots>,...`; capacity
+  accepts bytes or a KiB, MiB or GiB suffix. A value starting with `@` reads
+  the same specification from a text file. Return nil when disabled."
+  [value]
+  (when (and (string? value) (not (str/blank? value)))
+    (let [spec      (if (str/starts-with? value "@")
+                      (read-buffer-pool-file (str/trim (subs value 1)))
+                      value)
+          separator (cstr/index-of spec ":")]
+      (when-not separator
+        (raise-buffer-pool-error "buffer pool specification is missing a backend"))
+      (let [backend (subs spec 0 separator)
+            entries (subs spec (inc separator))]
+        (when-not (contains? #{"heap" "native"} backend)
+          (raise-buffer-pool-error "invalid buffer pool backend"))
+        (let [classes  (mapv (fn [entry]
+                               (let [[capacity slots & extra] (cstr/split entry #":")]
+                                 (when (or (nil? slots) (seq extra))
+                                   (raise-buffer-pool-error "invalid buffer pool class"))
+                                 {:capacity (parse-buffer-pool-capacity capacity)
+                                  :slots    (parse-buffer-pool-slots slots)}))
+                             (cstr/split entries #","))
+              max-bytes (transduce (map (fn [{:keys [capacity slots]}]
+                                          (*' capacity slots)))
+                                   +' 0 classes)]
+          (when (> max-bytes Long/MAX_VALUE)
+            (raise-buffer-pool-error "buffer pool budget is too large"))
+          {:backend   (keyword backend)
+           :classes   classes
+           :max-bytes max-bytes})))))
 
 (defn read-config
   "Reads the configuration from environment variables and decodes all

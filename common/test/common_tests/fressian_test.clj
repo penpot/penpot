@@ -17,12 +17,20 @@
   (:require
    [app.common.data :as d]
    [app.common.fressian :as fres]
+   [app.common.transit :as transit]
+   [app.common.types.objects-map :as omap]
+   [app.common.types.shape :as cts]
+   [app.common.uuid :as uuid]
+   [clojure.data.fressian :as cfres]
    [clojure.test :as t])
   (:import
+   java.io.ByteArrayOutputStream
+   java.io.EOFException
    java.time.Instant
    java.time.OffsetDateTime
    java.time.ZoneOffset
-   java.util.UUID))
+   java.util.UUID
+   org.fressian.TaggedObject))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -37,6 +45,123 @@
   "Returns true when encode→decode produces an equal value."
   [v]
   (= v (roundtrip v)))
+
+(defn- write-fixture
+  [write]
+  (let [output (ByteArrayOutputStream.)]
+    (write (fres/writer output))
+    (.toByteArray output)))
+
+(defn- objects-fixture
+  [tag entries]
+  (write-fixture (fn [writer]
+                   (fres/write-tag! writer tag)
+                   (fres/write-object! writer entries))))
+
+(t/deftest historical-objects-map-reads-without-decoding-entries
+  (let [value   (d/ordered-map :name "雪 🎨" :type :frame)
+        text    (transit/encode-str value)
+        blob    (objects-fixture "penpot/objects-map/v2" {uuid/zero text})
+        objects (with-redefs [transit/decode-str (fn [& _] (throw (ex-info "Unexpected decode" {})))]
+                  (fres/decode blob))]
+    (t/is (omap/objects-map? objects))
+    (t/is (empty? (omap/get-cache objects)))
+    (t/is (= {uuid/zero text} (omap/get-data objects)))
+    (t/is (= (vec value) (vec (get objects uuid/zero))))))
+
+(t/deftest byte-objects-map-reads-custom-types-and-large-values-lazily
+  (let [id      (uuid/custom 1)
+        shape   (cts/setup-shape {:id id :type :rect :name "雪 🎨 �"})
+        long    (apply str (repeat 25000 "🟢"))
+        blob    (objects-fixture "penpot/objects-map/v3"
+                                 (array-map uuid/zero (transit/encode long) id (transit/encode shape)))
+        objects (with-redefs [transit/decode (fn [& _] (throw (ex-info "Unexpected decode" {})))
+                              transit/decode-str (fn [& _] (throw (ex-info "Unexpected decode" {})))]
+                  (fres/decode blob))]
+    (t/is (omap/objects-map? objects))
+    (t/is (empty? (omap/get-cache objects)))
+    (t/is (= [uuid/zero id] (vec (keys objects))))
+    (t/is (= shape (get objects id)))
+    (t/is (cts/shape? (get objects id)))
+    (t/is (= long (get objects uuid/zero)))))
+
+(t/deftest byte-objects-map-is-the-global-disk-format-but-not-the-wire-format
+  (let [stored  (d/ordered-map :first {:name "雪 🎨"} uuid/zero nil :last false)
+        entries (assoc stored :pending "Edited")
+        objects (-> (omap/from-data (reduce-kv (fn [acc k v] (assoc acc k (transit/encode-str v)))
+                                               (empty stored) stored))
+                    (assoc :pending "Edited"))
+        disk    (fres/encode {:nested objects})
+        lookup  (fres/overwrite-read-handlers
+                 {:name "penpot/objects-map/v3" :rfn fres/read-object!})
+        raw     (binding [fres/*read-handler-lookup* lookup]
+                  (:nested (fres/decode disk)))
+        loaded  (:nested (fres/decode disk))
+        wire    (transit/encode-str loaded)]
+    (t/is (every? bytes? (vals raw)))
+    (t/is (= (keys entries) (keys loaded)))
+    (t/is (= entries (into {} loaded)))
+    (t/is (= (transit/encode-str objects) wire))
+    (t/is (= entries (into {} (transit/decode-str wire))))))
+
+(t/deftest older-fressian-reader-returns-an-unusable-tagged-object-for-v3
+  (let [blob   (objects-fixture "penpot/objects-map/v3" {uuid/zero (transit/encode :abc)})
+        loaded (binding [fres/*read-handler-lookup*
+                         (cfres/associative-lookup (dissoc @fres/read-handlers "penpot/objects-map/v3"))]
+                 (fres/decode blob))]
+    (t/is (instance? TaggedObject loaded))
+    (t/is (= "penpot/objects-map/v3" (.getTag ^TaggedObject loaded)))
+    (t/is (not (omap/objects-map? loaded)))))
+
+(t/deftest byte-objects-map-does-not-alias-a-fressian-priority-entry
+  (let [raw  (transit/encode :paint)
+        blob (write-fixture (fn [writer]
+                              (fres/begin-closed-list! writer)
+                              (fres/write-object! writer raw true)
+                              (fres/write-tag! writer "penpot/objects-map/v3")
+                              (fres/write-tag! writer "clj/map")
+                              (fres/begin-closed-list! writer)
+                              (fres/write-object! writer uuid/zero)
+                              (fres/write-object! writer raw true)
+                              (fres/end-list! writer)
+                              (fres/end-list! writer)))
+        [raw objects] (fres/decode blob)]
+    (aset-byte ^bytes raw 0 (byte 0))
+    (t/is (= :paint (get objects uuid/zero)))))
+
+(t/deftest fressian-v2-rejects-byte-entries
+  (let [blob (objects-fixture "penpot/objects-map/v2" {uuid/zero (transit/encode :abc)})]
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Transit strings" (fres/decode blob)))))
+
+(t/deftest fressian-v3-rejects-string-entries
+  (let [blob (objects-fixture "penpot/objects-map/v3" {uuid/zero (transit/encode-str :abc)})]
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Transit bytes" (fres/decode blob)))))
+
+(t/deftest fressian-v3-keeps-non-uuid-keys
+  (let [blob (objects-fixture "penpot/objects-map/v3" {:key (transit/encode :abc)})]
+    (t/is (= :abc (get (fres/decode blob) :key)))))
+
+(t/deftest fressian-v3-rejects-empty-byte-entries
+  (let [blob (objects-fixture "penpot/objects-map/v3" {uuid/zero (byte-array 0)})]
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"nonempty" (fres/decode blob)))))
+
+(t/deftest fressian-v3-rejects-the-wrong-component-count
+  (let [blob (write-fixture (fn [writer]
+                              (fres/write-tag! writer "penpot/objects-map/v3" 2)
+                              (fres/write-object! writer {})
+                              (fres/write-object! writer {})))]
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"component count" (fres/decode blob)))))
+
+(t/deftest fressian-v3-rejects-a-truncated-payload
+  (let [blob (objects-fixture "penpot/objects-map/v3" {uuid/zero (transit/encode :abc)})
+        cut  (java.util.Arrays/copyOf ^bytes blob (- (alength ^bytes blob) 2))]
+    (t/is (thrown? EOFException (fres/decode cut)))))
+
+(t/deftest malformed-transit-bytes-fail-in-the-transit-decoder
+  (let [objects (fres/decode (objects-fixture "penpot/objects-map/v3" {uuid/zero (byte-array [-1])}))]
+    (t/is (empty? (omap/get-cache objects)))
+    (t/is (thrown? RuntimeException (get objects uuid/zero)))
+    (t/is (empty? (omap/get-cache objects)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Encode returns a byte array

@@ -137,9 +137,12 @@
                    (wfn name w o)))}])
 
 (defn- adapt-read-handler
-  [{:keys [name rfn]}]
+  [{:keys [name rfn components]}]
   [name (reify ReadHandler
-          (read [_ rdr _ _]
+          (read [_ rdr _ count]
+            (when (and (some? components) (not= components count))
+              (throw (ex-info "Unexpected Fressian component count"
+                              {:tag name :expected components :actual count})))
             (rfn rdr)))])
 
 (defn- merge-handlers

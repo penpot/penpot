@@ -338,12 +338,13 @@
       (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
       ;; A repair can leave an extra tracked version. Look up the final
       ;; page without loading it: modified pointers can share an id.
-      (let [data    @item
-            content (if (and encode-page
-                             (identical? item (get pages-index (:id data)))
-                             (omap/objects-map? (:objects data)))
-                      (encode-page data)
-                      (blob/encode data))
+      (let [data      @item
+            page      (and encode-page
+                           (identical? item (get pages-index (:id data)))
+                           (omap/objects-map? (:objects data)))
+            content   (if page
+                        (encode-page data)
+                        (blob/encode data))
             ;; A modified pointer has a fresh id, so the fragment row is always
             ;; a new insert: there is no previous storage object to touch.
             result  (upsert! cfg {:id id
@@ -352,7 +353,7 @@
                                   :storage-object-id nil
                                   :data content})]
         (when on-persist-pointer
-          (on-persist-pointer id item result))))))
+          (on-persist-pointer id item result content))))))
 
 (defmacro with-pointers
   "Bind the fragment loader around `body`. All pointer derefs must happen

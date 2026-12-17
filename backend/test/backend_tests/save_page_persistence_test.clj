@@ -8,12 +8,12 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
+   [app.common.fressian :as fres]
    [app.common.types.objects-map :as omap]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
-   [app.features.save.page-writer :as writer]
    [app.metrics :as mtx]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
@@ -90,12 +90,15 @@
 (defn- check-route
   [enabled expected run]
   (let [before (get-encoding-count)
-        encode writer/encode-v4
+        encode blob/encode
         pages  (atom [])]
     (binding [cf/flags (cond-> cf/flags enabled (conj :file-page-encoding-v4))]
-      (with-redefs [writer/encode-v4 (fn [data]
-                                       (swap! pages conj (:id data))
-                                       (encode data))]
+      (with-redefs [blob/encode (fn
+                                  ([data] (encode data nil))
+                                  ([data opts]
+                                   (when (:stream opts)
+                                     (swap! pages conj (:id data)))
+                                   (encode data opts)))]
         (let [result (run)]
           (t/is (= (frequencies expected) (frequencies @pages)))
           (t/is (== (count expected) (- (get-encoding-count) before)))
@@ -140,6 +143,44 @@
         out    (check-route false [] #(th/command! params))]
     (t/is (th/ex-of-code? (:error out) :params-validation))
     (t/is (zero? (:revn (get-file params))))))
+
+(defn- get-stored-data
+  [params id]
+  (let [row         (first (th/db-query :file-data {:file-id (:id params) :id id}))
+        lookup      (fres/overwrite-read-handlers
+                     {:name "penpot/objects-map/v3" :rfn fres/read-object!})]
+    (binding [fres/*read-handler-lookup* lookup]
+      (db/run! th/*system*
+               (fn [cfg]
+                 (blob/decode (:data (fdata/resolve-file-data cfg row))))))))
+
+(t/deftest ordinary-and-streamed-fragments-use-the-same-objects-map-tag
+  (let [params (save (create-file) [edit add-page])
+        other-pointer (pmap/get-id (get-page params other))
+        saved (check-route true [page]
+                           #(save params [{:type :mod-page :id page :name "Streamed"}]))
+        other (pmap/get-id (get-page saved other))
+        prior (pmap/get-id (get-page params page))
+        next  (pmap/get-id (get-page saved page))]
+    (t/is (bytes? (get-in (get-stored-data params prior) [:objects rect])))
+    (t/is (bytes? (get-in (get-stored-data saved next) [:objects rect])))
+    (t/is (= other-pointer other))
+    (fdata/with-pointers th/*system*
+      (t/is (= "Streamed" (:name @(get-page saved page)))))))
+
+(t/deftest a-cold-storage-file-can-restore-byte-backed-objects
+  (with-redefs [cf/config (assoc cf/config :file-data-backend "storage")]
+    (let [params  (save (create-file) [edit add-page])
+          request {::rpc/profile-id (::rpc/profile-id params) :file-id (:id params)}
+          saved   (save params [{:type :mod-page :id page :name "Original bytes"}])
+          before  (pmap/get-id (get-page saved page))]
+      (let [snapshot (command (assoc request ::th/type :create-file-snapshot :label "Byte-backed objects"))]
+        (save saved [{:type :mod-page :id page :name "Changed"}])
+        (command (assoc request ::th/type :restore-file-snapshot :id (:id snapshot))))
+      (t/is (= before (pmap/get-id (get-page saved page))))
+      (t/is (bytes? (get-in (get-stored-data saved before) [:objects rect])))
+      (let [loaded (bfc/get-file th/*system* (:id saved) :realize? true)]
+        (t/is (= "Original bytes" (get-in loaded [:data :pages-index page :name])))))))
 
 (defn- check-switch
   [enabled backend]
@@ -206,9 +247,13 @@
 
 (t/deftest inline-pages-keep-the-ordinary-writer
   (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
-    (let [params (create-file)]
-      (check-route true [] #(save params [edit]))
-      (t/is (empty? (get-fragments params))))))
+    (let [params (create-file)
+          saved  (check-route true [] #(save params [edit]))
+          data   (get-stored-data saved (:id saved))]
+      (t/is (empty? (get-fragments saved)))
+      (t/is (bytes? (get-in data [:pages-index page :objects rect])))
+      (let [loaded (command (assoc saved ::th/type :get-file))]
+        (t/is (= rect (get-in loaded [:data :pages-index page :objects rect :id])))))))
 
 (t/deftest plain-objects-keep-the-ordinary-writer
   (binding [cf/flags (disj cf/flags :feature-fdata-objects-map)]
@@ -304,7 +349,7 @@
           attempts (get-encoding-count)
           messages (atom [])
           uploads  (atom [])
-          encode   writer/encode-v4
+          encode   blob/encode
           upsert   fdata/upsert!
           out      (binding [cf/flags (conj cf/flags :file-page-encoding-v4)]
                      (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! messages conj message))
@@ -312,10 +357,12 @@
                                                    (let [result (upsert cfg row)]
                                                      (swap! uploads conj [(:type row) (:storage-object-id result)])
                                                      result))
-                                   writer/encode-v4 (fn [data]
-                                                      (when (= 2 (count @uploads))
-                                                        (throw (IOException. "Second page failed")))
-                                                      (encode data))]
+                                   blob/encode (fn
+                                                 ([data] (encode data nil))
+                                                 ([data opts]
+                                                  (when (and (:stream opts) (= 2 (count @uploads)))
+                                                    (throw (IOException. "Second page failed")))
+                                                  (encode data opts)))]
                        (th/command! (assoc params :commits [(th/editor-commit [edit add-page])]))))]
       (t/is (= "Second page failed" (some-> out :error ex-message)))
       (t/is (== 2 (- (get-encoding-count) attempts)))
@@ -338,7 +385,7 @@
                         name (.repeat (str i) 64000)
                         data {:id id :objects (omap/wrap {id {:id id :name name}})}]
                     (.await start 10 TimeUnit/SECONDS)
-                    (let [page (blob/decode (writer/encode-v4 data))]
+                    (let [page (blob/decode (blob/encode data {:version 4 :stream true}))]
                       (and (= id (:id page)) (= name (get-in page [:objects id :name])))))))
         jobs  (mapv run (range 4))]
     (t/is (= [true true true true] (mapv deref jobs)))))

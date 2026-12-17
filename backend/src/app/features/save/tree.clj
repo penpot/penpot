@@ -13,7 +13,6 @@
    [app.common.uuid :as uuid]
    [app.features.save.delta :as delta]
    [app.util.pointer-map :as pmap]
-   [clojure.core.protocols :as cp]
    [clojure.set :as set]))
 
 (def max-nodes 1024)
@@ -37,7 +36,8 @@
   (let [page (get-in data [:pages-index id])]
     (when (and (uuid? id) (pmap/pointer-map? page) (pmap/loaded? page)
                (= id (:id page)) (omap/objects-map? (:objects page)))
-      (cp/datafy (:objects page)))))
+      (let [objects (:objects page)]
+        {:data objects :cache (omap/get-cache objects)}))))
 
 (defn- visit-page
   "Walk only cached values, testing membership against the real entries.

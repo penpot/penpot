@@ -208,4 +208,5 @@
                       'save-validation-scope-test
                       'save-validation-delta-test
                       'save-validation-product-test
+                      'save-validation-objects-baseline-test
                       'save-validation-equivalence]))))

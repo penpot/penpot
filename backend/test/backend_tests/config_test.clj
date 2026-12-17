@@ -14,7 +14,9 @@
    [app.setup.keys :as keys]
    [buddy.core.codecs :as bc]
    [clojure.core :as c]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   java.io.File))
 
 (t/deftest tenant-is-normalized-to-lowercase
   (t/testing "an uppercase tenant names the same tenant"
@@ -398,3 +400,88 @@
 (t/deftest read-config-keeps-a-blank-direct-key
   (let [cfg (read-config {:exporter-shared-key ""})]
     (t/is (= "" (:exporter-shared-key cfg)))))
+
+(defn- with-pool-file
+  [content f]
+  (let [file (File/createTempFile "penpot-pool" ".txt")]
+    (try
+      (spit file content)
+      (f (str file))
+      (finally
+        (.delete file)))))
+
+(t/deftest read-config-exposes-one-buffer-pool-variable
+  (t/is (= "native:1MiB:9"
+           (:blob-buffer-pool (read-config {:blob-buffer-pool "native:1MiB:9"}))))
+  (t/is (nil? (:blob-buffer-pool (read-config {})))))
+
+(t/deftest read-buffer-pool-derives-the-budget-from-the-classes
+  (let [result (cf/read-buffer-pool "native:1MiB:9,4MiB:4,48MiB:5")]
+    (t/is (= :native (:backend result)))
+    (t/is (= [{:capacity 1048576 :slots 9}
+              {:capacity 4194304 :slots 4}
+              {:capacity 50331648 :slots 5}]
+             (:classes result)))
+    (t/is (= (+ (* 1048576 9) (* 4194304 4) (* 50331648 5))
+             (:max-bytes result)))))
+
+(t/deftest read-buffer-pool-accepts-bytes-and-kibibytes
+  (let [result (cf/read-buffer-pool "heap:1024:3,2KiB:2")]
+    (t/is (= :heap (:backend result)))
+    (t/is (= [{:capacity 1024 :slots 3}
+              {:capacity 2048 :slots 2}]
+             (:classes result)))
+    (t/is (= (+ (* 1024 3) (* 2048 2)) (:max-bytes result)))))
+
+(t/deftest read-buffer-pool-is-case-insensitive-for-units
+  (t/is (= [{:capacity 1048576 :slots 1}]
+           (:classes (cf/read-buffer-pool "heap:1mib:1")))))
+
+(t/deftest read-buffer-pool-reads-the-spec-from-a-file
+  (with-pool-file "native:1MiB:2\n"
+    (fn [path]
+      (t/is (= {:backend :native
+                :classes [{:capacity 1048576 :slots 2}]
+                :max-bytes 2097152}
+               (cf/read-buffer-pool (str "@" path)))))))
+
+(t/deftest read-buffer-pool-trims-whitespace-in-a-file
+  (with-pool-file "  heap:4KiB:1  "
+    (fn [path]
+      (t/is (= [{:capacity 4096 :slots 1}]
+               (:classes (cf/read-buffer-pool (str "@" path))))))))
+
+(t/deftest read-buffer-pool-returns-nil-when-disabled
+  (t/is (nil? (cf/read-buffer-pool nil)))
+  (t/is (nil? (cf/read-buffer-pool "")))
+  (t/is (nil? (cf/read-buffer-pool "   "))))
+
+(t/deftest read-buffer-pool-rejects-an-unknown-backend
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/read-buffer-pool "disk:1MiB:2"))))
+
+(t/deftest read-buffer-pool-rejects-a-missing-class
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/read-buffer-pool "native:"))))
+
+(t/deftest read-buffer-pool-rejects-a-class-without-slots
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/read-buffer-pool "native:1MiB"))))
+
+(t/deftest read-buffer-pool-rejects-a-zero-slot-count
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/read-buffer-pool "native:1MiB:0"))))
+
+(t/deftest read-buffer-pool-rejects-an-unknown-unit
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/read-buffer-pool "native:1MB:2"))))
+
+(t/deftest read-buffer-pool-rejects-a-missing-file
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/read-buffer-pool "@/tmp/penpot-pool-does-not-exist"))))
+
+(t/deftest read-buffer-pool-rejects-an-oversized-file
+  (with-pool-file (apply str (repeat 5000 "a"))
+    (fn [path]
+      (t/is (thrown? clojure.lang.ExceptionInfo
+                     (cf/read-buffer-pool (str "@" path)))))))

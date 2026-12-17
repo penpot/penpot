@@ -27,7 +27,6 @@
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
    [app.features.save.attempt :as attempt]
-   [app.features.save.page-writer :as page-writer]
    [app.http.errors :as errors]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
@@ -684,7 +683,7 @@
   [cfg page]
   (let [start (System/nanoTime)]
     (try
-      (page-writer/encode-v4 page)
+      (blob/encode page {:version 4 :stream true})
       (finally
         (record-metric cfg {:id :update-file-page-encoding-v4
                             :val (/ (- (System/nanoTime) start) 1000000.0)})))))

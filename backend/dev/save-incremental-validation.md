@@ -781,3 +781,66 @@ Validation stage counters have whole-millisecond resolution. Library resolution 
 **Small-page cost:** on 32 objects both RPCs slowed down. CPU rose by 20.9% and 24.7% (1.89 and 2.06 ms), and allocation by 8.0% and 11.5% (0.22 and 0.30 MB). Both exceed the 5% review threshold. We accept this cost for the larger absolute allocation savings on big pages and will revisit small pages separately. Instances can restore the ordinary writer with `disable-file-page-encoding-v4`.
 
 No size met the 10% RPC latency target. This target does not disqualify individual resource savings. Measure the combined save path directly rather than adding gains across experiments. `save-validation-experiment/with-system` explicitly selects the ordinary writer for the historical control regardless of product defaults. Two pairs do not establish production latency, sustained GC pressure, peak memory, throughput or database durability.
+
+## ObjectsMap writer baseline
+
+`save-validation-objects-baseline` measures the integrated v4 writer, not the ordinary writer used as `:control` in series A. It separately measures `get-data`, v4 page encoding, direct `write-entry` calls and registered `update-file-v2` saves with one or several opacity changes. The micro fixtures use synthetic Transit maps, not full Penpot shapes; the RPC uses full shapes. The RPC does not measure additions, removals or the long-string case. Those cases run only in the compact and page stages.
+
+Use a dedicated quiet JVM and private output. Each run has two warmups and eight samples per cell. The comparator requires four non-overlapping runs in order baseline, candidate, candidate, baseline; match sample positions and report both pairs and their dispersion. Fix the protocol before comparing candidates. The recorded criterion requires a median allocation improvement of at least 5% on a page scenario with at least 12 positive pairs, and reviews a median regression over 5% with at least six pairs worse than 5% in any measured scenario for time, CPU, allocation or compressed size. Missing allocation data is insufficient. The comparator reports the measurements; apply the criterion separately and do not change it after seeing results.
+
+```sh
+set -eu
+umask 077
+mkdir -p .ci-logs/objects-map
+./scripts/run-isolated run --version 18 -- clojure -M:dev -m save-validation-objects-baseline \
+  ../.ci-logs/objects-map/run0 baseline 0 >.ci-logs/objects-map/run0.log 2>&1
+```
+
+For the remaining runs use fresh paths and the same command with `run1 candidate 1`, `run2 candidate 2` and `run3 baseline 3`, in that order, with the corresponding product code and without overlapping runs. `completed.edn` exists only after a complete run. Compare with `(cd backend && clojure -M:dev -m save-validation-objects-baseline compare ../.ci-logs/objects-map/run0 ../.ci-logs/objects-map/run1 ../.ci-logs/objects-map/run2 ../.ci-logs/objects-map/run3)`. Keep the full manifest, samples and logs private.
+
+The 2026-12-16 baseline completed with Java 27.0.1.1, Clojure 1.12.7, Fressian 0.6.8, zstd-jni 1.5.7-28 and isolated PostgreSQL 18.7, on a JVM reporting 16 processors and a 15.16 GiB heap limit. It ran without an RPC concurrency limiter. Every RPC used the integrated writer and both strict validators; no incremental validation, `file-catch-up` or automatic snapshots were enabled. The initial timed-out attempt and a second run overlapping local checks are not part of these results.
+
+| Scenario | Median time, ms | Median calling-thread allocation |
+| --- | ---: | ---: |
+| Compact, 32 objects, one change | 0.054 | 34,496 bytes |
+| Compact, 1,024 objects, one change | 0.023 | 34,224 bytes |
+| Compact, 16,384 objects, one change | 0.106 | 34,344 bytes |
+| Compact, 16,384 objects, four changes | 0.094 | 131,496 bytes |
+| Encode page, 16,384 synthetic entries, one change | 7.643 | 8,076,264 bytes |
+| RPC, 16,384 shapes, one change | 394.828 | 887,891,608 bytes |
+| RPC, 16,384 shapes, several changes | 384.020 | 888,269,152 bytes |
+
+Each median uses eight measurements from one JVM. Compaction is included in page encoding, and page encoding is included in RPC persistence; these timings cannot be added. Allocations are volume on the calling thread, not retained or peak memory. These observations suggest that removing compaction alone may have limited value for the tested one-change case, but do not establish an optimization gain or a production result.
+
+### Reusable ASCII buffer candidate
+
+On 2026-12-16 a candidate checked each eligible string for ASCII, then copied it through a 4 KiB buffer local to the writer. It preserved the ordinary fallback and the Fressian output in focused tests. The four complete baseline, candidate, candidate and baseline runs used the protocol above. Each comparison below is the median of 16 paired percentage differences; a negative gain means more work or time in the candidate.
+
+| Scenario | Page or RPC time gain | Calling-thread CPU gain | Calling-thread allocation gain |
+| --- | ---: | ---: | ---: |
+| Page, 1,024 entries, one change | −195.9% | −194.9% | 33.6% |
+| Page, 16,384 entries, one change | −267.0% | −265.5% | 62.1% |
+| RPC, 1,024 shapes, one change | −39.7% | −46.9% | −14.7% |
+| RPC, 16,384 shapes, one change | −57.7% | −62.3% | −15.0% |
+
+All 16 pairs in each listed row showed time and CPU regressions above 5%. The page allocation saving did not translate into an RPC allocation saving. The ASCII microbenchmark called the candidate's compatibility arity, which allocated a fresh buffer per call rather than reusing the page writer's buffer, so it cannot represent the production reuse path. The page and RPC measurements exercised the actual writer.
+
+**Decision:** discard this candidate and retain the existing page writer. It fails the preregistered regression criterion despite reducing allocations during isolated page encoding. The result does not rule out a different implementation; a new candidate needs its own equivalence checks and the same controlled comparison. These synthetic, isolated runs do not establish production latency or sustained throughput.
+
+### Compaction assessment
+
+`ObjectsMap` stores encoded Transit strings in `data` and decoded or pending values in `cache`. `assoc` returns a new map with `nil` in `data` for the changed key and its new value in `cache`; `dissoc` removes the key from both. A lookup of a cold value decodes its string and caches the result. On the JVM, `compact` locks the map, walks `data`, encodes each `nil` entry from `cache`, then replaces `data` and clears `modified` on the same instance. If encoding fails before the update callback, the old `data` and `modified` remain. The cache retains its decoded values. An unchanged map skips the walk.
+
+`get-data` invokes that compaction. The Transit handler, ordinary Fressian handler and specialized page writer all use it; the thumbnail path also reads its encoded entries. The specialized writer preserves the compacted map's iteration order and Fressian key cache. A thread-bound Fressian writer lookup uses the ordinary writer instead. Encoding an entry on the fly rather than calling `get-data` would need to account for the same strings, order, state changes and error timing; simply writing the pending `nil` would lose the edited value.
+
+Evidence acquisition and publication also rely on the compacted state. After pointer persistence and main-file encoding, `attempt/observe-encoding` requires the validated data and written pointers by identity and `delta/compacted-entries-match?` compares each candidate's Transit string with the validated value. Only then can `prepare-publication` produce a callback for the owning transaction's `db/after-commit`. If pending entries remain `nil`, the check does not approve those candidates. A different writer would need to establish the same persisted representation and preserve the existing publication and rollback contract; bypassing compaction is not itself proof.
+
+The repeated baseline on 2026-12-16 measured median compaction of 0.088 ms for one pending change, 0.090 ms for four and 0.197 ms for a long string on 16,384 synthetic entries, eight samples each. The earlier baseline measured 0.106 ms for one pending change against 7.643 ms for complete page encoding on separate fixtures. These are stage-level observations from one machine, not a direct paired saving or a production estimate.
+
+**Decision:** do not build a compaction-skipping prototype for these workloads. The measured cost does not justify changing state and evidence semantics. Keep `get-data` and its existing callers unchanged; skip the plan's conditional integration task. This does not rule out investigating a different workload with many pending changes or different data.
+
+### Outcome
+
+The investigation adds a reproducible benchmark and records the two decisions above; it does not change the production writer, `ObjectsMap`, Transit, v4 or the frontend. The baseline and paired candidate runs verified their samples, including stored results and strict RPC validation, but cover synthetic workloads and a single-writer isolated environment. The ASCII candidate passed focused equivalence tests before its removal; the restored writer and evidence paths passed focused tests afterward. The experimental reference suite includes the new benchmark tests.
+
+There is no new production performance improvement to deploy or enable from this investigation. Retain the benchmark only if its maintenance cost is acceptable. If future profiling identifies a costly workload or a different candidate, compare it against the integrated writer using a fresh controlled series rather than extrapolating these results.

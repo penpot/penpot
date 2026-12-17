@@ -79,6 +79,8 @@
   [state data effect facts order]
   (vswap! state assoc :facts facts :order order :effect effect :validated data :written {}))
 
+(def ^:private page-proof-limit (* 16 1024 1024))
+
 (defn decide
   "Only a covered edit preserves tree integrity, variant presence and
   local-only references. Encoding still has to prove the new write."
@@ -110,12 +112,33 @@
                                 (assoc facts :absent-libraries #{} :library-reads [])
                                 (val/get-affected-order data scope)))))))))
 
+(defn- get-encoded-page
+  [content remaining]
+  (try
+    (blob/decode-bounded content remaining)
+    (catch clojure.lang.ExceptionInfo cause
+      (when-not (= :blob-too-large (:code (ex-data cause)))
+        (throw cause)))))
+
 (defn- observe-pointer
-  [state id item result]
+  [state id item result content]
   (when @state
     (if (and (true? (:written result)) (nil? (:storage-object-id result))
              (= id (pmap/get-id item)) (not (contains? (:written @state) id)))
-      (vswap! state assoc-in [:written id] item)
+      (do
+        (vswap! state assoc-in [:written id] item)
+        (when (contains? (get-in @state [:effect :pages]) (:id @item))
+          (let [{:keys [page-proof-bytes] :or {page-proof-bytes page-proof-limit}} @state
+                page-id (:id @item)
+                encoded (get-encoded-page content page-proof-bytes)
+                page    (:data encoded)]
+            (if (and (= page-id (:id page))
+                     (= (:name @item) (:name page))
+                     (omap/objects-map? (:objects page)))
+              (vswap! state assoc
+                      :page-proof-bytes (- page-proof-bytes (:uncompressed-size encoded))
+                      :encoded-pages (assoc (:encoded-pages @state) page-id (:objects page)))
+              (vreset! state nil)))))
       (vreset! state nil))))
 
 (defn- matching-pointers?
@@ -127,17 +150,17 @@
 
 (defn- observe-encoding
   [state file content]
-  (when-let [{:keys [validated written effect scope order]} @state]
+  (when-let [{:keys [validated written effect scope order encoded-pages]} @state]
     (when (and (identical? validated (:data file))
                (matching-pointers? validated written))
       (fdata/with-untracked
-        ;; Decode only the main payload, never the page blobs. Fressian can
-        ;; turn an array map into a hash map and change referential order.
+        ;; Fressian can turn an array map into a hash map and change
+        ;; referential order. The main payload supplies the stored indexes.
         (let [cold (blob/decode content)]
           (when (and (or (empty? (:components scope)) (not (pmap/pointer-map? (:components cold))))
                      (= order (val/get-affected-order cold scope))
-                     (delta/compacted-entries-match? validated effect))
-            (vswap! state assoc :saved file)))))))
+                     (delta/compacted-entries-match? validated effect encoded-pages))
+            (vswap! state #(-> % (dissoc :encoded-pages) (assoc :saved file)))))))))
 
 (defn observe-persistence
   [cfg state]
