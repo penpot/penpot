@@ -20,7 +20,6 @@
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.projects :as proj]
@@ -416,25 +415,34 @@
    [:ids [::sm/set {:min 1} ::sm/uuid]]
    [:project-id ::sm/uuid]])
 
-(defn- get-move-files-sso-refs
-  "SSO gate references of move-files: the destination project and each
-  file it moves, once `check-files-move` lets the move through. The SSO
-  gate runs the checks of the handler first, so it refuses a move that
-  the handler would refuse, with its error, and then checks the team of
-  every file and of the destination."
-  [cfg {:keys [::rpc/profile-id ids project-id]}]
-  (let [files (db/run! cfg (fn [{:keys [::db/conn]}]
-                             (db/exec! conn [sql:get-files (db/create-array conn "uuid" ids)])))]
-    (check-files-move cfg profile-id files project-id)
-    (cons [:project project-id (constantly true)]
-          (map (fn [file-id] [:file file-id (constantly true)]) ids))))
+(defn- prepare-move-files
+  "Preparation of move-files: checks edit access to the destination project
+  and to the project of every moved file, and returns their references.
+  The source set constraints stay in the handler after the SSO gate."
+  [cfg {:keys [::rpc/profile-id ids project-id] :as params}]
+  (let [files             (db/run! cfg (fn [{:keys [::db/conn]}]
+                                         (db/exec! conn [sql:get-files
+                                                         (db/create-array conn "uuid" ids)])))
+        {:keys [team-id]} (perms/authorize cfg profile-id
+                                           {:resource [:project project-id]
+                                            :access   :edit})
+        source-projects   (distinct (map :project-id files))]
+    (doseq [source-project-id source-projects]
+      (perms/authorize cfg profile-id {:resource [:project source-project-id]
+                                       :access   :edit}))
+    {:params   params
+     :context  nil
+     :sso-refs (into [{:type :project :id project-id :team-id team-id}]
+                     (map (fn [{:keys [id team-id]}]
+                            {:type :file :id id :team-id team-id}))
+                     files)}))
 
 (sv/defmethod ::move-files
   "Move a set of files from one project to other."
   {::doc/added "1.16"
    ::doc/changes [["2.20" "Files from more than one source team are rejected with :cant-move-from-multiple-teams"]]
    ::webhooks/event? true
-   ::nitrate/sso-refs get-move-files-sso-refs
+   ::rpc/prepare prepare-move-files
    ::sm/params schema:move-files}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg move-files (assoc params :profile-id profile-id)))
@@ -517,22 +525,31 @@
    [:team-id ::sm/uuid]
    [:project-id ::sm/uuid]])
 
-(defn- get-move-project-sso-refs
-  "SSO gate references of move-project: the project it moves and the
-  destination team, once `check-project-move` lets the move through. The
-  SSO gate runs the checks of the handler first, so it refuses a move
-  that the handler would refuse, with its error, and then checks both
-  teams."
-  [cfg {:keys [::rpc/profile-id team-id project-id]}]
-  (check-project-move cfg profile-id project-id team-id)
-  [[:project project-id (constantly true)]
-   [:team team-id (constantly true)]])
+(defn- prepare-move-project
+  "Preparation of move-project: resolves the source team of the project
+  and checks edit access to the source and destination teams. The same
+  destination team constraint stays in the handler after the SSO gate."
+  [cfg {:keys [::rpc/profile-id team-id project-id] :as params}]
+  (let [project        (db/get-by-id cfg :project project-id
+                                     {:columns [:id :team-id]})
+        source-team-id (:team-id project)]
+    (doseq [checked-team-id (distinct [source-team-id team-id])]
+      (perms/authorize cfg profile-id {:resource [:team checked-team-id]
+                                       :access   :edit}))
+    {:params   params
+     :context  nil
+     :sso-refs [{:type    :project
+                 :id      project-id
+                 :team-id source-team-id}
+                {:type    :team
+                 :id      team-id
+                 :team-id team-id}]}))
 
 (sv/defmethod ::move-project
   "Move projects between teams"
   {::doc/added "1.16"
    ::webhooks/event? true
-   ::nitrate/sso-refs get-move-project-sso-refs
+   ::rpc/prepare prepare-move-project
    ::sm/params schema:move-project}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg #(move-project % (assoc params :profile-id profile-id))))

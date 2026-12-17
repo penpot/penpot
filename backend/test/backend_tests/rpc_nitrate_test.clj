@@ -2089,6 +2089,17 @@
                                                         :name "imported"}
                                                :upload-id (uuid/random)}))))
 
+(t/deftest job-and-move-methods-prepare-access-without-legacy-hooks
+  (doseq [type [:create-export-binfile-job
+                :create-import-binfile-job
+                :get-job
+                :cancel-job
+                :move-files
+                :move-project]]
+    (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
+      (t/is (fn? (::rpc/prepare mdata)) (str type))
+      (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
+
 ;; A method that reaches a team through an id of its own checks the
 ;; permission its handler requires before the gate reveals the organization
 ;; of that team.
@@ -2554,6 +2565,19 @@
                                 :team-id sso-team-id})]
         (t/is (sso-required-for-the-hidden-team? fixture out))
         (t/is (= team-id (team-of-project (:id project))))))))
+
+(t/deftest move-project-challenges-before-rejecting-the-same-team
+  (let [{:keys [profile-id sso-team-id sso-project-id nitrate-call] :as fixture} (hidden-sso-team-fixture 1101)]
+    (th/create-team-role* {:team-id    sso-team-id
+                           :profile-id profile-id
+                           :role       :editor})
+    (with-redefs [nitrate/call nitrate-call]
+      (let [out (gated-command {::th/type :move-project
+                                ::rpc/profile-id profile-id
+                                :project-id sso-project-id
+                                :team-id sso-team-id})]
+        (t/is (sso-required-for-the-hidden-team? fixture out))
+        (t/is (= sso-team-id (team-of-project sso-project-id)))))))
 
 (t/deftest create-import-binfile-job-leaves-a-viewer-to-the-handler
   (let [{:keys [profile-id sso-team-id sso-project-id nitrate-call] :as fixture} (hidden-sso-team-fixture 757)
@@ -4902,8 +4926,8 @@
         (t/is (empty? @lookups))
         (t/is (zero? (count-jobs)))))))
 
-(t/deftest create-export-binfile-job-looks-up-nothing-over-the-export-quota
-  (let [{:keys [profile-id sso-team-id file-id lookups nitrate-call]} (hidden-sso-team-fixture 971)]
+(t/deftest create-export-binfile-job-challenges-over-the-export-quota
+  (let [{:keys [profile-id sso-team-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 971)]
     ;; The profile can read the file, but has no export jobs left.
     (th/create-team-role* {:team-id    sso-team-id
                            :profile-id profile-id
@@ -4914,16 +4938,31 @@
                                 ::rpc/profile-id profile-id
                                 :params          {:file-ids    #{file-id}
                                                   :export-type :detach-libraries}})]
-        (t/is (= :max-quote-reached (th/ex-code (:error out))))
-        (t/is (empty? @lookups))
+        (t/is (sso-required-for-the-hidden-team? fixture out))
         (t/is (zero? (count-jobs)))))))
 
-(t/deftest move-files-looks-up-nothing-for-files-of-two-teams
-  (let [{:keys [profile-id project-id sso-team-id file-id lookups nitrate-call]} (hidden-sso-team-fixture 841)
-        own-file                                                               (th/create-file* 843 {:profile-id profile-id
-                                                                                                     :project-id project-id})
-        destination                                                            (th/create-project* 843 {:profile-id profile-id
-                                                                                                        :team-id (team-of-project project-id)})]
+(t/deftest create-export-binfile-job-enforces-the-quote-after-the-grant
+  (let [{:keys [profile-id sso-team-id file-id organization-id nitrate-call]} (hidden-sso-team-fixture 973)]
+    (th/create-team-role* {:team-id    sso-team-id
+                           :profile-id profile-id
+                           :role       :viewer})
+    (with-redefs [nitrate/call nitrate-call
+                  cf/get       (th/config-get-mock {:quotes-export-jobs-per-profile 0})]
+      (let [out (gated-command
+                 (with-meta {::th/type        :create-export-binfile-job
+                             ::rpc/profile-id profile-id
+                             :params          {:file-ids    #{file-id}
+                                               :export-type :detach-libraries}}
+                   (granted-session-request profile-id organization-id)))]
+        (t/is (= :max-quote-reached (th/ex-code (:error out))))
+        (t/is (zero? (count-jobs)))))))
+
+(t/deftest move-files-challenges-before-rejecting-files-of-two-teams
+  (let [{:keys [profile-id project-id sso-team-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 841)
+        own-file                                                                       (th/create-file* 843 {:profile-id profile-id
+                                                                                                             :project-id project-id})
+        destination                                                                    (th/create-project* 843 {:profile-id profile-id
+                                                                                                                :team-id (team-of-project project-id)})]
     (th/create-team-role* {:team-id    sso-team-id
                            :profile-id profile-id
                            :role       :editor})
@@ -4932,8 +4971,8 @@
                                 ::rpc/profile-id profile-id
                                 :ids             #{file-id (:id own-file)}
                                 :project-id      (:id destination)})]
-        (t/is (= :cant-move-from-multiple-teams (:code (ex-data (:error out)))))
-        (t/is (empty? @lookups))))))
+        (t/is (sso-required-for-the-hidden-team? fixture out))
+        (t/is (= (:sso-project-id fixture) (project-of-file file-id)))))))
 
 ;; A batch is refused by the checks of its handler before any lookup, so
 ;; no reference out of reach at the gate leaves the others unchecked.
@@ -4966,29 +5005,37 @@
         (t/is (empty? @lookups))
         (t/is (zero? (count-jobs)))))))
 
-(t/deftest sso-gate-move-files-refuses-files-of-two-teams-before-any-lookup
-  (let [{:keys [profile-id project-id sso-team-id file-id] :as fixture} (hidden-sso-team-fixture 905)
-        own-file                                                       (th/create-file* 907 {:profile-id profile-id
-                                                                                             :project-id project-id})
-        destination                                                    (th/create-project* 907 {:profile-id profile-id
-                                                                                                :team-id (team-of-project project-id)})]
+(t/deftest sso-gate-move-files-challenges-files-of-two-teams
+  (let [{:keys [profile-id project-id sso-team-id file-id organization-id nitrate-call]} (hidden-sso-team-fixture 905)
+        own-file                                                                          (th/create-file* 907 {:profile-id profile-id
+                                                                                                                :project-id project-id})
+        destination                                                                       (th/create-project* 907 {:profile-id profile-id
+                                                                                                                   :team-id (team-of-project project-id)})]
     (th/create-team-role* {:team-id    sso-team-id
                            :profile-id profile-id
                            :role       :editor})
-    (t/is (refused-with-the-handler-error? fixture :move-files
-                                           {:ids        #{file-id (:id own-file)}
-                                            :project-id (:id destination)}
-                                           :cant-move-from-multiple-teams))))
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :move-files) profile-id
+                                         {:ids        #{file-id (:id own-file)}
+                                          :project-id (:id destination)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))))))
 
-(t/deftest sso-gate-move-files-refuses-a-file-already-in-the-destination-before-any-lookup
-  (let [{:keys [profile-id sso-team-id sso-project-id file-id] :as fixture} (hidden-sso-team-fixture 909)]
+(t/deftest sso-gate-move-files-challenges-a-file-already-in-the-destination
+  (let [{:keys [profile-id sso-team-id sso-project-id file-id organization-id nitrate-call]} (hidden-sso-team-fixture 909)]
     (th/create-team-role* {:team-id    sso-team-id
                            :profile-id profile-id
                            :role       :editor})
-    (t/is (refused-with-the-handler-error? fixture :move-files
-                                           {:ids        #{file-id}
-                                            :project-id sso-project-id}
-                                           :cant-move-to-same-project))))
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :move-files) profile-id
+                                         {:ids        #{file-id}
+                                          :project-id sso-project-id}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))))))
 
 (t/deftest sso-gate-delete-file-object-thumbnails-refuses-a-file-out-of-reach-before-any-lookup
   (let [{:keys [profile-id sso-team-id file-id] :as fixture} (hidden-sso-team-fixture 911)
