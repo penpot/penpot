@@ -8306,11 +8306,11 @@ msgstr "No matching size preset"
 msgid "workspace.options.opacity"
 msgstr "Opacity"
 
-#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:406
 msgid "workspace.options.orientation.horizontal"
 msgstr "Horizontal"
 
-#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:402
 msgid "workspace.options.orientation.vertical"
 msgstr "Vertical"
 
