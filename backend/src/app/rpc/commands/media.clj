@@ -18,11 +18,11 @@
    [app.media :as media]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as climit]
    [app.rpc.commands.files :as files]
    [app.rpc.doc :as-alias doc]
+   [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -272,31 +272,28 @@
    [:is-local ::sm/boolean]
    [:id ::sm/uuid]])
 
-(defn- check-clone-file-media-object
-  "Returns the source media object `id` once the profile may edit the
-  destination file `file-id` and read the file of the source, as the
-  handler checks them. Raises their :not-found error otherwise."
-  [cfg profile-id {:keys [id file-id]}]
-  (files/check-edition-permissions! cfg profile-id file-id)
-  (let [mobj (db/get-by-id cfg :file-media-object id)]
-    (files/check-read-permissions! cfg profile-id (:file-id mobj))
-    mobj))
-
-(defn- get-clone-file-media-object-sso-refs
-  "SSO gate references of clone-file-media-object: the destination file
-  and the file of the source media object, once the checks of the
-  handler let the profile through. The SSO gate runs them first, so it
-  refuses a request that the handler would refuse, with its error, and
-  then checks the team of both files."
-  [cfg {:keys [::rpc/profile-id file-id] :as params}]
-  (let [mobj (check-clone-file-media-object cfg profile-id params)]
-    [[:file file-id (constantly true)]
-     [:file (:file-id mobj) (constantly true)]]))
+(defn- prepare-clone-file-media-object
+  "Preparation of clone-file-media-object: resolves the source media
+  object, checks edit access to the destination file and read access to
+  the source file, and returns both file references."
+  [cfg {:keys [::rpc/profile-id id file-id] :as params}]
+  (let [{dest-team-id :team-id}
+        (perms/authorize cfg profile-id {:resource [:file file-id]
+                                         :access   :edit})
+        mobj           (db/get-by-id cfg :file-media-object id)
+        source-file-id (:file-id mobj)
+        {source-team-id :team-id}
+        (perms/authorize cfg profile-id {:resource [:file source-file-id]
+                                         :access   :read})]
+    {:params   params
+     :context  nil
+     :sso-refs [{:type :file :id file-id :team-id dest-team-id}
+                {:type :file :id source-file-id :team-id source-team-id}]}))
 
 (sv/defmethod ::clone-file-media-object
   {::doc/added "1.17"
    ::sm/params schema:clone-file-media-object
-   ::nitrate/sso-refs get-clone-file-media-object-sso-refs
+   ::rpc/prepare prepare-clone-file-media-object
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
   (files/check-edition-permissions! conn profile-id file-id)

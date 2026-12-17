@@ -2100,6 +2100,16 @@
       (t/is (fn? (::rpc/prepare mdata)) (str type))
       (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
 
+(t/deftest media-share-webhook-methods-prepare-access-without-legacy-hooks
+  (doseq [type [:clone-file-media-object
+                :delete-file-object-thumbnails
+                :delete-share-link
+                :update-webhook
+                :delete-webhook]]
+    (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
+      (t/is (fn? (::rpc/prepare mdata)) (str type))
+      (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
+
 ;; A method that reaches a team through an id of its own checks the
 ;; permission its handler requires before the gate reveals the organization
 ;; of that team.

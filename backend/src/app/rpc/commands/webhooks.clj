@@ -16,7 +16,6 @@
    [app.http.client :as http]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as webhooks]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.teams :refer [check-read-permissions!] :as t]
    [app.rpc.doc :as-alias doc]
@@ -133,19 +132,28 @@
    [:mtype [::sm/one-of {:format "string"} valid-mtypes]]
    [:is-active ::sm/boolean]])
 
-(defn- get-webhook-sso-refs
-  "SSO gate references of a method that names its webhook by :id: the team
-  of the webhook, whose webhooks the profile must be able to edit."
-  [cfg {:keys [id]}]
-  (when-let [{:keys [team-id]} (db/get* cfg :webhook {:id id})]
-    [[:team team-id
-      (fn [cfg profile-id]
-        (has-webhook-edit-permissions? cfg profile-id team-id))]]))
+(defn- prepare-webhook
+  "Preparation of update-webhook and delete-webhook: resolves the team of
+  the webhook, checks webhook edit access and returns the team reference.
+  An unknown webhook has no reference, so the handler reports it."
+  [cfg {:keys [::rpc/profile-id id] :as params}]
+  (if-let [{:keys [team-id]} (db/get* cfg :webhook {:id id})]
+    (let [{authorized-team-id :team-id}
+          (perms/authorize cfg profile-id {:resource [:team team-id]
+                                           :access   :edit})]
+      {:params   params
+       :context  nil
+       :sso-refs [{:type    :team
+                   :id      authorized-team-id
+                   :team-id authorized-team-id}]})
+    {:params   params
+     :context  nil
+     :sso-refs []}))
 
 (sv/defmethod ::update-webhook
   {::doc/added "1.17"
    ::sm/params schema:update-webhook
-   ::nitrate/sso-refs get-webhook-sso-refs}
+   ::rpc/prepare prepare-webhook}
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id id] :as params}]
   (let [whook (-> (db/get pool :webhook {:id id}) (decode-row))]
     (check-webhook-edition-permissions! pool profile-id (:team-id whook))
@@ -160,7 +168,7 @@
 (sv/defmethod ::delete-webhook
   {::doc/added "1.17"
    ::sm/params schema:delete-webhook
-   ::nitrate/sso-refs get-webhook-sso-refs
+   ::rpc/prepare prepare-webhook
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id]}]
   (let [whook (-> (db/get conn :webhook {:id id}) decode-row)]

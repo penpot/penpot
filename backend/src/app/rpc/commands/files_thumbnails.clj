@@ -25,13 +25,13 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as-alias cond]
    [app.rpc.doc :as-alias doc]
+   [app.rpc.permissions :as perms]
    [app.rpc.retry :as rtry]
    [app.storage :as sto]
    [app.util.pointer-map :as pmap]
@@ -382,16 +382,25 @@
                      (files/check-edition-permissions! conn profile-id file-id))))
     pairs))
 
-(defn- get-delete-file-object-thumbnails-sso-refs
-  "SSO gate references of delete-file-object-thumbnails: the file of every
-  object, once the checks of the handler let the profile through. The SSO
-  gate runs them first, so it refuses a request that the handler would
-  refuse, with its error, and then checks the team of every file."
-  [cfg {:keys [::rpc/profile-id object-ids]}]
-  (->> (check-object-thumbnails-access cfg profile-id object-ids)
-       (map first)
-       (distinct)
-       (map (fn [file-id] [:file file-id (constantly true)]))))
+(defn- prepare-delete-file-object-thumbnails
+  "Preparation of delete-file-object-thumbnails: pairs every object id
+  with its file, checks edit access to every file and returns one file
+  reference per distinct file. An empty list has no reference."
+  [cfg {:keys [::rpc/profile-id object-ids] :as params}]
+  (if (seq object-ids)
+    (let [pairs    (check-object-thumbnails-access cfg profile-id object-ids)
+          file-ids (distinct (map first pairs))
+          team-ids (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)]
+      {:params   params
+       :context  nil
+       :sso-refs (mapv (fn [file-id]
+                         {:type    :file
+                          :id      file-id
+                          :team-id (get team-ids file-id)})
+                       file-ids)})
+    {:params   params
+     :context  nil
+     :sso-refs []}))
 
 (sv/defmethod ::delete-file-object-thumbnails
   {::doc/added "1.19"
@@ -399,7 +408,7 @@
    ::climit/id [[:file-thumbnail-ops/by-profile ::rpc/profile-id]
                 [:file-thumbnail-ops/global]]
    ::sm/params schema:delete-file-object-thumbnails
-   ::nitrate/sso-refs get-delete-file-object-thumbnails-sso-refs
+   ::rpc/prepare prepare-delete-file-object-thumbnails
    ::audit/skip true}
   [cfg {:keys [::rpc/profile-id object-ids]}]
   (when (seq object-ids)

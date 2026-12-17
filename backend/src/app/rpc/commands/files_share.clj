@@ -13,11 +13,11 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.loggers.audit :as-alias audit]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.permissions :as perms]
    [app.util.services :as sv]))
 
 ;; --- MUTATION: Create Share Link
@@ -67,23 +67,27 @@
   [:map {:title "delete-share-link"}
    [:id ::sm/uuid]])
 
-(defn- get-delete-share-link-sso-refs
-  "SSO gate references of delete-share-link: the file of the share link,
-  which the profile must be able to edit. That is the first check of the
-  handler, so an editor gets the SSO check before the handler tells
-  whether the link is theirs."
-  [cfg {:keys [id]}]
-  (when-let [{:keys [file-id]} (db/get* cfg :share-link {:id id})]
-    [[:file file-id
-      (fn [cfg profile-id]
-        (files/has-edit-permissions?
-         (bfc/get-file-permissions cfg profile-id file-id)))]]))
+(defn- prepare-delete-share-link
+  "Preparation of delete-share-link: resolves the file of the share link,
+  checks edit access to it and returns the file reference. An unknown
+  link has no reference, so the handler reports it."
+  [cfg {:keys [::rpc/profile-id id] :as params}]
+  (if-let [{:keys [file-id]} (db/get* cfg :share-link {:id id})]
+    (let [{:keys [team-id]} (perms/authorize cfg profile-id
+                                             {:resource [:file file-id]
+                                              :access   :edit})]
+      {:params   params
+       :context  nil
+       :sso-refs [{:type :file :id file-id :team-id team-id}]})
+    {:params   params
+     :context  nil
+     :sso-refs []}))
 
 (sv/defmethod ::delete-share-link
   {::doc/added "1.18"
    ::doc/module ::files
    ::sm/params schema:delete-share-link
-   ::nitrate/sso-refs get-delete-share-link-sso-refs
+   ::rpc/prepare prepare-delete-share-link
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (let [slink (db/get-by-id conn :share-link id)]
