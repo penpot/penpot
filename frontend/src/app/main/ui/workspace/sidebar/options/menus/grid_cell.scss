@@ -26,17 +26,12 @@
 
 .grid-cell-menu-title {
   grid-column: span 8;
-  font-size: px2rem(11);
 }
 
 .row {
   display: flex;
   align-items: center;
   gap: var(--sp-xs);
-}
-
-.cell-mode :global(label) {
-  padding: 0 var(--sp-m);
 }
 
 .edit-grid-btn {
