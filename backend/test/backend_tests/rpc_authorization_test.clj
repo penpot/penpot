@@ -202,12 +202,12 @@
                                         :include-deleted? true})))
       (db/update! th/*system* :file {:deleted-at nil} {:id (:id file)}))
 
-    (t/testing "a soft-deleted project is refused with or without deleted-row resolution"
+    (t/testing "a soft-deleted project resolves only with deleted-row resolution"
       (db/update! th/*system* :project {:deleted-at (ct/now)} {:id (:id project)})
       (t/is (not (authorized? owner-id {:resource [:project (:id project)] :access :read})))
-      (t/is (not (authorized? owner-id {:resource [:project (:id project)]
-                                        :access :read
-                                        :include-deleted? true})))
+      (t/is (authorized? owner-id {:resource [:project (:id project)]
+                                   :access :read
+                                   :include-deleted? true}))
       (db/update! th/*system* :project {:deleted-at nil} {:id (:id project)}))
 
     (t/testing "a soft-deleted team is refused across its resources"

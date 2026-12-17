@@ -143,7 +143,6 @@
     inner join project as p on (p.team_id = tpr.team_id)
     where p.id = ?
       and tpr.profile_id = ?
-      and p.deleted_at is null
       and exists (select 1
                     from team as t
                    where t.id = p.team_id
@@ -156,7 +155,6 @@
     inner join project as p on (p.id = ppr.project_id)
     where ppr.project_id = ?
       and ppr.profile_id = ?
-      and p.deleted_at is null
       and exists (select 1
                     from team as t
                    where t.id = p.team_id
