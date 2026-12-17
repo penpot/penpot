@@ -5241,7 +5241,7 @@ msgstr "Enviar atrás"
 
 #: src/app/main/data/workspace/shortcuts.cljs:260
 msgid "shortcuts.bring-forward"
-msgstr "Mover hacia adelante"
+msgstr "Mover hacia delante"
 
 #: src/app/main/data/workspace/shortcuts.cljs:274
 msgid "shortcuts.bring-front"
