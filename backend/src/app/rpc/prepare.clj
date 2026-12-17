@@ -243,24 +243,16 @@
 (defn wrap-prepare
   "Run the preparation phase of an RPC method.
 
-  Legacy methods that still declare `::nitrate/sso-refs` or
-  `::nitrate/sso-params` pass through to the legacy SSO gate. Methods with
-  a custom `::rpc/prepare` always run it so the handler receives its
-  prepared params and context, even with `:admin-console` off. Default
-  preparation runs only when the SSO gate can be active and the request
-  has a profile. Preparation and the SSO gate share one Nitrate budget;
-  the handler receives the original `cfg`."
+  A method with a custom `::rpc/prepare` always runs it so the handler
+  receives its prepared params and context, even with `:admin-console`
+  off. Default preparation runs only when the SSO gate can be active and
+  the request has a profile, deriving the direct references of resources
+  from the params schema. Preparation and the SSO gate share one Nitrate
+  budget; the handler receives the original `cfg`."
   [_ f mdata]
   (let [custom  (::rpc/prepare mdata)
-        legacy? (or (some? (::nitrate/sso-refs mdata))
-                    (some? (::nitrate/sso-params mdata)))
         active? (sso-active? mdata)]
-    (when (and custom legacy?)
-      (ex/raise :type :internal
-                :code :conflicting-sso-hooks
-                :hint "a method cannot declare both ::rpc/prepare and legacy SSO hooks"))
-    (if (or (and (nil? custom) legacy?)
-            (and (nil? custom) (not active?)))
+    (if (and (nil? custom) (not active?))
       f
       (fn [cfg params]
         (let [profile-id (::rpc/profile-id params)]

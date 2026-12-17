@@ -30,6 +30,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as cond]
    [app.rpc.helpers :as rph]
+   [app.rpc.permissions :as perms]
    [app.rpc.prepare :as prepare]
    [app.rpc.rlimit :as rlimit]
    [app.setup :as-alias setup]
@@ -1593,14 +1594,15 @@
 
 (t/deftest sso-gate-answers-for-the-team-resolved-before-a-gained-file-moved-to-another-team
   (let [{:keys [profile-id file-id waiting-team-id] :as fixture} (moved-file-fixture 1007 1009)
-        ;; The file is checked before the waiting team, when the profile
-        ;; cannot reach it yet, and again once every lookup has run.
+        ;; The file is skipped when the profile cannot reach it yet, and
+        ;; checked again once every lookup has run.
         gate (binding [cf/flags (conj cf/flags :admin-console)]
                (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
-                                  {::sm/params        [:map [:file-id ::sm/uuid]]
-                                   ::nitrate/sso-refs (fn [_cfg _params]
-                                                        [[:team waiting-team-id]])}))
-        params {:file-id file-id}]
+                                  {::sm/params [:map
+                                                [:team-id ::sm/uuid]
+                                                [:file-id ::sm/uuid]]}))
+        params {:team-id waiting-team-id
+                :file-id file-id}]
     (with-redefs [nitrate/call (:nitrate-call fixture)
                   audit/submit (constantly nil)]
       (t/is (= ::handler-called (move-file-during-the-waiting-lookup fixture gate params)))
@@ -1616,12 +1618,23 @@
                                                                                         :project-id (:project-id (th/db-get :file {:id file-id}))})
         ;; The waiting team is checked first. Another file of the team
         ;; of the moved file stays there, and comes before it.
-        gate                                                     (binding [cf/flags (conj cf/flags :admin-console)]
-                                                                   (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
-                                                                                      {::sm/params        [:map [:file-ids [:vector ::sm/uuid]]]
-                                                                                       ::nitrate/sso-refs (fn [_cfg {:keys [file-ids]}]
-                                                                                                            (cons [:team waiting-team-id]
-                                                                                                                  (map (partial vector :file) file-ids)))}))
+        gate (binding [cf/flags (conj cf/flags :admin-console)]
+               (wrap-sso-pipeline
+                (fn [_cfg _params] ::handler-called)
+                {::sm/params   [:map [:file-ids [:vector ::sm/uuid]]]
+                 ::rpc/prepare (fn [cfg {:keys [file-ids] :as params}]
+                                 (let [team-ids (perms/get-team-ids-for-files
+                                                 cfg file-ids
+                                                 :include-deleted? true)]
+                                   {:params   params
+                                    :sso-refs (into [{:type    :team
+                                                      :id      waiting-team-id
+                                                      :team-id waiting-team-id}]
+                                                    (map (fn [file-id]
+                                                           {:type    :file
+                                                            :id      file-id
+                                                            :team-id (get team-ids file-id)}))
+                                                    file-ids)}))}))
         params                                                   {:file-ids [(:id other-file) file-id]}]
     (with-redefs [nitrate/call (:nitrate-call fixture)
                   audit/submit (constantly nil)]
@@ -1977,29 +1990,33 @@
                                                      :export-type :detach-libraries}}
                                            :object-not-found))))
 
-(t/deftest sso-gate-refuses-an-unknown-reference-type
+(t/deftest sso-gate-refuses-an-unknown-prepared-reference-type
   (let [{:keys [profile-id]} (organization-sso-fixture)
         gate                 (binding [cf/flags (conj cf/flags :admin-console)]
-                               (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
-                                                  {::nitrate/sso-refs (fn [_cfg _params]
-                                                                        [[:thread (uuid/random)]])}))
+                               (wrap-sso-pipeline
+                                (fn [_cfg _params] ::handler-called)
+                                {::sm/params   [:map]
+                                 ::rpc/prepare (fn [_cfg _params]
+                                                 {:params   {}
+                                                  :sso-refs [{:type    :thread
+                                                              :id      (uuid/random)
+                                                              :team-id (uuid/random)}]})}))
         cause                (sso-gate-call gate profile-id {})]
-    (t/is (= :invalid-sso-ref (:code (ex-data cause))))))
+    (t/is (= :invalid-prepare-ref (:code (ex-data cause))))))
 
-;; The gate reads the direct references of a method from the keys of its
-;; params schema, so a schema whose keys it cannot read stops the method
-;; from being wrapped.
+;; The preparation phase reads the direct references of a method from the
+;; keys of its params schema, so a schema whose keys it cannot read stops
+;; the request before the gate.
 
-(t/deftest sso-gate-refuses-to-wrap-a-params-schema-it-cannot-read
-  (let [cause (try
-                (binding [cf/flags (conj cf/flags :admin-console)]
-                  (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
-                                     {::sm/params [:multi {:dispatch :kind}
-                                                   [:team [:map
-                                                           [:kind :keyword]
-                                                           [:team-id ::sm/uuid]]]]}))
-                (catch Throwable cause
-                  cause))]
+(t/deftest sso-gate-refuses-to-prepare-a-params-schema-it-cannot-read
+  (let [profile-id (uuid/random)
+        gate       (binding [cf/flags (conj cf/flags :admin-console)]
+                     (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
+                                        {::sm/params [:multi {:dispatch :kind}
+                                                      [:team [:map
+                                                              [:kind :keyword]
+                                                              [:team-id ::sm/uuid]]]]}))
+        cause      (sso-gate-call gate profile-id {})]
     (t/is (= :unknown-params-schema (:code (ex-data cause))))))
 
 (t/deftest sso-gate-wraps-every-method-of-the-registry
@@ -2088,27 +2105,6 @@
                                               {:params {:project-id project-id
                                                         :name "imported"}
                                                :upload-id (uuid/random)}))))
-
-(t/deftest job-and-move-methods-prepare-access-without-legacy-hooks
-  (doseq [type [:create-export-binfile-job
-                :create-import-binfile-job
-                :get-job
-                :cancel-job
-                :move-files
-                :move-project]]
-    (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
-      (t/is (fn? (::rpc/prepare mdata)) (str type))
-      (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
-
-(t/deftest media-share-webhook-methods-prepare-access-without-legacy-hooks
-  (doseq [type [:clone-file-media-object
-                :delete-file-object-thumbnails
-                :delete-share-link
-                :update-webhook
-                :delete-webhook]]
-    (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
-      (t/is (fn? (::rpc/prepare mdata)) (str type))
-      (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
 
 ;; A method that reaches a team through an id of its own checks the
 ;; permission its handler requires before the gate reveals the organization

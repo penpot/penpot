@@ -1302,26 +1302,6 @@
      :thread-id  (:id thread)
      :comment-id (:comment-id thread)}))
 
-(t/deftest comment-methods-prepare-access-without-legacy-hooks
-  (doseq [type [:get-comment-threads
-                :get-unread-comment-threads
-                :get-comment-thread
-                :get-comments
-                :get-profiles-for-file-comments
-                :create-comment-thread
-                :update-comment-thread-status
-                :update-comment-thread
-                :create-comment
-                :update-comment
-                :delete-comment-thread
-                :delete-comment
-                :update-comment-thread-position
-                :update-comment-thread-frame
-                :mark-all-threads-as-read]]
-    (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
-      (t/is (fn? (::rpc/prepare mdata)) (str type))
-      (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
-
 (t/deftest comment-read-checks-access-once-in-preparation
   (let [{:keys [profile-id thread-id]} (comment-access-fixture 1301)
         original                       perms/get-comment-permissions

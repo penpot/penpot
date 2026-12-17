@@ -383,3 +383,27 @@
 
     (t/testing "a basic handler is still callable"
       (t/is (= ::handler-called (handler th/*system* {}))))))
+
+(def ^:private forbidden-sso-hooks
+  "Metadata keys removed when the SSO gate moved to prepared references."
+  [:app.nitrate/sso-refs :app.nitrate/sso-params])
+
+(t/deftest registered-methods-prepare-without-legacy-hooks
+  (binding [cf/flags (conj cf/flags :admin-console)]
+    (doseq [registry [:app.rpc/methods :app.rpc/management-methods]
+            :let [methods (get th/*system* registry)]]
+      (t/is (map? methods) (str registry))
+      (doseq [[type [mdata _]] methods]
+        (doseq [hook-key forbidden-sso-hooks]
+          (t/is (not (contains? mdata hook-key))
+                (str registry " " type " declares " hook-key)))
+        (when (and (::rpc/auth mdata true)
+                   (::nitrate/sso mdata true))
+          ;; A method without custom preparation uses the default
+          ;; preparation, so its schema must be readable and the wrapper
+          ;; must build.
+          (when-let [schema (::sm/params mdata)]
+            (t/is (set? (prepare/get-schema-keys schema))
+                  (str registry " " type)))
+          (t/is (fn? (wrap-sso-pipeline (fn [_cfg _params] ::handler-called) mdata))
+                (str registry " " type)))))))
