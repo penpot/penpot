@@ -1,4 +1,4 @@
-FROM dhi.io/nginx:1.31.10-alpine3.24@sha256:a0b04955846d247ab2edfd3a7b31419454fbe260de06541a9a4b3036bf10512c
+FROM dhi.io/nginx:1.31.11-alpine3.24@sha256:e1586fdd418c95641ae5d436b44b5bbe7a1b7976f0f0f2682dc9f304d545dace
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ARG BUNDLE_PATH="./bundle-storybook/"
