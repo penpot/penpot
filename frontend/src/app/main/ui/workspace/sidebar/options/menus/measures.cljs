@@ -23,9 +23,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.search-bar :refer [search-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.icons :as deprecated-icon]
@@ -183,25 +183,21 @@
 (mf/defc node-position-menu*
   "X and Y inputs for the current path selection."
   [{:keys [values on-x-change on-y-change]}]
-  ;; Match the shape position input layout.
-  [:section {:class (stl/css :element-set)}
-   [:div {:class (stl/css :position)}
-    [:div {:class (stl/css :x-position)
-           :title (tr "workspace.options.x")}
-     [:span {:class (stl/css :icon-text)} "X"]
-     [:> deprecated-input/numeric-input* {:no-validate true
-                                          :placeholder (if (= :multiple (:x values)) (tr "settings.multiple") "--")
-                                          :on-change on-x-change
-                                          :class (stl/css :numeric-input)
-                                          :value (:x values)}]]
-    [:div {:class (stl/css :y-position)
-           :title (tr "workspace.options.y")}
-     [:span {:class (stl/css :icon-text)} "Y"]
-     [:> deprecated-input/numeric-input* {:no-validate true
-                                          :placeholder (if (= :multiple (:y values)) (tr "settings.multiple") "--")
-                                          :on-change on-y-change
-                                          :class (stl/css :numeric-input)
-                                          :value (:y values)}]]]])
+  (let [x (get values :x)
+        y (get values :y)]
+    ;; Match the shape position input layout.
+    [:section {:class (stl/css :element-set)}
+     [:div {:class (stl/css :position)}
+      [:> numeric-input* {:icon i/character-x
+                          :property (tr "workspace.options.x")
+                          :placeholder (if (= :multiple x) (tr "settings.multiple") "--")
+                          :on-change on-x-change
+                          :value x}]
+      [:> numeric-input* {:icon i/character-y
+                          :property (tr "workspace.options.y")
+                          :placeholder (if (= :multiple y) (tr "settings.multiple") "--")
+                          :on-change on-y-change
+                          :value y}]]]))
 
 (mf/defc measures-menu*
   {::mf/wrap [#(mf/memo' % check-measures-menu-props)]}
