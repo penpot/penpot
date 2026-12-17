@@ -4,77 +4,12 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the modal placeholders (%modal-*, to move with the
-// modals refactor) and the input placeholder (%input-element-label, with the inputs).
+// refactor/ stays for the input placeholder (%input-element-label), which
+// moves with the inputs.
 @use "refactor/common-refactor.scss" as deprecated;
-@use "ds/_utils.scss" as *;
 @use "ds/typography.scss" as *;
 
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-container {
-  @extend %modal-container-base;
-}
-
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
-  max-inline-size: 100%;
-  padding-inline-end: var(--sp-xxl);
-  overflow-wrap: anywhere;
-}
-
-// Tooltip wrapper of the close button: it places it in the corner.
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
-
-.modal-content {
-  margin-block-end: var(--sp-xxl);
-  color: var(--color-foreground-secondary);
-
-  @include use-typography("body-large");
-}
-
-.team-form {
-  min-inline-size: px2rem(400);
-}
-
-.group-name-input {
-  @extend %input-element-label;
-
-  margin-block-end: var(--sp-s);
-}
-
-.group-name-input label {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-  align-items: flex-start;
-  inline-size: 100%;
-  border: none;
-  background-color: transparent;
-  block-size: 100%;
-}
-
-.action-buttons {
-  @extend %modal-action-btns;
-}
-
-.accept-btn {
-  @extend %modal-accept-btn;
-}
-
-// Wraps header, content and footer of a DS dialog: it takes no room in the
+// Wraps header, content and footer of the DS dialog: it takes no room in the
 // DS layout.
 .dialog-form {
   display: contents;
@@ -84,4 +19,22 @@
   @include use-typography("body-large");
 
   color: var(--color-foreground-secondary);
+}
+
+.group-name-input {
+  @extend %input-element-label;
+
+  margin-block-end: var(--sp-s);
+}
+
+// The label comes from the legacy fm/input markup: it has no class.
+.group-name-input label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  align-items: flex-start;
+  inline-size: 100%;
+  border: none;
+  background-color: transparent;
+  block-size: 100%;
 }
