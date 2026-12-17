@@ -105,7 +105,7 @@ jobs:
 
         run: |
           mkdir -p /tmp/penpot;
-          clojure -M:dev:test:coverage
+          clojure -Sthreads 1 -M:dev:test:coverage
 
       - name: Coverage summary
         if: ${{ !cancelled() && hashFiles('backend/target/coverage/lcov.info') != '' }}
