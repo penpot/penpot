@@ -142,6 +142,7 @@
    [frontend-tests.plugins.wait-for-save-test]
    [frontend-tests.render-dimensions-test]
    [frontend-tests.render-export-images-test]
+   [frontend-tests.render-params-test]
    [frontend-tests.render-wasm.call-test]
    [frontend-tests.render-wasm.fonts-test]
    [frontend-tests.render-wasm.frame-grids-test]
@@ -533,6 +534,7 @@
    'frontend-tests.ui.scale-sidebar-test
    'frontend-tests.render-dimensions-test
    'frontend-tests.render-export-images-test
+   'frontend-tests.render-params-test
    'frontend-tests.text-editor-paste-guard-test
    'frontend-tests.ui.settings-password-schema-test
    'frontend-tests.ui.settings-shortcuts-test
