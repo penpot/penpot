@@ -4,9 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for %input-element: the suffix input moves to the DS with the text
-// inputs group.
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_borders.scss" as *;
 @use "ds/_sizes.scss" as *;
 @use "ds/typography.scss" as *;
@@ -80,9 +77,6 @@
 }
 
 .suffix-input {
-  @extend %input-element;
-  @include use-typography("body-small");
-
   grid-column: span 2;
 }
 
