@@ -16,6 +16,7 @@
    [app.config :as cf]
    [app.db :as-alias db]
    [app.email :as-alias email]
+   [app.features.jfr :as-alias jfr]
    [app.http :as-alias http]
    [app.http.assets :as-alias http.assets]
    [app.http.awsns :as http.awsns]
@@ -473,6 +474,10 @@
    :app.storage.tmp/cleaner
    {::wrk/executor (ig/ref ::wrk/executor)}
 
+   ::jfr/service
+   {:dir     (cf/get :jfr-local-dir)
+    :cleaner (ig/ref :app.storage.tmp/cleaner)}
+
    ::http.client/client
    {::wrk/executor (ig/ref ::wrk/executor)}
 
@@ -668,6 +673,7 @@
    ::rpc/admin-methods
    {::auth/superusers (ig/ref ::auth/superusers)
     ::db/pool         (ig/ref ::db/pool)
+    ::jfr/service     (ig/ref ::jfr/service)
     ::mtx/metrics     (ig/ref ::mtx/metrics)
     ::jobs/defs       (ig/ref ::jobs/defs)
     ::setup/props     (ig/ref ::setup/props)}

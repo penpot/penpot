@@ -17,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.jfr :as-alias jfr]
    [app.http :as-alias http]
    [app.http.access-token :as actoken]
    [app.http.client :as-alias http.client]
@@ -636,7 +637,9 @@
 
 (defmethod ig/init-key ::admin-methods
   [_ cfg]
-  (let [methods (sv/scan-ns 'app.rpc.admin.team 'app.rpc.admin.tokens)
+  (let [mods    (cond-> ['app.rpc.admin.team 'app.rpc.admin.tokens]
+                  (some? (::jfr/service cfg)) (conj 'app.rpc.admin.jfr))
+        methods (apply sv/scan-ns mods)
         cfg     (assoc cfg
                        ::module "admin"
                        ::type "command"

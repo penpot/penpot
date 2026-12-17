@@ -79,6 +79,11 @@
 ;; API
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(defn schedule-deletion
+  "Queue a local file for best-effort deletion. Return whether it was queued."
+  [path min-age]
+  (sp/offer! queue [path (some-> min-age ct/duration)]))
+
 (defn tempfile*
   [& {:keys [suffix prefix dir]
       :or {prefix "penpot."
@@ -91,7 +96,7 @@
 (defn tempfile
   [& {:keys [min-age] :as opts}]
   (let [path (tempfile* opts)]
-    (sp/offer! queue [path (some-> min-age ct/duration)])
+    (schedule-deletion path min-age)
     path))
 
 (defn temp-path
@@ -110,7 +115,7 @@
     (if (fs/exists? path)
       (recur (fs/join dir (str prefix (uuid/next) suffix)))
       (do
-        (sp/offer! queue [path (some-> min-age ct/duration)])
+        (schedule-deletion path min-age)
         path))))
 
 (defn tempfile-from
