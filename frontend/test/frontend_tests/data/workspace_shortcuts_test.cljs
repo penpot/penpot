@@ -116,6 +116,20 @@
       (t/is (false? @prevented?))
       (t/is (empty? @emitted)))))
 
+(t/deftest create-component-variant-shortcut-runs-once-per-press
+  (let [invoke  (get-in shortcuts/shortcuts [:create-component-variant :fn])
+        emitted (atom [])]
+    (with-redefs [refs/permissions          (atom {:can-edit true})
+                  refs/workspace-read-only? (atom false)
+                  st/emit!                  (mock-emit! emitted)]
+      (invoke #js {:repeat false})
+      (t/is (= 1 (count @emitted)))
+      (invoke #js {:repeat true})
+      (invoke #js {:repeat true})
+      (t/is (= 1 (count @emitted)))
+      (invoke #js {:repeat false})
+      (t/is (= 2 (count @emitted))))))
+
 (def ^:private arrows
   {:up    ds/up-arrow
    :down  ds/down-arrow

@@ -254,7 +254,9 @@
                               :command (ds/c-mod "k")
                               :subsections [:modify-layers]
                               :section [:workspace]
-                              :fn #(emit-when-no-readonly (dwv/add-component-or-variant))}
+                              :fn (fn [^js event]
+                                    (when-not (some-> event .-repeat)
+                                      (emit-when-no-readonly (dwv/add-component-or-variant))))}
 
    :detach-component     {:tooltip (ds/meta-shift "K")
                           :label (fn [] (tr "shortcuts.detach-component"))
