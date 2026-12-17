@@ -149,6 +149,7 @@
    [:map {:title "config"}
     [:flags {:optional true} [::sm/set :string]]
     [:admins {:optional true} [::sm/set ::sm/email]]
+    [:superusers {:optional true} [::sm/set ::sm/email]]
     [:secret-key {:optional true} :string]
     [:secret-key-file {:optional true} :string]
 

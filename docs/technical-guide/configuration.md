@@ -844,6 +844,19 @@ For each key, a present direct variable takes priority over its `_FILE` variable
 
 The backend, exporter, and media processor remove Unicode whitespace and the byte order mark `U+FEFF` from key file contents. This covers `U+0009–U+000D`, `U+0020`, `U+0085`, `U+00A0`, `U+1680`, `U+2000–U+200A`, `U+2028`, `U+2029`, `U+202F`, `U+205F`, and `U+3000`. They apply this rule to file contents, not direct environment variables. For Admin Console and Nexus, configure the same key without whitespace on both sides; do not assume the consumer normalizes files in the same way.
 
+### Admin API
+
+Set `PENPOT_SUPERUSERS` on the backend to a comma-separated list of email addresses for existing Penpot profiles. The list is empty by default. To issue or use Admin API tokens, include `enable-access-tokens` in the backend's `PENPOT_FLAGS`.
+
+```yaml
+# Backend environment
+PENPOT_SUPERUSERS: "operator@example.com,backup-operator@example.com"
+```
+
+Each backend resolves these addresses to profile IDs at startup, after database migrations. Email matching is case-insensitive. Restart all backends after changing the list or creating a configured profile that did not exist at the last startup. `PENPOT_ADMINS` keeps its existing behavior and does not grant access to the Admin API.
+
+Removing a profile from `PENPOT_SUPERUSERS` removes its session access after restart but does not revoke existing tokens. Use the [Admin API guide](/technical-guide/integration/#admin-api) to issue, use, and revoke tokens.
+
 ### Session expiration
 
 __Since version 2.19.0__

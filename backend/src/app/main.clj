@@ -6,6 +6,7 @@
 
 (ns app.main
   (:require
+   [app.auth :as-alias auth]
    [app.auth.ldap :as-alias ldap]
    [app.auth.oidc :as-alias oidc]
    [app.auth.oidc.providers :as-alias oidc.providers]
@@ -102,6 +103,13 @@
    :rpc-management-timing
    {::mdef/name "penpot_rpc_management_timing"
     ::mdef/help "RPC command method call timing for management."
+    ::mdef/labels ["name"]
+    ::mdef/buckets mtx/default-request-histogram-buckets
+    ::mdef/type :histogram}
+
+   :rpc-admin-timing
+   {::mdef/name "penpot_rpc_admin_timing"
+    ::mdef/help "RPC command method call timing for admin."
     ::mdef/labels ["name"]
     ::mdef/buckets mtx/default-request-histogram-buckets
     ::mdef/type :histogram}
@@ -653,9 +661,21 @@
     ::rds/client         (ig/ref ::rds/client)
     ::setup/props        (ig/ref ::setup/props)}
 
+   ::auth/superusers
+   {::db/pool    (ig/ref ::db/pool)
+    ::migrations (ig/ref :app.migrations/migrations)}
+
+   ::rpc/admin-methods
+   {::auth/superusers (ig/ref ::auth/superusers)
+    ::db/pool         (ig/ref ::db/pool)
+    ::mtx/metrics     (ig/ref ::mtx/metrics)
+    ::jobs/defs       (ig/ref ::jobs/defs)
+    ::setup/props     (ig/ref ::setup/props)}
+
    ::rpc/routes
    {::rpc/methods            (ig/ref :app.rpc/methods)
     ::rpc/management-methods (ig/ref :app.rpc/management-methods)
+    ::rpc/admin-methods      (ig/ref ::rpc/admin-methods)
 
     ;; FIXME: revisit if db/pool is necessary here
     ::db/pool                (ig/ref ::db/pool)

@@ -22,6 +22,36 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
+(t/deftest product-cannot-create-an-admin-token
+  (let [profile (th/create-profile* 1)
+        {:keys [error]} (th/command! {::th/type :create-access-token
+                                      ::rpc/profile-id (:id profile)
+                                      :name "admin token"
+                                      :type "admin"})]
+    (t/is (= :reserved-token-type (th/ex-code error)))
+    (t/is (zero? (count (db/query th/*pool* :access-token {:profile-id (:id profile)}))))))
+
+(t/deftest product-token-management-excludes-admin-tokens
+  (let [profile (th/create-profile* 1)
+        now     (ct/now)
+        admin   (th/db-insert! :access-token {:id (uuid/next)
+                                              :profile-id (:id profile)
+                                              :name "admin token"
+                                              :type "admin"
+                                              :token "admin-test-fixture"
+                                              :created-at now
+                                              :updated-at now})
+        session {::rpc/profile-id (:id profile)}
+        regular (:result (th/command! (assoc session
+                                             ::th/type :create-access-token
+                                             :name "regular token")))
+        listed  (th/command! (assoc session ::th/type :get-access-tokens))]
+    (t/is (= [(:id regular)] (mapv :id (:result listed))))
+    (t/is (nil? (:error (th/command! (assoc session
+                                            ::th/type :delete-access-token
+                                            :id (:id admin))))))
+    (t/is (= (:id admin) (:id (th/db-get :access-token {:id (:id admin)}))))))
+
 (t/deftest access-tokens-crud
   (let [prof                     (th/create-profile* 1 {:is-active true})
         team-id                  (:default-team-id prof)
