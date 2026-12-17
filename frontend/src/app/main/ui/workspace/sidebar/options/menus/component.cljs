@@ -27,7 +27,6 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.reorder-handler :refer [reorder-handler*]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
@@ -35,6 +34,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.combobox :refer [combobox*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.controls.switch :refer [switch*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
@@ -784,6 +784,17 @@
          (fn [style]
            (swap! filters* assoc :listing-thumbs? (= style "grid"))))
 
+        listing-style-options
+        (mf/with-memo []
+          [{:id "swap-opt-list"
+            :icon i/view-as-list
+            :label (tr "workspace.assets.list-view")
+            :value "list"}
+           {:id "swap-opt-grid"
+            :icon i/flex-grid
+            :label (tr "workspace.assets.grid-view")
+            :value "grid"}])
+
         filter-path-with-dots (->> (:path filters)
                                    (cpn/split-path)
                                    (cpn/join-path-with-dot))]
@@ -806,15 +817,10 @@
       [:div  {:class (stl/css :swap-library)}
        [:div {:class (stl/css :swap-library-title)}
         [:div {:class (stl/css :swap-library-name)} current-lib-name]
-        [:& radio-buttons {:selected (if (:listing-thumbs? filters) "grid" "list")
-                           :on-change toggle-list-style
-                           :name "swap-listing-style"}
-         [:& radio-button {:icon i/view-as-list
-                           :value "list"
-                           :id "swap-opt-list"}]
-         [:& radio-button {:icon i/flex-grid
-                           :value "grid"
-                           :id "swap-opt-grid"}]]]
+        [:> radio-buttons* {:selected (if (:listing-thumbs? filters) "grid" "list")
+                            :on-change toggle-list-style
+                            :name "swap-listing-style"
+                            :options listing-style-options}]]
 
        (when-not (or search? (str/empty? (:path filters)))
          [:button {:class (stl/css :swap-library-back)
