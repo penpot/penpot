@@ -122,10 +122,11 @@
                                                                       :text file-name}]
                                                  tokens-source-icon]))}
       (when-not ^boolean is-local
-        [:span {:title (tr "workspace.assets.open-library")}
+        [:> tooltip* {:content (tr "workspace.assets.open-library")}
          [:a {:class (stl/css :file-link)
               :href url
               :target "_blank"
+              :aria-label (tr "workspace.assets.open-library")
               :on-click on-click}
           [:> icon* {:icon-id i/open-link
                      :size "m"

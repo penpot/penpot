@@ -124,6 +124,18 @@
   background-color: var(--color-canvas);
 }
 
+// The tooltip wraps the variant mark: it takes the mark's place in the
+// item, and the mark keeps its look.
+.component-item-variant-mark-tooltip {
+  order: 3;
+}
+
+.component-item-grid-variant-mark-tooltip {
+  position: absolute;
+  right: var(--sp-xxs);
+  top: var(--sp-xxs);
+}
+
 .component-item-variant-mark {
   margin-right: var(--sp-xs);
   display: flex;
@@ -132,14 +144,10 @@
   height: $sz-24;
   width: $sz-24;
   color: var(--color-accent-secondary);
-  order: 3;
 }
 
 .component-item-grid-variant-mark {
   margin: 0;
-  position: absolute;
-  right: var(--sp-xxs);
-  top: var(--sp-xxs);
   border-radius: $br-8;
   background-color: var(--color-background-tertiary);
 }
