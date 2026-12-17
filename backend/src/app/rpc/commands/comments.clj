@@ -22,12 +22,12 @@
    [app.features.fdata :as feat.fdata]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
-   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
-   [app.rpc.commands.files :as files]
    [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
+   [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.rpc.quotes :as quotes]
    [app.rpc.retry :as rtry]
    [app.util.services :as sv]
@@ -47,23 +47,6 @@
   [perms]
   (when (= :share-link (:type perms))
     (or (:pages perms) #{})))
-
-(defn- page-in-scope?
-  "True when `page-id` is inside the page scope that `perms` grant: any page
-   for a membership, only the pages of the link for a share-link."
-  [perms page-id]
-  (if-let [pages (share-link-pages perms)]
-    (contains? pages page-id)
-    true))
-
-(defn- check-page-scope
-  "Raises a :not-found error when `page-id` is outside the page scope granted
-   by a share-link."
-  [perms page-id]
-  (when-not (page-in-scope? perms page-id)
-    (ex/raise :type :not-found
-              :code :object-not-found
-              :hint "not found")))
 
 (defn- format-comment
   [{:keys [content]}]
@@ -215,22 +198,13 @@
   [conn comment-id & {:as opts}]
   (db/get-by-id conn :comment comment-id opts))
 
-(defn- comment-access?
-  "True when `profile-id` passes the checks that the comment handlers run
-  on `file-id`: the comment permissions, through its membership or the share
-  link `share-id`, and the page scope of that link for `page-id` when it is
-  given."
-  [cfg profile-id file-id page-id share-id]
-  (when-let [perms (files/get-comment-permissions cfg profile-id file-id share-id)]
-    (or (nil? page-id)
-        (page-in-scope? perms page-id))))
-
-(defn- comment-sso-ref
-  "The organization SSO gate reference to `file-id`, which the profile
-  reaches when `comment-access?` lets it through."
-  [file-id page-id share-id]
-  [:file file-id (fn [cfg profile-id]
-                   (comment-access? cfg profile-id file-id page-id share-id))])
+(defn- require-found
+  "Returns `value` when present, or raises the standard :not-found error."
+  [value]
+  (or value
+      (ex/raise :type :not-found
+                :code :object-not-found
+                :hint "not found")))
 
 (def ^:private sql:get-thread-location
   "SELECT ct.file_id, ct.page_id
@@ -243,34 +217,126 @@
      JOIN comment_thread AS ct ON (ct.id = c.thread_id)
     WHERE c.id = ?")
 
-(defn- get-file-comment-sso-refs
-  "SSO gate references of a method that names its file by :file-id and
-  checks no page: the file, checked on any page."
-  [_cfg {:keys [file-id share-id]}]
-  [(comment-sso-ref file-id nil share-id)])
+(defn- get-thread-location
+  "Returns the file and page of the comment thread `thread-id`, or nil when
+  the thread does not exist."
+  [cfg thread-id]
+  (when-let [thread-id (uuid/coerce thread-id)]
+    (db/exec-one! cfg [sql:get-thread-location thread-id])))
 
-(defn- get-page-comment-sso-refs
-  "SSO gate references of a method that names its file by :file-id and the
-  page it comments on by :page-id: the file, checked on that page."
-  [_cfg {:keys [file-id page-id share-id]}]
-  [(comment-sso-ref file-id page-id share-id)])
+(defn- get-comment-location
+  "Returns the file and page of the thread that owns `comment-id`, or nil
+  when the comment does not exist."
+  [cfg comment-id]
+  (when-let [comment-id (uuid/coerce comment-id)]
+    (db/exec-one! cfg [sql:get-comment-location comment-id])))
 
-(defn- get-thread-sso-refs
-  "SSO gate references of a method that names its comment thread by `key`:
-  the file of the thread, checked on the page of the thread. An unknown
-  thread has none."
-  [key]
-  (fn [cfg {:keys [share-id] :as params}]
-    (when-let [{:keys [file-id page-id]} (db/exec-one! cfg [sql:get-thread-location (get params key)])]
-      [(comment-sso-ref file-id page-id share-id)])))
+(defn- authorize-comment
+  "Checks comment access for `profile-id` to `file-id` on `page-id` through
+  the membership or the share link `share-id`, and returns the authorizer
+  result."
+  [cfg profile-id file-id share-id page-id]
+  (require-found file-id)
+  (perms/authorize cfg profile-id {:resource [:file file-id]
+                                   :access   :comment
+                                   :share-id share-id
+                                   :page-id  page-id}))
 
-(defn- get-comment-sso-refs
-  "SSO gate references of a method that names its comment by :id: the file
-  of its thread, checked on the page of the thread. An unknown comment has
-  none."
-  [cfg {:keys [id share-id]}]
-  (when-let [{:keys [file-id page-id]} (db/exec-one! cfg [sql:get-comment-location id])]
-    [(comment-sso-ref file-id page-id share-id)]))
+(defn- prepared-comment
+  "Builds the prepared context and file reference of an authorized comment
+  request."
+  [{:keys [team-id permissions]} file-id page-id]
+  {:context  {:file-id     file-id
+              :page-id     page-id
+              :permissions permissions}
+   :sso-refs [{:type :file :id file-id :team-id team-id}]})
+
+(defn- prepare-file-comment
+  "Preparation of a comment method that reaches `file-id` through `share-id`,
+  on `page-id` when given: checks comment access once and returns the file
+  reference."
+  ([cfg params]
+   (prepare-file-comment cfg params nil))
+  ([cfg {:keys [::rpc/profile-id file-id share-id] :as params} page-id]
+   (let [{:keys [context sso-refs]}
+         (prepared-comment (authorize-comment cfg profile-id file-id share-id page-id)
+                           file-id page-id)]
+     {:params   params
+      :context  context
+      :sso-refs sso-refs})))
+
+(defn- prepare-thread-comment
+  "Preparation of a comment method that names its comment thread by
+  `thread-key`: resolves the file and page of the thread, checks comment
+  access once and returns the file reference. An unknown thread has no
+  access check nor reference, so the handler reports it."
+  [cfg {:keys [::rpc/profile-id share-id] :as params} thread-key]
+  (if-let [{:keys [file-id page-id]} (get-thread-location cfg (get params thread-key))]
+    (let [{:keys [context sso-refs]}
+          (prepared-comment (authorize-comment cfg profile-id file-id share-id page-id)
+                            file-id page-id)]
+      {:params   params
+       :context  context
+       :sso-refs sso-refs})
+    {:params   params
+     :context  nil
+     :sso-refs []}))
+
+(defn- prepare-thread-comment-by-thread-id
+  [cfg params]
+  (prepare-thread-comment cfg params :thread-id))
+
+(defn- prepare-thread-comment-by-id
+  [cfg params]
+  (prepare-thread-comment cfg params :id))
+
+(defn- prepare-comment
+  "Preparation of a comment method that names its comment by :id: resolves
+  the file and page of its thread, checks comment access once and returns
+  the file reference. An unknown comment has no access check nor reference,
+  so the handler reports it."
+  [cfg {:keys [::rpc/profile-id id share-id] :as params}]
+  (if-let [{:keys [file-id page-id]} (get-comment-location cfg id)]
+    (let [{:keys [context sso-refs]}
+          (prepared-comment (authorize-comment cfg profile-id file-id share-id page-id)
+                            file-id page-id)]
+      {:params   params
+       :context  context
+       :sso-refs sso-refs})
+    {:params   params
+     :context  nil
+     :sso-refs []}))
+
+(defn- prepare-get-comment-thread
+  "Preparation of get-comment-thread: checks comment access to :file-id,
+  constrained to the page of the thread when the thread belongs to it, and
+  returns the file reference."
+  [cfg {:keys [::rpc/profile-id file-id id share-id] :as params}]
+  (let [location (get-thread-location cfg id)
+        page-id  (when (= file-id (:file-id location))
+                   (:page-id location))
+        {:keys [context sso-refs]}
+        (prepared-comment (authorize-comment cfg profile-id file-id share-id page-id)
+                          file-id page-id)]
+    {:params   params
+     :context  context
+     :sso-refs sso-refs}))
+
+(defn- prepare-create-comment-thread
+  "Preparation of create-comment-thread: checks comment access to :file-id
+  on :page-id and returns the file reference."
+  [cfg {:keys [page-id] :as params}]
+  (prepare-file-comment cfg params page-id))
+
+(defn- prepare-get-unread-comment-threads
+  "Preparation of get-unread-comment-threads: checks read access to
+  :team-id and returns the team reference."
+  [cfg {:keys [::rpc/profile-id team-id] :as params}]
+  (perms/authorize cfg profile-id {:resource [:team team-id]
+                                   :access   :read})
+  {:params   params
+   :context  nil
+   :sso-refs [{:type :team :id team-id :team-id team-id}]})
 
 (def ^:private sql:get-next-seqn
   "SELECT (f.comment_thread_seqn + 1) AS next_seqn
@@ -316,12 +382,12 @@
 (sv/defmethod ::get-comment-threads
   {::doc/added "1.15"
    ::sm/params schema:get-comment-threads
-   ::nitrate/sso-refs get-file-comment-sso-refs}
-  [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
-  (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
-                 (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)
-                       threads (get-comment-threads conn profile-id file-id)]
-                   (if-let [pages (share-link-pages perms)]
+   ::rpc/prepare prepare-file-comment}
+  [cfg {:keys [::rpc/profile-id file-id] :as params}]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (let [permissions (:permissions (prepare/get-context params))
+                       threads     (get-comment-threads conn profile-id file-id)]
+                   (if-let [pages (share-link-pages permissions)]
                      (filterv #(contains? pages (:page-id %)) threads)
                      threads)))))
 
@@ -398,9 +464,9 @@
 
 (sv/defmethod ::get-unread-comment-threads
   {::doc/added "1.15"
-   ::sm/params schema:get-unread-comment-threads}
-  [cfg {:keys [::rpc/profile-id team-id] :as params}]
-  (teams/check-read-permissions! cfg profile-id team-id)
+   ::sm/params schema:get-unread-comment-threads
+   ::rpc/prepare prepare-get-unread-comment-threads}
+  [cfg {:keys [::rpc/profile-id team-id]}]
   (get-unread-comment-threads cfg profile-id team-id))
 
 ;; --- COMMAND: Get Single Comment Thread
@@ -415,27 +481,14 @@
 (def ^:private sql:get-comment-thread
   (get-comment-threads-sql "AND ct.file_id = ? AND ct.id = ?"))
 
-(defn- get-comment-thread-sso-refs
-  "SSO gate references of get-comment-thread: its file, checked on the page
-  of the thread when the thread belongs to that file, as the handler does."
-  [cfg {:keys [file-id id share-id]}]
-  (let [thread  (db/exec-one! cfg [sql:get-thread-location id])
-        page-id (when (= file-id (:file-id thread))
-                  (:page-id thread))]
-    [(comment-sso-ref file-id page-id share-id)]))
-
 (sv/defmethod ::get-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:get-comment-thread
-   ::nitrate/sso-refs get-comment-thread-sso-refs}
-  [cfg {:keys [::rpc/profile-id file-id id share-id] :as params}]
-  (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
-                 (let [perms  (files/check-comment-permissions! cfg profile-id file-id share-id)
-                       thread (some-> (db/exec-one! conn [sql:get-comment-thread profile-id file-id id])
-                                      (decode-row))]
-                   (when thread
-                     (check-page-scope perms (:page-id thread)))
-                   thread))))
+   ::rpc/prepare prepare-get-comment-thread}
+  [cfg {:keys [::rpc/profile-id file-id id]}]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (some-> (db/exec-one! conn [sql:get-comment-thread profile-id file-id id])
+                         (decode-row)))))
 
 ;; --- COMMAND: Retrieve Comments
 
@@ -450,13 +503,11 @@
 (sv/defmethod ::get-comments
   {::doc/added "1.15"
    ::sm/params schema:get-comments
-   ::nitrate/sso-refs (get-thread-sso-refs :thread-id)}
-  [cfg {:keys [::rpc/profile-id thread-id share-id]}]
-  (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
-                 (let [{:keys [file-id page-id]} (get-comment-thread conn thread-id)
-                       perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-                   (check-page-scope perms page-id)
-                   (get-comments conn thread-id)))))
+   ::rpc/prepare prepare-thread-comment-by-thread-id}
+  [cfg {:keys [thread-id] :as params}]
+  (require-found (prepare/get-context params))
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (get-comments conn thread-id))))
 
 (def sql:get-comments
   "SELECT c.*,
@@ -539,11 +590,11 @@
    ::doc/changes ["1.15" "Imported from queries and renamed."
                   "2.19" "With a share link, only the participants on the pages granted by the link are returned."]
    ::sm/params schema:get-profiles-for-file-comments
-   ::nitrate/sso-refs get-file-comment-sso-refs}
-  [cfg {:keys [::rpc/profile-id file-id share-id]}]
-  (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
-                 (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-                   (get-file-comments-users conn file-id profile-id (share-link-pages perms))))))
+   ::rpc/prepare prepare-file-comment}
+  [cfg {:keys [::rpc/profile-id file-id] :as params}]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (let [permissions (:permissions (prepare/get-context params))]
+                   (get-file-comments-users conn file-id profile-id (share-link-pages permissions))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; MUTATION COMMANDS
@@ -584,24 +635,21 @@
    ::rtry/enabled true
    ::rtry/when rtry/conflict-exception?
    ::sm/params schema:create-comment-thread
-   ::nitrate/sso-refs get-page-comment-sso-refs}
-  [cfg {:keys [::rpc/profile-id file-id page-id share-id] :as params}]
-  (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-    (check-page-scope perms page-id)
+   ::rpc/prepare prepare-create-comment-thread}
+  [cfg {:keys [::rpc/profile-id file-id page-id] :as params}]
+  (let [{:keys [team-id project-id] :as file} (get-file cfg file-id page-id)]
+    (-> cfg
+        (assoc ::quotes/profile-id profile-id)
+        (assoc ::quotes/team-id team-id)
+        (assoc ::quotes/project-id project-id)
+        (assoc ::quotes/file-id file-id)
+        (quotes/check! {::quotes/id ::quotes/comment-threads-per-file}
+                       {::quotes/id ::quotes/comments-per-file}))
 
-    (let [{:keys [team-id project-id] :as file} (get-file cfg file-id page-id)]
-      (-> cfg
-          (assoc ::quotes/profile-id profile-id)
-          (assoc ::quotes/team-id team-id)
-          (assoc ::quotes/project-id project-id)
-          (assoc ::quotes/file-id file-id)
-          (quotes/check! {::quotes/id ::quotes/comment-threads-per-file}
-                         {::quotes/id ::quotes/comments-per-file}))
+    (let [params (assoc params ::file file)
+          thread (db/tx-run! cfg create-comment-thread params)]
 
-      (let [params (assoc params ::file file)
-            thread (db/tx-run! cfg create-comment-thread params)]
-
-        (vary-meta thread assoc ::audit/props (assoc thread :team-id team-id))))))
+      (vary-meta thread assoc ::audit/props (assoc thread :team-id team-id)))))
 
 (defn- create-comment-thread
   [{:keys [::db/conn] :as cfg}
@@ -670,13 +718,12 @@
 (sv/defmethod ::update-comment-thread-status
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-status
-   ::nitrate/sso-refs (get-thread-sso-refs :id)
+   ::rpc/prepare prepare-thread-comment-by-id
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
-  (let [thread (get-comment-thread conn id ::sql/for-update true)
-        perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
-    (check-page-scope perms (:page-id thread))
-    (upsert-comment-thread-status! conn profile-id id)))
+  [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
+  (require-found (prepare/get-context params))
+  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (upsert-comment-thread-status! conn profile-id id))
 
 ;; --- COMMAND: Update Comment Thread
 
@@ -690,16 +737,15 @@
 (sv/defmethod ::update-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread
-   ::nitrate/sso-refs (get-thread-sso-refs :id)
+   ::rpc/prepare prepare-thread-comment-by-id
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id is-resolved share-id]}]
-  (let [thread (get-comment-thread conn id ::sql/for-update true)
-        perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
-    (check-page-scope perms (:page-id thread))
-    (db/update! conn :comment-thread
-                {:is-resolved is-resolved}
-                {:id id})
-    nil))
+  [{:keys [::db/conn]} {:keys [id is-resolved] :as params}]
+  (require-found (prepare/get-context params))
+  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (db/update! conn :comment-thread
+              {:is-resolved is-resolved}
+              {:id id})
+  nil)
 
 ;; --- COMMAND: Add Comment
 
@@ -715,16 +761,12 @@
   {::doc/added "1.15"
    ::webhooks/event? true
    ::sm/params schema:create-comment
-   ::nitrate/sso-refs (get-thread-sso-refs :thread-id)
+   ::rpc/prepare prepare-thread-comment-by-thread-id
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id share-id content mentions]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id content mentions] :as params}]
+  (require-found (prepare/get-context params))
   (let [{:keys [file-id page-id] :as thread}
-        (get-comment-thread conn thread-id ::sql/for-update true)
-
-        perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-
-    (check-page-scope perms page-id)
-
+        (require-found (get-comment-thread conn thread-id ::sql/for-update true))]
     (let [{:keys [team-id project-id] :as file}
           (get-file cfg file-id page-id)]
 
@@ -789,18 +831,15 @@
 (sv/defmethod ::update-comment
   {::doc/added "1.15"
    ::sm/params schema:update-comment
-   ::nitrate/sso-refs get-comment-sso-refs
+   ::rpc/prepare prepare-comment
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id share-id content mentions]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id content mentions] :as params}]
+  (require-found (prepare/get-context params))
   (let [{:keys [thread-id owner-id] :as comment}
-        (get-comment conn id ::sql/for-update true)
+        (require-found (get-comment conn id ::sql/for-update true))
 
         {:keys [file-id page-id] :as thread}
-        (get-comment-thread conn thread-id ::sql/for-update true)
-
-        perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-
-    (check-page-scope perms page-id)
+        (require-found (get-comment-thread conn thread-id ::sql/for-update true))]
 
     ;; Don't allow edit comments to not owners
     (when-not (= owner-id profile-id)
@@ -836,16 +875,12 @@
 (sv/defmethod ::delete-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:delete-comment-thread
-   ::nitrate/sso-refs (get-thread-sso-refs :id)
+   ::rpc/prepare prepare-thread-comment-by-id
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
-  (let [{:keys [owner-id file-id page-id] :as thread}
-        (get-comment-thread conn id ::sql/for-update true)
-
-        perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-
-    (check-page-scope perms page-id)
-
+  [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
+  (require-found (prepare/get-context params))
+  (let [{:keys [owner-id] :as thread}
+        (require-found (get-comment-thread conn id ::sql/for-update true))]
     (when-not (= owner-id profile-id)
       (ex/raise :type :validation
                 :code :not-allowed))
@@ -865,18 +900,12 @@
 (sv/defmethod ::delete-comment
   {::doc/added "1.15"
    ::sm/params schema:delete-comment
-   ::nitrate/sso-refs get-comment-sso-refs
+   ::rpc/prepare prepare-comment
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
-  (let [{:keys [owner-id thread-id] :as comment}
-        (get-comment conn id ::sql/for-update true)
-
-        {:keys [file-id page-id]}
-        (get-comment-thread conn thread-id)
-
-        perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-
-    (check-page-scope perms page-id)
+  [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
+  (require-found (prepare/get-context params))
+  (let [{:keys [owner-id] :as comment}
+        (require-found (get-comment conn id ::sql/for-update true))]
     (when-not (= owner-id profile-id)
       (ex/raise :type :validation
                 :code :not-allowed))
@@ -898,19 +927,18 @@
 (sv/defmethod ::update-comment-thread-position
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-position
-   ::nitrate/sso-refs (get-thread-sso-refs :id)
+   ::rpc/prepare prepare-thread-comment-by-id
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id position frame-id share-id]}]
-  (let [thread (get-comment-thread conn id ::sql/for-update true)
-        perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
-    (check-page-scope perms (:page-id thread))
-    (db/update! conn :comment-thread
-                {:modified-at request-at
-                 :position (db/pgpoint position)
-                 :frame-id frame-id}
-                {:id id}
-                {::db/return-keys false})
-    nil))
+  [{:keys [::db/conn]} {:keys [::rpc/request-at id position frame-id] :as params}]
+  (require-found (prepare/get-context params))
+  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (db/update! conn :comment-thread
+              {:modified-at request-at
+               :position (db/pgpoint position)
+               :frame-id frame-id}
+              {:id id}
+              {::db/return-keys false})
+  nil)
 
 ;; --- COMMAND: Update comment frame
 
@@ -924,18 +952,17 @@
 (sv/defmethod ::update-comment-thread-frame
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-frame
-   ::nitrate/sso-refs (get-thread-sso-refs :id)
+   ::rpc/prepare prepare-thread-comment-by-id
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id frame-id share-id]}]
-  (let [thread (get-comment-thread conn id ::sql/for-update true)
-        perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
-    (check-page-scope perms (:page-id thread))
-    (db/update! conn :comment-thread
-                {:modified-at request-at
-                 :frame-id frame-id}
-                {:id id}
-                {::db/return-keys false})
-    nil))
+  [{:keys [::db/conn]} {:keys [::rpc/request-at id frame-id] :as params}]
+  (require-found (prepare/get-context params))
+  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (db/update! conn :comment-thread
+              {:modified-at request-at
+               :frame-id frame-id}
+              {:id id}
+              {::db/return-keys false})
+  nil)
 
 ;; --- COMMAND: Mark all comment threads as read
 
@@ -967,38 +994,35 @@
                  (db/exec! conn [sql:comment-threads-files
                                  (db/create-array conn "uuid" thread-ids)]))))
 
-(defn- get-threads-file-ids
-  "Returns the ids of the files that own the distinct `thread-ids` when all
-   the threads exist and the caller may comment on every file, without a
-   share link; nil otherwise."
-  [cfg profile-id thread-ids]
-  (let [rows     (get-comment-threads-files cfg thread-ids)
-        found    (into #{} (map :id) rows)
-        file-ids (distinct (map :file-id rows))]
-    (when (and (= (count thread-ids) (count found))
-               (every? #(files/get-comment-permissions cfg profile-id % nil) file-ids))
-      file-ids)))
-
-(defn- check-threads-access
-  "Returns the ids of the files that own the threads. Raises a :not-found
-   error when any of the threads does not exist or the caller has no
-   access to the file that owns it."
-  [cfg profile-id thread-ids]
-  (or (get-threads-file-ids cfg profile-id thread-ids)
-      (ex/raise :type :not-found
-                :code :object-not-found
-                :hint "not found")))
-
-(defn- get-threads-sso-refs
-  "SSO gate references of mark-all-threads-as-read: the files of the
-   threads, once `check-threads-access` lets the caller through. The SSO
-   gate runs the check of the handler first, so it refuses a request that
-   the handler would refuse, with its error, and then checks the team of
-   every file."
-  [cfg {:keys [::rpc/profile-id threads]}]
-  (when-let [thread-ids (seq (distinct threads))]
-    (map (fn [file-id] [:file file-id (constantly true)])
-         (check-threads-access cfg profile-id thread-ids))))
+(defn- prepare-mark-all-threads
+  "Preparation of mark-all-threads-as-read: resolves the file of every
+  thread, checks comment access to every file once and returns one file
+  reference per file. An empty list has no reference. A missing or
+  unreachable thread raises the handler's :not-found error before any SSO
+  lookup."
+  [cfg {:keys [::rpc/profile-id threads] :as params}]
+  (let [thread-ids (distinct threads)]
+    (if (empty? thread-ids)
+      {:params   params
+       :context  nil
+       :sso-refs []}
+      (let [rows     (get-comment-threads-files cfg thread-ids)
+            found    (into #{} (map :id) rows)
+            file-ids (distinct (map :file-id rows))]
+        (when-not (and (= (count thread-ids) (count found))
+                       (every? #(some? (perms/get-comment-permissions cfg profile-id % nil))
+                               file-ids))
+          (ex/raise :type :not-found
+                    :code :object-not-found
+                    :hint "not found"))
+        (let [team-ids (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)]
+          {:params   params
+           :context  {:thread-ids thread-ids}
+           :sso-refs (mapv (fn [file-id]
+                             {:type    :file
+                              :id      file-id
+                              :team-id (get team-ids file-id)})
+                           file-ids)})))))
 
 (defn- upsert-comment-thread-status-batch
   [conn profile-id thread-ids]
@@ -1013,15 +1037,14 @@
   {::doc/added "1.15"
    ::doc/changes [["2.19" "The caller needs access to the file that owns every thread and the number of threads is limited to 500"]]
    ::sm/params schema:mark-all-threads-as-read
-   ::nitrate/sso-refs get-threads-sso-refs}
-  [cfg {:keys [::rpc/profile-id threads]}]
-  (let [thread-ids (distinct threads)]
-    ;; Nothing to check and nothing to write: an empty list must not open a
-    ;; transaction nor run the queries with an empty array.
+   ::rpc/prepare prepare-mark-all-threads}
+  [cfg {:keys [::rpc/profile-id] :as params}]
+  (let [thread-ids (:thread-ids (prepare/get-context params))]
+    ;; Nothing to write: an empty list must not open a transaction nor run
+    ;; the queries with an empty array.
     (when (seq thread-ids)
       (db/tx-run!
        cfg
-       (fn [{:keys [::db/conn] :as cfg}]
-         (check-threads-access cfg profile-id thread-ids)
+       (fn [{:keys [::db/conn]}]
          (upsert-comment-thread-status-batch conn profile-id thread-ids)
          nil)))))

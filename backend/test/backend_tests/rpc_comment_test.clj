@@ -16,6 +16,7 @@
    [app.rpc :as rpc]
    [app.rpc.commands.comments :as comments]
    [app.rpc.cond :as cond]
+   [app.rpc.permissions :as perms]
    [app.rpc.quotes :as-alias quotes]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
@@ -1280,3 +1281,87 @@
       (t/is (hidden-not-found? fixture (gated-command {::th/type :mark-all-threads-as-read
                                                        ::rpc/profile-id (:id outsider)
                                                        :threads [(get-in own-thread [:result :id]) thread-id]}))))))
+
+(defn- comment-access-fixture
+  "Profile `n` with a file, a comment thread and its first comment."
+  [n]
+  (let [profile (th/create-profile* n {:is-active true})
+        file    (th/create-file* n {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        page-id (get-in file [:data :pages 0])
+        thread  (:result (th/command! {::th/type :create-comment-thread
+                                       ::rpc/profile-id (:id profile)
+                                       :file-id (:id file)
+                                       :page-id page-id
+                                       :position (gpt/point 0)
+                                       :content "hello world"
+                                       :frame-id uuid/zero}))]
+    {:profile-id (:id profile)
+     :file-id    (:id file)
+     :page-id    page-id
+     :thread-id  (:id thread)
+     :comment-id (:comment-id thread)}))
+
+(t/deftest comment-methods-prepare-access-without-legacy-hooks
+  (doseq [type [:get-comment-threads
+                :get-unread-comment-threads
+                :get-comment-thread
+                :get-comments
+                :get-profiles-for-file-comments
+                :create-comment-thread
+                :update-comment-thread-status
+                :update-comment-thread
+                :create-comment
+                :update-comment
+                :delete-comment-thread
+                :delete-comment
+                :update-comment-thread-position
+                :update-comment-thread-frame
+                :mark-all-threads-as-read]]
+    (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
+      (t/is (fn? (::rpc/prepare mdata)) (str type))
+      (t/is (nil? (::nitrate/sso-refs mdata)) (str type)))))
+
+(t/deftest comment-read-checks-access-once-in-preparation
+  (let [{:keys [profile-id thread-id]} (comment-access-fixture 1301)
+        original                       perms/get-comment-permissions
+        calls                          (atom 0)]
+    (with-redefs [perms/get-comment-permissions (fn [& args]
+                                                  (swap! calls inc)
+                                                  (apply original args))]
+      (let [out (th/command! {::th/type :get-comments
+                              ::rpc/profile-id profile-id
+                              :thread-id thread-id})]
+        (t/is (th/success? out))
+        (t/is (= 1 @calls))))))
+
+(t/deftest comment-mutation-checks-access-once-in-preparation
+  (let [{:keys [profile-id comment-id]} (comment-access-fixture 1303)
+        original                        perms/get-comment-permissions
+        calls                           (atom 0)]
+    (with-redefs [perms/get-comment-permissions (fn [& args]
+                                                  (swap! calls inc)
+                                                  (apply original args))]
+      (let [out (th/command! {::th/type :update-comment
+                              ::rpc/profile-id profile-id
+                              :id comment-id
+                              :content "edited"})]
+        (t/is (th/success? out))
+        (t/is (= 1 @calls))))))
+
+(t/deftest sso-gate-uses-the-prepared-comment-access-without-repeat
+  (let [{:keys [owner-id thread-id organization-id]} (sso-comment-fixture 1305)
+        original                                    perms/get-comment-permissions
+        calls                                       (atom 0)]
+    (with-redefs [nitrate/call (fn [_ method _]
+                                 (when (= method :get-organization-sso-by-team)
+                                   {:active          false
+                                    :organization-id organization-id}))
+                  perms/get-comment-permissions (fn [& args]
+                                                  (swap! calls inc)
+                                                  (apply original args))]
+      (let [out (gated-command {::th/type :get-comments
+                                ::rpc/profile-id owner-id
+                                :thread-id thread-id})]
+        (t/is (th/success? out))
+        (t/is (= 1 @calls))))))
