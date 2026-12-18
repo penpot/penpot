@@ -147,6 +147,7 @@
    [frontend-tests.render-wasm.frame-grids-test]
    [frontend-tests.render-wasm.mem-tests]
    [frontend-tests.render-wasm.modifiers-test]
+   [frontend-tests.render-wasm.page-painted-test]
    [frontend-tests.render-wasm.process-objects-test]
    [frontend-tests.render-wasm.process-pending-test]
    [frontend-tests.render-wasm.serialization-test]
@@ -443,6 +444,7 @@
    'frontend-tests.render-wasm.fonts-test
    'frontend-tests.render-wasm.mem-tests
    'frontend-tests.render-wasm.frame-grids-test
+   'frontend-tests.render-wasm.page-painted-test
    'frontend-tests.render-wasm.process-objects-test
    'frontend-tests.render-wasm.process-pending-test
    'frontend-tests.render-wasm.serialization-test
