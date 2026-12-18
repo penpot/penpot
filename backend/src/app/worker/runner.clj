@@ -393,6 +393,7 @@
                    ::l/context (cf/logging-context)
                    :tenant tenant
                    :cause cause)
+            (px/sleep timeout)
             cfg))))))
 
 (defn- start-thread
