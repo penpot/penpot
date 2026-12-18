@@ -1,4 +1,13 @@
+# The MCP user token must not reach the logs. The plugin sends it in its first
+# WebSocket message, and the MCP server refuses it in the plugin URL unless
+# PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN is set. MCP clients should send it in an
+# Authorization header; the server still accepts it as ?userToken= on
+# /mcp/stream while PENPOT_MCP_ALLOW_STREAM_URL_TOKEN is not "false". These
+# locations log without the query string. The nginx error log still prints the
+# request line, query string included, on upstream errors: if that log is
+# shipped somewhere untrusted, set PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false.
 location /mcp/ws {
+    access_log /dev/stdout penpot_upstream_noargs;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection 'upgrade';
     set $mcp_ws_backend $PENPOT_MCP_URI_WS;
@@ -7,6 +16,7 @@ location /mcp/ws {
 }
 
 location /mcp/stream {
+    access_log /dev/stdout penpot_upstream_noargs;
     set $mcp_stream_backend $PENPOT_MCP_URI/mcp$is_args$args;
     proxy_pass $mcp_stream_backend;
     proxy_http_version 1.1;

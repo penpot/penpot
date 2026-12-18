@@ -12,6 +12,8 @@ if [ -z "$PENPOT_PUBLIC_URI" ]; then
 fi
 
 PENPOT_MCP_AUTH_URI="${PENPOT_PUBLIC_URI%/}/api/mcp/oauth"
+# multi-user mode verifies every user token with the backend
+export PENPOT_MCP_BACKEND_URI="${PENPOT_MCP_BACKEND_URI:-http://localhost:6060/}"
 
 echo "OAuth authorization URI: $PENPOT_MCP_AUTH_URI"
 echo "MCP endpoint for clients: ${PENPOT_PUBLIC_URI%/}/mcp/stream"

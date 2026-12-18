@@ -11,6 +11,8 @@ import {
 } from "@penpot/mcp-common";
 import { createLogger } from "./logger";
 import { penpotSessionSchema } from "./PenpotSessionSchema";
+import { USER_TOKEN_MAX_LENGTH, USER_TOKEN_PATTERN } from "./McpAuthentication";
+import { InvalidTokenError } from "./PenpotBackendClient";
 import type { PenpotMcpServer } from "./PenpotMcpServer";
 import type { RedisBridge } from "./RedisBridge";
 import type { PenpotConnection, PluginLivenessState } from "./PenpotConnection";
@@ -21,6 +23,38 @@ import { MultiInstanceTaskDispatcher } from "./dispatch/MultiInstanceTaskDispatc
 
 const KEEP_ALIVE_TIME = 30000; // 30 seconds
 const INITIALIZATION_TIMEOUT_MS = 10_000;
+
+/**
+ * The size, in bytes, above which a first message is refused before it is parsed.
+ *
+ * The first message authenticates the socket, so anyone who can reach the port can make the server read and
+ * parse it. The `initialize` message holds a session description and a token of at most
+ * {@link USER_TOKEN_MAX_LENGTH} characters, which is far below this limit.
+ */
+export const MAX_INITIALIZE_MESSAGE_BYTES = 16 * 1024;
+
+/**
+ * The size, in bytes, of the largest message that a plugin socket accepts in multi-user mode.
+ *
+ * The integrated plugin bounds the task responses it sends to 15,000,000 characters, so this leaves room for
+ * them (and for multi-byte text) while replacing the 100 MiB default of the `ws` library. The `ws` library
+ * buffers a whole message before it hands it over, so this is also the most that one unauthenticated message
+ * can make the server buffer; {@link MAX_INITIALIZE_MESSAGE_BYTES} stops it from being parsed.
+ */
+export const MAX_MESSAGE_BYTES_MULTI_USER = 32 * 1024 * 1024;
+
+/**
+ * The interval, in ms, between the checks of the user tokens of the open plugin connections (multi-user mode).
+ *
+ * Together with the cache time of {@link TokenVerifier}, it bounds how long a connection outlives the
+ * revocation or expiry of its token: at most {@link TokenVerifier.ACCEPTED_TTL_MS} plus this interval.
+ */
+export const TOKEN_REVALIDATION_INTERVAL_MS = 30_000;
+
+/**
+ * The time, in ms, that a connection may stay open while the backend cannot be asked about its token.
+ */
+export const MAX_UNVERIFIED_TIME_MS = 300_000;
 
 /**
  * The interval, in ms, between the heartbeat requests sent to each plugin.
@@ -41,6 +75,8 @@ export const HEARTBEAT_STALE_THRESHOLD_MS = 30000;
 const connectionInitSchema = z.object({
     type: z.literal("initialize"),
     session: penpotSessionSchema,
+    // sent in the message rather than in the URL, which access logs and proxies record
+    userToken: z.string().min(1).max(USER_TOKEN_MAX_LENGTH).regex(USER_TOKEN_PATTERN).optional(),
 });
 
 /**
@@ -82,12 +118,13 @@ export class PluginBridge implements TaskDispatchHost {
     private readonly wsServer: WebSocketServer;
 
     private readonly connectionsBySocket: Map<WebSocket, PenpotConnection> = new Map();
-    private readonly userPenpotConnectionsByToken: Map<string, UserPenpotConnections> = new Map();
+    private readonly userPenpotConnectionsById: Map<string, UserPenpotConnections> = new Map();
     private readonly singleUserConnections = new UserPenpotConnections();
     private readonly pendingTasks: Map<string, AbstractPluginTask<any, any>> = new Map();
     private readonly taskTimeouts: Map<string, NodeJS.Timeout> = new Map();
     private readonly taskConnections: Map<string, PenpotConnection> = new Map();
     private readonly dispatcher: TaskDispatcher;
+    private readonly revalidationTimer?: NodeJS.Timeout;
 
     /**
      * Collector of the rollbacks that task responses report, per tool execution.
@@ -115,8 +152,19 @@ export class PluginBridge implements TaskDispatchHost {
         this.dispatcher = redisBridge
             ? new MultiInstanceTaskDispatcher(this, redisBridge)
             : new SingleInstanceTaskDispatcher(this);
-        this.wsServer = new WebSocketServer({ port: port, host: mcpServer.host });
+        this.wsServer = new WebSocketServer({
+            port: port,
+            host: mcpServer.host,
+            ...(mcpServer.isMultiUserMode() ? { maxPayload: MAX_MESSAGE_BYTES_MULTI_USER } : {}),
+        });
         this.setupWebSocketHandlers();
+        if (mcpServer.isMultiUserMode()) {
+            this.revalidationTimer = setInterval(
+                () => void this.revalidateConnections(),
+                TOKEN_REVALIDATION_INTERVAL_MS
+            );
+            this.revalidationTimer.unref();
+        }
     }
 
     /**
@@ -128,29 +176,30 @@ export class PluginBridge implements TaskDispatchHost {
     private setupWebSocketHandlers(): void {
         this.wsServer.on("connection", (ws: WebSocket, request: http.IncomingMessage) => {
             // reject pages on foreign sites before reading any message
-            const guardResult = this.mcpServer.requestGuard.check(request.headers);
+            const guardResult = this.mcpServer.requestGuard.checkWebSocket(request.headers);
             if (!guardResult.isAllowed) {
                 this.logger.warn("Rejected WebSocket connection: %s", guardResult.reason);
                 ws.close(1008, "Origin or host not allowed; see PENPOT_MCP_ALLOWED_HOSTS");
                 return;
             }
 
-            // extract userToken from query parameters
+            // a token in the URL ends up in access logs and proxies; the plugin sends it in its first message
             const url = new URL(request.url!, `ws://${request.headers.host}`);
-            const userToken = url.searchParams.get("userToken");
-
-            // require userToken if running in multi-user mode
-            if (this.mcpServer.isMultiUserMode() && !userToken) {
-                this.logger.warn("Connection attempt without userToken in multi-user mode - rejecting");
-                ws.close(1008, "Missing userToken parameter");
-                return;
+            const urlToken = url.searchParams.get("userToken");
+            if (this.mcpServer.isMultiUserMode() && urlToken !== null) {
+                if (!this.mcpServer.allowPluginUrlToken) {
+                    this.logger.warn("Rejected a WebSocket connection with a user token in the URL");
+                    ws.close(1008, "A userToken in the URL is not accepted; please update the Penpot MCP plugin.");
+                    return;
+                }
+                if (urlToken.length > USER_TOKEN_MAX_LENGTH || !USER_TOKEN_PATTERN.test(urlToken)) {
+                    this.logger.warn("Rejected a WebSocket connection with a malformed user token in the URL");
+                    ws.close(1008, "Invalid user token.");
+                    return;
+                }
             }
 
-            if (userToken) {
-                this.logger.info("New WebSocket connection established (token provided)");
-            } else {
-                this.logger.info("New WebSocket connection established");
-            }
+            this.logger.info("New WebSocket connection established");
 
             // require metadata before registering a connection for dispatch
             const initializationTimeout = setTimeout(() => {
@@ -158,34 +207,49 @@ export class PluginBridge implements TaskDispatchHost {
             }, INITIALIZATION_TIMEOUT_MS);
             let initializing = false;
             ws.on("message", (data: Buffer) => {
-                this.logger.debug("Received WebSocket message: %s", data.toString());
+                // the first message carries the user token
+                if (this.connectionsBySocket.has(ws)) {
+                    this.logger.debug("Received WebSocket message: %s", data.toString());
+                } else {
+                    this.logger.debug("Received WebSocket message of %d bytes before initialization", data.length);
+                }
                 try {
-                    const message = JSON.parse(data.toString());
                     const connection = this.connectionsBySocket.get(ws);
                     if (!connection) {
                         if (initializing) {
                             return;
                         }
-                        const initialization = connectionInitSchema.safeParse(message);
+                        // refuse an oversized first message before parsing it
+                        if (data.length > MAX_INITIALIZE_MESSAGE_BYTES) {
+                            clearTimeout(initializationTimeout);
+                            ws.close(1009, "The first message is too large.");
+                            return;
+                        }
+                        const initialization = connectionInitSchema.safeParse(JSON.parse(data.toString()));
                         if (!initialization.success) {
                             ws.close(1008, "Expected connection metadata; please update the Penpot MCP plugin.");
                             return;
                         }
                         initializing = true;
-                        void this.initializeConnection(
-                            ws,
-                            this.mcpServer.isMultiUserMode() ? userToken : null,
-                            initialization.data.session
-                        )
-                            .then(() => clearTimeout(initializationTimeout))
-                            .catch((error) => {
-                                this.logger.error(error, "Failed to initialize Penpot connection");
-                                clearTimeout(initializationTimeout);
-                                this.removeConnection(ws);
-                                ws.close(1011, "Failed to initialize Penpot connection; please retry.");
-                            });
+                        // Verifying the token has its own time limit (the backend request times out), and a slow
+                        // backend must not be reported as an outdated plugin, which the plugin treats as final.
+                        clearTimeout(initializationTimeout);
+                        const userToken = this.mcpServer.isMultiUserMode()
+                            ? (initialization.data.userToken ?? urlToken)
+                            : null;
+                        void this.initializeConnection(ws, userToken, initialization.data.session).catch((error) => {
+                            this.removeConnection(ws);
+                            if (error instanceof InvalidTokenError) {
+                                this.logger.warn("Rejected a WebSocket connection with an invalid user token");
+                                ws.close(1008, "Invalid, expired or revoked user token.");
+                                return;
+                            }
+                            this.logger.error(error, "Failed to initialize Penpot connection");
+                            ws.close(1011, "Failed to initialize Penpot connection; please retry.");
+                        });
                         return;
                     }
+                    const message = JSON.parse(data.toString());
                     // any plugin message proves the page event loop is running
                     connection.lastHeartbeat = Date.now();
                     if (message?.type === "freeze") {
@@ -230,10 +294,21 @@ export class PluginBridge implements TaskDispatchHost {
         userToken: string | null,
         session: PenpotConnection["session"]
     ): Promise<void> {
-        let connections = this.getUserConnections(userToken);
+        // in multi-user mode, the backend decides who the token belongs to before the socket is registered
+        let userId: string | null = null;
+        if (this.mcpServer.isMultiUserMode()) {
+            if (!userToken) {
+                throw new InvalidTokenError();
+            }
+            userId = await this.mcpServer.tokenVerifier!.verify(userToken);
+            if (ws.readyState !== WebSocket.OPEN) {
+                return;
+            }
+        }
+        let connections = this.getUserConnections(userId);
         if (!connections) {
             connections = new UserPenpotConnections();
-            this.userPenpotConnectionsByToken.set(userToken!, connections);
+            this.userPenpotConnectionsById.set(userId!, connections);
         }
         // start the per-connection keep-alive ping interval
         const pingInterval = setInterval(() => {
@@ -248,6 +323,8 @@ export class PluginBridge implements TaskDispatchHost {
         const connection: PenpotConnection = {
             socket: ws,
             userToken,
+            userId,
+            lastVerified: Date.now(),
             pingInterval,
             heartbeatRequestInterval,
             session,
@@ -279,8 +356,77 @@ export class PluginBridge implements TaskDispatchHost {
      */
     public displaceConnection(connection: PenpotConnection): void {
         this.logger.info("Closing connection replaced by a newer connection for the same session");
+        this.closeConnection(connection, 1008, "Replaced by a newer connection for this Penpot session.");
+    }
+
+    /**
+     * Removes a connection and closes its socket.
+     *
+     * @param connection - The connection to close
+     * @param code - The WebSocket close code
+     * @param reason - The close reason shown to the plugin
+     */
+    private closeConnection(connection: PenpotConnection, code: number, reason: string): void {
         this.removeConnection(connection.socket);
-        connection.socket.close(1008, "Replaced by a newer connection for this Penpot session.");
+        connection.socket.close(code, reason);
+    }
+
+    /**
+     * Verifies the token of every open connection again, closing those whose token the backend no longer accepts.
+     *
+     * Runs every {@link TOKEN_REVALIDATION_INTERVAL_MS}. A revoked or expired token (or one that now belongs to
+     * another profile) closes the connection with code 1008, so that the plugin does not reconnect with it. When
+     * the backend cannot be reached, connections stay open for up to {@link MAX_UNVERIFIED_TIME_MS} since
+     * their last confirmation and then close with code 1013, after which the plugin reconnects with backoff.
+     */
+    private async revalidateConnections(): Promise<void> {
+        const verifier = this.mcpServer.tokenVerifier;
+        if (!verifier) {
+            return;
+        }
+        const connectionsByToken = new Map<string, PenpotConnection[]>();
+        for (const connection of this.connectionsBySocket.values()) {
+            if (connection.userToken) {
+                const connections = connectionsByToken.get(connection.userToken) ?? [];
+                connections.push(connection);
+                connectionsByToken.set(connection.userToken, connections);
+            }
+        }
+        await Promise.all(
+            [...connectionsByToken].map(async ([userToken, connections]) => {
+                try {
+                    const userId = await verifier.verify(userToken);
+                    for (const connection of connections) {
+                        if (connection.userId === userId) {
+                            connection.lastVerified = Date.now();
+                        } else {
+                            this.closeConnection(connection, 1008, "The user token no longer belongs to this user.");
+                        }
+                    }
+                } catch (error) {
+                    if (error instanceof InvalidTokenError) {
+                        this.logger.info(
+                            "Closing %d connection(s) whose user token is no longer valid",
+                            connections.length
+                        );
+                        for (const connection of connections) {
+                            this.closeConnection(connection, 1008, "The user token was revoked or has expired.");
+                        }
+                        return;
+                    }
+                    this.logger.error(error, "Could not verify the user token of open connections");
+                    for (const connection of connections) {
+                        if (Date.now() - connection.lastVerified > MAX_UNVERIFIED_TIME_MS) {
+                            this.closeConnection(
+                                connection,
+                                1013,
+                                "The user token could not be verified; retry later."
+                            );
+                        }
+                    }
+                }
+            })
+        );
     }
 
     /**
@@ -303,7 +449,7 @@ export class PluginBridge implements TaskDispatchHost {
         clearInterval(connection.pingInterval);
         clearInterval(connection.heartbeatRequestInterval);
         this.connectionsBySocket.delete(ws);
-        const connections = this.getUserConnections(connection.userToken)!;
+        const connections = this.getUserConnections(connection.userId)!;
         connections.remove(connection);
         // a task sent over the closed socket can no longer be answered, since responses only count
         // from the connection the task went to
@@ -312,8 +458,8 @@ export class PluginBridge implements TaskDispatchHost {
                 this.rejectPendingTask(taskId, new Error("The plugin connection closed before the task finished."));
             }
         }
-        if (connection.userToken !== null && connections.size === 0) {
-            this.userPenpotConnectionsByToken.delete(connection.userToken);
+        if (connection.userId !== null && connections.size === 0) {
+            this.userPenpotConnectionsById.delete(connection.userId);
         }
         void this.dispatcher
             .onConnectionClosed(connection)
@@ -418,8 +564,8 @@ export class PluginBridge implements TaskDispatchHost {
         return true;
     }
 
-    getUserConnections(userToken: string | null): UserPenpotConnections | undefined {
-        return userToken === null ? this.singleUserConnections : this.userPenpotConnectionsByToken.get(userToken);
+    getUserConnections(userId: string | null): UserPenpotConnections | undefined {
+        return userId === null ? this.singleUserConnections : this.userPenpotConnectionsById.get(userId);
     }
 
     /**
@@ -436,17 +582,17 @@ export class PluginBridge implements TaskDispatchHost {
         task: PluginTask<any, TResult>,
         sessionId?: string
     ): Promise<TResult> {
-        let userToken: string | null = null;
+        let userId: string | null = null;
         if (this.mcpServer.isMultiUserMode()) {
             const sessionContext = this.mcpServer.getSessionContext();
-            if (!sessionContext?.userToken) {
-                throw new Error("No userToken found in session context. Multi-user mode requires authentication.");
+            if (!sessionContext?.userId) {
+                throw new Error("No verified user found in session context. Multi-user mode requires authentication.");
             }
-            userToken = sessionContext.userToken;
+            userId = sessionContext.userId;
         }
         // attach the result handler before dispatch can reject the task
         const resultPromise = task.getResultPromise();
-        void this.dispatcher.dispatch(task, userToken, sessionId).catch((error) => {
+        void this.dispatcher.dispatch(task, userId, sessionId).catch((error) => {
             task.rejectWithError(error instanceof Error ? error : new Error(String(error)));
         });
         try {
@@ -475,19 +621,17 @@ export class PluginBridge implements TaskDispatchHost {
      * connection for the user's session, or if publishing fails outright.
      *
      * @param task - The task to dispatch
-     * @param userToken - The user token identifying the target session's owner
+     * @param userId - The ID of the profile that owns the target session
      * @param sessionId - The target Penpot session
      */
-    public sendRemoteTask(task: AbstractPluginTask, userToken: string, sessionId: string): void {
+    public sendRemoteTask(task: AbstractPluginTask, userId: string, sessionId: string): void {
         const redisBridge = this.redisBridge!;
         this.logger.debug("Dispatching task %s via Redis", task.id);
 
         // register the task for result correlation, then publish the request via Redis
         this.pendingTasks.set(task.id, task);
         void redisBridge
-            .sendTaskRequest(userToken, sessionId, task.toRequest(), (response) =>
-                this.handlePluginTaskResponse(response)
-            )
+            .sendTaskRequest(userId, sessionId, task.toRequest(), (response) => this.handlePluginTaskResponse(response))
             .then((receiverCount) => {
                 // fail fast when no instance received the request (no connection with matching user token and session ID in any instance)
                 if (receiverCount === 0) {
@@ -547,6 +691,7 @@ export class PluginBridge implements TaskDispatchHost {
      * Also releases task tracking and dispatch subscriptions.
      */
     public async close(): Promise<void> {
+        clearInterval(this.revalidationTimer);
         for (const taskId of this.pendingTasks.keys()) {
             this.rejectPendingTask(taskId, new Error("Plugin bridge is shutting down; task outcome may be unknown"));
         }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PenpotMcpServer, shouldRegisterDeveloperTools, shouldStartReplServer } from "./PenpotMcpServer";
+import { FakeMcpTokenAuthority } from "./FakeMcpTokenAuthority";
+import { TokenVerifier } from "./TokenVerifier";
 
 test("registers developer tools in local devenv mode", () => {
     assert.equal(shouldRegisterDeveloperTools(true, false), true);
@@ -149,7 +151,7 @@ test("constructor does not create ReplServer in multi-user mode even with DEVENV
     delete process.env.PENPOT_MCP_REPL_ENABLE;
     let server: PenpotMcpServer | undefined;
     try {
-        server = new PenpotMcpServer(true);
+        server = new PenpotMcpServer(true, new TokenVerifier(new FakeMcpTokenAuthority()));
         assert.equal(server.hasReplServer(), false);
     } finally {
         await server?.stop();
@@ -166,7 +168,7 @@ test("constructor does not create ReplServer in multi-user mode even with explic
     process.env.PENPOT_MCP_REPL_ENABLE = "true";
     let server: PenpotMcpServer | undefined;
     try {
-        server = new PenpotMcpServer(true);
+        server = new PenpotMcpServer(true, new TokenVerifier(new FakeMcpTokenAuthority()));
         assert.equal(server.hasReplServer(), false);
     } finally {
         await server?.stop();

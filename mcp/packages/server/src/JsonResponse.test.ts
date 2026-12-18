@@ -3,6 +3,8 @@ import test from "node:test";
 import { once } from "node:events";
 import { WebSocket } from "ws";
 import { PenpotMcpServer } from "./PenpotMcpServer";
+import { FakeMcpTokenAuthority } from "./FakeMcpTokenAuthority";
+import { TokenVerifier } from "./TokenVerifier";
 
 const MODERN_PROTOCOL = "2026-07-28";
 
@@ -30,7 +32,10 @@ async function startServer(
     }
     delete process.env.PENPOT_MCP_REDIS_URI;
     delete process.env.PENPOT_MCP_AUTH_URI;
-    const server = new PenpotMcpServer(true);
+    delete process.env.PENPOT_MCP_ALLOWED_HOSTS;
+    delete process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN;
+    delete process.env.PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN;
+    const server = new PenpotMcpServer(true, new TokenVerifier(new FakeMcpTokenAuthority("alice", "bob")));
     await server.start();
     return { server, restoreEnv: () => (process.env = previousEnv) };
 }
@@ -58,7 +63,7 @@ function protocolFields(protocol: string): { headers: Record<string, string>; pa
  * Connects a synthetic plugin for the given owner which echoes each task's code and holds tasks with code `__hold__`.
  */
 async function connectPlugin(server: PenpotMcpServer, owner: string, onHeld: () => void): Promise<WebSocket> {
-    const plugin = new WebSocket(`ws://127.0.0.1:${server.webSocketPort}/?userToken=${owner}`);
+    const plugin = new WebSocket(`ws://127.0.0.1:${server.webSocketPort}/`, { origin: "http://localhost" });
     const initialized = new Promise<void>((resolve) => {
         plugin.on("message", (raw) => {
             const task = JSON.parse(raw.toString());
@@ -77,6 +82,7 @@ async function connectPlugin(server: PenpotMcpServer, owner: string, onHeld: () 
     plugin.send(
         JSON.stringify({
             type: "initialize",
+            userToken: owner,
             session: { sessionId: owner, fileId: owner, fileName: owner },
         })
     );
@@ -106,13 +112,14 @@ for (const protocol of ["2025-03-26", MODERN_PROTOCOL]) {
             }
             const fields = protocolFields(protocol);
             const post = (id: number, owner?: string, code = `return ${id};`) =>
-                fetch(`http://127.0.0.1:${server.port}/mcp${owner ? `?userToken=${owner}` : ""}`, {
+                fetch(`http://127.0.0.1:${server.port}/mcp`, {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
                         Accept: "application/json, text/event-stream",
                         "MCP-Protocol-Version": protocol,
                         ...fields.headers,
+                        ...(owner ? { Authorization: `Bearer ${owner}` } : {}),
                     },
                     body: JSON.stringify({
                         jsonrpc: "2.0",
@@ -233,9 +240,13 @@ test("default SSE shutdown delivers the unknown outcome of a pending tool call",
             onHeld = resolve;
         });
         plugin = await connectPlugin(server, "alice", () => onHeld());
-        const pending = fetch(`http://127.0.0.1:${server.port}/mcp?userToken=alice`, {
+        const pending = fetch(`http://127.0.0.1:${server.port}/mcp`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+            headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json, text/event-stream",
+                Authorization: "Bearer alice",
+            },
             body: JSON.stringify({
                 jsonrpc: "2.0",
                 id: 7,

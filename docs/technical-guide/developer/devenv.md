@@ -514,8 +514,11 @@ An example of your cursor configuration can be:
 {
     "mcpServers": {
         "penpot-devenv": {
-            "url": "http://localhost:3450/mcp/stream?userToken=TOKEN",
-            "type": "http"
+            "url": "http://localhost:3450/mcp/stream",
+            "type": "http",
+            "headers": {
+                "Authorization": "Bearer TOKEN"
+            }
         }
     }
 }

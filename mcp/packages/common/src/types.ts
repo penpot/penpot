@@ -9,6 +9,8 @@ export interface PenpotSession {
 /** First message sent by the plugin on each new WebSocket connection. */
 export interface PluginConnectionInit {
     type: "initialize";
+    /** the user token that identifies the Penpot user to the server in multi-user mode, kept out of the URL */
+    userToken?: string;
     session: PenpotSession;
 }
 

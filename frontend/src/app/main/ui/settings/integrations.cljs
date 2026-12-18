@@ -420,7 +420,10 @@
         token-str     (get token :token)
         enabled?      (-> profile :props :mcp-enabled boolean)
 
-        url           (dm/str cf/mcp-server-url "?userToken=" token-str)
+        ;; The key goes in the Authorization header, not in the URL, which
+        ;; access logs, browser history and proxies record.
+        url           cf/mcp-server-url
+        auth-header   (dm/str "Authorization: Bearer " token-str)
 
         show-enabled? (and enabled? token-valid?)
         tooltip-id    (mf/use-id)
@@ -471,6 +474,23 @@
                                              :content (tr "integrations.notification.success.copied-link")
                                              :timeout notification-timeout})
                                   (ev/event {::ev/name "copy-mcp-url"
+                                             ::ev/origin "integrations"}))))
+               (.catch (fn [cause]
+                         (st/emit! (ntf/error (or (clipboard/error-message cause)
+                                                  (tr "errors.clipboard-api-unavailable")))))))))
+
+        on-copy-header-to-clipboard
+        (mf/use-fn
+         (mf/deps auth-header)
+         (fn [event]
+           (dom/prevent-default event)
+           (-> (clipboard/to-clipboard auth-header)
+               (.then (fn [_]
+                        (st/emit! (ntf/show {:level :info
+                                             :type :toast
+                                             :content (tr "integrations.notification.success.copied-header")
+                                             :timeout notification-timeout})
+                                  (ev/event {::ev/name "copy-mcp-header"
                                              ::ev/origin "integrations"}))))
                (.catch (fn [cause]
                          (st/emit! (ntf/error (or (clipboard/error-message cause)
@@ -562,6 +582,22 @@
        (when token
          [:> input-copy* {:value url
                           :on-copy-to-clipboard on-copy-to-clipboard}])
+
+       (when token
+         [:> text* {:as "div"
+                    :typography t/body-medium
+                    :class (stl/css :color-secondary)}
+          (tr "integrations.mcp-server.mcp-keys.header-info")])
+
+       (when token
+         [:> input-copy* {:value auth-header
+                          :on-copy-to-clipboard on-copy-header-to-clipboard}])
+
+       (when token
+         [:> text* {:as "div"
+                    :typography t/body-small
+                    :class (stl/css :color-secondary)}
+          (tr "integrations.mcp-server.mcp-keys.url-only-info")])
 
        [:> text* {:as "div"
                   :typography t/body-medium

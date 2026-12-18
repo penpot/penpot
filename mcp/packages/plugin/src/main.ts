@@ -222,12 +222,9 @@ function connectToMcpServer(baseUrl?: string, token?: string): void {
     }
 
     try {
-        let wsUrl = baseUrl || PENPOT_MCP_WEBSOCKET_URL;
+        // the token goes in the initialization message, never in the URL, which access logs and proxies record
+        const wsUrl = baseUrl || PENPOT_MCP_WEBSOCKET_URL;
         let wsError: unknown | undefined;
-
-        if (token) {
-            wsUrl += `?userToken=${encodeURIComponent(token)}`;
-        }
 
         ws = new WebSocket(wsUrl);
         const socket = ws;
@@ -342,6 +339,11 @@ disconnectBtn?.addEventListener("click", () => {
 
 // Listen plugin.ts messages
 window.addEventListener("message", async (event) => {
+    // only the Penpot plugin runtime that opened this UI may control it; another frame, such as the UI of a
+    // third-party plugin, could otherwise start the connection to a server of its choice or stop it
+    if (event.source !== window.parent) {
+        return;
+    }
     if (event.data.type === "initialize") {
         const initialization = event.data as PluginConnectionInit & { penpotUserSessionId?: string };
         const socket = ws;
@@ -370,6 +372,7 @@ window.addEventListener("message", async (event) => {
             socket.send(
                 JSON.stringify({
                     type: "initialize",
+                    ...(lastConnectionToken ? { userToken: lastConnectionToken } : {}),
                     session: { ...initialization.session, sessionId },
                 })
             );

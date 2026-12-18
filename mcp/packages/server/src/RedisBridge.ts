@@ -57,7 +57,7 @@ export type TaskResponseHandler = (response: PluginTaskResponse<any>) => void;
  *
  * It enables a tool call handled on one instance to be executed against a plugin
  * whose WebSocket connection lives on another instance: the request is published on a
- * channel keyed by user token and session ID (to which the instance holding the plugin connection is
+ * channel keyed by user ID and session ID (to which the instance holding the plugin connection is
  * subscribed), and the response is published on a channel keyed by task ID (to which
  * the issuing instance subscribes).
  *
@@ -102,8 +102,8 @@ export class RedisBridge {
     }
 
     /** Builds a task channel scoped to both the user and the Penpot session. */
-    private requestChannel(userToken: string, sessionId: string): string {
-        return `penpot.mcp.${this.tenant}.task.req.${this.channelKey(userToken)}.${this.channelKey(sessionId)}`;
+    private requestChannel(userId: string, sessionId: string): string {
+        return `penpot.mcp.${this.tenant}.task.req.${this.channelKey(userId)}.${this.channelKey(sessionId)}`;
     }
 
     /** Encodes identifiers without ambiguous channel-name separators. */
@@ -125,7 +125,7 @@ export class RedisBridge {
      * in place. The response handler is invoked at most once and the subscription is
      * removed automatically upon delivery (response channels are single-use).
      *
-     * @param userToken - The user token identifying the target plugin's request channel
+     * @param userId - The user ID identifying the target plugin's request channel
      * @param sessionId - The Penpot session identifying the target connection
      * @param request - The serialized plugin task request, passed through verbatim
      * @param onResponse - Handler invoked with the response when it arrives
@@ -135,13 +135,13 @@ export class RedisBridge {
      *   the response subscription has already been released.
      */
     async sendTaskRequest(
-        userToken: string,
+        userId: string,
         sessionId: string,
         request: PluginTaskRequest,
         onResponse: TaskResponseHandler
     ): Promise<number> {
         const responseChannel = this.responseChannel(request.id);
-        const requestChannel = this.requestChannel(userToken, sessionId);
+        const requestChannel = this.requestChannel(userId, sessionId);
 
         this.handlers.set(responseChannel, (rawMessage) => {
             // a response channel is single-use: remove the handler and unsubscribe on delivery
@@ -207,12 +207,12 @@ export class RedisBridge {
      *
      * The handler is invoked for each request arriving on the session's request channel.
      *
-     * @param userToken - The user token whose request channel to subscribe to
+     * @param userId - The user ID whose request channel to subscribe to
      * @param sessionId - The Penpot session whose task channel to subscribe to
      * @param handler - The handler to invoke for incoming requests
      */
-    async subscribeToTasks(userToken: string, sessionId: string, handler: TaskRequestHandler): Promise<void> {
-        const requestChannel = this.requestChannel(userToken, sessionId);
+    async subscribeToTasks(userId: string, sessionId: string, handler: TaskRequestHandler): Promise<void> {
+        const requestChannel = this.requestChannel(userId, sessionId);
         this.handlers.set(requestChannel, (rawMessage) => {
             try {
                 handler(JSON.parse(rawMessage) as PluginTaskRequest);
@@ -226,17 +226,17 @@ export class RedisBridge {
     /**
      * Unsubscribes from task requests for the given user's Penpot session.
      *
-     * @param userToken - The user token whose request channel to unsubscribe from
+     * @param userId - The user ID whose request channel to unsubscribe from
      * @param sessionId - The Penpot session whose task channel to unsubscribe from
      */
-    async unsubscribeFromTasks(userToken: string, sessionId: string): Promise<void> {
-        const requestChannel = this.requestChannel(userToken, sessionId);
+    async unsubscribeFromTasks(userId: string, sessionId: string): Promise<void> {
+        const requestChannel = this.requestChannel(userId, sessionId);
         this.handlers.delete(requestChannel);
         await this.subscriber.unsubscribe(requestChannel);
     }
 
-    private discoveryChannel(userToken: string): string {
-        return `penpot.mcp.${this.tenant}.discovery.req.${this.channelKey(userToken)}`;
+    private discoveryChannel(userId: string): string {
+        return `penpot.mcp.${this.tenant}.discovery.req.${this.channelKey(userId)}`;
     }
 
     private discoveryResponseChannel(requestId: string): string {
@@ -249,7 +249,7 @@ export class RedisBridge {
      * A reply that cannot be parsed is passed to `onInvalidResponse` with a readable description of the problem.
      */
     async sendDiscoveryRequest(
-        userToken: string,
+        userId: string,
         requestId: string,
         onResponse: (response: SessionDiscoveryResponse) => void,
         onInvalidResponse: (error: Error) => void
@@ -269,7 +269,7 @@ export class RedisBridge {
         });
         try {
             await this.subscriber.subscribe(channel);
-            return await this.publisher.publish(this.discoveryChannel(userToken), JSON.stringify({ id: requestId }));
+            return await this.publisher.publish(this.discoveryChannel(userId), JSON.stringify({ id: requestId }));
         } catch (error) {
             await this.unsubscribeFromDiscoveryResponses(requestId);
             throw error;
@@ -283,8 +283,8 @@ export class RedisBridge {
     }
 
     /** Registers one discovery responder for this user's local connections. */
-    async subscribeToDiscovery(userToken: string, handler: (request: SessionDiscoveryRequest) => void): Promise<void> {
-        const channel = this.discoveryChannel(userToken);
+    async subscribeToDiscovery(userId: string, handler: (request: SessionDiscoveryRequest) => void): Promise<void> {
+        const channel = this.discoveryChannel(userId);
         this.handlers.set(channel, (raw) => {
             try {
                 handler(z.object({ id: z.string().min(1) }).parse(JSON.parse(raw)));
@@ -295,13 +295,13 @@ export class RedisBridge {
         try {
             await this.subscriber.subscribe(channel);
         } catch (error) {
-            await this.unsubscribeFromDiscovery(userToken);
+            await this.unsubscribeFromDiscovery(userId);
             throw error;
         }
     }
 
-    async unsubscribeFromDiscovery(userToken: string): Promise<void> {
-        const channel = this.discoveryChannel(userToken);
+    async unsubscribeFromDiscovery(userId: string): Promise<void> {
+        const channel = this.discoveryChannel(userId);
         this.handlers.delete(channel);
         await this.subscriber.unsubscribe(channel);
     }
@@ -312,8 +312,8 @@ export class RedisBridge {
             .catch((error) => this.logger.error(error, "Failed to publish discovery response"));
     }
 
-    private sessionClaimChannel(userToken: string): string {
-        return `penpot.mcp.${this.tenant}.session.claim.${this.channelKey(userToken)}`;
+    private sessionClaimChannel(userId: string): string {
+        return `penpot.mcp.${this.tenant}.session.claim.${this.channelKey(userId)}`;
     }
 
     /**
@@ -321,8 +321,8 @@ export class RedisBridge {
      *
      * Claims are delivered in publication order, including the subscribing instance's own claims.
      */
-    async subscribeToSessionClaims(userToken: string, handler: (claim: SessionClaim) => void): Promise<void> {
-        const channel = this.sessionClaimChannel(userToken);
+    async subscribeToSessionClaims(userId: string, handler: (claim: SessionClaim) => void): Promise<void> {
+        const channel = this.sessionClaimChannel(userId);
         this.handlers.set(channel, (raw) => {
             try {
                 handler(sessionClaimSchema.parse(JSON.parse(raw)));
@@ -333,19 +333,19 @@ export class RedisBridge {
         try {
             await this.subscriber.subscribe(channel);
         } catch (error) {
-            await this.unsubscribeFromSessionClaims(userToken);
+            await this.unsubscribeFromSessionClaims(userId);
             throw error;
         }
     }
 
-    async unsubscribeFromSessionClaims(userToken: string): Promise<void> {
-        const channel = this.sessionClaimChannel(userToken);
+    async unsubscribeFromSessionClaims(userId: string): Promise<void> {
+        const channel = this.sessionClaimChannel(userId);
         this.handlers.delete(channel);
         await this.subscriber.unsubscribe(channel);
     }
 
-    async publishSessionClaim(userToken: string, claim: SessionClaim): Promise<void> {
-        await this.publisher.publish(this.sessionClaimChannel(userToken), JSON.stringify(claim));
+    async publishSessionClaim(userId: string, claim: SessionClaim): Promise<void> {
+        await this.publisher.publish(this.sessionClaimChannel(userId), JSON.stringify(claim));
     }
 
     /** Closes both Redis connections. Call on server shutdown. */

@@ -6,6 +6,8 @@ import { WebSocket } from "ws";
 import { RedisBridge } from "./RedisBridge";
 import { PluginBridge } from "./PluginBridge";
 import { RequestGuard } from "./RequestGuard";
+import { FakeMcpTokenAuthority } from "./FakeMcpTokenAuthority";
+import { TokenVerifier } from "./TokenVerifier";
 import { PluginTask } from "./PluginTask";
 import type { PenpotMcpServer } from "./PenpotMcpServer";
 import type { PenpotSession } from "@penpot/mcp-common";
@@ -163,9 +165,11 @@ function instance(t: TestContext) {
         {
             host: "127.0.0.1",
             isMultiUserMode: () => true,
-            getSessionContext: () => ({ userToken: "alice" }),
+            getSessionContext: () => ({ userId: FakeMcpTokenAuthority.profileOf("alice") }),
             requestGuard: RequestGuard.allowingAny(),
-        } as PenpotMcpServer,
+            tokenVerifier: new TokenVerifier(new FakeMcpTokenAuthority("alice")),
+            allowPluginUrlToken: false,
+        } as unknown as PenpotMcpServer,
         wsPort,
         0.1,
         redis
@@ -182,11 +186,11 @@ function instance(t: TestContext) {
         reply: string = sessionId,
         file: { fileId: string | null; fileName: string | null } = { fileId: "file", fileName: "Design" }
     ) => {
-        const socket = new WebSocket(`ws://127.0.0.1:${wsPort}?userToken=alice`);
+        const socket = new WebSocket(`ws://127.0.0.1:${wsPort}`);
         sockets.push(socket);
         await once(socket, "open");
         const initialized = once(socket, "message", { signal: AbortSignal.timeout(2000) });
-        socket.send(JSON.stringify({ type: "initialize", session: { sessionId, ...file } }));
+        socket.send(JSON.stringify({ type: "initialize", userToken: "alice", session: { sessionId, ...file } }));
         await initialized;
         socket.on("message", (raw) => {
             const request = JSON.parse(raw.toString());
@@ -232,7 +236,7 @@ test("full Redis discovery implicitly selects a sole remote WebSocket without an
 test("an unreadable discovery reply fails discovery at once without suggesting a retry", async (t) => {
     const responder = transport(t);
     const requester = instance(t);
-    await responder.subscribeToDiscovery("alice", ({ id }) => {
+    await responder.subscribeToDiscovery(FakeMcpTokenAuthority.profileOf("alice"), ({ id }) => {
         responder.publishDiscoveryResponse(id, {
             instanceId: "other-version",
             sessions: [{ sessionId: "tab", fileId: 42 } as unknown as PenpotSession],

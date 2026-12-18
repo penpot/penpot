@@ -8,13 +8,13 @@ export class SingleInstanceTaskDispatcher extends TaskDispatcher {
         super();
     }
 
-    async discoverSessions(userToken: string | null): Promise<PenpotSession[]> {
-        return this.host.getUserConnections(userToken)?.getSessions() ?? [];
+    async discoverSessions(userId: string | null): Promise<PenpotSession[]> {
+        return this.host.getUserConnections(userId)?.getSessions() ?? [];
     }
 
-    async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void> {
-        const targetId = sessionId ?? this.selectOnlySession(await this.discoverSessions(userToken));
-        const connection = this.host.getUserConnections(userToken)?.get(targetId);
+    async dispatch(task: AbstractPluginTask, userId: string | null, sessionId?: string): Promise<void> {
+        const targetId = sessionId ?? this.selectOnlySession(await this.discoverSessions(userId));
+        const connection = this.host.getUserConnections(userId)?.get(targetId);
         if (!connection) {
             throw new Error(`Penpot session ${JSON.stringify(targetId)} is not connected for this user.`);
         }

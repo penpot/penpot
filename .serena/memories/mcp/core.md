@@ -95,7 +95,7 @@ From the `mcp/` directory, run
 ## Host and Origin allowlist (`RequestGuard`)
 
 - `RequestGuard` checks `Host` and `Origin` (hostname only, port ignored) on `/mcp`, the REPL (Express middleware, 403) and the plugin WebSocket (close `1008` before any message is read). It stops web pages on the user's machine from driving a local server (DNS rebinding, cross-site WebSocket).
-- Allowlist: `PENPOT_MCP_ALLOWED_HOSTS` (`*` turns the check off); unset → loopback only in single-user mode (local or remote: no other barrier, `execute_code` still runs in the user's session), any host in multi-user mode (relies on user tokens; behind nginx `/mcp/ws` the server sees `Host: penpot-mcp:4402`). A missing `Origin` passes (non-browser clients).
+- Allowlist: `PENPOT_MCP_ALLOWED_HOSTS` (`*` turns the check off); unset → loopback only in single-user mode (local or remote: no other barrier, `execute_code` still runs in the user's session), the hosts of `PENPOT_PUBLIC_URI` and `PENPOT_TRUSTED_ORIGINS`, loopback and `penpot-mcp` in multi-user mode (a second barrier next to the verified user tokens; behind nginx `/mcp/ws` the server sees `Host: penpot-mcp:4402`; a proxy that rewrites `Host` needs `PENPOT_MCP_ALLOWED_HOSTS`). A missing `Origin` passes on HTTP (non-browser clients), but the multi-user plugin WebSocket needs a non-empty one.
 - Entries must be `*`, a hostname or a bracketed IPv6 address; one with a scheme, port or path makes `fromEnvironment` throw, so the server does not start. Startup logs a `warn` when the check is off in single-user mode.
 - The plugin iframe has `allow-same-origin`, so its WebSocket carries the real plugin origin (`http://localhost:4400` locally, the Penpot origin when integrated).
 - Test mocks of `PenpotMcpServer` passed to `PluginBridge` must provide `requestGuard`.
@@ -103,7 +103,7 @@ From the `mcp/` directory, run
 ## Backend tools (`submit_feedback`)
 
 - Tools that call the Penpot backend directly (not through the plugin) register only when `PENPOT_MCP_BACKEND_URI` is nonblank (`PenpotMcpServer.initTools`). Currently only `SubmitFeedbackTool`.
-- `PenpotBackendClient` owns the HTTP call and the status-to-message mapping; it posts to `api/main/methods/send-mcp-feedback` with `Authorization: Token <MCP user token>`. The token comes from the session context (OAuth bearer or `?userToken=`); without one the tool fails before calling the backend.
+- `PenpotBackendClient` owns the HTTP call and the status-to-message mapping; it posts to `api/main/methods/send-mcp-feedback` with `Authorization: Token <MCP user token>`. The token comes from the session context (OAuth bearer, `Authorization: Bearer`, or the deprecated `?userToken=`); without one the tool fails before calling the backend.
 - Tool zod schemas mirror the backend malli schema (lengths, blank, control characters); keep both in sync. The backend is the authority.
 - Success means the mail job was queued, not delivered; the tool text says so. `formatArgs` hides the feedback from logs.
 - Backend side: `send-mcp-feedback` in `app.rpc.commands.feedback`, configured by `PENPOT_MCP_FEEDBACK_EMAIL`; MCP-token auth rules in `mem:backend/auth-tokens`.
@@ -111,9 +111,9 @@ From the `mcp/` directory, run
 
 ## Devenv plugin/server wiring
 
-In the normal Penpot devenv MCP path, the browser plugin does not discover or route through Postgres. The frontend provides the plugin extension API with `mcp.getServerUrl()`, currently derived from `frontend/src/app/config.cljs` as `penpotMcpServerURI` if set, otherwise `<public-uri>/mcp/ws`. The MCP plugin opens a direct WebSocket to that URL and appends the current MCP access token as a query parameter.
+In the normal Penpot devenv MCP path, the browser plugin does not discover or route through Postgres. The frontend provides the plugin extension API with `mcp.getServerUrl()`, currently derived from `frontend/src/app/config.cljs` as `penpotMcpServerURI` if set, otherwise `<public-uri>/mcp/ws`. The MCP plugin opens a direct WebSocket to that URL and sends the current MCP access token in its first message (a token in the URL is refused unless `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true`).
 
-The live plugin connection registry is in-memory inside each MCP server process (`PluginBridge.connectedClients` / `clientsByToken`). The database only stores MCP access tokens and profile props such as `mcp-enabled`; it does not manage which plugin is connected to which MCP server.
+The live plugin connection registry is in-memory inside each MCP server process (`PluginBridge.connectionsBySocket` / `userPenpotConnectionsById`, keyed by the profile ID that the backend verified for the token). The database only stores MCP access tokens and profile props such as `mcp-enabled`; it does not manage which plugin is connected to which MCP server.
 
 - The integrated MCP manifest is built in memory; its stable `plugin.js` path uses `cf/compiled-version-tag` as `?version=`. The iframe document uses the same tag in the plugin runtime's cache query. Vite keeps `plugin.js` stable but emits the UI script as `assets/index-<hash>.js` and writes its relative URL into the HTML. The CDN must include the query in its cache key for `plugin.js` and the HTML; query values do not select an origin build. During a mixed rollout, the origin serving each hashed asset must have the file referenced by the HTML. Existing tabs keep their already loaded code.
 
@@ -122,7 +122,7 @@ For parallel devenvs, prefer same-origin MCP routing: each Penpot instance shoul
 ## Plugin reconnect policy
 
 - The plugin treats WebSocket close code `1008` (policy violation) as terminal: it stops auto-reconnecting and stays disconnected until the user explicitly reconnects. Other close codes keep the capped-backoff retry. The decision lives in `ReconnectPolicy.ts` (`shouldReconnectAfterClose`), kept as a pure module so it is unit-testable without DOM/CSS.
-- The MCP server emits `1008` for a `Host`/`Origin` outside the `RequestGuard` allowlist, for a missing `userToken` in multi-user mode, for missing/invalid connection metadata, and to close a connection displaced by a newer one with the same user and session ID.
+- The MCP server emits `1008` for a `Host`/`Origin` outside the `RequestGuard` allowlist, for a missing, unknown, revoked or expired `userToken` in multi-user mode (a backend that cannot answer closes with `1011` instead), for missing/invalid connection metadata, and to close a connection displaced by a newer one with the same user and session ID.
 - Session IDs derive from the frontend session ID, not the file, so a reconnect reuses its ID while the old socket may be half-open: the newest connection wins (`PluginBridge.displaceConnection`). Across instances, each new connection publishes a session claim on a per-user Redis channel; an instance displaces its local connection only on a foreign claim that arrives after its own claim (channel order, no clocks). Discovery deduplicates by session ID.
 - A tab rejected with `1008` never reaches `connected`, so the frontend's 60s reconnect watcher (`start-reconnect-watcher` in `app.main.data.workspace.mcp`, started only on `connected`) does not engage; recovery is manual via the MCP menu.
 

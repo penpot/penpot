@@ -31,14 +31,14 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
         super();
     }
 
-    async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void> {
-        const token = this.requireUserToken(userToken);
-        const targetId = sessionId ?? this.selectOnlySession(await this.discoverSessions(token));
-        this.host.sendRemoteTask(task, token, targetId);
+    async dispatch(task: AbstractPluginTask, userId: string | null, sessionId?: string): Promise<void> {
+        const requiredUserId = this.requireUserId(userId);
+        const targetId = sessionId ?? this.selectOnlySession(await this.discoverSessions(requiredUserId));
+        this.host.sendRemoteTask(task, requiredUserId, targetId);
     }
 
-    async discoverSessions(userToken: string | null): Promise<PenpotSession[]> {
-        const token = this.requireUserToken(userToken);
+    async discoverSessions(userId: string | null): Promise<PenpotSession[]> {
+        const requiredUserId = this.requireUserId(userId);
         const requestId = randomUUID();
         const responses = new Map<string, PenpotSession[]>();
         let expectedResponses: number | undefined;
@@ -81,7 +81,7 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
         // Replies can arrive before publish returns its recipient count.
         void this.redisBridge
             .sendDiscoveryRequest(
-                token,
+                requiredUserId,
                 requestId,
                 (response: SessionDiscoveryResponse) => {
                     if (settled) return;
@@ -113,35 +113,35 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
     }
 
     async onNewConnection(connection: PenpotConnection): Promise<void> {
-        const token = this.requireUserToken(connection.userToken);
-        return this.changeConnections(token, async () => {
+        const userId = this.requireUserId(connection.userId);
+        return this.changeConnections(userId, async () => {
             // subscribe to this session's Redis request channel so that task requests
             // issued by other instances are dispatched to this instance
-            await this.redisBridge.subscribeToTasks(token, connection.session.sessionId, (request) =>
+            await this.redisBridge.subscribeToTasks(userId, connection.session.sessionId, (request) =>
                 this.dispatchForwardedTask(connection, request)
             );
-            if (!this.subscribedUsers.has(token)) {
-                await this.redisBridge.subscribeToDiscovery(token, (request) => {
+            if (!this.subscribedUsers.has(userId)) {
+                await this.redisBridge.subscribeToDiscovery(userId, (request) => {
                     this.redisBridge.publishDiscoveryResponse(request.id, {
                         instanceId: this.instanceId,
-                        sessions: this.host.getUserConnections(token)?.getSessions() ?? [],
+                        sessions: this.host.getUserConnections(userId)?.getSessions() ?? [],
                     });
                 });
                 try {
-                    await this.redisBridge.subscribeToSessionClaims(token, (claim) =>
-                        this.handleSessionClaim(token, claim)
+                    await this.redisBridge.subscribeToSessionClaims(userId, (claim) =>
+                        this.handleSessionClaim(userId, claim)
                     );
                 } catch (error) {
-                    await this.redisBridge.unsubscribeFromDiscovery(token);
+                    await this.redisBridge.unsubscribeFromDiscovery(userId);
                     throw error;
                 }
-                this.subscribedUsers.add(token);
+                this.subscribedUsers.add(userId);
             }
             // announce the connection so that other instances close older connections for the session
             const claimId = randomUUID();
             this.claimIds.set(connection, claimId);
             try {
-                await this.redisBridge.publishSessionClaim(token, {
+                await this.redisBridge.publishSessionClaim(userId, {
                     instanceId: this.instanceId,
                     claimId,
                     sessionId: connection.session.sessionId,
@@ -159,8 +159,8 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
      * claim comes from a newer connection. A foreign claim arriving earlier comes from an older
      * connection, which its instance closes when the local claim reaches it.
      */
-    private handleSessionClaim(userToken: string, claim: SessionClaim): void {
-        const local = this.host.getUserConnections(userToken)?.getRegistered(claim.sessionId);
+    private handleSessionClaim(userId: string, claim: SessionClaim): void {
+        const local = this.host.getUserConnections(userId)?.getRegistered(claim.sessionId);
         if (!local) return;
         if (claim.instanceId === this.instanceId) {
             if (this.claimIds.get(local) === claim.claimId) this.confirmedClaims.add(local);
@@ -181,13 +181,13 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
     }
 
     async onConnectionClosed(connection: PenpotConnection): Promise<void> {
-        const token = this.requireUserToken(connection.userToken);
-        return this.changeConnections(token, async () => {
-            await this.redisBridge.unsubscribeFromTasks(token, connection.session.sessionId);
-            if (!this.host.getUserConnections(token)?.size && this.subscribedUsers.has(token)) {
-                this.subscribedUsers.delete(token);
-                await this.redisBridge.unsubscribeFromDiscovery(token);
-                await this.redisBridge.unsubscribeFromSessionClaims(token);
+        const userId = this.requireUserId(connection.userId);
+        return this.changeConnections(userId, async () => {
+            await this.redisBridge.unsubscribeFromTasks(userId, connection.session.sessionId);
+            if (!this.host.getUserConnections(userId)?.size && this.subscribedUsers.has(userId)) {
+                this.subscribedUsers.delete(userId);
+                await this.redisBridge.unsubscribeFromDiscovery(userId);
+                await this.redisBridge.unsubscribeFromSessionClaims(userId);
             }
         });
     }
@@ -224,19 +224,19 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
     }
 
     /** Serializes subscription changes for a user across connects and disconnects. */
-    private changeConnections(userToken: string, change: () => Promise<void>): Promise<void> {
-        const previous = this.connectionChanges.get(userToken) ?? Promise.resolve();
+    private changeConnections(userId: string, change: () => Promise<void>): Promise<void> {
+        const previous = this.connectionChanges.get(userId) ?? Promise.resolve();
         const current = previous.catch(() => {}).then(change);
-        this.connectionChanges.set(userToken, current);
+        this.connectionChanges.set(userId, current);
         const cleanup = () => {
-            if (this.connectionChanges.get(userToken) === current) this.connectionChanges.delete(userToken);
+            if (this.connectionChanges.get(userId) === current) this.connectionChanges.delete(userId);
         };
         void current.then(cleanup, cleanup);
         return current;
     }
 
-    private requireUserToken(userToken: string | null): string {
-        if (!userToken) throw new Error("Multi-instance task routing requires a user token.");
-        return userToken;
+    private requireUserId(userId: string | null): string {
+        if (!userId) throw new Error("Multi-instance task routing requires a user ID.");
+        return userId;
     }
 }

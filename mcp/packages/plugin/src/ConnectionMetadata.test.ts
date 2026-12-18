@@ -54,7 +54,9 @@ function pluginUi() {
         onopen?: () => void;
         onclose?: (event: any) => void;
         onmessage?: (event: any) => void;
-        constructor(_url: string) {
+        url: string;
+        constructor(url: string) {
+            this.url = url;
             sockets.push(this);
         }
         open() {
@@ -73,6 +75,9 @@ function pluginUi() {
         }
     }
     const addEventListener = (name: string, handler: (event?: any) => void) => events.set(name, handler);
+    // the Penpot plugin runtime that opened the UI: the only window whose messages control it
+    const parentWindow = { postMessage: (message: any) => messages.push(JSON.parse(JSON.stringify(message))) };
+    const otherFrame = { postMessage() {} };
     runInNewContext(compile("main.ts"), {
         exports: {},
         require: (name: string) => {
@@ -86,9 +91,9 @@ function pluginUi() {
         crypto: { randomUUID },
         URLSearchParams,
         WebSocket: FakeSocket,
-        window: { location: { hash: "" }, addEventListener },
+        window: { location: { hash: "" }, addEventListener, parent: parentWindow },
         document: { body: { dataset: {} }, getElementById: () => null, addEventListener },
-        parent: { postMessage: (message: any) => messages.push(JSON.parse(JSON.stringify(message))) },
+        parent: parentWindow,
         setTimeout: (callback: () => void) => {
             timers.set(++timerId, callback);
             return timerId;
@@ -98,13 +103,13 @@ function pluginUi() {
         clearInterval: () => {},
         PENPOT_MCP_WEBSOCKET_URL: "ws://localhost:4402",
     });
-    const message = (data: any) => events.get("message")!({ data });
-    const connect = () => {
-        message({ type: "start-server" });
+    const message = (data: any, source: unknown = parentWindow) => events.get("message")!({ data, source });
+    const connect = (token?: string) => {
+        message({ type: "start-server", ...(token ? { token } : {}) });
         sockets.at(-1)!.open();
         return messages.filter((message) => message.type === "connection-metadata-request").at(-1)!.sessionId;
     };
-    return { messages, sockets, events, timers, message, connect };
+    return { messages, sockets, events, timers, message, connect, otherFrame };
 }
 
 test("sends file metadata before marking a plugin connection ready", async () => {
@@ -415,4 +420,55 @@ test("dashboard sessions use the short session ID and publish context changes wi
         assert.deepEqual(ui.sockets[0].sent.at(-1), { type: "context-update", context });
     }
     assert.equal(ui.sockets.length, 1);
+});
+
+test("sends the user token in the initialization message and never in the WebSocket URL", async () => {
+    const urls: string[] = [];
+    const ui = pluginUi();
+    const sessionId = ui.connect("user-token");
+    urls.push(...ui.sockets.map((socket: any) => socket.url));
+    await ui.message({
+        type: "initialize",
+        penpotUserSessionId: "tab-1",
+        session: { sessionId, fileId: "file-1", fileName: "Design" },
+    });
+    assert.equal(ui.sockets[0].sent[0].userToken, "user-token");
+    assert.deepEqual(urls, ["ws://localhost:4402"]);
+    assert.ok(urls.every((url) => !url.includes("user-token") && !url.includes("?")));
+});
+
+test("sends no token when the plugin has none", async () => {
+    const ui = pluginUi();
+    const sessionId = ui.connect();
+    await ui.message({
+        type: "initialize",
+        penpotUserSessionId: "tab-1",
+        session: { sessionId, fileId: "file-1", fileName: "Design" },
+    });
+    assert.equal("userToken" in ui.sockets[0].sent[0], false);
+});
+
+test("ignores control messages from any window other than its parent", async () => {
+    const ui = pluginUi();
+    // another frame in the Penpot page tries to point the plugin at a server of its choice
+    ui.message({ type: "start-server", url: "wss://evil.attacker.example/", token: "t" }, ui.otherFrame);
+    assert.equal(ui.sockets.length, 0);
+    ui.message({ type: "start-server", url: "wss://evil.attacker.example/" }, null);
+    assert.equal(ui.sockets.length, 0);
+    // the parent can start it
+    const sessionId = ui.connect();
+    assert.equal(ui.sockets.length, 1);
+    ui.sockets[0].receive({ type: "initialized" });
+    // another frame cannot stop it, feed it metadata or push task responses
+    ui.message({ type: "stop-server" }, ui.otherFrame);
+    assert.equal(ui.sockets[0].readyState, 1);
+    await ui.message(
+        { type: "initialize", penpotUserSessionId: "tab-1", session: { sessionId, fileId: "x", fileName: "x" } },
+        ui.otherFrame
+    );
+    ui.message({ type: "task-response", response: { id: "1", success: true } }, ui.otherFrame);
+    assert.deepEqual(ui.sockets[0].sent, []);
+    // the parent can
+    ui.message({ type: "stop-server" });
+    assert.equal(ui.sockets[0].readyState, 3);
 });

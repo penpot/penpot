@@ -6,25 +6,31 @@ import { HEARTBEAT_REQUEST_INTERVAL_MS, PluginBridge } from "./PluginBridge";
 import { PluginTask } from "./PluginTask";
 import type { PenpotMcpServer } from "./PenpotMcpServer";
 import { RequestGuard } from "./RequestGuard";
+import { FakeMcpTokenAuthority } from "./FakeMcpTokenAuthority";
+import { TokenVerifier } from "./TokenVerifier";
 
 let bridge: PluginBridge;
 let port = 17_600;
-let userToken: string | undefined;
+let userId: string | undefined;
+let authority: FakeMcpTokenAuthority;
 let multiUser: boolean;
 let sockets: WebSocket[];
 
 beforeEach(() => {
     port++;
-    userToken = "alice";
+    userId = FakeMcpTokenAuthority.profileOf("alice");
+    authority = new FakeMcpTokenAuthority("alice", "bob");
     multiUser = true;
     sockets = [];
     bridge = new PluginBridge(
         {
             host: "127.0.0.1",
             isMultiUserMode: () => multiUser,
-            getSessionContext: () => ({ userToken }),
+            getSessionContext: () => ({ userId }),
             requestGuard: RequestGuard.allowing(["localhost", "127.0.0.1"]),
-        } as PenpotMcpServer,
+            tokenVerifier: new TokenVerifier(authority),
+            allowPluginUrlToken: false,
+        } as unknown as PenpotMcpServer,
         port,
         1
     );
@@ -36,7 +42,7 @@ afterEach(async () => {
 });
 
 async function connect(sessionId: string, token = "alice", fileName = "Design", reply = sessionId) {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}?userToken=${token}`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`);
     sockets.push(socket);
     await once(socket, "open");
     // answer tasks from the start, since one may arrive right behind the initialization
@@ -47,7 +53,13 @@ async function connect(sessionId: string, token = "alice", fileName = "Design", 
         }
     });
     const initialized = once(socket, "message", { signal: AbortSignal.timeout(1500) });
-    socket.send(JSON.stringify({ type: "initialize", session: { sessionId, fileId: "file-1", fileName } }));
+    socket.send(
+        JSON.stringify({
+            type: "initialize",
+            ...(token ? { userToken: token } : {}),
+            session: { sessionId, fileId: "file-1", fileName },
+        })
+    );
     const [message] = await initialized;
     assert.equal(JSON.parse(message.toString()).type, "initialized");
     return socket;
@@ -140,36 +152,37 @@ test("a half-open previous connection does not block a reconnect with the same s
 test("replacing a session does not affect another user's session with the same ID", async () => {
     await connect("tab", "bob", "Design", "bob");
     await connect("tab", "alice", "Design", "alice");
-    userToken = "bob";
+    userId = FakeMcpTokenAuthority.profileOf("bob");
     assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "tab")).data, "bob");
 });
 
 test("uninitialized sockets are not candidates for discovery", async () => {
     await connect("ready");
-    const pending = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`);
+    const pending = new WebSocket(`ws://127.0.0.1:${port}`);
     sockets.push(pending);
     await once(pending, "open");
     assert.equal((await bridge.executePluginTask(new PluginTask("test", {}))).data, "ready");
 });
 
 test("invalid initialization metadata cannot register a session", async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`);
     sockets.push(socket);
     await once(socket, "open");
     const closed = once(socket, "close");
-    socket.send(JSON.stringify({ type: "initialize", session: { sessionId: "bad", fileId: 42 } }));
+    socket.send(JSON.stringify({ type: "initialize", userToken: "alice", session: { sessionId: "bad", fileId: 42 } }));
     assert.equal((await closed)[0], 1008);
     await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), /No Penpot sessions/);
 });
 
 test("a dashboard session remains routable while its workspace metadata changes", async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`);
     sockets.push(socket);
     await once(socket, "open");
     const initialized = once(socket, "message");
     socket.send(
         JSON.stringify({
             type: "initialize",
+            userToken: "alice",
             session: { sessionId: "tab", fileId: null, fileName: null, workspaceState: "none" },
         })
     );
@@ -184,16 +197,24 @@ test("a dashboard session remains routable while its workspace metadata changes"
     ]) {
         socket.send(JSON.stringify({ type: "context-update", context }));
         assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "tab")).data, "ok");
-        assert.deepEqual(bridge.getUserConnections("alice")!.getSessions(), [{ sessionId: "tab", ...context }]);
+        assert.deepEqual(bridge.getUserConnections(FakeMcpTokenAuthority.profileOf("alice"))!.getSessions(), [
+            { sessionId: "tab", ...context },
+        ]);
     }
 });
 
 test("a task fails at once when its plugin connection closes before answering", async () => {
-    const plugin = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`);
+    const plugin = new WebSocket(`ws://127.0.0.1:${port}`);
     sockets.push(plugin);
     await once(plugin, "open");
     const initialized = once(plugin, "message");
-    plugin.send(JSON.stringify({ type: "initialize", session: { sessionId: "tab", fileId: null, fileName: null } }));
+    plugin.send(
+        JSON.stringify({
+            type: "initialize",
+            userToken: "alice",
+            session: { sessionId: "tab", fileId: null, fileName: null },
+        })
+    );
     await initialized;
     // the socket closes once the task reaches it
     plugin.on("message", () => plugin.terminate());
@@ -207,17 +228,17 @@ test("a task fails at once when its plugin connection closes before answering", 
 });
 
 test("closes a WebSocket opened by a page on a foreign site with a policy violation", async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`, {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`, {
         headers: { Origin: "http://attacker.example" },
     });
     sockets.push(socket);
     const [code] = await once(socket, "close", { signal: AbortSignal.timeout(1500) });
     assert.equal(code, 1008);
-    assert.equal(bridge.getUserConnections("alice"), undefined);
+    assert.equal(bridge.getUserConnections(FakeMcpTokenAuthority.profileOf("alice")), undefined);
 });
 
 test("closes a WebSocket that reaches the server under a foreign host name", async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`, {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`, {
         headers: { Host: `attacker.example:${port}` },
     });
     sockets.push(socket);
@@ -226,13 +247,19 @@ test("closes a WebSocket that reaches the server under a foreign host name", asy
 });
 
 test("accepts a WebSocket opened by a plugin page served from an allowed host", async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`, {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`, {
         headers: { Origin: "http://localhost:4400" },
     });
     sockets.push(socket);
     await once(socket, "open");
     const initialized = once(socket, "message", { signal: AbortSignal.timeout(1500) });
-    socket.send(JSON.stringify({ type: "initialize", session: { sessionId: "tab", fileId: null, fileName: null } }));
+    socket.send(
+        JSON.stringify({
+            type: "initialize",
+            userToken: "alice",
+            session: { sessionId: "tab", fileId: null, fileName: null },
+        })
+    );
     const [message] = await initialized;
     assert.equal(JSON.parse(message.toString()).type, "initialized");
 });

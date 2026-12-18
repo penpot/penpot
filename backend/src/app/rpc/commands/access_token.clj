@@ -12,6 +12,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.http.access-token :as actoken]
+   [app.loggers.audit :as-alias audit]
    [app.main :as-alias main]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
@@ -184,3 +185,31 @@ RETURNING id, perms")
                      (ct/is-after? request-at (:expires-at %))))
        (map decode-row)
        (first)))
+
+(def ^:private schema:verify-mcp-token
+  [:map {:title "verify-mcp-token" :closed true}])
+
+(sv/defmethod ::verify-mcp-token
+  "Tell the MCP server which profile owns the MCP token of the request.
+
+  The MCP server calls it to authenticate the tokens its clients and its
+  plugin sockets present, since it cannot decrypt them. The request
+  authentication already rejects unknown, revoked, expired and wrong-type
+  tokens. It is called periodically for every open connection, so it
+  leaves no audit event."
+  {::rpc/token-type "mcp"
+   ::audit/skip true
+   ::doc/added "2.21"
+   ::sm/params schema:verify-mcp-token}
+  [{:keys [::db/pool]} {:keys [::rpc/profile-id]}]
+  (let [profile (profile/get-profile pool profile-id)]
+    ;; Blocking a profile invalidates its sessions but not its access tokens
+    (when (:is-blocked profile)
+      (ex/raise :type :authorization
+                :code :profile-blocked
+                :hint "profile is marked as blocked"))
+    (when-not (:is-active profile)
+      (ex/raise :type :authorization
+                :code :profile-not-active
+                :hint "profile is not active"))
+    {:id (:id profile)}))

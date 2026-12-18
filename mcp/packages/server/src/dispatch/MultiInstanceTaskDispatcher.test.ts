@@ -150,7 +150,7 @@ class Instance implements TaskDispatchHost {
 
     async connect(token: string, sessionId: string, fileName = "Design") {
         const session: PenpotSession = { sessionId, fileId: "same-file", fileName };
-        const connection = { userToken: token, session, ready: false, socket: { readyState: 1 } } as PenpotConnection;
+        const connection = { userId: token, session, ready: false, socket: { readyState: 1 } } as PenpotConnection;
         const connections = this.users.get(token) ?? new UserPenpotConnections();
         this.users.set(token, connections);
         connections.add(connection);
@@ -160,7 +160,7 @@ class Instance implements TaskDispatchHost {
     }
 
     async disconnect(connection: PenpotConnection) {
-        this.users.get(connection.userToken!)!.remove(connection);
+        this.users.get(connection.userId!)!.remove(connection);
         connection.ready = false;
         await this.dispatcher.onConnectionClosed(connection);
     }
