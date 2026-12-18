@@ -1,11 +1,13 @@
 import {
+  Header,
   Menu as RACMenu,
   MenuItem as RACMenuItem,
+  MenuSection as RACMenuSection,
   Popover,
   Separator,
   SubmenuTrigger,
 } from "react-aria-components";
-import type { Key } from "@react-types/shared";
+import type { Key, Selection } from "@react-types/shared";
 import {
   createContext,
   Fragment,
@@ -81,8 +83,9 @@ const MenuCloseContext = createContext<MenuCloseController | null>(null);
 interface MenuNavigationController {
   drillIn: (label: ReactNode, content: ReactNode) => void;
 }
-const MenuNavigationContext =
-  createContext<MenuNavigationController | null>(null);
+const MenuNavigationContext = createContext<MenuNavigationController | null>(
+  null,
+);
 
 interface NavigationLevel {
   // Distinct per push, so switching levels always fully unmounts the
@@ -138,7 +141,9 @@ function useMenuNavigation(children: ReactNode, isOpen: boolean | undefined) {
             <MenuItem
               id="__menu-back"
               className={styles.backItem}
-              textValue={typeof current.label === "string" ? current.label : undefined}
+              textValue={
+                typeof current.label === "string" ? current.label : undefined
+              }
               shouldCloseOnSelect={false}
               onAction={drillBack}
             >
@@ -186,9 +191,7 @@ function useSoloOpen(isOpen: boolean | undefined, close: () => void) {
 
   useEffect(() => {
     if (!isOpen) return;
-    window.dispatchEvent(
-      new CustomEvent(GLOBAL_OPEN_EVENT, { detail: id }),
-    );
+    window.dispatchEvent(new CustomEvent(GLOBAL_OPEN_EVENT, { detail: id }));
   }, [isOpen, id]);
 
   useEffect(() => {
@@ -232,7 +235,17 @@ function useCloseOnOutsideClick(
   }, [isOpen, popoverRef, close, ignoreRef]);
 }
 
-interface MenuProps {
+// Lets a menu (or one MenuSection of it) show which items are chosen: a
+// selected item gets aria-checked and the DS tick at the end of its row.
+// react-aria keeps a "single" menu closing on pick and a "multiple" one
+// open; an item's shouldCloseOnSelect overrides that either way.
+interface SelectionProps {
+  selectionMode?: "single" | "multiple";
+  selectedKeys?: Iterable<Key>;
+  onSelectionChange?: (keys: Selection) => void;
+}
+
+interface MenuProps extends SelectionProps {
   isOpen?: boolean;
   onOpenChange?: (isOpen: boolean) => void;
   trigger?: ReactNode;
@@ -267,6 +280,9 @@ export function Menu({
   onAction,
   maxWidth = 250,
   isDense = false,
+  selectionMode,
+  selectedKeys,
+  onSelectionChange,
 }: MenuProps) {
   const triggerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -353,6 +369,9 @@ export function Menu({
           className={`${styles.menu} ${isDense ? styles.menuDense : ""} ${className ?? ""}`}
           style={{ maxInlineSize: cssLength(maxWidth) }}
           onAction={onAction}
+          selectionMode={selectionMode}
+          selectedKeys={selectedKeys}
+          onSelectionChange={onSelectionChange}
           onClose={() => handleOpenChange(false)}
           autoFocus="first"
         >
@@ -402,18 +421,23 @@ export function MenuItem({
       // below), so this covers it for free.
       data-testid={id != null ? String(id) : undefined}
     >
-      {
-        // Only a plain string is wrapped for truncation: a SubMenu trigger's
-        // children (subMenuLabel + subMenuChevron, see SubMenuTriggerContent
-        // below) already truncate on their own, and wrapping that Fragment
-        // in a second nowrap/ellipsis box here would clip the chevron along
-        // with the label instead of leaving it visible.
-        typeof children === "string" ? (
-          <span className={styles.menuItemLabel}>{children}</span>
-        ) : (
-          children
-        )
-      }
+      {({ isSelected }) => (
+        <>
+          {
+            // Only a plain string is wrapped for truncation: a SubMenu trigger's
+            // children (subMenuLabel + subMenuChevron, see SubMenuTriggerContent
+            // below) already truncate on their own, and wrapping that Fragment
+            // in a second nowrap/ellipsis box here would clip the chevron along
+            // with the label instead of leaving it visible.
+            typeof children === "string" ? (
+              <span className={styles.menuItemLabel}>{children}</span>
+            ) : (
+              children
+            )
+          }
+          {isSelected && <MenuItemCheck />}
+        </>
+      )}
     </RACMenuItem>
   );
 }
@@ -534,6 +558,59 @@ export function SubMenu({
   );
 }
 
+// The DS tick (resources/images/icons/tick.svg), drawn inline like the
+// submenu chevrons: this package can't use the app's icon sprite.
+function MenuItemCheck() {
+  return (
+    <svg
+      className={styles.menuItemCheck}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+    >
+      <path
+        d="m13.333 4-7.333 7.333-3.333-3.333"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+interface MenuSectionProps extends SelectionProps {
+  // Optional heading shown above the section's items; it also labels the
+  // group for screen readers.
+  title?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}
+
+// Groups items under an optional heading. Each section can have its own
+// selection, so one menu can mix a single-choice group with on/off items.
+export function MenuSection({
+  title,
+  children,
+  className,
+  selectionMode,
+  selectedKeys,
+  onSelectionChange,
+}: MenuSectionProps) {
+  return (
+    <RACMenuSection
+      className={`${styles.section} ${className ?? ""}`}
+      selectionMode={selectionMode}
+      selectedKeys={selectedKeys}
+      onSelectionChange={onSelectionChange}
+    >
+      {title != null && (
+        <Header className={styles.sectionHeader}>{title}</Header>
+      )}
+      {children}
+    </RACMenuSection>
+  );
+}
+
 interface MenuSeparatorProps {
   className?: string;
 }
@@ -542,7 +619,7 @@ export function MenuSeparator({ className }: MenuSeparatorProps) {
   return <Separator className={`${styles.separator} ${className ?? ""}`} />;
 }
 
-interface ContextMenuProps {
+interface ContextMenuProps extends SelectionProps {
   trigger: ReactNode;
   children: ReactNode;
   "aria-label": string;
@@ -577,6 +654,9 @@ export function ContextMenu({
   maxWidth = 250,
   isDense = false,
   onOpenChange,
+  selectionMode,
+  selectedKeys,
+  onSelectionChange,
 }: ContextMenuProps) {
   const anchorRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -665,6 +745,9 @@ export function ContextMenu({
           className={`${styles.menu} ${isDense ? styles.menuDense : ""} ${className ?? ""}`}
           style={{ maxInlineSize: cssLength(maxWidth) }}
           onAction={onAction}
+          selectionMode={selectionMode}
+          selectedKeys={selectedKeys}
+          onSelectionChange={onSelectionChange}
           onClose={() => handleOpenChange(false)}
           autoFocus="first"
         >
