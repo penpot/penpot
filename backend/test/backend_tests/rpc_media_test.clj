@@ -47,6 +47,21 @@
     (t/is (th/ex-of-type? (:error out) :validation))
     (t/is (th/ex-of-code? (:error out) :unable-to-download-image))))
 
+(t/deftest media-object-from-malformed-relative-redirect
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)})]
+    (with-redefs [http/send! (fn [& _]
+                               {:status 302
+                                :headers {"location" "foo bar"}})]
+      (let [out (th/command! {::th/type :create-file-media-object-from-url
+                              ::rpc/profile-id (:id prof)
+                              :file-id (:id file)
+                              :is-local true
+                              :url "https://8.8.8.8/image.png"})]
+        (t/is (th/ex-of-type? (:error out) :validation))
+        (t/is (th/ex-of-code? (:error out) :unable-to-download-image))))))
+
 (t/deftest media-object-from-url-blocks-loopback
   (let [prof (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id prof)
