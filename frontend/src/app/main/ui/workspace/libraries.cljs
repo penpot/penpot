@@ -39,11 +39,13 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.layout.tab-switcher :refer [tab-switcher*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
    [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.icons :as deprecated-icon]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.workspace.tokens.import-from-library]
    [app.util.color :as uc]
    [app.util.dom :as dom]
@@ -1227,17 +1229,6 @@
         shared-libraries
         (mf/deref refs/shared-files)
 
-        close-dialog-outside
-        (mf/use-fn
-         (fn [event]
-           (when (= (dom/get-target event) (dom/get-current-target event))
-             (modal/hide!))))
-
-        close-dialog
-        (mf/use-fn
-         (fn [_]
-           (modal/hide!)))
-
         token-lib-sync? (contains? cf/flags :token-lib-sync)
 
         selected-tab*
@@ -1266,18 +1257,12 @@
     (mf/with-effect []
       (st/emit! (dtm/fetch-shared-files)))
 
-    [:div {:class (stl/css :modal-overlay)
-           :on-click close-dialog-outside
-           :data-testid "libraries-modal"}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:class (stl/css :close-btn)
-                        :on-click close-dialog
-                        :aria-label (tr "labels.close")
-                        :variant "ghost"
-                        :icon i/close}]
-      [:div {:class (stl/css :modal-title)}
-       (tr "workspace.libraries.libraries")]
+    [:> dialog* {:size "large"
+                 :is-dismissable true
+                 :data-testid "libraries-modal"}
+     [:> modal-header* {:title (tr "workspace.libraries.libraries")}]
 
+     [:> modal-content* {:class (stl/css :libraries-dialog-content)}
       [:> tab-switcher* {:tabs tabs
                          :selected selected-tab
                          :on-change on-change-tab}
@@ -1314,49 +1299,49 @@
            (modal/hide!)
            (st/emit! (du/update-profile-props {:v2-info-shown true}))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :modal-v2-info)}
-      [:div {:class (stl/css :modal-v2-title)}
-       "IMPORTANT INFORMATION ABOUT NEW COMPONENTS"]
-      [:div  {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :info-content)}
-        [:div {:class (stl/css :info-block)}
-         [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-1]
-         [:div {:class (stl/css :info-block-title)}
-          "One physical source of truth"]
-         [:div {:class (stl/css :info-block-content)}
-          "Main components are now found at the design space. They act as a single source "
-          "of truth and can be worked on with their copies. This ensures consistency and "
-          "allows better control and synchronization."]]
+    ;; It only closes with its button, which records that the user saw it.
+    [:> dialog* {:size "large"
+                 :hide-close true}
+     [:> modal-header* {:title "IMPORTANT INFORMATION ABOUT NEW COMPONENTS"}]
+     [:> modal-content* {}
+      [:div {:class (stl/css :info-content)}
+       [:div {:class (stl/css :info-block)}
+        [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-1]
+        [:div {:class (stl/css :info-block-title)}
+         "One physical source of truth"]
+        [:div {:class (stl/css :info-block-content)}
+         "Main components are now found at the design space. They act as a single source "
+         "of truth and can be worked on with their copies. This ensures consistency and "
+         "allows better control and synchronization."]]
 
-        [:div {:class (stl/css :info-block)}
-         [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-2]
-         [:div {:class (stl/css :info-block-title)}
-          "Swap components"]
-         [:div {:class (stl/css :info-block-content)}
-          "Now, you can replace one component copy with another within your libraries. "
-          "The swap components functionality streamlines making changes, testing "
-          "variations, or updating elements without extensive manual adjustments."]]
+       [:div {:class (stl/css :info-block)}
+        [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-2]
+        [:div {:class (stl/css :info-block-title)}
+         "Swap components"]
+        [:div {:class (stl/css :info-block-content)}
+         "Now, you can replace one component copy with another within your libraries. "
+         "The swap components functionality streamlines making changes, testing "
+         "variations, or updating elements without extensive manual adjustments."]]
 
-        [:div {:class (stl/css :info-block)}
-         [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-3]
-         [:div {:class (stl/css :info-block-title)}
-          "Graphic assets no longer exist"]
-         [:div {:class (stl/css :info-block-content)}
-          "Graphic assets now disappear, so that all graphic assets become components. "
-          "This way, swapping between them is possible, and we avoid confusion about "
-          "what should go in each typology."]]
+       [:div {:class (stl/css :info-block)}
+        [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-3]
+        [:div {:class (stl/css :info-block-title)}
+         "Graphic assets no longer exist"]
+        [:div {:class (stl/css :info-block-content)}
+         "Graphic assets now disappear, so that all graphic assets become components. "
+         "This way, swapping between them is possible, and we avoid confusion about "
+         "what should go in each typology."]]
 
-        [:div {:class (stl/css :info-block)}
-         [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-4]
-         [:div {:class (stl/css :info-block-title)}
-          "Main components page"]
-         [:div {:class (stl/css :info-block-content)}
-          "You might find that a new page called 'Main components' has appeared in "
-          "your file. On that page, you'll find all the main components that were "
-          "created in your files previously to this new version."]]]
+       [:div {:class (stl/css :info-block)}
+        [:div {:class (stl/css :info-icon)} deprecated-icon/v2-icon-4]
+        [:div {:class (stl/css :info-block-title)}
+         "Main components page"]
+        [:div {:class (stl/css :info-block-content)}
+         "You might find that a new page called 'Main components' has appeared in "
+         "your file. On that page, you'll find all the main components that were "
+         "created in your files previously to this new version."]]]]
 
-       [:div {:class (stl/css :info-bottom)}
-        [:> button* {:class (stl/css :primary-button)
-                     :variant "primary"
-                     :on-click handle-gotit-click} "I GOT IT"]]]]]))
+     [:> modal-footer* {}
+      [:> button* {:variant "primary"
+                   :type "button"
+                   :on-click handle-gotit-click} "I GOT IT"]]]))

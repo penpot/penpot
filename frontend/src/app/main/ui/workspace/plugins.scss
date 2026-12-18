@@ -95,6 +95,23 @@
   color: var(--color-foreground-primary);
 }
 
+.management-content {
+  block-size: px2rem(380);
+  max-block-size: px2rem(380);
+}
+
+.permissions-content {
+  gap: var(--sp-xl);
+}
+
+.try-out-header {
+  gap: var(--sp-m);
+}
+
+.try-out-title {
+  color: var(--color-foreground-primary);
+}
+
 // The DS button does not center its label when it grows.
 .button-expand {
   inline-size: 100%;
