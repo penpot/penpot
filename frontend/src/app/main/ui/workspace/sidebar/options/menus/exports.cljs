@@ -15,6 +15,7 @@
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.exports.assets]
@@ -243,16 +244,12 @@
                     :options (de/scale-options (:scale export))
                     :has-portal true
                     :on-change (partial on-scale-change index)}]])
-               [:label {:class (stl/css :suffix-input)
-                        :for "suffix-export-input"}
-                [:input {:class (stl/css :type-input)
-                         :id "suffix-export-input"
-                         :type "text"
-                         :value (:suffix export)
-                         :placeholder (tr "workspace.options.export.suffix")
-                         :data-value (str index)
-                         :on-change on-suffix-change
-                         :on-key-down manage-key-down}]]]
+               [:> input* {:class (stl/css :suffix-input)
+                           :value (:suffix export)
+                           :placeholder (tr "workspace.options.export.suffix")
+                           :data-value (str index)
+                           :on-change on-suffix-change
+                           :on-key-down manage-key-down}]]
 
               [:> icon-button* {:variant "ghost"
                                 :aria-label (tr "workspace.options.export.remove-export")

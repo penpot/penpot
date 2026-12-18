@@ -582,3 +582,28 @@ test("The layout container options change the flex and grid layouts", async ({
     await expect(stretch).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+test("The export suffix typed in Design shows in Inspect", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(
+    /get\-file\?/,
+    "workspace/get-file-not-empty.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace({
+    fileId: "6191cd35-bb1f-81f7-8004-7cc63d087374",
+    pageId: "6191cd35-bb1f-81f7-8004-7cc63d087375",
+  });
+
+  await workspacePage.clickLeafLayer("Rectangle");
+  const sidebar = workspacePage.rightSidebar;
+  await sidebar.getByRole("button", { name: "Add export" }).first().click();
+  await sidebar.getByPlaceholder("Suffix").fill("@2x-dark");
+
+  await sidebar.getByRole("tab", { name: "Inspect" }).click();
+  await expect(sidebar.getByPlaceholder("Suffix")).toHaveValue("@2x-dark");
+});
