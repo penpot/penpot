@@ -40,9 +40,11 @@
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.forms :as fc]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.notifications.badge :refer [badge-notification]]
    [app.main.ui.notifications.context-notification :refer [context-notification]]
    [app.util.dom :as dom]
@@ -326,54 +328,43 @@
   (let [expanded* (mf/use-state false)
         expanded? (deref expanded*)
         on-toggle (mf/use-fn #(swap! expanded* not))]
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-restricted-container :modal-container)}
-      [:div {:class (stl/css :modal-restricted-header)}
-       [:h2 {:class (stl/css :modal-restricted-title)}
-        (tr "modals.invite-restricted-members.title")]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title (tr "modals.invite-restricted-members.title")}]
 
-      [:div {:class (stl/css :modal-restricted-content)}
-       [:p (tr "modals.invite-restricted-members.description")]
-       [:& context-notification {:content (tr "modals.invite-restricted-members.warning")
-                                 :class (stl/css :restricted-warning)
-                                 :level :warning}]
-       [:div {:class (stl/css :restricted-emails-section)}
-        [:button {:class (stl/css :restricted-emails-toggle)
-                  :type "button"
-                  :aria-expanded expanded?
-                  :on-click on-toggle}
-         [:span {:class (stl/css :restricted-email-summary)}
-          (tr "modals.invite-restricted-members.blocked-addresses")]
-         [:> icon* {:icon-id i/arrow
-                    :size "s"
-                    :class (stl/css-case :restricted-emails-arrow true
-                                         :expanded expanded?)}]]
-        (when expanded?
-          [:ul {:class (stl/css :restricted-email-list)}
-           (for [email blocked-emails]
-             [:li {:key email} email])])]]
+     [:> modal-content* {:class (stl/css :modal-restricted-content)}
+      [:p (tr "modals.invite-restricted-members.description")]
+      [:& context-notification {:content (tr "modals.invite-restricted-members.warning")
+                                :class (stl/css :restricted-warning)
+                                :level :warning}]
+      [:div {:class (stl/css :restricted-emails-section)}
+       [:button {:class (stl/css :restricted-emails-toggle)
+                 :type "button"
+                 :aria-expanded expanded?
+                 :on-click on-toggle}
+        [:span {:class (stl/css :restricted-email-summary)}
+         (tr "modals.invite-restricted-members.blocked-addresses")]
+        [:> icon* {:icon-id i/arrow
+                   :size "s"
+                   :class (stl/css-case :restricted-emails-arrow true
+                                        :expanded expanded?)}]]
+       (when expanded?
+         [:ul {:class (stl/css :restricted-email-list)}
+          (for [email blocked-emails]
+            [:li {:key email} email])])]]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons :modal-invitation-action-buttons)}
-        [:> button*
-         {:class (stl/css :cancel-button)
-          :variant "secondary"
-          :type "button"
-          :on-click modal/hide!}
-         (tr "modals.invite-restricted-members.cancel")]
-        [:> button*
-         {:class (stl/css :accept-btn)
-          :variant "primary"
-          :type "button"
-          :on-click (fn []
-                      (modal/hide!)
-                      (on-accept))}
-         (tr "modals.invite-restricted-members.send")]]]]]))
+     [:> modal-footer* {}
+      [:> button*
+       {:variant "secondary"
+        :type "button"
+        :on-click modal/hide!}
+       (tr "modals.invite-restricted-members.cancel")]
+      [:> button*
+       {:variant "primary"
+        :type "button"
+        :on-click (fn []
+                    (modal/hide!)
+                    (on-accept))}
+       (tr "modals.invite-restricted-members.send")]]]))
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -918,53 +909,42 @@
   {::mf/register modal/components
    ::mf/register-as :invitation-modal}
   [{:keys [selected delete on-confirm]}]
-  [:div {:class (stl/css :modal-overlay)}
-   [:div {:class (stl/css :modal-invitation-container :modal-container)}
-    [:div {:class (stl/css :modal-invitation-header)}
-     [:h2 {:class (stl/css :modal-invitation-title)}
-      (if delete
-        (tr "dashboard.invitation-modal.title.delete-invitations")
-        (tr "dashboard.invitation-modal.title.resend-invitations"))]
+  [:> dialog* {:size "small"}
+   [:> modal-header* {:title (if delete
+                               (tr "dashboard.invitation-modal.title.delete-invitations")
+                               (tr "dashboard.invitation-modal.title.resend-invitations"))}]
 
-     [:> icon-button* {:variant "ghost"
-                       :tooltip-class (stl/css :modal-close-btn)
-                       :aria-label (tr "labels.close")
-                       :icon i/close
-                       :on-click modal/hide!}]]
+   [:> modal-content* {:class (stl/css :modal-invitation-content)}
+    [:p
+     (if delete
+       (tr "dashboard.invitation-modal.delete")
+       (tr "dashboard.invitation-modal.resend"))]
+    [:div {:class (stl/css :invitation-list)}
+     (for [{:keys [email role]} selected]
+       [:p {:key email
+            :class (stl/css :invitation-item)}
+        (str "- " email " ("
+             (cond
+               (= role :owner)  (tr "labels.owner")
+               (= role :admin)  (tr "labels.admin")
+               (= role :editor) (tr "labels.editor")
+               :else            (tr "labels.viewer"))
+             ")")])]]
 
-    [:div {:class (stl/css :modal-invitation-content)}
-     [:p
-      (if delete
-        (tr "dashboard.invitation-modal.delete")
-        (tr "dashboard.invitation-modal.resend"))]
-     [:div {:class (stl/css :invitation-list)}
-      (for [{:keys [email role]} selected]
-        [:p {:key email}
-         (str "- " email " ("
-              (cond
-                (= role :owner)  (tr "labels.owner")
-                (= role :admin)  (tr "labels.admin")
-                (= role :editor) (tr "labels.editor")
-                :else            (tr "labels.viewer"))
-              ")")])]]
-
-    [:div {:class (stl/css :modal-footer)}
-     [:div {:class (stl/css :action-buttons :modal-invitation-action-buttons)}
-      (when-not delete
-        [:> button*
-         {:class (stl/css :cancel-button)
-          :variant "secondary"
-          :type "button"
-          :on-click modal/hide!}
-         (tr "labels.cancel")])
+   [:> modal-footer* {}
+    (when-not delete
       [:> button*
-       {:class (stl/css :accept-btn)
-        :variant "primary"
+       {:variant "secondary"
         :type "button"
-        :on-click on-confirm}
-       (if delete
-         (tr "labels.continue")
-         (tr "labels.resend"))]]]]])
+        :on-click modal/hide!}
+       (tr "labels.cancel")])
+    [:> button*
+     {:variant "primary"
+      :type "button"
+      :on-click on-confirm}
+     (if delete
+       (tr "labels.continue")
+       (tr "labels.resend"))]]])
 
 
 (def schema:organization-form [:map {:title "SelectOrgForm"}
@@ -1456,52 +1436,48 @@
                (on-update-submit form)
                (on-create-submit form)))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:& fm/form {:form form :on-submit on-submit}
-       [:div {:class (stl/css :modal-header)}
-        [:h2 {:class (stl/css :modal-title)}
-         (if webhook
-           (tr "modals.edit-webhook.title")
-           (tr "modals.create-webhook.title"))]
+    [:> dialog* {:size "medium"}
+     ;; The form wraps header, content and footer, and takes no room in
+     ;; the DS layout.
+     [:& fm/form {:form form
+                  :on-submit on-submit
+                  :class (stl/css :dialog-form)}
+      [:> modal-header* {:title (if webhook
+                                  (tr "modals.edit-webhook.title")
+                                  (tr "modals.create-webhook.title"))}]
 
-        [:> icon-button* {:variant "ghost"
-                          :tooltip-class (stl/css :modal-close-btn)
-                          :aria-label (tr "labels.close")
-                          :icon i/close
-                          :on-click modal/hide!}]]
+      [:> modal-content* {:class (stl/css :webhook-content)}
+       [:div {:class (stl/css :fields-row)}
+        [:& fm/input {:type "text"
+                      :auto-focus? true
+                      :form form
+                      :name :uri
+                      :label (tr "modals.create-webhook.url.label")
+                      :placeholder (tr "modals.create-webhook.url.placeholder")}]]
+       [:div  {:class (stl/css :fields-row)}
+        [:div {:class (stl/css :select-title)} (tr "dashboard.webhooks.content-type")]
+        [:& fm/select {:options valid-webhook-mtypes
+                       :default "application/json"
+                       :name :mtype}]]
+       [:div  {:class (stl/css :fields-row)}
+        [:& fm/input {:type "checkbox"
+                      :class (stl/css :custom-input-checkbox)
+                      :form form
+                      :name :is-active
+                      :label (tr "dashboard.webhooks.active")}]
+        [:div {:class (stl/css :hint)} (tr "dashboard.webhooks.active.explain")]]]
 
-       [:div {:class (stl/css :modal-content)}
-        [:div {:class (stl/css :fields-row)}
-         [:& fm/input {:type "text"
-                       :auto-focus? true
-                       :form form
-                       :name :uri
-                       :label (tr "modals.create-webhook.url.label")
-                       :placeholder (tr "modals.create-webhook.url.placeholder")}]]
-        [:div  {:class (stl/css :fields-row)}
-         [:div {:class (stl/css :select-title)} (tr "dashboard.webhooks.content-type")]
-         [:& fm/select {:options valid-webhook-mtypes
-                        :default "application/json"
-                        :name :mtype}]]
-        [:div  {:class (stl/css :fields-row)}
-         [:& fm/input {:type "checkbox"
-                       :class (stl/css :custom-input-checkbox)
-                       :form form
-                       :name :is-active
-                       :label (tr "dashboard.webhooks.active")}]
-         [:div {:class (stl/css :hint)} (tr "dashboard.webhooks.active.explain")]]]
-
-       [:div {:class (stl/css :modal-footer)}
-        [:div {:class (stl/css :action-buttons)}
-         [:input {:class (stl/css :cancel-button)
-                  :type "button"
-                  :value (tr "labels.cancel")
-                  :on-click modal/hide!}]
-         [:> fm/submit-button*
-          {:label (if webhook
-                    (tr "modals.edit-webhook.submit-label")
-                    (tr "modals.create-webhook.submit-label"))}]]]]]]))
+      [:> modal-footer* {}
+       [:> button* {:variant "secondary"
+                    :type "button"
+                    :on-click modal/hide!}
+        (tr "labels.cancel")]
+       [:> button* {:variant "primary"
+                    :type "submit"
+                    :disabled (not (:valid @form))}
+        (if webhook
+          (tr "modals.edit-webhook.submit-label")
+          (tr "modals.create-webhook.submit-label"))]]]]))
 
 (mf/defc webhooks-hero*
   []

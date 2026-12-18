@@ -69,7 +69,7 @@ test("User sees the destination organization when creating a team", async ({
   );
   expect(titleFits).toBe(true);
 
-  const modal = title.locator("xpath=../../..");
+  const modal = page.getByRole("dialog");
   const modalBounds = await modal.boundingBox();
   expect(modalBounds.width).toBeLessThanOrEqual(512);
 });
@@ -86,4 +86,26 @@ test("Creating a team under Other teams does not name an organization", async ({
   await expect(
     page.getByRole("heading", { name: "Create new team", exact: true }),
   ).toBeVisible();
+});
+
+test("The create team dialog takes a name and closes with Escape", async ({
+  page,
+}) => {
+  const dashboardPage = await setupOrganizationTeamSwitcher(page);
+
+  await dashboardPage.teamDropdown.click();
+  await page.getByRole("menuitem", { name: "Other teams" }).click();
+  await page.getByRole("menuitem", { name: "Create new team" }).click();
+
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox");
+  const submit = dialog.getByRole("button", { name: "Create new team" });
+  await expect(name).toBeFocused();
+  await expect(submit).toBeDisabled();
+
+  await name.fill("Research");
+  await expect(submit).toBeEnabled();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
 });

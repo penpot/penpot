@@ -14,8 +14,8 @@
    [app.main.data.modal :as modal]
    [app.main.ui.components.forms :as fm]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.i18n :as i18n :refer [tr]]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -67,40 +67,31 @@
           (let [member-id (get-in @form [:clean-data :member-id])]
             (accept member-id)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-title)} (tr "modals.leave-and-reassign.title")]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title (tr "modals.leave-and-reassign.title")}]
 
-      [:div {:class (stl/css :modal-content)}
-       [:p {:class (stl/css :modal-msg)}
-        (tr "modals.leave-and-reassign.hint1" (:name team))]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:p {:class (stl/css :modal-msg)}
+       (tr "modals.leave-and-reassign.hint1" (:name team))]
 
-       (if (empty? members)
-         [:p {:class (stl/css :modal-msg)}
-          (tr "modals.leave-and-reassign.forbidden")]
-         [:*
-          [:& fm/form {:form form}
-           [:& fm/select {:name :member-id
-                          :options options}]]])]
+      (if (empty? members)
+        [:p {:class (stl/css :modal-msg)}
+         (tr "modals.leave-and-reassign.forbidden")]
+        [:& fm/form {:form form}
+         [:& fm/select {:name :member-id
+                        :options options}]])]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :type "button"
-                     :on-click modal/hide!}
-         (tr "labels.cancel")]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click modal/hide!}
+       (tr "labels.cancel")]
 
-        [:> button* {:variant (if (:valid @form) "destructive" "primary")
-                     :type "button"
-                     :disabled (not (:valid @form))
-                     :on-click on-accept}
-         (tr "modals.leave-and-reassign.promote-and-leave")]]]]]))
+      [:> button* {:variant (if (:valid @form) "destructive" "primary")
+                   :type "button"
+                   :disabled (not (:valid @form))
+                   :on-click on-accept}
+       (tr "modals.leave-and-reassign.promote-and-leave")]]]))
 
 
 
@@ -162,45 +153,37 @@
                                                        :reassign-to (uuid/parse val)}))
                                                   team-fields)]
                       (accept {:teams-to-transfer teams-to-transfer})))]
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-organization-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-organization-title)} (tr "modals.before-leave-organization.title")]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title (tr "modals.before-leave-organization.title")}]
 
-      [:div {:class (stl/css :modal-content)}
-       (if (zero? num-teams-to-delete)
+     [:> modal-content* {:class (stl/css :modal-content)}
+      (if (zero? num-teams-to-delete)
+        [:p {:class (stl/css :modal-organization-msg)}
+         (tr "modals.leave-organization-and-reassign.hint")]
+        [:*
          [:p {:class (stl/css :modal-organization-msg)}
-          (tr "modals.leave-organization-and-reassign.hint")]
-         [:*
-          [:p {:class (stl/css :modal-organization-msg)}
-           (tr "modals.leave-organization-and-reassign.hint-delete")]
-          [:p {:class (stl/css :modal-organization-msg)}
-           (tr "modals.leave-organization-and-reassign.hint-promote")]])
-       [:& fm/form {:form form}
-        [:div {:class (stl/css :teams-container)}
-         (for [{:keys [team field-name default-member-id]} team-fields]
-           ^{:key (:id team)}
-           [:> team-member-select* {:team team
-                                    :profile profile
-                                    :organization-owner-id organization-owner-id
-                                    :form form
-                                    :field-name field-name
-                                    :default-member-id default-member-id}])]]]
+          (tr "modals.leave-organization-and-reassign.hint-delete")]
+         [:p {:class (stl/css :modal-organization-msg)}
+          (tr "modals.leave-organization-and-reassign.hint-promote")]])
+      [:& fm/form {:form form}
+       [:div {:class (stl/css :teams-container)}
+        (for [{:keys [team field-name default-member-id]} team-fields]
+          ^{:key (:id team)}
+          [:> team-member-select* {:team team
+                                   :profile profile
+                                   :organization-owner-id organization-owner-id
+                                   :form form
+                                   :field-name field-name
+                                   :default-member-id default-member-id}])]]]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :type "button"
-                     :on-click modal/hide!}
-         (tr "labels.cancel")]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click modal/hide!}
+       (tr "labels.cancel")]
 
-        [:> button* {:variant (if all-valid? "destructive" "primary")
-                     :type "button"
-                     :disabled (not all-valid?)
-                     :on-click on-accept}
-         (tr "modals.leave-and-reassign.promote-and-leave")]]]]]))
+      [:> button* {:variant (if all-valid? "destructive" "primary")
+                   :type "button"
+                   :disabled (not all-valid?)
+                   :on-click on-accept}
+       (tr "modals.leave-and-reassign.promote-and-leave")]]]))
