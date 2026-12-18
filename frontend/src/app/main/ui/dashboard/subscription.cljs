@@ -17,6 +17,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.product.cta :refer [cta*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -385,16 +386,16 @@
 
 (mf/defc menu-team-icon*
   [{:keys [subscription-type]}]
-  [:span {:class (stl/css :subscription-icon-wrapper)}
-   [:> icon* {:icon-id (case subscription-type
-                         "unlimited" i/character-u
-                         "enterprise" i/character-e)
-              :class (stl/css :subscription-icon)
-              :size "s"
-              :title (if (= subscription-type "unlimited")
-                       (tr "subscription.dashboard.power-up.unlimited-plan")
-                       (tr "subscription.dashboard.power-up.enterprise-plan"))
-              :data-testid "subscription-icon"}]])
+  [:> tooltip* {:content (if (= subscription-type "unlimited")
+                           (tr "subscription.dashboard.power-up.unlimited-plan")
+                           (tr "subscription.dashboard.power-up.enterprise-plan"))}
+   [:span {:class (stl/css :subscription-icon-wrapper)}
+    [:> icon* {:icon-id (case subscription-type
+                          "unlimited" i/character-u
+                          "enterprise" i/character-e)
+               :class (stl/css :subscription-icon)
+               :size "s"
+               :data-testid "subscription-icon"}]]])
 
 (mf/defc main-menu-power-up*
   [{:keys [close-sub-menu]}]

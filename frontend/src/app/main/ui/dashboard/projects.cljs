@@ -19,6 +19,7 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.components.mcp-menu :refer [dashboard-mcp-menu*]]
+   [app.main.ui.components.truncated-text :refer [truncated-text*]]
    [app.main.ui.dashboard.deleted :as deleted]
    [app.main.ui.dashboard.grid :refer [line-grid*]]
    [app.main.ui.dashboard.import :as udi]
@@ -238,14 +239,12 @@
                             :on-open-change #(reset! context-menu-open* %)
                             :trigger
                             (mf/html
-                             [:h2 {:on-click on-nav
-                                   :class (stl/css :project-name)
-                                   :title (if (:is-default project)
-                                            (tr "labels.drafts")
-                                            (:name project))}
-                              (if (:is-default project)
-                                (tr "labels.drafts")
-                                (:name project))])}
+                             [:> truncated-text* {:as "h2"
+                                                  :on-click on-nav
+                                                  :class (stl/css :project-name)
+                                                  :text (if (:is-default project)
+                                                          (tr "labels.drafts")
+                                                          (:name project))}])}
           [:> project-menu-items* {:project project
                                    :can-edit can-edit
                                    :can-delete can-delete

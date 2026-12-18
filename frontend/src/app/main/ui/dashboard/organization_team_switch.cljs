@@ -26,6 +26,7 @@
    [app.main.ui.components.dropdown-menu :refer [dropdown-menu*
                                                  dropdown-menu-item*]]
    [app.main.ui.components.organization-avatar :refer [organization-avatar*]]
+   [app.main.ui.components.truncated-text :refer [truncated-text*]]
    [app.main.ui.dashboard.organization-team-switch-menus :refer [options-dropdown*
                                                                  organization-context-menu*]]
    [app.main.ui.dashboard.subscription :refer [get-subscription-type
@@ -232,9 +233,8 @@
         [:> raw-svg* {:id penpot-logo-icon-subtle}]]
        [:> organization-avatar* {:organization organization :size "xxl"}])
      [:span {:class (stl/css :organization-text-group)}
-      [:span {:class (stl/css-case :organization-text true :organization-current (= bucket-id current-id))
-              :title (if personal? (tr "dashboard.other-teams") (:name organization))}
-       (if personal? (tr "dashboard.other-teams") (:name organization))]
+      [:> truncated-text* {:class (stl/css-case :organization-text true :organization-current (= bucket-id current-id))
+                           :text (if personal? (tr "dashboard.other-teams") (:name organization))}]
       (when (= bucket-id current-id)
         [:span {:class (stl/css :tick-icon)}
          [:> icon* {:icon-id i/tick :size "s"}]])]
@@ -331,9 +331,8 @@
                :class (stl/css :team-item-picture)
                :alt (:name team)}])
       [:span {:class (stl/css :team-text-group)}
-       [:span {:class (stl/css-case :team-text true :team-current (= (:id team) selected-team-id))
-               :title (team-display-name team)}
-        (team-display-name team)]
+       [:> truncated-text* {:class (stl/css-case :team-text true :team-current (= (:id team) selected-team-id))
+                            :text (team-display-name team)}]
        (when show-badge?
          [:> menu-team-icon* {:subscription-type subscription-type}])
        (when (= (:id team) selected-team-id)
@@ -639,15 +638,13 @@
                 :alt (:name team)}])
        [:div {:class (stl/css :current-selection-text)}
         [:div {:class (stl/css :current-team-name-group)}
-         [:span {:class (stl/css :current-team-name)
-                 :title (team-display-name team)}
-          (team-display-name team)]
+         [:> truncated-text* {:class (stl/css :current-team-name)
+                              :text (team-display-name team)}]
          (when (show-subscription-badge? team)
            [:> menu-team-icon* {:subscription-type current-team-subscription-type}])]
         (when-let [organization-name (closed-control-line-2 has-organizations? current-organization)]
-          [:span {:class (stl/css :current-organization-name)
-                  :title organization-name}
-           organization-name])]]
+          [:> truncated-text* {:class (stl/css :current-organization-name)
+                               :text organization-name}])]]
 
       (when show-team-options-button?
         [:button {:class (stl/css :options-button)
