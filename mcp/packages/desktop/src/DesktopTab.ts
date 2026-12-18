@@ -1,5 +1,6 @@
 import { BrowserWindow, WebContentsView, dialog, type Session, type IpcMainEvent } from "electron";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import type { DesktopStatus, PenpotHostStatus } from "@penpot/mcp-common";
 import { getHostStatus } from "./policy";
 import { DesktopLogger, getLogUrl } from "./DesktopLogger";
@@ -7,9 +8,17 @@ import { TAB_STRIP_HEIGHT } from "./TabStrip";
 
 type TabStatus = DesktopStatus["tabs"][number];
 
+/** The tab collection receives lifecycle events and handles requests for user attention. */
+export interface DesktopTabOwner {
+    changed(tab: DesktopTab): void;
+    removed(tab: DesktopTab): void;
+    show(tab: DesktopTab): void;
+}
+
 /** One persistent webapp instance. Routing/status belong to this tab, never to UI focus. */
 export class DesktopTab {
-    readonly view: WebContentsView;
+    readonly id = randomUUID();
+    private readonly view: WebContentsView;
     private health: TabStatus["health"] = "loading";
     private status: PenpotHostStatus | null = null;
     private error?: string;
@@ -22,15 +31,12 @@ export class DesktopTab {
     constructor(
         private readonly window: BrowserWindow,
         session: Session,
-        readonly url: string,
-        private readonly changed: () => void,
-        readonly id: string,
-        private readonly select: () => void,
-        private readonly removed: () => void,
+        url: string,
+        private readonly owner: DesktopTabOwner,
         private readonly logger: DesktopLogger
     ) {
         this.origin = new URL(url).origin;
-        this.logger.info("tab-created", { tabId: id, url: getLogUrl(url) });
+        this.logger.info("tab-created", { tabId: this.id, url: getLogUrl(url) });
         this.view = new WebContentsView({
             webPreferences: {
                 session,
@@ -58,7 +64,7 @@ export class DesktopTab {
                 window.contentView.removeChildView(this.view);
             }
             this.logger.info("tab-closed", { tabId: this.id });
-            this.removed();
+            this.owner.removed(this);
         });
         // Honour the editor's unsaved-work protection instead of silently destroying its page.
         contents.on("will-prevent-unload", (event) => {
@@ -82,7 +88,7 @@ export class DesktopTab {
                 this.status = null;
                 this.error = undefined;
                 clearTimeout(this.hostTimer);
-                this.changed();
+                this.owner.changed(this);
             }
         });
         contents.on("dom-ready", () => {
@@ -100,21 +106,21 @@ export class DesktopTab {
         contents.on("unresponsive", () => {
             this.logger.warn("renderer-unresponsive", { tabId: this.id });
             this.health = "unresponsive";
-            this.changed();
-            this.show();
+            this.owner.changed(this);
+            this.owner.show(this);
         });
         contents.on("responsive", () => {
             this.logger.info("renderer-responsive", { tabId: this.id });
             this.health = this.status ? "ready" : "loading";
-            this.changed();
+            this.owner.changed(this);
         });
         contents.on("render-process-gone", (_event, details) => {
             this.logger.error("renderer-crashed", details.reason, { tabId: this.id, exitCode: details.exitCode });
             this.health = "crashed";
             this.status = null;
             this.error = `Renderer ${details.reason}; execution state was lost. Reload explicitly to recover.`;
-            this.changed();
-            this.show();
+            this.owner.changed(this);
+            this.owner.show(this);
         });
         // Authentication popups stay sandboxed and visible, without the host preload.
         contents.setWindowOpenHandler(({ url: target }) => {
@@ -156,8 +162,8 @@ export class DesktopTab {
             });
             // An SSO/challenge redirect may need interaction outside the app's API.
             this.error = "Authentication navigation requires user interaction.";
-            this.changed();
-            this.show();
+            this.owner.changed(this);
+            this.owner.show(this);
             return;
         }
         try {
@@ -220,7 +226,7 @@ export class DesktopTab {
         this.error = undefined;
         if (status.authentication === "login-required" && !this.loginPrompted) {
             this.loginPrompted = true;
-            this.show();
+            this.owner.show(this);
             void dialog.showMessageBox(this.window, {
                 type: "info",
                 title: "Sign in to Penpot",
@@ -232,7 +238,7 @@ export class DesktopTab {
             this.loginPrompted = false;
         }
         // Keep a revealed window visible; do not interrupt a user inspecting the editor.
-        this.changed();
+        this.owner.changed(this);
     }
 
     getStatus(): TabStatus {
@@ -264,17 +270,17 @@ export class DesktopTab {
         }
     }
 
-    show(): void {
-        if (this.closed) {
-            return;
-        }
-        this.select();
-        if (this.window.isMinimized()) {
-            this.window.restore();
-        }
-        this.window.show();
-        this.window.focus();
+    /** Hide inactive editors without unloading them or interrupting their sessions. */
+    setVisible(visible: boolean): void {
+        this.view.setVisible(visible);
+    }
+
+    focus(): void {
         this.view.webContents.focus();
+    }
+
+    openDevTools(): void {
+        this.view.webContents.openDevTools({ mode: "detach" });
     }
 
     private fail(message: string): void {
@@ -284,7 +290,7 @@ export class DesktopTab {
         this.logger.error("tab-failed", message, { tabId: this.id });
         this.health = "unavailable";
         this.error = message;
-        this.changed();
-        this.show();
+        this.owner.changed(this);
+        this.owner.show(this);
     }
 }
