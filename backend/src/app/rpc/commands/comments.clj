@@ -262,32 +262,39 @@
 (defn- get-comment-threads-sql
   [where]
   (str/ffmt
-   "SELECT DISTINCT ON (ct.id)
-           ct.*,
+   "SELECT ct.*,
            pf.fullname AS owner_fullname,
            pf.email AS owner_email,
            pf.photo_id AS owner_photo_id,
            p.team_id AS team_id,
            f.name AS file_name,
            f.project_id AS project_id,
-           first_value(c.content) OVER w AS content,
-           (SELECT count(1)
-              FROM comment AS c
-             WHERE c.thread_id = ct.id) AS count_comments,
-           (SELECT count(1)
-              FROM comment AS c
-             WHERE c.thread_id = ct.id
-               AND c.created_at >= coalesce(cts.modified_at, ct.created_at)) AS count_unread_comments
+           first_comment.content AS content,
+           counts.count_comments AS count_comments,
+           counts.count_unread_comments AS count_unread_comments
       FROM comment_thread AS ct
-     INNER JOIN comment AS c ON (c.thread_id = ct.id)
      INNER JOIN file AS f ON (f.id = ct.file_id)
      INNER JOIN project AS p ON (p.id = f.project_id)
       LEFT JOIN comment_thread_status AS cts ON (cts.thread_id = ct.id AND cts.profile_id = ?)
       LEFT JOIN profile AS pf ON (ct.owner_id = pf.id)
+     CROSS JOIN LATERAL (
+            SELECT count(*) AS count_comments,
+                   count(*) FILTER (
+                     WHERE c.created_at >= coalesce(cts.modified_at, ct.created_at)
+                   ) AS count_unread_comments
+              FROM comment AS c
+             WHERE c.thread_id = ct.id
+     ) AS counts
+     CROSS JOIN LATERAL (
+            SELECT c.content
+              FROM comment AS c
+             WHERE c.thread_id = ct.id
+             ORDER BY c.created_at ASC
+             LIMIT 1
+     ) AS first_comment
      WHERE f.deleted_at IS NULL
        AND p.deleted_at IS NULL
-       %1
-    WINDOW w AS (PARTITION BY c.thread_id ORDER BY c.created_at ASC)"
+       %1"
    where))
 
 (def ^:private sql:comment-threads-by-file-id
