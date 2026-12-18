@@ -15,8 +15,12 @@
    [app.config :as cf]
    [app.db :as db]
    [app.http :as http]
-   [app.rpc :as-alias rpc]
+   [app.loggers.audit :as audit]
+   [app.nitrate :as nitrate]
+   [app.rpc :as rpc]
    [app.rpc.commands.management :as management]
+   [app.rpc.commands.projects :as projects]
+   [app.rpc.notifications :as notifications]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :refer [configure-storage-backend]]
@@ -25,7 +29,10 @@
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
    [datoteka.io :as io]
-   [mockery.core :refer [with-mocks]]))
+   [mockery.core :refer [with-mocks]])
+  (:import
+   java.util.concurrent.CountDownLatch
+   java.util.concurrent.TimeUnit))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -532,6 +539,549 @@
         (t/is (= (:file-id item) (:id file2)))
         (t/is (= (:library-file-id item) (:id file3)))))))
 
+
+(t/deftest move-files-rejects-a-batch-with-a-missing-file
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        project1 (th/create-project* 1 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        project2 (th/create-project* 2 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:id project1)})
+        out      (th/command! {::th/type :move-files
+                               ::rpc/profile-id (:id profile)
+                               :project-id (:id project2)
+                               :ids #{(:id file) (uuid/random)}})]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (= (:id project1) (:project-id (th/db-get :file {:id (:id file)}))))))
+
+(t/deftest direct-move-files-rejects-a-batch-with-a-missing-file
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        source   (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target   (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        events   (atom [])
+        notices  (atom [])]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (let [project-ids [(:id source) (:id target)]
+          timestamps  (mapv #(-> (th/db-get :project {:id %}) :modified-at) project-ids)
+          relations   (th/db-query :file-library-rel {:file-id (:id consumer)})
+          error       (with-redefs [audit/submit (fn [_ event] (swap! events conj event))
+                                    notifications/notify-team-permissions-changed
+                                    (fn [_ team-id] (db/after-commit #(swap! notices conj team-id)))]
+                        (try
+                          (db/tx-run! th/*system* management/move-files
+                                      {:profile-id (:id profile) :project-id (:id target)
+                                       :ids #{(:id library) (uuid/random)}})
+                          nil
+                          (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (th/ex-of-type? error :not-found))
+      (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id library)}))))
+      (t/is (= timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at) project-ids)))
+      (t/is (= 1 (count relations)))
+      (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+      (t/is (empty? @notices))
+      (t/is (empty? @events)))))
+
+(t/deftest direct-move-files-requires-project-permissions
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        source   (th/create-project* 1 {:team-id (:default-team-id owner) :profile-id (:id owner)})
+        target   (th/create-project* 2 {:team-id (:default-team-id stranger) :profile-id (:id stranger)})
+        file     (th/create-file* 1 {:profile-id (:id owner) :project-id (:id source)})]
+    (t/is (thrown? clojure.lang.ExceptionInfo
+                   (db/tx-run! th/*system* management/move-files
+                               {:profile-id (:id stranger) :project-id (:id target)
+                                :ids #{(:id file)}})))
+    (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id file)}))))))
+
+(defn- start-move-worker
+  [f]
+  (let [done (CountDownLatch. 1)
+        task (future
+               (try
+                 (f)
+                 (catch Throwable cause cause)
+                 (finally (.countDown done))))]
+    {:task task :done done}))
+
+(defn- finish-move-workers
+  [release workers]
+  (deliver release true)
+  (doseq [{:keys [task done]} workers]
+    (when-not (.await ^CountDownLatch done 15 TimeUnit/SECONDS)
+      (t/is false "worker did not terminate within the first deadline")
+      (future-cancel task)
+      (t/is (.await ^CountDownLatch done 10 TimeUnit/SECONDS) "cancelled worker did not terminate"))))
+
+(defn- run-direct-move
+  [f]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (db/exec-one! cfg ["SET LOCAL statement_timeout = '5s'"])
+                (f cfg))))
+
+(defn- move-files-while-ownership-changes
+  [change]
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        source  (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target  (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        other   (th/create-project* 3 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        captured (promise)
+        release (promise)
+        first-read (atom true)
+        events (atom [])
+        notices (atom [])
+        checks (atom [])
+        get-state @#'management/get-move-files-state
+        check-teams cfeat/check-teams-compatibility!]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id file)})
+    (with-redefs-fn
+      {#'management/get-move-files-state
+       (fn [& args]
+         (let [state (apply get-state args)]
+           (when (compare-and-set! first-read true false)
+             (deliver captured true)
+             (when (= ::timeout (deref release 10000 ::timeout))
+               (throw (ex-info "test barrier timed out" {}))))
+           state))
+       #'audit/submit (fn [_ event] (swap! events conj event))
+       #'notifications/notify-team-permissions-changed
+       (fn [_ id] (db/after-commit #(swap! notices conj id)))
+       #'cfeat/check-teams-compatibility!
+       (fn [a b] (swap! checks conj [(:id a) (:id b)]) (check-teams a b))}
+      (fn []
+        (let [worker (start-move-worker
+                      #(run-direct-move
+                        (fn [cfg]
+                          (management/move-files cfg
+                                                 {:profile-id (:id profile) :project-id (:id target)
+                                                  :ids #{(:id file)}})
+                          :success)))]
+          (try
+            (t/is (= true (deref captured 10000 ::timeout)))
+            (case change
+              :file (th/db-update! :file {:project-id (:id other)} {:id (:id file)})
+              :source (th/db-update! :project {:team-id (:id team)} {:id (:id source)})
+              :destination (th/db-update! :project {:team-id (:id team)} {:id (:id target)}))
+            (let [timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                                   [(:id source) (:id target)])
+                  relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
+              (t/is (= 1 (count relations)))
+              (deliver release true)
+              (let [result (deref (:task worker) 10000 ::timeout)]
+                (t/is (instance? clojure.lang.ExceptionInfo result))
+                (t/is (= :not-found (:type (ex-data result)))))
+              (t/is (= (if (= change :file) (:id other) (:id source))
+                       (:project-id (th/db-get :file {:id (:id file)}))))
+              (t/is (= timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                                        [(:id source) (:id target)])))
+              (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+              (t/is (empty? @checks))
+              (t/is (empty? @notices))
+              (t/is (empty? @events)))
+            (finally
+              (finish-move-workers release [worker]))))))))
+
+(t/deftest move-files-rejects-file-ownership-changed-during-lock-acquisition
+  (move-files-while-ownership-changes :file))
+
+(t/deftest move-files-rejects-source-team-changed-during-lock-acquisition
+  (move-files-while-ownership-changes :source))
+
+(t/deftest move-files-rejects-destination-team-changed-during-lock-acquisition
+  (move-files-while-ownership-changes :destination))
+
+(t/deftest inverse-file-moves-lock-projects-in-the-same-order
+  (let [profile (th/create-profile* 1 {:is-active true})
+        p1      (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        p2      (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        f1      (th/create-file* 1 {:profile-id (:id profile) :project-id (:id p1)})
+        f2      (th/create-file* 2 {:profile-id (:id profile) :project-id (:id p2)})
+        captured (atom #{})
+        ready    (promise)
+        release  (promise)
+        get-state @#'management/get-move-files-state
+        run-move (fn [file target]
+                   (start-move-worker
+                    #(run-direct-move
+                      (fn [cfg]
+                        (management/move-files cfg {:profile-id (:id profile) :project-id (:id target)
+                                                    :ids #{(:id file)}})
+                        :success))))]
+    (with-redefs-fn
+      {#'management/get-move-files-state
+       (fn [conn ids project-id]
+         (let [state (get-state conn ids project-id)
+               id    (first ids)]
+           (when-not (contains? @captured id)
+             (when (= 2 (count (swap! captured conj id)))
+               (deliver ready true))
+             (when (= ::timeout (deref release 10000 ::timeout))
+               (throw (ex-info "test barrier timed out" {}))))
+           state))}
+      (fn []
+        (let [a (run-move f1 p2)
+              b (atom nil)]
+          (try
+            (reset! b (run-move f2 p1))
+            (t/is (= true (deref ready 10000 ::timeout)))
+            (deliver release true)
+            (t/is (= :success (deref (:task a) 10000 ::timeout)))
+            (t/is (= :success (deref (:task @b) 10000 ::timeout)))
+            (finally (finish-move-workers release (cond-> [a] @b (conj @b))))))))
+    (t/is (= (:id p2) (:project-id (th/db-get :file {:id (:id f1)}))))
+    (t/is (= (:id p1) (:project-id (th/db-get :file {:id (:id f2)}))))))
+
+(t/deftest overlapping-file-moves-do-not-mutate-an-unvalidated-source
+  (let [profile (th/create-profile* 1 {:is-active true})
+        source  (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        p1      (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        p2      (th/create-project* 3 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        old (ct/inst "2020-01-01T00:00:00Z")
+        calls   (atom 0)
+        ready   (promise)
+        release (promise)
+        events  (atom [])
+        notices (atom [])
+        checks  (atom [])
+        get-state @#'management/get-move-files-state
+        check-teams cfeat/check-teams-compatibility!
+        run-move (fn [target]
+                   (start-move-worker
+                    #(th/command! {::th/type :move-files
+                                   ::rpc/profile-id (:id profile)
+                                   :project-id (:id target)
+                                   :ids #{(:id file)}})))]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id file)})
+    (doseq [project [source p1 p2]]
+      (th/db-update! :project {:modified-at old} {:id (:id project)}))
+    (th/with-audit-config (conj (disj cf/flags :admin-console) :nexus)
+      (with-redefs-fn
+        {#'management/get-move-files-state
+         (fn [conn & args]
+           (db/exec-one! conn ["SET LOCAL statement_timeout = '5s'"])
+           (let [state (apply get-state conn args)
+                 n (swap! calls inc)]
+             (when (<= n 2)
+               (when (= n 2) (deliver ready true))
+               (when (= ::timeout (deref release 10000 ::timeout))
+                 (throw (ex-info "test barrier timed out" {}))))
+             state))
+         #'audit/submit (fn [_ event] (swap! events conj event))
+         #'notifications/notify-team-permissions-changed
+         (fn [_ id] (db/after-commit #(swap! notices conj id)))
+         #'cfeat/check-teams-compatibility!
+         (fn [a b] (swap! checks conj [(:id a) (:id b)]) (check-teams a b))}
+        (fn []
+          (let [methods (#'rpc/resolve-methods th/*system*)]
+            (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+              (let [a (run-move p1)
+                    b (atom nil)]
+                (try
+                  (reset! b (run-move p2))
+                  (t/is (= true (deref ready 10000 ::timeout)))
+                  (deliver release true)
+                  (let [results [(deref (:task a) 10000 ::timeout) (deref (:task @b) 10000 ::timeout)]]
+                    (t/is (= 1 (count (filter #(and (map? %) (th/success? %)) results))))
+                    (t/is (= 1 (count (filter #(= :not-found (th/ex-type (:error %))) results)))))
+                  (finally (finish-move-workers release (cond-> [a] @b (conj @b)))))))))))
+    (let [winner (:project-id (th/db-get :file {:id (:id file)}))
+          loser  (if (= winner (:id p1)) (:id p2) (:id p1))
+          team-id (:default-team-id profile)
+          moves (filter #(= "move-files" (:name %)) @events)]
+      (t/is (contains? #{(:id p1) (:id p2)} winner))
+      (t/is (= 1 (count (th/db-query :file-library-rel {:file-id (:id consumer)}))))
+      (t/is (ct/is-after? (:modified-at (th/db-get :project {:id (:id source)})) old))
+      (t/is (ct/is-after? (:modified-at (th/db-get :project {:id winner})) old))
+      (t/is (= old (:modified-at (th/db-get :project {:id loser}))))
+      (t/is (= [[team-id team-id]] @checks))
+      (t/is (= [team-id] @notices))
+      (t/is (= 1 (count moves)))
+      (t/is (= [team-id team-id]
+               [(get-in (first moves) [:props :source-team-id])
+                (get-in (first moves) [:props :dest-team-id])])))))
+
+(t/deftest project-move-and-file-move-serialize-and-detect-team-change
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id profile)})
+        source   (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target   (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        old      (ct/inst "2020-01-01T00:00:00Z")
+        locked   (promise)
+        captured (promise)
+        release  (promise)
+        first-lock (atom true)
+        events (atom [])
+        notices (atom [])
+        checks (atom [])
+        check-teams cfeat/check-teams-compatibility!
+        get-project projects/get-project-for-update
+        get-state @#'management/get-move-files-state]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id file)})
+    (th/db-update! :project {:modified-at old} {:id (:id source)})
+    (th/db-update! :project {:modified-at old} {:id (:id target)})
+    (th/with-audit-config (conj (disj cf/flags :admin-console) :nexus)
+      (with-redefs-fn
+        {#'projects/get-project-for-update
+         (fn [cfg id]
+           (let [result (get-project cfg id)]
+             (when (compare-and-set! first-lock true false)
+               (deliver locked true)
+               (when (= ::timeout (deref release 10000 ::timeout))
+                 (throw (ex-info "test barrier timed out" {}))))
+             result))
+         #'management/get-move-files-state
+         (fn [conn & args]
+           (db/exec-one! conn ["SET LOCAL statement_timeout = '5s'"])
+           (let [state (apply get-state conn args)]
+             (deliver captured true)
+             state))
+         #'audit/submit (fn [_ event] (swap! events conj event))
+         #'notifications/notify-team-permissions-changed
+         (fn [_ id] (db/after-commit #(swap! notices conj id)))
+         #'cfeat/check-teams-compatibility!
+         (fn [a b] (swap! checks conj [(:id a) (:id b)]) (check-teams a b))}
+        (fn []
+          (let [methods (#'rpc/resolve-methods th/*system*)]
+            (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+              (let [project-worker (start-move-worker
+                                    #(run-direct-move
+                                      (fn [cfg]
+                                        (let [result (management/move-project cfg
+                                                                              {:profile-id (:id profile) :project-id (:id source)
+                                                                               :team-id (:id team)})]
+                                          {:props (::audit/props (meta result))}))))
+                    file-worker (atom nil)]
+                (try
+                  (t/is (= true (deref locked 10000 ::timeout)))
+                  (reset! file-worker
+                          (start-move-worker
+                           #(th/command! {::th/type :move-files
+                                          ::rpc/profile-id (:id profile)
+                                          :project-id (:id target)
+                                          :ids #{(:id file)}})))
+                  (t/is (= true (deref captured 10000 ::timeout)))
+                  (deliver release true)
+                  (let [result (deref (:task project-worker) 10000 ::timeout)]
+                    (t/is (= {:source-team-id (:default-team-id profile)
+                              :dest-team-id (:id team)} (:props result))))
+                  (let [result (deref (:task @file-worker) 10000 ::timeout)]
+                    (t/is (th/ex-of-type? (:error result) :not-found)))
+                  (finally
+                    (finish-move-workers release (cond-> [project-worker] @file-worker (conj @file-worker)))))))))))
+    (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id file)}))))
+    (t/is (= (:id team) (:team-id (th/db-get :project {:id (:id source)}))))
+    (t/is (= old (:modified-at (th/db-get :project {:id (:id source)}))))
+    (t/is (= old (:modified-at (th/db-get :project {:id (:id target)}))))
+    (t/is (= 1 (count (th/db-query :file-library-rel {:file-id (:id consumer)}))))
+    (t/is (= [[(:default-team-id profile) (:id team)]] @checks))
+    (t/is (= [(:default-team-id profile)] @notices))
+    (t/is (empty? @events))))
+
+(defn- rpc-rejects-ownership-change-after-preparation
+  [change]
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id profile)})
+        source   (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target   (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        other    (th/create-project* 3 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        ready    (promise)
+        release  (promise)
+        events   (atom [])
+        notices  (atom [])
+        checks   (atom [])
+        policies (atom [])
+        lock-state @#'management/lock-move-files-state
+        check-teams cfeat/check-teams-compatibility!]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (th/with-audit-config (conj cf/flags :nexus :admin-console)
+      (with-redefs-fn
+        {#'nitrate/get-sso-policy
+         (fn [cfg organization-id team-id profile-id]
+           (swap! policies conj [organization-id team-id profile-id (::db/conn cfg)])
+           {:active false :organization-id (uuid/random)})
+         #'management/lock-move-files-state
+         (fn [conn ids project-id]
+           (db/exec-one! conn ["SET LOCAL statement_timeout = '5s'"])
+           (deliver ready true)
+           (when (= ::timeout (deref release 10000 ::timeout))
+             (throw (ex-info "test barrier timed out" {})))
+           (lock-state conn ids project-id))
+         #'audit/submit (fn [_ event] (swap! events conj event))
+         #'notifications/notify-team-permissions-changed
+         (fn [_ team-id] (db/after-commit #(swap! notices conj team-id)))
+         #'cfeat/check-teams-compatibility!
+         (fn [a b] (swap! checks conj [(:id a) (:id b)]) (check-teams a b))}
+        (fn []
+          (let [methods (#'rpc/resolve-methods th/*system*)]
+            (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+              (let [worker (start-move-worker
+                            #(th/command! {::th/type :move-files
+                                           ::rpc/profile-id (:id profile)
+                                           :project-id (:id target)
+                                           :ids #{(:id library)}}))]
+                (try
+                  (t/is (= true (deref ready 10000 ::timeout)))
+                  (t/is (= [[nil (:default-team-id profile) (:id profile) nil]] @policies))
+                  (case change
+                    :file (th/db-update! :file {:project-id (:id other)} {:id (:id library)})
+                    :source (th/db-update! :project {:team-id (:id team)} {:id (:id source)})
+                    :destination (th/db-update! :project {:team-id (:id team)} {:id (:id target)})
+                    :compatibility (th/db-exec! ["UPDATE team SET features = ARRAY['ephimeral/migration']::text[] WHERE id = ?"
+                                                 (:default-team-id profile)]))
+                  (let [timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                                         [(:id source) (:id target)])
+                        relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
+                    (t/is (= 1 (count relations)))
+                    (deliver release true)
+                    (let [out (deref (:task worker) 10000 ::timeout)]
+                      (if (= change :compatibility)
+                        (do
+                          (t/is (th/ex-of-type? (:error out) :restriction))
+                          (t/is (th/ex-of-code? (:error out) :migration-in-progress)))
+                        (t/is (th/ex-of-type? (:error out) :not-found))))
+                    (t/is (= timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                                              [(:id source) (:id target)])))
+                    (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+                    (t/is (= (if (= change :file) (:id other) (:id source))
+                             (:project-id (th/db-get :file {:id (:id library)}))))
+                    (if (= change :compatibility)
+                      (t/is (= [[(:default-team-id profile) (:default-team-id profile)]] @checks))
+                      (t/is (empty? @checks)))
+                    (t/is (empty? @notices))
+                    (t/is (not-any? #(= "move-files" (:name %)) @events)))
+                  (finally (finish-move-workers release [worker])))))))))))
+
+(t/deftest rpc-rejects-file-moved-after-preparation-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :file))
+
+(t/deftest rpc-rejects-source-team-moved-after-preparation-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :source))
+
+(t/deftest rpc-rejects-destination-team-moved-after-preparation-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :destination))
+
+(t/deftest rpc-checks-current-team-compatibility-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :compatibility))
+
+(t/deftest rpc-missing-file-produces-no-move-side-effects
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        source   (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target   (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        events   (atom [])
+        notices  (atom [])]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (let [timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                           [(:id source) (:id target)])
+          relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
+      (t/is (= 1 (count relations)))
+      (th/with-audit-config (conj (disj cf/flags :admin-console) :nexus)
+        (with-redefs [audit/submit (fn [_ event] (swap! events conj event))
+                      notifications/notify-team-permissions-changed
+                      (fn [_ team-id] (db/after-commit #(swap! notices conj team-id)))]
+          (let [methods (#'rpc/resolve-methods th/*system*)]
+            (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+              (let [out (th/command! {::th/type :move-files
+                                      ::rpc/profile-id (:id profile)
+                                      :project-id (:id target)
+                                      :ids #{(:id library) (uuid/random)}})]
+                (t/is (th/ex-of-type? (:error out) :not-found)))))))
+      (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id library)}))))
+      (t/is (= timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                                [(:id source) (:id target)])))
+      (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+      (t/is (empty? @notices))
+      (t/is (not-any? #(= "move-files" (:name %)) @events)))))
+
+(t/deftest inverse-rpc-moves-preserve-side-effects-and-compatibility
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team-a  (:default-team-id profile)
+        team-b  (:id (th/create-team* 1 {:profile-id (:id profile)}))
+        p1      (th/create-project* 1 {:team-id team-a :profile-id (:id profile)})
+        p2      (th/create-project* 2 {:team-id team-b :profile-id (:id profile)})
+        f1      (th/create-file* 1 {:profile-id (:id profile) :project-id (:id p1) :is-shared true})
+        f2      (th/create-file* 2 {:profile-id (:id profile) :project-id (:id p2) :is-shared true})
+        c1      (th/create-file* 3 {:profile-id (:id profile) :project-id (:id p1)})
+        c2      (th/create-file* 4 {:profile-id (:id profile) :project-id (:id p2)})
+        old     (ct/inst "2020-01-01T00:00:00Z")
+        ready   (promise)
+        release (promise)
+        captured (atom #{})
+        events  (atom [])
+        notices (atom [])
+        checks  (atom [])
+        get-state @#'management/get-move-files-state
+        check-teams cfeat/check-teams-compatibility!]
+    (th/link-file-to-library* {:file-id (:id c1) :library-id (:id f1)})
+    (th/link-file-to-library* {:file-id (:id c2) :library-id (:id f2)})
+    (th/db-update! :project {:modified-at old} {:id (:id p1)})
+    (th/db-update! :project {:modified-at old} {:id (:id p2)})
+    (th/with-audit-config (conj (disj cf/flags :admin-console) :nexus)
+      (with-redefs-fn
+        {#'management/get-move-files-state
+         (fn [conn ids project-id]
+           (db/exec-one! conn ["SET LOCAL statement_timeout = '5s'"])
+           (let [state (get-state conn ids project-id)
+                 id (first ids)]
+             (when-not (contains? @captured id)
+               (when (= 2 (count (swap! captured conj id)))
+                 (deliver ready true))
+               (when (= ::timeout (deref release 10000 ::timeout))
+                 (throw (ex-info "test barrier timed out" {}))))
+             state))
+         #'audit/submit (fn [_ event] (swap! events conj event))
+         #'notifications/notify-team-permissions-changed
+         (fn [_ team-id] (db/after-commit #(swap! notices conj team-id)))
+         #'cfeat/check-teams-compatibility!
+         (fn [a b] (swap! checks conj [(:id a) (:id b)]) (check-teams a b))}
+        (fn []
+          (let [methods (#'rpc/resolve-methods th/*system*)]
+            (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+              (let [run-move (fn [file project]
+                               (start-move-worker
+                                #(th/command! {::th/type :move-files
+                                               ::rpc/profile-id (:id profile)
+                                               :project-id (:id project)
+                                               :ids #{(:id file)}})))
+                    a (run-move f1 p2)
+                    b (atom nil)]
+                (try
+                  (reset! b (run-move f2 p1))
+                  (t/is (= true (deref ready 10000 ::timeout)))
+                  (deliver release true)
+                  (let [out-a (deref (:task a) 10000 ::timeout)
+                        out-b (deref (:task @b) 10000 ::timeout)]
+                    (t/is (and (map? out-a) (th/success? out-a)))
+                    (t/is (and (map? out-b) (th/success? out-b))))
+                  (finally (finish-move-workers release (cond-> [a] @b (conj @b)))))))))))
+    (t/is (= (:id p2) (:project-id (th/db-get :file {:id (:id f1)}))))
+    (t/is (= (:id p1) (:project-id (th/db-get :file {:id (:id f2)}))))
+    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id c1)})))
+    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id c2)})))
+    (t/is (ct/is-after? (:modified-at (th/db-get :project {:id (:id p1)})) old))
+    (t/is (ct/is-after? (:modified-at (th/db-get :project {:id (:id p2)})) old))
+    (t/is (= 2 (count @checks)))
+    (t/is (= #{[team-a team-b] [team-b team-a]} (set @checks)))
+    (t/is (= {team-a 1 team-b 1} (frequencies @notices)))
+    (let [moves (filter #(= "move-files" (:name %)) @events)]
+      (t/is (= 2 (count moves)))
+      (t/is (= #{[team-a team-b] [team-b team-a]}
+               (into #{} (map (fn [event]
+                                [(get-in event [:props :source-team-id])
+                                 (get-in event [:props :dest-team-id])])) moves))))))
 
 (t/deftest move-files-from-multiple-teams-is-rejected
   ;; A single move carries one origin team in its props: mixed origins

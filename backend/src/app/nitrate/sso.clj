@@ -98,6 +98,16 @@
       (= #{:unowned} matches) :unowned
       :else                   :exact)))
 
+(defn- check-organization-policy-identity
+  [organization-id entry]
+  (when (and organization-id
+             (or (not= organization-id (:organization-id entry))
+                 (and (some? (get-in entry [:policy :organization-id]))
+                      (not= organization-id (get-in entry [:policy :organization-id])))))
+    (ex/raise :type :nitrate-unavailable
+              :hint "organization SSO policy identifies a different organization"))
+  entry)
+
 (defn- fetch-sso-policy-entry
   "Reads from Nitrate the SSO policy of an organization, or of the
   organization of a team, for `profile-id`, and stores its cache entry
@@ -116,7 +126,8 @@
             entry  {:policy          policy
                     :organization-id (or (:organization-id policy) organization-id)
                     :team-id         team-id
-                    :profile-id      profile-id}]
+                    :profile-id      profile-id}
+            entry  (check-organization-policy-identity organization-id entry)]
         (locking organization-sso-policy-lock
           (let [match (get-invalidation-match @invalidations entry)]
             (when (nil? match)
@@ -170,6 +181,7 @@
     (let [session   (get-request-session request profile-id)
           cache-key [profile-id ref]
           decide    (fn [entry]
+                      (check-organization-policy-identity organization-id entry)
                       (-> (nitrate/authorize-sso-policy (:policy entry) session)
                           (assoc :organization-id (:organization-id entry))))
           cached    (some-> (cache/get organization-sso-policy-cache cache-key) decide)
@@ -186,8 +198,11 @@
   "Runs one SSO check of a request, and raises :nitrate-sso-required when
   it does not let the request through. Returns its result, or nil when
   the check does not apply."
-  [cfg request profile-id exemptions seen-exemptions policies check]
-  (let [result (check-organization-sso cfg request profile-id check)]
+  [cfg request profile-id exemptions seen-exemptions policies decisions check]
+  (let [team-id (when (nil? (:organization-id check)) (force (:team-id check)))
+        result  (if (contains? @decisions team-id)
+                  (get @decisions team-id)
+                  (check-organization-sso cfg request profile-id check))]
     (when (and (some? result)
                (not (:authorized result)))
       (ex/raise :type :authentication
@@ -206,6 +221,8 @@
             (swap! exemptions conj entry)))))
     (when (and policies result (nil? (:organization-id check)) (:team-id result))
       (swap! policies assoc (:team-id result) (:organization-id result)))
+    (when (and team-id result)
+      (swap! decisions assoc team-id result))
     result))
 
 (defn- get-prepared-checks
@@ -273,12 +290,13 @@
           checks      (get-prepared-checks method refs)
           exemptions  (::audit/sso-exemptions meta-data)
           seen-exemptions (atom (set (when exemptions @exemptions)))
+          decisions   (atom {})
           policies    (::audit/sso-team-policies meta-data)]
-      (run! (partial run-sso-check gate-cfg request profile-id exemptions seen-exemptions policies) checks)
+      (run! (partial run-sso-check gate-cfg request profile-id exemptions seen-exemptions policies decisions) checks)
       (when-let [recheck (::rpc/recheck meta-data)]
         (let [gained (recheck gate-cfg)]
           (when (seq gained)
-            (run! (partial run-sso-check gate-cfg request profile-id exemptions seen-exemptions policies)
+            (run! (partial run-sso-check gate-cfg request profile-id exemptions seen-exemptions policies decisions)
                   (get-prepared-checks method gained))))))))
 
 (defn wrap-nitrate-sso
@@ -297,8 +315,8 @@
    :missing-prepared-request; the prepared references and the recheck of
    skipped access are server-only metadata and never client params.
 
-   Organization references are checked when the profile belongs to the
-   organization or owns it (nitrate/organization-access?). Resource
+   Organization references are checked when preparation confirms that the
+   profile belongs to or owns the organization using strict access. Resource
    references were already checked by preparation, including any recheck
    of access the request gained while another lookup ran.
 
@@ -338,7 +356,8 @@
 
    Only activates when:
    - The :admin-console flag is enabled
-   - Endpoint requires authentication (::rpc/auth true by default)
+   - Endpoint requires authentication (::rpc/auth true by default), or
+     opts in with ::nitrate/sso-optional-auth
    - Endpoint is not marked with ::nitrate/sso false
 
    Raises :nitrate-sso-required error if user is not authorized in one of those

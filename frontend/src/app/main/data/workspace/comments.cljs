@@ -190,7 +190,7 @@
           (->> (rp/cmd! :update-comment-thread-position {:id thread-id
                                                          :position position
                                                          :frame-id frame-id})
-               (rx/catch #(rx/throw {:type :update-comment-thread-position}))
+               (rx/catch #(dcmt/comment-error % {:type :update-comment-thread-position}))
                (rx/ignore))))))))
 
 (def ^:private undo-origins
@@ -216,7 +216,7 @@
         (->> (rp/cmd! :update-comment-thread-position {:id comment-thread-id
                                                        :position position
                                                        :frame-id frame-id})
-             (rx/catch #(rx/throw {:type :update-comment-thread-position}))
+             (rx/catch #(dcmt/comment-error % {:type :update-comment-thread-position}))
              (rx/ignore))
         (rx/empty)))))
 

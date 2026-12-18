@@ -290,7 +290,8 @@
                 :hint "object not found"))))
 
 (sv/defmethod ::get-file-fragment
-  "Retrieve a file fragment by its ID. Only authenticated users."
+  "Retrieve an authorized file fragment. A share link may grant anonymous
+  access to fragments used by its permitted pages."
   {::doc/added "1.17"
    ::rpc/auth false
    ::nitrate/sso-optional-auth true

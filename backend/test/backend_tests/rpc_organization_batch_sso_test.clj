@@ -146,6 +146,45 @@
         (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
         (t/is (not-any? #(= :get-organization-members (first %)) @events))))))
 
+(t/deftest mismatched-exempt-policy-is-not-used-or-cached
+  (let [{:keys [org-a org-b] :as f} (fixture)
+        events (atom [])
+        policy (atom {:organization-id org-b :active true :has-issuer true :exempt true})]
+    (with-redefs [nitrate/call (nitrate-mock events member)
+                  nitrate/get-sso-policy (fn [_cfg organization-id team-id _profile-id]
+                                           (swap! events conj [:policy (or organization-id team-id)])
+                                           (when organization-id @policy))
+                  audit/submit (constantly nil)]
+      (let [out (gated-command (request f [org-a]))]
+        (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
+        (t/is (not-any? #(= :get-organization-members (first %)) @events)))
+      (reset! policy {:organization-id org-a :active false})
+      (t/is (th/success? (gated-command (request f [org-a]))))
+      (t/is (= 2 (count (filter #{[:policy org-a]} @events)))))))
+
+(t/deftest mismatched-inactive-policy-cannot-authorize-an-organization
+  (let [{:keys [org-a org-b] :as f} (fixture)
+        events (atom [])]
+    (with-redefs [nitrate/call (nitrate-mock events member)
+                  nitrate/get-sso-policy (policy-mock events {org-a {:organization-id org-b :active false}})]
+      (let [out (gated-command (request f [org-a]))]
+        (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
+        (t/is (not-any? #(= :get-organization-members (first %)) @events))))))
+
+(t/deftest mismatched-policy-cannot-use-another-organizations-session-grant
+  (let [{:keys [profile org-a org-b] :as f} (fixture)
+        events (atom [])
+        params (with-meta (request f [org-a])
+                 {:app.http/request
+                  {::session/session {:profile-id (:id profile)
+                                      :props {:sso {org-b (ct/in-future {:hours 1})}}}}})]
+    (with-redefs [nitrate/call (nitrate-mock events member)
+                  nitrate/get-sso-policy (policy-mock events {org-a {:organization-id org-b
+                                                                     :active true :has-issuer true}})]
+      (let [out (gated-command params)]
+        (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
+        (t/is (not-any? #(= :get-organization-members (first %)) @events))))))
+
 (t/deftest exempt-policy-allows-the-member-read
   (let [{:keys [org-a] :as f} (fixture)
         events (atom [])]

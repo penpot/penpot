@@ -932,6 +932,34 @@
       (t/is (= 1 (count @events)))
       (t/is (not (contains? (:props (first @events)) :sso-exemptions))))))
 
+(t/deftest explicit-organization-rejects-a-mismatched-cached-policy
+  (let [profile-id (uuid/random)
+        org-a      (uuid/random)
+        org-b      (uuid/random)
+        entry      {:organization-id org-b
+                    :profile-id profile-id
+                    :policy {:organization-id org-b :active false}}
+        gate       (audited-prepared-gate (fn [_ _] :unexpected) {::sv/name "cached-organization"})
+        params     (prepared-audit-params profile-id [{:type :organization :id org-a}])]
+    (cache/get @#'sso/organization-sso-policy-cache [profile-id [:organization org-a]]
+               (constantly entry))
+    (t/is (= :nitrate-unavailable
+             (:type (ex-data (try (gate {::rpc/module "main"} params)
+                                  (catch Exception e e))))))))
+
+(t/deftest strict-organization-policy-rejects-a-different-organization
+  (let [org-a (uuid/random)
+        org-b (uuid/random)]
+    (with-redefs [nitrate/call (fn [& _] {:organization-id org-b :active false})]
+      (t/is (= :nitrate-unavailable
+               (:type (ex-data (try (nitrate/get-sso-policy {} org-a nil (uuid/random))
+                                    (catch Exception e e)))))))))
+
+(t/deftest strict-organization-policy-preserves-confirmed-absence
+  (with-redefs [nitrate/call (constantly nil)]
+    (t/is (= {:organization-id nil :active false :has-issuer false :exempt false}
+             (nitrate/get-sso-policy {} (uuid/random) nil (uuid/random))))))
+
 (t/deftest sso-gate-lets-an-exempt-profile-through-with-an-access-token
   (let [profile-id      (uuid/random)
         organization-id (uuid/random)
@@ -2955,6 +2983,111 @@
         (t/is (= organization-id (:organization-id data)))
         (t/is (= sso-team-id (:team-id data)))
         (t/is (= [team-id sso-team-id] @lookups))))))
+
+(t/deftest get-job-audits-a-file-gained-in-an-already-checked-team
+  (let [{:keys [profile-id project-id team-id file-id organization-id]}
+        (hidden-sso-team-fixture 16021)
+        accessible (th/create-file* 16023 {:profile-id profile-id :project-id project-id})
+        job-id     (completed-export-job* profile-id (:id accessible))
+        events     (atom [])
+        calls      (atom 0)]
+    (th/db-exec! ["UPDATE job SET params = jsonb_set(params, '{file-ids}', ?::jsonb) WHERE id = ?"
+                  (json/encode [(str (:id accessible)) (str file-id) (str file-id)])
+                  job-id])
+    (binding [cf/audit-persist? true]
+      (with-redefs [nitrate/get-sso-policy
+                    (fn [_ _ checked-team _]
+                      (swap! calls inc)
+                      (t/is (= team-id checked-team))
+                      (th/db-update! :file {:project-id project-id} {:id file-id})
+                      {:organization-id organization-id :active true :has-issuer true :exempt true})
+                    nitrate/call (constantly nil)
+                    audit/submit (fn [_ event] (swap! events conj event))]
+        (t/is (th/success? (gated-command {::th/type :get-job
+                                           ::rpc/profile-id profile-id
+                                           :id job-id})))
+        (t/is (= 1 @calls))
+        (t/is (= 1 (count @events)))
+        (t/is (= #{{:organization-id organization-id :team-id team-id
+                    :resource {:type :file :id (:id accessible)}}
+                   {:organization-id organization-id :team-id team-id
+                    :resource {:type :file :id file-id}}}
+                 (set (get-in (first @events) [:props :sso-exemptions]))))
+        (t/is (= 2 (count (get-in (first @events) [:props :sso-exemptions]))))))))
+
+(defn- get-job-recheck-audit-scenario
+  [n {:keys [active grant move]}]
+  (let [{:keys [profile-id project-id team-id file-id organization-id]}
+        (hidden-sso-team-fixture n)
+        accessible    (th/create-file* (+ n 2) {:profile-id profile-id :project-id project-id})
+        job-id        (completed-export-job* profile-id (:id accessible))
+        events        (atom [])
+        lookups       (atom [])
+        snapshots     (atom [])
+        read-snapshot prepare/get-resource-read-snapshot
+        request       {::th/type :get-job ::rpc/profile-id profile-id :id job-id}
+        request       (if grant
+                        (with-meta request (granted-session-request profile-id organization-id))
+                        request)]
+    (th/db-exec! ["UPDATE job SET params = jsonb_set(params, '{file-ids}', ?::jsonb) WHERE id = ?"
+                  (json/encode [(str (:id accessible)) (str file-id)])
+                  job-id])
+    (binding [cf/audit-persist? true]
+      (with-redefs [prepare/get-resource-read-snapshot
+                    (fn [cfg profile-id ref share-id]
+                      (let [snapshot (read-snapshot cfg profile-id ref share-id)]
+                        (swap! snapshots conj [ref (:team-id snapshot)])
+                        snapshot))
+                    nitrate/get-sso-policy
+                    (fn [_ _ checked-team _]
+                      (swap! lookups conj checked-team)
+                      (when move
+                        (th/db-update! :file {:project-id project-id} {:id file-id}))
+                      {:organization-id organization-id :active active :has-issuer true :exempt true})
+                    nitrate/call (constantly nil)
+                    audit/submit (fn [_ event] (swap! events conj event))]
+        (let [out (gated-command request)]
+          {:out out
+           :events @events
+           :lookups @lookups
+           :snapshots @snapshots
+           :team-id team-id
+           :file-id file-id
+           :accessible-id (:id accessible)
+           :organization-id organization-id})))))
+
+(t/deftest get-job-recheck-with-session-grant-does-not-audit-exemptions
+  (let [{:keys [out events lookups snapshots team-id file-id]}
+        (get-job-recheck-audit-scenario 16031 {:active true :grant true :move true})]
+    (t/is (th/success? out))
+    (t/is (= [team-id] lookups))
+    (t/is (= [[[:file file-id] nil] [[:file file-id] team-id]]
+             (filterv #(= [:file file-id] (first %)) snapshots)))
+    (t/is (= 1 (count events)))
+    (t/is (not (contains? (:props (first events)) :sso-exemptions)))))
+
+(t/deftest get-job-recheck-with-inactive-policy-does-not-audit-exemptions
+  (let [{:keys [out events lookups snapshots team-id file-id]}
+        (get-job-recheck-audit-scenario 16041 {:active false :move true})]
+    (t/is (th/success? out))
+    (t/is (= [team-id] lookups))
+    (t/is (= [[[:file file-id] nil] [[:file file-id] team-id]]
+             (filterv #(= [:file file-id] (first %)) snapshots)))
+    (t/is (= 1 (count events)))
+    (t/is (not (contains? (:props (first events)) :sso-exemptions)))))
+
+(t/deftest get-job-recheck-does-not-audit-an-inaccessible-file
+  (let [{:keys [out events lookups snapshots team-id file-id accessible-id organization-id]}
+        (get-job-recheck-audit-scenario 16051 {:active true})]
+    (t/is (th/success? out))
+    (t/is (= [team-id] lookups))
+    (t/is (= [[[:file file-id] nil] [[:file file-id] nil]]
+             (filterv #(= [:file file-id] (first %)) snapshots)))
+    (t/is (= 1 (count events)))
+    (t/is (= [{:organization-id organization-id :team-id team-id
+               :resource {:type :file :id accessible-id}}]
+             (get-in (first events) [:props :sso-exemptions])))
+    (t/is (not (str/includes? (pr-str (first events)) (str file-id))))))
 
 (t/deftest get-job-rechecks-file-access-gained-during-policy-check
   (job-gains-file-during-policy-check :get-job 16001))

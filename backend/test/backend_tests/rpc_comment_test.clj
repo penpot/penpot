@@ -1258,6 +1258,44 @@
         (t/is (= "accepted" (get-in out [:result :content])))
         (t/is (zero? @lookups))))))
 
+(t/deftest organization-owner-comment-snapshot-survives-ownership-loss
+  (let [{:keys [outsider team-id thread-id organization-id]} (sso-comment-fixture 1501)
+        authorize  perms/authorize
+        owner?     nitrate/organization-owner-of-team?
+        active     (atom true)
+        checks     (atom [])
+        lookups    (atom 0)]
+    (with-redefs [nitrate/call
+                  (fn [cfg method params]
+                    (case method
+                      :get-team-organization
+                      (do
+                        (swap! lookups inc)
+                        (t/is (nil? (::db/conn cfg)))
+                        (when (and @active (= team-id (:team-id params)))
+                          {:organization {:owner-id (:id outsider)}}))
+                      :get-organization-sso-by-team
+                      {:active false :organization-id organization-id}
+                      nil))
+                  nitrate/organization-owner-of-team?
+                  (fn [cfg profile-id checked-team-id]
+                    (swap! checks conj {:active @active :connection (::db/conn cfg)})
+                    (and @active (owner? cfg profile-id checked-team-id)))
+                  perms/authorize
+                  (fn [& args]
+                    (let [result (apply authorize args)]
+                      (reset! active false)
+                      result))]
+      (let [out (binding [th/*system* (assoc th/*system* ::nitrate/client {})]
+                  (gated-command {::th/type :create-comment
+                                  ::rpc/profile-id (:id outsider)
+                                  :thread-id thread-id
+                                  :content "accepted owner comment"}))]
+        (t/is (th/success? out))
+        (t/is (= "accepted owner comment" (get-in out [:result :content])))
+        (t/is (= 1 @lookups))
+        (t/is (= [{:active true :connection nil}] @checks))))))
+
 (t/deftest share-comment-refuses-a-thread-moved-after-authorization
   (let [{:keys [outsider page-id thread-id nitrate-call] :as fixture} (sso-comment-fixture 1411)
         share-id (create-share-link fixture #{page-id} "all")

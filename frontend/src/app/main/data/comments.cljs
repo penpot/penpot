@@ -66,13 +66,13 @@
 (declare retrieve-comment-threads)
 (declare refresh-comment-thread)
 
-(defn- sso-required?
+(defn sso-required?
   [cause]
   (let [data (if (map? cause) cause (ex-data cause))]
     (and (= :authentication (:type data))
          (= :nitrate-sso-required (:code data)))))
 
-(defn- comment-error
+(defn comment-error
   ([cause]
    (comment-error cause {:type :comment-error}))
   ([cause fallback]

@@ -14,6 +14,7 @@
    [app.common.features :as cfeat]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.team :as types.team]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -28,6 +29,7 @@
    [app.rpc.helpers :as rph]
    [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.setup :as-alias setup]
    [app.setup.templates :as tmpl]
    [app.storage.tmp :as tmp]
@@ -323,14 +325,21 @@
    delete from file_library_rel as rel
     using broken as br
     where rel.file_id = br.file_id
-      and rel.library_file_id = br.library_file_id")
+       and rel.library_file_id = br.library_file_id")
+
+(defn- check-move-files-complete
+  [ids files]
+  (when-not (= (set ids) (into #{} (map :id) files))
+    (ex/raise :type :not-found
+              :code :object-not-found
+              :hint "not found")))
 
 (defn- check-files-move
   "Raises the error of a move of `files`, rows of `sql:get-files`, to the
   project `project-id` that `profile-id` may not make: files of more than
   one team, a file already in the destination, or a project the profile
   may not edit."
-  [conn profile-id files project-id]
+  [conn profile-id files project-id prepared]
   (let [source       (into #{} (map :project-id) files)
         ;; A move carries a single origin team in its props: refuse
         ;; mixed-origin requests up front instead of guessing.
@@ -347,16 +356,67 @@
                 :hint "Unable to move a file to the same project"))
 
     ;; Check if we have permissions on the destination project
-    (proj/check-edition-permissions! conn profile-id project-id)
+    (when-not prepared
+      (proj/check-edition-permissions! conn profile-id project-id))
 
     ;; Check if we have permissions on all source projects
-    (doseq [project-id source]
-      (proj/check-edition-permissions! conn profile-id project-id))))
+    (when-not prepared
+      (doseq [project-id source]
+        (proj/check-edition-permissions! conn profile-id project-id)))))
+
+(defn- get-move-team
+  [conn profile-id team-id prepared]
+  (if prepared
+    (or (some-> (db/exec-one! conn ["SELECT * FROM team WHERE id = ? AND deleted_at IS NULL" team-id])
+                teams/decode-row)
+        (ex/raise :type :not-found :code :team-does-not-exist))
+    (teams/get-team conn :profile-id profile-id :team-id team-id)))
+
+(defn- get-move-files-state
+  [conn ids project-id]
+  (let [rows (db/exec! conn ["SELECT f.id AS file_id, p.id AS project_id, p.team_id
+                                FROM file f JOIN project p ON p.id = f.project_id
+                               WHERE f.id = ANY(?)
+                              UNION ALL
+                              SELECT NULL::uuid, p.id, p.team_id FROM project p WHERE p.id = ?"
+                             (db/create-array conn "uuid" ids) project-id])]
+    {:files (into {} (keep (fn [{:keys [file-id project-id]}]
+                             (when file-id [file-id project-id]))) rows)
+     :projects (into {} (map (juxt :project-id :team-id)) rows)}))
+
+(defn- check-move-files-state
+  [ids project-id state]
+  (when-not (and (= (set ids) (set (keys (:files state))))
+                 (contains? (:projects state) project-id)
+                 (every? #(contains? (:projects state) %) (vals (:files state))))
+    (ex/raise :type :not-found :code :object-not-found :hint "not found")))
+
+(defn- lock-move-files-state
+  [conn ids project-id]
+  (let [candidate (get-move-files-state conn ids project-id)]
+    (check-move-files-state ids project-id candidate)
+    ;; All moves lock projects first, in UUID order, followed by file rows.
+    (doseq [id (sort (keys (:projects candidate)))]
+      (proj/get-project-for-update conn id))
+    (doseq [id (sort ids)]
+      (db/exec-one! conn ["SELECT id FROM file WHERE id = ? FOR NO KEY UPDATE" id]))
+    (let [locked (get-move-files-state conn ids project-id)]
+      (check-move-files-state ids project-id locked)
+      (when-not (= candidate locked)
+        (ex/raise :type :not-found :code :object-not-found :hint "move ownership changed"))
+      locked)))
 
 (defn move-files
   [{:keys [::db/conn] :as cfg} {:keys [profile-id ids project-id] :as params}]
 
-  (let [fids         (db/create-array conn "uuid" ids)
+  (let [state        (lock-move-files-state conn ids project-id)
+        authorization (:move-files-authorization (prepare/get-context params))
+        prepared     (and (= profile-id (:profile-id authorization))
+                          (= project-id (:project-id authorization))
+                          (= (set ids) (:ids authorization)))
+        _            (when (and prepared (not= state (:state authorization)))
+                       (ex/raise :type :not-found :code :object-not-found :hint "move ownership changed"))
+        fids         (db/create-array conn "uuid" ids)
         files        (->> (db/exec! conn [sql:get-files fids])
                           (map files/decode-row))
         source       (into #{} (map :project-id) files)
@@ -364,13 +424,14 @@
                           (db/create-array conn "uuid"))
         source-teams (into #{} (keep :team-id) files)]
 
-    (check-files-move conn profile-id files project-id)
+    (check-move-files-complete ids files)
+    (check-files-move conn profile-id files project-id prepared)
 
     ;; Check the team compatibility, then move: the destination team
     ;; is already loaded here, so the event props below need no extra
     ;; query.
-    (let [orig-team (teams/get-team conn :profile-id profile-id :project-id (first source))
-          dest-team (teams/get-team conn :profile-id profile-id :project-id project-id)]
+    (let [orig-team (get-move-team conn profile-id (first source-teams) prepared)
+          dest-team (get-move-team conn profile-id (get-in state [:projects project-id]) prepared)]
       (cfeat/check-teams-compatibility! orig-team dest-team)
 
       ;; Check if all pending to move files are compaib
@@ -415,35 +476,57 @@
    [:ids [::sm/set {:min 1} ::sm/uuid]]
    [:project-id ::sm/uuid]])
 
+(def ^:private sql:prepare-move-files
+  "WITH refs AS (
+     SELECT f.id AS file_id, p.id AS project_id, p.team_id, p.deleted_at
+       FROM file f JOIN project p ON p.id = f.project_id WHERE f.id = ANY(?)
+     UNION ALL
+     SELECT NULL::uuid, p.id, p.team_id, p.deleted_at FROM project p WHERE p.id = ?
+   )
+   SELECT refs.file_id, refs.project_id, refs.team_id, refs.deleted_at,
+          m.is_owner, m.is_admin, m.can_edit, m.present
+     FROM refs
+     LEFT JOIN team t ON t.id = refs.team_id AND t.deleted_at IS NULL
+     LEFT JOIN LATERAL (
+       SELECT r.is_owner, r.is_admin, r.can_edit, true AS present
+         FROM team_profile_rel r WHERE r.team_id = refs.team_id AND r.profile_id = ?
+       UNION ALL
+       SELECT r.is_owner, r.is_admin, r.can_edit, true AS present
+         FROM project_profile_rel r
+        WHERE r.project_id = refs.project_id AND r.profile_id = ?
+          AND EXISTS (SELECT 1 FROM team_profile_rel tr
+                       WHERE tr.team_id = refs.team_id AND tr.profile_id = r.profile_id)
+     ) m ON t.id IS NOT NULL")
+
 (defn- prepare-move-files
   "Preparation of move-files: checks edit access to the destination project
   and to the project of every moved file, and returns their references.
   The source set constraints stay in the handler after the SSO gate."
   [cfg {:keys [::rpc/profile-id ids project-id] :as params}]
-  (db/tx-run! cfg
-              (fn [{:keys [::db/conn] :as tx-cfg}]
-                ;; Bind file ownership and project permissions to one database
-                ;; snapshot without holding a transaction during the SSO gate.
-                (db/exec! conn ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"])
-                (let [files             (db/exec! conn [sql:get-files
-                                                        (db/create-array conn "uuid" ids)])
-                      {:keys [team-id]} (perms/authorize tx-cfg profile-id
-                                                         {:resource [:project project-id]
-                                                          :access   :edit})
-                      source-projects   (distinct (map :project-id files))
-                      source-teams      (into {}
-                                              (map (fn [source-project-id]
-                                                     [source-project-id
-                                                      (:team-id (perms/authorize tx-cfg profile-id
-                                                                                 {:resource [:project source-project-id]
-                                                                                  :access :edit}))]))
-                                              source-projects)]
-                  {:params   params
-                   :context  nil
-                   :sso-refs (into [{:type :project :id project-id :team-id team-id}]
-                                   (map (fn [{:keys [id project-id]}]
-                                          {:type :file :id id :team-id (get source-teams project-id)}))
-                                   files)}))))
+  (db/run! cfg
+           (fn [{:keys [::db/conn]}]
+             ;; A single statement binds file ownership, project ownership and
+             ;; membership, even inside an existing caller transaction.
+             (let [rows (db/exec! conn [sql:prepare-move-files (db/create-array conn "uuid" ids)
+                                        project-id profile-id profile-id])
+                   files (into {} (keep (fn [{:keys [file-id project-id]}]
+                                          (when file-id [file-id project-id]))) rows)
+                   projects (into {} (map (juxt :project-id :team-id)) rows)
+                   state {:files files :projects projects}]
+               (check-move-files-state ids project-id state)
+               (doseq [[_ prows] (group-by :project-id rows)]
+                 (when-not (and (nil? (:deleted-at (first prows)))
+                                (:can-edit (types.team/derive-role-flags (filter :present prows))))
+                   (ex/raise :type :not-found :code :object-not-found :hint "not found")))
+               {:params params
+                :context {:move-files-authorization {:profile-id profile-id
+                                                     :project-id project-id
+                                                     :ids (set ids)
+                                                     :state state}}
+                :sso-refs (into [{:type :project :id project-id :team-id (get projects project-id)}]
+                                (map (fn [[id source]]
+                                       {:type :file :id id :team-id (get projects source)}))
+                                files)}))))
 
 (sv/defmethod ::move-files
   "Move a set of files from one project to other."
@@ -476,7 +559,8 @@
   "Moves a project from one team to another.
 
   Performs comprehensive validation including:
-  - Permission checks on both source and destination teams
+  - Permission checks on both source and destination teams, unless the RPC
+    preparation already accepted them
   - Team compatibility verification between source and destination
   - File features compatibility with destination team
 
@@ -491,14 +575,31 @@
   [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id project-id] :as params}]
   ;; Lock before reading or validating; retain get-by-id's not-found behavior.
   (proj/get-project-for-update cfg project-id)
-  (let [project (check-project-move conn profile-id project-id team-id)
+  (let [{:keys [move-project-authorization]} (prepare/get-context params)
+        prepared (and (= {:profile-id profile-id :project-id project-id :team-id team-id}
+                         move-project-authorization)
+                      move-project-authorization)
+        project (if prepared
+                  (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})]
+                    (when (= team-id (:team-id project))
+                      (ex/raise :type :validation
+                                :code :cant-move-to-same-team
+                                :hint "Unable to move a project to same team"))
+                    project)
+                  (check-project-move conn profile-id project-id team-id))
         pids    (->> (db/query conn :project {:team-id (:team-id project)} {:columns [:id]})
                      (map :id)
                      (db/create-array conn "uuid"))]
 
     ;; Check the teams compatibility
-    (let [orig-team (teams/get-team conn :profile-id profile-id :team-id (:team-id project))
-          dest-team (teams/get-team conn :profile-id profile-id :team-id team-id)]
+    (let [get-team (fn [id]
+                     (if prepared
+                       (or (some-> (db/exec-one! conn ["SELECT * FROM team WHERE id = ? AND deleted_at IS NULL" id])
+                                   teams/decode-row)
+                           (ex/raise :type :not-found :code :team-does-not-exist))
+                       (teams/get-team conn :profile-id profile-id :team-id id)))
+          orig-team (get-team (:team-id project))
+          dest-team (get-team team-id)]
       (cfeat/check-teams-compatibility! orig-team dest-team)
 
       ;; Check if all pending to move files are compaib
@@ -535,23 +636,28 @@
 
 (defn- prepare-move-project
   "Preparation of move-project: resolves the source team of the project
-  and checks edit access to the source and destination teams. The same
-  destination team constraint stays in the handler after the SSO gate."
+  and checks source-team edit access in one database statement, then checks
+  the destination team. The same destination team constraint stays in the
+  handler after the SSO gate."
   [cfg {:keys [::rpc/profile-id team-id project-id] :as params}]
-  (let [project        (db/get-by-id cfg :project project-id
-                                     {:columns [:id :team-id]})
-        source-team-id (:team-id project)]
-    (doseq [checked-team-id (distinct [source-team-id team-id])]
-      (perms/authorize cfg profile-id {:resource [:team checked-team-id]
-                                       :access   :edit}))
+  (let [rows (db/exec! cfg ["SELECT p.team_id, r.is_owner, r.is_admin, r.can_edit
+                               FROM project p
+                               JOIN team t ON t.id = p.team_id AND t.deleted_at IS NULL
+                               JOIN team_profile_rel r ON r.team_id = t.id AND r.profile_id = ?
+                              WHERE p.id = ?" profile-id project-id])
+        source-team-id (:team-id (first rows))]
+    ;; Ownership and team membership must come from the same statement
+    ;; snapshot, even when cfg joins a caller's existing transaction.
+    (when-not (and source-team-id (:can-edit (types.team/derive-role-flags rows)))
+      (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+    (when-not (= source-team-id team-id)
+      (perms/authorize cfg profile-id {:resource [:team team-id] :access :edit}))
     {:params   params
-     :context  nil
-     :sso-refs [{:type    :project
-                 :id      project-id
-                 :team-id source-team-id}
-                {:type    :team
-                 :id      team-id
-                 :team-id team-id}]}))
+     :context  {:move-project-authorization {:profile-id profile-id
+                                             :project-id project-id
+                                             :team-id team-id}}
+     :sso-refs [{:type :project :id project-id :team-id source-team-id}
+                {:type :team :id team-id :team-id team-id}]}))
 
 (sv/defmethod ::move-project
   "Move projects between teams"

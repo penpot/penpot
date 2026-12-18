@@ -8,14 +8,51 @@
   (:require
    [app.common.uuid :as uuid]
    [app.main.data.viewer :as dv]
+   [app.main.repo :as rp]
    [app.main.router :as rt]
    [beicon.v2.core :as rx]
    [cljs.test :as t]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 (def ^:private page-id
   (uuid/custom 1 1))
+
+(defn- ^:async comment-fetch-errors
+  [cause]
+  (let [errors (atom [])
+        events (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [_ _] (->> (rx/throw cause) (rx/observe-on :async))))}
+       (await (async/observe (ptk/watch (dv/fetch-comment-threads {:file-id (uuid/next)
+                                                                   :page-id page-id}) {} nil)
+                             :on-next #(swap! events conj %)
+                             :on-error #(swap! errors conj %)))))
+    {:errors @errors :events @events}))
+
+(t/deftest ^:async comment-fetch-propagates-sso-challenge
+  (let [cause (ex-info "SSO" {:type :authentication :code :nitrate-sso-required
+                              :organization-id (uuid/next) :team-id (uuid/next)})
+        result (await (comment-fetch-errors cause))]
+    (t/is (identical? cause (first (:errors result))))
+    (t/is (empty? (:events result)))))
+
+(t/deftest ^:async comment-fetch-suppresses-other-authentication-errors
+  (let [result (await (comment-fetch-errors (ex-info "auth" {:type :authentication})))]
+    (t/is (empty? (:errors result)))
+    (t/is (empty? (:events result)))))
+
+(t/deftest ^:async comment-fetch-suppresses-not-found
+  (let [result (await (comment-fetch-errors (ex-info "missing" {:type :not-found})))]
+    (t/is (empty? (:errors result)))
+    (t/is (empty? (:events result)))))
+
+(t/deftest ^:async comment-fetch-propagates-other-errors
+  (let [cause (ex-info "other" {:type :validation})
+        result (await (comment-fetch-errors cause))]
+    (t/is (identical? cause (first (:errors result))))))
 
 (defn- base-state
   "Build a minimal viewer state with the given frames and query-params."

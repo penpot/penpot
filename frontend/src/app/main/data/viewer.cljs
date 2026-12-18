@@ -359,8 +359,9 @@
                  (assoc state :comment-threads)))
           (on-error [cause]
             (let [{:keys [type]} (ex-data cause)]
-              (if (or (= :authentication type)
-                      (= :not-found type))
+              (if (and (not (dcmt/sso-required? cause))
+                       (or (= :authentication type)
+                           (= :not-found type)))
                 (rx/empty)
                 (rx/throw cause))))]
 

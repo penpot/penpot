@@ -833,7 +833,11 @@
   that does not say whether SSO is :active included, fails as
   :nitrate-unavailable."
   [cfg organization-id team-id profile-id]
-  (sso->policy (get-organization-sso cfg organization-id team-id profile-id true)))
+  (let [sso (get-organization-sso cfg organization-id team-id profile-id true)]
+    (when (and organization-id sso (not= organization-id (:organization-id sso)))
+      (ex/raise :type :nitrate-unavailable
+                :hint "organization SSO policy identifies a different organization"))
+    (sso->policy sso)))
 
 (defn- sso-session-granted?
   "True when `session` holds an SSO grant for `organization-id` that has not

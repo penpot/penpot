@@ -243,7 +243,6 @@
                              (map (fn [ref]
                                     (assoc ref :team-id (or (:team-id ref) first-team))))
                              vec)
-        initial-teams   (into #{} (keep :team-id) resource-refs)
         recheck         (fn [access-cfg]
                           (let [gained-res (->> skipped
                                                 (keep (fn [{:keys [ref access]}]
@@ -252,10 +251,9 @@
                                                             (ex/raise :type :internal
                                                                       :code :invalid-prepare-result
                                                                       :hint "skipped reference returned invalid access snapshot"))
-                                                          (when-not (contains? initial-teams (:team-id snapshot))
-                                                            {:type    (first ref)
-                                                             :id      (second ref)
-                                                             :team-id (:team-id snapshot)}))))
+                                                          {:type    (first ref)
+                                                           :id      (second ref)
+                                                           :team-id (:team-id snapshot)})))
                                                 vec)
                                 all-teams  (concat (map :team-id resource-refs)
                                                    (map :team-id gained-res))
@@ -291,8 +289,11 @@
   receives its prepared params and context, even with `:admin-console`
   off. Default preparation runs only when the SSO gate can be active and
   the request has a profile, deriving the direct references of resources
-  from the params schema. Preparation and the SSO gate share one Nitrate
-  budget; the handler receives the original `cfg`."
+  from the params schema. A custom result may include `:sso-skipped`, a
+  sequence of `{:ref [type id] :access f}` entries whose access function
+  receives the budgeted cfg and returns an accepted snapshot or nil. The
+  gate rechecks these entries before the handler. Preparation and the SSO
+  gate share one Nitrate budget; the handler receives the original `cfg`."
   [_ f mdata]
   (let [custom  (::rpc/prepare mdata)
         active? (sso-active? mdata)]
