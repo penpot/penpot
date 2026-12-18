@@ -438,14 +438,12 @@
      [:> modal-content* {:class (stl/css :modal-content)}
       (when unsaved
         [:> context-notification* {:level :warning
-                                   :appearance :ghost
-                                   :class (stl/css :unsaved-warning)}
+                                   :appearance :ghost}
          (tr "files-download-modal.unsaved-changes")])
 
       (when (:warning tracking-view)
         [:> context-notification* {:level :warning
-                                   :appearance :ghost
-                                   :class (stl/css :unsaved-warning)}
+                                   :appearance :ghost}
          (tr "jobs.creation-ambiguous-warning")])
 
       (case status

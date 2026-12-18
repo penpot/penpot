@@ -329,13 +329,16 @@
                      (case (:type frag)
                        :link
                        [:a {:key idx
+                            :class (stl/css :highlight-link)
                             :href (:href frag)
                             :target "_blank"
                             :rel "noopener noreferrer"}
                         (:text frag)]
 
                        :bold
-                       [:strong {:key idx} (:text frag)]
+                       [:strong {:key idx
+                                 :class (stl/css :highlight-bold)}
+                        (:text frag)]
 
                        (:text frag)))])]]))]])]
 
