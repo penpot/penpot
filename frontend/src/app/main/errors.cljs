@@ -929,6 +929,27 @@
     (renew-organization-sso error)
     (show-authentication-error error)))
 
+;; User-facing permission errors show the backend hint and report as
+;; handled. Every other authorization code is a service-auth, edge
+;; (Cloudflare challenge) or unknown failure and keeps the generic
+;; handling, including the unhandled report name.
+(def ^:private handled-authorization-codes
+  "Authorization codes that are user-facing permission errors. Every other
+  code is a service-auth, edge (Cloudflare challenge) or unknown failure
+  and keeps the generic handling."
+  #{:not-share-link-owner :profile-blocked :profile-not-active})
+
+(defmethod ptk/handle-error :authorization
+  [{:keys [code hint] :as error}]
+  (if (contains? handled-authorization-codes code)
+    (do
+      (when-let [cause (::instance error)]
+        (ex/print-throwable cause :prefix "Authorization Error"))
+      (flash :type :handled
+             :hint hint
+             :cause (::instance error)))
+    (ptk/handle-error (assoc error :type :default))))
+
 ;; Error that happens on an active business model validation does not
 ;; passes an validation (example: profile can't leave a team). From
 ;; the user perspective a error flash message should be visualized but
