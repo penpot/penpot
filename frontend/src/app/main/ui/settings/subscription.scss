@@ -4,9 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the modal placeholders (%modal-*), which move with
-// the modals refactor.
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/typography.scss" as *;
 @use "ds/_borders.scss" as *;
 @use "ds/spacing.scss" as *;
@@ -199,28 +196,6 @@
   margin-block: var(--sp-s) 0;
 }
 
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-dialog {
-  @extend %modal-container-base;
-
-  max-block-size: initial;
-  min-inline-size: px2rem(548);
-}
-
-.modal-dialog.subscription-success {
-  min-inline-size: px2rem(648);
-}
-
-// Tooltip wrapper of the close buttons: it places them in the corner.
-.close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
-
 .modal-title {
   @include use-typography("title-large");
 
@@ -228,10 +203,6 @@
   color: var(--color-foreground-primary);
   display: flex;
   gap: var(--sp-m);
-}
-
-.subscription-title {
-  margin-block-end: var(--sp-l);
 }
 
 .modal-text-medium {
@@ -264,31 +235,8 @@
   gap: $sz-40;
 }
 
-.modal-footer {
-  margin-block-start: $sz-40;
-}
-
-.action-buttons {
-  @extend %modal-action-btns;
-}
-
 .success-action-buttons {
   margin-block-start: var(--sp-l);
-}
-
-.primary-button {
-  @extend %modal-accept-btn;
-
-  min-block-size: $sz-32;
-  block-size: auto;
-}
-
-.cancel-button {
-  @extend %modal-cancel-btn;
-
-  min-block-size: $sz-32;
-  white-space: break-spaces;
-  block-size: auto;
 }
 
 .modal-start {
@@ -377,7 +325,7 @@
   border-radius: var(--sp-s);
   padding-block: var(--sp-s);
   padding-inline: var(--sp-m);
-  margin-block: var(--sp-m) var(--sp-xxxl);
+  margin-block: var(--sp-m) 0;
 }
 
 .downgrade-list {
@@ -399,7 +347,6 @@
   align-items: center;
   color: var(--color-accent-primary);
   display: flex;
-  margin-block-end: var(--sp-xxxl);
   text-align: left;
   text-decoration: underline;
 }
@@ -407,11 +354,6 @@
 .button-full-width {
   justify-content: center;
   inline-size: 100%;
-}
-
-.price-text,
-.nitrate-subscription {
-  margin-block-end: px2rem(30);
 }
 
 .price-text {
