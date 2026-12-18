@@ -18,6 +18,7 @@
    [backend-tests.helpers :as th]
    [clojure.string :as str]
    [clojure.test :as t]
+   [datoteka.fs :as fs]
    [integrant.core :as ig]
    [yetti.adapter :as yt])
   (:import
@@ -226,6 +227,50 @@
         (t/is (= ["admin:get-team"] (get-body (admin "get-admin-permissions" operator))))
         (t/is (= 404 (:status (start-recording operator 1))))
         (t/is (= [*local-dir*] (get-paths *local-dir*)))))))
+
+(defn- get-permissions-for-jfr-dir
+  [dir]
+  (binding [cf/config (assoc cf/config :jfr-local-dir (str dir))]
+    (let [permissions (volatile! nil)]
+      (with-jfr-router
+        (fn []
+          (vreset! permissions (get-body (admin "get-admin-permissions" (session-auth *operator*))))))
+      @permissions)))
+
+(t/deftest jfr-rejects-a-relative-recording-directory
+  (binding [fs/*cwd* (fs/parent *local-dir*)]
+    (t/is (= ["admin:get-team"] (get-permissions-for-jfr-dir (fs/name *local-dir*))))))
+
+(t/deftest jfr-rejects-a-directory-with-nonprivate-permissions
+  (let [dir (fs/create-dir (fs/join *local-dir* "recordings") :perms "rwxr-x---")]
+    ;; Set permissions explicitly so the process umask cannot make this private.
+    (Files/setPosixFilePermissions dir (PosixFilePermissions/fromString "rwxr-x---"))
+    (t/is (= ["admin:get-team"] (get-permissions-for-jfr-dir dir)))))
+
+(t/deftest jfr-rejects-a-symbolic-link-as-the-recording-directory
+  (let [dir  (fs/create-dir (fs/join *local-dir* "recordings") :perms "rwx------")
+        link (fs/create-symlink (fs/join *local-dir* "link") dir)]
+    (t/is (= ["admin:get-team"] (get-permissions-for-jfr-dir link)))))
+
+(t/deftest jfr-rejects-a-symbolic-link-in-a-recording-directory-parent
+  (let [parent (fs/create-dir (fs/join *local-dir* "parent") :perms "rwx------")
+        _      (fs/create-dir (fs/join parent "recordings") :perms "rwx------")
+        link   (fs/create-symlink (fs/join *local-dir* "link") parent)]
+    (t/is (= ["admin:get-team"]
+             (get-permissions-for-jfr-dir (fs/join link "recordings"))))))
+
+(t/deftest jfr-startup-cleans-only-matching-orphan-entries
+  (let [artifact (fn [suffix] (fs/join *local-dir* (str "capture-" (uuid/next) suffix)))
+        finished (fs/create-file (artifact ".jfr"))
+        partial  (fs/create-file (artifact ".part"))
+        other    (fs/create-file (fs/join *local-dir* "unrelated.jfr"))
+        dir      (fs/create-dir (artifact ".jfr") :perms "rwx------")
+        child    (fs/create-file (fs/join dir "keep"))]
+    (t/is (some #{"admin:start-jfr-recording"} (get-permissions-for-jfr-dir *local-dir*)))
+    (t/is (not (fs/exists? finished)))
+    (t/is (not (fs/exists? partial)))
+    (t/is (fs/exists? other))
+    (t/is (fs/exists? child))))
 
 (t/deftest jfr-rejects-anonymous-requests-ordinary-sessions-and-personal-tokens
   (with-jfr-router
