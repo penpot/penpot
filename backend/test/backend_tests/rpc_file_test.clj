@@ -3718,7 +3718,7 @@
         broken  (-> (bfc/get-file th/*system* (:id file) :realize? true)
                     (update-in root conj nil (str (uuid/next)))
                     (assoc :migrations (disj fmg/available-migrations
-                                             "0033-normalize-main-instance-names-v2")))
+                                             "0033-normalize-main-instance-names-v3")))
         _       (db/tx-run! th/*system*
                             (fn [cfg]
                               (bfc/update-file! cfg broken ::bfc/reset-migrations? true)))

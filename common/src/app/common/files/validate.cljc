@@ -113,6 +113,12 @@
 ;; a page's validation pass.
 (def ^:dynamic ^:private *children-sets* nil)
 
+;; Per-page volatile set of the shape ids already checked. A shape listed
+;; inside its own subtree (a cycle in `:shapes`) is checked once, so the
+;; walk ends; the broken parent/children link is reported by
+;; `check-parent-children`.
+(def ^:dynamic ^:private *checked-shape-ids* nil)
+
 ;; Variant-component ids already checked in this pass: qualifying members
 ;; of a walked board, and components whose main the page walk reported
 ;; outside its board. `check-component` skips the solo check for them.
@@ -811,8 +817,11 @@
    - :copy-any
   "
   [shape-id file page libraries & {:keys [context library-exists] :or {context :not-component library-exists false}}]
-  (let [shape (ctst/get-shape page shape-id)]
-    (when (some? shape)
+  (let [shape    (ctst/get-shape page shape-id)
+        checked? (and (some? *checked-shape-ids*)
+                      (contains? @*checked-shape-ids* shape-id))]
+    (some-> *checked-shape-ids* (vswap! conj shape-id))
+    (when (and (some? shape) (not checked?))
       (check-geometry shape file page)
       (check-parent-children shape file page)
       (check-frame shape file page)
@@ -1066,7 +1075,8 @@
       ;; carry over to the next page.  A fresh volatile is created for
       ;; each page so stale entries cannot corrupt subsequent pages.
       (binding [*ref-shape-cache* (volatile! {})
-                *children-sets* (build-children-sets (:objects page))]
+                *children-sets* (build-children-sets (:objects page))
+                *checked-shape-ids* (volatile! #{})]
         (check-shape uuid/zero file page libraries)
         (run! #(check-shape % file page libraries)
               (get-orphan-shapes page)))
@@ -1125,7 +1135,8 @@
   [shape-id file page libraries]
   (binding [*errors* (volatile! [])
             *ref-shape-cache* (volatile! {})
-            *children-sets* (build-children-sets (:objects page))]
+            *children-sets* (build-children-sets (:objects page))
+            *checked-shape-ids* (volatile! #{})]
     (check-shape shape-id file page libraries)
     (deref *errors*)))
 
