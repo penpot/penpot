@@ -25,14 +25,18 @@
 .modal-content {
   @include custom-scrollbar;
 
+  flex: 1 1 auto;
+  min-block-size: 0;
   padding: var(--sp-l);
   overflow-block: auto;
   color: var(--color-foreground-primary);
 }
 
+// A flex column puts the gap only between the parts the modal has: a
+// modal with no header or footer gets no empty space at the bottom.
 .modal-body {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   gap: var(--sp-xxxl);
   min-block-size: 0;
   padding: var(--sp-xxxl);

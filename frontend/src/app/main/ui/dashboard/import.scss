@@ -9,33 +9,14 @@
 @use "ds/spacing.scss" as *;
 @use "ds/_sizes.scss" as *;
 @use "ds/_utils.scss" as *;
-@use "ds/z-index.scss" as *;
 
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  inset-inline-start: 0;
-  inset-block-start: 0;
-  block-size: 100%;
-  inline-size: 100%;
-  z-index: var(--z-index-set);
-  background-color: var(--overlay-color);
-}
-
-.modal-container {
-  position: relative;
+// Steps and files stage inside the DS content: the steps, the phase
+// header and the notices stay in place, only the files scroll.
+.import-content {
   display: flex;
   flex-direction: column;
   gap: var(--sp-xxxl);
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  border: $b-2 solid var(--color-background-quaternary);
-  min-block-size: $sz-192;
-  inline-size: px2rem(720);
-  max-block-size: px2rem(800);
+  min-block-size: 0;
 }
 
 // The header and the notices of the import stay in place; only
@@ -63,12 +44,6 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-l);
   min-block-size: px2rem(40);
-}
-
-.modal-title {
-  color: var(--color-foreground-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 // ################################
@@ -165,27 +140,6 @@
 .phase-message {
   color: var(--color-foreground-secondary);
   margin: 0;
-}
-
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: px2rem(6);
-}
-
-.action-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-l);
-}
-
-// Groups the trailing buttons (e.g. skip/accept) and pins them to the end,
-// leaving any leading button (e.g. previous/back) at the start - regardless
-// of whether that leading button is rendered.
-.action-buttons-end {
-  display: flex;
-  gap: var(--sp-l);
-  margin-inline-start: auto;
 }
 
 .file-entry {

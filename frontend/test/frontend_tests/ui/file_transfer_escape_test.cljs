@@ -30,10 +30,14 @@
    [potok.v2.core :as ptk]))
 
 (defn- press-escape
+  "Press Escape where the user does: inside the DS dialog, which handles
+  it. Before the dialog renders, the key goes to the document."
   [window]
-  (.dispatchEvent (.-document window)
-                  (new (.-KeyboardEvent window) "keydown"
-                       #js {:key "Escape" :bubbles true :cancelable true})))
+  (let [document (.-document window)
+        target   (or (.querySelector document "[role='dialog']") document)]
+    (.dispatchEvent target
+                    (new (.-KeyboardEvent window) "keydown"
+                         #js {:key "Escape" :bubbles true :cancelable true}))))
 
 (defn- get-button
   [container label]
@@ -879,12 +883,12 @@
 (t/deftest ^:async repeated-continue-before-render-starts-only-one-import
   (await
    (with-import-dialog
-     (^:async fn [{:keys [options starts cancelled document window]}]
+     (^:async fn [{:keys [options starts cancelled window]}]
        (let [job-id (random-uuid)]
          (t/is (= 1 @starts))
          ((:on-job @options) job-id)
          ((:on-package @options) :settled)
-         (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+         (press-escape window)
          (await (async/settle))
          (t/is (= [job-id] @cancelled))))
      2)))
@@ -925,21 +929,21 @@
 (t/deftest ^:async ambiguous-creation-blocks-dismissal-until-the-warning-renders
   (await
    (with-import-dialog
-     (^:async fn [{:keys [container document window options hidden cancelled]}]
+     (^:async fn [{:keys [container window options hidden cancelled]}]
        ((:on-package @options) :pending)
        ((:on-package @options) :ambiguous)
-       (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+       (press-escape window)
        (t/is (empty? @hidden))
        (await (async/wait-for #(str/includes? (.-textContent container)
                                               (i18n/tr "jobs.creation-ambiguous-warning"))
                               "ambiguous warning"))
        (t/is (not (.-disabled ^js (get-button container (i18n/tr "labels.cancel")))))
-       (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+       (press-escape window)
        (t/is (seq @hidden))
        (let [job-id (random-uuid)]
          ((:on-job @options) job-id)
          ((:on-package @options) :settled)
-         (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+         (press-escape window)
          (t/is (empty? @cancelled)))
        (await (async/settle))
        (t/is (seq @hidden))))))
