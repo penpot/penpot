@@ -45,7 +45,8 @@
     [:> dialog* {:size "large"}
      [:> modal-content* {:class (stl/css :modal-content)}
       [:div {:class (stl/css :modal-start)}
-       [:> raw-svg* {:id svg-id}]]
+       [:> raw-svg* {:id svg-id
+                     :class (stl/css :modal-start-logo)}]]
 
       [:div {:class (stl/css :modal-end)}
        [:div {:class (stl/css :modal-title)}
