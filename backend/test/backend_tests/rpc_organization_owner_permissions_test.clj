@@ -283,3 +283,72 @@
       (t/is (nil? (perms/resolve-team-id th/*system* {:file-id (:id file)})))
       (t/is (nil? (perms/resolve-team-id th/*system* {:project-id (:id project)})))
       (t/is (nil? (perms/resolve-team-id th/*system* {:team-id (:id team)}))))))
+
+(t/deftest get-team-id-for-resource-resolves-live-and-deleted-rows
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id owner)})
+        project (th/create-project* 1 {:profile-id (:id owner)
+                                       :team-id (:id team)})
+        file    (th/create-file* 1 {:profile-id (:id owner)
+                                    :project-id (:id project)})]
+    (t/testing "live rows resolve in every branch"
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:team (:id team)])))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:project (:id project)])))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:file (:id file)]))))
+
+    (t/testing "a soft-deleted file resolves only when deleted rows are included"
+      (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id file)})
+      (t/is (nil? (perms/get-team-id-for-resource th/*system* [:file (:id file)])))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:file (:id file)]
+                                                          :include-deleted? true)))
+      (db/update! th/*system* :file {:deleted-at nil} {:id (:id file)}))
+
+    (t/testing "a soft-deleted project resolves only when deleted rows are included"
+      (db/update! th/*system* :project {:deleted-at (ct/now)} {:id (:id project)})
+      (t/is (nil? (perms/get-team-id-for-resource th/*system* [:project (:id project)])))
+      (t/is (nil? (perms/get-team-id-for-resource th/*system* [:file (:id file)])))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:project (:id project)]
+                                                          :include-deleted? true)))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:file (:id file)]
+                                                          :include-deleted? true)))
+      (db/update! th/*system* :project {:deleted-at nil} {:id (:id project)}))
+
+    (t/testing "a soft-deleted team resolves only when deleted rows are included"
+      (db/update! th/*system* :team {:deleted-at (ct/now)} {:id (:id team)})
+      (t/is (nil? (perms/get-team-id-for-resource th/*system* [:team (:id team)])))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:team (:id team)]
+                                                          :include-deleted? true)))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:project (:id project)]
+                                                          :include-deleted? true)))
+      (t/is (= (:id team) (perms/get-team-id-for-resource th/*system* [:file (:id file)]
+                                                          :include-deleted? true))))))
+
+(t/deftest get-team-ids-for-files-filters-deleted-rows-and-supports-include-deleted
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id owner)})
+        project (th/create-project* 1 {:profile-id (:id owner)
+                                       :team-id (:id team)})
+        file-1  (th/create-file* 1 {:profile-id (:id owner)
+                                    :project-id (:id project)})
+        file-2  (th/create-file* 2 {:profile-id (:id owner)
+                                    :project-id (:id project)})]
+    (t/is (= {(:id file-1) (:id team)
+              (:id file-2) (:id team)}
+             (perms/get-team-ids-for-files th/*system* [(:id file-1) (:id file-2)])))
+
+    (t/testing "a soft-deleted file is omitted unless deleted rows are included"
+      (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id file-2)})
+      (t/is (= {(:id file-1) (:id team)}
+               (perms/get-team-ids-for-files th/*system* [(:id file-1) (:id file-2)])))
+      (t/is (= {(:id file-1) (:id team)
+                (:id file-2) (:id team)}
+               (perms/get-team-ids-for-files th/*system* [(:id file-1) (:id file-2)]
+                                             :include-deleted? true))))
+
+    (t/testing "a soft-deleted project is omitted unless deleted rows are included"
+      (db/update! th/*system* :project {:deleted-at (ct/now)} {:id (:id project)})
+      (t/is (= {} (perms/get-team-ids-for-files th/*system* [(:id file-1) (:id file-2)])))
+      (t/is (= {(:id file-1) (:id team)
+                (:id file-2) (:id team)}
+               (perms/get-team-ids-for-files th/*system* [(:id file-1) (:id file-2)]
+                                             :include-deleted? true))))))

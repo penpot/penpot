@@ -35,6 +35,7 @@
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.msgbus :as mbus]
+   [app.nitrate :as-alias nitrate]
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.projects :as projects]
@@ -44,6 +45,7 @@
    [app.rpc.helpers :as rph]
    [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.util.events :as events]
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
@@ -89,9 +91,6 @@
 (def has-read-permissions?
   (perms/make-read-predicate-fn perms/get-file-read-permissions))
 
-(def has-comment-permissions?
-  (perms/make-comment-predicate-fn perms/get-file-read-permissions))
-
 (def has-delete-permissions?
   (perms/make-deletion-predicate-fn bfc/get-file-permissions))
 
@@ -109,18 +108,19 @@
 ;; - For :share-link type: they must have explicit comment permissions (who-comment=all)
 ;;   This prevents share-link holders with who-comment=team from bypassing the restriction
 
+(defn get-comment-permissions
+  "Returns the permissions of `profile-id` on `file-id`, through its
+  membership or the share link `share-id`, when they allow it to comment;
+  nil otherwise."
+  [cfg profile-id file-id share-id]
+  (perms/get-comment-permissions cfg profile-id file-id share-id))
+
 (defn check-comment-permissions!
   [cfg profile-id file-id share-id]
-  (let [perms    (perms/get-file-read-permissions cfg profile-id file-id share-id)
-        allowed? (if (= :share-link (:type perms))
-                   (has-comment-permissions? perms)
-                   (or (has-read-permissions? perms)
-                       (has-comment-permissions? perms)))]
-    (when-not allowed?
+  (or (get-comment-permissions cfg profile-id file-id share-id)
       (ex/raise :type :not-found
                 :code :object-not-found
-                :hint "not found"))
-    perms))
+                :hint "not found")))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; QUERY COMMANDS
@@ -156,7 +156,8 @@
   schema:get-file
   [:map {:title "get-file"}
    [:features {:optional true} ::cfeat/features]
-   [:id ::sm/uuid]])
+   [:id ::sm/uuid]
+   [:project-id {:optional true} ::sm/uuid]])
 
 (defn get-minimal-file
   [cfg id & {:as opts}]
@@ -289,14 +290,17 @@
                 :hint "object not found"))))
 
 (sv/defmethod ::get-file-fragment
-  "Retrieve a file fragment by its ID. Only authenticated users."
+  "Retrieve an authorized file fragment. A share link may grant anonymous
+  access to fragments used by its permitted pages."
   {::doc/added "1.17"
    ::rpc/auth false
+   ::nitrate/sso-optional-auth true
+   ::rpc/prepare prepare/prepare-file-read
    ::sm/params schema:get-file-fragment
    ::sm/result schema:file-fragment}
-  [cfg {:keys [::rpc/profile-id file-id fragment-id share-id]}]
+  [cfg {:keys [file-id fragment-id] :as params}]
   (db/run! cfg (fn [cfg]
-                 (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)]
+                 (let [perms (:permissions (prepare/get-context params))]
                    (check-read-permissions! perms)
                    (when (= :share-link (:type perms))
                      (check-fragment-scope cfg file-id fragment-id (:pages perms)))
@@ -443,7 +447,8 @@
               :code :params-validation
               :hint "page-id is required when object-id is provided"))
 
-  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)
+  (let [perms (or (:permissions (prepare/get-context params))
+                  (perms/get-file-read-permissions cfg profile-id file-id share-id))
         file  (bfc/get-file cfg file-id :read-only? true)
 
         resolved-page-id (or page-id (-> file :data :pages first))
@@ -486,6 +491,10 @@
    [:object-id {:optional true} [:or ::sm/uuid [::sm/set ::sm/uuid]]]
    [:features {:optional true} ::cfeat/features]])
 
+(defn- prepare-get-page
+  [cfg {:keys [page-id] :as params}]
+  (prepare/prepare-file-read cfg params page-id))
+
 (sv/defmethod ::get-page
   "Retrieves the page data from file and returns it. If no page-id is
   specified, the first page will be returned. If object-id is
@@ -498,11 +507,11 @@
   Mainly used for rendering purposes on the exporter. It does not
   accepts client features."
   {::doc/added "1.17"
-   ::sm/params schema:get-page}
-  [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
+   ::sm/params schema:get-page
+   ::rpc/prepare prepare-get-page}
+  [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg
               (fn [cfg]
-                (check-read-permissions! cfg profile-id file-id share-id)
                 (get-page cfg (assoc params :profile-id profile-id)))))
 
 ;; --- COMMAND QUERY: get-team-shared-files
@@ -786,6 +795,7 @@
    to a single `namespace`. Lets external tooling read metadata such as
    issue or commit references without downloading the whole file."
   {::doc/added "2.20"
+   ::rpc/id-type :file
    ::sm/params schema:get-file-plugin-data
    ::sm/result ctpg/schema:plugin-data
    ::db/transaction true}

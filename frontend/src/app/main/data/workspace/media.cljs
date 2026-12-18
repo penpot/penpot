@@ -451,38 +451,6 @@
                       :on-svg #(st/emit! (process-svg-component %)))]
     (process-media-objects params)))
 
-(def ^:private
-  schema:clone-media-object
-  [:map {:title "clone-media-object"}
-   [:file-id ::sm/uuid]
-   [:object-id ::sm/uuid]])
-
-(defn clone-media-object
-  [{:keys [file-id object-id] :as params}]
-  (dm/assert!
-   (sm/check schema:clone-media-object params))
-
-  (ptk/reify ::clone-media-objects
-    ptk/WatchEvent
-    (watch [_ _ _]
-      (let [{:keys [on-success on-error]
-             :or {on-success identity
-                  on-error identity}} (meta params)
-            params {:is-local true
-                    :file-id file-id
-                    :id object-id}]
-
-        (rx/concat
-         (rx/of (ntf/show {:content (tr "media.loading")
-                           :type :toast
-                           :level :info
-                           :timeout nil
-                           :tag :media-loading}))
-         (->> (rp/cmd! :clone-file-media-object params)
-              (rx/tap on-success)
-              (rx/catch on-error)
-              (rx/finalize #(st/emit! (ntf/hide :tag :media-loading)))))))))
-
 (defn create-svg-shape
   [id name svg-string position]
   (ptk/reify ::create-svg-shape

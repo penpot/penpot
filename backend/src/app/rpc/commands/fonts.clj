@@ -26,11 +26,11 @@
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.media :refer [assemble-chunks]]
-   [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
    [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.rpc.quotes :as quotes]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -61,34 +61,88 @@
     [:share-id {:optional true} ::sm/uuid]]
    [::sm/contains-any #{:team-id :file-id :project-id}]])
 
+(defn- get-font-read-authorization
+  [cfg profile-id resource]
+  (try
+    (perms/authorize cfg profile-id {:resource resource :access :read :include-deleted? true})
+    (catch clojure.lang.ExceptionInfo cause
+      (if (= :not-found (:type (ex-data cause)))
+        nil
+        (throw cause)))))
+
+(defn- prepare-font-resource
+  [cfg profile-id type id params]
+  (let [resource [type id]
+        accepted (atom nil)
+        access   (fn [cfg]
+                   (let [snapshot (prepare/get-resource-read-snapshot cfg profile-id resource nil)]
+                     (when snapshot
+                       (reset! accepted snapshot))
+                     snapshot))
+        snapshot (access cfg)
+        team-id  (:team-id snapshot)
+        auth     (:authorization snapshot)]
+    {:params (assoc params :team-id nil :project-id nil :file-id nil)
+     :context {:resource resource :team-id team-id :authorization auth :accepted accepted}
+     :sso-refs (if snapshot [{:type type :id id :team-id team-id}] [])
+     :sso-skipped (if (nil? snapshot)
+                    [{:ref resource :access access}]
+                    [])}))
+
+(defn- prepare-font-variants
+  [cfg {:keys [::rpc/profile-id team-id project-id file-id] :as params}]
+  (cond
+    (uuid? team-id)
+    (prepare-font-resource cfg profile-id :team team-id params)
+
+    (uuid? project-id)
+    (prepare-font-resource cfg profile-id :project project-id params)
+
+    (uuid? file-id)
+    (let [result (prepare/prepare-file-read cfg (assoc params :team-id nil :project-id nil))]
+      (assoc-in result [:context :team-id] (get-in result [:sso-refs 0 :team-id])))))
+
 (sv/defmethod ::get-font-variants
   {::doc/added "1.18"
-   ::sm/params schema:get-font-variants}
-  [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id file-id project-id share-id] :as params}]
-  (dm/with-open [conn (db/open pool)]
-    (cond
-      (uuid? team-id)
-      (do
-        (teams/check-read-permissions! cfg profile-id team-id)
-        (db/query conn :team-font-variant
-                  {:team-id team-id
-                   :deleted-at nil}))
+   ::sm/params schema:get-font-variants
+   ::rpc/prepare prepare-font-variants}
+  [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
+  (let [{:keys [resource authorization accepted] prepared-team-id :team-id} (prepare/get-context params)
+        snapshot (when accepted @accepted)
+        authorization (or (:authorization snapshot) authorization)
+        prepared-team-id (or (:team-id snapshot) prepared-team-id)
+        [type id] resource]
+    (dm/with-open [conn (db/open pool)]
+      (cond
+        (= type :team)
+        (let [_ (when-not authorization
+                  (teams/check-read-permissions! cfg profile-id id))]
+          (db/query conn :team-font-variant
+                    {:team-id id
+                     :deleted-at nil}))
 
-      (uuid? project-id)
-      (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})]
-        (projects/check-read-permissions! cfg profile-id project-id)
-        (db/query conn :team-font-variant
-                  {:team-id (:team-id project)
-                   :deleted-at nil}))
+        (= type :project)
+        (let [project (db/get-by-id conn :project id {:columns [:id :team-id]})
+              auth    (or authorization (get-font-read-authorization cfg profile-id resource))
+              team-id (:team-id auth)]
+          (when-not (and auth
+                         (= team-id (:team-id project))
+                         (or (nil? prepared-team-id) (= prepared-team-id team-id)))
+            (ex/raise :type :not-found :code :object-not-found))
+          (db/query conn :team-font-variant
+                    {:team-id team-id
+                     :deleted-at nil}))
 
-      (uuid? file-id)
-      (let [file    (db/get-by-id conn :file file-id {:columns [:id :project-id]})
-            project (db/get-by-id conn :project (:project-id file) {:columns [:id :team-id]})
-            perms   (perms/get-file-read-permissions cfg profile-id file-id share-id)]
-        (files/check-read-permissions! perms)
-        (db/query conn :team-font-variant
-                  {:team-id (:team-id project)
-                   :deleted-at nil})))))
+        (uuid? file-id)
+        (let [file    (db/get-by-id conn :file file-id {:columns [:id :project-id]})
+              project (db/get-by-id conn :project (:project-id file) {:columns [:id :team-id]})
+              perms   (:permissions (prepare/get-context params))]
+          (files/check-read-permissions! perms)
+          (when-not (= prepared-team-id (:team-id project))
+            (ex/raise :type :not-found :code :object-not-found))
+          (db/query conn :team-font-variant
+                    {:team-id prepared-team-id
+                     :deleted-at nil}))))))
 
 
 (declare create-font-variant)
@@ -371,68 +425,124 @@
   [:map {:title "download-font"}
    [:id ::sm/uuid]])
 
+(defn- prepare-download-font
+  "Preparation of download-font: resolves the variant and its team, checks
+  team read access once, and keeps the variant in the prepared context."
+  [cfg {:keys [::rpc/profile-id id] :as params}]
+  (let [variant (db/get cfg :team-font-variant {:id id})
+        team-id (:team-id variant)]
+    (perms/authorize cfg profile-id {:resource [:team team-id]
+                                     :access   :read})
+    {:params   params
+     :context  {:variant variant
+                :team-id team-id}
+     :sso-refs [{:type :team :id team-id :team-id team-id}]}))
+
 (sv/defmethod ::download-font
   "Download the font file. Returns a http redirect to the asset resource uri."
   {::doc/added "2.15"
-   ::sm/params schema:download-font}
-  [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id id]}]
-  (let [variant (db/get pool :team-font-variant {:id id})]
-    (teams/check-read-permissions! cfg profile-id (:team-id variant))
+   ::sm/params schema:download-font
+   ::rpc/prepare prepare-download-font}
+  [{:keys [::sto/storage] :as cfg} params]
+  (let [variant  (:variant (prepare/get-context params))
+        ;; Try to get the best available font format (prefer TTF for broader compatibility).
+        media-id (or (:ttf-file-id variant)
+                     (:otf-file-id variant)
+                     (:woff2-file-id variant)
+                     (:woff1-file-id variant))
+        sobj     (sto/get-object storage media-id)
+        mtype    (-> sobj meta :content-type)]
 
-    ;; Try to get the best available font format (prefer TTF for broader compatibility).
-    (let [media-id (or (:ttf-file-id variant)
-                       (:otf-file-id variant)
-                       (:woff2-file-id variant)
-                       (:woff1-file-id variant))
-          sobj     (sto/get-object storage media-id)
-          mtype    (-> sobj meta :content-type)]
-
-      {:id (:id sobj)
-       :uri (files/resolve-public-uri (:id sobj))
-       :name (make-variant-filename variant mtype)})))
+    {:id (:id sobj)
+     :uri (files/resolve-public-uri (:id sobj))
+     :name (make-variant-filename variant mtype)}))
 
 (def ^:private schema:download-font-family
   [:map {:title "download-font-family"}
-   [:font-id ::sm/uuid]])
+   [:font-id ::sm/uuid]
+   [:team-id {:optional true} ::sm/uuid]])
 
-(sv/defmethod ::download-font-family
-  "Download the entire font family as a zip file. Returns the zip
-  bytes on the body, without encoding it on transit or json."
-  {::doc/added "2.15"
-   ::sm/params schema:download-font-family}
-  [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id font-id]}]
-  (let [variants (db/query pool :team-font-variant
-                           {:font-id font-id
-                            :deleted-at nil})]
+(defn- get-font-family-variants
+  "Returns the active variants of the font family `font-id`, grouped by
+  the teams that `profile-id` may read, only `team-id` when given. A
+  family keeps its id when its team is duplicated, so more than one team
+  may have it."
+  [cfg profile-id font-id team-id]
+  (->> (db/query cfg :team-font-variant
+                 (cond-> {:font-id font-id
+                          :deleted-at nil}
+                   (some? team-id)
+                   (assoc :team-id team-id)))
+       (group-by :team-id)
+       (into {} (filter (fn [[team-id _]]
+                          (teams/has-read-permissions? cfg profile-id team-id))))))
 
-    (when-not (seq variants)
+(defn- get-font-family-team-variants
+  "Returns the active variants of the font family `font-id` of one team:
+  `team-id`, or the only team that `profile-id` may read when it is nil.
+  Raises :not-found when the profile may read none, and
+  :font-family-in-several-teams when it may read more than one."
+  [cfg profile-id font-id team-id]
+  (let [families (get-font-family-variants cfg profile-id font-id team-id)]
+    (when (empty? families)
       (ex/raise :type :not-found
                 :code :object-not-found))
 
-    (teams/check-read-permissions! cfg profile-id (:team-id (first variants)))
+    (when (< 1 (count families))
+      (ex/raise :type :validation
+                :code :font-family-in-several-teams
+                :hint "the font family belongs to more than one team, a team-id is required"))
 
-    (let [tempfile (tmp/tempfile :suffix ".zip")
-          ffamily  (-> variants first :font-family)]
+    (val (first families))))
 
-      (with-open [^OutputStream output (io/output-stream tempfile)
-                  ^OutputStream output (ZipOutputStream. output)]
-        (doseq [v variants]
-          (let [media-id (or (:ttf-file-id v)
-                             (:otf-file-id v)
-                             (:woff2-file-id v)
-                             (:woff1-file-id v))
-                sobj     (sto/get-object storage media-id)
-                mtype    (-> sobj meta :content-type)
-                name     (make-variant-filename v mtype)]
+(defn- prepare-download-font-family
+  "Preparation of download-font-family: chooses or validates the team,
+  checks read access, and keeps the family variants for the handler."
+  [cfg {:keys [::rpc/profile-id font-id team-id] :as params}]
+  (let [variants (get-font-family-team-variants cfg profile-id font-id team-id)
+        team-id  (:team-id (first variants))]
+    {:params   (assoc params :team-id team-id)
+     :context  {:variants variants
+                :team-id team-id}
+     :sso-refs [{:type :team :id team-id :team-id team-id}]}))
 
-            (with-open [input (sto/get-object-data storage sobj)]
-              (.putNextEntry ^ZipOutputStream output (ZipEntry. ^String name))
-              (io/copy input output :size (:size sobj))
-              (.closeEntry ^ZipOutputStream output)))))
+(sv/defmethod ::download-font-family
+  "Download the entire font family as a zip file. Returns the zip
+  bytes on the body, without encoding it on transit or json.
 
-      (let [{:keys [id] :as sobj} (make-temporal-storage-object cfg profile-id
-                                                                {:mtype "application/zip"
-                                                                 :path tempfile})]
-        {:id id
-         :uri (files/resolve-public-uri id)
-         :name (str ffamily ".zip")}))))
+  The zip holds the variants of one team: `team-id`, or the only team
+  that the profile may read when the request omits it."
+  {::doc/added "2.15"
+   ::doc/changes [["2.21" "Add optional :team-id param"]]
+   ::sm/params schema:download-font-family
+   ;; Preparation resolves the team the way the handler used to, so a
+   ;; request the handler would refuse fails with its error before any
+   ;; SSO lookup. The handler zips the variants and team it prepared.
+   ::rpc/prepare prepare-download-font-family}
+  [{:keys [::sto/storage] :as cfg} {:keys [::rpc/profile-id] :as params}]
+  (let [variants (:variants (prepare/get-context params))
+        tempfile (tmp/tempfile :suffix ".zip")
+        ffamily  (-> variants first :font-family)]
+
+    (with-open [^OutputStream output (io/output-stream tempfile)
+                ^OutputStream output (ZipOutputStream. output)]
+      (doseq [v variants]
+        (let [media-id (or (:ttf-file-id v)
+                           (:otf-file-id v)
+                           (:woff2-file-id v)
+                           (:woff1-file-id v))
+              sobj     (sto/get-object storage media-id)
+              mtype    (-> sobj meta :content-type)
+              name     (make-variant-filename v mtype)]
+
+          (with-open [input (sto/get-object-data storage sobj)]
+            (.putNextEntry ^ZipOutputStream output (ZipEntry. ^String name))
+            (io/copy input output :size (:size sobj))
+            (.closeEntry ^ZipOutputStream output)))))
+
+    (let [{:keys [id] :as sobj} (make-temporal-storage-object cfg profile-id
+                                                              {:mtype "application/zip"
+                                                               :path tempfile})]
+      {:id id
+       :uri (files/resolve-public-uri id)
+       :name (str ffamily ".zip")})))

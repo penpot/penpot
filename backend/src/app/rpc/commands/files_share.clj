@@ -17,6 +17,7 @@
    [app.rpc.commands.files :as files]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.permissions :as perms]
    [app.util.services :as sv]))
 
 ;; --- MUTATION: Create Share Link
@@ -66,10 +67,27 @@
   [:map {:title "delete-share-link"}
    [:id ::sm/uuid]])
 
+(defn- prepare-delete-share-link
+  "Preparation of delete-share-link: resolves the file of the share link,
+  checks edit access to it and returns the file reference. An unknown
+  link has no reference, so the handler reports it."
+  [cfg {:keys [::rpc/profile-id id] :as params}]
+  (if-let [{:keys [file-id]} (db/get* cfg :share-link {:id id})]
+    (let [{:keys [team-id]} (perms/authorize cfg profile-id
+                                             {:resource [:file file-id]
+                                              :access   :edit})]
+      {:params   params
+       :context  nil
+       :sso-refs [{:type :file :id file-id :team-id team-id}]})
+    {:params   params
+     :context  nil
+     :sso-refs []}))
+
 (sv/defmethod ::delete-share-link
   {::doc/added "1.18"
    ::doc/module ::files
    ::sm/params schema:delete-share-link
+   ::rpc/prepare prepare-delete-share-link
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (let [slink (db/get-by-id conn :share-link id)]

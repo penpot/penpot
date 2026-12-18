@@ -25,7 +25,13 @@
    [app.util.cache :as cache]
    [clojure.core :as c]
    [clojure.string :as str]
-   [integrant.core :as ig]))
+   [integrant.core :as ig])
+  (:import
+   java.lang.Thread$Builder
+   java.util.concurrent.ExecutionException
+   java.util.concurrent.FutureTask
+   java.util.concurrent.TimeoutException
+   java.util.concurrent.TimeUnit))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; HELPERS
@@ -43,24 +49,86 @@
   [& segments]
   (apply cf/get-public-uri segments))
 
+(defn- now-nanos
+  "The monotonic clock that measures the time budget of Nitrate calls."
+  []
+  (System/nanoTime))
+
+(defn with-request-budget
+  "Returns `cfg` with one time budget for every Nitrate call made with it:
+  the calls, their retries and the wait for each response share the
+  default request timeout of the HTTP client, measured on a monotonic
+  clock. A call that finds the budget spent fails as :nitrate-unavailable."
+  [cfg]
+  (assoc cfg ::deadline (+ (now-nanos)
+                           (* http/default-request-timeout 1000000))))
+
+(defn- get-remaining-ms
+  "The milliseconds left until `deadline`, a value of `now-nanos`."
+  [deadline]
+  (quot (- deadline (now-nanos)) 1000000))
+
+(defn- run-within
+  "Runs `f` on a virtual thread and returns its result, waiting at most
+  `ms` milliseconds. When the time runs out, the thread is interrupted,
+  which cancels the HTTP exchange in flight, and the call fails as
+  :nitrate-unavailable. When the caller is interrupted while it waits, as
+  an outer `run-within` does when its own time runs out, the thread of `f`
+  is interrupted too, and the interrupt is kept for the caller."
+  [f ms]
+  ;; px/invoke cancels a CompletableFuture, which does not interrupt its task.
+  (let [task (FutureTask. ^Callable f)]
+    (.start ^Thread$Builder (Thread/ofVirtual) ^Runnable task)
+    (try
+      (.get task (long ms) TimeUnit/MILLISECONDS)
+      (catch TimeoutException _
+        (.cancel task true)
+        (ex/raise :type :nitrate-unavailable
+                  :hint "nitrate did not answer within the time budget"))
+      (catch InterruptedException cause
+        (.cancel task true)
+        (.interrupt (Thread/currentThread))
+        (throw cause))
+      (catch ExecutionException cause
+        (throw (or (ex-cause cause) cause))))))
+
 (defn- request-builder
-  [cfg method uri shared-key profile-id request-params]
-  (fn []
-    (http/req cfg
-              (cond-> {:method method
-                       :headers {"content-type" "application/json"
-                                 "accept" "application/json"
-                                 "x-shared-key" shared-key
-                                 "x-profile-id" (str profile-id)}
-                       :uri uri
-                       :version :http1.1}
-                (= method :post) (assoc :body (json/encode request-params :key-fn json/write-camel-key)))
-              {:skip-ssrf-check? true})))
+  "Builds the function that sends one request to Nitrate. With a
+  `deadline`, each attempt waits for the whole response at most the time
+  left until it."
+  [cfg method uri shared-key profile-id request-params deadline]
+  (let [request      (cond-> {:method method
+                              :headers {"content-type" "application/json"
+                                        "accept" "application/json"
+                                        "x-shared-key" shared-key
+                                        "x-profile-id" (str profile-id)}
+                              :uri uri
+                              :version :http1.1}
+                       (= method :post) (assoc :body (json/encode request-params :key-fn json/write-camel-key)))
+        send-request (fn [request]
+                       (http/req cfg request {:skip-ssrf-check? true}))]
+    (if (some? deadline)
+      (fn []
+        (let [ms (max 1 (get-remaining-ms deadline))]
+          (run-within #(send-request (assoc request :timeout ms)) ms)))
+      (fn []
+        (send-request request)))))
+
+(defn- check-budget
+  "Fails as :nitrate-unavailable when no time is left until `deadline`."
+  [deadline uri]
+  (when (and (some? deadline)
+             (not (pos? (get-remaining-ms deadline))))
+    (l/wrn :hint "nitrate request ran out of its time budget" :uri uri)
+    (ex/raise :type :nitrate-unavailable
+              :hint (str "nitrate did not answer within the time budget at " uri))))
 
 (defn- with-retries
-  [handler max-retries]
+  [handler max-retries deadline uri]
   (fn []
     (loop [attempt 1]
+      ;; A retry only starts while the budget of the request lasts
+      (check-budget deadline uri)
       (let [result (try
                      (handler)
                      (catch Exception e
@@ -74,8 +142,17 @@
           (recur (inc attempt))
           result)))))
 
+(defn- absent-response?
+  "True when the body of `response` is the JSON error `absent-error`, the
+  one a Nitrate endpoint answers when what it looks up does not exist."
+  [response absent-error]
+  (try
+    (= absent-error
+       (-> response :body (json/decode :key-fn json/read-kebab-key) :error))
+    (catch Throwable _
+      false)))
 
-(defn- with-validate [handler uri schema & {:keys [throw-on-error?]}]
+(defn- with-validate [handler uri schema & {:keys [throw-on-error? absent-error expected-status]}]
   (fn []
     (let [response (handler)
           status (:status response)]
@@ -99,6 +176,18 @@
           (ex/raise :type :nitrate-unavailable
                     :status status
                     :hint (str "nitrate is unavailable, HTTP " status " at " uri)))
+
+        ;; The 404 that the endpoint answers when what it looks up does not
+        ;; exist: a confirmed absence, unlike a 404 of any other origin
+        (and (= status 404)
+             (some? absent-error)
+             (absent-response? response absent-error))
+        ::absent
+
+        (and expected-status (not= status expected-status))
+        (ex/raise :type :nitrate-unavailable
+                  :status status
+                  :hint (str "unexpected nitrate response at " uri))
 
         (>= status 400)
         ;; For client error status codes (4xx), fail immediately without validation
@@ -142,11 +231,14 @@
               nil)))))))
 
 (defn- request-to-nitrate
-  [cfg method uri schema {:keys [::rpc/profile-id request-params throw-on-error?] :as params}]
+  [cfg method uri schema {:keys [::rpc/profile-id ::deadline request-params throw-on-error? absent-error expected-status] :as params}]
   (let [shared-key     (-> cfg ::setup/shared-keys :admin-console)
-        full-http-call (-> (request-builder cfg method uri shared-key profile-id request-params)
-                           (with-retries 3)
-                           (with-validate uri schema :throw-on-error? throw-on-error?))]
+        full-http-call (-> (request-builder cfg method uri shared-key profile-id request-params deadline)
+                           (with-retries 3 deadline uri)
+                           (with-validate uri schema
+                             :throw-on-error? throw-on-error?
+                             :absent-error absent-error
+                             :expected-status expected-status))]
     (full-http-call)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -154,15 +246,19 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn call
+  "Calls the Nitrate client `method` with `params`. A `cfg` built with
+  `with-request-budget` passes its time budget on to the call."
   [cfg method params]
   (when (contains? cf/flags :admin-console)
     (let [uri (cf/get :admin-console-uri)]
       (if (nil? uri)
         (ex/raise :type :nitrate-not-configured
                   :hint "admin console is not configured; refer to the documentation to complete the setup")
-        (let [client (get cfg ::client)
-              method (get client method)]
-          (method params))))))
+        (let [client   (get cfg ::client)
+              method   (get client method)
+              deadline (get cfg ::deadline)]
+          (method (cond-> params
+                    (some? deadline) (assoc ::deadline deadline))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -282,7 +378,10 @@
                        (str organization-id "/")
                        "members/"
                        profile-id)
-                      schema:profile-organization params))
+                      schema:profile-organization
+                      (cond-> params
+                        (::strict params) (assoc :expected-status 200
+                                                 :absent-error "Organization not found"))))
 
 (defn- get-organization-membership-by-team-api
   [cfg {:keys [profile-id team-id] :as params}]
@@ -301,7 +400,10 @@
                        "api/organizations/"
                        (str organization-id "/")
                        "summary")
-                      schema:organization-summary params))
+                      schema:organization-summary
+                      (cond-> params
+                        (::strict params) (assoc :expected-status 200
+                                                 :absent-error "Organization not found"))))
 
 (defn- get-owned-organizations-api
   [cfg {:keys [profile-id] :as params}]
@@ -478,23 +580,72 @@
                        [:org-role {:optional true} [:maybe :string]]]
                       params))
 
+(defn- fetch-organization-sso
+  "Reads the organization-SSO config at `uri`. Without ::strict in
+  `params`, a failed read answers nil. With it, as the RPC gate reads a
+  policy, the answer is the config only when it is valid and says whether
+  SSO is :active, and nil only when the endpoint confirms that there is
+  none: a 404 whose JSON error is `absent-error`. Any other answer is
+  inconclusive and fails as :nitrate-unavailable."
+  [cfg uri absent-error {:keys [::strict] :as params}]
+  (if-not strict
+    (request-to-nitrate cfg :get uri schema:nitrate-sso params)
+    (let [sso (try
+                (request-to-nitrate cfg :get uri schema:nitrate-sso
+                                    (assoc params
+                                           :throw-on-error? true
+                                           :absent-error absent-error))
+                (catch Exception cause
+                  (let [{:keys [type status]} (ex-data cause)]
+                    (cond
+                      (= :nitrate-http-error type)
+                      (ex/raise :type :nitrate-unavailable
+                                :status status
+                                :hint (str "nitrate did not return an organization SSO policy at " uri)
+                                :cause cause)
+
+                      ;; Only the parse of a body that is not JSON fails
+                      ;; without error data
+                      (nil? (ex-data cause))
+                      (ex/raise :type :nitrate-unavailable
+                                :hint (str "nitrate answered an organization SSO policy that is not JSON at " uri)
+                                :cause cause)
+
+                      :else
+                      (throw cause)))))]
+      (cond
+        (= ::absent sso)
+        nil
+
+        (boolean? (:active sso))
+        sso
+
+        :else
+        (ex/raise :type :nitrate-unavailable
+                  :hint (str "nitrate did not return a valid organization SSO policy at " uri))))))
+
 (defn- get-organization-sso-api
-  "Fetches the SSO configuration for an organization from Nitrate."
+  "Fetches the SSO configuration for an organization from Nitrate. The
+  endpoint answers 404 with \"Organization not found\" when the
+  organization has no SSO configuration or does not exist."
   [cfg {:keys [organization-id] :as params}]
-  (request-to-nitrate cfg :get
-                      (generate-nitrate-uri
-                       "api/organizations/"
-                       (str organization-id "/")
-                       "sso")
-                      schema:nitrate-sso
-                      params))
+  (fetch-organization-sso cfg
+                          (generate-nitrate-uri
+                           "api/organizations/"
+                           (str organization-id "/")
+                           "sso")
+                          "Organization not found"
+                          params))
 
 (defn- get-organization-sso-by-team-api
+  "Fetches the SSO configuration of the organization of a team from
+  Nitrate. The endpoint answers 404 with \"Team not found\" when the team
+  belongs to no organization with an SSO configuration."
   [cfg {:keys [team-id] :as params}]
-  (request-to-nitrate cfg :get
-                      (generate-nitrate-uri "api/teams/" (str team-id "/") "sso")
-                      schema:nitrate-sso
-                      params))
+  (fetch-organization-sso cfg
+                          (generate-nitrate-uri "api/teams/" (str team-id "/") "sso")
+                          "Team not found"
+                          params))
 
 (defn- get-organization-sso-exceptions-api
   "Fetches the people on an organization's SSO exceptions list from Nitrate."
@@ -611,13 +762,24 @@
 (defn- get-team-organization-owner-id
   "Returns the organization owner-id for `team-id`, or nil. Cached
   briefly, including negative results (teams with no organization) so
-  repeated unauthorized probes don't each hit nitrate."
+  repeated unauthorized probes don't each hit nitrate.
+
+  A caller that loads a team waits for a load of the same team that
+  another caller has in flight. With the time budget of
+  `with-request-budget`, that wait ends with the budget, and the call
+  fails as :nitrate-unavailable, as its own lookup would."
   [cfg team-id]
-  (let [owner-id (cache/get team-organization-owner-cache team-id
-                            (fn [team-id]
-                              (let [team-with-organization (call cfg :get-team-organization {:team-id team-id})]
-                                (or (get-in team-with-organization [:organization :owner-id])
-                                    cache-miss))))]
+  (let [deadline (get cfg ::deadline)
+        get-id   (fn []
+                   (cache/get team-organization-owner-cache team-id
+                              (fn [team-id]
+                                (let [team-with-organization (call cfg :get-team-organization {:team-id team-id})]
+                                  (or (get-in team-with-organization [:organization :owner-id])
+                                      cache-miss)))))
+        owner-id (or (cache/get team-organization-owner-cache team-id)
+                     (if (some? deadline)
+                       (run-within (bound-fn* get-id) (max 1 (get-remaining-ms deadline)))
+                       (get-id)))]
     (when-not (= owner-id cache-miss)
       owner-id)))
 
@@ -635,6 +797,76 @@
               (some? profile-id))
      (= profile-id (get-team-organization-owner-id cfg team-id)))))
 
+(defn- get-organization-sso
+  "Fetches the organization-SSO config for the given organization, or for the
+  organization of the given team, as Nitrate reports it to `profile-id`.
+  With `strict`, the read of `fetch-organization-sso` that only answers
+  a valid config or a confirmed absence."
+  ([cfg organization-id team-id profile-id]
+   (get-organization-sso cfg organization-id team-id profile-id false))
+  ([cfg organization-id team-id profile-id strict]
+   (let [params (cond-> {::rpc/profile-id profile-id}
+                  strict (assoc ::strict true))]
+     (if organization-id
+       (call cfg :get-organization-sso (assoc params :organization-id organization-id))
+       (call cfg :get-organization-sso-by-team (assoc params :team-id team-id))))))
+
+(defn- sso->policy
+  "Keeps the facts of an organization-SSO config that decide whether a
+  request may go on, and none of the provider's credentials."
+  [sso]
+  {:organization-id (:organization-id sso)
+   :active          (boolean (:active sso))
+   :has-issuer      (not (str/blank? (:issuer sso)))
+   :exempt          (true? (:exempt sso))})
+
+(defn get-sso-policy
+  "Fetches the organization-SSO policy that applies to `profile-id` in the
+  given organization, or in the organization of the given team. It holds
+  :organization-id, whether SSO is :active, :has-issuer, whether the
+  config names an issuer, and whether the profile is :exempt as one of
+  the organization's SSO exceptions. It depends on the profile, not on how
+  it authenticated, so it can be decided again for each request with
+  `authorize-sso-policy`.
+
+  Only a valid config, or the absence of one that the endpoint confirms,
+  makes a policy; an absent one is inactive. Any other answer, a config
+  that does not say whether SSO is :active included, fails as
+  :nitrate-unavailable."
+  [cfg organization-id team-id profile-id]
+  (let [sso (get-organization-sso cfg organization-id team-id profile-id true)]
+    (when (and organization-id sso (not= organization-id (:organization-id sso)))
+      (ex/raise :type :nitrate-unavailable
+                :hint "organization SSO policy identifies a different organization"))
+    (sso->policy sso)))
+
+(defn- sso-session-granted?
+  "True when `session` holds an SSO grant for `organization-id` that has not
+  expired yet."
+  [session organization-id]
+  (let [exp (get-in session [:props :sso organization-id])]
+    (and (ct/inst? exp)
+         (ct/is-after? exp (ct/now)))))
+
+(defn authorize-sso-policy
+  "Decides whether a request may go on under an organization-SSO `policy`
+  (see `get-sso-policy`). `session` is the session that authenticated the
+  request, or nil when an access token did: only that session's unexpired
+  grant for the organization counts. Returns a map with :authorized, plus
+  :exception true when only the organization's SSO exceptions list
+  authorized the request."
+  [{:keys [organization-id active has-issuer exempt]} session]
+  (cond
+    (or (not active)
+        (and has-issuer (sso-session-granted? session organization-id)))
+    {:authorized true}
+
+    exempt
+    {:authorized true :exception true}
+
+    :else
+    {:authorized false}))
+
 (defn sso-session-authorized?
   "Fetches the organization-SSO config for the given organization or team and checks
   whether the HTTP request has a valid session entry for it. Returns a map
@@ -646,25 +878,10 @@
   report it as exempt when it is on the organization's SSO exceptions list. An
   exempt profile is authorized without an SSO session entry."
   [cfg organization-id team-id profile-id request]
-  (let [session     (session/get-session request)
-        sso         (if organization-id
-                      (call cfg :get-organization-sso {:organization-id organization-id
-                                                       ::rpc/profile-id profile-id})
-                      (call cfg :get-organization-sso-by-team {:team-id team-id
-                                                               ::rpc/profile-id profile-id}))
-        sso-session (when-not (str/blank? (:issuer sso))
-                      (let [exp (get-in session [:props :sso (:organization-id sso)])]
-                        (and (ct/inst? exp)
-                             (ct/is-after? exp (ct/now)))))]
-    (cond
-      (or (not (:active sso)) sso-session)
-      {:authorized true :sso sso}
-
-      (true? (:exempt sso))
-      {:authorized true :sso sso :exception true}
-
-      :else
-      {:authorized false :sso sso})))
+  (let [sso (get-organization-sso cfg organization-id team-id profile-id)]
+    (-> (sso->policy sso)
+        (authorize-sso-policy (session/get-session request))
+        (assoc :sso sso))))
 
 (defn add-nitrate-licence-to-profile
   "Enriches a profile map with subscription information from Nitrate.
@@ -863,7 +1080,8 @@
 
     (when-not (:is-member membership)
       (ex/raise :type :validation
-                :code :user-doesnt-belong-organization))))
+                :code :user-doesnt-belong-organization))
+    membership))
 
 (defn organization-access?
   "True when `profile-id` may act for `organization-id`: it is a member of
@@ -879,3 +1097,57 @@
       (= (:owner-id (call cfg :get-organization-summary {:organization-id organization-id
                                                          ::rpc/profile-id profile-id}))
          profile-id))))
+
+(defn- fetch-strict-organization-response
+  [cfg method params]
+  (try
+    (call cfg method (assoc params ::strict true))
+    (catch Exception cause
+      (if (or (nil? (ex-data cause))
+              (= :nitrate-http-error (:type (ex-data cause))))
+        (ex/raise :type :nitrate-unavailable
+                  :hint "invalid organization access response from nitrate"
+                  :cause cause)
+        (throw cause)))))
+
+(defn- get-strict-organization-membership
+  [cfg profile-id organization-id]
+  (let [membership (fetch-strict-organization-response
+                    cfg :get-organization-membership
+                    {:profile-id profile-id :organization-id organization-id})]
+    (cond
+      (= ::absent membership) ::absent
+      (or (not= organization-id (:organization-id membership))
+          (not (boolean? (:is-member membership))))
+      (ex/raise :type :nitrate-unavailable
+                :hint "invalid organization membership response from nitrate")
+      :else membership)))
+
+(defn assert-strict-membership
+  "Checks membership for RPC preparation and fails closed on inconclusive replies."
+  [cfg profile-id organization-id]
+  (let [membership (get-strict-organization-membership cfg profile-id organization-id)]
+    (when (= ::absent membership)
+      (ex/raise :type :validation :code :organization-does-not-exist))
+    (when-not (:is-member membership)
+      (ex/raise :type :validation :code :user-doesnt-belong-organization))
+    membership))
+
+(defn strict-organization-access?
+  "Checks organization access for RPC preparation, rejecting inconclusive replies."
+  [cfg profile-id organization-id]
+  (let [membership (get-strict-organization-membership cfg profile-id organization-id)]
+    (cond
+      (= ::absent membership) false
+      (:is-member membership) true
+      :else
+      (let [summary (fetch-strict-organization-response
+                     cfg :get-organization-summary
+                     {:organization-id organization-id ::rpc/profile-id profile-id})]
+        (cond
+          (= ::absent summary) false
+          (or (not= organization-id (:id summary))
+              (not (uuid? (:owner-id summary))))
+          (ex/raise :type :nitrate-unavailable
+                    :hint "invalid organization summary response from nitrate")
+          :else (= profile-id (:owner-id summary)))))))
