@@ -1833,7 +1833,12 @@
         (cfcp/fix-missing-swap-slots libraries)
         (cfcp/sync-component-id-with-ref-shape libraries))))
 
-(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets"
+;; The second version of this migration runs on the files that already
+;; applied "0023-repair-token-themes-with-inexistent-sets": a theme can
+;; reference a set that the library does not have when the theme is
+;; written with an outdated view of the library, and that reference makes
+;; the tokens status carry a nil set id (issue 13627).
+(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets-v2"
   [data _]
   (d/update-when data :tokens-lib ctob/fix-missing-sets-in-themes))
 
@@ -2600,7 +2605,7 @@
          "0019-fix-missing-swap-slots"
          "0020-sync-component-id-with-near-main"
          "0022-normalize-component-root-and-resync"
-         "0023-repair-token-themes-with-inexistent-sets"
+         "0023-repair-token-themes-with-inexistent-sets-v2"
          "0024b-fix-stroke-cap-placement"
          "0025-repair-empty-text-content"
          "0026-fix-svg-raw-shapes-uuids"
