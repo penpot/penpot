@@ -68,7 +68,7 @@ RUN set -ex; \
 FROM base AS setup-node
 
 ENV NODE_VERSION=v24.24.0 \
-    PNPM_VERSION=12.29.0 \
+    PNPM_VERSION=12.30.1 \
     PATH=/opt/node/bin:$PATH
 
 RUN set -eux; \
@@ -79,14 +79,14 @@ RUN set -eux; \
          BINARY_URL="https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-arm64.tar.gz"; \
          NODE_SHA256='b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8'; \
          PNPM_ARCH='arm64'; \
-         PNPM_SHA256='62da1af9a1f23233c9871b5501cfc5ba380d985f9e584018871314d7359780e2'; \
+         PNPM_SHA256='678a1e17b3c7e2c47222b6b0c64e461bac9aa5a392c093fe86842591a9c48322'; \
          ;; \
        amd64|x86_64) \
          OPENSSL_ARCH='linux-x86_64'; \
          BINARY_URL="https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.gz"; \
          NODE_SHA256='dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937'; \
          PNPM_ARCH='x64'; \
-         PNPM_SHA256='a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf'; \
+         PNPM_SHA256='49bb526fbc273538be733746d044ac016f20b12c74bf57dd35f5296c433ca2c2'; \
          ;; \
        *) \
          echo "Unsupported arch: ${ARCH}"; \
