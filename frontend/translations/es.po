@@ -7310,6 +7310,10 @@ msgstr[1] "%s gráficos"
 msgid "workspace.libraries.in-this-file"
 msgstr "BIBLIOTECAS EN ESTE ARCHIVO"
 
+#: src/app/main/data/workspace/libraries.cljs:2081
+msgid "workspace.libraries.invalid-library-ignored"
+msgstr "La biblioteca \"%s\" ha enviado una respuesta que Penpot no ha podido leer, así que sus recursos no están disponibles en este archivo. La biblioteca sigue conectada: recarga la página y, si vuelve a pasar, revisa los logs del servidor."
+
 #: src/app/main/ui/workspace/libraries.cljs:1161, src/app/main/ui/workspace/libraries.cljs:1165, src/app/main/ui/workspace/libraries.cljs:1183
 msgid "workspace.libraries.libraries"
 msgstr "BIBLIOTECAS"

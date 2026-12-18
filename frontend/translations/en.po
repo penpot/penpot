@@ -7238,6 +7238,10 @@ msgstr[1] "%s graphics"
 msgid "workspace.libraries.in-this-file"
 msgstr "LIBRARIES IN THIS FILE"
 
+#: src/app/main/data/workspace/libraries.cljs:2081
+msgid "workspace.libraries.invalid-library-ignored"
+msgstr "The library \"%s\" sent a reply Penpot could not read, so its assets are unavailable in this file. The library stays connected: try reloading the page, and check the server logs if it keeps happening."
+
 #: src/app/main/ui/workspace/libraries.cljs:1161, src/app/main/ui/workspace/libraries.cljs:1165, src/app/main/ui/workspace/libraries.cljs:1183
 msgid "workspace.libraries.libraries"
 msgstr "LIBRARIES"

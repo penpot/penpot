@@ -2045,11 +2045,28 @@
   [cause]
   (= :server-error (:type (ex-data cause))))
 
+(defn invalid-response-error?
+  "True when `cause` is the `get-file` response validator rejecting the
+  library reply. The library is not proven broken, only unreadable, so
+  it must not be disconnected."
+  [cause]
+  (= :invalid-get-file-response (:code (ex-data cause))))
+
+(defn- drop-library
+  [id]
+  (ptk/reify ::drop-library
+    ptk/UpdateEvent
+    (update [_ state]
+      (update state :files dissoc id))))
+
 (defn library-load-failed
   "Handles a library of `file-id` that fails to load, so a single
-  broken library does not break the whole file: a directly connected
-  library is disconnected and the user is told; an indirect one is only
-  dropped from the state."
+  library does not break the whole file. The cause decides: a reply the
+  client cannot read is dropped from the state and the user is told, but
+  the library stays linked, because an unreadable reply does not prove
+  it is broken; a backend failure disconnects a directly connected
+  library and tells the user, while an indirect one is only dropped.
+  Any other cause only drops the library, without disconnecting it."
   [file-id {:keys [id name is-indirect]} cause]
   (ptk/reify ::library-load-failed
     ptk/WatchEvent
@@ -2058,10 +2075,17 @@
                  :file-id (str file-id)
                  :library-id (str id)
                  :cause cause)
-      (if is-indirect
-        (rx/of (ptk/reify ::drop-broken-library
-                 ptk/UpdateEvent
-                 (update [_ state]
-                   (update state :files dissoc id))))
-        (rx/of (unlink-file-from-library file-id id)
-               (ntf/warn (tr "workspace.libraries.broken-library-disconnected" name)))))))
+      (cond
+        (invalid-response-error? cause)
+        (rx/of (drop-library id)
+               (ntf/warn (tr "workspace.libraries.invalid-library-ignored" name)))
+
+        (broken-library-error? cause)
+        (if is-indirect
+          (rx/of (drop-library id))
+          (rx/of (unlink-file-from-library file-id id)
+                 (ntf/warn (tr "workspace.libraries.broken-library-disconnected" name))))
+
+        ;; The caller rethrows other causes; never disconnect one by omission.
+        :else
+        (rx/of (drop-library id))))))

@@ -34,6 +34,8 @@ When Penpot crashes, it provides a report with very useful information. Don't mi
 
 ![Penpot Report](/img/penpot-report.png)
 
+If a file does not open and the report shows `invalid-get-file-response`, Penpot received a successful HTTP status but could not read the reply as the requested file. Select **Retry** to try opening it again. If the error returns, use the report's HTTP status, content-type category, and reason to check the server and reverse proxy logs around that time. The same error for a library linked to the file you are opening does not stop the file from opening: the library assets stay unavailable and Penpot warns about it without disconnecting the library. Do not share the response body or request headers: they can contain file data or credentials.
+
 ## Docker logs
 
 If you are using the Docker installation, this is an easy way to take a look at the logs.
