@@ -248,7 +248,7 @@
           :on-click #(st/emit! (ev/event {::ev/name "open-plugins-list"}))
           :content (tr "workspace.plugins.discover" cfg/plugins-list-uri)}])
 
-      [:hr]
+      [:hr {:class (stl/css :separator)}]
 
       (if (empty? plugins-state)
         [:div {:class (stl/css :plugins-empty)}

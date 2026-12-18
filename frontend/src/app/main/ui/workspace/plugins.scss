@@ -10,75 +10,13 @@
 @use "ds/mixins.scss" as *;
 @use "ds/typography.scss" as *;
 
-// Only for the modal placeholders (%modal-overlay-base,
-// %modal-container-base), until the modals move to the DS modal.
-@use "refactor/common-refactor.scss" as deprecated;
-
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-dialog {
-  @extend %modal-container-base;
-
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  grid-template-columns: minmax(0, 1fr);
-  max-block-size: initial;
-
-  &.plugin-permissions {
-    inline-size: px2rem(412);
-    max-inline-size: px2rem(412);
-  }
-
-  &.plugin-management {
-    inline-size: px2rem(472);
-    max-inline-size: px2rem(472);
-  }
-
-  &.plugin-try-out {
-    inline-size: px2rem(452);
-    max-inline-size: px2rem(452);
-  }
-
-  // The separator of the plugins manager has no class.
-  hr {
-    border-color: var(--color-background-tertiary);
-  }
-}
-
-.modal-footer {
-  margin-block-start: var(--sp-xxxl);
-}
-
-// Goes on the tooltip wrapper of the close icon button.
-.close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
-
-.modal-title {
-  @include use-typography("headline-medium");
-
-  margin-block-end: var(--sp-xxxl);
-  color: var(--color-foreground-primary);
-  display: flex;
-  gap: var(--sp-m);
-}
-
 .modal-content {
   display: flex;
   flex-direction: column;
+}
 
-  .plugin-permissions & {
-    gap: var(--sp-xl);
-  }
-
-  .plugin-management & {
-    block-size: px2rem(380);
-    max-block-size: px2rem(380);
-  }
+.separator {
+  border-color: var(--color-background-tertiary);
 }
 
 .modal-message {
@@ -276,11 +214,6 @@ div.input-error {
   background: var(--color-background-quaternary);
   color: var(--color-foreground-primary);
   border-radius: $br-4;
-}
-
-.action-buttons {
-  display: flex;
-  gap: var(--sp-m);
 }
 
 .discover {

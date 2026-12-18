@@ -7,50 +7,12 @@
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
 @use "ds/_utils.scss" as *;
-@use "ds/z-index.scss" as *;
 @use "ds/typography.scss" as t;
 @use "ds/mixins.scss" as *;
-
-// Library modal
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  left: 0;
-  top: 0;
-  height: 100%;
-  width: 100%;
-  z-index: var(--z-index-set);
-  background-color: var(--overlay-color);
-}
-
-.modal-dialog {
-  position: relative;
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--modal-background-color);
-  border: $b-2 solid var(--modal-border-color);
-  display: grid;
-  grid-template-rows: 0 auto 1fr;
-  min-width: $sz-364;
-  min-height: $sz-192;
-  height: $sz-520;
-  max-height: $sz-520;
-  width: $sz-712;
-  max-width: $sz-712;
-}
 
 // Fixed height, so switching tabs does not resize the dialog.
 .libraries-dialog-content {
   block-size: px2rem(400);
-}
-
-.modal-title {
-  @include t.use-typography("headline-medium");
-
-  margin-block-end: var(--sp-l);
-  color: var(--color-foreground-primary);
 }
 
 // Tabs content
@@ -132,32 +94,13 @@
   margin-inline-start: var(--sp-l);
 }
 
-.section-list-item-double-icon {
-  @extend %section-list-item-placeholder;
-
-  grid-template-columns: minmax(0, 1fr) auto auto;
-}
-
 .item-content {
   height: fit-content;
   min-width: 0;
 }
 
-.close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-s);
-}
-
 .section-list-shared {
   max-height: px2rem(272);
-}
-
-.section-title {
-  @include t.use-typography("headline-small");
-
-  margin-block-end: var(--sp-m);
-  color: var(--title-foreground-color);
 }
 
 .section-list-linked {
@@ -374,18 +317,6 @@
 }
 
 // Modal Component v2 update
-.modal-v2-info {
-  width: px2rem(664);
-  height: fit-content;
-  max-height: fit-content;
-}
-
-.modal-v2-title {
-  @include t.use-typography("headline-medium");
-
-  color: var(--modal-title-foreground-color);
-}
-
 .info-content {
   display: grid;
   grid-template-rows: repeat(4, 1fr);
@@ -430,19 +361,6 @@
 
   grid-area: content;
   color: var(--library-content-foreground-color);
-}
-
-.info-bottom {
-  display: flex;
-  justify-content: flex-end;
-  margin-block-start: var(--sp-xxl);
-  margin-inline-end: var(--sp-s);
-}
-
-.primary-button {
-  @include t.use-typography("headline-small");
-
-  padding: 0 var(--sp-l);
 }
 
 .sample-libraries-info {
