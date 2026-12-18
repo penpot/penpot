@@ -19,6 +19,7 @@
    [app.common.files.migrations :as cfm]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
+   [app.common.logic.libraries :as cll]
    [app.common.logic.variant-properties :as clvp]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -2266,3 +2267,81 @@
                      file
                      {:redo-changes (:changes result)})]
         (t/is (nil? (cfv/validate-file file' {})))))))
+
+(defn- stale-copy-file
+  "A copy of Outer whose main lost its nested Inner head without the copy
+  being synced."
+  []
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (tho/add-nested-component-with-copy :inner :inner-root :inner-child
+                                                     :outer :outer-root :inner-head
+                                                     :outer-copy))
+        page (thf/current-page file)
+        changes (cll/generate-detach-instance
+                 (-> (pcb/empty-changes nil)
+                     (pcb/with-page page)
+                     (pcb/with-objects (:objects page)))
+                 page
+                 {(:id file) file}
+                 (thi/id :inner-head))]
+    (thf/apply-changes file changes :validate? false)))
+
+(defn- validate-outer-copy
+  [file]
+  (cfv/validate-shape (thi/id :outer-copy) file (thf/current-page file) {}))
+
+(t/deftest repair-shapes-fixes-stale-copy
+  (t/testing "the changes make a stale copy valid"
+    (let [file     (stale-copy-file)
+          errors   (validate-outer-copy file)
+          changes  (cfr/repair-shapes file (thi/id :page1) [(thi/id :outer-copy)] {})
+          file'    (thf/apply-changes file {:redo-changes changes})]
+
+      (t/is (contains? (into #{} (map :code) errors) :ref-shape-is-not-head))
+      (t/is (seq changes))
+      (t/is (empty? (validate-outer-copy file'))))))
+
+(t/deftest repair-shapes-keeps-valid-copy
+  (t/testing "a valid copy gets no changes"
+    (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                   (tho/add-nested-component-with-copy :inner :inner-root :inner-child
+                                                       :outer :outer-root :inner-head
+                                                       :outer-copy))]
+
+      (t/is (empty? (cfr/repair-shapes file (thi/id :page1) [(thi/id :outer-copy)] {}))))))
+
+(t/deftest repair-shapes-leaves-main-untouched
+  (t/testing "the changes only modify shapes of the repaired copy"
+    (let [file    (stale-copy-file)
+          changes (cfr/repair-shapes file (thi/id :page1) [(thi/id :outer-copy)] {})
+          file'   (thf/apply-changes file {:redo-changes changes})]
+
+      (t/is (= (ths/get-shape file :outer-root)
+               (ths/get-shape file' :outer-root)))
+      (t/is (= (ths/get-shape file :inner-head)
+               (ths/get-shape file' :inner-head))))))
+
+(t/deftest repair-shapes-ignores-errors-outside-the-shapes
+  (t/testing "a stale nested copy next to the given shape stays as it was"
+    (let [file    (-> (stale-copy-file)
+                      (ths/add-sample-shape :extra :type :rect :parent-label :outer-copy))
+          changes (cfr/repair-shapes file (thi/id :page1) [(thi/id :extra)] {})]
+
+      (t/is (empty? changes))
+      (t/is (seq (validate-outer-copy file))))))
+
+(t/deftest repair-shapes-keeps-copy-of-unloaded-library
+  (t/testing "a copy of a component in a library without data gets no changes"
+    (let [library   (-> (thf/sample-file :library :page-label :lib-page)
+                        (tho/add-simple-component :lib-comp :lib-root :lib-child))
+          file      (-> (thf/sample-file :file1 :page-label :page1)
+                        (thc/instantiate-component :lib-comp :lib-copy :library library))
+          libraries {(:id library) (dissoc library :data)}
+          copy      (ths/get-shape file :lib-copy)
+          changes   (cfr/repair-shapes file (thi/id :page1) [(thi/id :lib-copy)]
+                                       libraries)]
+
+      (t/is (empty? changes))
+      (t/is (= (thi/id :lib-comp) (:component-id copy)))
+      (t/is (= (thi/id :library) (:component-file copy)))
+      (t/is (= (thi/id :lib-root) (:shape-ref copy))))))
