@@ -205,6 +205,12 @@
   gap: var(--sp-m);
 }
 
+// Wraps content and footer of the DS dialog: it takes no room in the DS
+// layout.
+.dialog-form {
+  display: contents;
+}
+
 .modal-text-medium {
   @include use-typography("body-medium");
 }
