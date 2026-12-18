@@ -5910,3 +5910,26 @@
     ;; The time of an outer wait runs out, which interrupts the caller.
     (future-cancel caller)
     (t/is (true? (deref interrupted 10000 false)))))
+
+(t/deftest nitrate-call-is-interrupted-when-its-budget-expires
+  (let [started     (promise)
+        interrupted (promise)
+        release     (promise)
+        caller      (future
+                      (call-or-cause
+                       #(#'nitrate/run-within
+                         (fn []
+                           (deliver started true)
+                           (try
+                             (deref release 10000 nil)
+                             (catch InterruptedException _
+                               (deliver interrupted true))))
+                         2000)))]
+    (try
+      (t/is (true? (deref started 10000 false)))
+      (t/is (= :nitrate-unavailable
+               (:type (ex-data (deref caller 10000 ::timeout)))))
+      (t/is (true? (deref interrupted 10000 false)))
+      (finally
+        (deliver release true)
+        (future-cancel caller)))))

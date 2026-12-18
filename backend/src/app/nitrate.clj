@@ -76,6 +76,7 @@
   an outer `run-within` does when its own time runs out, the thread of `f`
   is interrupted too, and the interrupt is kept for the caller."
   [f ms]
+  ;; px/invoke cancels a CompletableFuture, which does not interrupt its task.
   (let [task (FutureTask. ^Callable f)]
     (.start ^Thread$Builder (Thread/ofVirtual) ^Runnable task)
     (try
