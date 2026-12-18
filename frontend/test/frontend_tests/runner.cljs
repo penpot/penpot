@@ -181,6 +181,7 @@
    [frontend-tests.ui.modal-test]
    [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
+   [frontend-tests.ui.plugin-dialogs-keys-test]
    [frontend-tests.ui.routes-test]
    [frontend-tests.ui.settings-password-schema-test]
    [frontend-tests.ui.settings-shortcuts-test]
@@ -406,6 +407,7 @@
    'frontend-tests.ui.modal-test
    'frontend-tests.ui.options-path-editing-test
    'frontend-tests.ui.organization-team-switch-test
+   'frontend-tests.ui.plugin-dialogs-keys-test
    'frontend-tests.ui.mcp-authorize-test
    'frontend-tests.ui.routes-test
    'frontend-tests.render-dimensions-test
