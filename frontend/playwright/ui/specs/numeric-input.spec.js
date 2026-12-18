@@ -281,3 +281,36 @@ test("BUG 12227: Numeric inputs only show the scrub cursor when they hold a sing
   await expect(widthInput).toHaveAttribute("placeholder", "Mixed");
   await expect(widthWrapper).not.toHaveCSS("cursor", "ew-resize");
 });
+
+test("Path node position inputs move the selected node", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile(page);
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace();
+  await workspacePage.viewport.hover();
+
+  await workspacePage.pathButton.click();
+  await workspacePage.clickAt(300, 200);
+  await workspacePage.clickAt(400, 300);
+  await workspacePage.clickAt(500, 200);
+  await page.keyboard.press("Escape");
+
+  // Path edition: move mode, then select the middle node.
+  await page.getByRole("button", { name: /^Move nodes/ }).click();
+  await workspacePage.clickAt(400, 300);
+
+  const sidebar = workspacePage.rightSidebar;
+  const xInput = sidebar.getByRole("textbox", { name: "X axis" });
+  const yInput = sidebar.getByRole("textbox", { name: "Y axis" });
+  await expect(xInput).toBeVisible();
+  const y = await yInput.inputValue();
+
+  await xInput.fill("90+10");
+  await xInput.press("Enter");
+
+  await expect(xInput).toHaveValue("100");
+  await expect(yInput).toHaveValue(y);
+});

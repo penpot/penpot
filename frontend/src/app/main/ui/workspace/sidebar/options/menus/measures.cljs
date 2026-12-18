@@ -20,13 +20,12 @@
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
-   [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.search-bar :refer [search-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.icons :as deprecated-icon]
@@ -184,33 +183,26 @@
 (mf/defc node-position-menu*
   "X and Y inputs for the current path selection."
   [{:keys [values on-x-change on-y-change]}]
-  ;; Match the shape position input layout.
-  [:section {:class (stl/css :element-set)}
-   [:div {:class (stl/css :position)}
-    [:div {:class (stl/css :x-position)
-           :title (tr "workspace.options.x")}
-     [:span {:class (stl/css :icon-text)} "X"]
-     [:> deprecated-input/numeric-input* {:no-validate true
-                                          :placeholder (if (= :multiple (:x values)) (tr "settings.multiple") "--")
-                                          :on-change on-x-change
-                                          :class (stl/css :numeric-input)
-                                          :value (:x values)}]]
-    [:div {:class (stl/css :y-position)
-           :title (tr "workspace.options.y")}
-     [:span {:class (stl/css :icon-text)} "Y"]
-     [:> deprecated-input/numeric-input* {:no-validate true
-                                          :placeholder (if (= :multiple (:y values)) (tr "settings.multiple") "--")
-                                          :on-change on-y-change
-                                          :class (stl/css :numeric-input)
-                                          :value (:y values)}]]]])
+  (let [x (get values :x)
+        y (get values :y)]
+    ;; Match the shape position input layout.
+    [:section {:class (stl/css :element-set)}
+     [:div {:class (stl/css :position)}
+      [:> numeric-input* {:icon i/character-x
+                          :property (tr "workspace.options.x")
+                          :placeholder (if (= :multiple x) (tr "settings.multiple") "--")
+                          :on-change on-x-change
+                          :value x}]
+      [:> numeric-input* {:icon i/character-y
+                          :property (tr "workspace.options.y")
+                          :placeholder (if (= :multiple y) (tr "settings.multiple") "--")
+                          :on-change on-y-change
+                          :value y}]]]))
 
 (mf/defc measures-menu*
   {::mf/wrap [#(mf/memo' % check-measures-menu-props)]}
   [{:keys [ids values applied-tokens type shapes]}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        all-types
+  (let [all-types
         (mf/with-memo [type shapes]
           ;; We only need this when multiple type is used
           (when (= type :multiple)
@@ -560,58 +552,32 @@
 
      (when (options :size)
        [:div {:class (stl/css :size)}
-        (if token-numeric-inputs
-          [:*
-           [:> numeric-input-wrapper*
-            {:disabled disabled-width-sizing?
-             :on-change on-width-change
-             :on-detach on-detach-token
-             :icon i/character-w
-             :min 0.01
-             :attr :width
-             :property (tr "workspace.options.width")
-             :applied-token (get applied-tokens :width)
-             :placeholder (if (or (= :multiple (get applied-tokens :width))
-                                  (= :multiple (get values :width)))
-                            (tr "settings.multiple") "--")
-             :value (get values :width)}]
+        [:*
+         [:> numeric-input-wrapper*
+          {:disabled disabled-width-sizing?
+           :on-change on-width-change
+           :on-detach on-detach-token
+           :icon i/character-w
+           :min 0.01
+           :attr :width
+           :property (tr "workspace.options.width")
+           :applied-token (get applied-tokens :width)
+           :placeholder (if (or (= :multiple (get applied-tokens :width))
+                                (= :multiple (get values :width)))
+                          (tr "settings.multiple") "--")
+           :value (get values :width)}]
 
-           [:> numeric-input-wrapper*
-            {:disabled disabled-height-sizing?
-             :on-change on-height-change
-             :on-detach on-detach-token
-             :min 0.01
-             :icon i/character-h
-             :attr :height
-             :align :right
-             :property (tr "workspace.options.height")
-             :applied-token (get applied-tokens :height)
-             :value (get values :height)}]]
-
-          [:*
-           [:div {:class (stl/css-case :width true
-                                       :disabled disabled-width-sizing?)
-                  :title (tr "workspace.options.width")}
-            [:span {:class (stl/css :icon-text)} "W"]
-            [:> deprecated-input/numeric-input*
-             {:min 0.01
-              :no-validate true
-              :placeholder (if (= :multiple (:width values)) (tr "settings.multiple") "--")
-              :on-change on-width-change
-              :is-disabled disabled-width-sizing?
-              :class (stl/css :numeric-input)
-              :value (:width values)}]]
-           [:div {:class (stl/css-case :height true
-                                       :disabled disabled-height-sizing?)
-                  :title (tr "workspace.options.height")}
-            [:span {:class (stl/css :icon-text)} "H"]
-            [:> deprecated-input/numeric-input* {:min 0.01
-                                                 :no-validate true
-                                                 :placeholder (if (= :multiple (:height values)) (tr "settings.multiple") "--")
-                                                 :on-change on-height-change
-                                                 :is-disabled disabled-height-sizing?
-                                                 :class (stl/css :numeric-input)
-                                                 :value (:height values)}]]])
+         [:> numeric-input-wrapper*
+          {:disabled disabled-height-sizing?
+           :on-change on-height-change
+           :on-detach on-detach-token
+           :min 0.01
+           :icon i/character-h
+           :attr :height
+           :align :right
+           :property (tr "workspace.options.height")
+           :applied-token (get applied-tokens :height)
+           :value (get values :height)}]]
 
         [:> icon-button* {:variant "ghost"
                           :tooltip-placement "top-left"
@@ -623,87 +589,49 @@
 
      (when (options :position)
        [:div {:class (stl/css :position)}
-        (if token-numeric-inputs
-          [:*
-           [:> numeric-input-wrapper*
-            {:disabled disabled-position?
-             :on-change on-pos-x-change
-             :on-detach on-detach-token
-             :icon i/character-x
-             :attr :x
-             :property (tr "workspace.options.x")
-             :applied-token (get applied-tokens :x)
-             :placeholder (if (or (= :multiple (get applied-tokens :x))
-                                  (= :multiple (get values :x)))
-                            (tr "settings.multiple") "--")
-             :value (get values :x)}]
-           [:> numeric-input-wrapper*
-            {:disabled disabled-position?
-             :on-change on-pos-y-change
-             :on-detach on-detach-token
-             :icon i/character-y
-             :attr :y
-             :align :right
-             :property (tr "workspace.options.y")
-             :applied-token (get applied-tokens :y)
-             :placeholder (if (or (= :multiple (get applied-tokens :y))
-                                  (= :multiple (get values :y)))
-                            (tr "settings.multiple") "--")
-             :value (get values :y)}]]
-
-          [:*
-           [:div {:class (stl/css-case :x-position true
-                                       :disabled disabled-position?)
-                  :title (tr "workspace.options.x")}
-            [:span {:class (stl/css :icon-text)} "X"]
-            [:> deprecated-input/numeric-input* {:no-validate true
-                                                 :placeholder (if (= :multiple (:x values)) (tr "settings.multiple") "--")
-                                                 :on-change on-pos-x-change
-                                                 :is-disabled disabled-position?
-                                                 :class (stl/css :numeric-input)
-                                                 :value (:x values)}]]
-
-           [:div {:class (stl/css-case :y-position true
-                                       :disabled disabled-position?)
-                  :title (tr "workspace.options.y")}
-            [:span {:class (stl/css :icon-text)} "Y"]
-            [:> deprecated-input/numeric-input* {:no-validate true
-                                                 :placeholder (if (= :multiple (:y values)) (tr "settings.multiple") "--")
-                                                 :disabled disabled-position?
-                                                 :on-change on-pos-y-change
-                                                 :class (stl/css :numeric-input)
-                                                 :value (:y values)}]]])])
+        [:*
+         [:> numeric-input-wrapper*
+          {:disabled disabled-position?
+           :on-change on-pos-x-change
+           :on-detach on-detach-token
+           :icon i/character-x
+           :attr :x
+           :property (tr "workspace.options.x")
+           :applied-token (get applied-tokens :x)
+           :placeholder (if (or (= :multiple (get applied-tokens :x))
+                                (= :multiple (get values :x)))
+                          (tr "settings.multiple") "--")
+           :value (get values :x)}]
+         [:> numeric-input-wrapper*
+          {:disabled disabled-position?
+           :on-change on-pos-y-change
+           :on-detach on-detach-token
+           :icon i/character-y
+           :attr :y
+           :align :right
+           :property (tr "workspace.options.y")
+           :applied-token (get applied-tokens :y)
+           :placeholder (if (or (= :multiple (get applied-tokens :y))
+                                (= :multiple (get values :y)))
+                          (tr "settings.multiple") "--")
+           :value (get values :y)}]]])
 
      (when (or (options :rotation) (options :radius))
        [:div {:class (stl/css :rotation-radius)}
         (when (options :rotation)
-          (if token-numeric-inputs
-            [:> numeric-input-wrapper*
-             {:on-change on-rotation-change
-              :on-detach on-detach-token
-              :icon i/rotation
-              :min -359
-              :max 359
-              :attr :rotation
-              :property (tr "workspace.options.rotation")
-              :applied-token (get applied-tokens :rotation)
-              :placeholder (if (or (= :multiple (get applied-tokens :rotation))
-                                   (= :multiple (get values :rotation)))
-                             (tr "settings.multiple") "--")
-              :value (get values :rotation)}]
-
-            [:div {:class (stl/css :rotation)
-                   :title (tr "workspace.options.rotation")}
-             [:span {:class (stl/css :icon)}  deprecated-icon/rotation]
-             [:> deprecated-input/numeric-input*
-              {:no-validate true
-               :min -359
-               :max 359
-               :data-wrap true
-               :placeholder (if (= :multiple (:rotation values)) (tr "settings.multiple") "--")
-               :on-change on-rotation-change
-               :class (stl/css :numeric-input)
-               :value (:rotation values)}]]))
+          [:> numeric-input-wrapper*
+           {:on-change on-rotation-change
+            :on-detach on-detach-token
+            :icon i/rotation
+            :min -359
+            :max 359
+            :attr :rotation
+            :property (tr "workspace.options.rotation")
+            :applied-token (get applied-tokens :rotation)
+            :placeholder (if (or (= :multiple (get applied-tokens :rotation))
+                                 (= :multiple (get values :rotation)))
+                           (tr "settings.multiple") "--")
+            :value (get values :rotation)}])
 
         (when (options :radius)
           [:> border-radius-menu* {:class (stl/css :border-radius)
