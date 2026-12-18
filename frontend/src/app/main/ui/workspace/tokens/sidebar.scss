@@ -8,7 +8,6 @@
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
 @use "ds/spacing.scss" as *;
-@use "ds/typography.scss" as *;
 
 .sidebar-wrapper {
   display: grid;
@@ -60,7 +59,7 @@
 
 // The DS menu keeps the legacy width.
 .import-export-menu {
-  inline-size: px2rem(192);
+  inline-size: $sz-192;
 }
 
 .resize-area-horiz {
