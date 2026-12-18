@@ -9,6 +9,7 @@
 - Rebase is not a normal commit, so dependent consumers cannot rely on commit watchers. Notify rollback only once the rebased or reloaded data is in state; comments persist through their own RPC, library sync needs a landed save before marking success, and thumbnails must not upload stale pre-rollback output. Invalidate stale path or text editor drafts before they can commit again on exit. Follow `apply-rollback-plan` and `notify-rolled-back` for these entry points.
 - A save whose reply mentions an unseen peer or repair revision waits for its WebSocket change before settlement; do not apply repair changes from the HTTP reply or resend a waiting head. If the wait expires, settle and reload. Preserve the server order so the peer change sits below the rebased local edits.
 - A file restore changes `vern`: do not replay queued, buffered or saved edits from another version. A stale send or late failure must not halt the new version. Pending replay on reopening goes queue then buffer; if replay throws, retain the queue and show loaded server data.
+- `app.util.queue/clear!` detaches pending items before ending their `result` subjects, so a caller waiting only on pending work terminates without a value instead of leaking a subscription. A render already started is not cancelled and can still deliver its result; a consumer that also waits on started work can remain pending, and clearing the queue does not stop stale pre-rollback thumbnails from being sent.
 
 ## Failures and recovery
 
