@@ -531,6 +531,11 @@
     (or (dom/query body (str "#" id))
         (let [container (dom/create-element "div")]
           (dom/set-attribute! container "id" id)
+          ;; Popups, tooltips and other portals opened from a DS modal
+          ;; must stay usable: React Aria makes everything outside the
+          ;; modal inert unless it is marked as a top layer.
+          (when (not= category "modal")
+            (dom/set-attribute! container "data-react-aria-top-layer" "true"))
           (dom/append-child! body container)
           container))))
 
