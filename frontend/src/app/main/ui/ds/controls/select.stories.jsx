@@ -152,6 +152,11 @@ export const TestOptionTitleTooltip = {
       expect(option).not.toHaveAttribute("title");
     });
 
+    await step("The title is the option's accessible description", async () => {
+      expect(option).toHaveAccessibleName("Design");
+      expect(option).toHaveAccessibleDescription("Not available in your plan");
+    });
+
     await step("Hovering its label shows the title in a tooltip", async () => {
       await userEvent.hover(within(option).getByText("Design"));
       const tooltip = await body.findByRole("tooltip", {}, { timeout: 2000 });

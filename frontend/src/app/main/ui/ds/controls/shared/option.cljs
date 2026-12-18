@@ -9,8 +9,10 @@
   (:require-macros
    [app.main.style :as stl])
   (:require
+   [app.common.data :as d]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
+   [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
 (def ^:private schema:option
@@ -52,6 +54,13 @@
 
         info-id          (when (some? info) (str id "-info"))
 
+        title-id         (when (some? title) (str id "-title"))
+
+        described-by     (some->> [info-id title-id]
+                                  (remove nil?)
+                                  (seq)
+                                  (str/join " "))
+
         class (stl/css-case :option true
                             :option-with-icon (some? icon)
                             :option-with-avatar (fn? render-avatar-fn)
@@ -68,10 +77,10 @@
           :ref ref
           :role "option"
           :id id
-          :aria-describedby info-id
+          :aria-describedby described-by
           ;; The tooltip trigger around the label carries the title as
           ;; its aria-label: keep the label as the option's name.
-          :aria-label (when (some? title) label)
+          :aria-label (when (some? title) (d/nilv aria-label label))
           :on-click (when-not disabled on-click)
           :data-id id
           :data-testid "dropdown-option"}
@@ -88,8 +97,10 @@
        [:> render-avatar-fn {:avatar avatar}])
 
      (if (some? title)
+       ;; The inline style fills the label's grid cell: a class would tie
+       ;; with the trigger class and depend on the stylesheet order.
        [:> tooltip* {:content title
-                     :class (stl/css :option-text-tooltip)}
+                     :style #js {:inlineSize "100%" :minInlineSize 0}}
         [:span {:class (stl/css-case :option-text true
                                      :option-text-dimmed dimmed)}
          label]]
@@ -114,6 +125,9 @@
                :class (stl/css-case :option-info-text true
                                     :option-info-text-visible focused)}
         info])
+
+     (when (some? title)
+       [:span {:id title-id :hidden true} title])
 
      (when ^boolean selected
        [:> icon*

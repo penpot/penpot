@@ -49,8 +49,10 @@
                                :is-selected selected)]
     [:> (d/nilv tag "div") {:class [class class']}
      (if (some? fullname)
+       ;; The inline style fills the avatar box: a class would tie with
+       ;; the trigger class and depend on the stylesheet order.
        [:> tooltip* {:content fullname
-                     :class (stl/css :avatar-tooltip)}
+                     :style #js {:inlineSize "100%" :blockSize "100%"}}
         [:div {:class (stl/css :avatar-image)}
          [:img {:alt fullname :src href}]]]
        [:div {:class (stl/css :avatar-image)}

@@ -1,6 +1,6 @@
 import * as React from "react";
 import Components from "@target/components";
-import { userEvent, within, expect } from "storybook/test";
+import { userEvent, within, expect, waitFor } from "storybook/test";
 
 const { Avatar } = Components;
 
@@ -73,13 +73,33 @@ export const Selected = {
   },
 };
 
+// A tall photo: the tooltip trigger must keep the avatar box, not the
+// image ratio.
+const tallImage =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="1024"><rect width="512" height="1024" fill="steelblue"/></svg>',
+  );
+
 export const TestNameTooltip = {
+  args: {
+    url: tallImage,
+  },
   play: async ({ canvasElement, step }) => {
     const canvas = within(canvasElement);
     const image = canvas.getByRole("img", { name: "Ada Lovelace" });
+    await waitFor(() => expect(image.complete).toBe(true));
 
     await step("The avatar has no native title", async () => {
       expect(canvasElement.querySelector("[title]")).toBeNull();
+    });
+
+    await step("The tooltip trigger fills the avatar box", async () => {
+      const trigger = image.parentElement.parentElement;
+      const avatar = trigger.parentElement;
+      expect(trigger.getBoundingClientRect().height).toBe(
+        avatar.getBoundingClientRect().height,
+      );
     });
 
     await step("Hovering the avatar shows the name in a tooltip", async () => {

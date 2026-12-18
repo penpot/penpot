@@ -52,13 +52,6 @@
   }
 }
 
-// The tooltip trigger takes the label's grid cell; the label keeps its
-// ellipsis inside it.
-.option-text-tooltip {
-  inline-size: 100%;
-  min-inline-size: 0;
-}
-
 .option-text {
   @include use-typography("body-small");
 
