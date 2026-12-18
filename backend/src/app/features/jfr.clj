@@ -12,19 +12,17 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.storage.tmp :as tmp]
+   [datoteka.fs :as fs]
+   [datoteka.io :as io]
    [integrant.core :as ig])
   (:import
    java.io.Closeable
    java.io.IOException
    java.nio.channels.FileChannel
-   java.nio.file.attribute.PosixFilePermissions
-   java.nio.file.CopyOption
-   java.nio.file.Files
    java.nio.file.LinkOption
    java.nio.file.NoSuchFileException
    java.nio.file.OpenOption
    java.nio.file.Path
-   java.nio.file.StandardCopyOption
    java.nio.file.StandardOpenOption
    java.time.Duration
    java.util.concurrent.ScheduledThreadPoolExecutor
@@ -40,15 +38,15 @@
 (def ^:private max-artifact-size (* 128 1024 1024))
 (def ^:private artifact-ttl (ct/duration "1h"))
 (def ^:private max-artifacts 2)
-(def ^:private private-permissions (PosixFilePermissions/fromString "rwx------"))
-(def ^:private no-follow (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
-(def ^:private artifact-name
+(def ^:private private-permissions "rwx------")
+(def ^:private no-follow {:nofollow-links true})
+(def ^:private artifact-name-pattern
   #"capture-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(?:jfr|part)")
 
 (defn- clean-path
-  [^Path path]
+  [path]
   (try
-    (Files/deleteIfExists path)
+    (fs/delete path {:recursive? false})
     true
     (catch IOException _
       (l/warn :hint "unable to delete a local jfr artifact")
@@ -56,31 +54,29 @@
 
 (defn- validate-root
   [dir]
-  (when-not (string? dir)
+  (when-not (and (string? dir) (fs/absolute? dir))
     (throw (IllegalArgumentException. "JFR requires a private local directory")))
-  (let [path (.normalize (Path/of ^String dir (make-array String 0)))]
-    (when-not (and (.isAbsolute path)
-                   (Files/isDirectory path no-follow)
-                   (= path (.toRealPath path (make-array LinkOption 0)))
-                   (= private-permissions (Files/getPosixFilePermissions path no-follow))
-                   (Files/isWritable path))
+  (let [path (fs/normalize dir)]
+    (when-not (and (fs/directory? path no-follow)
+                   (= path (fs/real path))
+                   (= private-permissions (fs/permissions path no-follow))
+                   (fs/writable? path))
       (throw (IllegalArgumentException. "JFR requires a writable, private directory without symlinks")))
     path))
 
 (defn- delete-orphans
-  [^Path root]
+  [root]
   ;; The lock excludes other service instances using this directory. Never
   ;; descend into unknown entries or touch the JVM's own chunk repository.
-  (with-open [entries (Files/newDirectoryStream root)]
-    (doseq [^Path path entries
-            :when (re-matches artifact-name (str (.getFileName path)))]
-      (when (and (not (Files/isDirectory path no-follow))
-                 (not (clean-path path)))
-        (throw (IOException. "Unable to clean prior JFR artifacts"))))))
+  (doseq [path (fs/list-dir-entries root)
+          :when (re-matches artifact-name-pattern (fs/name path))]
+    (when (and (not (fs/directory? path no-follow))
+               (not (clean-path path)))
+      (throw (IOException. "Unable to clean prior JFR artifacts")))))
 
 (defn- get-artifact-path
   ^Path [service id suffix]
-  (.resolve ^Path (:root service) (str "capture-" id suffix)))
+  (fs/join (:root service) (str "capture-" id suffix)))
 
 (defn- expired?
   [{:keys [expires-at]}]
@@ -105,10 +101,10 @@
                   (swap! state assoc-in [:records id :status] :finalizing)
                   (try
                     (.dump recording part)
-                    (let [size (Files/size part)]
+                    (let [size (fs/size part)]
                       (if (<= 1 size max-artifact-size)
                         (do
-                          (Files/move part target (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE]))
+                          (fs/move part target #{:atomic})
                           (if (tmp/schedule-deletion target artifact-ttl)
                             {:status :ready :size-bytes size :path target}
                             (failure :jfr-cleanup-unavailable)))
@@ -143,7 +139,7 @@
     (throw (IllegalStateException. "JFR is unavailable on this JVM")))
   (let [root          (validate-root dir)
         configuration (Configuration/getConfiguration "default")
-        lock-path     (.resolve root ".penpot-jfr.lock")
+        lock-path     (fs/join root ".penpot-jfr.lock")
         channel       (FileChannel/open lock-path
                                         (into-array OpenOption [StandardOpenOption/CREATE
                                                                 StandardOpenOption/WRITE
@@ -233,7 +229,7 @@
     (when (or (:closed @state)
               (:active @state)
               (>= (count (:records @state)) max-artifacts)
-              (< (.getUsableSpace (Files/getFileStore root)) (+ max-artifact-size recording-target)))
+              (< (fs/usable-space root) (+ max-artifact-size recording-target)))
       (ex/raise :type :restriction
                 :code :jfr-capacity-exceeded
                 :hint "this instance has no capacity for another jfr recording"))
@@ -294,13 +290,13 @@
   "Open a completed artifact and hold the sole download slot until released."
   [{:keys [state] :as service} instance id]
   (locking state
-    (let [{:keys [^Path path size-bytes]} (get-ready service instance id)]
+    (let [{:keys [path size-bytes]} (get-ready service instance id)]
       (when (:download @state)
         (ex/raise :type :restriction
                   :code :jfr-capacity-exceeded
                   :hint "another jfr download is in progress"))
       (let [input    (try
-                       (Files/newInputStream path (into-array OpenOption [LinkOption/NOFOLLOW_LINKS]))
+                       (io/input-stream path :nofollow-links true)
                        (catch NoSuchFileException _
                          (ex/raise :type :not-found
                                    :code :jfr-recording-not-found

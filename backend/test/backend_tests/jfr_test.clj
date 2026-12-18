@@ -13,8 +13,10 @@
    [app.storage.tmp :as tmp]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
+   [datoteka.fs :as fs]
    [integrant.core :as ig])
   (:import
+   java.io.IOException
    java.nio.file.attribute.FileAttribute
    java.nio.file.attribute.PosixFilePermissions
    java.nio.file.Files
@@ -120,3 +122,27 @@
       (t/is (= :jfr-cleanup-unavailable (:failure-code result)))
       (t/is (= :jfr-recording-not-ready
                (error-code #(jfr/open-download *service* instance-id recording-id)))))))
+
+(t/deftest download-does-not-follow-a-symbolic-link
+  (let [{:keys [instance-id recording-id] :as record} (jfr/start *service* 1 identity)
+        result (await-finished record)
+        path   (fs/join (:root *service*) (str "capture-" recording-id ".jfr"))
+        target (fs/join (:root *service*) "other.jfr")]
+    (t/is (= :ready (:status result)))
+    (fs/move path target #{:atomic})
+    (try
+      (fs/create-symlink path target)
+      (t/is (thrown? IOException
+                     (let [{:keys [release]} (jfr/open-download *service* instance-id recording-id)]
+                       (release))))
+      (finally
+        (fs/delete target {:recursive? false})))))
+
+(t/deftest download-reports-a-missing-artifact
+  (let [{:keys [instance-id recording-id] :as record} (jfr/start *service* 1 identity)
+        result (await-finished record)]
+    (t/is (= :ready (:status result)))
+    (fs/delete (fs/join (:root *service*) (str "capture-" recording-id ".jfr"))
+               {:recursive? false})
+    (t/is (= :jfr-recording-not-found
+             (error-code #(jfr/open-download *service* instance-id recording-id))))))
