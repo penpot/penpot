@@ -16,9 +16,10 @@
    [app.main.ui.components.forms :as fm]
    [app.main.ui.dashboard.subscription :refer [get-subscription-type]]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.foundations.assets.raw-svg :refer [raw-svg*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.nitrate.nitrate-activation-success-modal]
    [app.main.ui.notifications.badge :refer [badge-notification]]
    [app.util.dom :as dom]
@@ -245,6 +246,13 @@
                                   :product "unlimited"})))
            (modal/hide!)))
 
+        downgrade?
+        (and (or (and (= subscription-type "professional")
+                      (contains? #{"unlimited" "enterprise"} (:type current-subscription)))
+                 (and (= subscription-type "unlimited") (= (:type current-subscription) "enterprise")))
+             (not (contains? #{"unpaid" "canceled"} (:status current-subscription)))
+             (not subscribe-to-trial))
+
         on-submit
         (mf/use-fn
          (mf/deps current-subscription unlimited-modal-step*)
@@ -262,116 +270,108 @@
          (fn []
            (swap! form update :data assoc :redirect-to-payment-details true)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click handle-close-dialog}]
-      [:div {:class (stl/css :modal-title :subscription-title)}
-       (if (= unlimited-modal-step 2)
-         (tr "subscription.settings.management-dialog.step-2-title")
-         (tr "subscription.settings.management.dialog.title" subscription-name))]
+    [:> dialog* {:size "large"
+                 :on-close handle-close-dialog}
+     [:> modal-header* {:title (if (= unlimited-modal-step 2)
+                                 (tr "subscription.settings.management-dialog.step-2-title")
+                                 (tr "subscription.settings.management.dialog.title" subscription-name))}]
 
-      [:div {:class (stl/css :modal-content)}
-       (when (and (seq editors) (not= unlimited-modal-step 2))
-         [:> editors-section* {:editors editors}])
+     (if (and (= subscription-type "unlimited")
+              (or subscribe-to-trial (contains? #{"unpaid" "canceled"} (:status current-subscription))))
+       ;; The form wraps content and footer, and takes no room in the DS
+       ;; layout.
+       [:& fm/form {:on-submit on-submit
+                    :class (stl/css :dialog-form)
+                    :form form}
+        [:> modal-content* {:class (stl/css :modal-content)}
+         (when (and (seq editors) (not= unlimited-modal-step 2))
+           [:> editors-section* {:editors editors}])
 
-       (when (and
-              (or (and (= subscription-type "professional")
-                       (contains? #{"unlimited" "enterprise"} (:type current-subscription)))
-                  (and (= subscription-type "unlimited") (= (:type current-subscription) "enterprise")))
-              (not (contains? #{"unpaid" "canceled"} (:status current-subscription)))
-              (not subscribe-to-trial))
-         [:div {:class (stl/css :modal-text)}
-          (tr "subscription.settings.management.dialog.downgrade")])
+         (when downgrade?
+           [:div {:class (stl/css :modal-text)}
+            (tr "subscription.settings.management.dialog.downgrade")])
 
-       (if (and (= subscription-type "unlimited")
-                (or subscribe-to-trial (contains? #{"unpaid" "canceled"} (:status current-subscription))))
-         [:& fm/form {:on-submit on-submit
-                      :class (stl/css :seats-form)
-                      :form form}
-          (when (= unlimited-modal-step 1)
-            [:*
-             [:div {:class (stl/css :editors-wrapper)}
-              [:div {:class (stl/css :fields-row)}
-               [:& fm/input {:type "number"
-                             :name :min-members
-                             :show-error false
-                             :label ""
-                             :class (stl/css :input-field)}]]
-              [:div {:class (stl/css :editors-cost)}
-               [:span {:class (stl/css :modal-text-medium)}
-                (when (> (dm/get-in @form [:clean-data :min-members]) 25)
-                  [:> i18n/tr-html*
-                   {:class (stl/css :modal-text-cap)
-                    :tag-name "span"
-                    :content (tr "subscription.settings.management.dialog.price-month" "175")}])
-                [:> i18n/tr-html*
-                 {:class (stl/css-case :text-strikethrough (> (dm/get-in @form [:clean-data :min-members]) 25))
-                  :tag-name "span"
-                  :content (tr "subscription.settings.management.dialog.price-month"
-                               (* 7 (or (dm/get-in @form [:clean-data :min-members]) 0)))}]]
-               [:span {:class (stl/css :modal-text-medium)}
-                (tr "subscription.settings.management.dialog.payment-explanation")]]]
+         (when (= unlimited-modal-step 1)
+           [:*
+            [:div {:class (stl/css :editors-wrapper)}
+             [:div {:class (stl/css :fields-row)}
+              [:& fm/input {:type "number"
+                            :name :min-members
+                            :show-error false
+                            :label ""
+                            :class (stl/css :input-field)}]]
+             [:div {:class (stl/css :editors-cost)}
+              [:span {:class (stl/css :modal-text-medium)}
+               (when (> (dm/get-in @form [:clean-data :min-members]) 25)
+                 [:> i18n/tr-html*
+                  {:class (stl/css :modal-text-cap)
+                   :tag-name "span"
+                   :content (tr "subscription.settings.management.dialog.price-month" "175")}])
+               [:> i18n/tr-html*
+                {:class (stl/css-case :text-strikethrough (> (dm/get-in @form [:clean-data :min-members]) 25))
+                 :tag-name "span"
+                 :content (tr "subscription.settings.management.dialog.price-month"
+                              (* 7 (or (dm/get-in @form [:clean-data :min-members]) 0)))}]]
+              [:span {:class (stl/css :modal-text-medium)}
+               (tr "subscription.settings.management.dialog.payment-explanation")]]]
 
-             (when (dm/get-in @form [:errors :min-members])
-               [:div {:class (stl/css :error-message)}
-                (tr "subscription.settings.management.dialog.input-error")])
+            (when (dm/get-in @form [:errors :min-members])
+              [:div {:class (stl/css :error-message)}
+               (tr "subscription.settings.management.dialog.input-error")])
 
-             [:div {:class (stl/css :unlimited-capped-warning)}
-              (tr "subscription.settings.management.dialog.unlimited-capped-warning")]
+            [:div {:class (stl/css :unlimited-capped-warning)}
+             (tr "subscription.settings.management.dialog.unlimited-capped-warning")]])
 
-             [:div {:class (stl/css :modal-footer)}
-              [:div {:class (stl/css :action-buttons)}
-               [:input
-                {:class (stl/css :cancel-button)
-                 :type "button"
-                 :value (tr "ds.confirm-cancel")
-                 :on-click handle-close-dialog}]
+         (when (= unlimited-modal-step 2)
+           [:p {:class (stl/css :modal-text-medium)}
+            (tr "subscription.settings.management-dialog.step-2-description")])]
 
-               [:> fm/submit-button*
-                {:label (if (contains? #{"unpaid" "canceled"} (:status current-subscription))
-                          (tr "subscription.settings.subscribe")
-                          (tr "labels.continue"))
-                 :class (stl/css :primary-button)}]]]])
+        (if (= unlimited-modal-step 1)
+          [:> modal-footer* {}
+           [:> button* {:variant "secondary"
+                        :type "button"
+                        :on-click handle-close-dialog}
+            (tr "ds.confirm-cancel")]
+           [:> button* {:variant "primary"
+                        :type "submit"
+                        :disabled (not (:valid @form))}
+            (if (contains? #{"unpaid" "canceled"} (:status current-subscription))
+              (tr "subscription.settings.subscribe")
+              (tr "labels.continue"))]]
 
-          (when (= unlimited-modal-step 2)
-            [:*
-             [:p {:class (stl/css :modal-text-medium)}
-              (tr "subscription.settings.management-dialog.step-2-description")]
+          [:> modal-footer* {}
+           [:> button* {:variant "secondary"
+                        :type "submit"}
+            (tr "subscription.settings.management-dialog.step-2-skip-button")]
+           [:> button* {:variant "primary"
+                        :type "submit"
+                        :on-click on-add-payments-click}
+            (tr "subscription.settings.management-dialog.step-2-add-payment-button")]])]
 
-             [:div {:class (stl/css :modal-footer)}
-              [:div {:class (stl/css :action-buttons)}
+       [:*
+        (when (or (seq editors) downgrade?)
+          [:> modal-content* {:class (stl/css :modal-content)}
+           (when (seq editors)
+             [:> editors-section* {:editors editors}])
 
-               [:input
-                {:class (stl/css :cancel-button)
-                 :type "submit"
-                 :value (tr "subscription.settings.management-dialog.step-2-skip-button")}]
+           (when downgrade?
+             [:div {:class (stl/css :modal-text)}
+              (tr "subscription.settings.management.dialog.downgrade")])])
 
-               [:input
-                {:class (stl/css :primary-button)
-                 :type "submit"
-                 :value (tr "subscription.settings.management-dialog.step-2-add-payment-button")
-                 :on-click on-add-payments-click}]]]])]
-
-         [:div {:class (stl/css :modal-footer)}
-          [:div {:class (stl/css :action-buttons)}
-           [:input
-            {:class (stl/css :cancel-button)
-             :type "button"
-             :value (tr "ds.confirm-cancel")
-             :on-click handle-close-dialog}]
-
-           [:input
-            {:class (stl/css :primary-button)
-
-             :type "button"
-             :value (if subscribe-to-trial (tr "subscription.settings.start-trial") (tr "labels.continue"))
-             :on-click (if (or subscribe-to-trial
-                               (contains? #{"unpaid" "canceled"} (:status current-subscription)))
-                         subscribe-to-enterprise handle-accept-dialog)}]]])]]]))
+        [:> modal-footer* {}
+         [:> button* {:variant "secondary"
+                      :type "button"
+                      :on-click handle-close-dialog}
+          (tr "ds.confirm-cancel")]
+         [:> button* {:variant "primary"
+                      :type "button"
+                      :on-click (if (or subscribe-to-trial
+                                        (contains? #{"unpaid" "canceled"} (:status current-subscription)))
+                                  subscribe-to-enterprise
+                                  handle-accept-dialog)}
+          (if subscribe-to-trial
+            (tr "subscription.settings.start-trial")
+            (tr "labels.continue"))]]])]))
 
 (mf/defc subscription-success-dialog
   {::mf/register modal/components
@@ -384,35 +384,31 @@
                                 (st/emit! (ev/event {::ev/name "subscription-success"}))
                                 (modal/hide!)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :subscription-success)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click handle-close-dialog}]
-      [:div {:class (stl/css :modal-success-content)}
-       [:div {:class (stl/css :modal-start)}
-        [:> raw-svg* {:id (if (= "light" (:theme profile)) "logo-subscription-light" "logo-subscription")
-                      :class (stl/css :modal-start-logo)}]]
+    ;; Illustration on the left, text on the right: the title stays in
+    ;; the text column instead of the DS header.
+    [:> dialog* {:size "large"
+                 :on-close handle-close-dialog}
+     [:> modal-content* {:class (stl/css :modal-success-content)}
+      [:div {:class (stl/css :modal-start)}
+       [:> raw-svg* {:id (if (= "light" (:theme profile)) "logo-subscription-light" "logo-subscription")
+                     :class (stl/css :modal-start-logo)}]]
 
-       [:div {:class (stl/css :modal-end)}
-        [:div {:class (stl/css :modal-title)}
-         (tr "subscription.settings.success.dialog.title" subscription-name)]
-        (when (not= subscription-name "professional")
-          [:p {:class (stl/css :modal-text-large)}
-           (tr "subscription.settings.success.dialog.thanks" subscription-name)])
-        [:p {:class (stl/css :modal-text-large)}
-         (tr "subscription.settings.success.dialog.description")]
-        [:p {:class (stl/css :modal-text-large)}
-         (tr "subscription.settings.success.dialog.footer")]
+      [:div {:class (stl/css :modal-end)}
+       [:div {:class (stl/css :modal-title)}
+        (tr "subscription.settings.success.dialog.title" subscription-name)]
+       (when (not= subscription-name "professional")
+         [:p {:class (stl/css :modal-text-large)}
+          (tr "subscription.settings.success.dialog.thanks" subscription-name)])
+       [:p {:class (stl/css :modal-text-large)}
+        (tr "subscription.settings.success.dialog.description")]
+       [:p {:class (stl/css :modal-text-large)}
+        (tr "subscription.settings.success.dialog.footer")]
 
-        [:div {:class (stl/css :success-action-buttons)}
-         [:input
-          {:class (stl/css :primary-button)
-           :type "button"
-           :value (tr "labels.close")
-           :on-click handle-close-dialog}]]]]]]))
+       [:div {:class (stl/css :success-action-buttons)}
+        [:> button* {:variant "primary"
+                     :type "button"
+                     :on-click handle-close-dialog}
+         (tr "labels.close")]]]]]))
 
 (mf/defc subscription-page*
   [{:keys [profile]}]
@@ -840,46 +836,38 @@
             (if nitrate-license "paid" "trial")
             subscription-start-origin)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click handle-close-dialog}]
-      [:div {:class (stl/css :modal-title :subscription-title :nitrate-subscription)}
-       (tr "nitrate.form.title")]
+    [:> dialog* {:size "large"
+                 :on-close handle-close-dialog}
+     [:> modal-header* {:title (tr "nitrate.form.title")}]
 
-      (if (and online? (not show-contact-sales-option))
-        [:div {:class (stl/css :modal-content)}
-
-         [:*
-          [:div {:class (stl/css :modal-text)} (tr "nitrate.form.enterprise-intro" ":")]
-          [:div {:class (stl/css :modal-text :price-text)}
-           [:span {:class (stl/css :price-value)} "25$"]
-           " / " (tr "subscription.settings.organization-member-month")]
-          [:div {:class (stl/css :modal-text)}
-           (tr "nitrate.form.enterprise-description")]
-
-          [:div {:class (stl/css :modal-footer)}
-           [:div {:class (stl/css :action-buttons)}
-            [:input
-             {:class (stl/css :cancel-button)
-              :type "button"
-              :value (tr "ds.confirm-cancel")
-              :on-click handle-close-dialog}]
-
-            [:input
-             {:class (stl/css :primary-button)
-              :type "button"
-              :value (if nitrate-license (tr "subscription.settings.subscribe") (tr "nitrate.form.free-trial-button"))
-              :on-click on-subscribe-click}]]]]]
-        [:div {:class (stl/css :modal-content :modal-contact-content)}
+     (if (and online? (not show-contact-sales-option))
+       [:*
+        [:> modal-content* {:class (stl/css :modal-content)}
+         [:div {:class (stl/css :modal-text)} (tr "nitrate.form.enterprise-intro" ":")]
+         [:div {:class (stl/css :modal-text :price-text)}
+          [:span {:class (stl/css :price-value)} "25$"]
+          " / " (tr "subscription.settings.organization-member-month")]
          [:div {:class (stl/css :modal-text)}
-          (tr "nitrate.form.enterprise-intro" ".") " " (if nitrate-license (tr "nitrate.form.contact-us-upgrade") (tr "nitrate.form.contact-us-free-trial"))]
-         [:div {:class (stl/css :modal-text)}
-          [:a {:class (stl/css :cta-button) :href "mailto:sales@penpot.app"}
-           "sales@penpot.app"]]])]]))
+          (tr "nitrate.form.enterprise-description")]]
+
+        [:> modal-footer* {}
+         [:> button* {:variant "secondary"
+                      :type "button"
+                      :on-click handle-close-dialog}
+          (tr "ds.confirm-cancel")]
+         [:> button* {:variant "primary"
+                      :type "button"
+                      :on-click on-subscribe-click}
+          (if nitrate-license
+            (tr "subscription.settings.subscribe")
+            (tr "nitrate.form.free-trial-button"))]]]
+
+       [:> modal-content* {:class (stl/css :modal-content :modal-contact-content)}
+        [:div {:class (stl/css :modal-text)}
+         (tr "nitrate.form.enterprise-intro" ".") " " (if nitrate-license (tr "nitrate.form.contact-us-upgrade") (tr "nitrate.form.contact-us-free-trial"))]
+        [:div {:class (stl/css :modal-text)}
+         [:a {:class (stl/css :cta-button) :href "mailto:sales@penpot.app"}
+          "sales@penpot.app"]]])]))
 
 (mf/defc nitrate-contact-sales-dialog
   {::mf/register modal/components
@@ -896,41 +884,35 @@
            (modal/hide!)
            (dnt/go-to-nitrate-billing)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click handle-close-dialog}]
-      [:div {:class (stl/css :modal-title :subscription-title)}
-       (tr "nitrate.contact-sales.title" subscription-type)]
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :modal-text-medium)}
-        (tr "nitrate.contact-sales.downgrade-title")]
-       [:ul {:class (stl/css :downgrade-list)}
-        [:li {:class (stl/css :downgrade-item)} (tr "nitrate.contact-sales.downgrade-organization-deleted")]
-        [:li {:class (stl/css :downgrade-item)} (tr "nitrate.contact-sales.downgrade-teams-available")]
-        [:li {:class (stl/css :downgrade-item)} (tr "nitrate.contact-sales.downgrade-storage-limited")]]
+    [:> dialog* {:size "large"
+                 :on-close handle-close-dialog}
+     [:> modal-header* {:title (tr "nitrate.contact-sales.title" subscription-type)}]
 
-       (if has-billing-access?
-         [:div {:class (stl/css :action-buttons)}
-          [:> button* {:variant "secondary"
-                       :type "button"
-                       :on-click handle-close-dialog} (tr "ds.confirm-cancel")]
-          [:> button* {:variant "primary"
-                       :type "button"
-                       :on-click handle-continue-click} (tr "labels.continue")]]
-         [:*
-          [:div {:class (stl/css :downgrade-warning)}
-           (tr "nitrate.contact-sales.downgrade-contact-info")]
-          [:div {:class (stl/css :action-buttons)}
-           [:> button* {:variant "secondary"
-                        :type "button"
-                        :on-click handle-close-dialog} (tr "ds.confirm-cancel")]
-           [:> button* {:variant "primary"
-                        :type "button"
-                        :on-click #(dom/open-new-window (dm/str "mailto:sales@penpot.app?subject=Switch%20to%20the%20" subscription-type "%20plan"))} (tr "nitrate.contact-sales.button")]]])]]]))
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:div {:class (stl/css :modal-text-medium)}
+       (tr "nitrate.contact-sales.downgrade-title")]
+      [:ul {:class (stl/css :downgrade-list)}
+       [:li {:class (stl/css :downgrade-item)} (tr "nitrate.contact-sales.downgrade-organization-deleted")]
+       [:li {:class (stl/css :downgrade-item)} (tr "nitrate.contact-sales.downgrade-teams-available")]
+       [:li {:class (stl/css :downgrade-item)} (tr "nitrate.contact-sales.downgrade-storage-limited")]]
+      (when-not has-billing-access?
+        [:div {:class (stl/css :downgrade-warning)}
+         (tr "nitrate.contact-sales.downgrade-contact-info")])]
+
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click handle-close-dialog}
+       (tr "ds.confirm-cancel")]
+      (if has-billing-access?
+        [:> button* {:variant "primary"
+                     :type "button"
+                     :on-click handle-continue-click}
+         (tr "labels.continue")]
+        [:> button* {:variant "primary"
+                     :type "button"
+                     :on-click #(dom/open-new-window (dm/str "mailto:sales@penpot.app?subject=Switch%20to%20the%20" subscription-type "%20plan"))}
+         (tr "nitrate.contact-sales.button")])]]))
 
 (mf/defc nitrate-cancel-contact-sales-dialog
   {::mf/register modal/components
@@ -951,23 +933,19 @@
          (fn []
            (modal/hide!)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click handle-close-dialog}]
-      [:div {:class (stl/css :modal-title :subscription-title)}
-       (tr "nitrate.subscription.settings.manual-cancel")]
+    [:> dialog* {:size "large"
+                 :on-close handle-close-dialog}
+     [:> modal-header* {:title (tr "nitrate.subscription.settings.manual-cancel")}]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :modal-text-medium)}
-        (tr "nitrate.subscription.settings.manual-contact-us")]
-       [:a {:class (stl/css :cta-link) :href "mailto:sales@penpot.app"}
-        "sales@penpot.app"]
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:class (stl/css :button-full-width)
-                     :variant "primary"
-                     :type "button"
-                     :on-click #(dom/open-new-window mailto-url)} (tr "labels.contact-us")]]]]]))
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:div {:class (stl/css :modal-text-medium)}
+       (tr "nitrate.subscription.settings.manual-contact-us")]
+      [:a {:class (stl/css :cta-link) :href "mailto:sales@penpot.app"}
+       "sales@penpot.app"]]
+
+     [:> modal-footer* {}
+      [:> button* {:class (stl/css :button-full-width)
+                   :variant "primary"
+                   :type "button"
+                   :on-click #(dom/open-new-window mailto-url)}
+       (tr "labels.contact-us")]]]))
