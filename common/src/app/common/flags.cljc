@@ -188,6 +188,11 @@
     ;; redis for caching data
     :redis-cache
 
+    ;; Publishes individual JVM garbage collection pause durations on the
+    ;; backend metrics endpoint. Disabled by default because the JFR
+    ;; listener has a runtime cost.
+    :gc-pause-metrics
+
     ;; enabled by default. Activates the admin-console module
     :admin-console
 
