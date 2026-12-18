@@ -611,12 +611,22 @@ test("The z-index of a flex layout element can be typed and cleared", async ({
     .getByRole("textbox", { name: "z-index" });
   await expect(zIndex).toHaveValue("");
 
+  // Select the rectangle again, so the field shows the stored value and
+  // not only what was typed.
+  const reselect = async () => {
+    await workspacePage.clickLeafLayer("Flex Board");
+    await expect(zIndex).not.toBeVisible();
+    await workspacePage.clickLeafLayer("Rectangle");
+  };
+
   await zIndex.fill("3+2");
   await zIndex.press("Enter");
+  await reselect();
   await expect(zIndex).toHaveValue("5");
 
   // An empty value removes the z-index.
   await zIndex.fill("");
   await zIndex.press("Enter");
+  await reselect();
   await expect(zIndex).toHaveValue("");
 });
