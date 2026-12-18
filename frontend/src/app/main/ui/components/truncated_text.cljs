@@ -20,8 +20,9 @@
 (mf/defc truncated-text*
   "Renders `text` in an `as` element (a `span` by default) styled by
   `class`, which is expected to cut long text. Only while the text is
-  cut, hovering or focusing it shows a tooltip with the full text."
-  [{:keys [text as class tooltip-class]}]
+  cut, hovering or focusing it shows a tooltip with the full text. Other
+  props (such as `data-testid`) go to the text element."
+  [{:keys [text as class tooltip-class] :rest props}]
   (let [as          (or as "span")
         text-ref    (mf/use-ref nil)
         truncated*  (mf/use-state false)
@@ -34,8 +35,8 @@
              (reset! truncated* (truncated? node)))))
 
         text-props
-        (mf/props {:class class
-                   :ref text-ref})]
+        (mf/spread-props props {:class class
+                                :ref text-ref})]
 
     ;; Wrapping the text in the tooltip mounts a new node, so the
     ;; observer is set up again whenever `truncated` changes.
