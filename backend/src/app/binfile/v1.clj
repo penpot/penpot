@@ -8,6 +8,7 @@
   "A custom, perfromance and efficiency focused binfile format impl"
   (:refer-clojure :exclude [assert])
   (:require
+   [app.binfile.cleaner :as bfl]
    [app.binfile.common :as bfc]
    [app.binfile.migrations :as bfm]
    [app.common.data :as d]
@@ -539,7 +540,9 @@
                   ::l/sync? true)
 
           (let [file-id'   (bfc/lookup-index file-id)
-                file       (bfc/clean-file-features file)
+                file       (-> file
+                               (bfc/clean-file-features)
+                               (update :data bfl/remove-file-plugin-data))
                 thumbnails (:thumbnails file)]
 
             (vswap! imported conj file-id)

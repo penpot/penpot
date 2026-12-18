@@ -38,6 +38,45 @@ async function readJson(entry) {
   return JSON.parse(await entry.getData(new TextWriter()));
 }
 
+test("exports exclude plugin data from shapes and library resources", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addPage({ name: "page" });
+
+  const pluginData = { "shared/example": { key: "private-plugin-sentinel" } };
+  context.addRect({ name: "rect", x: 0, y: 0, width: 10, height: 10, pluginData });
+  context.addLibraryColor({ name: "red", color: "#FF0000", opacity: 1, pluginData });
+  context.addLibraryTypography({
+    name: "Body",
+    fontId: "sourcesanspro",
+    fontFamily: "Source Sans Pro",
+    fontVariantId: "regular",
+    fontSize: "16",
+    fontWeight: "400",
+    fontStyle: "normal",
+    lineHeight: "1.4",
+    letterSpacing: "0",
+    textTransform: "none",
+    pluginData,
+  });
+  context.addBoard({ name: "board", x: 0, y: 0, width: 20, height: 20, pluginData });
+  context.addComponent({ componentId: context.genId(), name: "component" });
+  context.closeBoard();
+  assert.ok(JSON.stringify(context.getInternalState()).includes("private-plugin-sentinel"));
+  context.closeFile();
+
+  for (const version of [1, 2]) {
+    const entries = await readEntries(await penpot.exportAsBytes(context, { version }));
+    for (const [name, entry] of entries) {
+      if (name.endsWith(".json")) {
+        const text = await entry.getData(new TextWriter());
+        assert.ok(!text.includes("private-plugin-sentinel"), `${name} leaked plugin data`);
+        assert.ok(!text.includes('"pluginData"'), `${name} contains pluginData`);
+      }
+    }
+  }
+});
+
 test("export a file with media writes one coherent object per media", async () => {
   const context = penpot.createBuildContext();
 
@@ -154,4 +193,48 @@ test("export rejects a MIME type with a known extension but not allowed in stora
   context.closeFile();
 
   await assert.rejects(penpot.exportAsBytes(context));
+});
+
+test("compact export normalizes the MIME type and writes the matching binary", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addFileMedia(
+    { name: "photo", width: 1, height: 1 },
+    new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg; charset=binary" })
+  );
+  context.closeFile();
+
+  const entries = await readEntries(await penpot.exportAsBytes(context, { version: 2 }));
+  const chunks = [...entries.entries()].filter(([name]) => /^objects\/chunks\/\d+\.json$/.test(name));
+  const objects = [];
+  for (const [, entry] of chunks) {
+    for (const line of (await entry.getData(new TextWriter())).trim().split("\n")) {
+      objects.push(JSON.parse(line));
+    }
+  }
+  assert.equal(objects.length, 1);
+  const [id, object] = objects[0];
+  assert.equal(object.contentType, "image/jpeg");
+  assert.ok(entries.has(`objects/${id}.jpg`));
+});
+
+test("compact export rejects a media blob without a MIME type", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addFileMedia({ name: "image", width: 1, height: 1 }, new Blob([new Uint8Array([1])]));
+  context.closeFile();
+
+  await assert.rejects(penpot.exportAsBytes(context, { version: 2 }));
+});
+
+test("compact export rejects a MIME type not allowed in storage", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addFileMedia(
+    { name: "image", width: 1, height: 1 },
+    new Blob([new Uint8Array([1])], { type: "image/apng" })
+  );
+  context.closeFile();
+
+  await assert.rejects(penpot.exportAsBytes(context, { version: 2 }));
 });
