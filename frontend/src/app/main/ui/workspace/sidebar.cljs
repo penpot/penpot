@@ -319,7 +319,7 @@
       (case selected
         "history"
         [:article {:class (stl/css :history-tab)}
-         [:> versions-toolbox* {:on-filter-close focus-panel}]]
+         [:> versions-toolbox* {:on-focus-lost focus-panel}]]
 
         "actions"
         [:article {:class (stl/css :versions-tab)}
