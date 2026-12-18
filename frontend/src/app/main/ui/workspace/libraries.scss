@@ -41,6 +41,11 @@
   max-width: $sz-712;
 }
 
+// Fixed height, so switching tabs does not resize the dialog.
+.libraries-dialog-content {
+  block-size: px2rem(400);
+}
+
 .modal-title {
   @include t.use-typography("headline-medium");
 
@@ -384,7 +389,6 @@
 .info-content {
   display: grid;
   grid-template-rows: repeat(4, 1fr);
-  margin-top: var(--sp-xxxl);
   gap: var(--sp-xxl);
 }
 
