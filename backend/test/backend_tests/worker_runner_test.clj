@@ -27,6 +27,7 @@
    [promesa.exec :as px])
   (:import
    io.lettuce.core.RedisConnectionException
+   io.lettuce.core.RedisException
    io.lettuce.core.RedisReadOnlyException
    io.prometheus.client.Collector$MetricFamilySamples
    io.prometheus.client.Collector$MetricFamilySamples$Sample
@@ -667,6 +668,26 @@
         (t/is (= "PONG" (some-> cfg ::rds/conn rds/ping))))
       (finally
         (some-> cfg ::rds/conn rds/close)))))
+
+(defn- loading-connection
+  "A connection to a store that is still loading its dataset: every BLPOP
+  answers LOADING, an error reply the runner has no specific branch for."
+  []
+  (reify
+    rds/IDefaultConnection
+    (-blpop [_ _keys _timeout]
+      (throw (RedisException. "LOADING Redis is loading the dataset in memory")))
+
+    AutoCloseable
+    (close [_])))
+
+(t/deftest runner-waits-before-retrying-after-an-unhandled-error
+  (let [sleeps (atom [])
+        conn   (loading-connection)
+        cfg    (with-redefs [px/sleep #(swap! sleeps conj %)]
+                 (run-one (mk-read-only-cfg conn)))]
+    (t/is (= [(ct/duration {:millis 200})] @sleeps))
+    (t/is (identical? conn (::rds/conn cfg)))))
 
 (t/deftest runner-keeps-the-connection-when-reconnect-fails
   (let [connect  rds/connect
