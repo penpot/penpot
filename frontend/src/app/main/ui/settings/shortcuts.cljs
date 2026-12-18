@@ -314,6 +314,13 @@
        [:> empty-state* {:text empty-str
                          :class (stl/css :shortcuts-empty-state)}])]))
 
+(defn disabled-shortcut-matches?
+  [_ shortcut search-term]
+  (and (not (false? (:customizable shortcut)))
+       (str/blank? (ss/shortcut->command-string (select-keys shortcut [:command])))
+       (or (str/blank? search-term)
+           (matches-search (:translation shortcut) search-term))))
+
 (mf/defc shortcuts-page*
   [{:keys [profile]}]
   (let [section*        (mf/use-state :all)
@@ -446,21 +453,6 @@
                       (matches-search (:translation shortcut) search-term)
                       (matches-search (ss/shortcut->command-string shortcut) search-term))))))
 
-        filter-disabled
-        (mf/use-fn
-         (mf/deps custom-shortcuts)
-         (fn [shortcut-key shortcut search-term]
-           (let [shortcut-group (first (:section shortcut))
-                 group-map (get custom-shortcuts shortcut-group)
-                 group-map (if (map? group-map) group-map {})
-                 in-group? (contains? group-map shortcut-key)
-                 blank? (str/blank? (get group-map shortcut-key))]
-             (and in-group? blank?
-                  (not (false? (:customizable shortcut)))
-                  (or (str/blank? search-term)
-                      (matches-search (:translation shortcut) search-term)
-                      (matches-search (ss/shortcut->command-string shortcut) search-term))))))
-
         on-import-file
         (mf/use-fn
          (fn [_]
@@ -556,7 +548,7 @@
                                        :update-open-sections (make-update-open-sections :personalized)}]
 
            :disabled
-           [:> shortcuts-tab-section* {:shortcut-filter filter-disabled
+           [:> shortcuts-tab-section* {:shortcut-filter disabled-shortcut-matches?
                                        :show-restore-all true
                                        :empty-str (tr "shortcuts.no-disabled")
                                        :on-restore-all on-restore-all
