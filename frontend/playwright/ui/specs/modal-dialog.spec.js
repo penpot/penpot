@@ -62,3 +62,26 @@ test("A confirm dialog closes with its close button and runs its action on accep
   await deleteRequest;
   await expect(dialog).toBeHidden();
 });
+
+test("The import dialog cancels the import on Escape", async ({ page }) => {
+  const dashboardPage = new DashboardPage(page);
+  await dashboardPage.setupDrafts();
+  await dashboardPage.goToDrafts();
+
+  await page.getByRole("button", { name: "Options" }).first().click();
+  const fileChooser = page.waitForEvent("filechooser");
+  await page.getByText("Import Penpot files").click();
+  await (
+    await fileChooser
+  ).setFiles({
+    name: "broken.penpot",
+    mimeType: "application/zip",
+    buffer: Buffer.from("not a penpot file"),
+  });
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("broken.penpot")).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});

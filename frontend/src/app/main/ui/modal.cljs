@@ -20,21 +20,10 @@
   (:import goog.events.EventType))
 
 (def ^:private wrapper-context
-  "Refs the registered modal shares with the wrapper: `:escape` holds an
-  Escape handler, `:ds-dialog` is true while the modal renders a DS
-  dialog, which handles its own Escape and outside clicks."
+  "Refs the registered modal shares with the wrapper: `:ds-dialog` is
+  true while the modal renders a DS dialog, which handles its own Escape
+  and outside clicks."
   (mf/create-context nil))
-
-(defn use-escape-handler
-  "Register the current modal's Escape handler. Receives the keyboard event."
-  [handler]
-  (let [handler-ref (:escape (mf/use-ctx wrapper-context))]
-    (mf/with-layout-effect [handler-ref handler]
-      (when handler-ref
-        (mf/set-ref-val! handler-ref handler)
-        (fn []
-          (when (identical? handler (mf/ref-val handler-ref))
-            (mf/set-ref-val! handler-ref nil)))))))
 
 (mf/defc dialog*
   "DS modal for a registered modal. It is always open: the registered
@@ -72,12 +61,10 @@
       children]]))
 
 (defn- on-esc-clicked
-  [event allow-click-outside handler-ref]
+  [event allow-click-outside]
   (when (and (k/esc? event) (not allow-click-outside))
     (dom/stop-propagation event)
-    (if-let [handler (mf/ref-val handler-ref)]
-      (handler event)
-      (st/emit! (modal/hide)))))
+    (st/emit! (modal/hide))))
 
 (defn- on-pop-state
   [event]
@@ -104,9 +91,8 @@
   {::mf/wrap [mf/memo]}
   [{:keys [data]}]
   (let [wrapper-ref    (mf/use-ref nil)
-        handler-ref    (mf/use-ref nil)
         ds-dialog-ref  (mf/use-ref false)
-        context        (mf/with-memo [] {:escape handler-ref :ds-dialog ds-dialog-ref})
+        context        (mf/with-memo [] {:ds-dialog ds-dialog-ref})
         components     (mf/deref modal/components)
 
         allow-click-outside (:allow-click-outside data)
@@ -121,7 +107,7 @@
         handle-keydown
         (fn [event]
           (when-not (mf/ref-val ds-dialog-ref)
-            (on-esc-clicked event allow-click-outside handler-ref)))]
+            (on-esc-clicked event allow-click-outside)))]
 
     (mf/with-effect [allow-click-outside]
       (let [keys [(events/listen js/window   EventType.POPSTATE    on-pop-state)

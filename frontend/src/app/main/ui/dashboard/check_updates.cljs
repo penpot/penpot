@@ -13,11 +13,12 @@
    [app.main.data.modal :as modal]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.http :as http]
    [app.util.i18n :refer [tr]]
@@ -193,46 +194,36 @@
   {::mf/register modal/components
    ::mf/register-as :check-updates-unable}
   [_]
-  (let [on-close
-        (mf/use-fn #(st/emit! (modal/hide)))
-
-        on-try-again
+  (let [on-try-again
         (mf/use-fn
          (fn []
            (st/emit! (modal/hide))
            (check-for-updates! (:base cf/version))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:div {:class (stl/css :modal-title-row)}
-        [:> icon* {:icon-id i/msg-neutral
-                   :class (stl/css :modal-title-icon)
-                   :aria-hidden true}]
-        [:> heading* {:level 2
-                      :typography "headline-medium"
-                      :class (stl/css :modal-title)}
-         (tr "dashboard.check-updates.unable-title")]]
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-close
-                         :icon i/close
-                         :class (stl/css :modal-close-btn)}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:class (stl/css :modal-title-row)}
+      [:> icon* {:icon-id i/msg-neutral
+                 :class (stl/css :modal-title-icon)
+                 :aria-hidden true}]
+      [:> heading* {:level 2
+                    :typography "headline-medium"
+                    :class (stl/css :modal-title)}
+       (tr "dashboard.check-updates.unable-title")]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:> text* {:as "p"
-                  :typography t/body-large
-                  :class (stl/css :modal-msg)}
-        (tr "dashboard.check-updates.unable-message")]
-       [:> text* {:as "p"
-                  :typography t/body-large
-                  :class (stl/css :modal-msg)}
-        (tr "dashboard.check-updates.unable-hint")]]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:> text* {:as "p"
+                 :typography t/body-large
+                 :class (stl/css :modal-msg)}
+       (tr "dashboard.check-updates.unable-message")]
+      [:> text* {:as "p"
+                 :typography t/body-large
+                 :class (stl/css :modal-msg)}
+       (tr "dashboard.check-updates.unable-hint")]]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:> button* {:variant "primary"
-                    :on-click on-try-again}
-        (tr "dashboard.check-updates.try-again")]]]]))
+     [:> modal-footer* {}
+      [:> button* {:variant "primary"
+                   :on-click on-try-again}
+       (tr "dashboard.check-updates.try-again")]]]))
 
 (mf/defc check-updates-uptodate-modal*
   {::mf/register modal/components
@@ -241,44 +232,34 @@
   (let [on-close
         (mf/use-fn #(st/emit! (modal/hide)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:div {:class (stl/css :modal-title-row)}
-        [:> icon* {:icon-id i/tick
-                   :class (stl/css :modal-title-icon)
-                   :aria-hidden true}]
-        [:> heading* {:level 2
-                      :typography "headline-medium"
-                      :class (stl/css :modal-title)}
-         (tr "dashboard.check-updates.uptodate-title")]]
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-close
-                         :icon i/close
-                         :class (stl/css :modal-close-btn)}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:class (stl/css :modal-title-row)}
+      [:> icon* {:icon-id i/tick
+                 :class (stl/css :modal-title-icon)
+                 :aria-hidden true}]
+      [:> heading* {:level 2
+                    :typography "headline-medium"
+                    :class (stl/css :modal-title)}
+       (tr "dashboard.check-updates.uptodate-title")]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:> text* {:as "p"
-                  :typography t/body-large
-                  :class (stl/css :modal-msg)}
-        (tr "dashboard.check-updates.uptodate-message")
-        " "
-        [:span {:class (stl/css :version)} version]]]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:> text* {:as "p"
+                 :typography t/body-large
+                 :class (stl/css :modal-msg)}
+       (tr "dashboard.check-updates.uptodate-message")
+       " "
+       [:span {:class (stl/css :version)} version]]]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:> button* {:variant "secondary"
-                    :on-click on-close}
-        (tr "labels.close")]]]]))
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :on-click on-close}
+       (tr "labels.close")]]]))
 
 (mf/defc check-updates-available-modal*
   {::mf/register modal/components
    ::mf/register-as :check-updates-available}
   [{:keys [installed latest highlights]}]
-  (let [on-close
-        (mf/use-fn #(st/emit! (modal/hide)))
-
-        on-changelog
+  (let [on-changelog
         (mf/use-fn
          (mf/deps installed)
          (fn []
@@ -296,23 +277,17 @@
                                 :version installed}))
            (dom/open-new-window release-notes-url)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container :modal-container-available)}
-      [:div {:class (stl/css :modal-header)}
-       [:div {:class (stl/css :modal-title-row)}
-        [:> icon* {:icon-id i/info
-                   :class (stl/css :modal-title-icon)
-                   :aria-hidden true}]
-        [:> heading* {:level 2
-                      :typography "headline-medium"
-                      :class (stl/css :modal-title)}
-         (tr "dashboard.check-updates.available-title")]]
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-close
-                         :icon i/close
-                         :class (stl/css :modal-close-btn)}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:class (stl/css :modal-title-row)}
+      [:> icon* {:icon-id i/info
+                 :class (stl/css :modal-title-icon)
+                 :aria-hidden true}]
+      [:> heading* {:level 2
+                    :typography "headline-medium"
+                    :class (stl/css :modal-title)}
+       (tr "dashboard.check-updates.available-title")]]
 
+     [:> modal-content* {:class (stl/css :modal-content)}
       [:div {:class (stl/css :version-bar)}
        [:span {:class (stl/css :version-bar-side)}
         (tr "dashboard.check-updates.installed-version")
@@ -327,48 +302,47 @@
         " "
         [:span {:class (stl/css :version :version-accent)} latest]]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:> text* {:as "p"
-                  :typography t/body-large
-                  :class (stl/css :modal-msg)}
-        (tr "dashboard.check-updates.available-message")]
+      [:> text* {:as "p"
+                 :typography t/body-large
+                 :class (stl/css :modal-msg)}
+       (tr "dashboard.check-updates.available-message")]
 
-       (when (seq highlights)
-         [:*
-          [:> text* {:as "h3"
-                     :typography t/headline-small
-                     :class (stl/css :highlights-title)}
-           (tr "dashboard.check-updates.highlights-title")]
+      (when (seq highlights)
+        [:*
+         [:> text* {:as "h3"
+                    :typography t/headline-small
+                    :class (stl/css :highlights-title)}
+          (tr "dashboard.check-updates.highlights-title")]
 
-          [:div {:class (stl/css :highlights-scroll)}
-           (for [section highlights]
-             (let [version (:version section)
-                   items   (:items section)]
-               [:div {:key version
-                      :class (stl/css :highlights-section)}
-                [:div {:class (stl/css :highlights-version)} version]
-                [:ul {:class (stl/css :highlights-list)}
-                 (for [item items]
-                   [:li {:key item
-                         :class (stl/css :highlights-item)}
-                    (for [[idx frag] (map-indexed vector (parse-highlight-item item))]
-                      (case (:type frag)
-                        :link
-                        [:a {:key idx
-                             :href (:href frag)
-                             :target "_blank"
-                             :rel "noopener noreferrer"}
-                         (:text frag)]
+         [:div {:class (stl/css :highlights-scroll)}
+          (for [section highlights]
+            (let [version (:version section)
+                  items   (:items section)]
+              [:div {:key version
+                     :class (stl/css :highlights-section)}
+               [:div {:class (stl/css :highlights-version)} version]
+               [:ul {:class (stl/css :highlights-list)}
+                (for [item items]
+                  [:li {:key item
+                        :class (stl/css :highlights-item)}
+                   (for [[idx frag] (map-indexed vector (parse-highlight-item item))]
+                     (case (:type frag)
+                       :link
+                       [:a {:key idx
+                            :href (:href frag)
+                            :target "_blank"
+                            :rel "noopener noreferrer"}
+                        (:text frag)]
 
-                        :bold
-                        [:strong {:key idx} (:text frag)]
+                       :bold
+                       [:strong {:key idx} (:text frag)]
 
-                        (:text frag)))])]]))]])]
+                       (:text frag)))])]]))]])]
 
-      [:div {:class (stl/css :modal-footer :modal-footer-available)}
-       [:> button* {:variant "secondary"
-                    :on-click on-changelog}
-        (tr "dashboard.check-updates.view-changelog")]
-       [:> button* {:variant "primary"
-                    :on-click on-release-notes}
-        (tr "dashboard.check-updates.view-release-notes")]]]]))
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :on-click on-changelog}
+       (tr "dashboard.check-updates.view-changelog")]
+      [:> button* {:variant "primary"
+                   :on-click on-release-notes}
+       (tr "dashboard.check-updates.view-release-notes")]]]))

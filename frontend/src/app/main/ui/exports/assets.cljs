@@ -19,6 +19,8 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.workspace.shapes :refer [shape-wrapper]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer  [tr c]]
@@ -70,99 +72,89 @@
           (swap! exports (fn [exports]
                            (mapv #(assoc % :enabled (not all-checked?)) exports))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css-case :modal-container true
-                                 :empty (empty? all-exports))}
+    ;; The frames list is narrow; the shapes list shows size and format.
+    [:> dialog* {:size (if (= cmd :export-frames) "small" "medium")}
+     [:> modal-header* {:title title}]
 
-      [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-title)} title]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click cancel-fn}]]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      (if (> (count all-exports) 0)
+        [:*
+         [:div {:class (stl/css :selection-header)}
+          [:button {:class (stl/css :selection-btn)
+                    :on-click change-all}
+           [:span {:class (stl/css :checkbox-wrapper)}
+            (cond
+              all-checked? [:span {:class (stl/css-case :checkobox-tick true
+                                                        :global/checked true)}
+                            [:> icon* {:icon-id i/tick :size "s"}]]
+              all-unchecked? [:span {:class (stl/css-case :checkobox-tick true
+                                                          :global/uncheked true)}]
+              :else [:span {:class (stl/css-case :checkobox-tick true
+                                                 :global/intermediate true)}
+                     [:> icon* {:icon-id i/remove :size "s"}]])]]
+          [:div {:class (stl/css :selection-title)}
+           (tr "dashboard.export-multiple.selected"
+               (c (count enabled-exports))
+               (c (count all-exports)))]]
+         [:div {:class (stl/css :selection-wrapper)}
+          [:div {:class (stl/css-case :selection-list true
+                                      :selection-shadow (> (count all-exports) 8))}
+           (for [[index {:keys [shape suffix] :as export}] (d/enumerate @exports)]
+             (let [{:keys [x y width height]} (:selrect shape)]
+               [:div {:class (stl/css :selection-row)
+                      :key (:id shape)}
+                [:button {:class (stl/css :selection-btn)
+                          :data-value (str index)
+                          :on-click on-toggle-enabled}
+                 [:span {:class (stl/css :checkbox-wrapper)}
+                  (if (:enabled export)
+                    [:span {:class (stl/css-case :checkobox-tick true
+                                                 :global/checked true)}
+                     [:> icon* {:icon-id i/tick :size "s"}]]
+                    [:span {:class (stl/css-case :checkobox-tick true
+                                                 :global/uncheked true)}])]
 
-      [:*
-       [:div {:class (stl/css :modal-content)}
-        (if (> (count all-exports) 0)
-          [:*
-           [:div {:class (stl/css :selection-header)}
-            [:button {:class (stl/css :selection-btn)
-                      :on-click change-all}
-             [:span {:class (stl/css :checkbox-wrapper)}
-              (cond
-                all-checked? [:span {:class (stl/css-case :checkobox-tick true
-                                                          :global/checked true)}
-                              [:> icon* {:icon-id i/tick :size "s"}]]
-                all-unchecked? [:span {:class (stl/css-case :checkobox-tick true
-                                                            :global/uncheked true)}]
-                :else [:span {:class (stl/css-case :checkobox-tick true
-                                                   :global/intermediate true)}
-                       [:> icon* {:icon-id i/remove :size "s"}]])]]
-            [:div {:class (stl/css :selection-title)}
-             (tr "dashboard.export-multiple.selected"
-                 (c (count enabled-exports))
-                 (c (count all-exports)))]]
-           [:div {:class (stl/css :selection-wrapper)}
-            [:div {:class (stl/css-case :selection-list true
-                                        :selection-shadow (> (count all-exports) 8))}
-             (for [[index {:keys [shape suffix] :as export}] (d/enumerate @exports)]
-               (let [{:keys [x y width height]} (:selrect shape)]
-                 [:div {:class (stl/css :selection-row)
-                        :key (:id shape)}
-                  [:button {:class (stl/css :selection-btn)
-                            :data-value (str index)
-                            :on-click on-toggle-enabled}
-                   [:span {:class (stl/css :checkbox-wrapper)}
-                    (if (:enabled export)
-                      [:span {:class (stl/css-case :checkobox-tick true
-                                                   :global/checked true)}
-                       [:> icon* {:icon-id i/tick :size "s"}]]
-                      [:span {:class (stl/css-case :checkobox-tick true
-                                                   :global/uncheked true)}])]
+                 [:div {:class (stl/css :image-wrapper)}
+                  (if (some? (:thumbnail shape))
+                    [:img {:src (:thumbnail shape)}]
+                    [:svg {:view-box (dm/str x " " y " " width " " height)
+                           :width 24
+                           :height 20
+                           :version "1.1"
+                           :xmlns "http://www.w3.org/2000/svg"
+                           :xmlnsXlink "http://www.w3.org/1999/xlink"
+                           ;; Fix Chromium bug about color of html texts
+                           ;; https://bugs.chromium.org/p/chromium/issues/detail?id=1244560#c5
+                           :style {:-webkit-print-color-adjust :exact}
+                           :fill "none"}
 
-                   [:div {:class (stl/css :image-wrapper)}
-                    (if (some? (:thumbnail shape))
-                      [:img {:src (:thumbnail shape)}]
-                      [:svg {:view-box (dm/str x " " y " " width " " height)
-                             :width 24
-                             :height 20
-                             :version "1.1"
-                             :xmlns "http://www.w3.org/2000/svg"
-                             :xmlnsXlink "http://www.w3.org/1999/xlink"
-                             ;; Fix Chromium bug about color of html texts
-                             ;; https://bugs.chromium.org/p/chromium/issues/detail?id=1244560#c5
-                             :style {:-webkit-print-color-adjust :exact}
-                             :fill "none"}
+                     [:& shape-wrapper {:shape shape}]])]
 
-                       [:& shape-wrapper {:shape shape}]])]
+                 [:div {:class (stl/css :selection-name)}
+                  (cond-> (:name shape) suffix (str suffix))]
+                 (when (:scale export)
+                   [:div {:class (stl/css :selection-scale)}
+                    (dm/str (ust/format-precision (* width (:scale export)) 2) "x"
+                            (ust/format-precision (* height (:scale export)) 2))])
 
-                   [:div {:class (stl/css :selection-name)}
-                    (cond-> (:name shape) suffix (str suffix))]
-                   (when (:scale export)
-                     [:div {:class (stl/css :selection-scale)}
-                      (dm/str (ust/format-precision (* width (:scale export)) 2) "x"
-                              (ust/format-precision (* height (:scale export)) 2))])
+                 (when (:type export)
+                   [:div {:class (stl/css :selection-extension)}
+                    (-> export :type d/name str/upper)])]]))]]]
 
-                   (when (:type export)
-                     [:div {:class (stl/css :selection-extension)}
-                      (-> export :type d/name str/upper)])]]))]]]
+        [:& no-selection])]
 
-          [:& no-selection])]
+     (when (> (count all-exports) 0)
+       [:> modal-footer* {}
+        [:> button* {:variant "secondary"
+                     :on-click cancel-fn}
+         (tr "labels.cancel")]
 
-       (when (> (count all-exports) 0)
-         [:div {:class (stl/css :modal-footer)}
-          [:div {:class (stl/css :action-buttons)}
-           [:> button* {:variant "secondary"
-                        :on-click cancel-fn}
-            (tr "labels.cancel")]
-
-           [:> button* {:variant "primary"
-                        :disabled (or in-progress? all-unchecked?)
-                        :on-click (when-not in-progress? accept-fn)}
-            (if in-progress?
-              (tr "workspace.options.exporting-object")
-              (tr "labels.export"))]]])]]]))
+        [:> button* {:variant "primary"
+                     :disabled (or in-progress? all-unchecked?)
+                     :on-click (when-not in-progress? accept-fn)}
+         (if in-progress?
+           (tr "workspace.options.exporting-object")
+           (tr "labels.export"))]])]))
 
 (mf/defc shapes-no-selection []
   [:div {:class (stl/css :no-selection)}
