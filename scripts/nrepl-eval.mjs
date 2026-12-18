@@ -62,6 +62,9 @@ function nreplEval({ host, port, code, sessionId, timeout = DEFAULT_TIMEOUT }) {
     let sid = sessionId;
     let evaluating = false;
     let finished = false;
+    // Set when the timeout fired: the interrupt may end the evaluation
+    // with a normal reply, which still reports a timeout.
+    let timedOut = false;
 
     const finish = (err, result) => {
       if (finished) return;
@@ -69,13 +72,15 @@ function nreplEval({ host, port, code, sessionId, timeout = DEFAULT_TIMEOUT }) {
       clearTimeout(timer);
       try { con.end(); } catch (_) {}
       if (err) reject(err);
-      else resolve(result);
+      else resolve({ ...result, timedOut });
     };
 
     // Closing the connection does not stop the evaluation on the server, so
     // interrupt it first; return as soon as the interrupt is acknowledged.
     const timer = setTimeout(() => {
+      timedOut = true;
       const err = new Error(`nREPL eval timed out after ${timeout}ms`);
+      err.timedOut = true;
       if (!evaluating) return finish(err);
       setTimeout(() => finish(err), INTERRUPT_GRACE);
       con.send({ op: "interrupt", session: sid, "interrupt-id": evalId }, () => {
@@ -219,8 +224,8 @@ Evaluate Clojure code via a running nREPL server. Session state (defs, in-ns)
 persists across invocations via a stored session ID; a session the server no
 longer knows (the JVM restarted) is replaced by a fresh one.
 
-Exits 1 when the evaluation throws or cannot be read, and when it times out,
-in which case the evaluation is interrupted on the server.
+Exits 1 when the evaluation throws or cannot be read, and 124 when it times
+out, in which case the evaluation is interrupted on the server.
 
 Options:
   --backend                   Connect to backend nREPL on port 6064 (default)
@@ -301,12 +306,15 @@ async function main() {
 
   writeSession(args.host, args.port, result.sessionId);
   console.log(formatEvalMessages(result.messages));
-  if (evalFailed(result.messages)) {
+  if (result.timedOut) {
+    console.error(`Error: nREPL eval timed out after ${args.timeout}ms (interrupted)`);
+    process.exitCode = 124;
+  } else if (evalFailed(result.messages)) {
     process.exitCode = 1;
   }
 }
 
 main().catch((err) => {
   console.error(`Error: ${err.message || err}`);
-  process.exit(1);
+  process.exit(err.timedOut ? 124 : 1);
 });
