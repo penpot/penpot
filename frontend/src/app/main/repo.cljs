@@ -8,10 +8,13 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.files.changes-json :as changes-json]
+   [app.common.json :as json]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.transit :as t]
    [app.common.uri :as u]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as-alias ev]
    [app.util.globals :as globals]
@@ -214,9 +217,114 @@
                :headers headers
                :data (body-excerpt body)))))
 
+(defn- decode-row-id
+  [id]
+  (or (when (string? id) (uuid/parse* id)) id))
+
+(defn- decode-enum
+  [value]
+  (if (string? value) (keyword value) value))
+
+(defn- decode-change-row
+  [row]
+  (if (map? row)
+    (-> row
+        (d/update-when :id decode-row-id)
+        (d/update-when :session-id decode-row-id)
+        (d/update-when :origin decode-enum)
+        (d/update-when :kind decode-enum)
+        (d/update-when :position decode-enum)
+        (d/update-when :changes (fn [changes]
+                                  (try
+                                    (changes-json/decode-changes changes)
+                                    (catch :default _
+                                      ;; Keep the row's identity but not its replay evidence.
+                                      nil)))))
+    row))
+
+(defn- decode-vector
+  [decode values]
+  (if (vector? values) (mapv decode values) values))
+
+(defn- decode-response-map
+  [body]
+  (try
+    (json/decode body :key-fn json/read-kebab-key)
+    (catch js/SyntaxError _ nil)))
+
+(defn- decode-catch-up-json
+  [body]
+  (let [result (decode-response-map body)]
+    (if (map? result)
+      (-> result
+          (d/update-when :rows (partial decode-vector decode-change-row))
+          (d/update-when :confirmed-row decode-change-row))
+      result)))
+
+(defn- decode-save-recovery
+  [recovery]
+  (if (map? recovery)
+    (-> recovery
+        (d/update-when :mode decode-enum)
+        (d/update-when :required (partial decode-vector decode-change-row)))
+    recovery))
+
+(defn- decode-rejection-detail
+  [detail]
+  (if (map? detail)
+    (-> detail
+        (d/update-when :code decode-enum)
+        (d/update-when :file-id decode-row-id)
+        (d/update-when :page-id decode-row-id)
+        (d/update-when :shape-id decode-row-id))
+    detail))
+
+(defn- decode-save-rejection
+  [rejected]
+  (if (map? rejected)
+    (-> rejected
+        (d/update-when :commit-ids (partial decode-vector decode-row-id))
+        (d/update-when :failed-commit-id decode-row-id)
+        (d/update-when :error (fn [error]
+                                (if (map? error)
+                                  (-> error
+                                      (d/update-when :type decode-enum)
+                                      (d/update-when :code decode-enum)
+                                      (d/update-when :details (partial decode-vector decode-rejection-detail)))
+                                  error))))
+    rejected))
+
+(defn- decode-received-at
+  [value]
+  (when (string? value)
+    (let [date (ct/inst value)]
+      (when (js/Number.isFinite (.getTime ^js date)) date))))
+
+(defn- decode-save-json
+  [body]
+  (let [result (decode-response-map body)]
+    (if (map? result)
+      (-> result
+          (d/update-when :written (partial decode-vector decode-change-row))
+          (d/update-when :effective-row decode-change-row)
+          (d/update-when :repair decode-change-row)
+          (d/update-when :rejected decode-save-rejection)
+          (d/update-when :recovery decode-save-recovery)
+          (d/update-when :received-at decode-received-at))
+      result)))
+
+(defn- decode-rpc-response
+  [decode-transit decode-json {:keys [body headers status] :as response}]
+  (let [content-type (get headers "content-type")]
+    (if (and decode-json (= 200 status) (string? body) (string? content-type)
+             (re-find #"^application/json(?:\s*;|$)" content-type))
+      (assoc response :body (decode-json body))
+      (decode-transit response))))
+
 (def default-options
   {:update-file {:query-params [:id]}
-   :update-file-v2 {:query-params [:id]}
+   :update-file-v2 {:query-params [:id] :decode-json decode-save-json}
+   :get-file-changes {:decode-json decode-catch-up-json}
    :get-raw-file {:rename-to :get-file :raw-transit? true}
 
    :create-file-object-thumbnail
@@ -259,6 +367,7 @@
 (defn- send!
   [id params options]
   (let [{:keys [response-type
+                decode-json
                 stream?
                 form-data?
                 raw-transit?
@@ -268,9 +377,11 @@
             (merge options))
 
         decode-fn
-        (if raw-transit?
-          http/conditional-error-decode-transit
-          http/conditional-decode-transit)
+        (partial decode-rpc-response
+                 (if raw-transit?
+                   http/conditional-error-decode-transit
+                   http/conditional-decode-transit)
+                 decode-json)
 
         id     (or rename-to id)
         nid    (name id)

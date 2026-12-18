@@ -12,30 +12,23 @@
    [app.common.files.change-patches :as patches]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
-   [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
    [app.common.schema :as sm]
-   [app.common.schema.desc-native :as smd]
-   [app.common.schema.generators :as sg]
    [app.common.time :as ct]
-   [app.common.types.color :as ctc]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
-   [app.common.types.grid :as ctg]
+   [app.common.types.file.change :as ctfc]
    [app.common.types.library :as ctl]
    [app.common.types.page :as ctp]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
-   [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.common.types.typographies-list :as ctyl]
-   [app.common.types.typography :as ctt]
-   [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
    [clojure.set :as set]))
 
@@ -43,515 +36,31 @@
 ;; SCHEMAS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(defn- decode-type
-  [v]
-  (if (string? (:type v)) (update v :type keyword) v))
+(def ^:private atomic-typography ctfc/atomic-typography)
+(def schema:operation ctfc/schema:operation)
 
-(def ^:private legacy-operations
-  [:multi {:dispatch :type
-           :title "Operation"
-           :decode/json decode-type
-           ::smd/simplified true}
-   [:assign
-    [:map {:title "AssignOperation"}
-     [:type [:= :assign]]
-     ;; NOTE: the full decoding is happening on the handler because it
-     ;; needs a proper context of the current shape and its type
-     [:value [:map-of :keyword ::sm/any]]
-     [:ignore-touched {:optional true} :boolean]
-     [:ignore-geometry {:optional true} :boolean]]]
-   [:set
-    [:map {:title "SetOperation"}
-     [:type [:= :set]]
-     [:attr :keyword]
-     [:val ::sm/any]
-     [:ignore-touched {:optional true} :boolean]
-     [:ignore-geometry {:optional true} :boolean]]]
-   [:set-token-values
-    [:map {:title "SetTokenValuesOperation"}
-     [:type [:= :set-token-values]]
-     ;; Token attribute to value, nil to mark it stale
-     [:values [:map-of :keyword ::sm/any]]]]
-   [:set-touched
-    [:map {:title "SetTouchedOperation"}
-     [:type [:= :set-touched]]
-     [:touched [:maybe [:set :keyword]]]]]
-   [:set-remote-synced
-    [:map {:title "SetRemoteSyncedOperation"}
-     [:type [:= :set-remote-synced]]
-     [:remote-synced {:optional true} [:maybe :boolean]]]]])
+(def schema:set-default-grid-change ctfc/schema:set-default-grid-change)
+(def schema:set-guide-change ctfc/schema:set-guide-change)
 
-(def ^:private atomic-typography (disj cto/typography-keys :typography))
+(def schema:set-flow-change ctfc/schema:set-flow-change)
 
-(defn- valid-token-patch?
-  [{assigned :set removed :remove :as patch}]
-  (and (patches/disjoint-keys? patch)
-       (or (seq assigned) (seq removed))
-       (not (and (contains? assigned :typography)
-                 (some atomic-typography (keys assigned))))))
+(def schema:set-plugin-data-change ctfc/schema:set-plugin-data-change)
 
-(def schema:operation
-  (let [token-key [::sm/one-of cto/all-keys]]
-    (conj legacy-operations
-          [:patch-applied-tokens
-           [:and
-            [:map {:title "PatchAppliedTokens" :closed true}
-             [:type [:= :patch-applied-tokens]]
-             [:set {:optional true} [:map-of token-key cto/schema:token-name]]
-             [:remove {:optional true} [:vector token-key]]
-             [:empty {:optional true} [:enum :absent :map]]
-             [:ignore-touched {:optional true} :boolean]
-             [:restore-touched {:optional true} [:set :keyword]]]
-            [:fn valid-token-patch?]]])))
+(def schema:legacy-editor-change ctfc/schema:legacy-editor-change)
+(def schema:editor-change ctfc/schema:editor-change)
 
-(def schema:set-default-grid-change
-  (let [gen (->> (sg/elements #{:square :column :row})
-                 (sg/mcat (fn [grid-type]
-                            (sg/fmap (fn [params]
-                                       {:page-id (uuid/next)
-                                        :type :set-default-grid
-                                        :grid-type grid-type
-                                        :params params})
-
-                                     (case grid-type
-                                       :square (sg/generator ctg/schema:square-params)
-                                       :column (sg/generator ctg/schema:column-params)
-                                       :row    (sg/generator ctg/schema:column-params))))))]
-
-    [:multi {:decode/json #(update % :grid-type keyword)
-             :gen/gen gen
-             :title "SetDefaultGridChange"
-             :dispatch :grid-type
-             ::smd/simplified true}
-     [:square
-      [:map {:title "SetDefautSquareGridAttrs"}
-       [:type [:= :set-default-grid]]
-       [:page-id ::sm/uuid]
-       [:grid-type [:= :square]]
-       [:params [:maybe ctg/schema:square-params]]]]
-
-     [:column
-      [:map {:title "SetDefaultColumnGridAttrs"}
-       [:type [:= :set-default-grid]]
-       [:page-id ::sm/uuid]
-       [:grid-type [:= :column]]
-       [:params [:maybe ctg/schema:column-params]]]]
-
-     [:row
-      [:map {:title "SetDefaultRowGridAttrs"}
-       [:type [:= :set-default-grid]]
-       [:page-id ::sm/uuid]
-       [:grid-type [:= :row]]
-       [:params [:maybe ctg/schema:column-params]]]]]))
-
-(def schema:set-guide-change
-  (let [schema [:map {:title "SetGuideChange"}
-                [:type [:= :set-guide]]
-                [:page-id ::sm/uuid]
-                [:id ::sm/uuid]
-                [:params [:maybe ctp/schema:guide]]]
-        gen    (->> (sg/generator schema)
-                    (sg/fmap (fn [change]
-                               (if (some? (:params change))
-                                 (update change :params assoc :id (:id change))
-                                 change))))]
-    (sm/update-properties schema assoc :gen/gen gen)))
-
-(def schema:set-flow-change
-  (let [schema [:map {:title "SetFlowChange"}
-                [:type [:= :set-flow]]
-                [:page-id ::sm/uuid]
-                [:id ::sm/uuid]
-                [:params [:maybe ctp/schema:flow]]]
-
-        gen    (->> (sg/generator schema)
-                    (sg/fmap (fn [change]
-                               (if (some? (:params change))
-                                 (update change :params assoc :id (:id change))
-                                 change))))]
-
-    (sm/update-properties schema assoc :gen/gen gen)))
-
-(def schema:set-plugin-data-change
-  (let [types  #{:file :page :shape :color :typography :component}
-
-        schema [:map {:title "SetPagePluginData"}
-                [:type [:= :set-plugin-data]]
-                [:object-type [::sm/one-of types]]
-                ;; It's optional because files don't need the id for type :file
-                [:object-id {:optional true} ::sm/uuid]
-                [:page-id {:optional true} ::sm/uuid]
-                [:namespace {:gen/gen (sg/word-keyword)} :keyword]
-                [:key {:gen/gen (sg/word-string)} :string]
-                [:value [:maybe [:string {:gen/gen (sg/word-string)}]]]]
-
-        check1 [:fn {:error/path [:page-id]
-                     :error/message "missing page-id"}
-                (fn [{:keys [object-type] :as change}]
-                  (if (= :shape object-type)
-                    (uuid? (:page-id change))
-                    true))]
-
-        gen    (->> (sg/generator schema)
-                    (sg/filter :object-id)
-                    (sg/filter :page-id)
-                    (sg/fmap (fn [{:keys [object-type] :as change}]
-                               (cond
-                                 (= :file object-type)
-                                 (-> change
-                                     (dissoc :object-id)
-                                     (dissoc :page-id))
-
-                                 (= :shape object-type)
-                                 change
-
-                                 :else
-                                 (dissoc change :page-id)))))]
-    [:and (sm/update-properties schema assoc :gen/gen gen) check1]))
-
-(defn- editor-schema
-  [operations]
-  [:multi {:dispatch :type
-           :title "Change"
-           :decode/json decode-type
-           ::smd/simplified true}
-
-   [:set-comment-thread-position
-    [:map {:title "SetCommentThreadPositionChange"}
-     [:comment-thread-id ::sm/uuid]
-     [:page-id ::sm/uuid]
-     [:frame-id [:maybe ::sm/uuid]]
-     [:position [:maybe ::gpt/point]]]]
-
-   [:add-obj
-    [:map {:title "AddObjChange"}
-     [:type [:= :add-obj]]
-     [:id ::sm/uuid]
-     [:obj cts/schema:shape]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]
-     [:frame-id ::sm/uuid]
-     [:parent-id {:optional true} [:maybe ::sm/uuid]]
-     [:index {:optional true} [:maybe :int]]
-     [:ignore-touched {:optional true} :boolean]]]
-
-   [:mod-obj
-    [:map {:title "ModObjChange"}
-     [:type [:= :mod-obj]]
-     [:id ::sm/uuid]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]
-     [:operations [:vector {:gen/max 5} operations]]]]
-
-   [:del-obj
-    [:map {:title "DelObjChange"}
-     [:type [:= :del-obj]]
-     [:id ::sm/uuid]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]
-     [:ignore-touched {:optional true} :boolean]]]
-
-   [:set-guide schema:set-guide-change]
-   [:set-flow schema:set-flow-change]
-   [:set-default-grid schema:set-default-grid-change]
-
-   [:fix-obj
-    [:map {:title "FixObjChange"}
-     [:type [:= :fix-obj]]
-     [:id ::sm/uuid]
-     [:fix {:optional true} :keyword]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]]]
-
-   [:mov-objects
-    [:map {:title "MovObjectsChange"}
-     [:type [:= :mov-objects]]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]
-     [:ignore-touched {:optional true} :boolean]
-     [:parent-id ::sm/uuid]
-     [:shapes ::sm/any]
-     [:index {:optional true} [:maybe :int]]
-     [:after-shape {:optional true} ::sm/any]
-     [:allow-altering-copies {:optional true} :boolean]]]
-
-   [:reorder-children
-    [:map {:title "ReorderChildrenChange"}
-     [:type [:= :reorder-children]]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]
-     [:ignore-touched {:optional true} :boolean]
-     [:allow-altering-copies {:optional true} :boolean]
-     [:parent-id ::sm/uuid]
-     [:shapes ::sm/any]]]
-
-   [:add-page
-    [:map {:title "AddPageChange"}
-     [:type [:= :add-page]]
-     [:id {:optional true} ::sm/uuid]
-     [:name {:optional true} :string]
-     [:page {:optional true} ::sm/any]]]
-
-   [:mod-page
-    [:map {:title "ModPageChange"}
-     [:type [:= :mod-page]]
-     [:id ::sm/uuid]
-     ;; All props are optional, background can be nil because is the
-     ;; way to remove already set background
-     [:background {:optional true} [:maybe ctc/schema:hex-color]]
-     [:background-token {:optional true} [:maybe cto/schema:token-name]]
-     [:name {:optional true} :string]
-     ;; Pixel grid display controls — nil removes the per-page override
-     ;; and falls back to the default hardcoded grid color/opacity.
-     [:pixel-grid-color {:optional true} [:maybe ctc/schema:hex-color]]
-     [:pixel-grid-opacity {:optional true} [:maybe ::sm/safe-number]]]]
-
-   [:set-plugin-data schema:set-plugin-data-change]
-
-   [:del-page
-    [:map {:title "DelPageChange"}
-     [:type [:= :del-page]]
-     [:id ::sm/uuid]]]
-
-   [:mov-page
-    [:map {:title "MovPageChange"}
-     [:type [:= :mov-page]]
-     [:id ::sm/uuid]
-     [:index :int]]]
-
-   [:reg-objects
-    [:map {:title "RegObjectsChange"}
-     [:type [:= :reg-objects]]
-     [:page-id {:optional true} ::sm/uuid]
-     [:component-id {:optional true} ::sm/uuid]
-     [:shapes [:vector {:gen/max 5} ::sm/uuid]]]]
-
-   [:add-color
-    [:map {:title "AddColorChange"}
-     [:type [:= :add-color]]
-     [:color ctc/schema:library-color]]]
-
-   [:mod-color
-    [:map {:title "ModColorChange"}
-     [:type [:= :mod-color]]
-     [:color ctc/schema:library-color]]]
-
-   [:del-color
-    [:map {:title "DelColorChange"}
-     [:type [:= :del-color]]
-     [:id ::sm/uuid]]]
-
-   [:add-media
-    [:map {:title "AddMediaChange"}
-     [:type [:= :add-media]]
-     [:object ctf/schema:media]]]
-
-   [:mod-media
-    [:map {:title "ModMediaChange"}
-     [:type [:= :mod-media]]
-     [:object ctf/schema:media]]]
-
-   [:del-media
-    [:map {:title "DelMediaChange"}
-     [:type [:= :del-media]]
-     [:id ::sm/uuid]]]
-
-   [:add-component
-    [:map {:title "AddComponentChange"}
-     [:type [:= :add-component]]
-     [:id ::sm/uuid]
-     [:name :string]
-     [:path :string]
-     [:main-instance-id ::sm/uuid]
-     [:main-instance-page ::sm/uuid]
-     ;; Only used by external processes (like Penpot SDK)
-     [:variant-id {:optional true} ::sm/uuid]
-     [:variant-properties {:optional true} [:vector ctv/schema:variant-property]]]]
-
-   [:mod-component
-    [:map {:title "ModComponentChange"}
-     [:type [:= :mod-component]]
-     [:id ::sm/uuid]
-     [:name {:optional true} :string]
-     [:path {:optional true} :string]
-     [:variant-id {:optional true} ::sm/uuid]
-     [:variant-properties {:optional true} [:vector ctv/schema:variant-property]]]]
-
-   [:del-component
-    [:map {:title "DelComponentChange"}
-     [:type [:= :del-component]]
-     [:id ::sm/uuid]
-     ;; when it is an undo of a cut-paste, we need to undo the movement
-     ;; of the shapes so we need to move them delta
-     [:delta {:optional true} ::gpt/point]
-     [:skip-undelete? {:optional true} :boolean]]]
-
-   [:restore-component
-    [:map {:title "RestoreComponentChange"}
-     [:type [:= :restore-component]]
-     [:id ::sm/uuid]
-     [:page-id ::sm/uuid]]]
-
-   [:purge-component
-    [:map {:title "PurgeComponentChange"}
-     [:type [:= :purge-component]]
-     [:id ::sm/uuid]]]
-
-   [:add-typography
-    [:map {:title "AddTypogrphyChange"}
-     [:type [:= :add-typography]]
-     [:typography ctt/schema:typography]]]
-
-   [:mod-typography
-    [:map {:title "ModTypogrphyChange"}
-     [:type [:= :mod-typography]]
-     [:typography ctt/schema:typography]]]
-
-   [:del-typography
-    [:map {:title "DelTypogrphyChange"}
-     [:type [:= :del-typography]]
-     [:id ::sm/uuid]]]
-
-   [:set-tokens-lib
-    [:map {:title "SetTokensLib"}
-     [:type [:= :set-tokens-lib]]
-     [:tokens-lib [:maybe ctob/schema:tokens-lib]]]]
-
-   [:set-token
-    [:map {:title "SetTokenChange"}
-     [:type [:= :set-token]]
-     [:set-id ::sm/uuid]
-     [:token-id ::sm/uuid]
-     [:attrs [:maybe cto/schema:token-attrs]]]]
-
-   [:set-token-set
-    [:map {:title "SetTokenSetChange"}
-     [:type [:= :set-token-set]]
-     [:id ::sm/uuid]
-     [:attrs [:maybe ctob/schema:token-set-attrs]]]]
-
-   [:set-token-theme
-    [:map {:title "SetTokenThemeChange"}
-     [:type [:= :set-token-theme]]
-     [:id ::sm/uuid]
-     [:attrs [:maybe ctob/schema:token-theme-attrs]]]]
-
-   [:set-tokens-status
-    [:map {:title "SetTokensStatus"}
-     [:type [:= :set-tokens-status]]
-     [:theme-ids [:set ::sm/uuid]]
-     [:set-ids [:set ::sm/uuid]]]]
-
-   [:set-own-tokens-status
-    [:map {:title "SetOwnTokensStatus"}
-     [:type [:= :set-own-tokens-status]]
-     [:theme-ids [:maybe [:set ::sm/uuid]]]
-     [:set-ids [:maybe [:set ::sm/uuid]]]]]
-
-   [:rename-token-set-group
-    [:map {:title "RenameTokenSetGroup"}
-     [:type [:= :rename-token-set-group]]
-     [:set-group-path [:vector :string]]
-     [:set-group-fname :string]]]
-
-   [:move-token-set
-    [:map {:title "MoveTokenSet"}
-     [:type [:= :move-token-set]]
-     [:from-path [:vector :string]]
-     [:to-path [:vector :string]]
-     [:before-path [:maybe [:vector :string]]]
-     [:before-group [:maybe :boolean]]]]
-
-   [:move-token-set-group
-    [:map {:title "MoveTokenSetGroup"}
-     [:type [:= :move-token-set-group]]
-     [:from-path [:vector :string]]
-     [:to-path [:vector :string]]
-     [:before-path [:maybe [:vector :string]]]
-     [:before-group [:maybe :boolean]]]]
-
-   [:set-base-font-size
-    [:map {:title "ModBaseFontSize"}
-     [:type [:= :set-base-font-size]]
-     [:base-font-size :string]]]
-
-   [:set-tokens-source
-    [:map {:title "SetTokensSource"}
-     [:type [:= :set-tokens-source]]
-     [:file-id ::sm/uuid]
-     [:library-id [:maybe ::sm/uuid]]]]
-
-   [:validate-shapes
-    [:map {:title "ValidateShapesChange"}
-     [:type [:= :validate-shapes]]
-     [:page-id ::sm/uuid]
-     [:shape-ids [:vector ::sm/uuid]]
-     [:context :string]]]])
-
-(def schema:legacy-editor-change (editor-schema legacy-operations))
-(def schema:editor-change (editor-schema schema:operation))
-
-(defn- valid-context?
-  [{:keys [add-features remove-features nil-features migrations remove] :as change}]
-  (let [unique? #(or (nil? %) (and (vector? %) (= (count %) (count (set %)))))]
-    (and (every? unique? [add-features remove-features migrations remove])
-         (not-any? #(contains? change %) remove)
-         (not (and (or add-features remove-features) nil-features))
-         (not (and (some #{:features} remove) (or add-features remove-features nil-features)))
-         (not-any? (set add-features) remove-features))))
-
-(def ^:private resolved-schemas
-  [[:patch-obj patches/schema:object]
-   [:patch-record patches/schema:record]
-   [:patch-file-data patches/schema:file-data]
-   [:patch-file-context
-    [:and
-     [:map {:title "PatchFileContext" :closed true}
-      [:type [:= :patch-file-context]]
-      [:version {:optional true} [:maybe :int]]
-      [:remove {:optional true} [:vector [:enum :version :features :migrations]]]
-      [:nil-features {:optional true} [:enum true]]
-      [:add-features {:optional true} [:vector :string]]
-      [:remove-features {:optional true} [:vector :string]]
-      [:migrations {:optional true} [:maybe [:vector :string]]]]
-     [:fn valid-context?]]]])
-
-(def resolved-types
-  (into #{} (map first) resolved-schemas))
-
-(defn resolved-change?
-  [item]
-  (contains? resolved-types (:type item)))
-
-(defn requires-transit?
-  "Check whether this indivisible vector contains an operation reserved for Transit."
-  [items]
-  (boolean
-   (some (fn [{:keys [type operations] :as item}]
-           (or (resolved-change? item)
-               (and (= type :mod-obj)
-                    (some #(= :patch-applied-tokens (:type %)) operations))))
-         items)))
-
-(def schema:change
-  (into schema:editor-change resolved-schemas))
-
-(def schema:changes
-  [:sequential {:gen/max 5 :gen/min 1} schema:change])
-
-(def valid-change?
-  (sm/lazy-validator schema:change))
-
-(def valid-editor-change?
-  (sm/lazy-validator schema:editor-change))
-
-(def check-changes
-  (sm/check-fn schema:changes))
+(def resolved-types ctfc/resolved-types)
+(def resolved-change? ctfc/resolved-change?)
+(def schema:change ctfc/schema:change)
+(def schema:changes ctfc/schema:changes)
+(def valid-change? ctfc/valid-change?)
+(def valid-editor-change? ctfc/valid-editor-change?)
+(def check-changes ctfc/check-changes)
 
 (def file-level-change-types
   "Change types that leave every page as it was. Used by the file schema
   validation to pick the pages it must check."
-  #{:del-page :mov-page :patch-file-context :patch-file-data
+  #{:del-page :mov-page :patch-file-context
     :add-color :mod-color :del-color
     :add-media :mod-media :del-media
     :add-component :mod-component :del-component :restore-component :purge-component
@@ -648,15 +157,18 @@
 
 (defn- apply-resolved
   [file change mode links]
-  (when (and (= mode :exact) (not (patches/target-present? (:data file) change)))
+  (when (and (or (= mode :exact)
+                 (= :patch-data (:type change))
+                 (and (= :file mode) (= :patch-entry (:type change))))
+             (not (patches/target-present? (:data file) change)))
     (ex/raise :type :validation :code :missing-revision-target))
   (if (= :patch-file-context (:type change))
     (if (= mode :data)
       (ex/raise :type :validation :code :file-context-required)
       (apply-context file change))
     (let [data (patches/apply-data (:data file) change)]
-      (when (and links (= :patch-obj (:type change)))
-        (vswap! links patches/collect-links (:data file) data change))
+      (when (and links (= :patch-entry (:type change)))
+        (vswap! links patches/collect-entry-links (:data file) data change))
       (assoc file :data data))))
 
 (defn flatten-commit-redo
@@ -743,6 +255,13 @@
       (mapcat #(cons % (get-frame-descendant-ids objects %))
               (get shape :shapes)))))
 
+(defn writes-page-index?
+  "Whether a data patch changes the state of the page collection itself."
+  [{:keys [type sections remove-nil]}]
+  (and (= :patch-data type)
+       (or (contains? sections :pages-index)
+           (some #{:pages-index} remove-nil))))
+
 (defn- get-change-candidate-ids
   [old-objects new-objects change]
   (case (:type change)
@@ -751,12 +270,17 @@
       [(:id change)
        (if (contains? new-objects parent-id) parent-id uuid/zero)])
 
-    (:mod-obj :patch-obj :fix-obj)
+    (:mod-obj :fix-obj)
     [(:id change)]
 
-    :patch-record
-    (when (or (not= :modify (:op change)) (:objects-state change))
-      (concat (keys old-objects) (keys new-objects)))
+    :patch-entry
+    (if (ctfc/object-entry? change)
+      [(:id change)]
+      (when (or (not= :modify (:op change)) (:objects-state change))
+        (concat (keys old-objects) (keys new-objects))))
+
+    :patch-data
+    (concat (keys old-objects) (keys new-objects))
 
     :del-obj
     (let [id     (:id change)
@@ -786,10 +310,11 @@
   it may hold unchanged ids but never misses a changed one."
   [old-objects new-objects page-id changes]
   (into #{}
-        (comp (filter #(= page-id (if (and (= :patch-record (:type %))
-                                           (= :pages-index (:section %)))
-                                    (:id %)
-                                    (:page-id %))))
+        (comp (filter #(or (writes-page-index? %)
+                           (= page-id (if (and (= :patch-entry (:type %))
+                                               (= :pages-index (:section %)))
+                                        (:id %)
+                                        (:page-id %)))))
               (mapcat #(get-change-candidate-ids old-objects new-objects %))
               (remove nil?))
         changes))
@@ -1692,9 +1217,11 @@
     :move-token-set-group})
 
 (defn- resolved-token-library?
-  [{:keys [type set remove]}]
-  (and (= type :patch-file-data)
-       (or (contains? set :tokens-lib) (some #{:tokens-lib} remove))))
+  [{:keys [type set remove remove-nil]}]
+  (and (= :patch-data type)
+       (or (contains? set :tokens-lib)
+           (some #{:tokens-lib} remove)
+           (some #{:tokens-lib} remove-nil))))
 
 (defn tokens-lib-changed?
   "Check if a commit contains changes that modify the tokens library."

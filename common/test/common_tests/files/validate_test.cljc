@@ -630,6 +630,16 @@
                      (ctf/update-file-data #(assoc-in % [:colors color-id] {:id color-id :name 42})))]
     (t/is (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]))))
 
+(t/deftest data-field-changes-do-not-scan-untouched-pages
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (inject-invalid-page :page1))]
+    (t/is (not (schema-error? file [{:type :patch-data :set {:options {}}}])))))
+
+(t/deftest page-index-state-changes-require-validating-the-page-collection
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (inject-invalid-page :page1))]
+    (t/is (schema-error? file [{:type :patch-data :sections {:pages-index :map}}]))))
+
 (t/deftest validate-file-schema-affected!-checks-everything-for-unknown-changes
   (let [file (-> (thf/sample-file :file1 :page-label :page1)
                  (thf/add-sample-page :page2)

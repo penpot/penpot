@@ -89,10 +89,10 @@
     :move-token-set :move-token-set-group :set-tokens-source})
 
 (defn- projected-change?
-  [{:keys [type section component-id object-type]}]
+  [{:keys [type section component-id object-type] :as change}]
   (case type
-    :patch-record (#{:pages-index :components} section)
-    (:patch-obj :mod-obj :add-obj :del-obj :mov-objects :reg-objects :reorder-children :fix-obj)
+    :patch-entry (or (contains? change :page-id) (#{:pages-index :components} section))
+    (:mod-obj :add-obj :del-obj :mov-objects :reg-objects :reorder-children :fix-obj)
     (nil? component-id)
     :set-plugin-data (#{:shape :page :component} object-type)
     (not (contains? unprojected type))))
@@ -188,7 +188,8 @@
   "An explicit removal must clear even a column absent from the slim seed."
   [{:keys [type operations] :as change}]
   (case type
-    :patch-obj (into (set (:remove change)) (keys (:set change)))
+    :patch-entry (when (contains? change :page-id)
+                   (into (set (:remove change)) (keys (:set change))))
     :mod-obj (into #{}
                    (mapcat (fn [{:keys [type attr value]}]
                              (case type
@@ -200,20 +201,19 @@
 
 (defn- get-full-shape-writes
   "A complete shape, or every shape supplied with a complete page."
-  [{:keys [type op section page-id id page value]}]
+  [{:keys [type op section page-id id page value] :as change}]
   (case type
+    :patch-entry
+    (when (#{:create :replace} op)
+      (cond
+        (contains? change :page-id) [[page-id id]]
+        (= section :pages-index) (map #(vector id %) (keys (:objects value)))))
+
     :add-obj
     (when page-id [[page-id id]])
 
-    :patch-obj
-    (when (and page-id (= op :create)) [[page-id id]])
-
     :add-page
     (map #(vector (:id page) %) (keys (:objects page)))
-
-    :patch-record
-    (when (and (= section :pages-index) (= op :create))
-      (map #(vector id %) (keys (:objects value))))
 
     nil))
 
@@ -491,7 +491,9 @@
                       :before (volatile! (layout seed (:id document)))
                       :reads (volatile! {}) :full-writes (volatile! #{}) :overrides (volatile! {})}
          file        (cfc/process-file-changes (assoc document :id (:file-id index) :data seed)
-                                               items :file nil nil (partial prepare-change ctx))
+                                               items :file patches/target-present? nil (partial prepare-change ctx))
+         _           (when-not file
+                       (throw (ex-info "missing graph revision target" {:revn revn})))
          doc         (apply-document file revn patch)
          before      @(:before ctx)
          after       (layout (:data file) (:id doc))

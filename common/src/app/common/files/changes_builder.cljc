@@ -21,6 +21,7 @@
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.file.change :as ctfc]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
@@ -44,6 +45,21 @@
 
 (def check-changes
   (sm/check-fn schema:changes))
+
+(defn patch-entry
+  "Build an exact entry change from a destination and an already computed effect."
+  [target effect]
+  (ctfc/patch-entry target effect))
+
+(defn patch-data
+  "Build a change to direct data fields or section states."
+  [effect]
+  (ctfc/patch-data effect))
+
+(defn patch-context
+  "Build a change to the versioned file context."
+  [effect]
+  (ctfc/patch-context effect))
 
 (defn empty-changes
   ([origin page-id]

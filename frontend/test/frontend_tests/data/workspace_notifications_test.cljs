@@ -468,7 +468,7 @@
   {:type :file-change :topic file-id :file-id file-id :vern 0 :revn 1
    :origin :system :catch-up-verified true
    :revision-ids [(uuid/next)]
-   :changes [{:type :patch-obj :page-id page-id :id shape-id :op :modify
+   :changes [{:type :patch-entry :page-id page-id :id shape-id :op :modify
               :set {:name "System"}}]})
 
 (t/deftest ^:async live-system-and-human-changes-work-without-catch-up
@@ -561,7 +561,7 @@
                             (assoc-in [:data :colors color-id] (library-color color-id "Original")))
              message    (assoc (system-change fixture) :type :library-change :topic team-id
                                :file-id library-id :modified-at (ct/now)
-                               :changes [{:type :patch-record :section :colors :id color-id
+                               :changes [{:type :patch-entry :section :colors :id color-id
                                           :op :modify :set {:name "Library"}}])]
          (ptk/emit! store #(-> %
                                (assoc-in [:files library-id] library)
@@ -601,7 +601,7 @@
 
 (t/deftest resolved-changes-require-a-single-row-and-an-unambiguous-author
   (let [msg (file-change-msg {:revision-ids [(uuid/next)]
-                              :changes [{:type :patch-file-data :set {:options {}}}]})
+                              :changes [{:type :patch-data :set {:options {}}}]})
         lib (assoc msg :type :library-change :modified-at (ct/now))]
     (t/is (ptk/type? ::dwntf/handle-library-change (dwntf/handle-library-change lib)))
     (t/is (thrown? js/Error (dwntf/handle-file-change (assoc msg :origin :system))))

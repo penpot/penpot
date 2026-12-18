@@ -215,17 +215,24 @@
            (and (not (contains? (:uncertain-content view) id))
                 (= (get-content attrs) (get-content (get-slot view (first (:reads actual)))))))))
 
+(defn get-library-patch
+  "A map entry distinguishes a replacement with nil from no library write."
+  [{:keys [type remove remove-nil] assigned :set}]
+  (when (= :patch-data type)
+    (or (find assigned :tokens-lib)
+        (when (or (some #{:tokens-lib} remove) (some #{:tokens-lib} remove-nil))
+          [:tokens-lib nil]))))
+
 (defn cursor-view
   "Start at the incoming file and account for pending token changes, without
   applying file changes or installing this view in workspace state."
   [lib pending]
   (reduce (fn [view {:keys [type] :as change}]
-            (cond
-              (evidence-types type) (apply-step view change (describe-replay-step view change))
-              (and (= :patch-file-data type)
-                   (or (contains? (:set change) :tokens-lib) (some #{:tokens-lib} (:remove change))))
-              (library-view (get-in change [:set :tokens-lib]))
-              :else view))
+            (if (evidence-types type)
+              (apply-step view change (describe-replay-step view change))
+              (if-let [[_ lib] (get-library-patch change)]
+                (library-view lib)
+                view)))
           (library-view lib) (mapcat :redo-changes pending)))
 
 (defn- advance

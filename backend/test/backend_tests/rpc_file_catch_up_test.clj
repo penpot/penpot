@@ -208,7 +208,7 @@
     (t/is (= 2 (:revn after)))
     (t/is (= {:stroke-width-top "large" :stroke-width-left "small"
               :stroke-width-right "small" :stroke-width-bottom "small"} (get-in after path)))
-    (t/is (= [:patch-obj :patch-file-context] (mapv :type changes)))
+    (t/is (= [:patch-entry :patch-file-context] (mapv :type changes)))
     (t/is (= {:type :file-change :file-id file-id :topic file-id :revn 2 :vern 0
               :origin :system :revision-ids [(:id stored)]
               :catch-up-verified true :changes changes
@@ -244,7 +244,7 @@
         result    (replay/apply-revision before payload)]
     (t/is (= 2 (:revn after)))
     (t/is (= 1 (count (:commits payload))))
-    (t/is (= [:patch-obj :patch-file-context] (mapv :type (get-in payload [:commits 0 :redo-changes]))))
+    (t/is (= [:patch-entry :patch-file-context] (mapv :type (get-in payload [:commits 0 :redo-changes]))))
     (t/is (= "old" (get-in after (conj path :stroke-width-top))))
     (t/is (= (:data after) (:data result)))
     (t/is (= (seq (:migrations after)) (seq (:migrations result))))))
@@ -270,7 +270,7 @@
         (t/is (= ids (get-ids)))
         (t/is (= {:origin :system :library-change true :repaired true :revn 1}
                  (dissoc row :id :changes)))
-        (t/is (= [:patch-file-data] (mapv :type wire)))
+        (t/is (= [:patch-data] (mapv :type wire)))
         (doseq [file [after replay (cpc/process-file-changes base wire :exact)]]
           (let [lib (get-in file [:data :tokens-lib])]
             (t/is (= ["Light" "Dark"] (tokens/get-set-names lib)))
@@ -319,13 +319,13 @@
                (:document-attrs own)))
       (t/is (= {:revn 3 :id edit-id} (:confirmed-row range)))
       (t/is (= 1 (count (:rows range))))
-      (t/is (= [:patch-obj :patch-file-context] (mapv :type (:changes step))))
+      (t/is (= [:patch-entry :patch-file-context] (mapv :type (:changes step))))
       (t/is (= (:changes step) (some-> (row 2) :changes blob/decode) (get-in range [:rows 0 :changes])))
       (t/is (= edit (:changes own) (blob/decode (:changes (row 3)))))
       (t/is (= [migration other last-id] (take-last 3 (:migrations after))))
       (t/is (= (vec (:migrations after)) (vec (:migrations replayed))))
       (t/is (patches/same-data? (:data after) (:data replayed)))
-      (t/is (= {:head 3 :vern 0 :reload true} (get-json-range ctx 1))))))
+      (t/is (= (:rows range) (take 1 (:rows (get-json-range ctx 1))))))))
 
 (t/deftest mixed-recovery-keeps-effects-and-confirms-only-the-adjacent-edit
   (do
@@ -349,14 +349,32 @@
       (t/is (patches/same-data? (:data after)
                                 (:data (reduce #(cpc/process-file-changes %1 (:changes %2) :exact)
                                                base (:rows out)))))
-      (t/is (= reload (get-json-range ctx 1)))
+      (t/is (= (:rows out) (take 2 (:rows (get-json-range ctx 1)))))
       (t/is (= reload (get-range ctx 1 :until 3 :confirm-revn 4 :confirm-id (uuid/next))))
       (t/is (= {:head 4 :through 3 :vern 0 :rows [] :confirmed-row {:id own-id :revn 4}}
                (get-range ctx 3 :until 3 :confirm-revn 4 :confirm-id own-id)))
       (t/is (= reload (get-range ctx 3 :until 3 :confirm-revn 4 :confirm-id (uuid/next))))
-      (t/is (= {:mode :reload}
+      (t/is (= {:mode :catch-up :since 2 :until 4 :required [{:id (:id row) :revn 3} {:id own-id :revn 4}]}
                (get-in (save (assoc ctx :response-request (json-request)) 2 (rename-shape ctx "JSON client"))
                        [:result :recovery]))))))
+
+(t/deftest exact-mixed-redo-can-certify-a-clock-independent-page-rename
+  (let [{:keys [page-id] :as ctx} (create-file)
+        before (get-file ctx)
+        with-title {:type :mod-page :id page-id :name "Repaired title"}
+        with-size  {:type :patch-data :set {:options (assoc (get-in before [:data :options]) :base-font-size "18")}}
+        changes [with-title with-size]
+        row     (persist-step ctx #(-> %
+                                       (assoc-in [:data :pages-index page-id :name] (:name with-title))
+                                       (assoc-in [:data :options :base-font-size] "18"))
+                              :derived/repair :emitted-content changes)
+        transit (get-range ctx 0)
+        json    (get-json-range ctx 0)]
+    (t/is (= 0 (:replay-vern row)))
+    (t/is (= transit json))
+    (t/is (= changes (get-in transit [:rows 0 :changes])))
+    (t/is (= (:data (get-file ctx))
+             (:data (cpc/process-file-changes before changes :exact))))))
 
 (t/deftest migrating-post-captures-the-edit-generated-token-clock-once
   (do
@@ -382,7 +400,7 @@
       (t/is (false? (:edit-matches-request result)))
       (t/is (= {:mode :catch-up :since 0 :until 1 :required [{:id step-id :revn 1}]} (:recovery result)))
       (t/is (= {:id edit-id :revn 2} (:confirmed-row through)))
-      (t/is (= [:patch-file-data] (mapv :type (get-in result [:effective-row :changes]))))
+      (t/is (= [:patch-data] (mapv :type (get-in result [:effective-row :changes]))))
       (t/is (int? (timestamp actual)))
       (when-let [effective (:effective-row result)]
         (let [payload (blob/decode (:data (th/db-get :file-data {:file-id file-id :id edit-id})))
@@ -408,7 +426,8 @@
     (with-redefs [fdata/resolve-file-data (fn [& _] (throw (AssertionError. "Unbounded payload read")))
                   sto/get-object-bytes (fn [& _] (throw (AssertionError. "Unbounded Storage read")))]
       (th/db-update! :file-change {:changes nil} where)
-      (t/is (= (:redo-changes row) (-> (get-range ctx 0) :rows first :changes)))
+      (t/is (= (:redo-changes row) (-> (get-range ctx 0) :rows first :changes)
+               (-> (get-json-range ctx 0) :rows first :changes)))
       (th/db-update! :storage-object {:deleted-at (ct/now)} {:id (:storage-object-id payload)})
       (t/is (= reload (get-range ctx 0))))))
 
@@ -418,7 +437,7 @@
         reload {:head 1 :vern 0 :reload true}]
     (binding [cf/flags (disj cf/flags :file-catch-up)]
       (t/is (= reload (get-range ctx 0))))
-    (t/is (= reload (get-json-range ctx 0)))
+    (t/is (= [1] (mapv :revn (:rows (get-json-range ctx 0)))))
     (t/is (= reload (get-range ctx 0 :vern 1)))
     (delete-boundary file-id)
     (t/is (= reload (get-range ctx 0)))))
@@ -462,7 +481,9 @@
         reload {:head 2 :vern 0 :reload true}
         change (first (:redo-changes row))
         replace (fn [redo]
-                  (th/db-update! :file-data {:data (blob/encode {:commits [{:redo-changes redo}]})} where))]
+                  (th/db-update! :file-data
+                                 {:data (blob/encode {:commits (assoc-in (:commits row) [0 :redo-changes] redo)})}
+                                 where))]
     (t/is (= [1 2] (mapv :revn (:rows (get-range ctx 0)))))
     (th/db-update! :file-change {:changes (blob/encode [{:type :unknown}])} where)
     (t/is (= [1 2] (mapv :revn (:rows (get-range ctx 0)))))
@@ -470,28 +491,27 @@
     (t/is (= reload (get-range ctx 0)))
     (replace [change {:type :patch-file-context :version (inc fmg/version)}])
     (t/is (= reload (get-range ctx 0)))
+    (replace [change {:type :add-color :color {:id (uuid/next) :name "Unproved clock" :color "#112233"}}])
+    (t/is (= reload (get-range ctx 0) (get-json-range ctx 0)))
     (replace (rename-shape ctx "Not resolved"))
     (t/is (= reload (get-range ctx 0)))
     (th/db-update! :file-data {:data (byte-array [0 99 0 0 0 0])} where)
     (t/is (= reload (get-range ctx 0)))))
 
-(t/deftest a-historical-replay-certificate-does-not-become-a-wire-version
+(t/deftest a-retired-format-marker-cannot-certify-a-revision
   (let [{:keys [file-id] :as ctx} (create-file)
         row (repair-name ctx "Historical")]
     (th/db-exec! ["UPDATE file_data SET metadata = metadata || '{\"changes-version\":1}'::jsonb
                    WHERE file_id = ? AND id = ?" file-id (:id row)])
-    (t/is (= [{:id (:id row) :revn 1 :origin :system :repaired true :changes (:redo-changes row)}]
-             (:rows (get-range ctx 0))))
-    (t/is (= {:head 1 :vern 0 :reload true} (get-json-range ctx 0)))))
+    (t/is (= {:head 1 :vern 0 :reload true} (get-range ctx 0) (get-json-range ctx 0)))))
 
 (t/deftest an-exact-redo-does-not-publish-editor-validation-markers
   (let [{:keys [file-id page-id] :as ctx} (create-file)
         row     (repair-name ctx "Resolved")
         where   {:file-id file-id :id (:id row)}
         changes (:redo-changes row)
-        payload {:commits [{:redo-changes (into [{:type :validate-shapes :page-id page-id
-                                                  :shape-ids [] :context "test"}]
-                                                changes)}]}]
+        marker  {:type :validate-shapes :page-id page-id :shape-ids [] :context "test"}
+        payload {:commits (update-in (:commits row) [0 :redo-changes] #(into [marker] %))}]
     (th/db-update! :file-data {:data (blob/encode payload)} where)
     (t/is (= changes (-> (get-range ctx 0) :rows first :changes)))))
 
@@ -506,7 +526,7 @@
 (t/deftest an-empty-canonical-redo-does-not-certify-replay
   (check-nonpublic-payload #(assoc-in % [:commits 0 :redo-changes] [])))
 
-(t/deftest an-internal-canonical-redo-does-not-certify-replay
+(t/deftest a-retired-canonical-redo-does-not-certify-replay
   (check-nonpublic-payload #(assoc-in % [:commits 0 :redo-changes]
                                       [{:type :revision/context :version fmg/version}])))
 
@@ -877,9 +897,9 @@
                (get-in out [:result :recovery])))
       (t/is (= {:id edit :revn 4} (:confirmed-row result)))
       (t/is (= [[:system 3 (:id migration)]] (mapv (juxt :origin :revn :id) (:rows result))))
-      (t/is (= {:head 4 :vern 0 :reload true} (get-json-range ctx 2))))))
+      (t/is (= (:rows result) (take 1 (:rows (get-json-range ctx 2))))))))
 
-(t/deftest json-author-cannot-replay-a-rename-with-other-data-normalization
+(t/deftest json-author-receives-the-rename-and-data-normalization-together
   (let [{:keys [file-id] :as ctx} (create-file)
         _     (add-shape ctx)
         where {:file-id file-id :id file-id}
@@ -890,10 +910,11 @@
           row (th/db-get :file-change {:file-id file-id :id (get-in out [:result :written 0 :id])})]
       (t/is (= 2 (get-in out [:result :saved-revn])))
       (t/is (false? (get-in out [:result :edit-matches-request])))
-      (t/is (= {:mode :reload} (get-in out [:result :recovery])))
+      (t/is (= {:mode :none} (get-in out [:result :recovery])))
+      (t/is (= (blob/decode (:changes row)) (get-in out [:result :effective-row :changes])))
       (t/is (replay/valid-resolved-projection? (blob/decode (:changes row)))))
     (t/is (not (contains? (:data (get-file ctx)) :plugin-data)))
-    (t/is (= {:head 2 :vern 0 :reload true} (get-json-range ctx 1)))))
+    (t/is (= (get-range ctx 1) (get-json-range ctx 1)))))
 
 (t/deftest normalized-edit-can-wait-for-a-proven-predecessor-without-the-catch-up-endpoint
   (do
@@ -911,7 +932,7 @@
       (t/is (= {:mode :wait :since 1 :until 2 :required [(select-keys previous [:id :revn])]}
                (:recovery result)))
       (t/is (false? (:edit-matches-request result)))
-      (t/is (= [:patch-file-data :patch-obj] (mapv :type (:changes effect))))
+      (t/is (= [:patch-data :patch-entry] (mapv :type (:changes effect))))
       (t/is (= (:data after)
                (:data (-> base
                           (cpc/process-file-changes (:redo-changes previous) :exact)
@@ -930,7 +951,7 @@
 
 (defn- save-generated
   "Check the accepted revision against PostgreSQL, not another run of the edit."
-  [{:keys [file-id response-request session-id] :as ctx} ms redo]
+  [{:keys [file-id session-id] :as ctx} ms redo]
   (do
     (let [{:keys [revn vern] :as base} (read-stored-file ctx)
           commit (th/editor-commit redo revn)
@@ -953,16 +974,12 @@
       (t/is (= (inc revn) (:saved-revn result) (:revn after)))
       (t/is (= [{:id id :revn (inc revn) :kind :edit}] (:written result)))
       (t/is (false? (:edit-matches-request result)))
-      (t/is (= {:head (inc revn) :vern vern :reload true} (get-json-range ctx revn)))
+      (t/is (= (transit/encode-str (:changes row))
+               (transit/encode-str (get-in (get-json-range ctx revn) [:rows 0 :changes]))))
       (t/is (= {:id id :revn (inc revn) :session-id session-id}
                (dissoc row :changes :repaired :library-change)))
       (t/is (= [:file-change session-id [id] true] ((juxt :type :session-id :revision-ids :catch-up-verified) event)))
-      (if response-request
-        (do
-          (t/is (not (contains? result :effective-row)))
-          (t/is (not (contains? result :received-at)))
-          (t/is (= {:mode :reload} (:recovery result))))
-        (t/is (= {:id id :revn (inc revn) :vern vern} (dissoc effect :changes))))
+      (t/is (= {:id id :revn (inc revn) :vern vern} (dissoc effect :changes)))
       (let [payload (blob/decode (:data stored))
             changes (get-in payload [:commits 0 :redo-changes])
             wire    (transit/encode-str changes)]
@@ -1131,7 +1148,7 @@
       (save ctx 0 (component-creation ctx))
       (let [saved (save-generated ctx 0 (rename-shape ctx "Renamed"))]
         (t/is (= 0 (get-component-date (:file saved) ctx)))
-        (t/is (= [:patch-obj] (mapv :type (get-in saved [:effect :changes]))))))))
+        (t/is (= [:patch-entry] (mapv :type (get-in saved [:effect :changes]))))))))
 
 (t/deftest cancelled-component-renames-retain-an-empty-effect-without-certifying-it
   (let [{:keys [ms component-id file-id] :as ctx} (create-component)
@@ -1319,7 +1336,7 @@
         token-set (tokens/get-set (:tokens-lib data) id)]
     (t/is (= ms (inst-ms (tokens/get-modified-at token-set))))
     (t/is (= #{id} (status/get-active-set-ids (:tokens-status data))))
-    (t/is (= [:patch-file-data] (mapv :type (get-in saved [:effect :changes]))))))
+    (t/is (= [:patch-data] (mapv :type (get-in saved [:effect :changes]))))))
 
 (t/deftest token-update-renews-both-the-token-and-set-dates
   (let [ctx      (create-file)
@@ -1399,7 +1416,7 @@
     (t/is (= [tokens/hidden-theme-id dark-id light-id] (mapv :id (tokens/get-themes lib))))
     (t/is (= [#{} #{"Core"} #{"Other/Brand"}] (mapv :sets (tokens/get-themes lib))))
     (t/is (= [initial-ms ms initial-ms] (mapv (comp inst-ms :modified-at) (tokens/get-themes lib))))
-    (t/is (= [:patch-file-data] (mapv :type (get-in saved [:effect :changes]))))))
+    (t/is (= [:patch-data] (mapv :type (get-in saved [:effect :changes]))))))
 
 (t/deftest deleting-an-unreferenced-set-still-records-the-resolved-library
   (let [ctx      (create-file)
@@ -1412,7 +1429,7 @@
     (t/is (= 1 (get-in opened [:result :saved-revn])))
     (t/is (empty? (tokens/get-sets lib)))
     (t/is (= (dec ms) (inst-ms (:modified-at (tokens/get-theme lib tokens/hidden-theme-id)))))
-    (t/is (= [:patch-file-data] (mapv :type (get-in saved [:effect :changes]))))))
+    (t/is (= [:patch-data] (mapv :type (get-in saved [:effect :changes]))))))
 
 (t/deftest renaming-a-set-group-renews-member-dates
   (let [ctx    (create-file)
@@ -1487,7 +1504,7 @@
           saved  (save-generated ctx ms redo)
           events (:events saved)]
       (t/is (= ms (get-component-date (:file saved) ctx)))
-      (t/is (= [:patch-file-data :patch-record :patch-obj] (mapv :type (get-in saved [:effect :changes]))))
+      (t/is (= [:patch-data :patch-entry :patch-entry] (mapv :type (get-in saved [:effect :changes]))))
       (t/is (= [:file-change :file-invalidated] (mapv :type events)))
       (t/is (= {:type :file-invalidated :session-id session-id :file-id file-id
                 :revn 2 :vern 0 :library-change true}

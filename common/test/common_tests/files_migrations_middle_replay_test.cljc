@@ -91,7 +91,9 @@
         expected      {live-id (dissoc live :objects :type "obsolete")
                        deleted-id (-> deleted (dissoc :path) (assoc :objects {}))}
         result        (replay-with-transit base changes)]
-    (t/is (some #(= :revision/put-record (:type %)) changes))
+    (t/is (= [{:type :patch-entry :section :components :id live-id :op :replace
+               :value (dissoc live "obsolete")}]
+             (filterv #(= :replace (:op %)) changes)))
     (t/is (some #(= :absent (:objects-state %)) changes))
     (t/is (some #(= :map (:objects-state %)) changes))
     (t/is (= expected (get-in after [:data :components]) (get-in result [:data :components])))
@@ -115,11 +117,13 @@
         changes   (cfm/emit-migration (:data base) coerce)
         interim   (replay-with-transit base changes)
         repaired (cfm/migrate-file base nil)]
-    (t/is (= [{:type :revision/patch-container :section :pages-index :id page
-               :put {id (assoc svg :shapes [child])} :remove []}]
+    (t/is (= [{:type :patch-entry :page-id page :id id :op :replace
+               :value (assoc svg :shapes [child])}]
              changes))
     (t/is (= [child] (get-in interim (conj objects id :shapes))))
+    (t/is (not (replay/projection-matches? base interim changes)))
     (t/is (= [] (get-in repaired (conj objects id :shapes))))
+    (t/is (replay/projection-matches? base (assoc base :data (:data repaired)) (cfm/get-emitted-changes repaired)))
     (t/is (= [coerce repair] (vec (::cfm/migrated (meta repaired)))))))
 
 (t/deftest migration-redo-preserves-vector-repairs-when-elements-are-unchanged

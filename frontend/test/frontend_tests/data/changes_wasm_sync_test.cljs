@@ -9,12 +9,17 @@
   `uuid/zero` (#13243). The renderer must get a rebuilt root instead: a
   nil id crashes it (#13529)."
   (:require
+   [app.common.geom.rect :as grc]
    [app.common.types.page :as ctp]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
+   [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
+   [frontend-tests.helpers.persistence :as thp]
    [potok.v2.core :as ptk]))
 
 (def ^:private page-id (uuid/custom 1 1))
@@ -52,3 +57,48 @@
     (t/is (= [shape]
              (#'wasm.api/shapes-in-tree-order {stub-id     {:shapes [(:id shape)]}
                                                (:id shape) shape})))))
+
+(t/deftest ^:async a-resolved-shape-deletion-resyncs-the-renderer-and-worker-after-installation
+  (let [file-id  (uuid/next)
+        shape-id (uuid/next)
+        data     (thp/file-data page-id shape-id "Removed")
+        store    (ptk/store {:state {:current-file-id file-id :current-page-id page-id
+                                     :workspace-load-id (uuid/next)
+                                     :features #{"render-wasm/v1"}
+                                     :workspace-local {:zoom 1 :vbox (grc/make-rect 0 0 200 200)}
+                                     :files {file-id {:id file-id :vern 0 :data data}}}
+                             :on-error #(t/is false (str %))})
+        rendered (atom [])
+        worker   (atom [])
+        changes  [{:type :patch-entry :op :modify :page-id page-id :id uuid/zero :set {:shapes []}}
+                  {:type :patch-entry :op :delete :page-id page-id :id shape-id}]]
+    (await
+     (mock/with-mocks*
+       {wasm.api/initialized? (constantly true)
+        wasm.api/initialize-viewport (fn [objects _zoom _vbox & _options] (swap! rendered conj objects))
+        mw/ask! (mock/stub (fn [message] (swap! worker conj message) (rx/empty)))}
+       (ptk/emit! store (dch/rebase-commits file-id {:remote-steps [changes] :separate-steps true}))
+       (await (async/wait-for #(and (seq @rendered) (seq @worker)) "the accepted page reaches both consumers"))
+       (let [page (get-in @store [:files file-id :data :pages-index page-id])]
+         (t/is (= #{uuid/zero} (set (keys (:objects page)))))
+         (t/is (= [] (get-in page [:objects uuid/zero :shapes])))
+         (t/is (= [(:objects page)] @rendered))
+         (t/is (= [{:cmd :index/resync :page-id page-id :page page}] @worker))
+         (t/is (nil? (:workspace-undo @store))))))))
+
+(t/deftest ^:async a-resolved-token-assignment-does-not-request-an-index-rebuild
+  (let [file-id  (uuid/next)
+        shape-id (uuid/next)
+        data     (thp/file-data page-id shape-id "Token target")
+        store    (ptk/store {:state {:current-file-id file-id :current-page-id page-id
+                                     :files {file-id {:id file-id :vern 0 :data data}}}
+                             :on-error #(t/is false (str %))})
+        worker   (atom [])
+        changes  [{:type :patch-entry :op :modify :page-id page-id :id shape-id :tokens {:set {:fill "Brand"}}}]]
+    (await
+     (mock/with-mocks*
+       {mw/ask! (mock/stub (fn [message] (swap! worker conj message) (rx/empty)))}
+       (ptk/emit! store (dch/rebase-commits file-id {:remote-steps [changes] :separate-steps true}))
+       (await (async/wait-for #(seq @worker) "the accepted effect reaches the worker"))
+       (t/is (= {:fill "Brand"} (thp/shape-attr store file-id page-id shape-id :applied-tokens)))
+       (t/is (= [{:cmd :index/update :page-id page-id :changes changes}] @worker))))))

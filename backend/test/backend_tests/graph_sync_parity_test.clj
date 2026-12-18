@@ -299,7 +299,7 @@
 
 (defn- patch
   [id fields]
-  {:type :patch-obj :page-id page-id :id id :op :modify :set fields})
+  {:type :patch-entry :page-id page-id :id id :op :modify :set fields})
 
 (defn- replacement-fixture
   []
@@ -328,8 +328,7 @@
 
 (t/deftest applying-a-resolved-page-replacement-clears-omitted-shape-fields
   (let [data (replacement-fixture)]
-    (round-trip data [[{:type :patch-record :section :pages-index :id page-id :op :delete}
-                       {:type :patch-record :section :pages-index :id page-id :op :create
+    (round-trip data [[{:type :patch-entry :section :pages-index :id page-id :op :replace
                         :value (replacement-page data)}]])))
 
 (t/deftest replacing-a-shape-clears-omitted-columns
@@ -354,16 +353,14 @@
   (let [replacement (dissoc (:obj (second changes)) :opacity :blocked)]
     (round-trip
      (replacement-fixture)
-     [[{:type :patch-obj :page-id page-id :id rect-id :op :delete}
-       {:type :patch-obj :page-id page-id :id rect-id :op :create :value replacement}]])))
+     [[{:type :patch-entry :page-id page-id :id rect-id :op :replace :value replacement}]])))
 
 (t/deftest relinking-a-replacement-does-not-revive-omitted-columns
   (let [replacement (dissoc (:obj (second changes)) :opacity :blocked)]
     (round-trip
      (replacement-fixture)
      [[(patch frame-id {:shapes [circ-id]})
-       {:type :patch-obj :page-id page-id :id rect-id :op :delete}
-       {:type :patch-obj :page-id page-id :id rect-id :op :create :value replacement}]
+       {:type :patch-entry :page-id page-id :id rect-id :op :replace :value replacement}]
       [(patch frame-id {:shapes [rect-id circ-id]})]])))
 
 (defn- add-shape
@@ -686,7 +683,7 @@
            {:type :patch-applied-tokens :remove [:fill] :empty :map})]
     [(assoc (patch rect-id {:blocked false :opacity 0}) :tokens {:empty :absent})]
     [(assoc (patch rect-id {:blocked true}) :remove [:opacity])]
-    [{:type :patch-file-data :set {:plugin-data {}}}]]))
+    [{:type :patch-data :set {:plugin-data {}}}]]))
 
 (defn- migrate
   [migration]
@@ -705,7 +702,7 @@
        {:type :patch-file-context :version 71 :add-features ["fdata/objects-map"]
         :migrations ["second" "first"]}]
       [{:type :patch-file-context :migrations ["first" "second"]}
-       {:type :patch-file-data :remove [:options]}]])))
+       {:type :patch-data :remove [:options]}]])))
 
 (t/deftest reconnect-unlisted-descendants-and-recompute-inheritance
   (let [a       (uuid/next)
@@ -745,10 +742,10 @@
 
 (t/deftest correct-data-id-and-relink-pages
   (round-trip (assoc (base-data) :id (uuid/next))
-              [[{:type :patch-file-data :set {:id file-id}}]]))
+              [[{:type :patch-data :set {:id file-id}}]]))
 
 (t/deftest resolved-object-lifetime
-  (let [create {:type :patch-obj :page-id page-id :id rect-id :op :create
+  (let [create {:type :patch-entry :page-id page-id :id rect-id :op :create
                 :value (shape rect-id :rect {:name "Stored" :applied-tokens {:opacity "dim"}})}]
     (round-trip
      (base-data)
@@ -757,7 +754,7 @@
       [(edit rect-id {:type :patch-applied-tokens :set {:fill "blue"}})
        (assoc (patch rect-id {:name "Final"}) :tokens {:remove [:opacity]})]
       [(patch uuid/zero {:shapes []})
-       {:type :patch-obj :page-id page-id :id rect-id :op :delete}]])))
+       {:type :patch-entry :page-id page-id :id rect-id :op :delete}]])))
 
 (t/deftest graph-walk-ignores-cycles-and-duplicate-links
   (let [data (-> (base-data)
@@ -799,9 +796,9 @@
                                    assoc :shape-ref rect-id :touched #{slot}))))
                  [(patch frame-id {:shapes [circ-id rect-id]})
                   (assoc (patch circ-id {}) :remove [:shape-ref :touched])
-                  {:type :patch-record :section :components :op :modify :id cid
+                  {:type :patch-entry :section :components :op :modify :id cid
                    :set {:deleted true}}]
-                 [{:type :patch-record :section :components :op :modify :id cid
+                 [{:type :patch-entry :section :components :op :modify :id cid
                    :remove [:deleted]}]])))
 
 (t/deftest unknown-operation-rejects-the-whole-row

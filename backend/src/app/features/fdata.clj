@@ -526,30 +526,25 @@
 (defn- exclude-migration-write
   [original {:keys [type page-id section sections id] :as change}]
   (case type
-    :patch-obj
-    (if page-id
-      (update original :pages dissoc page-id)
-      (update original :root dissoc :components))
+    :patch-entry
+    (cond
+      (contains? change :page-id) (update original :pages dissoc page-id)
+      (contains? change :component-id) (update original :root dissoc :components)
+      (= section :pages-index) (update original :pages dissoc id)
+      :else (update original :root dissoc section))
 
-    (:patch-record :revision/put-record :revision/remove-record :revision/patch-container)
-    (if (= section :pages-index)
-      (update original :pages dissoc id)
-      (update original :root dissoc section))
-
-    (:revision/set-section :revision/remove-section)
-    (exclude-section original section)
-
-    :patch-file-data
+    :patch-data
     (reduce-kv (fn [original section state]
                  ;; :map leaves an existing map unchanged. If an earlier
                  ;; operation removed it, that write already excluded it.
                  (if (= state :map)
                    original
                    (exclude-section original section)))
-               (reduce exclude-section original (concat (keys (:set change)) (:remove change)))
+               (reduce exclude-section original (concat (keys (:set change)) (:remove change)
+                                                        (:remove-nil change)))
                sections)
 
-    (:patch-file-context :revision/context :revision/remove-nil-data-entries)
+    :patch-file-context
     original
 
     ;; Do not assume that an unrecognized operation left pointers intact.

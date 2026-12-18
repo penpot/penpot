@@ -135,7 +135,7 @@
         linked (commit lib group)
         saved  (commit lib group)
         head   (pcm/queue-entry [bad])
-        target {:type :patch-obj :page-id (uuid/next) :id (uuid/next)}
+        target {:type :patch-entry :page-id (uuid/next) :id (uuid/next)}
         pstate (assoc (queued head)
                       :buffer [linked]
                       :saved [saved]

@@ -64,7 +64,7 @@
         wire   (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
 
     (t/is (= 2 (count redo)))
-    (t/is (every? #(= [:patch-record :components {:path "Group"}]
+    (t/is (every? #(= [:patch-entry :components {:path "Group"}]
                       ((juxt :type :section :set) %)) redo))
     (t/is (= data' (:data (replay/apply-revision file wire))))
     (t/is (= [] (cfm/emit-migration data' migration-id)))

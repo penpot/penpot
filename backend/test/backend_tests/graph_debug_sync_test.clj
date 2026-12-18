@@ -275,7 +275,7 @@
   (with-session
     (fn [pid id page-id conn]
       (deliver-event conn pid (assoc (event id 1) :changes
-                                     [{:type :patch-record :section :pages-index :id page-id
+                                     [{:type :patch-entry :section :pages-index :id page-id
                                        :op :modify :set {:name "Renamed"}}]))
       (t/is (= 1 (:graph-revn (debug/sync-status pid)))))))
 

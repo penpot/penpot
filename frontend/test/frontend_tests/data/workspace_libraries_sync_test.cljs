@@ -7,6 +7,7 @@
 (ns frontend-tests.data.workspace-libraries-sync-test
   "Tests for saving library syncs and marking libraries as synced."
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.test-helpers.components :as cthc]
@@ -58,6 +59,18 @@
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each {:before cthi/reset-idmap!})
+
+(t/deftest replacing-a-page-refreshes-only-the-component-mains-it-affects
+  (let [file      (-> (cthf/sample-file :file)
+                      (ctho/add-simple-component :component :main :child))
+        page      (cthf/current-page file)
+        page-id   (:id page)
+        child-id  (cthi/id :child)
+        change    {:type :patch-entry :section :pages-index :id page-id :op :replace
+                   :value (assoc-in page [:objects child-id :opacity] 0.6)}
+        after     (cpc/process-file-changes file [change] :exact)]
+    (t/is (= #{(cthi/id :component)}
+             (set (#'dwl/get-rebase-thumbnail-components (:data file) (:data after) change))))))
 
 (t/deftest ^:async follow-up-receives-the-published-commit
   (await
@@ -1676,7 +1689,7 @@
          (let [before (count @commits)]
            (ptk/emit! store (dch/rebase-commits
                              file-id {:separate-steps true
-                                      :remote [{:type :patch-obj :op :modify :page-id page
+                                      :remote [{:type :patch-entry :op :modify :page-id page
                                                 :id copy :tokens {:set {:stroke-color "Remote"}}}]}))
            (await (async/settle))
            (t/is (= {:fill "Blue" :stroke-color "Remote"} (tokens)))

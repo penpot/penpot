@@ -13,6 +13,7 @@
    [app.common.files.migrations :as fmg]
    [app.common.files.revision-replay :as replay]
    [app.common.time :as ct]
+   [app.common.types.file.revision :as revision]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.fdata :as fdata]
@@ -54,7 +55,6 @@
         library-change (assoc :library-change true)))
 
     (nil? redo-changes) {:requires-reload true}
-    (cpc/requires-transit? redo-changes) {:redo-format "transit"}
     (some? catch-up-vern) {:catch-up-vern catch-up-vern}))
 
 (defn insert-revision
@@ -64,50 +64,53 @@
   [{:keys [::db/conn] :as cfg}
    {:keys [id session-id profile-id created-at file-id revn version
            redo-changes] :as row}]
-  (let [metadata (revision-metadata row)
-        bytes    (blob/encode (select-keys row [:commits :source-commits :replacement]))]
-    (db/insert! conn :file-change
-                {:id id
-                 :kind fchanges/revision-kind
-                 :session-id session-id
-                 :profile-id profile-id
-                 :created-at created-at
-                 :updated-at created-at
-                 :file-id file-id
-                 :revn revn
-                 :version version
-                 ;; Compatibility write only. Do not return or read these bytes.
-                 :changes (some-> redo-changes blob/encode)}
-                {::db/return-keys false})
-    (fdata/upsert! cfg (cond-> {:id id
-                                :file-id file-id
-                                :type "revision"
-                                :created-at created-at
-                                :storage-object-id nil
-                                :data bytes}
-                         metadata (assoc :metadata metadata)))
-    {:bytes bytes :metadata metadata}))
+  (let [payload  (select-keys row [:commits :source-commits :replacement])
+        metadata (revision-metadata row)]
+    (when-not (and (revision/valid-payload? payload)
+                   (or (nil? redo-changes)
+                       (and (vector? redo-changes)
+                            (= redo-changes
+                               (if (:replay-vern row)
+                                 (resolved-projection payload)
+                                 (into [] (mapcat :redo-changes) (:commits payload)))))))
+      (ex/raise :type :internal :code :invalid-revision
+                :hint "invalid canonical revision payload"))
+    (let [bytes (blob/encode payload)]
+      (db/insert! conn :file-change
+                  {:id id
+                   :kind fchanges/revision-kind
+                   :session-id session-id
+                   :profile-id profile-id
+                   :created-at created-at
+                   :updated-at created-at
+                   :file-id file-id
+                   :revn revn
+                   :version version
+                   ;; Compatibility write only. Do not return or read these bytes.
+                   :changes (some-> redo-changes blob/encode)}
+                  {::db/return-keys false})
+      (fdata/upsert! cfg (cond-> {:id id
+                                  :file-id file-id
+                                  :type "revision"
+                                  :created-at created-at
+                                  :storage-object-id nil
+                                  :data bytes}
+                           metadata (assoc :metadata metadata)))
+      {:bytes bytes :metadata metadata})))
 
-(def ^:private historical-changes-version 1)
+(def ^:private revision-metadata-keys
+  #{:origin :catch-up-vern :replay-vern :repaired :library-change})
 
 (defn readable-revision?
-  "Check predecessor identity and reader compatibility, not replay safety."
-  [vern transit? {:keys [session-id profile-id version metadata]}]
+  "Check predecessor identity and context metadata, not replay safety."
+  [vern {:keys [session-id profile-id version metadata]}]
   (and (or (nil? metadata) (map? metadata))
-       (let [{:keys [origin changes-version redo-format catch-up-vern replay-vern repaired library-change]} metadata
-             resolved?     (contains? metadata :replay-vern)
-             historical?  (contains? metadata :changes-version)
-             format-bound? (contains? metadata :redo-format)]
+       (let [{:keys [origin catch-up-vern replay-vern repaired library-change]} metadata]
          (and (or (= fmg/version version) (and (nil? version) (nil? metadata)))
-              (not (contains? metadata :requires-reload))
-              (or (not historical?) (= historical-changes-version changes-version))
-              (or (not format-bound?)
-                  (and (= "transit" redo-format) (not resolved?) (not historical?)))
-              (if (or resolved? historical? format-bound?)
-                (and transit? (not (contains? metadata :catch-up-vern))
-                     (if resolved?
-                       (= vern replay-vern)
-                       (not-any? #(contains? metadata %) [:origin :repaired :library-change]))
+              (every? revision-metadata-keys (keys metadata))
+              (if (contains? metadata :replay-vern)
+                (and (= vern replay-vern)
+                     (not (contains? metadata :catch-up-vern))
                      (or (not (contains? metadata :repaired)) (boolean? repaired))
                      (or (not (contains? metadata :library-change)) (boolean? library-change))
                      (if (contains? metadata :origin)
@@ -118,8 +121,8 @@
                      (not-any? #(contains? metadata %) [:origin :replay-vern :repaired :library-change])))))))
 
 (defn replay-certified?
-  [vern transit? {:keys [metadata] :as row}]
-  (and (readable-revision? vern transit? row)
+  [vern {:keys [metadata] :as row}]
+  (and (readable-revision? vern row)
        (= vern (if (contains? metadata :replay-vern) (:replay-vern metadata) (:catch-up-vern metadata)))))
 
 (defn includes-shape-validation?
@@ -130,17 +133,16 @@
   "Select the entire certified effect. An explicit effect always supersedes
   the commits, even if that effect cannot be published."
   [metadata {:keys [commits] :as payload}]
-  (when (and (map? payload) (not (contains? payload :replacement))
-             (vector? commits) (seq commits)
-             (every? #(vector? (:redo-changes %)) commits))
+  (when (and (revision/valid-payload? payload) (seq commits))
     (if (contains? metadata :replay-vern)
       (let [changes (resolved-projection payload)]
         (when (replay/valid-resolved-projection? changes)
           changes))
       (let [changes (into [] (mapcat :redo-changes) commits)]
         (when (and (seq changes)
-                   (every? cpc/valid-change? changes)
-                   (not (cpc/requires-transit? changes))
+                   (not-any? cpc/resolved-change? changes)
+                   (not-any? #(some (fn [op] (= :patch-applied-tokens (:type op)))
+                                    (when (= :mod-obj (:type %)) (:operations %))) changes)
                    (not (includes-shape-validation? changes)))
           changes)))))
 
@@ -175,6 +177,7 @@
              (compatible-context? before)
              (compatible-context? after)
              (replay/valid-resolved-projection? changes)
+             (replay/projection-matches? before after changes)
              (not (fmg/need-migration? after)))
     {:replay-vern (:vern before)
      :redo-changes changes}))
@@ -184,8 +187,8 @@
   (try
     (replay/derive-resolved before after)
     (catch clojure.lang.ExceptionInfo cause
-      ;; Some damaged legacy records have no granular representation.
-      ;; Keep exact history, but never certify the historical adapter.
+      ;; Keep the same vocabulary for exact history when legacy links
+      ;; prevent the current editor from replaying the entire effect.
       (if (#{[:validation :invalid-revision]
              [:validation :missing-revision-target]
              [:assertion :data-validation]}

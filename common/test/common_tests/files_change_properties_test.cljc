@@ -82,6 +82,8 @@
                   (= (cg/expected-edit peer rename)
                      (changes/process-file-changes peer items)))))))
 
+(declare ^:private revision-error)
+
 (t/deftest deletion-requires-explicit-creation-before-modification
   (let [file    (cg/make-file)
         removal {:type :del-obj :id (thi/id :rect) :page-id (thi/id :page)}
@@ -92,9 +94,8 @@
               (fn [name]
                 (let [edit   [:name name]
                       modify (resolve-edits file [edit])]
-                  (and (= removed
-                          (changes/process-file-changes removed modify)
-                          (changes/process-file-changes (apply-edits file [edit]) delete))
+                  (and (= :missing-revision-target (revision-error removed modify))
+                       (= removed (changes/process-file-changes (apply-edits file [edit]) delete))
                        (= (cg/expected-edit file edit)
                           (changes/process-file-changes removed (into create modify) :exact))))))))
 
@@ -262,7 +263,7 @@
         after  (thf/apply-changes base {:redo-changes remove})
         items  (replay/derive-resolved base after)]
     (t/is (= after (changes/process-file-changes base items :exact)))
-    (t/is (= after (changes/process-file-changes after items :exact)))))
+    (t/is (= :missing-revision-target (revision-error after items)))))
 
 (t/deftest competing-reorders-install-the-last-complete-order
   (let [file    (tree-file)
@@ -351,15 +352,11 @@
     (t/is (= ["6316048d-d84a-8081-8009-16270f83c103" "external"]
              (mapv :external-id (tokens/get-themes-no-hidden lib))))))
 
-(t/deftest transit-requirement-covers-the-whole-row
+(t/deftest resolved-projection-does-not-certify-a-nested-editor-intent
   (let [file     (cg/make-file)
         rename   {:type :set :attr :name :val "New"}
-        legacy   (cg/edit :rect rename {:type :assign :value {:applied-tokens {:fill "Old"}}}
-                          {:type :set-token-values :values {:r1 5}})
         nested   (cg/edit :rect rename (cg/assign-token :fill "New"))
         resolved (resolve-edits file [[:name "New"]])]
-    (t/is (false? (changes/requires-transit? [])))
-    (t/is (false? (changes/requires-transit? [legacy])))
-    (t/is (true? (changes/requires-transit? [legacy nested legacy])))
-    (t/is (true? (changes/requires-transit? (into [legacy] resolved))))
-    (t/is (true? (changes/requires-transit? (into [nested legacy] resolved))))))
+    (t/is (changes/valid-editor-change? nested))
+    (t/is (replay/valid-resolved-projection? resolved))
+    (t/is (not (replay/valid-resolved-projection? (conj resolved nested))))))

@@ -71,8 +71,8 @@
         before    (make-data [shape] [])
         expected  (make-data [(dissoc shape :applied-tokens)] [])
         changes   (cfm/emit-migration before migration)]
-    (t/is (= [{:type :revision/patch-container :section :pages-index :id uuid/zero
-               :put {(:id shape) (dissoc shape :applied-tokens)} :remove []}]
+    (t/is (= [{:type :patch-entry :page-id uuid/zero :id (:id shape) :op :replace
+               :value (dissoc shape :applied-tokens)}]
              changes))
     (t/is (= expected (cfm/migrate-data before migration) (replay-data before changes)))
     (t/is (= expected (replay-data expected changes)))

@@ -235,7 +235,7 @@
                   :changes [rename]}
                  (dissoc library :modified-at)))))))
 
-(t/deftest transit-token-patch-is-an-edit-not-a-replay-certificate
+(t/deftest a-token-patch-is-an-edit-not-a-replay-certificate
   (let [{:keys [page-id profile-id file-id] :as ctx} (create-file)
         id       (uuid/next)
         changes  [(th/add-rect-change page-id id) (token-change page-id id)]
@@ -243,11 +243,8 @@
         next     {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Next"}])]}
         messages (atom [])]
     (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! messages conj message))]
-      (assert-params-error (th/command!
-                            (with-meta (params ctx :update-file-v2 request)
-                              {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})})))
-      (assert-no-save ctx)
-      (let [out  (save ctx request)
+      (let [out  (th/command! (with-meta (params ctx :update-file-v2 request)
+                                {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})}))
             row  (first (get-file-changes ctx))
             file (th/command-raw! {::th/type :get-file ::rpc/profile-id profile-id :id file-id})]
         (t/is (= 1 (get-in out [:result :saved-revn])))
@@ -255,12 +252,11 @@
         (t/is (= changes (:changes row)))
         (t/is (= [changes] (mapv :changes @messages)))
         (t/is (not (contains? (first @messages) :changes-version)))
-        (t/is (= {:redo-format "transit"}
-                 (-> (th/db-get :file-data {:file-id file-id :id (:id row)}) :metadata db/decode-json-pgobject)))
-        (t/is (= {:mode :reload}
-                 (get-in (th/command! (with-meta (params ctx :update-file-v2 next)
-                                        {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})}))
-                         [:result :recovery])))
+        (t/is (nil? (-> (th/db-get :file-data {:file-id file-id :id (:id row)}) :metadata db/decode-json-pgobject)))
+        (t/is (= [1]
+                 (mapv :revn (get-in (th/command! (with-meta (params ctx :update-file-v2 next)
+                                                    {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})}))
+                                     [:result :recovery :required]))))
         (t/is (= [1 2] (mapv :revn (get-in (save ctx next)
                                            [:result :recovery :required]))))))))
 
@@ -438,7 +434,7 @@
               [team-id :library-change] [edit]}
              topics))))
 
-(t/deftest a-json-response-reconciles-a-normalized-edit-without-sending-resolved-changes
+(t/deftest a-json-response-includes-the-complete-normalized-edit
   (let [{:keys [page-id] :as ctx} (create-file)
         group   (th/editor-commit [{:type :mod-page :id page-id :name "Requested"}])
         written [{:type :mod-page :id page-id :name "Normalized by the server"}]
@@ -451,9 +447,11 @@
                                  {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})})))]
     (t/is (nil? (:error out)))
     (t/is (false? (get-in out [:result :edit-matches-request])))
-    (t/is (= {:mode :reload} (get-in out [:result :recovery])))
+    (t/is (= {:mode :none} (get-in out [:result :recovery])))
     (t/is (= 1 (get-in out [:result :saved-revn])))
-    (t/is (not (contains? (:result out) :effective-row)))))
+    (t/is (= [{:type :patch-entry :section :pages-index :id page-id :op :modify
+               :set {:name "Normalized by the server"}}]
+             (get-in out [:result :effective-row :changes])))))
 
 (t/deftest negotiated-normalization-confirms-a-different-edit-with-its-exact-result
   (let [{:keys [page-id] :as ctx} (create-file)
@@ -471,7 +469,7 @@
               :recovery {:mode :none} :edit-matches-request false
               :effective-row {:revn 1 :id (:id row) :vern 0 :changes (:changes row)}}
              (:result out)))
-    (t/is (= [{:type :patch-record :section :pages-index :id page-id :op :modify :set {:name "Normalized"}}]
+    (t/is (= [{:type :patch-entry :section :pages-index :id page-id :op :modify :set {:name "Normalized"}}]
              (:changes row)))))
 
 (t/deftest author-proof-uses-the-canonical-revision-without-reading-either-column-or-storage

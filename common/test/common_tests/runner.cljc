@@ -24,6 +24,7 @@
    [common-tests.features-test]
    [common-tests.files-builder-test]
    [common-tests.files-change-properties-test]
+   [common-tests.files-changes-json-test]
    [common-tests.files-changes-test]
    [common-tests.files-migration-catalog-test]
    [common-tests.files-migrations-0025-test]
@@ -172,6 +173,7 @@
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
    'common-tests.files-change-properties-test
+   'common-tests.files-changes-json-test
    'common-tests.files-changes-test
    'common-tests.files-migrations-0025-test
    'common-tests.files-migrations-0026-test

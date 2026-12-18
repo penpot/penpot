@@ -438,6 +438,18 @@
     (t/is (= [(first rename)]
              (kept-actions before (assoc-in before [:pages-index page :pixel-grid-opacity] 0.5) rename grid)))))
 
+(t/deftest a-page-replacement-invalidates-the-conflicting-shape-undo-but-not-the-title
+  (let [[page id] (repeatedly 2 uuid/next)
+        before (thp/file-data page id "Mine")
+        value  (assoc-in (get-in before [:pages-index page]) [:objects id :name] "Peer")
+        after  (:data (cpc/process-file-changes {:data before}
+                                                [{:type :patch-entry :section :pages-index :id page :op :replace
+                                                  :value value}]
+                                                :exact))
+        shape  [(thp/rename page id "Mine") (thp/rename page id "Old shape")]
+        title  [{:type :mod-page :id page :name "Mine"} {:type :mod-page :id page :name "Old page"}]]
+    (t/is (= [(first title)] (kept-actions before after shape title)))))
+
 (t/deftest redo-cannot-replace-a-page-restored-by-a-peer
   (let [page   (uuid/next)
         after  (thp/file-data page (uuid/next) "Peer")
@@ -1630,11 +1642,21 @@
         undo   (tracked-history before [put (assoc put :attrs nil)] [color (assoc color :attrs nil)])
         clocks (history/confirmed-clocks [{:redo-changes [put color]}]
                                          #{}
-                                         [{:type :patch-file-data :set {:tokens-lib lib}}])
+                                         [{:type :patch-data :set {:tokens-lib lib}}])
         read   (fn [clocks]
                  (history/reconcile undo (cthi/id :file) 0 before (assoc before :tokens-lib lib) [] {:clocks clocks}))]
     (t/is (= undo (read clocks)))
     (t/is (empty? (:items (read {}))))))
+
+(t/deftest a-resource-clock-comes-from-the-final-structural-replacement
+  (let [id      (uuid/next)
+        date    (js/Date. 12000)
+        color   {:id id :name "Brand" :color "#000000"}
+        commits [{:redo-changes [{:type :mod-color :color color}]}]
+        entry   {:type :patch-entry :section :colors :id id}
+        changes [(assoc entry :op :replace :value (assoc color :modified-at date))]]
+    (t/is (= {[:colors id] date} (history/confirmed-clocks commits #{} changes)))
+    (t/is (empty? (history/confirmed-clocks commits #{} (conj changes (assoc entry :op :delete)))))))
 
 (t/deftest deleting-a-set-protects-its-activation-and-not-an-unrelated-theme
   (let [[id theme] (repeatedly 2 uuid/next)
@@ -1673,7 +1695,7 @@
                      (rx/filter dch/commit?)
                      (rx/subs! #(swap! commits conj @%)))
         remote  (dch/rebase-commits file-id {:separate-steps true
-                                             :remote [{:type :patch-obj :op :modify :page-id page :id id
+                                             :remote [{:type :patch-entry :op :modify :page-id page :id id
                                                        :tokens {:set {conflict "Peer"}}}]})]
     (ths/run-store
      store done
@@ -1722,7 +1744,7 @@
                      (dwu/start-undo-transaction :tx)
                      (dwu/append-undo stroke false)
                      (dch/rebase-commits id {:separate-steps true
-                                             :remote [{:type :patch-obj :op :modify :id shape :page-id page
+                                             :remote [{:type :patch-entry :op :modify :id shape :page-id page
                                                        :tokens {:set {:stroke-width-top "Peer"}}}]})
                      (dwu/commit-undo-transaction :tx)
                      (dwu/append-undo linked false)]
@@ -2006,7 +2028,7 @@
                                    "the local rename is in the history"))
       (let [commit  (first @commits)
             pending (:commits (pcm/queue-entry [commit]))
-            remote  {:type :patch-obj :op :modify :page-id page :id shape :set {:name "Peer"}}]
+            remote  {:type :patch-entry :op :modify :page-id page :id shape :set {:name "Peer"}}]
         (t/is (= {field "Original"} (get-in commit [:replay-proof :before])))
         (ptk/emit! store
                    (dch/rebase-commits file-id {:separate-steps true :undo pending :redo pending :remote [remote]}))

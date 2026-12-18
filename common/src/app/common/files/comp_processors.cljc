@@ -8,6 +8,7 @@
   "Repair, migration or transformation utilities for components."
   (:require
    [app.common.files.change-patches :as patches]
+   [app.common.files.changes-builder :as pcb]
    [app.common.logging :as log]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]))
@@ -44,10 +45,10 @@
   (keep (fn [[id container]]
           (cond
             (nil? container)
-            {:type :revision/put-record :section section :id id :value {}}
+            (pcb/patch-entry {:section section :id id} {:op :replace :value {}})
 
             (contains? container :type)
-            {:type :patch-record :op :modify :section section :id id :remove [:type]}))
+            (pcb/patch-entry {:section section :id id} {:op :modify :remove [:type]})))
         containers))
 
 (defn- run-shape-pass
@@ -64,7 +65,8 @@
                              (let [{:keys [id type]} (:container (meta shape))
                                    target             (case type :page :page-id :component :component-id)]
                                (vswap! changes conj
-                                       (assoc fields :type :patch-obj :op :modify :id (:id shape) target id))))))
+                                       (pcb/patch-entry {:id (:id shape) target id}
+                                                        (assoc fields :op :modify)))))))
                        update)))]
       ;; A failed traversal discards both its candidate data and this buffer.
       ;; The container adapter also strips any stored :type used for traversal.
@@ -72,7 +74,7 @@
                         (into (capture-container-effects :pages-index (:pages-index file-data)))
                         (into (capture-container-effects :components (:components file-data))))
               (and (not (contains? file-data :pages-index)) (contains? data :pages-index))
-              (conj {:type :patch-file-data :sections {:pages-index :nil}}))])
+              (conj (pcb/patch-data {:sections {:pages-index :nil}})))])
     [(ctf/update-all-shapes file-data update-shape) []]))
 
 (defn normalize-component-root

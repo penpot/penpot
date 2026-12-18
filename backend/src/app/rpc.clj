@@ -275,9 +275,24 @@
     (let [validate (sm/validator schema)
           explain  (sm/explainer schema)
           decode   (sm/decoder schema sm/json-transformer)
-          encode   (sm/encoder schema sm/json-transformer)]
+          encode   (or (::encode-json-response mdata)
+                       (sm/encoder schema sm/json-transformer))
+          decode-json (::decode-json-params mdata)]
       (fn [cfg params]
-        (let [request-params (-> params meta ::http/request :params decode)]
+        (let [request        (-> params meta ::http/request)
+              ;; For methods with a dedicated JSON encoder, `_fmt` in the
+              ;; query is a transport control, not a field in a closed map.
+              raw            (cond-> (:params request)
+                               (and (::encode-json-response mdata)
+                                    (= "json" (get-in request [:query-params :_fmt]))
+                                    (not (contains? (:body-params request) :_fmt)))
+                               (dissoc :_fmt))
+              request-params (if (and decode-json
+                                      (contains? request :body-params)
+                                      (str/starts-with? (str (yreq/get-header request "content-type"))
+                                                        "application/json"))
+                               (decode-json decode raw)
+                               (decode raw))]
           (if (validate request-params)
             (let [merged (merge params (d/without-qualified request-params))]
               ;; Upload temp files are created server-side by the multipart

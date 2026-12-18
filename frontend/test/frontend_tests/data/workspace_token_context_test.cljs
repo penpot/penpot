@@ -287,7 +287,7 @@
      (^:async fn [{:keys [store library-id resolutions] :as fixture}]
        (let [lib (get-in @store [:files library-id :data :tokens-lib])]
          (ptk/emit! store (dwl/library-change-effects library-id
-                                                      [{:type :patch-file-data :set {:tokens-lib lib}}]
+                                                      [{:type :patch-data :set {:tokens-lib lib}}]
                                                       false lib))
          (await (async/settle))
          (t/is (= 2 (count @resolutions)))

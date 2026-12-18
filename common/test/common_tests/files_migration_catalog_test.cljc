@@ -40,7 +40,10 @@
 
 (defmethod emit-over-wire :default
   [data id]
-  (-> (emit-original data id) transit/encode-str transit/decode-str))
+  (let [redo (emit-original data id)]
+    (when (contains? cfm/available-migrations id)
+      (t/is (every? #{:patch-entry :patch-data} (map :type redo)) id))
+    (-> redo transit/encode-str transit/decode-str)))
 
 (defn with-wire-redo
   "Exercise a serialized migration effect without executing its producer twice."
@@ -206,11 +209,14 @@
     (t/is (= result (migrate-shape result "legacy-53")))))
 
 (t/deftest legacy-37-removes-only-top-level-nil-values
-  (let [data   {:pages [] :pages-index {} :removed-legacy-field nil
+  (let [data   {:pages [] :pages-index {} :removed-legacy-field nil nil nil
                 :plugin-data {"plugin" {:value nil}}
                 :legacy-boolean false}
+        redo   (cfm/emit-migration data "legacy-37")
         result (cfm/migrate-data data "legacy-37")]
-    (t/is (= (dissoc data :removed-legacy-field) result))
+    (t/is (= [{:type :patch-data :remove-nil #{:removed-legacy-field nil}}]
+             (mapv #(update % :remove-nil set) redo)))
+    (t/is (= (dissoc data :removed-legacy-field nil) result))
     (t/is (= result (cfm/migrate-data result "legacy-37")))))
 
 (defn- make-shadow
@@ -327,18 +333,19 @@
         after        (migrate-with-pending before (delay {}) dangling nil-key)
         redo         (cfm/get-emitted-changes after)
         payload      (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)
-        replayed     (replay/apply-revision before payload)
-        invalid-mod  {:type :patch-obj :op :modify :page-id page-id :id nil :set {:shapes []}}]
+        replayed     (replay/apply-revision before payload)]
     (t/is (contains? (:migrations before) coerce))
     (t/is (= [dangling nil-key] (vec (::cfm/migrated (meta after)))))
     (t/is (= [] (get-in interim (conj page nil :shapes))))
     (t/is (= [] (get-in interim (conj stored nil :shapes))))
     (t/is (= (:data healthy) (:data after) (:data replayed)))
-    (t/is (= [:revision/patch-container :revision/patch-container :patch-obj :patch-obj]
-             (mapv :type redo)))
-    (t/is (replay/valid-resolved-projection? (subvec redo 2)))
-    (t/is (not (replay/valid-resolved-projection? (get-in payload [:commits 0 :redo-changes]))))
-    (t/is (not (cpc/valid-change? invalid-mod)))))
+    (t/is (= [{:type :patch-entry :op :modify :page-id page-id :id nil :set {:shapes []}}
+              {:type :patch-entry :op :modify :component-id component-id :id nil :set {:shapes []}}
+              {:type :patch-entry :op :delete :page-id page-id :id nil}
+              {:type :patch-entry :op :delete :component-id component-id :id nil}]
+             redo))
+    (t/is (replay/valid-resolved-projection? redo))
+    (t/is (not-any? cpc/valid-editor-change? redo))))
 
 (t/deftest cleans-group-tokens-on-a-nil-object-before-deleting-it
   (let [clean   "0001-remove-tokens-from-groups"
@@ -491,11 +498,21 @@
         changes      (cfm/emit-migration (:data file) "0022-normalize-component-root-and-resync")
         payload      (-> {:commits [{:redo-changes changes}]} transit/encode-str transit/decode-str)
         result       (replay/apply-revision file payload)]
-    (t/is (= [{:type :patch-obj :op :modify :component-id component-id :id id :remove [:component-root]}
-              {:type :patch-record :op :modify :section :components :id component-id :remove [:type]}]
+    (t/is (= [{:type :patch-entry :op :modify :component-id component-id :id id :remove [:component-root]}
+              {:type :patch-entry :op :modify :section :components :id component-id :remove [:type]}]
              changes))
     (t/is (= (dissoc shape :component-root) (get-in result (conj path :objects id))))
     (t/is (not (contains? (get-in result path) :type)))))
+
+(t/deftest component-repair-replaces-a-nil-record-and-retains-page-section-presence
+  (let [id        (uuid/next)
+        data      {:components {id nil}}
+        [candidate redo] (cfcp/normalize-component-root data true)
+        replayed  (:data (replay/apply-changes {:data data} redo))]
+    (t/is (= [{:type :patch-entry :section :components :id id :op :replace :value {}}
+              {:type :patch-data :sections {:pages-index :nil}}]
+             redo))
+    (t/is (= candidate replayed {:components {id {}} :pages-index nil}))))
 
 (t/deftest component-id-repair-retains-the-effects-of-successive-iterations
   (let [id           "0020-sync-component-id-with-near-main"

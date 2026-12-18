@@ -20,9 +20,12 @@
   (:require
    [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.changes-json :as changes-json]
    [app.common.files.migrations :as fmg]
    [app.common.files.revision-replay :as replay]
    [app.common.files.tokens :as cfo]
+   [app.common.geom.rect :as grc]
+   [app.common.json :as json]
    [app.common.logic.tokens :as clo]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
@@ -62,12 +65,14 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.worker :as mw]
+   [app.render-wasm.api :as wasm.api]
    [app.render-wasm.shape :as wasm.shape]
    [app.util.i18n :as i18n]
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.http :as http-mock]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.persistence :as thp :refer [local-commit with-persistence]]
    [frontend-tests.tokens.helpers.state :as tohs]
@@ -85,7 +90,7 @@
         event   (dch/rebase-commits
                  id {:separate-steps true
                      :remote-steps [[{:type :patch-file-context :version 9}]
-                                    [{:type :patch-obj :page-id page-id :op :modify
+                                    [{:type :patch-entry :page-id page-id :op :modify
                                       :id shape :set {:name "New"}}]]})
         result  (ptk/update event state)]
     (t/is (= 9 (get-in result [:files id :version])))
@@ -99,7 +104,7 @@
         event (dch/rebase-commits
                id {:separate-steps true
                    :remote-steps [[{:type :patch-file-context :version 9}]
-                                  [{:type :patch-obj :page-id (uuid/next) :id (uuid/next)
+                                  [{:type :patch-entry :page-id (uuid/next) :id (uuid/next)
                                     :op :modify :set {:name "Lost"}}]]})]
     (t/is (= state (ptk/update event state)))
     (t/is (:failed @event))
@@ -114,7 +119,7 @@
         calls   (atom 0)
         event   (dch/rebase-commits
                  id {:separate-steps true
-                     :remote [{:type :patch-obj :page-id page-id :op :modify
+                     :remote [{:type :patch-entry :page-id page-id :op :modify
                                :id shape :set {:hidden true}}]
                      :on-applied (fn [_] (throw (js/Error. "Invalid base")))})]
     (await
@@ -145,7 +150,7 @@
         apply-to (fn [pid]
                    (let [event   (dch/rebase-commits
                                   id {:separate-steps true
-                                      :remote [{:type :patch-obj :page-id pid :op :modify
+                                      :remote [{:type :patch-entry :page-id pid :op :modify
                                                 :id shape :set {:hidden true}}]})
                          updated (ptk/update event state)]
                      (t/is (empty? @calls))
@@ -1737,6 +1742,96 @@
                            (assoc-in [:files file-id] file)
                            (dps/file-base-loaded file))))))
 
+(defn- ^:async check-legacy-shape-catch-up
+  [format renderer?]
+  (let [file-id   (uuid/next)
+        load-id   (uuid/next)
+        page-id   (uuid/next)
+        shape-id  (uuid/next)
+        row-id    (uuid/next)
+        path      [:data :pages-index page-id :objects shape-id]
+        data      (with-redefs [cts/wasm-enabled? false]
+                    (thp/file-data page-id shape-id "Historical rectangle"))
+        old-shape (-> (into {} (get-in data (rest path)))
+                      (update :selrect #(into {} %)))
+        data      (assoc-in data (rest path) old-shape)
+        ;; The server always emits a Shape, regardless of the local renderer.
+        changes   (with-redefs [cts/wasm-enabled? false]
+                    (fmg/emit-migration data "legacy-25"))
+        expected  (:value (first changes))
+        file      (with-meta {:id file-id :revn 5 :vern 0 :version fmg/version
+                              :features #{"fdata/shape-data-type"}
+                              :migrations (vec fmg/available-migrations) :data data}
+                    {::dps/fresh-file-read true})
+        reply     {:head 6 :through 6 :vern 0
+                   :rows [{:id row-id :revn 6 :origin :system :changes changes}]}
+        store     (ptk/store {:state (dps/file-base-loaded
+                                      {:files {file-id file} :current-file-id file-id
+                                       :current-page-id page-id :workspace-load-id load-id
+                                       :features (if renderer? #{"render-wasm/v1"} #{})}
+                                      file)
+                              :on-error #(t/is false (str %))})
+        requests  (atom [])
+        rendered  (atom [])]
+    (t/is (not (cts/shape? old-shape)))
+    (t/is (not (grc/rect? (:selrect old-shape))))
+    (t/is (= [[:patch-entry :replace]] (mapv (juxt :type :op) changes)))
+    (t/is (cts/shape? expected))
+    (t/is (grc/rect? (:selrect expected)))
+    (await
+     (mock/with-mocks*
+       {cf/public-uri         (u/uri "https://example.test/")
+        cf/flags              #{:file-catch-up}
+        cts/wasm-enabled?     renderer?
+        cts/wasm-create-shape wasm.shape/create-shape
+        wasm.api/initialized? (constantly renderer?)
+        wasm.api/process-objects (mock/stub (fn [shapes _] (swap! rendered into shapes)))
+        wasm.api/request-render mock/noop
+        mw/ask!               (mock/stub (fn [_] (rx/empty)))}
+       (let [fetch (http-mock/install-fetch-mock!
+                    (fn [url ^js opts]
+                      (let [path    (.-pathname (js/URL. url))
+                            headers (js/Headers. (.-headers opts))]
+                        (swap! requests conj [path (.get headers "accept")])
+                        (js/Promise.resolve
+                         (if (= format :json)
+                           (js/Response.
+                            (json/encode (assoc-in reply [:rows 0 :changes] (changes-json/encode-changes changes))
+                                         :key-fn json/write-camel-key)
+                            #js {:status 200 :headers #js {"content-type" "application/json; charset=utf-8"}})
+                           (http-mock/make-transit-response reply))))))]
+         (try
+           (ptk/emit! store (dps/request-catch-up file-id load-id {:minimum 6}))
+           (await (async/wait-for-store store #(= 6 (get-in @store [:files file-id :revn]))
+                                        "the catch-up reply installs its exact row"))
+           (when renderer?
+             (await (async/wait-for #(seq @rendered) "the installed replacement reaches the renderer")))
+           (let [result (get-in @store (into [:files file-id] path))
+                 model  (if renderer? (wasm.shape/create-shape (into {} expected)) expected)]
+             (t/is (= (into {} model) (into {} result)))
+             (t/is (cts/shape? result))
+             (t/is (grc/rect? (:selrect result)))
+             (t/is (= renderer? (instance? wasm.shape/ShapeProxy result)))
+             (when renderer?
+               (t/is (= [result] @rendered))))
+           (t/is (= row-id (get-in @store [:persistence :file-order file-id :seen 6])))
+           (t/is (nil? (:workspace-undo @store)))
+           (t/is (empty? (get-in @store [:persistence :queue])))
+           (t/is (= [["/api/main/methods/get-file-changes" "application/transit+json,text/event-stream,*/*"]]
+                    @requests))
+           (finally
+             (rx/dispose! store)
+             (http-mock/restore-fetch! fetch))))))))
+
+(t/deftest ^:async catch-up-installs-a-shape-replacement-from-json
+  (await (check-legacy-shape-catch-up :json false)))
+
+(t/deftest ^:async catch-up-installs-a-shape-replacement-from-transit
+  (await (check-legacy-shape-catch-up :transit false)))
+
+(t/deftest ^:async catch-up-installs-a-shape-proxy-from-json
+  (await (check-legacy-shape-catch-up :json true)))
+
 (defn- move-siblings
   [page-id parent-id shape-id index]
   {:type :mov-objects :page-id page-id :parent-id parent-id
@@ -2367,7 +2462,7 @@
 (defn- system-row
   [page-id shape-id revn]
   {:origin :system :id (uuid/next) :revn revn
-   :changes [{:type :patch-obj :page-id page-id :id shape-id :op :modify
+   :changes [{:type :patch-entry :page-id page-id :id shape-id :op :modify
               :tokens {:set {:stroke-color "Blue"}}}]})
 
 (defn- system-message
@@ -2607,7 +2702,7 @@
         edit   (peek (:written answer))]
     (assoc answer :edit-matches-request false
            :effective-row {:id (:id edit) :revn (:revn edit) :vern 0
-                           :changes [{:type :patch-obj :op :modify :page-id page :id id
+                           :changes [{:type :patch-entry :op :modify :page-id page :id id
                                       :set {:name "Final"}}]})))
 
 (defn- token-set-edit
@@ -2731,7 +2826,7 @@
       (let [peer (uuid/next)
             row  (assoc (revision-row file-id revn peer (replay/derive-resolved base after))
                         :catch-up-verified true)]
-        (t/is (= [:patch-file-data] (mapv :type (:changes row))))
+        (t/is (= [:patch-data] (mapv :type (:changes row))))
         (ptk/emit! store (dwn/handle-file-change (file-message file-id peer row)))))
     (await (async/wait-for-store store #(= revn (get-in @store [:files file-id :revn]))
                                  "install the peer library"))
@@ -4317,7 +4412,7 @@
              redo    (thp/rename page id "Mine")
              undo    (thp/rename page id "Original")
              row     (assoc (system-row page id 6)
-                            :changes [{:type :patch-obj :op :modify :page-id page :id id :set {:name "Peer"}}])
+                            :changes [{:type :patch-entry :op :modify :page-id page :id id :set {:name "Peer"}}])
              action  (pending-action file-id group redo undo)]
          (open-versioned-file store file-id (uuid/next) page id)
          (ptk/emit! store (dwu/append-undo (thp/undo-entry action) false)
@@ -4350,7 +4445,7 @@
                   shape-id (uuid/next)
                   six      (assoc (system-row page-id shape-id 6) :library-change true)
                   seven    (assoc (system-row page-id shape-id 7) :library-change true :repaired true
-                                  :changes [{:type :patch-file-data :remove [:tokens-lib]}])]
+                                  :changes [{:type :patch-data :remove [:tokens-lib]}])]
               (open-versioned-file store file-id load-id page-id shape-id)
               (ptk/emit! store (dps/request-catch-up file-id load-id {:reconnected true}))
               (await (async/wait-for #(seq @requests) "reconnect read" {:signal requests$}))
@@ -4487,6 +4582,66 @@
             (t/is (= "Pending" (thp/shape-name store file-id page-id shape-id)))
             (t/is (get-in @store [:persistence :buffer 0 :undo-uncertain]))
             (t/is (= [:get-file-changes :get-file] (mapv first @requests))))))))))
+
+(t/deftest ^:async a-structural-patch-requires-a-full-read-with-a-pending-local-edit
+  (await
+   (mock/with-mocks*
+     {cf/flags #{:file-catch-up}}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [file-id store requests requests$ response]}]
+          (let [load-id  (uuid/next)
+                page-id  (uuid/next)
+                shape-id (uuid/next)
+                data     (thp/file-data page-id shape-id "Original")
+                path     [:pages-index page-id :objects shape-id]
+                value    (assoc (get-in data path) :name "Peer replacement" :opacity 0.5)
+                changes  [{:type :patch-entry :op :replace :page-id page-id :id shape-id :value value}]
+                row      {:id (uuid/next) :revn 6 :origin :system :changes changes}
+                local    (checked-rename file-id page-id shape-id "Original" "Pending")]
+            (open-catch-up-file store file-id load-id page-id data)
+            (ptk/emit! store local)
+            (ptk/emit! store (dps/request-catch-up file-id load-id {:reconnected true}))
+            (await (async/wait-for #(seq @requests) "the incremental read starts" {:signal requests$}))
+            (rx/push! response {:vern 0 :head 6 :through 6 :rows [row]})
+            (await (async/wait-for #(= 2 (count @requests)) "the structural patch requires a full read"
+                                   {:signal requests$}))
+            (t/is (= 5 (get-in @store [:files file-id :revn])))
+            (rx/push! response {:id file-id :vern 0 :revn 6 :data (assoc-in data path value)})
+            (await (async/wait-for-store store #(= 6 (get-in @store [:files file-id :revn]))
+                                         "the full read installs before replaying the pending edit"))
+            (t/is (= "Pending" (thp/shape-name store file-id page-id shape-id)))
+            (t/is (= 0.5 (thp/shape-attr store file-id page-id shape-id :opacity)))
+            (t/is (= [(:id @local)] (mapv :id (get-in @store [:persistence :buffer]))))
+            (t/is (= [:get-file-changes :get-file] (mapv first @requests))))))))))
+
+(t/deftest ^:async catch-up-installs-a-complete-mixed-row
+  (await
+   (mock/with-mocks*
+     {cf/flags #{:file-catch-up}}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [file-id store requests requests$ response]}]
+          (let [load-id  (uuid/next)
+                page-id  (uuid/next)
+                shape-id (uuid/next)
+                data     (thp/file-data page-id shape-id "Original")
+                changes  [{:type :patch-entry :op :modify :page-id page-id :id shape-id
+                           :set {:opacity 0.5}}
+                          {:type :mod-page :id page-id :name "Peer title"}]
+                row-id   (uuid/next)]
+            (open-catch-up-file store file-id load-id page-id data)
+            (ptk/emit! store (dps/request-catch-up file-id load-id {:reconnected true}))
+            (await (async/wait-for #(seq @requests) "the incremental read starts" {:signal requests$}))
+            (rx/push! response {:vern 0 :head 6 :through 6
+                                :rows [{:id row-id :revn 6 :origin :system :changes changes}]})
+            (await (async/wait-for-store store #(= 6 (get-in @store [:files file-id :revn]))
+                                         "the full mixed row installs"))
+            (t/is (= row-id (get-in @store [:persistence :file-order file-id :seen 6])))
+            (t/is (= "Peer title" (get-in @store [:files file-id :data :pages-index page-id :name])))
+            (t/is (= 0.5 (thp/shape-attr store file-id page-id shape-id :opacity)))
+            (t/is (nil? (:workspace-undo @store)))
+            (t/is (= [:get-file-changes] (mapv first @requests))))))))))
 
 (t/deftest ^:async catch-up-reports-a-missed-restore-only-after-installing-it
   (await

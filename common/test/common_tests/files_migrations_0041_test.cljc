@@ -73,7 +73,7 @@
         redo    (cfm/emit-migration data migration)
         payload (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
     (t/is (vector? redo))
-    (t/is (every? #(= :patch-obj (:type %)) redo))
+    (t/is (every? #(= :patch-entry (:type %)) redo))
     (t/is (= data' (:data (replay/apply-revision {:data data} payload))))
     (t/is (= [] (cfm/emit-migration data' migration)))
     (get-in data' [:pages-index page-id :objects])))

@@ -16,6 +16,7 @@
    [app.common.files.changes :as cfc]
    [app.common.files.migrations :as fmg]
    [app.common.files.revision-replay :as replay]
+   [app.common.geom.rect :as grc]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -217,21 +218,21 @@
         stroke       {:stroke-color "#113355" :stroke-style :solid :stroke-width 2}
         file         {:data {:pages-index {page-id {:objects {}}}
                              :components {component-id {:objects {shape-id {:strokes (list stroke)}}}}}}
-        positions    (get-reattached-positions file [{:type :patch-obj :op :modify
+        positions    (get-reattached-positions file [{:type :patch-entry :op :modify
                                                       :component-id component-id :id shape-id
                                                       :set {:strokes [stroke]}}])]
     (t/is (= #{page-id} (set (keys (:pages positions)))))
     (t/is (empty? (:root positions)))))
 
-(t/deftest an-internal-container-patch-excludes-only-its-page-fragment
+(t/deftest an-entry-replacement-excludes-only-its-page-fragment
   (let [page-id   (uuid/next)
         other-id  (uuid/next)
         shape-id  (uuid/next)
         file      {:data {:pages-index {page-id {:objects {shape-id {:shadow (list {})}}}
                                         other-id {:objects {}}}
                           :components {}}}
-        changes   [{:type :revision/patch-container :section :pages-index :id page-id
-                    :put {shape-id {:shadow [{}]}} :remove []}]
+        changes   [{:type :patch-entry :page-id page-id :id shape-id :op :replace
+                    :value {:shadow [{}]}}]
         positions (get-reattached-positions file changes)]
     (t/is (= #{other-id} (set (keys (:pages positions)))))
     (t/is (= #{:components} (set (keys (:root positions)))))))
@@ -241,8 +242,12 @@
         other-id  (uuid/next)
         pages     {page-id {:objects {} :samples (list 1)} other-id {:objects {}}}
         file      {:data {:pages-index pages :components {}}}
-        changes   [{:type :revision/set-section :section :pages-index
-                    :value (assoc-in pages [page-id :samples] [1])}]
+        changes   [{:type :patch-data :sections {:pages-index :absent}}
+                   {:type :patch-data :sections {:pages-index :map}}
+                   {:type :patch-entry :section :pages-index :op :create :id page-id
+                    :value (assoc (get pages page-id) :samples [1])}
+                   {:type :patch-entry :section :pages-index :op :create :id other-id
+                    :value (get pages other-id)}]
         positions (get-reattached-positions file changes)]
     (t/is (empty? (:pages positions)))
     (t/is (= #{:components} (set (keys (:root positions)))))))
@@ -252,9 +257,9 @@
         page-b (uuid/next)
         file   {:data {:pages-index {page-a {:objects {}} page-b {:objects {}}}
                        :pages [page-a page-b] :components {}}}
-        edits  [{:type :patch-file-data :set {:pages [page-b page-a]}
+        edits  [{:type :patch-data :set {:pages [page-b page-a]}
                  :sections {:pages-index :map :components :map}}
-                {:type :revision/context :features #{"fdata/pointer-map"}}]
+                {:type :patch-file-context :add-features ["fdata/pointer-map"]}]
         before (get-reattached-positions file [])
         after  (get-reattached-positions file edits)]
     (t/is (= #{page-a page-b} (set (keys (:pages before))) (set (keys (:pages after)))))
@@ -283,13 +288,13 @@
           result  (replay/apply-revision before payload)]
       (t/is (not (cts/shape? (get-in before path))))
       (t/is (cts/shape? (get-in result path)))
-      (t/is (= [:revision/patch-container :patch-obj :patch-file-context]
+      (t/is (grc/rect? (get-in result (conj path :selrect))))
+      (t/is (= [:patch-entry :patch-entry :patch-file-context]
                (mapv :type (get-in payload [:commits 0 :redo-changes]))))
-      (t/is (nil? (:changes row)))
       (t/is (= (:data after) (:data result)))
       (t/is (= (seq (:migrations after)) (seq (:migrations result)))))))
 
-(t/deftest nil-object-tree-migration-persists-without-a-partial-public-projection
+(t/deftest nil-object-tree-migration-persists-and-projects-the-complete-effect
   (let [{:keys [file-id page-id]} (create-file!)
         dangling "0035-fix-dangling-children"
         nil-key  "0036-clear-nil-keys-in-objects"
@@ -305,16 +310,19 @@
     (let [before   (bfc/get-file th/*system* file-id :migrate? false :realize? true)
           after    (bfc/get-file th/*system* file-id :realize? true)
           row      (th/db-get :file-change {:file-id file-id :revn 1 :kind fchanges/revision-kind})
-          bytes    (:data (th/db-get :file-data {:file-id file-id :id (:id row)}))
+          blob-row (th/db-get :file-data {:file-id file-id :id (:id row)})
+          bytes    (:data blob-row)
+          metadata (db/decode-json-pgobject (:metadata blob-row))
           payload  (blob/decode bytes)
           redo     (get-in payload [:commits 0 :redo-changes])
           replayed (replay/apply-revision before payload)]
       (t/is (contains? (get-in before path) nil))
-      (t/is (= [:revision/patch-container :patch-obj :patch-file-context] (mapv :type redo)))
-      (t/is (= {:shapes []} (get-in (first redo) [:put nil])))
+      (t/is (= [:patch-entry :patch-entry :patch-file-context] (mapv :type redo)))
+      (t/is (nil? (:id (first redo))))
+      (t/is (= [] (get-in (first redo) [(if (= :replace (:op (first redo))) :value :set) :shapes])))
       (t/is (= (:data after) (:data replayed) (:data (update-in before path dissoc nil))))
-      (t/is (nil? (:changes row)))
-      (t/is (nil? (frev/decode-public-projection {:replay-vern (:vern before)} bytes 1048576)))
+      (t/is (= (:vern before) (:replay-vern metadata)))
+      (t/is (= redo (:changes (frev/decode-public-projection metadata bytes 1048576))))
       (t/is (nil? (frev/decode-public-projection {} bytes 1048576))))))
 
 (t/deftest administrative-reset-after-migration-announces-both-effective-steps

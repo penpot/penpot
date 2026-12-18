@@ -7,12 +7,13 @@
 (ns app.common.files.revision-replay
   "Replay persisted revisions on their exact, materialized base."
   (:require
+   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.change-patches :as patches]
    [app.common.files.changes :as changes]
    [app.common.files.migrations :as fmg]
-   [app.common.files.revision-ops :as ops]
    [app.common.transit :as transit]
+   [app.common.types.file.change :as ctc]
    [clojure.set :as set]))
 
 (defn- supported-result?
@@ -27,128 +28,33 @@
                 (or (not (contains? item :migrations))
                     (= fmg/available-migrations (set migrations)))))))
 
+(defn- independent-editor-change?
+  [{:keys [type id name] :as change}]
+  ;; A title-only page edit has no derived clock, touched pass, or library lookup.
+  (and (= :mod-page type) (uuid? id) (string? name)
+       (= #{:type :id :name} (set (keys change)))
+       (changes/valid-change? change)))
+
 (defn valid-resolved-projection?
-  "A replay certificate requires a nonempty vector of materialized final
-  values with a context that this reader understands."
+  "A resolved effect may include a clock-independent editor edit. Shape
+  alone does not prove this complete effect on the writer's exact base."
   [items]
   (and (vector? items) (seq items)
-       (every? supported-result? items)
+       (some changes/resolved-change? items)
+       (every? #(or (supported-result? %) (independent-editor-change? %)) items)
        (not-any? transit/pointer? (tree-seq coll? seq items))))
 
+(defn- apply-items
+  [file items mode]
+  (when (some transit/pointer? (tree-seq coll? seq items))
+    (ex/raise :type :validation :code :invalid-revision :hint "unresolved pointer in revision"))
+  (changes/process-file-changes file items mode))
+
 (defn apply-changes
-  "Apply a resolved projection or read a historical internal vector."
+  "Replay established history on its materialized base. The exact file may
+  contain legacy damage; verify the changed links separately before delivery."
   [file items]
-  (if (and (vector? items) (every? changes/resolved-change? items))
-    (do
-      (when (some transit/pointer? (tree-seq coll? seq items))
-        (ops/invalid-revision "unresolved pointer in revision"))
-      (changes/process-file-changes file items :exact))
-    (ops/apply-internal file items)))
-
-(defn- derive-container
-  [section id before after]
-  (let [old-objects (:objects before)
-        new-objects (:objects after)
-        attributes  (dissoc after :objects)
-        put         (reduce-kv (fn [result id shape]
-                                 (if (= shape (get old-objects id))
-                                   result
-                                   (assoc result id shape)))
-                               {} new-objects)
-        removed     (into [] (remove #(contains? new-objects %)) (keys old-objects))]
-    (cond-> {:type :revision/patch-container :section section :id id
-             :put put :remove removed}
-      (not= (dissoc before :objects) attributes)
-      (assoc :attributes attributes))))
-
-(defn- derive-records
-  [result section before after]
-  (let [result (reduce-kv
-                (fn [result id value]
-                  (let [old (get before id)]
-                    (cond
-                      (= old value)
-                      result
-
-                      (and (#{:pages-index :components} section)
-                           (map? (:objects old))
-                           (map? (:objects value)))
-                      (conj result (derive-container section id old value))
-
-                      :else
-                      (conj result {:type :revision/put-record :section section
-                                    :id id :value value}))))
-                result after)]
-    (reduce (fn [result id]
-              (if (contains? after id)
-                result
-                (conj result {:type :revision/remove-record :section section :id id})))
-            result (keys before))))
-
-(defn- same-section?
-  [before after section]
-  (let [old (get before section)
-        new (get after section)]
-    (and (= (contains? before section) (contains? after section))
-         (or (= old new)
-             ;; TokensLib uses identity equality. Compare its persisted
-             ;; values including the order of sets and themes.
-             (and (= :tokens-lib section)
-                  (= (transit/encode-str old) (transit/encode-str new)))))))
-
-(defn- same-data?
-  [before after]
-  (or (identical? before after)
-      (and (= (count before) (count after))
-           (every? #(same-section? before after %) (keys before)))))
-
-(defn- derive-data
-  [before after]
-  (let [sections (into (set (keys before)) (keys after))]
-    (reduce
-     (fn [result section]
-       (let [old (get before section)
-             new (get after section)]
-         (cond
-           (not (contains? after section))
-           (conj result {:type :revision/remove-section :section section})
-
-           (same-section? before after section)
-           result
-
-           (and (contains? patches/record-sections section)
-                (map? new) (or (map? old) (seq new)))
-           (derive-records result section old new)
-
-           :else
-           (conj result {:type :revision/set-section :section section :value new}))))
-     [] sections)))
-
-(defn- derive-context
-  [before after]
-  (cond-> {}
-    (not= (:version before) (:version after))
-    (assoc :version (:version after))
-
-    (not= (:features before) (:features after))
-    (assoc :features (:features after))
-
-    (or (not= (seq (:migrations before)) (seq (:migrations after)))
-        (not= (contains? before :migrations) (contains? after :migrations)))
-    (assoc :migrations (:migrations after))))
-
-(defn derive-changes
-  "Describe only changed content and versioned context. Callers supply
-  materialized files with effective migrations, not storage references."
-  [before-file after-file]
-  (let [context (derive-context before-file after-file)
-        items   (cond-> (derive-data (:data before-file) (:data after-file))
-                  (seq context) (conj (assoc context :type :revision/context)))
-        result  (apply-changes before-file items)]
-    (when-not (and (same-data? (:data result) (:data after-file))
-                   (empty? (derive-context result after-file)))
-      (ops/invalid-revision "incomplete revision changes"))
-    items))
+  (apply-items file items :file))
 
 (defn- context-patch
   [before after]
@@ -170,17 +76,40 @@
                (not= (seq (:migrations before)) (seq (:migrations after)))))
       (assoc :migrations (some-> (:migrations after) vec)))))
 
-(defn derive-resolved
-  "Derive final values without running ordinary editor operations twice."
-  [before after]
+(defn- same-result?
+  [result after]
+  (and (patches/same-data? (:data result) (:data after))
+       (empty? (context-patch result after))))
+
+(defn projection-matches?
+  "Check that the complete wire effect reproduces the persisted result."
+  [before after items]
+  (try
+    (same-result? (apply-items before items :exact) after)
+    (catch #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core.ExceptionInfo) cause
+      (if (#{:validation :assertion} (:type (ex-data cause)))
+        false
+        (throw cause)))))
+
+(defn- derive-effect
+  [before after mode]
   (let [context (context-patch before after)
         items   (cond-> (patches/derive-data (:data before) (:data after))
-                  (seq context) (conj (assoc context :type :patch-file-context)))
-        result  (apply-changes before items)]
-    (when-not (and (patches/same-data? (:data result) (:data after))
-                   (empty? (context-patch result after)))
-      (ops/invalid-revision "incomplete resolved changes"))
+                  (seq context) (conj (ctc/patch-context context)))
+        result  (apply-items before items mode)]
+    (when-not (same-result? result after)
+      (ex/raise :type :validation :code :invalid-revision :hint "incomplete revision changes"))
     items))
+
+(defn derive-changes
+  "Derive the exact stored effect for a materialized revision."
+  [before after]
+  (derive-effect before after :file))
+
+(defn derive-resolved
+  "Derive final values and verify the changed links before delivery."
+  [before after]
+  (derive-effect before after :exact))
 
 (defn apply-revision
   "Replay the canonical commit operations in order. Flatten adjacent
@@ -190,13 +119,13 @@
   (let [commits (:commits payload)]
     (cond
       (contains? payload :replacement)
-      (ops/invalid-revision "cannot replay a replacement")
+      (ex/raise :type :validation :code :invalid-revision :hint "cannot replay a replacement")
 
       (not (and (seq commits) (every? #(vector? (:redo-changes %)) commits)))
-      (ops/invalid-revision "missing revision commits or redo changes")
+      (ex/raise :type :validation :code :invalid-revision :hint "missing revision commits or redo changes")
 
       :else
-      (ops/apply-operations file (changes/flatten-commit-redo commits)))))
+      (apply-changes file (changes/flatten-commit-redo commits)))))
 
 (defn complete-migration
   "Add the runner's file identity and versioned context to emitted content
@@ -206,10 +135,9 @@
         data    (patches/diff-fields (fields before) (fields after))
         context (context-patch before after)
         redo     (cond-> content
-                   (seq data) (conj (assoc data :type :patch-file-data))
-                   (seq context) (conj (assoc context :type :patch-file-context)))
-        result   (apply-revision before {:commits [{:redo-changes redo}]})]
-    (when-not (and (patches/same-data? (:data result) (:data after))
-                   (empty? (context-patch result after)))
-      (ops/invalid-revision "incomplete emitted migration"))
+                   (seq data) (conj (ctc/patch-data data))
+                   (seq context) (conj (ctc/patch-context context)))
+        result   (apply-changes before redo)]
+    (when-not (same-result? result after)
+      (ex/raise :type :validation :code :invalid-revision :hint "incomplete emitted migration"))
     {:redo-changes redo :file result}))

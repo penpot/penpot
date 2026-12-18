@@ -27,7 +27,7 @@
 ;; needs the attributes it reads in `app.worker.trim`.
 (def index-change-types
   #{:add-obj :mod-obj :del-obj :fix-obj :mov-objects :reg-objects
-    :reorder-children :set-guide :del-page :patch-obj :patch-record})
+    :reorder-children :set-guide :del-page :patch-entry})
 
 ;; Changes that leave the indexes alone.
 (def skipped-change-types
@@ -40,11 +40,14 @@
     :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
     :set-own-tokens-status :rename-token-set-group :move-token-set
     :move-token-set-group :set-base-font-size :set-tokens-source
-    :validate-shapes :patch-file-context :patch-file-data})
+    :validate-shapes :patch-file-context :patch-data})
 
 (defn- index-change?
-  [{:keys [type]}]
+  [{:keys [type page-id section]}]
   (cond
+    (= :patch-entry type)
+    (or (some? page-id) (= :pages-index section))
+
     (contains? index-change-types type)
     true
 
@@ -82,6 +85,17 @@
                     (update ::snap dissoc page-id)))
   (t/clear-uuid-cache)
   (log/dbg :hint "page index dropped" :id page-id ::log/sync? true)
+  nil)
+
+(defmethod impl/handler :index/resync
+  [{:keys [page-id page]}]
+  ;; A trimmed page may have lost fields required to replay a resolved
+  ;; operation. Use the authoritative page, but do not initialize a page
+  ;; that was not open or that was finalized while this message waited.
+  (when (contains? (:pages-index @state) page-id)
+    (if page
+      (impl/handler {:cmd :index/initialize :page page})
+      (impl/handler {:cmd :index/finalize :page-id page-id})))
   nil)
 
 (defmethod impl/handler :index/update

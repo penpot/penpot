@@ -10,11 +10,13 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   [app.common.files.focus :as cff]
    ;; Registers the frontend :validate-shapes change.
    ^{:clj-kondo/ignore [:unused-namespace]}
    [app.common.files.validate]
    [app.common.logging :as log]
    [app.common.time :as ct]
+   [app.common.types.color :as clr]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
@@ -24,11 +26,13 @@
    [app.main.data.persistence.lock :as plk]
    [app.main.data.persistence.replay :as replay]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.undo-history :as history]
    [app.main.features :as features]
    [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
    [app.render-wasm.shape :as wasm.shape]
+   [app.util.globals :as ug]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -44,34 +48,61 @@
 (def commit?
   (ptk/type? ::commit))
 
-(defn- fix-page-id
-  "For events that modifies the page, page-id does not comes
-  as a property so we assign it from the `id` property."
+(defn get-change-page-id
+  "Read the page selector without changing the Change's destination."
   [{:keys [id type page] :as change}]
-  (cond-> change
-    (and (or (page-change? type)
-             (and (= type :patch-record) (= :pages-index (:section change))))
-         (nil? (:page-id change)))
-    (assoc :page-id (or id (:id page)))))
+  (if (or (page-change? type)
+          (and (= :patch-entry type) (= :pages-index (:section change))))
+    (or id (:id page))
+    (:page-id change)))
+
+(def ^:private xf:map-page-id (keep get-change-page-id))
+
+(defn page-objects-replaced?
+  "A whole-page effect may replace or remove the object map, unlike page metadata."
+  [page-id {:keys [type section op objects-state] :as change}]
+  (or (cpc/writes-page-index? change)
+      (and (= :patch-entry type) (= :pages-index section)
+           (= page-id (:id change))
+           (or (not= :modify op) objects-state))))
+
+(defn get-changed-entry-ids
+  "Compare entries only within the affected container."
+  [before after]
+  (when-not (identical? before after)
+    (into #{} (filter #(not= (get before %) (get after %)))
+          (concat (keys before) (keys after)))))
+
+(defn- get-index-replacements
+  [before after changes]
+  (let [needs-page? (fn [{:keys [type op tokens remove] assigned :set}]
+                      (and (= :patch-entry type)
+                           ;; Token assignments alone change none of the fields
+                           ;; kept by the selection and snap worker.
+                           (not (and (= :modify op) tokens (empty? assigned) (empty? remove)))))
+        page-ids    (into #{} (comp (filter needs-page?) (keep get-change-page-id)) changes)]
+    (if (some cpc/writes-page-index? changes)
+      (into page-ids
+            (filter #(not (identical? (get before %) (get after %))))
+            (concat (keys before) (keys after)))
+      page-ids)))
 
 (defn- update-indexes
   "Given a commit, send the changes to the worker for updating the
   indexes."
-  [commit attr]
+  [{:keys [resync-pages skip-index-pages] :as commit} attr]
   (ptk/reify ::update-indexes
     ptk/WatchEvent
     (watch [_ state _]
       (if (= (:current-file-id state) (:file-id commit))
-        (let [changes (->> (get commit attr)
-                           (map fix-page-id)
-                           (filter :page-id)
-                           (group-by :page-id))]
-          (->> (rx/from changes)
-               (rx/merge-map (fn [[page-id changes]]
-                               (log/debug :hint "update-indexes" :page-id page-id :changes (count changes))
-                               (mw/ask! {:cmd :index/update
-                                         :page-id page-id
-                                         :changes changes})))
+        (let [groups   (group-by get-change-page-id (get commit attr))
+              delta    (for [[page-id changes] groups
+                             :when (and page-id (not (contains? skip-index-pages page-id)))]
+                         {:cmd :index/update :page-id page-id :changes changes})
+              resync   (for [page-id resync-pages]
+                         {:cmd :index/resync :page-id page-id :page (dsh/lookup-page state page-id)})]
+          (->> (rx/from (concat delta resync))
+               (rx/merge-map mw/ask!)
                (rx/catch (fn [cause]
                            (log/warn :hint "unable to update index"
                                      :cause cause)
@@ -79,13 +110,58 @@
                (rx/ignore)))
         (rx/empty)))))
 
-(def ^:private xf:map-page-id
-  ;; Component-only changes have no :page-id; keep drops those nils so
-  ;; update-object-indices does not create a nil key in :pages-index.
-  (keep (comp :page-id fix-page-id)))
+(defn- wasm-structural-change?
+  [{:keys [type op]}]
+  (or (contains? #{:add-obj :mov-objects} type)
+      (and (= :patch-entry type) (#{:create :modify :replace} op))))
 
-(def ^:private wasm-structural-change-types
-  #{:add-obj :mov-objects :patch-obj})
+(defn- get-wasm-replacement
+  [page-id before after changes]
+  (some (fn [{:keys [id type] :as change}]
+          (or (and (page-objects-replaced? page-id change) (not (identical? before after)))
+              (when (and (= type :patch-entry) (= page-id (:page-id change)))
+                (let [old (get before id)
+                      new (get after id)]
+                  ;; The current shapes pool cannot apply a missing object or
+                  ;; clear every omitted renderer field from a full replacement.
+                  (or (and old (nil? new))
+                      (and old new
+                           (or (not= (:parent-id old) (:parent-id new))
+                               (not= (:shapes old) (:shapes new))
+                               (some #(not (contains? new %)) (keys old)))))))))
+        changes))
+
+(defn- sync-wasm-page
+  [file-id page-id load-id]
+  (ptk/reify ::sync-wasm-page
+    ptk/EffectEvent
+    (effect [_ state _]
+      (when (and (= file-id (:current-file-id state))
+                 (= page-id (:current-page-id state))
+                 (= load-id (:workspace-load-id state))
+                 (not (dm/get-in state [:workspace-global :preview-id]))
+                 (wasm.api/initialized?))
+        (let [page           (dsh/lookup-page state)
+              {:keys [zoom vbox]} (:workspace-local state)
+              objects        (or (:objects page) {})
+              focus          (into (d/ordered-set) (filter #(contains? objects %)) (:workspace-focus-selected state))]
+          (when vbox
+            (wasm.api/initialize-viewport (cff/focus-objects objects focus)
+                                          (d/check-num zoom 1) vbox
+                                          :background (get page :background clr/canvas)
+                                          :force-sync true)))))))
+
+(defn rebuild-wasm-page
+  "Rebuild the active viewport from the installed page, not the replay operations."
+  [file-id page-id load-id stream]
+  (let [replace (sync-wasm-page file-id page-id load-id)]
+    (if @wasm.api/shapes-loading?
+      (->> (rx/from-event ug/document "penpot:wasm:set-objects")
+           (rx/filter (fn [_] (not @wasm.api/shapes-loading?)))
+           (rx/take 1)
+           (rx/map (constantly replace))
+           (rx/take-until (rx/filter (ptk/type? ::dwpg/finalize-page) stream)))
+      (rx/of replace))))
 
 (defn- sync-wasm-structural-changes
   [{:keys [file-id page-id redo-changes]}]
@@ -101,9 +177,9 @@
                     (comp
                      (keep (fn [{:keys [type id parent-id] :as change}]
                              (when (and (= page-id (:page-id change))
-                                        (contains? wasm-structural-change-types type))
+                                        (wasm-structural-change? change))
                                (case type
-                                 (:add-obj :patch-obj) id
+                                 (:add-obj :patch-entry) id
                                  :mov-objects parent-id))))
                      (distinct)
                      (keep #(wasm.api/get-render-shape objects %)))
@@ -118,17 +194,25 @@
   (let [tracked (volatile! nil)
         apply-changes
         (fn [file]
-          (let [file (reduce-kv (fn [current index changes]
-                                  (let [updated (cond
-                                                  (empty? changes) current
-                                                  (some? libraries) (cpc/process-file-changes current changes :file observe-change libraries)
-                                                  :else (cpc/process-file-changes current changes :exact observe-change))]
-                                    (when observe-step
-                                      (observe-step index (:data current) (:data updated)))
-                                    updated))
-                                file steps)
-                pids (into #{} (comp cat xf:map-page-id) steps)]
-            (update file :data #(reduce ctst/update-object-indices % pids))))]
+          (let [file'  (reduce-kv (fn [current index changes]
+                                    (let [updated (cond
+                                                    (empty? changes) current
+                                                    (some? libraries) (cpc/process-file-changes current changes :file observe-change libraries)
+                                                    :else (cpc/process-file-changes current changes :exact observe-change))]
+                                      (when observe-step
+                                        (observe-step index (:data current) (:data updated)))
+                                      updated))
+                                  file steps)
+                before (dm/get-in file [:data :pages-index])
+                after  (dm/get-in file' [:data :pages-index])
+                pages  (into #{} (comp cat (keep get-change-page-id)) steps)
+                pages  (if (some #(some cpc/writes-page-index? %) steps)
+                         (into pages (concat (keys before) (keys after)))
+                         pages)
+                pids   (filter #(not (identical? (get-in before [% :objects])
+                                                 (get-in after [% :objects])))
+                               pages)]
+            (update file' :data #(reduce ctst/update-object-indices % pids))))]
     (ptk/reify ::apply-model-changes
       ptk/UpdateEvent
       (update [_ state]
@@ -136,17 +220,19 @@
                  (not ignore-wasm?)
                  (features/active-feature? state "render-wasm/v1"))
           (let [shape-changes (js/Map.)]
-            (vreset! tracked [(:current-page-id state) (dsh/lookup-page-objects state) shape-changes])
+            (vreset! tracked [(:current-page-id state) (:workspace-load-id state)
+                              (dsh/lookup-page-objects state) shape-changes])
             (binding [cts/*shape-changes* shape-changes]
               (update-in state [:files file-id] apply-changes)))
           (update-in state [:files file-id] apply-changes)))
 
       ptk/WatchEvent
-      (watch [_ state _]
+      (watch [_ state stream]
         ;; The caller publishes effects only after installing the model and
         ;; any matching revision proof.
-        (when-let [[page-id before shape-changes] @tracked]
-          (when (and (= file-id (:current-file-id state)) (= page-id (:current-page-id state)))
+        (when-let [[page-id load-id before shape-changes] @tracked]
+          (when (and (= file-id (:current-file-id state)) (= page-id (:current-page-id state))
+                     (= load-id (:workspace-load-id state)))
             (let [objects    (dsh/lookup-page-objects state)
                   visible    (->> (es6-iterator-seq (.entries shape-changes))
                                   (filter (fn [[id _]]
@@ -154,13 +240,16 @@
                                                  (not (identical? (get before id) (get objects id)))))))
                   structural (into []
                                    (comp cat (filter #(and (= page-id (:page-id %))
-                                                           (wasm-structural-change-types (:type %)))))
+                                                           (wasm-structural-change? %))))
                                    steps)]
-              (when (seq visible)
-                (wasm.shape/process-shape-changes! objects visible))
-              (when (seq structural)
-                (rx/of (sync-wasm-structural-changes
-                        {:file-id file-id :page-id page-id :redo-changes structural}))))))))))
+              (if (some #(get-wasm-replacement page-id before objects %) steps)
+                (rebuild-wasm-page file-id page-id load-id stream)
+                (do
+                  (when (seq visible)
+                    (wasm.shape/process-shape-changes! objects visible))
+                  (when (seq structural)
+                    (rx/of (sync-wasm-structural-changes
+                            {:file-id file-id :page-id page-id :redo-changes structural}))))))))))))
 
 (declare get-undo-footprint get-commit-context)
 
@@ -561,7 +650,11 @@
                         updated (cond-> (ptk/update event state)
                                   (not (identical? original @reviewed)) (assoc :workspace-undo @reviewed)
                                   on-applied on-applied)]
-                    (vreset! applied (assoc commit :event event))
+                    (vreset! applied (assoc commit :event event
+                                            :resync-pages (get-index-replacements
+                                                           (:pages-index (dsh/lookup-file-data state file-id))
+                                                           (:pages-index (dsh/lookup-file-data updated file-id))
+                                                           changes)))
                     (vreset! outcome :applied)
                     updated)
                   (catch :default cause
@@ -577,8 +670,14 @@
          (if-let [commit @applied]
            (rx/concat
             (or (ptk/watch (:event commit) state stream) (rx/empty))
-            (->> (rx/from (:change-steps commit))
-                 (rx/map #(update-indexes (assoc commit :redo-changes %) :redo-changes))))
+            (let [pages (:resync-pages commit)
+                  delta (assoc (dissoc commit :resync-pages) :skip-index-pages pages)]
+              (rx/concat
+               (->> (rx/from (:change-steps commit))
+                    (rx/map #(update-indexes (assoc delta :redo-changes %) :redo-changes)))
+               (if (seq pages)
+                 (rx/of (update-indexes (assoc commit :redo-changes []) :redo-changes))
+                 (rx/empty)))))
            (rx/empty))
          (cond
            after (after state @outcome)
@@ -736,7 +835,7 @@
                              (filter #(= current-file (:file-id %)))
                              (mapcat :redo-changes)
                              (filter #(and (= page-id (:page-id %))
-                                           (contains? wasm-structural-change-types (:type %)))))
+                                           (wasm-structural-change? %))))
                             steps)]
     (when result
       (assoc result :shape-changes shape-changes :structural structural))))

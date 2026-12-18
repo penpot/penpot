@@ -10,6 +10,7 @@
   (:require
    [app.common.data :as d]
    [app.common.files.change-patches :as patches]
+   [app.common.files.changes-builder :as pcb]
    [app.common.geom.matrix :as gmt]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]))
@@ -146,16 +147,7 @@
                       {:component-id container-id})
         normalized? (fn [k before after]
                       (and (= k :shadow) (patches/vectorized? before after)))]
-    (map (fn [{:keys [id op] :as change}]
-           (let [shape (get after id)]
-             ;; A field patch keeps the old object type. Cleaning a legacy
-             ;; root can turn a plain map into a Shape.
-             (if (and (= :modify op) (cts/shape? shape)
-                      (not (cts/shape? (get before id))))
-               {:type :revision/patch-container :section section :id container-id
-                :put {id shape} :remove []}
-               change)))
-         (patches/derive-objects target before after normalized?))))
+    (patches/derive-objects target before after normalized?)))
 
 (defn- emit-section-changes
   [changes section containers]
@@ -168,11 +160,10 @@
 
 (defn emit-clean-file-changes
   "Return the exact cleaning redo of a materialized file without writing it.
-   Apply it through canonical revision replay, which also handles internal
-   operations when the full effect cannot be projected to the editor."
+   Replay it using the shared Change applier on the same base."
   [{:keys [data]}]
-  (cond-> (-> []
-              (emit-section-changes :pages-index (:pages-index data))
-              (emit-section-changes :components (:components data)))
-    (some (comp nil? val) data)
-    (conj {:type :revision/remove-nil-data-entries})))
+  (let [nil-keys (into [] (comp (filter (comp nil? val)) (map key)) data)]
+    (cond-> (-> []
+                (emit-section-changes :pages-index (:pages-index data))
+                (emit-section-changes :components (:components data)))
+      (seq nil-keys) (conj (pcb/patch-data {:remove-nil nil-keys})))))

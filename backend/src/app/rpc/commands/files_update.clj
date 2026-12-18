@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-json :as changes-json]
    [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as fmg]
    [app.common.files.repair :as cfr]
@@ -242,6 +243,55 @@
     [:through [::sm/int {:min 0}]]
     [:rows [:vector schema:catch-up-row]]
     [:confirmed-row {:optional true} schema:confirmed-row]]])
+
+;; --- JSON boundary
+
+(defn- decode-v2-json-params
+  [decode {:keys [commits] :as params}]
+  (if (vector? commits)
+    ;; Decode the envelope separately so Malli cannot transform the codec's
+    ;; already decoded native values a second time.
+    (let [envelope (update params :commits (partial mapv #(cond-> % (map? %) (dissoc :changes))))]
+      (update (decode envelope) :commits
+              (fn [decoded]
+                (mapv (fn [commit original]
+                        (if (and (map? commit) (contains? original :changes))
+                          (assoc commit :changes
+                                 (try
+                                   (changes-json/decode-changes (:changes original))
+                                   (catch clojure.lang.ExceptionInfo cause
+                                     (when-not (= :params-validation (:code (ex-data cause)))
+                                       (throw cause))
+                                     nil)))
+                          commit))
+                      decoded commits))))
+    (decode params)))
+
+(defn- with-wire-changes
+  "Prepare the whole JSON vector before committing to a replay response.
+  The native value stays available for validation and Transit."
+  [json? {:keys [changes] :as row}]
+  (if (and row json?)
+    (try
+      (vary-meta row assoc ::wire-changes (changes-json/encode-changes changes))
+      (catch InterruptedException cause (throw cause))
+      (catch Exception _ nil))
+    row))
+
+(defn- get-wire-row
+  [row]
+  (assoc row :changes (::wire-changes (meta row))))
+
+(defn- encode-update-response
+  [{:keys [effective-row repair] :as result}]
+  (cond-> result
+    effective-row (update :effective-row get-wire-row)
+    repair (update :repair get-wire-row)))
+
+(defn- encode-catch-up-response
+  [result]
+  (cond-> result
+    (contains? result :rows) (update :rows #(mapv get-wire-row %))))
 
 ;; --- HELPERS
 
@@ -522,15 +572,13 @@
   [cfg params]
   (update-file cfg (legacy-params params) :v1))
 
-(defn- transit-response?
+(defn- json-response?
   [params]
-  (if-let [request (-> params meta :app.http/request)]
-    (= :transit (cnegot/negotiate-format request))
-    true))
+  (when-let [request (-> params meta :app.http/request)]
+    (= :json (cnegot/negotiate-format request))))
 
 (sv/defmethod ::update-file-v2
-  "Save editor commits. Per-key token assignments require a Transit response.
-  Resolved changes are never writable."
+  "Save editor commits. Server-only changes are never writable."
   {::rpc/id-type :file
    ::climit/id [[:update-file/by-profile ::rpc/profile-id]
                 [:update-file/global]]
@@ -547,21 +595,18 @@
    ::sm/params schema:update-file-v2
    ::rpc/schema-only-validation-error true
    ::sm/result schema:update-file-v2-result
+   ::rpc/decode-json-params decode-v2-json-params
+   ::rpc/encode-json-response encode-update-response
    ::doc/module :files
    ::doc/added "2.21"
    ::db/transaction true}
   [cfg params]
   (let [received-at (ct/truncate (ct/now) :millis)
-        transit?    (transit-response? params)
+        json?       (json-response? params)
         params      (commit-params params received-at)]
-    ;; Check the entire request before prefix selection, even with skip-validate.
-    (when (and (not transit?) (cpc/requires-transit? (:redo-changes params)))
-      (ex/raise :type :validation
-                :code :params-validation
-                :hint "update-file-v2 token assignments require a transit response"))
     ;; The audit log, the webhooks and the telemetry keep the name of the
     ;; command this one replaces.
-    (-> (update-file cfg (assoc params ::transit-response transit?) :v2)
+    (-> (update-file cfg (assoc params ::json-response json?) :v2)
         (rph/with-meta {::audit/name "update-file"}))))
 
 (defn- revision-commit
@@ -620,7 +665,7 @@
    The save response uses these IDs to check the client's base without
    returning redo or including the revision written by this save. Historical
    rows without a file version or payload can still prove identity. For a
-   current write a missing payload hides its minimum reader level.
+   current write a missing payload cannot establish continuity.
    Requires migration 0160 to have classified the history by kind."
   "SELECT s.id, s.revn, s.created_at, s.session_id, s.profile_id, s.version, fd.metadata,
           ((s.deleted_at IS NULL OR s.deleted_at > now()) AND
@@ -647,7 +692,7 @@
   (mapv #(update % :metadata db/decode-json-pgobject) (db/exec! conn query)))
 
 (defn- get-save-recovery
-  [{:keys [::db/conn ::timestamp]} {:keys [id vern ::transit-response] since :revn} until can-confirm?]
+  [{:keys [::db/conn ::timestamp]} {:keys [id vern] since :revn} until can-confirm?]
   (cond
     (= since until)
     {:mode :none}
@@ -660,7 +705,7 @@
                                               fchanges/revision-kind (inc catch-up-row-limit)])]
       ;; Age and expiry affect recovery but do not erase a complete identity proof.
       (if (and (contiguous-revisions? since until rows)
-               (every? #(frev/readable-revision? vern transit-response %) rows))
+               (every? #(frev/readable-revision? vern %) rows))
         (let [cutoff (ct/minus timestamp catch-up-window)
               mode   (cond
                        (not-every? #(and (:live %) (recent-revision? cutoff %)) rows)
@@ -735,34 +780,37 @@
   without turning an unavailable proof into a failed acknowledgement."
   [{:keys [id revn replay-vern] :as row} {:keys [bytes metadata]}]
   (when (and replay-vern (<= (alength ^bytes bytes) catch-up-redo-limit)
-             (frev/replay-certified? replay-vern true (assoc row :metadata metadata)))
+             (frev/replay-certified? replay-vern (assoc row :metadata metadata)))
     (when-let [{:keys [changes]} (frev/decode-public-projection metadata bytes catch-up-decoded-limit)]
       {:id id :revn revn :vern replay-vern :changes changes})))
 
 (defn- get-inline-repair
-  "A legacy author has only the repair and the submitted edits. Do not
+  "An author using just the repair has only it and the submitted edits. Do not
   offer that path when it would miss another server-side effect."
-  [params row before file repair]
+  [row before file repair]
   (when (and repair
              (or (not (:source-commits row))
                  (and (::effective-row row)
                       (matches-data? before (:repaired-file repair) (:changes repair))
-                      (or (::transit-response params)
-                          ;; A JSON recipient does not have the canonical
-                          ;; commit timestamps when it replays raw operations.
-                          (matches-data? before file (into [] (mapcat :redo-changes) (::frev/request-commits row)))))))
+                      ;; The recipient of the repair never has the clocks
+                      ;; used to apply the accepted commits.
+                      (let [raw (into [] (mapcat :redo-changes) (::frev/request-commits row))]
+                        (and (not (generates-edit-values? (:data before) (:data file) raw))
+                             (matches-data? before file raw))))))
     repair))
 
 (defn- get-update-file-v2-result
-  [cfg {:keys [vern redo-changes ::transit-response] :as params} revn revisions repair rejected media-relinked]
+  [cfg {:keys [vern redo-changes ::json-response] :as params} revn revisions repair rejected media-relinked]
   (let [row       (peek revisions)
         written   (mapv #(select-keys % [:id :revn :kind]) revisions)
-        effective (when transit-response (::effective-row row))
-        received  (when (and transit-response (not effective))
+        effective (with-wire-changes json-response (::effective-row row))
+        received  (when-not effective
                     (some :received-at (:source-commits row)))
-        reload?   (or (and (:source-commits row) (not effective) (not repair))
-                      (and repair (not transit-response) (cpc/requires-transit? (:changes repair))))
-        inline    (when-not reload? repair)
+        inline    (with-wire-changes json-response
+                    (when repair
+                      {:id (:id row) :revn (:revn row) :position :before-edit
+                       :changes (vec (cpc/skip-validate-changes (:changes repair)))}))
+        reload?   (and (:source-commits row) (not effective) (not inline))
         ;; A single edit with no inline repair, rejection or relink needs
         ;; a boolean acknowledgement independent of optional replay evidence.
         report?   (and row (nil? inline) (nil? rejected) (not media-relinked))
@@ -783,9 +831,7 @@
       row (assoc :saved-revn (:revn row))
       received (assoc :received-at received)
       effective (assoc :effective-row effective)
-      (and row inline)
-      (assoc :repair {:id (:id row) :revn (:revn row)
-                      :changes (:changes inline) :position :before-edit})
+      (and row inline) (assoc :repair inline)
       report? (assoc :edit-matches-request matches?))))
 
 (defn- write-save-revision
@@ -950,8 +996,10 @@
                                            params file (peek revisions))))))
 
           inline-repair
-          (when v2?
-            (get-inline-repair params (peek revisions) before file repair))]
+          ;; The author has the submitted edit and can apply the repair,
+          ;; but has no redo for the server's media relink.
+          (when (and v2? (not media-relinked))
+            (get-inline-repair (peek revisions) before file repair))]
 
       (when saved?
         (when repair
@@ -1821,11 +1869,11 @@
            false))))
 
 (defn- eligible-catch-up-row?
-  [vern transit? {:keys [live within-budget payload-size] :as row}]
-  (and live within-budget payload-size (frev/replay-certified? vern transit? row)))
+  [vern {:keys [live within-budget payload-size] :as row}]
+  (and live within-budget payload-size (frev/replay-certified? vern row)))
 
 (defn- get-catch-up-candidates
-  [conn file-id since through vern confirm-revn confirm-id cutoff transit?]
+  [conn file-id since through vern confirm-revn confirm-id cutoff]
   (let [end        (or confirm-revn through)
         candidates (if (= since end)
                      []
@@ -1834,7 +1882,7 @@
                                                     catch-up-redo-limit]))]
     ;; Check the full revision range before rejecting expired or unproved rows.
     (when (and (contiguous-revisions? since end candidates)
-               (every? #(eligible-catch-up-row? vern transit? %) candidates)
+               (every? #(eligible-catch-up-row? vern %) candidates)
                (or (nil? confirm-id) (= confirm-id (:id (peek candidates))))
                ;; The confirmation counts toward every budget and still has
                ;; to be live, but it isn't one of the missing deltas.
@@ -1895,12 +1943,13 @@
                    (let [file (fmigr/resolve-applied-migrations cfg file)]
                      (and (frev/compatible-context? file) (not (fmg/need-migration? file)))))
           (when-let [candidates (get-catch-up-candidates conn file-id since through vern
-                                                         confirm-revn confirm-id cutoff (transit-response? params))]
+                                                         confirm-revn confirm-id cutoff)]
             (when-let [rows (get-catch-up-rows cfg file-id candidates)]
-              (if confirm-id
-                (assoc result :through through :rows (pop rows)
-                       :confirmed-row {:revn confirm-revn :id confirm-id})
-                (assoc result :through through :rows rows)))))
+              (let [missing (if confirm-id (pop rows) rows)
+                    wire    (if (json-response? params) (mapv #(with-wire-changes true %) missing) missing)]
+                (when (every? some? wire)
+                  (cond-> (assoc result :through through :rows wire)
+                    confirm-id (assoc :confirmed-row {:revn confirm-revn :id confirm-id})))))))
         (assoc result :reload true))))
 
 (sv/defmethod ::get-file-changes
@@ -1910,6 +1959,7 @@
    ::audit/skip true
    ::rpc/id-type :file
    ::sm/params schema:get-file-changes
+   ::rpc/encode-json-response encode-catch-up-response
    ::sm/result schema:get-file-changes-result}
   [cfg {:keys [confirm-revn confirm-id] :as params}]
   (when (not= (some? confirm-revn) (some? confirm-id))

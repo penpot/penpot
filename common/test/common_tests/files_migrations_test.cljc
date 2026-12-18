@@ -30,7 +30,7 @@
 
 (defn- increment-sum
   [data]
-  [{:type :patch-file-data :set {:options (update (:options data) :sum inc)}}])
+  [{:type :patch-data :set {:options (update (:options data) :sum inc)}}])
 
 (defmethod cfm/emit-migration "test/1" [data _] (increment-sum data))
 (defmethod cfm/emit-migration "test/2" [data _] (increment-sum data))
@@ -66,9 +66,9 @@
         changes     (cfm/get-emitted-changes after)
         payload     (-> {:commits [{:redo-changes changes}]} transit/encode-str transit/decode-str)
         result      (replay/apply-revision before payload)]
-    (t/is (= [{:type :patch-obj :op :modify :id shape-id :page-id page-id
+    (t/is (= [{:type :patch-entry :op :modify :id shape-id :page-id page-id
                :set {:background-blur blur} :remove [:blur]}
-              {:type :patch-obj :op :modify :id shape-id :page-id page-id
+              {:type :patch-entry :op :modify :id shape-id :page-id page-id
                :set {:strokes [(dissoc stroke :stroke-per-side)]}}]
              changes))
     (t/is (= (:data result) (:data after)))

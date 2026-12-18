@@ -10,7 +10,6 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.changes-builder :as pcb]
-   [app.common.files.focus :as cff]
    [app.common.files.helpers :as cfh]
    [app.common.files.variant :as cfv]
    [app.common.geom.align :as gal]
@@ -23,7 +22,6 @@
    [app.common.render-wasm.wasm :as wasm-state]
    [app.common.thumbnails :as thc]
    [app.common.transit :as t]
-   [app.common.types.color :as clr]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
    [app.common.types.shape :as cts]
@@ -864,31 +862,6 @@
 ;; Make this event callable through dynamic resolution
 (defmethod ptk/resolve ::reload-current-file [_ _] (reload-current-file))
 
-(defn- refresh-reconciled-viewport
-  [file-id page-id load-id]
-  (ptk/reify ::refresh-reconciled-viewport
-    ptk/EffectEvent
-    (effect [_ state _]
-      (when (and (= file-id (:current-file-id state))
-                 (= page-id (:current-page-id state))
-                 (= load-id (:workspace-load-id state))
-                 (not (dm/get-in state [:workspace-global :preview-id]))
-                 (wasm.api/initialized?))
-        (let [page           (dsh/lookup-page state file-id page-id)
-              {:keys [zoom vbox]} (:workspace-local state)]
-          (when (and page vbox)
-            (let [objects (:objects page)
-                  focus   (into (d/ordered-set)
-                                (filter #(contains? objects %))
-                                (:workspace-focus-selected state))]
-              (wasm.api/initialize-viewport
-               (cff/focus-objects objects focus)
-               (d/check-num zoom 1) vbox
-               :background (get page :background clr/canvas)
-               ;; A new local or remote edit must not be overwritten by a
-               ;; later chunk from this snapshot.
-               :force-sync true))))))))
-
 (defn- refresh-reconciled-thumbnails
   [state file-id wasm? missing-thumbnail-ids]
   (let [page-id (:current-page-id state)]
@@ -961,16 +934,7 @@
                       (->> (mw/ask! {:cmd :index/initialize :page page})
                            (rx/ignore)))
                     (when (and page wasm? (wasm.api/initialized?))
-                      (let [refresh (refresh-reconciled-viewport file-id page-id (:workspace-load-id state))]
-                        (if @wasm.api/shapes-loading?
-                          ;; Finish any bulk load of the old shapes before
-                          ;; replacing the pool with the live page.
-                          (->> (rx/from-event ug/document "penpot:wasm:set-objects")
-                               (rx/filter (fn [_] (not @wasm.api/shapes-loading?)))
-                               (rx/take 1)
-                               (rx/map (constantly refresh))
-                               (rx/take-until (rx/filter (ptk/type? ::dwpg/finalize-page) stream)))
-                          (rx/of refresh))))
+                      (dch/rebuild-wasm-page file-id page-id (:workspace-load-id state) stream))
                     (refresh-reconciled-thumbnails state file-id wasm? missing-thumbnail-ids)
                     (rx/of (ptk/event ::reconciled-library-effects params))
                     (when (and page-id (nil? page))

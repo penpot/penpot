@@ -238,10 +238,13 @@
     (= change {:type :patch-file-context
                :migrations (conj migrations "0031-migrate-stroke-width-token-attr")})
 
-    :patch-obj
+    :patch-entry
     (let [attrs  (concat (keys (:set change)) (:remove change))
           writes (get-token-writes page-id id tokens)]
       (and (= :modify op)
+           (uuid? page-id) (uuid? id) (not= uuid/zero id)
+           (not (contains? change :component-id))
+           (not (contains? change :section))
            (every? attributes attrs)
            writes
            (not-any? (comp groups get-group) (keys writes))

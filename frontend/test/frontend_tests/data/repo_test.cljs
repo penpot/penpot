@@ -12,6 +12,7 @@
    [app.config :as cf]
    [app.main.data.event :as-alias ev]
    [app.main.data.persistence :as dps]
+   [app.main.data.persistence.order :as order]
    [app.main.repo :as repo]
    [app.main.store :as st]
    [app.util.globals :as globals]
@@ -185,6 +186,78 @@
                              :query {"id" (str id)}})
                   (mapv #(select-keys % [:path :method :query]) @requests))
                "the cache option is not an RPC query parameter"))))))
+
+(t/deftest ^:async catch-up-json-decodes-the-adjacent-confirmed-row
+  (let [id (uuid/next)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :get-file-changes {:since 5 :until 5 :confirm-id id})))]
+           (t/is (= {:revn 6 :id id} (:confirmed-row reply)))
+           (t/is (= [] (order/get-catch-up-rows (order/loaded 0 5) 5 5 reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:head 6 :vern 0 :through 5 :rows []
+           "confirmedRow" {:revn 6 :id (str id)}}))))))
+
+(t/deftest ^:async catch-up-json-keeps-the-revision-floor-for-an-unreadable-row
+  (let [id      (uuid/next)
+        session (uuid/next)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :get-file-changes {:since 5})))]
+           (t/is (= 6 (:head reply)))
+           (t/is (= session (get-in reply [:rows 0 :session-id])))
+           (t/is (nil? (order/get-catch-up-rows (order/loaded 0 5) 5 nil reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:head 6 :vern 0 :through 6
+           :rows [{:id (str id) :revn 6 "sessionId" (str session)
+                   :changes [{:type "unknown"}]}]}))))))
+
+(t/deftest ^:async json-save-reply-keeps-the-acknowledgement-when-optional-evidence-is-unreadable
+  (let [{:keys [revn vern] :as params} (make-save-params)
+        row-id (uuid/next)
+        target (inc revn)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :update-file-v2 params)))]
+           (t/is (order/valid-save-response? params reply))
+           (t/is (= row-id (get-in reply [:written 0 :id])))
+           (t/is (nil? (order/get-effective-row reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:vern vern :revn revn :written [{:id (str row-id) :revn target :kind "edit"}]
+           "savedRevn" target
+           "editMatchesRequest" false
+           "effectiveRow" {:id (str row-id) :vern vern :revn target
+                           :changes [{:type "unknown"}]}}))))))
+
+(t/deftest ^:async json-save-reply-keeps-a-valid-effective-row-separate-from-the-acknowledgement
+  (let [{:keys [revn vern] :as params} (make-save-params)
+        row-id  (uuid/next)
+        page-id (uuid/next)
+        id      (uuid/next)
+        target  (inc revn)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :update-file-v2 params)))]
+           (t/is (order/valid-save-response? params reply))
+           (t/is (= {:id row-id :revn target :vern vern
+                     :changes [{:type :patch-entry :op :replace :page-id page-id
+                                :id id :value {:name "Repaired"}}]}
+                    (order/get-effective-row reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:vern vern :revn revn :written [{:id (str row-id) :revn target :kind "edit"}]
+           "savedRevn" target
+           "editMatchesRequest" false
+           "effectiveRow" {:id (str row-id) :vern vern :revn target
+                           :changes [{:type "patch-entry" :op "replace" "pageId" (str page-id)
+                                      :id (str id) :value {:name "Repaired"}}]}}))))))
 
 (t/deftest ^:async update-file-v2-posts-transit-with-id-in-query-and-body
   (await

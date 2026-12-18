@@ -303,7 +303,7 @@
         (t/is (= (mapv :commit-id [bad later]) (get-in result [:rejected :commit-ids])))
         (t/is (= [(if (= command :update-file)
                     (:changes good)
-                    [{:type :patch-record :section :pages-index :id page-id
+                    [{:type :patch-entry :section :pages-index :id page-id
                       :op :modify :set {:name "Accepted"}}])]
                  (mapv (comp blob/decode :changes) rows)))
         (if (= command :update-file)

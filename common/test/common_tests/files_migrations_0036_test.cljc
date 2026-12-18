@@ -131,6 +131,6 @@
           "nil key is cleared through the full migrate-file path")
     (let [redo    (cfm/get-emitted-changes file')
           payload {:commits [{:redo-changes redo}]}]
-      (t/is (= [{:type :patch-obj :op :delete :id nil :component-id component-id}] redo))
+      (t/is (= [{:type :patch-entry :op :delete :id nil :component-id component-id}] redo))
       (t/is (= (:data file') (:data (replay/apply-revision file payload))))
       (t/is (= [] (cfm/emit-migration (:data file') migration))))))

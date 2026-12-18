@@ -185,7 +185,7 @@
                   (replay/apply-revision file payload))
         renamed (raw-update file :copy-board #(assoc % :name "Renamed"))]
     (t/is (seq redo))
-    (t/is (every? #(= :patch-obj (:type %)) redo))
+    (t/is (every? #(= :patch-entry (:type %)) redo))
     (t/is (= (migrated-file file @libs) result))
     (t/is (= (raw-update result :copy-board #(assoc % :name "Renamed"))
              (replay/apply-revision renamed payload)))

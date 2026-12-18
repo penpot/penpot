@@ -103,7 +103,13 @@
         parent       (assoc parent :shapes [(:id empty-child)])
         component    {:id component-id :name "Stored component" :deleted true
                       :legacy-nil nil :objects (d/index-by :id [parent empty-child survivor])}
-        result       (cfm/migrate-data {:components {component-id component}} "legacy-8")]
+        data         {:components {component-id component}}
+        changes      (cfm/emit-migration data "legacy-8")
+        result       (cfm/migrate-data data "legacy-8")]
+    (t/is (= [:delete :delete :modify] (mapv :op changes)))
+    (t/is (= #{(:id parent) (:id empty-child)} (into #{} (map :id) (take 2 changes))))
+    (t/is (= {:type :patch-entry :section :components :id component-id :op :modify :remove [:legacy-nil]}
+             (peek changes)))
     (t/is (= {:id component-id :name "Stored component" :deleted true
               :objects {(:id survivor) survivor}}
              (get-in result [:components component-id])))
@@ -119,12 +125,32 @@
   (let [[parent child] (make-dangling-group-branch)
         survivor       (make-shape :rect {})
         file           (make-historical-file [parent child survivor] [(:id parent) (:id survivor)])
+        changes        (cfm/emit-migration (:data file) "legacy-9")
         result         (cfm/migrate-data (:data file) "legacy-9")
         objects        (get-in result objects-path)]
+    (t/is (= [:delete :delete :modify] (mapv :op changes)))
+    (t/is (= #{(:id parent) (:id child)} (into #{} (map :id) (take 2 changes))))
+    (t/is (= {:type :patch-entry :page-id page-id :id uuid/zero :op :modify :set {:shapes [(:id survivor)]}}
+             (peek changes)))
     (t/is (= #{uuid/zero (:id survivor)} (set (keys objects))))
     (t/is (= [(:id survivor)] (get-in objects [uuid/zero :shapes])))
     (t/is (= survivor (get objects (:id survivor))))
     (t/is (= result (cfm/migrate-data result "legacy-9")))))
+
+(t/deftest legacy-9-targets-an-empty-group-by-its-slot-on-a-nil-page
+  (let [group  (make-group uuid/zero [])
+        id     (:id group)
+        file   (make-historical-file [group] [id])
+        page   (get-in file [:data :pages-index page-id])
+        data   {:pages-index {nil (-> page
+                                      (assoc :id nil)
+                                      (assoc-in [:objects id :id] nil))}}
+        redo   (cfm/emit-migration data "legacy-9")
+        result (cfm/migrate-data data "legacy-9")]
+    (t/is (= [{:type :patch-entry :page-id nil :id id :op :delete}
+              {:type :patch-entry :page-id nil :id uuid/zero :op :modify :set {:shapes []}}]
+             redo))
+    (t/is (= #{uuid/zero} (set (keys (get-in result [:pages-index nil :objects])))))))
 
 (t/deftest legacy-11-drops-missing-board-children-without-reordering-the-survivors
   (let [frame  (make-shape :frame {})
@@ -136,6 +162,26 @@
     (t/is (= [(:id first') (:id last')] (:shapes (get-object result frame))))
     (t/is (= first' (get-object result first')))
     (t/is (= last' (get-object result last')))))
+
+(t/deftest legacy-11-replaces-a-present-nil-page-without-creating-an-absent-page
+  (let [data {:pages-index {nil nil}}
+        redo (cfm/emit-migration data "legacy-11")]
+    (t/is (= [{:type :patch-entry :section :pages-index :id nil :op :replace :value {:objects {}}}]
+             redo))
+    (t/is (= {:pages-index {nil {:objects {}}}} (cfm/migrate-data data "legacy-11")))
+    (t/is (= [] (cfm/emit-migration {:pages-index {}} "legacy-11")))))
+
+(t/deftest legacy-14-removes-container-metadata-without-replacing-objects
+  (let [data   (-> (make-historical-file [] [])
+                   :data
+                   (assoc-in [:pages-index page-id :legacy-nil] nil))
+        redo   (cfm/emit-migration data "legacy-14")
+        result (cfm/migrate-data data "legacy-14")]
+    (t/is (= [{:type :patch-entry :section :pages-index :id page-id :op :modify
+               :remove [:legacy-nil]}]
+             redo))
+    (t/is (identical? (get-in data objects-path) (get-in result objects-path)))
+    (t/is (not (contains? (get-in result [:pages-index page-id]) :legacy-nil)))))
 
 (t/deftest legacy-tree-chain-removes-empty-and-dangling-groups-and-rebuilds-the-root
   (let [[parent child] (make-dangling-group-branch)
@@ -571,7 +617,7 @@
         changes   (cfm/get-emitted-changes result)
         payload   (-> {:commits [{:redo-changes changes}]} transit/encode-str transit/decode-str)
         replayed  (:data (replay/apply-revision file payload))]
-    (t/is (= [:revision/remove-nil-data-entries :patch-obj] (mapv :type changes)))
+    (t/is (= [:patch-data :patch-entry] (mapv :type changes)))
     (t/is (= (:data result) replayed))
     (t/is (not (contains? replayed :unknown-legacy-field)))
     (t/is (= {:nested nil} (:legacy-metadata replayed)))

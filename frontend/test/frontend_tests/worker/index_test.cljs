@@ -156,15 +156,15 @@
         id      (first (keys (dissoc (:objects page) uuid/zero)))
         guid    (uuid/next)
         guides  {guid {:id guid :axis :x :position 33}}
-        changes [{:type :patch-obj :op :modify :id id :page-id page-id :set {:hidden true}}
-                 {:type :patch-record :section :pages-index :op :modify :id page-id
+        changes [{:type :patch-entry :op :modify :id id :page-id page-id :set {:hidden true}}
+                 {:type :patch-entry :section :pages-index :op :modify :id page-id
                   :set {:guides guides}}]]
     (initialize page)
     (update-index page-id changes)
     (let [indexed (get-in @idx/state [:pages-index page-id])]
       (initialize (-> page (assoc :guides guides) (assoc-in [:objects id :hidden] true)))
       (t/is (= (get-in @idx/state [:pages-index page-id]) indexed)))
-    (update-index page-id [{:type :patch-record :section :pages-index :id page-id :op :delete}])
+    (update-index page-id [{:type :patch-entry :section :pages-index :id page-id :op :delete}])
     (t/is (= {:pages #{} :snap #{} :selection #{}} (indexed-ids @idx/state)))))
 
 (t/deftest a-resolved-assignment-rebuilds-neither-page-index
@@ -174,7 +174,7 @@
     (initialize page)
     (initialize other)
     (let [before @idx/state]
-      (update-index (:id page) [{:type :patch-obj :op :modify :page-id (:id page)
+      (update-index (:id page) [{:type :patch-entry :op :modify :page-id (:id page)
                                  :id id :tokens {:set {:fill "Blue"}}}])
       (t/is (identical? (::idx/selection before) (::idx/selection @idx/state)))
       (t/is (identical? (::idx/snap before) (::idx/snap @idx/state)))
@@ -193,7 +193,7 @@
         id    (first (keys (dissoc (:objects page) uuid/zero)))]
     (run! initialize pages)
     (let [before @idx/state]
-      (update-index (:id page) [{:type :patch-obj :op :modify :page-id (:id page)
+      (update-index (:id page) [{:type :patch-entry :op :modify :page-id (:id page)
                                  :id id :tokens {:set {:stroke-color "Border"}}}])
       (t/is (= 5 (count (::idx/selection before)) (count (::idx/snap before))))
       (t/is (identical? (::idx/selection before) (::idx/selection @idx/state)))
@@ -204,7 +204,7 @@
         page-id (:id page)
         id      (uuid/next)
         obj     (:obj (add-rect-change page-id id))
-        target  {:type :patch-obj :page-id page-id :id id}
+        target  {:type :patch-entry :page-id page-id :id id}
         parent  (assoc target :op :modify :id uuid/zero)
         prior   (get-in page [:objects uuid/zero :shapes])
         hits    #(set (impl/handler {:cmd :index/query-selection :page-id page-id

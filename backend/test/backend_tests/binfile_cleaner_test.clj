@@ -95,11 +95,10 @@
                [component-id stored-id] [component-id nil]}
              (into #{} (map (juxt #(or (:page-id %) (:component-id %)) :id)) redo)))
     (t/is (= 5 (count redo)))
-    (t/is (every? #(= :patch-obj (:type %)) redo))
+    (t/is (every? #(= :patch-entry (:type %)) redo))
     (t/is (cts/shape? (get-in result root)))
     (t/is (gmt/matrix? (get-in result (conj stored stored-id :svg-transform))))
     (t/is (= redo (:changes (frev/decode-public-projection {:replay-vern 0} bytes 1048576))))
-    (t/is (= expected (cpc/process-file-changes result redo :exact)))
     (t/is (= [] (cleaner/emit-clean-file-changes result)))))
 
 (t/deftest round-trips-a-plain-root-as-a-shape
@@ -111,8 +110,9 @@
     (t/is (not (cts/shape? (get-in base root))))
     (t/is (= expected (cleaner/clean-file base) result))
     (t/is (cts/shape? (get-in result root)))
-    (t/is (= {uuid/zero (get-in expected root)} (:put (first redo))))
-    (t/is (= 1 (count redo)))
+    (t/is (= [{:type :patch-entry :op :replace :page-id (nth root 2) :id uuid/zero
+               :value (get-in expected root)}]
+             redo))
     (t/is (= [] (cleaner/emit-clean-file-changes result)))))
 
 (defn- assert-shadow-vector-round-trip
@@ -174,7 +174,7 @@
                                           :objects {root-id root child-id child}})]
     (assert-shadow-vector-round-trip base (conj objects child-id) (conj objects root-id) shadow)))
 
-(t/deftest canonical-redo-removes-legacy-root-nils-without-publishing-a-subset
+(t/deftest canonical-root-nil-cleanup-has-a-complete-projection-only-with-proof
   (let [file     (make-clean-file)
         root     (root-path file)
         expected (-> file
@@ -195,13 +195,14 @@
                      (replay/apply-revision base payload)))]
     (t/is (= expected (cleaner/clean-file base) result))
     (t/is (= redo (get-in payload [:commits 0 :redo-changes])))
-    (t/is (some cpc/resolved-change? redo))
-    (t/is (some (complement cpc/valid-change?) redo))
+    (t/is (every? cpc/resolved-change? redo))
+    (t/is (every? cpc/valid-change? redo))
+    (t/is (= {:type :patch-data :remove-nil #{:recent-colors :components}}
+             (update (peek redo) :remove-nil set)))
     (t/is (not-any? transit/pointer? (tree-seq coll? seq redo)))
     (t/is (not-any? #{(:storage-object-id base)} (tree-seq coll? seq redo)))
-    (t/is (nil? (frev/decode-public-projection {:replay-vern 0} bytes 1048576)))
+    (t/is (= redo (:changes (frev/decode-public-projection {:replay-vern 0} bytes 1048576))))
     (t/is (nil? (frev/decode-public-projection nil bytes 1048576)))
-    (t/is (= expected (replay/apply-revision result payload)))
     (t/is (= [] (cleaner/emit-clean-file-changes result)))))
 
 (t/deftest root-nil-cleanup-preserves-a-non-nil-value-and-does-not-descend
@@ -212,12 +213,12 @@
         payload  (blob/decode (encode-revision base redo))
         non-nil  (assoc-in base [:data :recent-colors] ["#123456"])
         expected (update base :data dissoc :recent-colors)]
-    (t/is (seq redo))
-    (t/is (not (cpc/valid-change? {:type :patch-file-data :remove [:recent-colors]})))
+    (t/is (= [{:type :patch-data :remove-nil [:recent-colors]}] redo))
+    (t/is (not (cpc/valid-change? {:type :patch-data :remove [:recent-colors]})))
     (t/is (not-any? cpc/valid-editor-change? redo))
     (t/is (= expected (replay/apply-revision base payload)))
-    (t/is (= non-nil (replay/apply-revision non-nil payload)))
-    (t/is (= expected (replay/apply-revision expected payload)))))
+    (t/is (thrown? clojure.lang.ExceptionInfo (replay/apply-revision non-nil payload)))
+    (t/is (thrown? clojure.lang.ExceptionInfo (replay/apply-revision expected payload)))))
 
 (t/deftest emits-no-changes-for-a-clean-file
   (let [clean (make-clean-file)]

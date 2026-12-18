@@ -78,14 +78,14 @@
     (t/is (= {} (:applied-tokens (apply' [fill (assoc undo :empty :map)]))))))
 
 (t/deftest resolved-library-effects-distinguish-definitions-from-assignments
-  (let [assign [{:type :patch-obj :tokens {:set {:fill "Blue"}}}]
+  (let [assign [{:type :patch-entry :tokens {:set {:fill "Blue"}}}]
         lib    (ctob/make-tokens-lib)
         added  (ctob/add-set lib (ctob/make-token-set {:name "New"}))
-        items  [{:type :patch-file-data :set {:tokens-lib added}}]]
+        items  [{:type :patch-data :set {:tokens-lib added}}]]
     (t/is (not (ch/tokens-lib-changed? assign)))
     (t/is (ch/tokens-lib-changed? items))
-    (t/is (ch/tokens-lib-changed? [{:type :patch-file-data :remove [:tokens-lib]}]))
-    (t/is (not (ch/tokens-lib-changed? [{:type :patch-file-data :set {:options {}}}])))
+    (t/is (ch/tokens-lib-changed? [{:type :patch-data :remove [:tokens-lib]}]))
+    (t/is (not (ch/tokens-lib-changed? [{:type :patch-data :set {:options {}}}])))
     (t/is (ch/notifiable-token-change-occured? items lib added))
     (t/is (not (ch/notifiable-token-change-occured? items added added)))))
 

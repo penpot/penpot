@@ -67,7 +67,7 @@
         attrs    (get-in data' [:pages-index page-id :objects shape-id :svg-attrs])
         redo     (cfm/emit-migration data migration-id)
         payload  (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
-    (t/is (= [{:type :patch-obj :op :modify :id shape-id :page-id page-id :set {:svg-attrs attrs}}] redo))
+    (t/is (= [{:type :patch-entry :op :modify :id shape-id :page-id page-id :set {:svg-attrs attrs}}] redo))
     (t/is (= data' (:data (replay/apply-revision {:data data} payload))))
     (t/is (= [] (cfm/emit-migration data' migration-id)))
     (t/is (= "evenodd" (:fill-rule attrs)))

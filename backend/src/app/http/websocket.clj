@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-json :as changes-json]
    [app.common.json :as json]
    [app.common.logging :as l]
    [app.common.pprint :as pp]
@@ -21,6 +22,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.features.file-changes :as fchanges]
    [app.http.content-negotiation :as cnegot]
    [app.http.session :as session]
    [app.metrics :as mtx]
@@ -431,23 +433,45 @@
       nil)))
 
 (defn- compatible-message?
-  [format {:keys [changes origin session-id profile-id] :as message}]
-  (if (or (contains? message :origin) (cpc/requires-transit? changes))
-    (and (= :transit format)
-         (case origin
-           :system (and (nil? session-id) (nil? profile-id))
-           nil (and (uuid? session-id) (uuid? profile-id))
-           false))
-    true))
+  [{:keys [type changes origin session-id profile-id revn vern revision-ids catch-up-verified] :as message}]
+  (and (if (contains? message :origin)
+         (and (= :system origin) (nil? session-id) (nil? profile-id))
+         (or (not (or catch-up-verified (fchanges/indivisible-effect? changes)))
+             (and (uuid? session-id) (uuid? profile-id))))
+       (or (not= :file-change type)
+           (not (or origin (some cpc/resolved-change? changes)))
+           (true? catch-up-verified))
+       (or (not catch-up-verified)
+           (and (nat-int? revn) (nat-int? vern)
+                (vector? revision-ids) (= 1 (count revision-ids))
+                (uuid? (first revision-ids))))))
+
+(defn- encode-message-changes
+  [format {:keys [changes] :as message}]
+  (cond
+    (not (contains? message :changes))
+    message
+
+    (= :json format)
+    (try
+      (update message :changes changes-json/encode-changes)
+      (catch InterruptedException cause (throw cause))
+      (catch Exception _ nil))
+
+    (and (vector? changes) (every? cpc/valid-change? changes))
+    message))
 
 (defn- project-message
   [format {:keys [type] :as message}]
-  (if (and (#{:file-change :library-change} type)
-           (not (compatible-message? format message)))
-    (cond-> (assoc (select-keys message [:topic :file-id :revn :vern]) :type :file-invalidated)
-      (= :library-change type) (assoc :library-change true))
-    (cond-> (dissoc message :document-attrs :changes-version)
-      (= type :file-invalidated) (dissoc :session-id))))
+  (let [public (cond-> (dissoc message :document-attrs :changes-version)
+                 (= type :file-invalidated) (dissoc :session-id)
+                 (= type :library-change) (dissoc :catch-up-verified))]
+    (if (#{:file-change :library-change} type)
+      (or (when (compatible-message? message)
+            (encode-message-changes format public))
+          (cond-> (assoc (select-keys message [:topic :file-id :revn :vern]) :type :file-invalidated)
+            (= :library-change type) (assoc :library-change true)))
+      public)))
 
 (defn- subscription-channel
   "Use the socket format. Filter the author before dropping

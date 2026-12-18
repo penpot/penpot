@@ -6,7 +6,6 @@
 
 (ns app.rpc.notifications
   (:require
-   [app.common.files.changes :as cpc]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.file-changes :as fchanges]
@@ -17,20 +16,22 @@
   {:type :file-invalidated :file-id id :revn revn :vern vern})
 
 (defn- team-message
-  [file message {:keys [changes session-id] :as library}]
-  (if (and (cpc/requires-transit? (:changes message))
-           (not (every? fchanges/library-safe? changes)))
+  [file {file-changes :changes :as message} {:keys [changes session-id] :as library}]
+  (if (and (fchanges/indivisible-effect? file-changes)
+           (or library (and (:is-shared file) (some fchanges/library-effect? file-changes)))
+           (or (not= file-changes changes)
+               (not-every? fchanges/library-safe? file-changes)))
     ;; Keep the author filter on the bus. The relay removes the session
     ;; before forwarding the notice to any other client.
-    (cond-> (assoc (invalidation file) :library-change true)
-      session-id (assoc :session-id session-id))
+    (cond-> (assoc (invalidation (merge file (select-keys message [:revn :vern]))) :library-change true)
+      (or session-id (:session-id message)) (assoc :session-id (or session-id (:session-id message))))
     library))
 
 (defn notify-change
   "Capture optional file and team messages in the writing transaction.
   The callback owns neither the connection nor a lazy file. Maintenance may run offline."
   [{:keys [::mbus/msgbus]} {:keys [id team-id] :as file} message library]
-  (let [library (when (and team-id library) (team-message file message library))]
+  (let [library (when team-id (team-message file message library))]
     (when (and msgbus (or message library))
       (db/after-commit
        (fn []

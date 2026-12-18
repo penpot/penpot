@@ -7,24 +7,16 @@
 (ns app.common.files.change-patches
   "Differences between final values. Never run editor effects here."
   (:require
-   [app.common.schema :as sm]
    [app.common.transit :as transit]
+   [app.common.types.file.change :as ctc]
+   [app.common.types.shape :as cts]
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
    [clojure.datafy :refer [datafy]]))
 
-(def record-sections #{:pages-index :components :colors :typographies :media})
+(def record-sections ctc/record-sections)
 
-(def ^:private data-fields
-  #{:id :version :pages :options :plugin-data :tokens-lib
-    :tokens-status :own-tokens-status :tokens-source})
-
-(defn disjoint-keys?
-  [{assigned :set removed :remove}]
-  (and (or (nil? assigned) (map? assigned))
-       (or (nil? removed) (vector? removed))
-       (= (count removed) (count (set removed)))
-       (not-any? #(contains? assigned %) removed)))
+(def disjoint-keys? ctc/disjoint-keys?)
 
 (defn- same-field?
   [before k value]
@@ -95,40 +87,6 @@
         :nil (assoc shape :applied-tokens nil)
         (dissoc shape :applied-tokens)))))
 
-(def ^:private schema:tokens
-  [:and
-   [:map {:closed true}
-    [:set {:optional true} [:map-of :keyword :any]]
-    [:remove {:optional true} [:vector :keyword]]
-    [:empty {:optional true} [:enum :map :nil :absent]]]
-   [:fn disjoint-keys?]])
-
-(defn- valid-object?
-  [{:keys [page-id component-id op id value tokens] :as change}]
-  (and (not= (some? page-id) (some? component-id))
-       (disjoint-keys? change)
-       (case op
-         :modify (and id (not value)
-                      (not-any? #{:applied-tokens}
-                                (concat (keys (:set change)) (:remove change))))
-         :create (and id value (not (or tokens (:set change) (:remove change))))
-         :delete (not (or value tokens (:set change) (:remove change)))
-         false)))
-
-(def schema:object
-  [:and
-   [:map {:title "PatchObject" :closed true}
-    [:type [:= :patch-obj]]
-    [:page-id {:optional true} ::sm/uuid]
-    [:component-id {:optional true} ::sm/uuid]
-    [:id [:maybe ::sm/uuid]]
-    [:op [:enum :create :modify :delete]]
-    [:value {:optional true} :map]
-    [:set {:optional true} [:map-of :keyword :any]]
-    [:remove {:optional true} [:vector :keyword]]
-    [:tokens {:optional true} schema:tokens]]
-   [:fn valid-object?]])
-
 (defn- derive-entity
   ([target before after id diff]
    (derive-entity target before after id diff not=))
@@ -137,9 +95,18 @@
          old  (get before id)
          new  (get after id)]
      (cond
-       (not (contains? after id)) (assoc item :op :delete)
-       (not (contains? before id)) (assoc item :op :create :value new)
-       (changed? old new) (into (assoc item :op :modify) (diff old new))))))
+       (not (contains? after id))
+       (ctc/patch-entry item {:op :delete})
+
+       (not (contains? before id))
+       (ctc/patch-entry item {:op :create :value new})
+
+       (or (not= (cts/shape? old) (cts/shape? new))
+           (and (not (map? old)) (map? new)))
+       (ctc/patch-entry item {:op :replace :value new})
+
+       (changed? old new)
+       (ctc/patch-entry item (assoc (diff old new) :op :modify))))))
 
 (defn- ordered-ids
   [before after]
@@ -156,8 +123,7 @@
   ([target before after]
    (derive-objects target before after nil))
   ([target before after normalized?]
-   (let [target   (assoc target :type :patch-obj)
-         diff     (partial diff-object normalized?)
+   (let [diff     (partial diff-object normalized?)
          changed? (if normalized?
                     (fn [old new]
                       (or (not= old new)
@@ -166,43 +132,13 @@
      (into [] (keep #(derive-entity target before after % diff changed?))
            (ordered-ids before after)))))
 
-(def schema:record
-  [:and
-   [:map {:title "PatchRecord" :closed true}
-    [:type [:= :patch-record]]
-    [:section [::sm/one-of record-sections]]
-    [:id ::sm/uuid]
-    [:op [:enum :create :modify :delete]]
-    [:value {:optional true} :map]
-    [:set {:optional true} [:map-of :keyword :any]]
-    [:remove {:optional true} [:vector :keyword]]
-    [:objects-state {:optional true} [:enum :map :nil :absent]]]
-   [:fn (fn [{:keys [op value objects-state] :as patch}]
-          (and (disjoint-keys? patch)
-               (not-any? #{:objects} (concat (keys (:set patch)) (:remove patch)))
-               (case op
-                 :create (and (some? value) (not (or (:set patch) (:remove patch) objects-state)))
-                 :modify (nil? value)
-                 :delete (not (or value (:set patch) (:remove patch) objects-state))
-                 false)))]])
-
-(def schema:file-data
-  (let [field [::sm/one-of data-fields]]
-    [:and
-     [:map {:title "PatchFileData" :closed true}
-      [:type [:= :patch-file-data]]
-      [:set {:optional true} [:map-of field :any]]
-      [:remove {:optional true} [:vector field]]
-      [:sections {:optional true} [:map-of [::sm/one-of record-sections] [:enum :map :nil :absent]]]]
-     [:fn disjoint-keys?]]))
-
 (defn- field-state
   [record k]
   (cond
     (map? (get record k)) :map
     (not (contains? record k)) :absent
     (nil? (get record k)) :nil
-    :else (throw (ex-info "invalid record collection" {:type :validation :code :invalid-revision}))))
+    :else :invalid))
 
 (defn- set-field-state
   [record k state]
@@ -219,7 +155,7 @@
 
 (defn- derive-section
   [items section before after]
-  (let [target {:type :patch-record :section section}
+  (let [target {:section section}
         id-key (if (= section :pages-index) :page-id :component-id)]
     (reduce
      (fn [items id]
@@ -229,35 +165,47 @@
          (cond-> items
            (and item (or (not= :modify (:op item)) (:set item) (:remove item) (:objects-state item)))
            (conj item)
-           (and (= :modify (:op item)) (map? new) (not= old new))
-           (into (derive-objects {id-key id} old new)))))
+           (and (#{nil :modify} (:op item)) (map? new) (not (identical? old new)))
+           (into (derive-objects {id-key id} (when (map? old) old) new)))))
      items (ordered-ids before after))))
 
 (defn derive-data
   [before after]
-  (let [attrs    #(apply dissoc % record-sections)
-        fields   (diff-fields (attrs before) (attrs after))
-        sections (sort record-sections)
-        states   (reduce (fn [acc k]
-                           (let [state (field-state after k)]
-                             (cond-> acc
-                               (not= (field-state before k) state) (assoc k state))))
-                         {} sections)
-        patch    (cond-> fields (seq states) (assoc :sections states))]
+  (let [attrs      #(apply dissoc % record-sections)
+        fields     (diff-fields (attrs before) (attrs after))
+        dropped    (:remove fields)
+        nil-fields (into [] (filter #(and (not (ctc/data-fields %)) (nil? (get before %)))) dropped)
+        fields     (cond-> fields
+                     (seq nil-fields)
+                     (-> (assoc :remove-nil nil-fields)
+                         (update :remove #(into [] (remove (set nil-fields)) %))))
+        sections   (sort record-sections)
+        states     (reduce (fn [acc k]
+                             (let [state (field-state after k)]
+                               (cond-> acc
+                                 (not= (field-state before k) state) (assoc k state))))
+                           {} sections)
+        patch      (cond-> fields (seq states) (assoc :sections states))]
     (reduce (fn [items section]
               (let [old (get before section)
                     new (get after section)]
-                (if (and (map? new) (not= old new))
-                  (derive-section items section old new)
+                (if (and (map? new) (not (identical? old new)))
+                  (derive-section items section (when (map? old) old) new)
                   items)))
-            (cond-> [] (seq patch) (conj (assoc patch :type :patch-file-data)))
+            (cond-> [] (seq patch) (conj (ctc/patch-data patch)))
             sections)))
 
 (defn- object-path
-  [{:keys [page-id component-id]}]
-  (if page-id
+  [{:keys [page-id component-id] :as change}]
+  (if (contains? change :page-id)
     [:pages-index page-id :objects]
     [:components component-id :objects]))
+
+(defn- entry-path
+  [{:keys [section] :as change}]
+  (if (ctc/object-entry? change)
+    (object-path change)
+    [section]))
 
 (defn collect-links
   "Remember only the endpoints affected by this object patch. The old
@@ -282,6 +230,25 @@
           (seq changed) (update [path id] (fnil into #{}) changed)))
       links)))
 
+(defn collect-entry-links
+  "Collect object endpoints written by either an object patch or a complete page or component."
+  [links before after {:keys [section op id] :as change}]
+  (cond
+    (ctc/object-entry? change)
+    (collect-links links before after change)
+
+    (and (#{:pages-index :components} section) (#{:create :replace} op))
+    (let [target (if (= :pages-index section) {:page-id id} {:component-id id})
+          path   (object-path target)
+          old    (get-in before path)
+          new    (get-in after path)]
+      (if (and (map? new) (not (identical? old new)))
+        (reduce #(collect-links %1 before after (assoc target :id %2))
+                links (ordered-ids (when (map? old) old) new))
+        links))
+
+    :else links))
+
 (defn check-links
   "Check both directions after applying all adjacent resolved items."
   [data links]
@@ -304,23 +271,30 @@
 (defn target-present?
   "Direct application ignores a missing destination. Exact replay must
   distinguish that case from a successful modification."
-  [data {:keys [type section op id] :as change}]
-  (if op
-    (let [entities (if (= :patch-obj type)
-                     (get-in data (object-path change))
-                     (get data section))]
+  [data {:keys [type op id] :as change}]
+  (case type
+    :patch-entry
+    (let [entities (get-in data (entry-path change))]
       (and (map? entities)
-           (or (not= :modify op) (map? (get entities id)))))
+           (case op
+             :modify (map? (get entities id))
+             :replace (contains? entities id)
+             :create (not (contains? entities id))
+             :delete true)))
+
+    :patch-data
+    (every? #(and (contains? data %) (nil? (get data %))) (:remove-nil change))
+
     true))
 
 (defn- apply-entity
   [entities {:keys [op id value tokens objects-state] :as change}]
   (case op
     :delete (dissoc entities id)
-    :create (cond
-              (not (contains? entities id)) (assoc entities id value)
-              (= value (get entities id)) entities
-              :else (throw (ex-info "conflicting creation" {:type :validation :code :id-conflict})))
+    :replace (if (contains? entities id) (assoc entities id value) entities)
+    :create (if (contains? entities id)
+              (throw (ex-info "conflicting creation" {:type :validation :code :id-conflict}))
+              (assoc entities id value))
     :modify (if-let [entity (get entities id)]
               (assoc entities id (cond-> (apply-fields entity change)
                                    tokens (apply-tokens tokens)
@@ -328,11 +302,14 @@
               entities)))
 
 (defn apply-data
-  [data {:keys [type sections section] :as change}]
+  [data {:keys [type sections] :as change}]
   (case type
-    :patch-file-data (reduce-kv set-field-state (apply-fields data change) sections)
-    (:patch-obj :patch-record)
-    (let [path (if (= :patch-obj type) (object-path change) [section])]
+    :patch-data
+    (reduce-kv set-field-state
+               (apply-fields (reduce dissoc data (:remove-nil change)) change)
+               sections)
+    :patch-entry
+    (let [path (entry-path change)]
       (if (map? (get-in data path))
         (update-in data path apply-entity change)
         data))))

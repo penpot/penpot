@@ -1723,6 +1723,32 @@
         (launch-component-sync component-id file-id undo-group
                                (assoc provenance :revision-undo-group revision-undo-group)))))))
 
+(defn- get-rebase-thumbnail-components
+  [before after {:keys [type section id sections] :as change}]
+  (if (ch/resolved-change? change)
+    (let [page-id (dch/get-change-page-id change)
+          pages   (cond
+                    page-id [page-id]
+                    (contains? sections :pages-index)
+                    (dch/get-changed-entry-ids (:pages-index before) (:pages-index after)))
+          affected (fn [effect]
+                     (concat (ch/affected-components before effect)
+                             (ch/affected-components after effect)))]
+      (concat
+       (when (and (= :patch-entry type) (= :components section)) [id])
+       (when (contains? sections :components)
+         (dch/get-changed-entry-ids (:components before) (:components after)))
+       (when (or (contains? change :page-id) (contains? change :component-id))
+         (affected change))
+       (mapcat (fn [page-id]
+                 (when (dch/page-objects-replaced? page-id change)
+                   (let [old (get-in before [:pages-index page-id :objects])
+                         new (get-in after [:pages-index page-id :objects])]
+                     (mapcat #(affected {:page-id page-id :id %})
+                             (dch/get-changed-entry-ids old new)))))
+               pages)))
+    (ch/components-changed before change)))
+
 (defn watch-component-changes
   "Watch the state for changes that affect to any main instance. If a change is detected will call
    component-changed, so changes are immediately propagated to the component and copies."
@@ -1885,15 +1911,12 @@
                  (rx/mapcat
                   (fn [[{:keys [file-id changes]} old-data]]
                     (if (= file-id (:id old-data))
-                      (->> changes
-                           (mapcat (fn [change]
-                                     (if (= :patch-obj (:type change))
-                                       (concat (ch/affected-components old-data change)
-                                               (ch/affected-components @refs/workspace-data change))
-                                       (ch/components-changed old-data change))))
-                           (into #{})
-                           (rx/from)
-                           (rx/map #(update-component-thumbnail % file-id)))
+                      (let [new-data @refs/workspace-data]
+                        (->> changes
+                             (mapcat #(get-rebase-thumbnail-components old-data new-data %))
+                             (into #{})
+                             (rx/from)
+                             (rx/map #(update-component-thumbnail % file-id))))
                       (rx/empty)))))]
 
         (when (or (contains? cf/flags :component-thumbnails)

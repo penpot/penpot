@@ -584,12 +584,20 @@
   "Keep only the generated dates for definitions addressed by the
   confirmed commits. A resolved effect can also contain unrelated repairs."
   [commits theme-paths changes]
-  (let [dates (into {} (keep (fn [{:keys [type section id op] :as patch}]
-                               (when (and (= :patch-record type) (#{:components :colors :typographies} section))
-                                 (when-let [date (:modified-at (if (= op :create) (:value patch) (:set patch)))]
-                                   [[section id] date]))))
-                    changes)
-        lib   (some #(get-in % [:set :tokens-lib]) changes)]
+  (let [dates (reduce (fn [dates {:keys [type section id op value remove] assigned :set}]
+                        (let [path [section id]]
+                          (if (and (= :patch-entry type) (#{:components :colors :typographies} section))
+                            (case op
+                              (:create :replace) (assoc dates path (:modified-at value))
+                              :delete (dissoc dates path)
+                              :modify (cond
+                                        (contains? assigned :modified-at) (assoc dates path (:modified-at assigned))
+                                        (some #{:modified-at} remove) (dissoc dates path)
+                                        :else dates)
+                              dates)
+                            dates)))
+                      {} changes)
+        lib   (some-> (some undo-tokens/get-library-patch (rseq changes)) second)]
     (reduce
      (fn [result {:keys [type set-id] :as change}]
        (if (#{:set-token-set :set-token-theme :set-token} type)

@@ -233,13 +233,18 @@
     (letfn [(lookup-data-objects [data page-id]
               (dm/get-in data [:pages-index page-id :objects]))
 
-            (extract-ids [{:keys [page-id type] :as change}]
-              (case type
-                :add-obj [[page-id (:id change)]]
-                (:mod-obj :patch-obj) [[page-id (:id change)]]
-                :del-obj [[page-id (:id change)]]
-                :mov-objects (->> (:shapes change) (map #(vector page-id %)))
-                []))
+            (extract-ids [{:keys [type id] :as change}]
+              (cond
+                (dch/page-objects-replaced? page-id change)
+                (dch/get-changed-entry-ids (lookup-data-objects old-data page-id)
+                                           (lookup-data-objects new-data page-id))
+
+                (= page-id (dch/get-change-page-id change))
+                (case type
+                  (:add-obj :mod-obj :del-obj) [id]
+                  :patch-entry (when (contains? change :page-id) [id])
+                  :mov-objects (:shapes change)
+                  [])))
 
             (get-frame-ids [id]
               (let [old-objects     (lookup-data-objects old-data page-id)
@@ -253,7 +258,7 @@
 
                     root-frame-old? (cfh/root-frame? old-objects old-frame-id)
                     root-frame-new? (cfh/root-frame? new-objects new-frame-id)
-                    instance-root?  (ctc/instance-root? new-shape)
+                    instance-root?  (or (ctc/instance-root? old-shape) (ctc/instance-root? new-shape))
                     local-result    (cond-> #{}
                                       root-frame-old?
                                       (conj ["frame" old-frame-id])
@@ -286,8 +291,6 @@
                 (get-frame-ids id)))]
       (into #{}
             (comp (mapcat extract-ids)
-                  (filter (fn [[page-id']] (= page-id page-id')))
-                  (map (fn [[_ id]] id))
                   (mapcat get-frame-ids-cached))
             changes))))
 

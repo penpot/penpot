@@ -12,6 +12,7 @@
   `file_change.data`). A revision is the delta of a save: it has
   no label and it holds the changes."
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.types.tokens-lib :as tokens]))
 
 (def snapshot-kind
@@ -25,15 +26,30 @@
 (def ^:private library-sections #{:colors :typographies :media :components})
 (def ^:private library-fields #{:tokens-lib :options})
 
+(defn- token-assignment?
+  [{:keys [type operations]}]
+  (and (= :mod-obj type)
+       (some #(= :patch-applied-tokens (:type %)) operations)))
+
+(defn indivisible-effect?
+  "A resolved effect or a token assignment cannot use a filtered library delta."
+  [changes]
+  (some (fn [change] (or (cpc/resolved-change? change) (token-assignment? change)))
+        changes))
+
 (defn library-effect?
   "Page objects can be part of a main instance. A page title or a
   file plugin value alone does not change library assets."
-  [{:keys [type section sections remove] assigned :set}]
+  [{:keys [type section sections remove op] assigned :set :as change}]
   (case type
-    (:patch-obj :patch-file-context) true
-    :patch-record (contains? library-sections section)
-    :patch-file-data (or (some library-sections (keys sections))
-                         (some library-fields (concat (keys assigned) remove)))
+    :mod-obj (token-assignment? change)
+    :patch-file-context true
+    :patch-entry (or (not (contains? change :section))
+                     (contains? library-sections section)
+                     (and (= :pages-index section)
+                          (or (not= :modify op) (contains? change :objects-state))))
+    :patch-data (or (some (conj library-sections :pages-index) (keys sections))
+                    (some library-fields (concat (keys assigned) remove)))
     false))
 
 (defn- public-fields?
@@ -47,18 +63,19 @@
   data, context, or an incomplete subset of a coupled correction."
   [{:keys [type section sections component-id op remove] assigned :set :as change}]
   (case type
-    :patch-record
-    (and (library-sections section)
-         (public-fields? #{:id :name :path :modified-at :color :opacity :deleted
-                           :main-instance-id :main-instance-page} change))
+    :patch-entry
+    (if (contains? change :section)
+      (and (library-sections section)
+           (not (contains? change :objects-state))
+           (public-fields? #{:id :name :path :modified-at :color :opacity :deleted
+                             :main-instance-id :main-instance-page} change))
+      (and component-id (not (contains? change :page-id)) (= :modify op)
+           (public-fields? #{:name :modified-at} change)
+           (every? string? (vals (get-in change [:tokens :set])))))
 
-    :patch-obj
-    (and component-id (= :modify op)
-         (public-fields? #{:name :modified-at} change)
-         (every? string? (vals (get-in change [:tokens :set]))))
-
-    :patch-file-data
-    (and (every? library-sections (keys sections))
+    :patch-data
+    (and (every? #{:type :sections :set :remove} (keys change))
+         (every? library-sections (keys sections))
          (every? library-fields (concat (keys assigned) remove))
          (or (nil? (:tokens-lib assigned)) (tokens/tokens-lib? (:tokens-lib assigned)))
          (public-fields? #{:components-v2 :base-font-size} {:set (:options assigned)}))

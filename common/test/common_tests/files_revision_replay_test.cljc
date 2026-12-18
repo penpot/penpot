@@ -13,9 +13,11 @@
    [app.common.files.migrations :as migrations]
    [app.common.files.revision-replay :as replay]
    [app.common.geom.matrix :as gmt]
+   [app.common.geom.rect :as grc]
    [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.file :as ctf]
+   [app.common.types.file.revision :as ctfr]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as tokens]
    [app.common.uuid :as uuid]
@@ -29,7 +31,8 @@
     (t/is (not (valid? [(update context :version inc)])))
     (t/is (not (valid? [(assoc context :add-features ["unknown/feature"])])))
     (t/is (not (valid? [(assoc context :migrations ["unknown"])])))
-    (t/is (not (valid? [context {:type :del-page :id (uuid/next)}])))))
+    (t/is (not (valid? [context {:type :del-page :id (uuid/next)}])))
+    (t/is (valid? [context {:type :mod-page :id (uuid/next) :name "Renamed"}]))))
 
 (defn- roundtrip
   [payload]
@@ -38,6 +41,130 @@
 (defn- commit
   [redo]
   {:id (uuid/next) :tags [:derived/migration] :redo-changes redo})
+
+(t/deftest legacy-25-replays-as-an-exact-shape-replacement
+  (let [file    (ctf/make-file {:name "Shape representation"})
+        page-id (first (get-in file [:data :pages]))
+        id      (uuid/next)
+        path    [:data :pages-index page-id :objects id]
+        object  (-> (into {} (cts/setup-shape {:id id :type :rect}))
+                    (update :selrect #(into {} %)))
+        before  (assoc-in file path object)
+        redo    (migrations/emit-migration (:data before) "legacy-25")
+        payload (roundtrip {:commits [(commit redo)]})]
+    (t/is (= [{:type :patch-entry :page-id page-id :id id :op :replace}]
+             (mapv #(dissoc % :value) redo)))
+    (t/is (every? changes/valid-change? redo))
+    (t/is (not-any? changes/valid-editor-change? redo))
+    (let [after  (replay/apply-revision before payload)
+          result (get-in after path)]
+      (t/is (cts/shape? result))
+      (t/is (grc/rect? (:selrect result)))
+      (t/is (= (get-in (migrations/migrate-data (:data before) "legacy-25") (rest path))
+               result)))))
+
+(t/deftest exact-entry-replacement-requires-an-existing-slot
+  (let [page-id (uuid/next)
+        id      (uuid/next)
+        value   (cts/setup-shape {:id id :type :rect})
+        file    {:data {:pages-index {page-id {:objects {uuid/zero {:shapes [id]}}}}}}
+        change  {:type :patch-entry :page-id page-id :id id :op :replace :value value}
+        path    [:data :pages-index page-id :objects id]]
+    (t/is (changes/valid-change? change))
+    (t/is (not (changes/valid-change? (assoc change :section :pages-index))))
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (changes/process-file-changes file [change] :exact)))
+    (t/is (= value (get-in (changes/process-file-changes
+                            (assoc-in file path nil) [change] :exact)
+                           path)))))
+
+(t/deftest revision-has-only-one-executable-redo
+  (let [id       (uuid/next)
+        envelope {:id (uuid/next) :base-revn 0 :undo-group nil :tags []}
+        redo     [{:type :del-page :id id}]
+        payload  {:commits [(assoc envelope :redo-changes redo)]
+                  :source-commits [envelope]}]
+    (t/is (ctfr/valid-payload? payload))
+    (t/is (not (ctfr/valid-payload? (assoc-in payload [:source-commits 0 :redo-changes] redo))))
+    (t/is (not (ctfr/valid-payload? (assoc-in payload [:commits 0 :redo-changes 0 :type] :revision/del-page))))
+    (t/is (not (ctfr/valid-payload? (assoc-in payload [:replacement :vern] 1))))))
+
+(t/deftest candidate-shapes-include-only-the-target-page
+  (let [page-id (uuid/next)
+        id      (uuid/next)
+        before  {id {:id id}}
+        change  {:type :patch-entry :page-id page-id :id id :op :delete}]
+    (t/is (= #{id} (changes/get-candidate-object-ids before {} page-id [change])))
+    (t/is (empty? (changes/get-candidate-object-ids before {} (uuid/next) [change])))))
+
+(t/deftest data-cleanup-is-limited-to-explicit-nil-fields
+  (let [file   {:data {:recent-colors nil :options {:preserve nil}}}
+        change (pcb/patch-data {:remove-nil [:recent-colors]})]
+    (t/is (= {:data {:options {:preserve nil}}}
+             (changes/process-file-changes file [change] :exact)))
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (changes/process-file-changes (assoc-in file [:data :recent-colors] [])
+                                                 [change] :exact)))
+    (t/is (not (changes/valid-change? (assoc change :set {:recent-colors []}))))))
+
+(t/deftest entry-creation-distinguishes-absent-and-null-records
+  (let [id     (uuid/next)
+        file   {:data {:colors {}}}
+        value  {:id id :color "#123456"}
+        target {:section :colors :id id}
+        change (pcb/patch-entry target {:op :create :value value})]
+    (t/is (= value (get-in (changes/process-file-changes file [change] :exact)
+                           [:data :colors id])))
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (changes/process-file-changes (assoc-in file [:data :colors id] nil)
+                                                 [change] :exact)))
+    (t/is (not (changes/valid-change? (assoc change :value {:objects {}}))))))
+
+(t/deftest explicit-nil-page-selector-addresses-the-historical-page
+  (let [value  {:name "Corrected legacy entry"}
+        file   {:data {:pages-index {nil {:objects {nil {}}}}
+                       :components {nil {:objects {nil {:name "Untouched"}}}}}}
+        target {:page-id nil :id nil}
+        redo   [(pcb/patch-entry target {:op :replace :value value})
+                (pcb/patch-entry target {:op :delete})]
+        after  (changes/process-file-changes file redo :exact)]
+    (t/is (= {} (get-in after [:data :pages-index nil :objects])))
+    (t/is (= (get-in file [:data :components]) (get-in after [:data :components])))))
+
+(t/deftest stored-component-objects-and-the-component-record-have-distinct-destinations
+  (let [id    (uuid/next)
+        shape (uuid/next)
+        path  [:data :components id]
+        file  {:data {:components {id {:id id :name "Component"
+                                       :objects {shape {:id shape :name "Child"}}}}}}
+        redo  [(pcb/patch-entry {:section :components :id id}
+                                {:op :modify :set {:name "Button"}})
+               (pcb/patch-entry {:component-id id :id shape}
+                                {:op :modify :set {:name "Label"}})]
+        after (changes/process-file-changes file redo :exact)]
+    (t/is (= "Button" (get-in after (conj path :name))))
+    (t/is (= "Label" (get-in after (into path [:objects shape :name]))))
+    (t/is (not (changes/valid-change? (assoc-in (first redo) [:set :objects] {}))))))
+
+(t/deftest change-and-operation-types-have-unqualified-dispatch-values
+  (let [types (fn [schema] (mapv first (drop 2 schema)))
+        change-types (types changes/schema:change)
+        op-types     (types changes/schema:operation)]
+    (t/is (= (count change-types) (count (set change-types))))
+    (t/is (= (count op-types) (count (set op-types))))
+    (t/is (every? simple-keyword? (concat change-types op-types)))))
+
+(t/deftest full-page-replacement-checks-changed-links-before-delivery
+  (let [file    (ctf/make-file {:name "Page links"})
+        page-id (first (get-in file [:data :pages]))
+        path    [:data :pages-index page-id]
+        child   (uuid/next)
+        page    (get-in file path)
+        broken  (assoc-in page [:objects uuid/zero :shapes] [child])
+        change  (pcb/patch-entry {:section :pages-index :id page-id}
+                                 {:op :replace :value broken})]
+    (t/is (= broken (get-in (replay/apply-changes file [change]) path)))
+    (t/is (not (replay/projection-matches? file (assoc-in file path broken) [change])))))
 
 (t/deftest replay-uses-each-commits-reception-time
   (let [id-a     (uuid/next)
@@ -208,7 +335,7 @@
                    (changes/process-changes (:data file) [context] false)))
     (t/is (= (:data result) (changes/process-changes (:data file) (list (last items)) false)))))
 
-(t/deftest historical-container-operations-replay-from-the-commit
+(t/deftest retired-container-operations-are-not-readable
   (let [file    (ctf/make-file {:name "Legacy"})
         page-id (first (get-in file [:data :pages]))
         id      (uuid/next)
@@ -217,10 +344,8 @@
                  {:type :revision/context :version 6}]
         payload {:commits [(commit items)]}]
     (t/is (not-any? changes/valid-change? items))
-    (t/is (= (-> file
-                 (assoc :version 6)
-                 (assoc-in [:data :pages-index page-id :objects id] {:id id :name "Resolved"}))
-             (replay/apply-revision file (roundtrip payload))))))
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (replay/apply-revision file (roundtrip payload))))))
 
 (t/deftest checked-replay-sees-the-candidate-left-by-the-preceding-change
   (let [file    (ctf/make-file {:name "Checked"})
@@ -248,7 +373,6 @@
     (t/is (vector? redo))
     (t/is (every? changes/valid-change? redo))
     (t/is (not-any? changes/valid-editor-change? redo))
-    (t/is (= result (changes/process-file-changes result redo)))
     (t/is (= after (replay/apply-changes before redo)))
     (t/is (= after result))
     (t/is (= (vec (:migrations after)) (vec (:migrations result))))
@@ -292,7 +416,7 @@
         expected  {:stroke-width-top nil :stroke-width-right "old"
                    :stroke-width-bottom "old" :stroke-width-left "old" :fill "unrelated"}]
     (t/is (= 2 (count redo)))
-    (t/is (every? #(= :patch-obj (:type %)) redo))
+    (t/is (every? #(= :patch-entry (:type %)) redo))
     (t/is (= (assoc shape :applied-tokens expected) (get-in result page-path) (get-in result comp-path)))
     (t/is (= result (replay/apply-revision result {:commits [(commit redo)]})))
     (t/is (= [] (migrations/emit-migration (:data result) migration)))))
@@ -322,11 +446,11 @@
         expected  (update before :data dissoc :recent-colors)
         redo      (migrations/emit-migration (:data before) migration)
         payload   (roundtrip {:commits [(commit redo)]})]
-    (t/is (= [{:type :revision/remove-nil-data-entries}] redo))
-    (t/is (= expected (replay/apply-revision before payload)
-             (replay/apply-revision expected payload)))
+    (t/is (= [{:type :patch-data :remove-nil [:recent-colors]}] redo))
+    (t/is (= expected (replay/apply-revision before payload)))
     (t/is (= [] (migrations/emit-migration (:data expected) migration)))
-    (t/is (not (replay/valid-resolved-projection? redo)))
+    (t/is (replay/projection-matches? before expected redo))
+    (t/is (not (replay/projection-matches? expected expected redo)))
     (t/is (thrown? #?(:clj Exception :cljs js/Error)
                    (replay/apply-revision before {:commits [(commit [(assoc (first redo) :path [:options])])]})))))
 
@@ -346,13 +470,14 @@
         target    (migrations/migrate-file before nil)
         redo      (migrations/get-emitted-changes target)
         result    (replay/apply-revision before (roundtrip {:commits [(commit redo)]}))]
-    (t/is (= [:revision/patch-container :patch-obj] (mapv :type redo)))
+    (t/is (= [:patch-entry :patch-entry] (mapv :type redo)))
+    (t/is (= [:replace :modify] (mapv :op redo)))
     (t/is (cts/shape? (get-in result path)))
     (t/is (= (gmt/matrix) (get-in result (conj path :transform)) (get-in result (conj path :transform-inverse))))
     (t/is (= (:data target) (:data result)))
     (t/is (= [] (migrations/emit-migration (:data result) matrices)))
     (t/is (= [] (migrations/emit-migration (:data result) "legacy-53")))
-    (t/is (not (replay/valid-resolved-projection? redo)))))
+    (t/is (replay/valid-resolved-projection? redo))))
 
 (t/deftest legacy-shadow-adjustment-is-not-rerun-by-replay
   (let [migration "legacy-67"
@@ -383,8 +508,8 @@
         redo      (migrations/get-emitted-changes target)
         payload   (roundtrip {:commits [(commit redo)]})]
     (t/is (= (:data file) (:data target) (:data (replay/apply-revision before payload))))
-    (t/is (= :revision/patch-container (:type (first redo))))
-    (t/is (= {:page-id page-id :id nil :op :delete :type :patch-obj} (last redo)))))
+    (t/is (= :patch-entry (:type (first redo))))
+    (t/is (= {:page-id page-id :id nil :op :delete :type :patch-entry} (last redo)))))
 
 (t/deftest historic-fields-compose-in-their-recorded-migration-order
   (let [ids      ["legacy-2" "legacy-5" "legacy-46" "legacy-59" "legacy-66"]
@@ -470,7 +595,7 @@
     (t/is (= "old" (:stroke-width-bottom applied)))
     (t/is (not (contains? applied :stroke-width)))
     (t/is (= [shape-id shape-id] (mapv :id redo)))
-    (t/is (every? #(= :patch-obj (:type %)) redo))))
+    (t/is (every? #(= :patch-entry (:type %)) redo))))
 
 (t/deftest resolved-records-do-not-replace-other-fields
   (let [id     (uuid/next)
@@ -568,7 +693,7 @@
                       (tokens/add-theme (assoc dark :modified-at saved-at)))
         path      [:data :tokens-lib]
         file      (assoc-in (ctf/make-file {:name "Tokens"}) path before)
-        effect    [{:type :patch-file-data :set {:tokens-lib saved}}]
+        effect    [{:type :patch-data :set {:tokens-lib saved}}]
         payload   (roundtrip {:commits [(commit effect)]})
         result    #?(:clj (binding [ct/*clock* (ct/fixed-clock replay-ms)]
                             (replay/apply-revision file payload))

@@ -28,7 +28,7 @@
      :file {:data (thp/file-data page id "Original"
                                  :applied-tokens {:stroke-width "old"}
                                  :fills [])}
-     :changes [{:type :patch-obj :op :modify :page-id page :id id
+     :changes [{:type :patch-entry :op :modify :page-id page :id id
                 :tokens {:remove [:stroke-width]
                          :set {:stroke-width-top "old" :stroke-width-left "old"
                                :stroke-width-bottom "old" :stroke-width-right "old"}}}
@@ -128,6 +128,13 @@
     (t/is (not (safe? (assoc ctx :commit (assoc commit :undo-uncertain true)))))
     (t/is (replay/safe-resolved-pending? nil [] (:changes ctx) [] nil))))
 
+(t/deftest a-whole-page-replacement-cannot-borrow-a-leaf-proof
+  (let [{:keys [target file] :as ctx} (rename (fixture) "Original" "Local")
+        page-id (:page-id target)
+        page    (get-in file [:data :pages-index page-id])]
+    (t/is (not (safe? (assoc ctx :changes [{:type :patch-entry :op :replace :section :pages-index
+                                            :id page-id :value page}]))))))
+
 (t/deftest a-later-local-edit-cannot-hide-a-conflicting-remote-step
   (let [{:keys [commit target base changes] :as ctx} (rename (fixture) "Original" "Local")
         later   (rename ctx "Local" "Final")
@@ -145,7 +152,7 @@
         bad     (rename ctx "Kept" "Rejected")
         later   (rename bad "Rejected" "Buffered")
         second  [(merge (select-keys target [:page-id :id])
-                        {:type :patch-obj :op :modify :set {:opacity 0.5}})]
+                        {:type :patch-entry :op :modify :set {:opacity 0.5}})]
         install #(-> % (cpc/process-file-changes changes :exact)
                      (cpc/process-file-changes second :exact))
         files   {file-id (install (:file later))}

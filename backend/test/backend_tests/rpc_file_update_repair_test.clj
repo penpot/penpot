@@ -9,10 +9,12 @@
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-json :as changes-json]
    [app.common.files.migrations :as fmg]
    [app.common.files.repair :as cfr]
    [app.common.files.revision-replay :as replay]
    [app.common.files.validate :as cfv]
+   [app.common.geom.rect :as grc]
    [app.common.json :as json]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -55,6 +57,7 @@
    java.net.http.HttpResponse$BodyHandlers
    java.net.InetSocketAddress
    java.net.URI
+   java.nio.charset.StandardCharsets
    java.time.Duration
    org.postgresql.util.PSQLException
    org.postgresql.util.PSQLState))
@@ -268,8 +271,9 @@
                        :repaired true :library-change true)] (:rows delta)))
       (t/is (= identity (:confirmed-row (th/command-raw! (assoc catch-up :until n
                                                                 :confirm-id (:id row) :confirm-revn (inc n))))))
-      (t/is (true? (:reload (th/command-raw! (with-meta catch-up
-                                               {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})})))))
+      (t/is (= delta
+               (th/command-raw! (with-meta catch-up
+                                  {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})}))))
       (t/is (= {:type :file-invalidated :file-id file-id :revn (inc n) :vern 0
                 :library-change true :session-id session} team)))))
 
@@ -320,7 +324,7 @@
         (t/is (= {:revn (inc n) :repaired true :session-id session :vern 0}
                  (select-keys file-msg [:revn :repair-base-revn :repaired :session-id :vern])))))))
 
-(t/deftest json-v2-author-never-gets-a-partial-resolved-repair
+(t/deftest json-v2-author-gets-the-complete-effect-and-the-compatible-repair
   (with-full-repair-flags
     (fn []
       (let [{:keys [file-id page-id shape-b] :as ctx} (setup-file)
@@ -338,16 +342,14 @@
             result   (:result out)
             event    (first @messages)]
         (t/is (= (inc n) (:saved-revn result)))
-        (t/is (not (contains? result :repair)))
-        ;; A single edit without inline repair, rejection or relink must
-        ;; acknowledge whether it matches even when its proof is absent.
-        (t/is (false? (:edit-matches-request result)))
-        (t/is (= {:mode :reload} (:recovery result)))
+        (t/is (= :before-edit (get-in result [:repair :position])))
+        (t/is (not (contains? result :edit-matches-request)))
+        (t/is (= {:mode :none} (:recovery result)))
         (t/is (true? (:catch-up-verified event)))
         (t/is (true? (:repaired event)))
         (t/is (replay/valid-resolved-projection? (:changes event)))
-        (t/is (nil? (:effective-row result)))
-        (t/is (= (blob/decode (:changes (peek (change-rows file-id)))) (:changes event)))))))
+        (t/is (= (blob/decode (:changes (peek (change-rows file-id))))
+                 (:changes event) (get-in result [:effective-row :changes])))))))
 
 (t/deftest negotiated-repair-without-inline-changes-keeps-the-save-acknowledgement
   (with-full-repair-flags
@@ -403,15 +405,17 @@
         (t/is (th/success? out))
         (t/is (= later @clock) "the edit was reapplied after repair")
         (t/is (= (inc n) (get-in out [:result :saved-revn])))
-        (t/is (= {:mode :reload} (get-in out [:result :recovery])))
-        (t/is (not (contains? (:result out) :repair)) "flat JSON redo cannot prove the date")
+        (t/is (= {:mode :none} (get-in out [:result :recovery])))
+        (t/is (not (contains? (:result out) :repair)) "flat editor redo cannot prove the date")
         (t/is (= [:derived/repair] (get-in payload [:source-commits 0 :tags])))
         (t/is (= receipt (get-in payload [:source-commits 1 :received-at])))
         (t/is (= effective (:modified-at saved) (get-in saved [:data :colors color-id :modified-at])))
         (binding [ct/*clock* (ct/fixed-clock (ct/plus later 1000))]
-          (t/is (= (:data saved) (:data (replay/apply-revision base payload)))))))))
+          (t/is (= (:data saved)
+                   (:data (replay/apply-revision base payload))
+                   (:data (cpc/process-file-changes base (get-in out [:result :effective-row :changes]) :exact)))))))))
 
-(t/deftest a-json-author-cannot-reproduce-repair-plus-normalization
+(t/deftest a-json-author-receives-a-complete-effect-for-repair-plus-normalization
   (with-repair-flags
     (fn []
       (do
@@ -425,13 +429,15 @@
               row    (peek (change-rows file-id))]
           (t/is (= {:revn n :vern 0 :saved-revn (inc n)
                     :written [{:id (:id row) :revn (inc n) :kind :edit}]
-                    :edit-matches-request false :recovery {:mode :reload}}
+                    :edit-matches-request false :recovery {:mode :none}
+                    :effective-row {:id (:id row) :revn (inc n) :vern 0
+                                    :changes (blob/decode (:changes row))}}
                    result))
           (t/is (not (contains? (:data (stored-file file-id)) :plugin-data)))
           (t/is (= [:derived/repair] (get-in (get-payload row) [:source-commits 0 :tags])))
           (t/is (replay/valid-resolved-projection? (blob/decode (:changes row)))))))))
 
-(t/deftest a-json-author-keeps-compatible-repair-but-cannot-confirm-it-by-get
+(t/deftest a-json-author-can-confirm-the-complete-repair-effect-by-get
   (with-repair-flags
     (fn []
       (binding [cf/flags (conj cf/flags :file-catch-up)]
@@ -450,8 +456,10 @@
                                                {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})}))))]
           (t/is (= (inc n) (:saved-revn saved)))
           (t/is (= :before-edit (get-in saved [:repair :position])))
-          (t/is (not (contains? saved :effective-row)))
-          (t/is (= {:head (+ n 2) :vern 0 :reload true} (check n saved)))
+          (t/is (seq (get-in saved [:effective-row :changes])))
+          (t/is (= {:head (+ n 2) :vern 0 :through n :rows []
+                    :confirmed-row (-> saved :written first (select-keys [:id :revn]))}
+                   (check n saved)))
           (t/is (= (-> next :written first (select-keys [:id :revn]))
                    (:confirmed-row (check (inc n) next)))))))))
 
@@ -734,8 +742,9 @@
         (yt/stop! server)))))
 
 (defn- http-file-request
-  [origin token file-id command params & [body-format response-format]]
-  (let [uri      (URI/create (str origin "/api/main/methods/" (name command) "?id=" file-id
+  [origin token file-id command params & [body-format response-format query]]
+  (let [query    (or query (str "id=" file-id))
+        uri      (URI/create (str origin "/api/main/methods/" (name command) "?" query
                                   (when (= :json-query response-format) "&_fmt=json")))
         json?    (= :json body-format)
         encode   (if json? cnegot/json-encode-str transit/encode-str)
@@ -751,10 +760,11 @@
                    params (.header "Content-Type" (if json? "application/json" "application/transit+json"))
                    params (.POST (HttpRequest$BodyPublishers/ofString (encode (assoc params :id file-id)))))]
     (with-open [client (HttpClient/newHttpClient)]
-      (let [response (.send client (.build request) (HttpResponse$BodyHandlers/ofString))]
+      (let [response    (.send client (.build request) (HttpResponse$BodyHandlers/ofByteArray))
+            ^bytes body (.body response)]
         (t/is (= (if (= :json-query response-format) "application/json" accept)
                  (-> response .headers (.firstValue "content-type") (.orElse nil))))
-        [(.statusCode response) (decode (.body response))]))))
+        [(.statusCode response) (decode (String. body StandardCharsets/UTF_8)) (alength body)]))))
 
 (defn- assert-clean-params-error
   [status error hint]
@@ -770,14 +780,29 @@
             prefix (th/editor-commit [(set-attr page-id shape-a :name "private redo")] revn)
             groups [prefix (th/editor-commit [(change ctx)] revn)]
             params {:session-id (uuid/next) :revn revn :vern 0 :skip-validate true}
+            rows   #(th/db-query :file-change {:file-id file-id})
+            data   #(th/db-query :file-data {:file-id file-id :type "revision"})
+            before [(into #{} (map :id) (rows)) (into #{} (map :id) (data))]
+            events (atom [])
+            publish mbus/pub!
+            send   (fn [method body]
+                     (with-redefs [mbus/pub! (fn [bus & {:keys [topic message] :as opts}]
+                                               (when (= file-id topic)
+                                                 (swap! events conj message))
+                                               (apply publish bus (mapcat identity opts)))]
+                       (http-file-request origin token file-id method (merge params body) format)))
             [status error]
-            (http-file-request origin token file-id :update-file-v2 (assoc params :commits groups) format)
+            (send :update-file-v2 {:commits groups})
             [legacy-status legacy]
-            (http-file-request origin token file-id :update-file (assoc params :changes-with-metadata groups) format)]
-        (t/is (= 400 status legacy-status))
-        (t/is (= :params-validation (:code error) (:code legacy)))
+            (send :update-file {:changes-with-metadata groups})
+            [flat-status flat-error]
+            (send :update-file {:changes (into [] (mapcat :changes) groups)})]
+        (t/is (= 400 status legacy-status flat-status))
+        (t/is (= :params-validation (:code error) (:code legacy) (:code flat-error)))
         (t/is (= #{:type :code :hint} (set (keys error))))
         (t/is (not (re-find #"private" (str error))))
+        (t/is (= before [(into #{} (map :id) (rows)) (into #{} (map :id) (data))]))
+        (t/is (empty? @events))
         (t/is (= revn (:revn (stored-file file-id))))))))
 
 (defn- invalid-operation
@@ -806,7 +831,22 @@
 (t/deftest transit-resolved-change-is-not-an-editor-operation
   (assert-invalid-http-change :transit (invalid-operation {:type :patch-file-context :version 9})))
 
-(t/deftest http-token-edits-depend-on-response-format-not-body-format
+(defn- shape-replacement
+  [{:keys [file-id page-id shape-a]}]
+  {:type :patch-entry :op :replace :page-id page-id :id shape-a
+   :value (get-in (stored-file file-id) [:data :pages-index page-id :objects shape-a])})
+
+(t/deftest transit-typed-shape-replacement-is-not-an-editor-change
+  (assert-invalid-http-change :transit shape-replacement))
+
+(t/deftest json-typed-shape-replacement-is-not-an-editor-change
+  (assert-invalid-http-change
+   :json (fn [ctx] (first (changes-json/encode-changes [(shape-replacement ctx)])))))
+
+(t/deftest retired-revision-type-is-not-an-editor-change
+  (assert-invalid-http-change :transit (constantly {:type :revision/context :version fmg/version})))
+
+(t/deftest http-token-edits-are-independent-of-the-response-format
   (do
     (with-http-router
       (fn [origin]
@@ -819,16 +859,167 @@
                          (http-file-request origin token file-id :update-file-v2
                                             (assoc params :revn n :commits [(th/editor-commit [edit] n)])
                                             body-format response-format)))
-              [reject-transit]          (save revn {:fill "rejected"} :transit :json)
-              [reject-json]             (save revn {:fill "rejected"} :json :json-query)
-              [first-status first-save] (save revn {:fill "brand.primary"} :json :transit)
-              [next-status next-save]   (save (inc revn) {:stroke-width-top "small"} :transit :transit)]
-          (t/is (= 400 reject-transit reject-json))
-          (t/is (= 200 first-status next-status))
+              [first-status first-save] (save revn {:fill "primary"} :transit :json)
+              [second-status second-save] (save (inc revn) {:stroke-width-top "small"} :json :json-query)
+              [third-status third-save] (save (+ revn 2) {:fill "brand.primary"} :json :transit)
+              [fourth-status fourth-save] (save (+ revn 3) {:stroke-width-bottom "large"} :transit :transit)]
+          (t/is (= 200 first-status second-status third-status fourth-status))
           (t/is (= (inc revn) (:saved-revn first-save)))
-          (t/is (= (+ revn 2) (:saved-revn next-save)))
-          (t/is (= {:fill "brand.primary" :stroke-width-top "small"}
+          (t/is (= (+ revn 2) (:saved-revn second-save)))
+          (t/is (= (+ revn 3) (:saved-revn third-save)))
+          (t/is (= (+ revn 4) (:saved-revn fourth-save)))
+          (t/is (= {:fill "brand.primary" :stroke-width-top "small" :stroke-width-bottom "large"}
                    (get-in (stored-file file-id) [:data :pages-index page-id :objects shape-a :applied-tokens]))))))))
+
+(t/deftest legacy-25-typed-replacement-survives-storage-and-both-http-formats
+  (with-redefs [cf/flags (conj cf/flags :file-catch-up)]
+    (with-http-router
+      (fn [origin]
+        (let [{:keys [profile file-id page-id shape-a revn] :as ctx} (setup-file)
+              token     (make-session-token profile)
+              path      [:data :pages-index page-id :objects shape-a]
+              migration "legacy-25"
+              legacy    (fn [shape] (-> (into {} shape) (update :selrect #(into {} %))))
+              _         (db/tx-run! th/*system*
+                                    (fn [cfg]
+                                      (let [file (bfc/get-file cfg file-id :lock-for-update? true
+                                                               :migrate? false :realize? true)]
+                                        (fdata/with-tracked-pointers cfg
+                                          (bfc/update-file! cfg (update-in file path legacy)))
+                                        (db/delete! cfg :file-migration {:file-id file-id :name migration}))))
+              base      (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+              [open-status opened] (http-file-request origin token file-id :get-file nil)
+              migration-row (th/db-get :file-change {:file-id file-id :revn (inc revn) :kind fchanges/revision-kind})
+              payload   (get-payload migration-row)
+              rename    (set-attr page-id shape-a :name "Edited after migration")
+              save      (update-file-v2 ctx (inc revn) [(th/editor-commit [rename] (inc revn))])
+              after     (stored-file file-id)
+              query     (str "file-id=" file-id "&vern=0&since=" revn)
+              [transit-status transit-result]
+              (http-file-request origin token file-id :get-file-changes nil nil :transit query)
+              [json-status json-result]
+              (http-file-request origin token file-id :get-file-changes nil nil :json-query query)
+              json-changes (mapv (comp changes-json/decode-changes :changes) (:rows json-result))
+              transit-changes (mapv :changes (:rows transit-result))
+              replayed (reduce #(cpc/process-file-changes %1 %2 :exact) base json-changes)
+              persisted (replay/apply-revision base payload)]
+          (t/is (= 200 open-status json-status transit-status))
+          (t/is (th/success? save))
+          (t/is (not (cts/shape? (get-in base path))))
+          (t/is (not (grc/rect? (get-in base (conj path :selrect)))))
+          (t/is (= [(inc revn) (+ revn 2)] (mapv :revn (:rows transit-result)) (mapv :revn (:rows json-result))))
+          (t/is (= (mapv str (map :id (:rows transit-result))) (mapv :id (:rows json-result))))
+          (t/is (= [:patch-entry :patch-file-context] (mapv :type (first transit-changes))))
+          (t/is (= ["patch-entry" "patch-file-context"] (mapv :type (get-in json-result [:rows 0 :changes]))))
+          (t/is (= :replace (get-in transit-changes [0 0 :op])))
+          (t/is (= #{:commits} (set (keys payload))))
+          (t/is (= 1 (count (:commits payload))))
+          (t/is (= transit-changes json-changes
+                   [(get-in payload [:commits 0 :redo-changes]) [rename]]))
+          (t/is (= (get-in (fdata/realize th/*system* opened) path) (get-in persisted path)))
+          (t/is (every? cts/shape? [(get-in replayed path) (get-in persisted path)]))
+          (t/is (every? grc/rect? [(get-in replayed (conj path :selrect)) (get-in persisted (conj path :selrect))]))
+          (t/is (= (seq (:migrations after)) (seq (:migrations replayed))))
+          (t/is (= (:data after) (:data replayed))))))))
+
+(t/deftest json-v2-confirms-materialized-values-after-the-response-is-encoded
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+             before   (break-frame ctx)
+             revn     (:revn before)
+             color-id (uuid/next)
+             changes  [(set-attr page-id shape-b :name "Renamed")
+                       {:type :add-color :color {:id color-id :name "Ink" :color "#111111"}}]
+             params   {:session-id (uuid/next) :revn revn :vern 0
+                       :commits [(th/editor-commit changes revn)]}
+             [status result] (http-file-request origin (make-session-token profile) file-id
+                                                :update-file-v2 params :transit :json)
+             row      (peek (change-rows file-id))
+             effect   (:effective-row result)
+             redo     (changes-json/decode-changes (:changes effect))
+             after    (stored-file file-id)
+             replayed (cpc/process-file-changes before redo :exact)]
+         (t/is (= 200 status))
+         (t/is (= [{:id (str (:id row)) :revn (inc revn) :kind "edit"}] (:written result)))
+         (t/is (= {:id (str (:id row)) :revn (inc revn) :vern 0} (dissoc effect :changes)))
+         (t/is (not (contains? result :repair)) "the submitted edit alone cannot replay the saved clock")
+         (t/is (false? (:edit-matches-request result)))
+         (t/is (= {:mode "none"} (:recovery result)))
+         (t/is (= (blob/decode (:changes row)) (exact-redo (get-payload row)) redo))
+         (t/is (= (:modified-at after) (get-in replayed [:data :colors color-id :modified-at])))
+         (t/is (= (:data after) (:data replayed))))))))
+
+(t/deftest catch-up-storage-budgets-do-not-limit-http-response-bytes
+  (with-redefs [cf/flags (conj cf/flags :file-catch-up)]
+    (with-http-router
+      (fn [origin]
+        (let [{:keys [profile file-id page-id shape-a revn]} (setup-file)
+              path  [:data :pages-index page-id :objects shape-a :name]
+              ;; Both encoders escape each control character as six bytes.
+              label (.repeat "\u0001" (* 768 1024))
+              token (make-session-token profile)
+              query (str "file-id=" file-id "&vern=0&since=" revn)]
+          (db/tx-run! th/*system* h/process-file! file-id
+                      (fn [file _] (assoc-in file path label)))
+          (let [row           (peek (change-rows file-id))
+                stored        (:data (th/db-get :file-data {:file-id file-id :id (:id row)}))
+                payload       (blob/decode stored)
+                stored-limit  (* 4 1024 1024)
+                [json-status json-result json-bytes]
+                (http-file-request origin token file-id :get-file-changes nil nil :json query)
+                [transit-status transit-result transit-bytes]
+                (http-file-request origin token file-id :get-file-changes nil nil :transit query)
+                changes       (get-in transit-result [:rows 0 :changes])]
+            (t/is (= 200 json-status transit-status))
+            (t/is (< (alength ^bytes stored) stored-limit (min json-bytes transit-bytes)))
+            (t/is (= (inc revn) (:through json-result) (:through transit-result)))
+            (t/is (= #{:commits} (set (keys payload))))
+            (t/is (= 1 (count (:commits payload))))
+            (t/is (= (get-in payload [:commits 0 :redo-changes])
+                     (changes-json/decode-changes (get-in json-result [:rows 0 :changes]))
+                     changes))
+            (t/is (= (count label) (count (get-in changes [0 :set :name]))))))))))
+
+(t/deftest a-json-encoding-failure-does-not-lose-a-committed-save-or-publish-a-partial-range
+  (with-redefs [cf/flags (conj cf/flags :file-catch-up)]
+    (with-http-router
+      (fn [origin]
+        (let [{:keys [profile file-id page-id shape-a revn] :as ctx} (setup-file)
+              token      (make-session-token profile)
+              color      {:id (uuid/next) :name "Ink" :color "#111111"}
+              changes    [{:type :add-color :color color}]
+              earlier    [(set-attr page-id shape-a :name "Before the dated edit")]
+              first-edit (update-file-v2 ctx revn [(th/editor-commit earlier revn)])
+              events     (atom [])
+              publish    mbus/pub!
+              encode     changes-json/encode-changes
+              params     {:session-id (uuid/next) :revn (inc revn) :vern 0
+                          :commits [(th/editor-commit changes (inc revn))]}
+              query      (str "file-id=" file-id "&vern=0&since=" revn)]
+          (t/is (th/success? first-edit))
+          (with-redefs [changes-json/encode-changes
+                        (fn [changes]
+                          (if (some cpc/resolved-change? changes)
+                            (throw (ex-info "Cannot represent this effect in JSON" {}))
+                            (encode changes)))
+                        mbus/pub! (fn [bus & {:keys [message] :as opts}]
+                                    (when (and (= file-id (:file-id message)) (= :file-change (:type message)))
+                                      (swap! events conj message))
+                                    (apply publish bus (mapcat identity opts)))]
+            (let [[save-status result] (http-file-request origin token file-id :update-file-v2 params :transit :json)
+                  [read-status range]  (http-file-request origin token file-id :get-file-changes nil nil :json query)
+                  row                  (peek (change-rows file-id))]
+              (t/is (= 200 save-status read-status))
+              (t/is (= (+ revn 2) (:saved-revn result) (:revn (stored-file file-id))))
+              (t/is (not (contains? result :effective-row)))
+              (t/is (false? (:edit-matches-request result)))
+              (t/is (= {:mode "reload"} (:recovery result)))
+              (t/is (string? (:received-at result)))
+              (t/is (= {:head (+ revn 2) :vern 0 :reload true} range))
+              (t/is (= [(blob/decode (:changes row))] (mapv :changes @events))))))))))
 
 (t/deftest transit-v2-invalid-tag-returns-only-a-schema-field-hint
   (with-http-router
@@ -1009,21 +1200,18 @@
              row       (first rows)
              payload   (get-payload row)
              [fix stored-edit relink] (:source-commits payload)
-             repair-redo (get-in result [:repair :changes])
              public-redo (blob/decode (:changes row))
              refs      (th/db-query :file-media-object {:file-id file-id})
              linked-id (:id (first refs))]
          (t/is (= 200 status get-status))
          (t/is (= {:revn n :vern 0 :saved-revn (inc n) :media-relinked true :recovery {:mode :none}
                    :written [{:id (:id row) :revn (inc n) :kind :edit}]
-                   :effective-row {:id (:id row) :revn (inc n) :vern 0 :changes public-redo}
-                   :repair {:id (:id row) :revn (inc n) :position :before-edit :changes repair-redo}}
+                   :effective-row {:id (:id row) :revn (inc n) :vern 0 :changes public-redo}}
                   result))
          (t/is (= [(inc n)] (mapv :revn rows)))
          (t/is (= session (:session-id row)))
          (t/is (replay/valid-resolved-projection? public-redo))
          (t/is (= public-redo (exact-redo payload)))
-         (t/is (seq repair-redo))
          (assert-received-commits [edit] [stored-edit])
          (assert-system-commit fix row :derived/repair)
          (assert-system-commit relink row :derived/media-relink)

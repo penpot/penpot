@@ -170,9 +170,40 @@
                    (db/tx-run! th/*system* frev/insert-revision (update row :redo-changes pop))))
     (assert-no-revision (:id file))))
 
+(defn- assert-invalid-canonical-write
+  [transform]
+  (let [[_ file] (create-file)
+        id       (:id file)
+        before   (bfc/get-file th/*system* id :realize? true)
+        after    (assoc-in before [:data :options :base-font-size] "17")
+        {:keys [file row]} (frev/prepare-transition before after :derived/repair)
+        row      (-> row
+                     (dissoc :replay-vern :redo-changes)
+                     (transform))]
+    (t/is (thrown? clojure.lang.ExceptionInfo
+                   (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (bfc/get-file cfg id :lock-for-update? true :load-data? false)
+                                 (fdata/with-tracked-pointers cfg (bfc/update-file! cfg file))
+                                 (frev/insert-revision cfg row)))))
+    (assert-no-revision id)))
+
+(t/deftest writer-rejects-a-retired-type-even-without-a-replay-proof
+  (assert-invalid-canonical-write
+   #(update-in % [:commits 0 :redo-changes] conj {:type :revision/context :version fmg/version})))
+
+(t/deftest writer-rejects-a-retired-nested-operation-without-a-replay-proof
+  (assert-invalid-canonical-write
+   #(update-in % [:commits 0 :redo-changes] conj
+               {:type :mod-obj :page-id (uuid/next) :id (uuid/next)
+                :operations [{:type :revision/operation}]})))
+
+(t/deftest writer-rejects-an-executable-source-commit
+  (assert-invalid-canonical-write #(assoc % :source-commits (:commits %))))
+
 (t/deftest library-projections-distinguish-asset-fields-from-private-data
-  (let [color {:type :patch-record :section :colors :id (uuid/next) :op :modify :set {:name "Brand"}}
-        shape {:type :patch-obj :component-id (uuid/next) :id (uuid/next) :op :modify
+  (let [color {:type :patch-entry :section :colors :id (uuid/next) :op :modify :set {:name "Brand"}}
+        shape {:type :patch-entry :component-id (uuid/next) :id (uuid/next) :op :modify
                :tokens {:set {:fill "Paint"}}}]
     (t/is (fchanges/library-safe? color))
     (t/is (fchanges/library-safe? shape))
@@ -182,10 +213,13 @@
     (t/is (not (fchanges/library-safe? (assoc (dissoc shape :component-id) :page-id (uuid/next)))))
     (t/is (not (fchanges/library-safe? (assoc shape :set {:plugin-data {:private {}}}))))
     (t/is (not (fchanges/library-safe? {:type :patch-file-context :version fmg/version})))
-    (t/is (not (fchanges/library-safe? {:type :patch-file-data :set {:options {:secret "Private"}}})))
-    (t/is (not (fchanges/library-safe? {:type :patch-file-data :set {:tokens-lib {:secret "Private"}}})))
-    (t/is (not (fchanges/library-effect? {:type :patch-file-data :remove [:plugin-data]})))
-    (t/is (not (fchanges/library-effect? (assoc color :section :pages-index))))))
+    (t/is (not (fchanges/library-safe? {:type :patch-data :set {:options {:secret "Private"}}})))
+    (t/is (not (fchanges/library-safe? {:type :patch-data :set {:tokens-lib {:secret "Private"}}})))
+    (t/is (not (fchanges/library-effect? {:type :patch-data :remove [:plugin-data]})))
+    (t/is (not (fchanges/library-effect? (assoc color :section :pages-index))))
+    (t/is (fchanges/library-effect? (assoc color :section :pages-index :op :replace)))
+    (t/is (fchanges/library-effect? {:type :patch-data :sections {:pages-index :absent}}))
+    (t/is (not (fchanges/library-safe? {:type :patch-data :sections {:pages-index :absent}})))))
 
 (t/deftest autonomous-history-fallback-never-overrides-a-base-mismatch
   (do
