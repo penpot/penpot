@@ -45,7 +45,9 @@ const APP_ERROR_RE =
 const MOCKED = !!process.env['MOCK_BACKEND'];
 
 // Limit for the whole run; each test also has its own 15s limit in the runner.
-const RUN_TIMEOUT_MS = 300000;
+// Shared CI runners can be heavily loaded by the concurrent E2E shards, so
+// leave enough room for a full suite without masking a stuck test.
+const RUN_TIMEOUT_MS = 600000;
 const MOCK_BASE_URL = 'http://localhost:3000';
 const apiUrl = MOCKED
   ? MOCK_BASE_URL

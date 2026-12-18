@@ -9,6 +9,7 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
    [app.common.uuid :as uuid]
@@ -91,6 +92,82 @@
                               (swap! messages conj message))]
       (let [out (next)]
         {:out out :messages @messages}))))
+
+(t/deftest rejects-an-incomplete-add-page-during-application
+  (with-redefs [cf/flags (disj cf/flags :file-schema-validation)]
+    (let [{:keys [page-id] :as ctx} (create-file)
+          before  (commit {:type :mod-page :id page-id :name "Before"})
+          invalid (commit {:type :add-page :id (uuid/next)})
+          after   (commit {:type :mod-page :id page-id :name "After"})
+          out     (update-file ctx {:changes-with-metadata [before invalid after]})
+          data    (get-file-data ctx)]
+      (t/is (nil? (:error out)))
+      (t/is (= (:commit-id invalid) (get-in out [:result :rejected :failed-commit-id])))
+      (t/is (= [(:commit-id invalid) (:commit-id after)]
+               (get-in out [:result :rejected :commit-ids])))
+      (t/is (= [page-id] (:pages data)))
+      (t/is (= #{page-id} (set (keys (:pages-index data)))))
+      (t/is (= "Before" (get-in data [:pages-index page-id :name])))
+      (t/is (= [(:changes before)] (mapv :changes (get-file-changes ctx)))))))
+
+(t/deftest rejects-a-nil-move-id-before-applying-the-batch
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        before  (commit {:type :mod-page :id page-id :name "Must not save"})
+        invalid (commit {:type :mov-page :id nil :index 0})
+        out     (update-file ctx {:changes-with-metadata [before invalid]})]
+    (t/is (th/ex-of-code? (:error out) :params-validation))
+    (t/is (= 0 (:revn (th/db-get :file {:id file-id}))))
+    (t/is (empty? (get-file-changes ctx)))))
+
+(t/deftest rejects-a-nil-delete-id-before-applying-the-batch
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        before  (commit {:type :mod-page :id page-id :name "Must not save"})
+        invalid (commit {:type :del-page :id nil})
+        out     (update-file ctx {:changes-with-metadata [before invalid]})]
+    (t/is (th/ex-of-code? (:error out) :params-validation))
+    (t/is (= 0 (:revn (th/db-get :file {:id file-id}))))
+    (t/is (empty? (get-file-changes ctx)))))
+
+(t/deftest deleting-the-last-page-does-not-reject-the-save
+  (let [{:keys [page-id] :as ctx} (create-file)
+        change  (commit {:type :del-page :id page-id})
+        {:keys [out messages]}
+        (capture-messages #(update-file ctx {:changes-with-metadata [change]}))
+        data    (get-file-data ctx)]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (get-in out [:result :rejected])))
+    (t/is (= [page-id] (:pages data)))
+    (t/is (contains? (:pages-index data) page-id))
+    (t/is (not-any? #(= :del-page (:type %))
+                    (mapcat :changes (filter #(= :file-change (:type %)) messages))))
+    (t/is (not-any? #(= :del-page (:type %)) (mapcat :changes (get-file-changes ctx))))))
+
+(t/deftest a-skipped-page-delete-still-acknowledges-the-accepted-prefix
+  (let [{:keys [page-id] :as ctx} (create-file)
+        before (commit {:type :del-page :id page-id})
+        bad    (commit (conflicting-page-change))
+        out    (update-file ctx {:changes-with-metadata [before bad]})
+        row    (peek (get-in out [:result :lagged]))]
+    (t/is (nil? (:error out)))
+    (t/is (= [(:commit-id bad)] (get-in out [:result :rejected :commit-ids])))
+    (t/is (= 1 (:revn row)))
+    (t/is (= [] (:changes row)))
+    (t/is (= [page-id] (:pages (get-file-data ctx))))))
+
+(t/deftest undo-of-a-delete-cannot-overwrite-a-surviving-page
+  (let [{:keys [page-id] :as ctx} (create-file)
+        page   (get-in (get-file-data ctx) [:pages-index page-id])
+        delete (pcb/del-page (pcb/empty-changes nil) (assoc page :index 0))
+        edit   (update-file ctx {:changes [{:type :mod-page :id page-id :name "Remote edit"}]})
+        {:keys [out messages]}
+        (capture-messages
+         #(update-file ctx {:revn 1 :changes-with-metadata [(apply commit (:undo-changes delete))]}))]
+    (t/is (nil? (:error edit)))
+    (t/is (nil? (:error out)))
+    (t/is (nil? (get-in out [:result :rejected])))
+    (t/is (= "Remote edit" (get-in (get-file-data ctx) [:pages-index page-id :name])))
+    (t/is (not-any? #(= :add-page (:type %))
+                    (mapcat :changes (filter #(= :file-change (:type %)) messages))))))
 
 (t/deftest saves-the-commits-before-the-first-invalid-one
   (let [{:keys [page-id] :as ctx} (create-file)

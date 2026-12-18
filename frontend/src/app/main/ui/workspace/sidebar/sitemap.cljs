@@ -7,13 +7,13 @@
 (ns app.main.ui.workspace.sidebar.sitemap
   (:require-macros [app.main.style :as stl])
   (:require
-   [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.types.page :as ctp]
    [app.main.data.common :as dcm]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.pages :as dwpg]
    [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -34,15 +34,10 @@
    [promesa.core :as p]
    [rumext.v2 :as mf]))
 
-;; FIXME: can we unify this two refs in one?
-
-(def ^:private ref:file-with-pages
-  "A derived state of the current file, without data with the
-  exception of list of pages"
+(def ^:private ref:file-with-page-rows
   (l/derived (fn [{:keys [data] :as file}]
-               (-> file
-                   (dissoc :data)
-                   (assoc :pages (:pages data))))
+               (assoc (select-keys file [:id :project-id])
+                      :page-rows (dwpg/get-page-rows data)))
              refs/file
              =))
 
@@ -159,9 +154,9 @@
         on-drop
         (mf/use-fn
          (mf/deps id index)
-         (fn [side {:keys [id] :as data}]
-           (let [index (if (= :bot side) (inc index) index)]
-             (st/emit! (dw/relocate-page id index)))))
+         (fn [side {source-id :id}]
+           (let [insert-index (if (= :bot side) (inc index) index)]
+             (st/emit! (dw/relocate-page source-id id index insert-index)))))
 
         [dprops dref]
         (hooks/use-sortable
@@ -174,7 +169,7 @@
 
         on-context-menu
         (mf/use-fn
-         (mf/deps id read-only?)
+         (mf/deps page is-deletable read-only?)
          (fn [event]
            (dom/prevent-default event)
            (dom/stop-propagation event)
@@ -256,20 +251,20 @@
   (let [page-ref (mf/with-memo [page-id]
                    (make-page-ref page-id))
         page     (mf/deref page-ref)]
-    [:> page-item* {:page page
-                    :index index
-                    :current-page-id current-page-id
-                    :is-deletable is-deletable
-                    :is-selected is-selected
-                    :is-editing is-editing}]))
+    (when (= page-id (:id page))
+      [:> page-item* {:page page
+                      :index index
+                      :current-page-id current-page-id
+                      :is-deletable is-deletable
+                      :is-selected is-selected
+                      :is-editing is-editing}])))
 
 ;; --- Pages List
 
 (mf/defc pages-list*
   {::mf/private true}
-  [{:keys [file]}]
-  (let [pages           (:pages file)
-        deletable?      (> (count pages) 1)
+  [{:keys [page-rows]}]
+  (let [deletable?      (> (count page-rows) 1)
         editing-page-id (mf/deref refs/editing-page-item)
         selected-pages  (mf/deref refs/selected-pages)
         current-page-id (mf/use-ctx ctx/current-page-id)
@@ -280,7 +275,7 @@
                           #{current-page-id})]
     [:ul
      [:> hooks/sortable-container* {}
-      (for [[index page-id] (d/enumerate pages)]
+      (for [[index page-id] page-rows]
         [:> page-item-wrapper* {:page-id page-id
                                 :index index
                                 :is-deletable deletable?
@@ -293,7 +288,7 @@
 
 (mf/defc sitemap*
   [{:keys [height collapsed on-toggle-collapsed scroll-store]}]
-  (let [file           (mf/deref ref:file-with-pages)
+  (let [file           (mf/deref ref:file-with-page-rows)
         file-id        (get file :id)
         project-id     (get file :project-id)
         content-ref    (mf/use-ref nil)
@@ -345,5 +340,5 @@
        [:div {:class (stl/css :sitemap-content)
               :ref content-ref
               :on-scroll on-scroll}
-        [:> pages-list* {:key (dm/str (:id file))
-                         :file file}]])]))
+        [:> pages-list* {:key (dm/str file-id)
+                         :page-rows (:page-rows file)}]])]))
