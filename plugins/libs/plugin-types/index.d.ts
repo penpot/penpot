@@ -2328,7 +2328,9 @@ export interface FontsContext {
   readonly all: Font[];
 
   /**
-   * Finds a font by its unique identifier.
+   * Finds a font by its unique identifier. The font whose ID equals `id`,
+   * ignoring case, comes first; without one, the first font whose ID contains
+   * it.
    * @param id - The ID of the font to find.
    * @return Returns the `Font` object if found, otherwise `null`.
    *
@@ -2343,7 +2345,9 @@ export interface FontsContext {
   findById(id: string): Font | null;
 
   /**
-   * Finds a font by its name.
+   * Finds a font by its name. The font whose name equals `name`, ignoring
+   * case, comes first (`'Inter'` finds Inter, not Inter Tight); without one,
+   * the first font whose name contains it.
    * @param name - The name of the font to find.
    * @return Returns the `Font` object if found, otherwise `null`.
    *
@@ -2358,7 +2362,8 @@ export interface FontsContext {
   findByName(name: string): Font | null;
 
   /**
-   * Finds all fonts matching a specific ID.
+   * Finds all fonts matching a specific ID: every font whose ID contains `id`,
+   * ignoring case.
    * @param id - The ID to match against.
    * @return Returns an array of `Font` objects matching the provided ID.
    *
@@ -2371,7 +2376,8 @@ export interface FontsContext {
   findAllById(id: string): Font[];
 
   /**
-   * Finds all fonts matching a specific name.
+   * Finds all fonts matching a specific name: every font whose name contains
+   * `name`, ignoring case (`'Inter'` finds Inter and Inter Tight).
    * @param name - The name to match against.
    * @return Returns an array of `Font` objects matching the provided name.
    *
