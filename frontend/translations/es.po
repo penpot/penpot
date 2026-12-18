@@ -12958,10 +12958,6 @@ msgid "workspace.compare.action.resolve"
 msgstr "Resolver"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
-msgid "workspace.compare.from.copy-rule"
-msgstr "regla de copias"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
 msgid "workspace.compare.section.changed"
 msgstr "Cambios"
 

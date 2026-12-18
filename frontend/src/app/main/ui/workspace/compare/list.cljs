@@ -202,9 +202,9 @@
        ;; one decision
        (when (> total 1)
          [:div {:class (stl/css :bulk)}
-          [:> button* {:variant "secondary" :on-click on-all-main}
+          [:> button* {:variant "secondary" :class (stl/css :bulk-action) :on-click on-all-main}
            (tr "workspace.branches.resolve.keep-all-main")]
-          [:> button* {:variant "secondary" :on-click on-all-branch}
+          [:> button* {:variant "secondary" :class (stl/css :bulk-action) :on-click on-all-branch}
            (tr "workspace.branches.resolve.keep-all-branch")]])
        [:div {:class (stl/css :rows)}
         [:> brli/conflict-list* {:model conflicts

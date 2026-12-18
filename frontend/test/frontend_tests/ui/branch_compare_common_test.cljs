@@ -14,6 +14,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
+   [app.main.ui.workspace.sidebar.branch-compare.detail :as brd]
    [cljs.test :as t :include-macros true]))
 
 (def ^:private card
@@ -87,6 +88,13 @@
     (t/is (= [:source :rule :rule :rule] (map :from rows)))
     (t/is (= [0.5 320 216 nil] (map :value rows))
           "the value of the side the rule gave it to; none for a token slot")))
+
+(t/deftest a-value-the-copy-rule-decided-names-no-side
+  (let [from-label @#'brd/from-label]
+    (t/is (nil? (from-label :rule))
+          "the block says the rule decided it, so its value box fills the row")
+    (t/is (some? (from-label :source)))
+    (t/is (some? (from-label :branch)))))
 
 (t/deftest a-conflict-that-cannot-split-merges-only-what-the-rule-decided
   (t/is (= [] (brc/merged-rows (assoc card :changed-attrs {} :source nil)))))

@@ -112,9 +112,11 @@
 (mf/defc field*
   "A value in the box of a design tab input, or `label` (or `children`)
   in its place.
-  `is-old` draws the value a change replaced, quieter."
-  [{:keys [value label is-old children]}]
-  [:span {:class (stl/css-case :field true :is-old is-old)}
+  `is-old` draws the value a change replaced, quieter. `is-half` gives
+  it the width of one side of a `step*`, at the end of the row, for a
+  lone value in a `values*` that should line up with those rows."
+  [{:keys [value label is-old is-half children]}]
+  [:span {:class (stl/css-case :field true :is-old is-old :is-half is-half)}
    (cond
      (some? children) children
      (some? label)    [:> text* {:as "span" :typography t/body-small :class (stl/css :value-text)}

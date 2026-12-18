@@ -153,6 +153,13 @@
   &.is-old {
     color: var(--color-foreground-secondary);
   }
+
+  // one side of a `before → after` row: half of what the arrow and
+  // its gaps leave, at the end of the row like the side after the arrow
+  &.is-half {
+    flex: 0 0 calc((100% - #{$sz-16} - 2 * var(--sp-xs)) / 2);
+    margin-inline-start: auto;
+  }
 }
 
 .value-text {

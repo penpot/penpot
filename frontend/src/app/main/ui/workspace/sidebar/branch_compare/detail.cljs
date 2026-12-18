@@ -99,11 +99,14 @@
              (brc/conflict-attr-rows conflict))))
 
 (defn- from-label
+  "Who gave the value of a row that merges as it is, or nil for a value
+  the copy rule decided: the block already says so, and its value box
+  takes the width of one side of a changed row."
   [from]
   (case from
     :source (tr "workspace.branches.compare.main")
     :branch (tr "workspace.branches.compare.branch")
-    (tr "workspace.compare.from.copy-rule")))
+    nil))
 
 (mf/defc merged-block*
   "What merges as it is with a conflict (`brc/merged-rows`): each
@@ -120,10 +123,15 @@
                       :is-open @open*
                       :on-toggle on-toggle}
        (for [[index {:keys [label value side from]}] (map-indexed vector rows)]
-         [:> brl/prop-row* {:key index :label label}
-          [:> brl/field* {:value value
-                          :label (when (nil? value) (brc/side-label side))}]
-          [:> brl/from* {} (from-label from)]])])))
+         (let [from-text  (from-label from)
+               side-label (when (nil? value) (brc/side-label side))]
+           [:> brl/prop-row* {:key index :label label}
+            (if from-text
+              [:*
+               [:> brl/field* {:value value :label side-label}]
+               [:> brl/from* {} from-text]]
+              [:> brl/values* {}
+               [:> brl/field* {:value value :label side-label :is-half true}]])]))])))
 
 ;; --- A change
 

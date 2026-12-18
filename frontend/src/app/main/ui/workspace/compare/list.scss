@@ -75,10 +75,17 @@
   gap: var(--sp-xxs);
 }
 
+// one button under the other, each as wide as the sidebar
 .bulk {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: var(--sp-xs);
+}
+
+// a full-width DS button does not center its label on its own
+.bulk-action {
+  inline-size: 100%;
+  justify-content: center;
 }
 
 .empty {

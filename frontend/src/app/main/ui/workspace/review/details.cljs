@@ -201,6 +201,12 @@
         last-save (:last-save activity)]
 
     [:div {:class (stl/css :tab-body)}
+     ;; what still holds the review back comes first, under the tabs
+     (when (and (pos? missing) (= "open" (:status pr)))
+       [:> context-notification* {:level :warning :type :context}
+        (dm/str (tr "workspace.review.details.needs-approvals" (i18n/c missing))
+                (when (pos? open)
+                  (dm/str " " (tr "workspace.review.details.open-tasks-dont-block" (i18n/c open)))))])
      [:div {:class (stl/css :facts)}
       [:div {:class (stl/css :fact)}
        [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
@@ -222,12 +228,6 @@
               (ct/timeago (:created-at last-save))
               (rvc/profile-name profiles (:profile-id last-save)))
           (ct/timeago (:created-at pr)))]]]
-
-     (when (and (pos? missing) (= "open" (:status pr)))
-       [:> context-notification* {:level :warning :type :context}
-        (dm/str (tr "workspace.review.details.needs-approvals" (i18n/c missing))
-                (when (pos? open)
-                  (dm/str " " (tr "workspace.review.details.open-tasks-dont-block" (i18n/c open)))))])
 
      ;; the approvals are read in the list of reviewers below
      [:div {:class (stl/css :stats)}

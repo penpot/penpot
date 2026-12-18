@@ -12812,10 +12812,6 @@ msgid "workspace.compare.action.resolve"
 msgstr "Resolve"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
-msgid "workspace.compare.from.copy-rule"
-msgstr "copy rule"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
 msgid "workspace.compare.section.changed"
 msgstr "Changed"
 
