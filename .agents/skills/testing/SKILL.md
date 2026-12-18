@@ -1,11 +1,11 @@
 ---
 name: testing
-description: Enforce TDD workflow and testing best practices for Penpot. Use when implementing features, fixing bugs, or modifying behavior. Reads testing memory for full guidance.
+description: Enforce TDD workflow and testing best practices for the current project. Use when implementing features, fixing bugs, or modifying behavior. Reads testing memory for full guidance.
 ---
 
 # Testing Skill
 
-Enforces test-driven development and Penpot testing conventions.
+Enforces test-driven development and the project's testing conventions.
 
 ## When to Use
 
@@ -28,14 +28,12 @@ For bug fixes, use the Prove-It Pattern: write a test that reproduces the bug, c
 
 ## Required Reading
 
-Before writing any test, read:
+Before writing any test, follow the project's required memory reads (`AGENTS.md` first) and read:
 
-1. `.serena/memories/testing.md` — cross-cutting testing principles, TDD workflow, anti-patterns, execution discipline
-2. Module-specific testing memory for the affected module:
-   - `mem:common/testing` — CLJC unit tests
-   - `mem:frontend/testing` — CLJS unit tests, Playwright E2E
-   - `mem:backend/testing` — JVM clojure.test conventions
-   - `mem:exporter/testing` — exporter unit tests
+1. The project's cross-cutting testing memory, when it declares one (TDD workflow, anti-patterns, execution discipline).
+2. The module-specific testing memory for the affected module, when it declares one.
+
+When the project declares no testing memory, apply the workflow and key rules below as-is.
 
 ## Key Rules
 

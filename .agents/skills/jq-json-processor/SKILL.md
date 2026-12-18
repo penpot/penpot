@@ -11,8 +11,7 @@ Process, filter, and transform JSON data with jq.
 
 ## When to use
 
-- Parsing, filtering, or transforming JSON from commands, files, or API
-  responses — slicing, reshaping, or validating JSON output.
+- Parsing, filtering, or transforming JSON from commands, files, or API responses — slicing, reshaping, or validating JSON output.
 
 ## Quick Examples
 
@@ -113,5 +112,4 @@ curl -s https://api.example.com/data | jq '.'
 
 ## Documentation
 
-Full manual: https://jqlang.github.io/jq/manual/
-Interactive tutorial: https://jqplay.org/
+Full manual: https://jqlang.github.io/jq/manual/ Interactive tutorial: https://jqplay.org/

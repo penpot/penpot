@@ -5,16 +5,13 @@ description: Evaluate Clojure code via nREPL using the standalone scripts/nrepl-
 
 # nREPL Eval
 
-Evaluate Clojure (or ClojureScript) code via a running nREPL server using
-`scripts/nrepl-eval.mjs`.
+Evaluate Clojure (or ClojureScript) code via a running nREPL server using `scripts/nrepl-eval.mjs`.
 
 Full documentation: `mem:scripts/nrepl-eval` (file: `.serena/memories/scripts/nrepl-eval.md`)
 
 ## When to use
 
-- Evaluating Clojure or ClojureScript code against the running nREPL
-  sessions (backend 6064, frontend 3447) — live inspection, patching, or
-  debugging.
+- Evaluating Clojure or ClojureScript code against the running nREPL sessions (backend 6064, frontend 3447) — live inspection, patching, or debugging.
 
 ## Quick Reference
 
