@@ -349,13 +349,14 @@
             (tr "subscription.settings.management-dialog.step-2-add-payment-button")]])]
 
        [:*
-        [:> modal-content* {:class (stl/css :modal-content)}
-         (when (seq editors)
-           [:> editors-section* {:editors editors}])
+        (when (or (seq editors) downgrade?)
+          [:> modal-content* {:class (stl/css :modal-content)}
+           (when (seq editors)
+             [:> editors-section* {:editors editors}])
 
-         (when downgrade?
-           [:div {:class (stl/css :modal-text)}
-            (tr "subscription.settings.management.dialog.downgrade")])]
+           (when downgrade?
+             [:div {:class (stl/css :modal-text)}
+              (tr "subscription.settings.management.dialog.downgrade")])])
 
         [:> modal-footer* {}
          [:> button* {:variant "secondary"
