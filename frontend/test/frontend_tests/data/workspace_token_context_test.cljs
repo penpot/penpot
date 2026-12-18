@@ -273,6 +273,28 @@
 (t/deftest ^:async delayed-token-resolution-from-a-visible-read-cannot-write-into-a-restored-file
   (await (with-delayed-token-resolution :live assert-no-stale-edit-after-restore)))
 
+(t/deftest ^:async delayed-resolution-rechecks-the-source-epoch-even-with-identical-input
+  (await
+   (with-delayed-token-resolution :linked
+     (^:async fn [{:keys [store library-id] :as fixture}]
+       (ptk/emit! store #(update-in % [:files library-id :vern] inc))
+       (await (release-resolution fixture))
+       (assert-no-token-edit fixture)))))
+
+(t/deftest ^:async delayed-live-delta-resolution-rechecks-the-library-link
+  (await
+   (with-delayed-token-resolution :linked
+     (^:async fn [{:keys [store library-id resolutions] :as fixture}]
+       (let [lib (get-in @store [:files library-id :data :tokens-lib])]
+         (ptk/emit! store (dwl/library-change-effects library-id
+                                                      [{:type :patch-file-data :set {:tokens-lib lib}}]
+                                                      false lib))
+         (await (async/settle))
+         (t/is (= 2 (count @resolutions)))
+         (ptk/emit! store #(update-in % [:files library-id] dissoc :library-of))
+         (await (release-resolution fixture 1))
+         (assert-no-token-edit fixture))))))
+
 (t/deftest ^:async delayed-token-resolution-cannot-write-into-another-opening-of-the-same-file
   (await
    (with-delayed-token-resolution :preview

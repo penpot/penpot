@@ -12,6 +12,7 @@
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as bf.v3]
    [app.http.debug :as debug]
+   [app.http.session :as session]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.string :as str]
@@ -21,6 +22,18 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(t/deftest raw-upload-cannot-replace-an-existing-file
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        result  (#'debug/download-file-data th/*system* {:params {:file-id (str (:id file))
+                                                                  :download true}})]
+    (with-redefs [io/read* (constantly (::yres/body result))]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"raw imports cannot replace"
+                              (#'debug/upload-file-data th/*system*
+                                                        {::session/profile-id (:id profile)
+                                                         :params {:reuseid true :file {:path "upload" :filename (str (:id file))}}}))))))
 
 (t/deftest validate-file-action-resolves-pointer-mapped-data
   (let [profile (th/create-profile* 1)

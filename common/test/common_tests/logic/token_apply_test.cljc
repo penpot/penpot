@@ -7,14 +7,18 @@
 (ns common-tests.logic.token-apply-test
   (:require
    [app.common.data :as d]
+   [app.common.files.change-patches :as patches]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.migrations :as migrations]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.tokens :as tht]
+   [app.common.transit :as transit]
    [app.common.types.container :as ctn]
+   [app.common.types.stroke :as stroke]
    [app.common.types.text :as txt]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
@@ -22,6 +26,178 @@
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(defn- edit
+  [file label f opts]
+  (let [page (thf/current-page file)]
+    (-> (pcb/empty-changes nil (:id page))
+        (cls/generate-update-shapes [(thi/id label)] f (:objects page) opts))))
+
+(defn- assign
+  [file label attr token-name]
+  (edit file label #(cto/apply-token-to-shape {:shape % :attributes [attr]
+                                               :token {:name token-name}}) {}))
+
+(defn- copy-file
+  []
+  (-> (thf/sample-file :file)
+      (tho/add-minimal-component-with-copy :component :main :copy)
+      (ths/update-shape :copy :remote-synced true)))
+
+(t/deftest undo-token-and-derived-value-preserves-independent-copy-overrides
+  (let [file    (copy-file)
+        names   (assign file :copy :fill "Paint")
+        fills   (ths/sample-fills-color :fill-color "#abcdef")
+        values  (edit (thf/apply-changes file names) :copy #(assoc % :fills fills)
+                      {:ignore-touched true})
+        local   (pcb/concat-changes names values)
+        peer    (assign file :copy :stroke-color "Border")
+        both    (-> file (thf/apply-changes local) (thf/apply-changes peer))
+        undone  (thf/apply-undo-changes both local)
+        copy    (ths/get-shape undone :copy)
+        redone  (ths/get-shape (thf/apply-changes undone local) :copy)]
+    (t/is (= [:patch-applied-tokens :set] (map :type (mapcat :operations (:redo-changes local)))))
+    (t/is (not-any? #(= :set-touched (:type %)) (mapcat :operations (:undo-changes local))))
+    (t/is (= {:stroke-color "Border"} (:applied-tokens copy)))
+    (t/is (= #{:stroke-group} (:touched copy)))
+    (t/is (not (:remote-synced copy)))
+    (t/is (= (:fills (ths/get-shape file :copy)) (:fills copy)))
+    (t/is (= {:stroke-color "Border" :fill "Paint"} (:applied-tokens redone)))
+    (t/is (= #{:stroke-group :fill-group} (:touched redone)))
+    (t/is (= fills (:fills redone)))))
+
+(t/deftest undo-assignment-on-otherwise-untouched-copy-restores-remote-sync
+  (let [file   (copy-file)
+        edit   (assign file :copy :fill "Paint")
+        edited (thf/apply-changes file edit)
+        copy   (ths/get-shape (thf/apply-undo-changes edited edit) :copy)]
+    (t/is (not (:remote-synced (ths/get-shape edited :copy))))
+    (t/is (:remote-synced copy))
+    (t/is (nil? (:touched copy)))
+    (t/is (not (contains? copy :applied-tokens)))))
+
+(t/deftest undo-automatic-unapply-restores-only-the-edited-assignment
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-minimal-component-with-copy :component :main :copy
+                                                         :main-root-params {:applied-tokens {:fill "Paint"}}))
+        local   (edit file :copy #(assoc % :fills (ths/sample-fills-color :fill-color "#abcdef"))
+                      {:attrs [:fills]})
+        peer    (assign file :copy :stroke-color "Border")
+        edited  (thf/apply-changes file local)
+        undone  (-> edited (thf/apply-changes peer) (thf/apply-undo-changes local))
+        copy    (ths/get-shape undone :copy)]
+    (t/is (= {} (:applied-tokens (ths/get-shape edited :copy))))
+    (t/is (= :validate-shapes (:type (peek (:redo-changes local)))))
+    (t/is (= [[:fill]] (keep :remove (mapcat :operations (:redo-changes local)))))
+    (t/is (not-any? #(= :set-touched (:type %)) (mapcat :operations (:undo-changes local))))
+    (t/is (= {:fill "Paint" :stroke-color "Border"} (:applied-tokens copy)))
+    (t/is (= #{:stroke-group} (:touched copy)))))
+
+(t/deftest buffered-assignment-and-concrete-value-keep-their-shared-undo-group
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-rect :rect))
+        page    (thf/current-page file)
+        changes (-> (pcb/empty-changes nil (:id page))
+                    (pcb/with-objects (:objects page))
+                    (pcb/set-undo-group :paint)
+                    (cls/generate-update-shapes [(thi/id :rect)]
+                                                #(update % :applied-tokens merge {:fill "color.primary"})
+                                                nil {})
+                    (cls/generate-update-shapes [(thi/id :rect)]
+                                                #(assoc % :fills (ths/sample-fills-color :fill-color "#ff0000"))
+                                                nil {:ignore-touched true :attrs [:fills]}))
+        redo    (mapcat :operations (:redo-changes changes))
+        undo    (mapcat :operations (:undo-changes changes))
+        peer    (assign file :rect :stroke-color "Border")
+        remote  (thf/apply-changes file peer)
+        edited  (thf/apply-changes remote changes)]
+    (t/is (= :paint (:undo-group changes)))
+    (t/is (= [:patch-applied-tokens :set] (map :type redo)))
+    (t/is (= [:set :patch-applied-tokens] (map :type undo)))
+    (t/is (= [{:fill "color.primary"}] (keep :set redo)))
+    (t/is (= [[:fill]] (keep :remove undo)))
+    (t/is (= {:fill "color.primary" :stroke-color "Border"} (:applied-tokens (ths/get-shape edited :rect))))
+    (t/is (= (ths/get-shape remote :rect) (ths/get-shape (thf/apply-undo-changes edited changes) :rect)))))
+
+(t/deftest remapping-a-copy-keeps-remote-sync-and-existing-assignments
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-minimal-component-with-copy :component :main :copy
+                                                         :main-root-params {:applied-tokens {:fill "color.primary" :r1 "Radius"}})
+                    (ths/update-shape :copy :remote-synced true))
+        changes (edit file :copy #(assoc-in % [:applied-tokens :fill] "brand.primary") {:ignore-touched true})
+        redo    (mapcat :operations (:redo-changes changes))
+        undo    (mapcat :operations (:undo-changes changes))
+        edited  (thf/apply-changes file changes)]
+    (t/is (= [{:type :patch-applied-tokens :set {:fill "brand.primary"} :ignore-touched true}] redo))
+    (t/is (= [{:type :patch-applied-tokens :set {:fill "color.primary"} :ignore-touched true}] undo))
+    (t/is (:remote-synced (ths/get-shape edited :copy)))
+    (t/is (= (ths/get-shape file :copy) (ths/get-shape (thf/apply-undo-changes edited changes) :copy)))))
+
+(t/deftest automatic-unapply-does-not-serialize-derived-copy-flags
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-minimal-component-with-copy :component :main :copy
+                                                         :main-root-params {:applied-tokens {:fill "Paint"}})
+                    (ths/update-shape :copy :remote-synced true))
+        changes (edit file :copy #(ctn/set-shape-attr % :fills []) {})
+        peer    (assign file :copy :stroke-color "Border")
+        remote  (thf/apply-changes file peer)
+        edited  (thf/apply-changes remote changes)
+        undone  (thf/apply-undo-changes edited changes)]
+    (t/is (= #{:stroke-group :fill-group} (:touched (ths/get-shape edited :copy))))
+    (t/is (= (ths/get-shape remote :copy) (ths/get-shape undone :copy)))))
+
+(t/deftest automatic-unapply-respects-the-concrete-attribute-filter
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-rect :rect :applied-tokens {:fill "Paint" :r1 "Radius"}))
+        changes (edit file :rect #(assoc % :fills [] :applied-tokens {}) {:attrs [:fills]})
+        edited  (thf/apply-changes file changes)]
+    (t/is (= {:r1 "Radius"} (:applied-tokens (ths/get-shape edited :rect))))
+    (t/is (= [[:fill]] (keep :remove (mapcat :operations (:redo-changes changes)))))))
+
+(defn- side-edit
+  [file side token-name width]
+  (let [names  (assign file :rect side token-name)
+        values (edit (thf/apply-changes file names) :rect
+                     #(update-in % [:strokes 0] stroke/set-width-to-single-side side width)
+                     {:ignore-touched true})]
+    (pcb/concat-changes names values)))
+
+(t/deftest side-assignments-compose-but-the-last-stroke-vector-wins
+  (let [file     (-> (thf/sample-file :file)
+                     (tho/add-rect :rect :strokes [stroke/default-stroke]))
+        top      (side-edit file :stroke-width-top "Top" 4)
+        left     (side-edit file :stroke-width-left "Left" 6)
+        reopen   (fn [first-edit last-edit]
+                   (-> (thf/apply-changes file (pcb/concat-changes first-edit last-edit))
+                       (update :data #(-> % transit/encode-str transit/decode-str))
+                       (ths/get-shape :rect)))
+        last-top (reopen left top)
+        last-lft (reopen top left)
+        undone   (-> file (thf/apply-changes top) (thf/apply-undo-changes top))]
+    (t/is (= {:stroke-width-top "Top" :stroke-width-left "Left"}
+             (:applied-tokens last-top) (:applied-tokens last-lft)))
+    (t/is (= [(stroke/set-width-to-single-side stroke/default-stroke :stroke-width-top 4)]
+             (:strokes last-top)))
+    (t/is (= [(stroke/set-width-to-single-side stroke/default-stroke :stroke-width-left 6)]
+             (:strokes last-lft)))
+    (t/is (= [stroke/default-stroke] (:strokes (ths/get-shape undone :rect))))
+    (t/is (= (:strokes last-top) (:strokes (ths/get-shape (thf/apply-changes undone top) :rect))))))
+
+(t/deftest fill-assignment-and-resolved-stroke-migration-commute
+  (let [file     (-> (thf/sample-file :file)
+                     (tho/add-rect :rect :applied-tokens {:stroke-width "Legacy"}))
+        page     (thf/current-page file)
+        migrated (migrations/migrate-data (:data file) "0031-migrate-stroke-width-token-attr")
+        delta    {:redo-changes (patches/derive-objects {:page-id (:id page)} (:objects page)
+                                                        (get-in migrated [:pages-index (:id page) :objects]))}
+        fill     (assign file :rect :fill "Paint")
+        forward  (-> file (thf/apply-changes fill) (thf/apply-changes delta))
+        reverse' (-> file (thf/apply-changes delta) (thf/apply-changes fill))]
+    (t/is (= (assoc (zipmap cto/per-side-stroke-width-keys (repeat "Legacy")) :fill "Paint")
+             (:applied-tokens (ths/get-shape forward :rect))
+             (:applied-tokens (ths/get-shape reverse' :rect))))
+    (t/is (= (:applied-tokens (ths/get-shape (thf/apply-undo-changes forward fill) :rect))
+             (zipmap cto/per-side-stroke-width-keys (repeat "Legacy"))))))
 
 (defn- setup-file
   []
@@ -165,7 +341,7 @@
                                                                                :attributes [:opacity]})
                                                     (cto/apply-token-to-shape {:token token-stroke-width
                                                                                :shape $
-                                                                               :attributes [:stroke-width]})
+                                                                               :attributes cto/per-side-stroke-width-keys})
                                                     (cto/apply-token-to-shape {:token token-color
                                                                                :shape $
                                                                                :attributes [:stroke-color]})
@@ -214,14 +390,15 @@
         circle1'-applied-tokens  (:applied-tokens circle1')]
 
     ;; ==== Check
-    (t/is (= (count frame1'-applied-tokens) 11))
+    (t/is (= (count frame1'-applied-tokens) 14))
     (t/is (= (:r1 frame1'-applied-tokens) "token-radius"))
     (t/is (= (:r2 frame1'-applied-tokens) "token-radius"))
     (t/is (= (:r3 frame1'-applied-tokens) "token-radius"))
     (t/is (= (:r4 frame1'-applied-tokens) "token-radius"))
     (t/is (= (:rotation frame1'-applied-tokens) "token-rotation"))
     (t/is (= (:opacity frame1'-applied-tokens) "token-opacity"))
-    (t/is (= (:stroke-width frame1'-applied-tokens) "token-stroke-width"))
+    (t/is (= (zipmap cto/per-side-stroke-width-keys (repeat "token-stroke-width"))
+             (select-keys frame1'-applied-tokens cto/per-side-stroke-width-keys)))
     (t/is (= (:stroke-color frame1'-applied-tokens) "token-color"))
     (t/is (= (:fill frame1'-applied-tokens) "token-color"))
     (t/is (= (:width frame1'-applied-tokens) "token-dimensions"))

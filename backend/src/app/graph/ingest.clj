@@ -19,6 +19,7 @@
    [app.graph.projection.transforms :as projection.transforms]
    [app.graph.schema :as schema]
    [app.graph.stats :as stats]
+   [app.graph.sync :as sync]
    [app.srepl.helpers :as h])
   (:import
    com.ladybugdb.Connection
@@ -41,7 +42,7 @@
 
 (defn- ingest-on-connection*!
   [system ^Connection conn file-id ^BufferAllocator allocator
-   {:keys [db-path skip-stats? skip-validation?] :or {skip-stats? true}}]
+   {:keys [db-path skip-stats? skip-validation? sync-index?] :or {skip-stats? true}}]
   (let [[file-id file] (fetch-file! system file-id)
         db-path        (or db-path (ladybug/db-path-for-file file-id))
         data           (:data file)]
@@ -53,7 +54,7 @@
            :db-path db-path
            :schema schema/schema-version)
     (let [ddl (schema/ddl-statements)
-          {:keys [nodes edges stats]}
+          {:keys [nodes edges stats] :as projection}
           (projection.document/projection-data data file)]
       (ladybug/exec-on-connection! conn ddl)
       (graph.arrow/load-projection! conn {:nodes nodes :edges edges} allocator)
@@ -67,9 +68,9 @@
          :name           (or (:name data) (:name file))
          :db-path        db-path
          :schema-version schema/schema-version
-         :projection     {:stats stats
-                          :nodes nodes
-                          :edges edges}
+         :projection     (if sync-index?
+                           {:stats stats :index (sync/build-index file projection)}
+                           projection)
          :transforms     transforms
          :stats          (when-not skip-stats?
                            (stats/summarize-connection conn))}))))

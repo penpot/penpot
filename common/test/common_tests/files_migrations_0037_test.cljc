@@ -7,8 +7,10 @@
 (ns common-tests.files-migrations-0037-test
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.rect :as grc]
+   [app.common.transit :as transit]
    [app.common.types.file :as ctf]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
@@ -62,7 +64,12 @@
                    {:objects
                     {shape-id (camel-shape shape-id)}}}}
         data'    (cfm/migrate-data data migration-id)
-        attrs    (get-in data' [:pages-index page-id :objects shape-id :svg-attrs])]
+        attrs    (get-in data' [:pages-index page-id :objects shape-id :svg-attrs])
+        redo     (cfm/emit-migration data migration-id)
+        payload  (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
+    (t/is (= [{:type :patch-obj :op :modify :id shape-id :page-id page-id :set {:svg-attrs attrs}}] redo))
+    (t/is (= data' (:data (replay/apply-revision {:data data} payload))))
+    (t/is (= [] (cfm/emit-migration data' migration-id)))
     (t/is (= "evenodd" (:fill-rule attrs)))
     (t/is (= "2" (:stroke-width attrs)))
     (t/is (= "dotted" (:stroke-style attrs)) "penpot-extra-attrs survive")

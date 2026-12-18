@@ -6,14 +6,77 @@
 
 (ns common-tests.files.changes-builder-test
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.time :as ct]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest component-annotation-undo-and-redo-do-not-write-a-date
+  (let [component-id (uuid/next)
+        path         [:components component-id]
+        date         (ct/inst 1000)
+        later        (ct/inst 2000)
+        data         (assoc-in {} path {:id component-id :name "Button" :path ""
+                                        :modified-at date :annotation "Old note"})
+        changes      (-> (pcb/empty-changes nil)
+                         (pcb/with-library-data data)
+                         (pcb/update-component component-id #(assoc % :annotation "New note")))
+        redo         (:redo-changes changes)
+        undo         (:undo-changes changes)
+        edited       (cpc/process-changes data redo)
+        undone       (cpc/process-changes (assoc-in edited (conj path :modified-at) later) undo)
+        redone       (cpc/process-changes undone redo)]
+    (t/is (not (contains? (first redo) :modified-at)))
+    (t/is (not (contains? (first undo) :modified-at)))
+    (t/is (= {:annotation "New note" :modified-at date}
+             (select-keys (get-in edited path) [:annotation :modified-at])))
+    (t/is (= {:annotation "Old note" :modified-at later}
+             (select-keys (get-in undone path) [:annotation :modified-at])))
+    (t/is (= {:annotation "New note" :modified-at later}
+             (select-keys (get-in redone path) [:annotation :modified-at])))))
+
+(t/deftest component-date-builds-a-forward-write-without-restoring-the-old-date
+  (let [component-id (uuid/next)
+        date         (ct/inst 2000)
+        data         {:components {component-id {:id component-id :name "Button" :path ""
+                                                 :modified-at (ct/inst 1000)}}}
+        changes      (-> (pcb/empty-changes nil)
+                         (pcb/with-library-data data)
+                         (pcb/update-component component-id #(assoc % :modified-at date)))]
+    (t/is (= date (:modified-at (first (:redo-changes changes)))))
+    (t/is (not (contains? (first (:undo-changes changes)) :modified-at)))))
+
+(t/deftest component-date-builder-does-not-request-a-nil-date-write
+  (let [component-id (uuid/next)
+        data         {:components {component-id {:id component-id :name "Button" :path ""
+                                                 :modified-at (ct/inst 1000)}}}
+        changes      (-> (pcb/empty-changes nil)
+                         (pcb/with-library-data data)
+                         (pcb/update-component component-id #(assoc % :modified-at nil)))]
+    (t/is (not (contains? (first (:redo-changes changes)) :modified-at)))))
+
+(t/deftest remapping-a-legacy-token-key-keeps-valid-forward-and-inverse-operations
+  (let [before {:applied-tokens {:visible "Old" :fill "Ink"}}
+        after  (assoc-in before [:applied-tokens :visible] "New")
+        [redo undo] (pcb/token-operations before after true)]
+    (t/is (= {:type :set :attr :applied-tokens :val (:applied-tokens after) :ignore-touched true}
+             redo))
+    (t/is (= {:type :set :attr :applied-tokens :val (:applied-tokens before) :ignore-touched true}
+             undo))))
+
+(t/deftest an-untouched-legacy-token-key-does-not-force-a-whole-map-write
+  (let [before {:applied-tokens {:visible "Visible" :fill "Old"}}
+        after  (assoc-in before [:applied-tokens :fill] "New")
+        [redo undo] (pcb/token-operations before after true)]
+    (t/is (= {:type :patch-applied-tokens :set {:fill "New"} :ignore-touched true} redo))
+    (t/is (= {:type :patch-applied-tokens :set {:fill "Old"} :ignore-touched true} undo))))
 
 (t/deftest test-change-parent-undo-uses-parent-in-objects
   (let [;; ==== Setup

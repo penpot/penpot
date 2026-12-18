@@ -27,7 +27,7 @@
 ;; needs the attributes it reads in `app.worker.trim`.
 (def index-change-types
   #{:add-obj :mod-obj :del-obj :fix-obj :mov-objects :reg-objects
-    :reorder-children :set-guide :del-page})
+    :reorder-children :set-guide :del-page :patch-obj :patch-record})
 
 ;; Changes that leave the indexes alone.
 (def skipped-change-types
@@ -40,7 +40,7 @@
     :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
     :set-own-tokens-status :rename-token-set-group :move-token-set
     :move-token-set-group :set-base-font-size :set-tokens-source
-    :validate-shapes})
+    :validate-shapes :patch-file-context :patch-file-data})
 
 (defn- index-change?
   [{:keys [type]}]

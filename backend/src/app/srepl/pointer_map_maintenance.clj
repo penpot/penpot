@@ -13,7 +13,9 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-revisions :as frev]
    [app.features.file-snapshots :as fsnap]
+   [app.srepl.helpers :as h]
    [app.util.blob :as blob]))
 
 (def ^:private sql:lock-file
@@ -117,15 +119,18 @@
                   (contains? (:features file) "storage/pointer-map")
                   (seq (:root pointers))
                   (seq (:pages pointers)))
-            (let [file (-> (fdata/realize-pointers cfg file)
-                           (update :features disj "fdata/pointer-map" "storage/pointer-map"))
+            (let [before   (fdata/realize cfg file)
+                  file     (-> before
+                               (update :features disj "fdata/pointer-map" "storage/pointer-map"))
                   file     (if (seq (:migrations file))
                              file
                              (assoc file :migrations
                                     (fmg/generate-migrations-from-version
                                      (or (:version file) (get-in file [:data :version])))))]
               (materialize-snapshots cfg file-id)
-              (bfc/update-file! cfg file)
+              (if-let [step (frev/transition before file :derived/migration)]
+                (h/persist-transition cfg step false)
+                (bfc/update-file! cfg file))
               :materialized)
             :unchanged))
         (throw (ex-info "selected file no longer exists"

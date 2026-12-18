@@ -27,9 +27,9 @@
         state   {:current-file-id file-id
                  :current-page-id page-id
                  :files {file-id {:data {:pages-index {page-id {:objects (assoc objects stub-id {})}}}}}}
-        changes [{:type :mov-objects :parent-id uuid/zero :shapes [(:id shape)]}
-                 {:type :mov-objects :parent-id stub-id :shapes []}
-                 {:type :mov-objects :parent-id uuid/zero :shapes [(:id shape)]}]
+        changes [{:type :mov-objects :page-id page-id :parent-id uuid/zero :shapes [(:id shape)]}
+                 {:type :mov-objects :page-id page-id :parent-id stub-id :shapes []}
+                 {:type :mov-objects :page-id page-id :parent-id uuid/zero :shapes [(:id shape)]}]
         synced  (atom nil)]
     (with-redefs [wasm.api/initialized?    (constantly true)
                   wasm.api/process-objects (fn [shapes _objects] (reset! synced shapes))

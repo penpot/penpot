@@ -30,9 +30,11 @@
    [app.main.data.persistence.replay :as replay]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.edition :as dwe]
+   [app.main.data.workspace.libraries :as-alias dwl]
    [app.main.data.workspace.path.state :as path.state]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.undo-history :as history]
    [app.main.errors :as errors]
    [app.main.features :as features]
    [app.main.features.pointer-map :as fpmap]
@@ -52,6 +54,7 @@
 (declare ^:private discard-commit)
 (declare ^:private settle-opt-in)
 (declare ^:private reconcile-file)
+(declare reconcile-invalidated-file)
 (declare ^:private prune-removed-shapes)
 (declare rejected-tag)
 (declare repaired-rejected-tag)
@@ -60,6 +63,7 @@
 (declare ^:private classify-save-failure)
 (declare request-catch-up)
 (declare forget-other-versions)
+(declare pending-file-steps)
 
 (log/set-level! :warn)
 
@@ -92,6 +96,7 @@
 (def ^:private unseen-changes-timeout-ms 10000)
 
 (def ^:private kept-rejected-tag :persistence-rejected-kept)
+(def ^:private current-save-notice-group ::current-save-notice)
 
 (def ^:private saving-stall-timeout-ms (* 5 60 1000))
 (def ^:private saving-check-interval-ms 30000)
@@ -260,9 +265,8 @@
   [2000 8000 20000])
 
 (def ^:private reconnecting-tag
-  "Tag of the single reconnect notice: re-showing replaces it by
-  construction (the store holds one toast), and it is hidden by tag on
-  save or on terminal failure."
+  "Showing a reconnect notice again replaces the notice with this tag.
+  Hide it by tag on save or terminal failure."
   :persistence-reconnecting)
 
 (defn- retry-window-open?
@@ -373,14 +377,17 @@
       (swap! revn-data update file-id (fnil max 0) revn))))
 
 (defn- remember-remote-changes
-  [pstate file-id revn changes]
-  (let [number (inc (:remote-seq pstate 0))]
-    (cond-> (-> pstate
-                (assoc :remote-seq number)
-                (update-in [:remote-revn file-id] (fnil max revn) revn))
-      (seq (pcm/pending-commits pstate file-id))
-      (update-in [:remote-changes file-id] (fnil conj [])
-                 {:seq number :changes changes}))))
+  ([pstate file-id revn changes]
+   (remember-remote-changes pstate file-id revn changes nil))
+  ([pstate file-id revn changes row-id]
+   (let [number (inc (:remote-seq pstate 0))]
+     (cond-> (-> pstate
+                 (assoc :remote-seq number)
+                 (update-in [:remote-revn file-id] (fnil max revn) revn))
+       (seq (pcm/pending-commits pstate file-id))
+       (update-in [:remote-changes file-id] (fnil conj [])
+                  (cond-> {:seq number :changes changes}
+                    row-id (assoc :revn revn :id row-id)))))))
 
 (defn- record-remote-changes
   "Numbers a remote commit, keeps the highest revision received per file
@@ -466,14 +473,16 @@
   (ptk/reify ::notify-kept-compensations
     ptk/WatchEvent
     (watch [_ state _]
-      (let [{:keys [links tag]} (:notification state)]
+      (let [{:keys [links]} (some #(when (contains? #{rejected-tag repaired-rejected-tag kept-rejected-tag} (:tag %)) %)
+                                  (rseq (ntf/get-notifications state)))]
         (rx/of
          (ntf/show (cond-> {:content (tr "errors.save-rejected-kept-saved-changes")
                             :type :toast
                             :level :warning
                             :timeout nil
+                            :group current-save-notice-group
                             :tag kept-rejected-tag}
-                     (and (seq links) (contains? #{rejected-tag repaired-rejected-tag kept-rejected-tag} tag))
+                     (seq links)
                      (assoc :links links))))))))
 
 (defn file-base-loaded
@@ -530,12 +539,15 @@
        (= load-id (:workspace-load-id state))))
 
 (defn- record-applied-message
-  [state {:keys [file-id revn vern repaired changes modified-at] :as message}]
-  (let [order (porder/applied (get-file-order state file-id) message)]
+  [state {:keys [file-id revn vern repaired changes modified-at revision-ids repair-base-revn] :as message}]
+  (let [order  (porder/applied (get-file-order state file-id) message)
+        row-id (when (and (= 1 (count revision-ids)) (nil? repair-base-revn))
+                 (first revision-ids))]
     (-> state
         (assoc-in [:persistence :file-order file-id] order)
-        (update :persistence remember-remote-changes file-id revn changes)
-        (cond-> repaired (update :persistence pcm/mark-undo-uncertain file-id vern))
+        (update :persistence remember-remote-changes file-id revn changes row-id)
+        (cond-> (and repaired (not (replay/needs-pending-proof? changes)))
+          (update :persistence pcm/mark-undo-uncertain file-id vern))
         (dsh/update-file file-id #(cond-> (assoc % :revn (:latest order))
                                     modified-at (assoc :modified-at modified-at))))))
 
@@ -588,13 +600,15 @@
      {:before
       (when library?
         (fn [state]
-          (if (get-library-restore state file-id)
-            (let [path [:persistence :reconciliations file-id]]
-              (cond-> (update-in state [:persistence :library-restores file-id :minimum] max revn)
-                (library-link-current? state file-id (get-in state path))
-                (update-in path #(cond-> (update % :minimum max revn)
-                                   library-change (assoc :library-change true)))))
-            (observe-unloaded-library state file-id revn))))
+          (if (and (:load-id message) (not= (:load-id message) (:workspace-load-id state)))
+            state
+            (if (get-library-restore state file-id)
+              (let [path [:persistence :reconciliations file-id]]
+                (cond-> (update-in state [:persistence :library-restores file-id :minimum] max revn)
+                  (library-link-current? state file-id (get-in state path))
+                  (update-in path #(cond-> (update % :minimum max revn)
+                                     library-change (assoc :library-change true)))))
+              (observe-unloaded-library state file-id revn)))))
       :prepare
       (fn [state]
         (let [order   (get-file-order state file-id)
@@ -604,18 +618,26 @@
               request (get-in state [:persistence :reconciliations file-id])
               base-id (:base-id order)
               changes (:changes message)
+              sensitive? (replay/needs-pending-proof? changes)
+              history (get-in state [:persistence :remote-changes file-id])
+              data    (:data (get-live-file state file-id))
               order-decision (porder/decision order message library?)
               recovery (get-rebase-recovery state file-id)
+              strategy (when (and sensitive? (= :apply order-decision) base-id)
+                         (replay/pending-strategy data pending changes history base-id))
               skip-rebase (and (= :apply order-decision)
                                (= vern (:vern message))
                                (not (or request recovery library? library-change repaired repair-base-revn))
                                base-id
                                (replay/separate-pages? pending changes)
-                               (replay/safe-pending? (:data (get-live-file state file-id)) pending changes
-                                                     (get-in state [:persistence :remote-changes file-id])
-                                                     base-id))
-              undo (when-not skip-rebase pending)
+                               (replay/safe-pending? data pending changes history base-id))
+              undo (when-not (or (= :independent strategy) skip-rebase) pending)
               action  (cond
+                        (or (and (:load-id message) (not= (:load-id message) (:workspace-load-id state)))
+                            (and library? sensitive?
+                                 (not= (:current-file-id state) (:library-of (get-live-file state file-id)))))
+                        :stale
+
                         (and library? (get-library-restore state file-id))
                         :observe-library-restore
 
@@ -626,16 +648,18 @@
 
                         ;; Only raise the floor of a library read already requested by a save.
                         (and library? (not= vern (:vern message)) (> revn (:latest order))
-                             (:entry-id request) (:library-consumer request)
-                             (= (:load-id request) (:workspace-load-id state))
-                             (= (:library-consumer request) (:current-file-id state)
-                                (:library-of (get-live-file state file-id))))
+                             (:entry-id request) (library-link-current? state file-id request))
                         :observe-library-save-read
+
+                        (and library? (not= vern (:vern message)) (> revn (:latest order)))
+                        :library-restore
 
                         (not= vern (:vern message)) :ignore
                         (= :ignore order-decision) :ignore
                         request :reconcile
                         (or recovery
+                            (and sensitive? (::uncertain (get-save-head state file-id)))
+                            (and sensitive? (= :apply order-decision) (nil? strategy))
                             (and (= :apply order-decision) base-id
                                  (some #(= base-id (:stale-move-base %)) undo)))
                         :rebase-recovery
@@ -643,8 +667,8 @@
                              (= file-id (:current-file-id state))
                              (= :reconcile order-decision)
                              (> revn (inc (:latest order)))
-                             (not (or library? library-change repaired repair-base-revn
-                                      (previewing-file? state file-id)))
+                             (not (or library? repair-base-revn (previewing-file? state file-id)))
+                             (or sensitive? (not (or library-change repaired)))
                              (:incremental-base order))
                         :catch-up
                         (and (= :apply order-decision)
@@ -710,8 +734,14 @@
             (rx/of (reconcile-file file-id {:check-restore true :restore-minimum {vern revn}
                                             :load-id (:workspace-load-id state)}))
 
+            (= :library-restore @decision)
+            (rx/of (reconcile-invalidated-file (assoc message :library-change true)
+                                               (:load-id message)))
+
             (= :catch-up @decision)
-            (rx/of (request-catch-up file-id (:workspace-load-id state) {:minimum revn}))
+            (rx/of (request-catch-up file-id (:workspace-load-id state)
+                                     {:minimum revn :repairs repairs :library-change library-change
+                                      :expected-id (when (= 1 (count revision-ids)) (first revision-ids))}))
 
             (or (= :failed outcome) (= :reconcile @decision))
             (rx/of (reconcile-file file-id {:minimum revn :repairs repairs
@@ -767,7 +797,7 @@
 (defn- retry-after-file-read
   "Rechecks an expired backoff after installing the head's file, without
   starting a new retry episode."
-  [{:keys [persistence]} file-id]
+  [{:keys [persistence workspace-load-id]} file-id]
   (let [{:keys [queue index status suspended retry-token retry-for retry-after-read]} persistence]
     (when (and (= :retrying status)
                (not suspended)
@@ -776,7 +806,7 @@
                (= retry-for (peek queue))
                (= file-id (get-in index [retry-for :file-id]))
                (not (contains? (:reconciliations persistence) file-id)))
-      (persist-commit retry-for {:token retry-token}))))
+      (persist-commit retry-for {:token retry-token :after-read {:load-id workspace-load-id}}))))
 
 (defn- reconciliation-request-current?
   [state file-id {:keys [token load-id]}]
@@ -813,17 +843,50 @@
                (update :reconciliations dissoc file-id)
                (settle-empty-pending))))
 
+(defn- get-save-library
+  "Captures the library identity before unlinking can remove it from :files."
+  [state file-id]
+  (let [{:keys [library-of library-link-id name]} (get-live-file state file-id)]
+    (when (and library-of
+               (= library-of (:current-file-id state))
+               (not= file-id library-of))
+      {:file-id file-id :library-consumer library-of :name name
+       :load-id (:workspace-load-id state) :library-link-id library-link-id})))
+
+(defn- get-library-scope
+  [library]
+  (when library
+    (select-keys library [:file-id :library-consumer :load-id :library-link-id])))
+
+(defn- apply-pending-step
+  [file changes]
+  (cpc/process-file-changes file (into [] (cpc/skip-validate-changes changes)) :exact))
+
 (defn- install-reconciled-file
-  [state {:keys [id vern revn] :as file}]
-  (let [order    (get-file-order state id)
+  [state {:keys [id vern revn modified-at] :as file}]
+  (let [previous (get-live-file state id)
+        order    (get-file-order state id)
+        proof    (:history-proof (get-reconciliation state id))
+        clocks   (when (and (= revn (:revn proof)) (= vern (:vern proof))
+                            (= (:base-id order) (:base-id proof))
+                            (= (:library-link-id previous) (:library-link-id proof))
+                            (= (:workspace-load-id state) (:load-id proof)))
+                   ;; A same-revision metadata write may change the file clock.
+                   ;; History still checks each resource against this date.
+                   (cond-> (:clocks proof)
+                     (and (seq (:resource-clock-paths proof)) (ct/inst? modified-at))
+                     (into (map (fn [path] [path modified-at])) (:resource-clock-paths proof))))
         pending  (pcm/pending-commits (:persistence state) id vern)
-        data     (reduce (fn [data {:keys [redo-changes]}]
-                           (cpc/process-changes data redo-changes false))
-                         (:data file)
-                         pending)]
+        restored (reduce apply-pending-step file (map :redo-changes pending))]
     (-> state
+        (cond-> (and (:workspace-undo state) (= vern (:vern previous)))
+          (update :workspace-undo
+                  (fn [undo]
+                    (let [{:keys [data unproved]} (replay/history-base (:data previous) pending)]
+                      (history/reconcile undo id vern data (:data file) pending
+                                         {:clocks clocks :unproved unproved :files (:files state)})))))
         (assoc-in (get-live-file-path state id)
-                  (merge file (get-linked-library-metadata state file) {:data data}))
+                  (merge restored (get-linked-library-metadata state file)))
         (file-base-loaded file)
         (cond-> (= vern (:vern order))
           (update-in [:persistence :file-order id] merge (porder/recovered order revn)))
@@ -852,12 +915,20 @@
                                    entry))
                                failed)
                          (first failed))
+            opening  (:workspace-load-id state)
             retry    (fn []
-                       (apply st/emit!
-                              (mapv (fn [[file-id pending]]
-                                      (reconcile-file file-id
-                                                      (reconciliation-retry-options pending)))
-                                    failed)))]
+                       (st/emit!
+                        (ptk/reify ::retry-reconciliations
+                          ptk/WatchEvent
+                          (watch [_ current _]
+                            (when (= opening (:workspace-load-id current))
+                              (rx/from
+                               (keep (fn [[file-id pending]]
+                                       (let [live (get-reconciliation current file-id)]
+                                         (when (and live (not (:loading live))
+                                                    (= (:token pending) (:token live)))
+                                           (reconcile-file file-id (reconciliation-retry-options live)))))
+                                     failed)))))))]
         (if (seq failed)
           (let [[file-id _] named
                 file-name   (when (and (not= file-id (:current-file-id state))
@@ -870,6 +941,7 @@
                         :type :toast
                         :level :warning
                         :timeout nil
+                        :priority :recovery
                         :tag :persistence-reconciliation-failed
                         :links [{:label (tr "labels.retry")
                                  :callback retry}]})))
@@ -903,6 +975,7 @@
       ptk/WatchEvent
       (watch [_ _ _]
         (rx/concat
+         (rx/of (refresh-reconciliation-notice))
          (if release?
            (rx/of (run-persistence-task))
            (if-let [id @commit-id]
@@ -981,10 +1054,45 @@
       :else
       (rx/empty))))
 
+(defn- mark-library-read-not-found
+  [pstate scope]
+  (let [mark (fn [commit]
+               (if (and (= (:vern scope) (:file-vern commit))
+                        (= (dissoc scope :vern) (get-library-scope (:library-origin commit))))
+                 (assoc commit :library-read-not-found scope)
+                 commit))]
+    (-> pstate
+        (d/update-when :buffer #(mapv mark %))
+        (d/update-when :index d/update-vals
+                       (fn [entry]
+                         (if (or (:confirmed entry) (empty? (:commits entry)))
+                           entry
+                           (mark entry)))))))
+
+(defn- close-library-read
+  [state file-id {:keys [entry-id load-id vern] :as pending} terminal outcome]
+  (vreset! outcome {:detached true :entry-id entry-id :load-id load-id
+                    :resume-id (:id (get-save-head state file-id))})
+  (cond-> (finish-reconciliation state file-id)
+    (nil? (get-library-restore state file-id))
+    (update-in [:persistence :library-restores] dissoc file-id)
+
+    (and (nil? entry-id) (= :not-found terminal)
+         (library-link-current? state file-id pending)
+         (= vern (:vern (get-file-order state file-id))))
+    (update :persistence mark-library-read-not-found
+            (assoc (get-library-scope (assoc pending :file-id file-id)) :vern vern))))
+
 (defn- settle-detached-library
-  [state file-id entry-id]
-  (rx/concat (continue-after-file-read state file-id entry-id false)
-             (rx/of (refresh-reconciliation-notice))))
+  [state file-id {:keys [entry-id load-id resume-id]}]
+  (rx/concat
+   (if (or entry-id
+           (and resume-id (= load-id (:workspace-load-id state))
+                (= resume-id (:id (get-save-head state file-id)))
+                (not (get-in state [:persistence :suspended]))))
+     (continue-after-file-read state file-id entry-id false)
+     (rx/empty))
+   (rx/of (refresh-reconciliation-notice))))
 
 (defn- get-token-input
   "The live consumer's active sets, read from its effective token source."
@@ -1257,12 +1365,8 @@
 
             (and (library-reconciliation? pending)
                  (or (not (library-link-current? state file-id pending))
-                     (and (:terminal-library-error request) (nil? library-restore))))
-            (do (vreset! outcome {:detached true :entry-id entry-id})
-                (-> state
-                    (cond-> (nil? library-restore)
-                      (update-in [:persistence :library-restores] dissoc file-id))
-                    (finish-reconciliation file-id)))
+                     (and (:library-terminal request) (nil? library-restore))))
+            (close-library-read state file-id pending (:library-terminal request) outcome)
 
             library-restore
             (let [minimum (max (:minimum pending) latest (:minimum library-restore))]
@@ -1303,12 +1407,18 @@
                                 (= file-id (:current-file-id state) (:id file))
                                 (int? (:vern file)) (not= vern (:vern file))
                                 (int? (:revn file)) (some? (:data file)))
-                  version-behind (or (and restored (< (:revn file) (reduce max 0 (vals restore-minimum))))
+                  version-behind (or (and (:invalidated pending) (= file-id (:id file))
+                                          (int? (:revn file)) (< (:revn file) minimum))
+                                     (and restored (< (:revn file) (reduce max 0 (vals restore-minimum))))
                                      (and (= file-id (:id file)) (= vern (:vern file))
                                           (or restore (seq restore-minimum))))]
               (cond
+                (and (some? (:rejected-vern pending)) (= (:rejected-vern pending) (:vern file)))
+                (fail-reconciliation state file-id pending outcome)
+
                 (and version-behind (not restore-retried))
-                (do (vreset! outcome {:retry-restore true :load-id (:load-id pending)})
+                (do (vreset! outcome {:retry-restore (assoc (reconciliation-retry-options pending)
+                                                            :load-id (:load-id pending) :restore-retried true)})
                     (assoc-in state [:persistence :reconciliations file-id :loading] false))
 
                 (and restored (not version-behind) (> (:revn file) latest))
@@ -1328,7 +1438,7 @@
                                                   :unsaved (boolean (unsaved-version? clean file-id vern)))})
                   installed)
 
-                (and library-save?
+                (and (:library-consumer pending)
                      (= file-id (:id file)) (some? (:data file))
                      (int? (:vern file)) (not= vern (:vern file))
                      (int? (:revn file)) (>= (:revn file) minimum)
@@ -1359,7 +1469,7 @@
                   :as result} @outcome]
           (cond
             retry-restore
-            (rx/of (reconcile-file file-id {:retry true :restore-retried true :load-id load-id}))
+            (rx/of (reconcile-file file-id retry-restore))
 
             retry-library
             (rx/of (reconcile-file file-id (assoc retry-library :retry true)))
@@ -1371,7 +1481,7 @@
                    (refresh-reconciliation-notice))
 
             detached
-            (settle-detached-library state file-id entry-id)
+            (settle-detached-library state file-id result)
 
             installed
             (rx/concat
@@ -1425,12 +1535,103 @@
   [file-id features]
   (with-meta {:id file-id :features features} {::rp/cache "no-store"}))
 
+(defn- merge-recovery-notice
+  [pending {:keys [restore restore-minimum invalidated check-restore]}]
+  (cond-> pending
+    check-restore (assoc :check-restore true)
+    invalidated (assoc :invalidated true)
+    restore-minimum (update :restore-minimum #(merge-with max % restore-minimum))
+    (and restore (>= (:revn restore 0) (get-in pending [:restore :revn] 0)))
+    (assoc :restore restore)))
+
+(defn- get-theme-clock-paths
+  [state file-id order target repair commits]
+  (when (and (some :set-clock-proof commits)
+             (not (and repair (history/set-clock-interference? (:changes repair))))
+             ;; An absolute library replacement can overwrite dates from an
+             ;; earlier set operation with no link to its pre-edit evidence.
+             (not-any? #(or (= :set-tokens-lib (:type %))
+                            (and (cpc/resolved-change? %) (cpc/tokens-lib-changed? [%])))
+                       (mapcat :redo-changes commits)))
+    (let [context (dch/get-commit-context state file-id)
+          link-id (:library-link-id (get-live-file state file-id))
+          seen    (:seen order)
+          rows    (into {} (keep (fn [{:keys [revn id] :as row}]
+                                   (when (and id (= id (get seen revn)))
+                                     [revn row])))
+                        (get-in state [:persistence :remote-changes file-id]))
+          floor   (loop [n target]
+                    (if-let [row (get rows n)]
+                      (if (history/set-clock-interference? (:changes row))
+                        n
+                        (recur (dec n)))
+                      n))]
+      (loop [[commit & more] commits, paths #{}]
+        (if commit
+          (let [{:keys [redo-changes set-clock-proof base-revn]} commit
+                revn  (:revn set-clock-proof)
+                paths (if (and (= context (:context set-clock-proof))
+                               (= link-id (:library-link-id set-clock-proof))
+                               (nat-int? revn) (<= floor revn target))
+                        (into paths (map #(vector :tokens-lib :theme %))
+                              (history/get-captured-theme-ids (:edits set-clock-proof) redo-changes))
+                        paths)]
+            ;; A later capture includes the optimistic prefix. A token
+            ;; commit based on an older revision may have rebased through
+            ;; the very change that invalidated its pre-edit evidence.
+            (if (and (not (and (nat-int? base-revn) (<= floor base-revn target)))
+                     (history/set-clock-interference? redo-changes))
+              paths
+              (recur more paths)))
+          paths)))))
+
+(defn- get-history-proof
+  "A confirmed save can need a full read because its optimistic inverse
+  is unsafe. Keep dates for history only, never proof for replay or undo."
+  [state {:keys [file-id commits] :as entry}]
+  (let [{:keys [answer effective sent-revn] :as save} (::save-result entry)
+        {:keys [saved-revn received-at written]} answer
+        order (get-file-order state file-id)
+        ;; A bare reload mode carries no predecessor IDs. The date can
+        ;; still identify this write for History if it directly follows the
+        ;; same proved base. This never changes the save settlement decision.
+        proof (or (porder/save-revisions sent-revn answer)
+                  (when (and (ct/inst? received-at)
+                             (nat-int? sent-revn)
+                             (= sent-revn (:revn answer))
+                             (= 1 (count written))
+                             (= :edit (:kind (first written)))
+                             (= (inc sent-revn) saved-revn (:revn (first written))))
+                    {:target sent-revn :required {}}))]
+    (when (and proof (not (::uncertain entry))
+               (save-base-current? state save order)
+               (every? #(= (:base-id order) (:replay-base %)) commits)
+               (= :apply (porder/save-decision order proof)))
+      (let [;; Rejection rollback also trims the live head. Never consult
+            ;; evidence from a rejected suffix, even before that trim.
+            rejected (set (get-in answer [:rejected :commit-ids]))
+            commits  (take-while #(not (contains? rejected (:id %))) commits)
+            themes   (get-theme-clock-paths state file-id order (:target proof) (:repair answer) commits)
+            evidence (cond
+                       ;; The read still has to match the confirmed revision
+                       ;; and record contents. History does not replay the effect.
+                       (and effective (porder/effective-identity-current? order effective))
+                       {:clocks (history/confirmed-clocks commits themes (:changes effective))}
+
+                       (ct/inst? received-at)
+                       {:clocks (history/received-token-clocks commits themes received-at)
+                        :resource-clock-paths (history/get-resource-clock-paths commits)})]
+        (when (or (seq (:clocks evidence)) (seq (:resource-clock-paths evidence)))
+          (assoc (into (select-keys save [:base-id :load-id :vern]) evidence)
+                 :library-link-id (:library-link-id (get-live-file state file-id))
+                 :revn saved-revn))))))
+
 (defn- reconcile-file
   "Reads the server state without resending a confirmed save. The read
   stays scoped to its file, version, and workspace opening."
   [file-id {:keys [minimum repairs entry-id retry rollback-targets library-change initial-file
-                   completed-save library-link-id
-                   restore check-restore load-id restore-minimum restore-retried token] :as options}]
+                   completed-save library-link-id library-consumer
+                   restore invalidated load-id restore-retried token rejected-vern] :as options}]
   (let [started (volatile! nil)
         retired (volatile! nil)
         detached (volatile! nil)]
@@ -1440,7 +1641,7 @@
 
       ptk/UpdateEvent
       (update [_ state]
-        (let [{:keys [vern latest]} (get-file-order state file-id)
+        (let [{:keys [vern latest covered]} (get-file-order state file-id)
               file          (get-live-file state file-id)
               known         (get-reconciliation state file-id)
               relinked      (when (and (nil? token)
@@ -1463,24 +1664,43 @@
                               (or entry-id (:entry-id known) (:id waiting)))
               demand        (get-catch-up state)
               transfer      (and (= file-id (:file-id demand))
-                                 (= (:workspace-load-id state) (:load-id demand)))]
+                                 (= (:workspace-load-id state) (:load-id demand)))
+              consumer      (:current-file-id state)
+              cross-vern    (and invalidated library-change (not= vern (:vern invalidated)))
+              ;; A different epoch adds a floor, not an automatic retry
+              ;; for an attempted or already confirmed library save.
+              save-notice   (cond-> options cross-vern (dissoc :invalidated))]
           (cond
             (or (and load-id (not= load-id (:workspace-load-id state)))
                 (and (nil? token) (some? library-link-id) (not= library-link-id (:library-link-id file)))
+                (and library-consumer (not (library-link-current? state file-id options)))
                 (and token
                      (not (and (library-reconciliation? known) (not (:loading known))
                                (reconciliation-request-current? state file-id options)
                                (= library-link-id (:library-link-id known)))))
+                (and invalidated
+                     (if library-change
+                       (or (nil? consumer) (= file-id consumer)
+                           (not= consumer (:library-of file))
+                           (<= minimum (if cross-vern latest covered)))
+                       (or (not= vern (:vern invalidated))
+                           (<= minimum covered)
+                           (not= file-id consumer))))
                 (and restore (or (not= file-id (:current-file-id state))
+                                 (and (:revn restore) (<= (:revn restore) latest))
                                  (= vern (:vern restore)))))
             state
 
             (and library-save? (not (owns-library-reconciliation? state file-id known)))
             state
 
-            (and rebase (nil? entry-id)
+            ;; A notice cannot turn an attempted POST into a confirmed
+            ;; edit. Remember it without blocking the head's next attempt.
+            (and (or rebase invalidated restore) (nil? known) (nil? entry-id)
                  (= vern (:file-vern head)) (::request-id head))
-            state
+            (-> state
+                (defer-rebase-recovery file-id (or minimum latest) repairs library-change)
+                (update-in [:persistence :rebase-recoveries file-id] merge-recovery-notice save-notice))
 
             (and library-restore (nil? entry-id) (not completed-save)
                  (contains? @active-requests (::request-id head)))
@@ -1490,8 +1710,7 @@
                  (not (library-link-current? state file-id known))
                  (not (and library-save? (= (:library-consumer known) (:library-of file)))))
             (if retry
-              (do (vreset! detached {:entry-id entry-id})
-                  (finish-reconciliation state file-id))
+              (close-library-read state file-id known nil detached)
               state)
 
             (or (some? (:data file)) library-restore
@@ -1506,6 +1725,8 @@
                   trimmed     (if replacement
                                 pstate
                                 (pcm/without-unsent-compensations pstate file-id vern (complement ::request-id)))
+                  proof       (when (and waiting (= entry-id (:id waiting)))
+                                (get-history-proof state waiting))
                   request     (cond-> (assoc known
                                              :entry-id entry-id
                                              :minimum (max (or minimum 0) (or (:minimum known) 0)
@@ -1513,17 +1734,22 @@
                                                            (:minimum library-restore 0)
                                                            (if transfer (:minimum demand 0) 0)
                                                            (or (:saved-revn answer) (:revn answer) 0) latest)
-                                             :repairs (cond-> (into (or (:repairs known) #{}) (concat repairs (:repairs rebase)))
+                                             :repairs (cond-> (into (or (:repairs known) #{})
+                                                                    (concat repairs (:repairs rebase)
+                                                                            (when transfer (:repairs demand))))
                                                         repair (conj repair))
                                              :compensation-skipped (or (:compensation-skipped known)
                                                                        (not= pstate trimmed)))
+                                proof (assoc :history-proof proof)
+                                (some? rejected-vern) (assoc :rejected-vern rejected-vern)
                                 rollback-targets (update :rollback-targets #(merge-with into % rollback-targets))
-                                (or library-change (:library-change rebase)) (assoc :library-change true)
-                                (or check-restore transfer entry-id
+                                (or library-change (:library-change rebase) (and transfer (:library-change demand)))
+                                (assoc :library-change true)
+                                :always (merge-recovery-notice rebase)
+                                :always (merge-recovery-notice (if entry-id save-notice options))
+                                (or transfer entry-id
                                     (and (catch-up-enabled?) (= file-id (:current-file-id state))))
                                 (assoc :check-restore true)
-                                restore-minimum (update :restore-minimum #(merge-with max % restore-minimum))
-                                restore (assoc :restore (merge (:restore known) restore))
                                 restore-retried (assoc :restore-retried true)
                                 start? (assoc :token (uuid/next)
                                               :load-id (:workspace-load-id state)
@@ -1564,7 +1790,7 @@
                                        (fpmap/resolve-file file))))))
                  (rx/map (fn [file]
                            (cond-> file
-                             (catch-up-enabled?) (vary-meta assoc ::fresh-file-read true))))
+                             file (vary-meta assoc ::fresh-file-read true))))
                  (rx/if-empty nil)
                  (rx/take 1)
                  (rx/map #(reconciliation-result file-id request %))
@@ -1577,7 +1803,8 @@
 
                         (library-reconciliation? request)
                         (rx/of (reconciliation-result file-id
-                                                      (assoc request :terminal-library-error (some? (:type data)))
+                                                      (cond-> request
+                                                        (some? (:type data)) (assoc :library-terminal (:type data)))
                                                       nil))
 
                         (contains? #{:not-found :internal} (:type data))
@@ -1590,7 +1817,7 @@
                                            stream))))
           (cond
             @detached
-            (settle-detached-library state file-id (:entry-id @detached))
+            (settle-detached-library state file-id @detached)
 
             (and entry-id (or (nil? load-id) (= load-id (:workspace-load-id state)))
                  (not (library-save-reconciliation? (get-reconciliation state file-id)))
@@ -1599,14 +1826,22 @@
 
             :else (rx/empty)))))))
 
+(defn reconcile-invalidated-file
+  "Read the full file or linked library. An invalidation is not a delta."
+  [{:keys [file-id revn vern library-change]} load-id]
+  (reconcile-file file-id {:load-id load-id :minimum revn :invalidated {:vern vern}
+                           :library-change library-change :check-restore (not library-change)}))
+
 (defn reconcile-restored-file
   "Joins an in-flight recovery read when a restore notice arrives."
-  [{:keys [file-id] :as details}]
-  (reconcile-file file-id {:check-restore true :restore details :retry true}))
+  ([details] (reconcile-restored-file details nil))
+  ([{:keys [file-id vern revn] :as details} load-id]
+   (reconcile-file file-id (cond-> {:check-restore true :restore details :retry true :load-id load-id}
+                             revn (assoc :restore-minimum {vern revn})))))
 
 (defn reconcile-restored-library
   "Refresh a linked library after a restore without crossing the POST's base."
-  [{:keys [file-id revn vern]}]
+  [{:keys [file-id revn vern] :as message}]
   (ptk/reify ::reconcile-restored-library
     ptk/UpdateEvent
     (update [_ state]
@@ -1618,6 +1853,7 @@
             observed    (:minimum (get-library-observation state file-id) 0)
             floor       (max revn observed)]
         (if (and (some? consumer-id) (some? load-id)
+                 (or (not (contains? message :load-id)) (= load-id (:load-id message)))
                  (not= file-id consumer-id)
                  (= consumer-id (:library-of file))
                  (> revn (:revn prior -1))
@@ -1635,33 +1871,60 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [demand (get-library-restore state file-id)]
-        (when (and (= revn (:revn demand)) (= vern (:vern demand))
+        (when (and (or (not (contains? message :load-id)) (= (:load-id message) (:load-id demand)))
+                   (= revn (:revn demand)) (= vern (:vern demand))
                    (:data (get-live-file state file-id)))
           (if-let [entry (waiting-save state file-id)]
             (rx/of (settle-opt-in (:id entry)))
             (rx/of (reconcile-file file-id (assoc (select-keys demand [:load-id :library-link-id])
                                                   :retry true)))))))))
 
+(defn restore-pending-changes
+  "Apply the edits still waiting to be saved. Keep the server data if they
+  cannot be replayed, and leave the pending edits in the queue either way."
+  [state file]
+  (try
+    ;; Finish each commit's component effects before the next one can
+    ;; remove or move the affected shapes.
+    (reduce apply-pending-step file (pending-file-steps state file))
+    (catch :default cause
+      (log/wrn :hint "unable to restore pending changes"
+               :file-id (dm/str (:id file))
+               :cause cause)
+      file)))
+
 (defn linked-library-loaded
   "Install a library loaded for this opening, or settle its restore demand."
-  [scope {:keys [id revn] :as file}]
-  (let [current? #(library-link-current? % id scope)]
-    (ptk/reify ::linked-library-loaded
-      ptk/UpdateEvent
-      (update [_ state]
-        (let [previous (get-live-file state id)]
-          (if (and (current? state)
-                   (nil? (get-library-restore state id))
-                   (or (nil? (:data previous)) (> (or revn 0) (:revn previous 0))))
-            (-> state
-                (assoc-in [:files id]
-                          (merge file (get-linked-library-metadata state file)))
-                (file-base-loaded file))
-            state)))
-      ptk/WatchEvent
-      (watch [_ state _]
-        (when (and (current? state) (get-library-restore state id))
-          (rx/of (reconcile-file id (assoc scope :retry true :initial-file file))))))))
+  ([scope file] (linked-library-loaded scope file nil))
+  ([scope {:keys [id revn] :as file} {:keys [reopening]}]
+   (let [current?             #(library-link-current? % id scope)
+         compensation-skipped (volatile! false)]
+     (ptk/reify ::linked-library-loaded
+       ptk/UpdateEvent
+       (update [_ state]
+         (let [previous (get-live-file state id)]
+           (if (and (current? state)
+                    (nil? (get-library-restore state id))
+                    (or (nil? (:data previous)) (> (or revn 0) (:revn previous 0))))
+             ;; Reopening can recover pending edits. An explicit link is
+             ;; a new lifecycle, so do not replay edits from its old link.
+             (let [[state skipped?] (if reopening (prepare-file-load state file) [state false])
+                   restored         (if reopening (restore-pending-changes state file) file)]
+               (vreset! compensation-skipped skipped?)
+               (-> state
+                   (assoc-in [:files id]
+                             (merge restored (get-linked-library-metadata state file)))
+                   (file-base-loaded file)))
+             state)))
+       ptk/WatchEvent
+       (watch [_ state _]
+         (when (current? state)
+           (cond
+             (get-library-restore state id)
+             (rx/of (reconcile-file id (assoc scope :retry true :initial-file file)))
+
+             @compensation-skipped
+             (rx/of (notify-kept-compensations)))))))))
 
 (defn- catch-up-current?
   [state {:keys [file-id load-id vern base-id] :as request}]
@@ -1674,6 +1937,12 @@
          (not (previewing-file? state file-id))
          (not (get-reconciliation state file-id)))))
 
+(defn- confirmed-effect?
+  [order {:keys [answer effective]}]
+  (if (contains? answer :effective-row)
+    (and effective (porder/effective-current? order effective))
+    (true? (:edit-matches-request answer))))
+
 (defn- get-waiting-range
   [state file-id entry-id]
   (when-let [entry (waiting-save state file-id)]
@@ -1681,7 +1950,7 @@
           order (get-file-order state file-id)]
       (when (and (catch-up-enabled?)
                  (= :catch-up (get-in answer [:recovery :mode]))
-                 (true? (:edit-matches-request answer))
+                 (confirmed-effect? order save)
                  (save-attempt-current? state entry-id request-id)
                  (save-base-current? state save order)
                  (not (::uncertain entry)))
@@ -1689,9 +1958,23 @@
           (when (= :wait (porder/save-decision order revisions))
             (assoc revisions :request-id request-id)))))))
 
+(defn- catch-up-effects
+  [scope rows]
+  (let [repairs (into #{} (keep #(when (:repaired %) [(:revn %) (:id %)])) rows)
+        changes (into [] (comp (filter :library-change) (mapcat :changes)) rows)]
+    (rx/concat
+     (if (seq rows) (rx/of (dwe/clear-removed-edition)) (rx/empty))
+     (if (seq repairs) (rx/of (notify-file-repairs scope repairs false)) (rx/empty))
+     (if (seq changes)
+       (rx/of (ptk/event ::dwl/recovered-changes
+                         (assoc scope :changes changes :repaired (boolean (seq repairs)))))
+       (rx/empty)))))
+
 (defn- apply-catch-up-result
   [{:keys [file-id load-id vern since until own entry-id required request-id] :as request} response]
-  (let [result (volatile! nil)]
+  (let [result (volatile! nil)
+        installed (volatile! nil)
+        before    (volatile! nil)]
     (dch/rebase-commits
      file-id
      {:prepare
@@ -1709,7 +1992,7 @@
                                  (= request-id (:request-id save))
                                  (save-attempt-current? state entry-id request-id)
                                  (save-base-current? state save order)
-                                 (true? (get-in save [:answer :edit-matches-request]))
+                                 (confirmed-effect? order save)
                                  (<= (:revn own) (:head response))
                                  (= own (:confirmed-row response))
                                  (not= :reconcile (porder/save-decision order {:target until :required required}))
@@ -1717,34 +2000,67 @@
                                          (:rows response))))
                 history (get-in state [:persistence :remote-changes file-id])
                 steps   (mapv :changes rows)
-                changes (into [] cat steps)]
+                changes (into [] cat steps)
+                resolved (or (:effective save) (replay/needs-pending-proof? changes))
+                strategy (when resolved
+                           (replay/pending-strategy data pending changes history (:base-id order)))]
             (vreset! result :reload)
-            (when (and (some? rows) own-ok? (not (:force-reload demand))
-                       (or until (>= (:through response) (:minimum request 0)))
-                       ;; The pending head stays optimistic until the rebase
-                       ;; succeeds. Its local redo is not a remote row.
-                       (replay/safe-pending? data pending changes history (:base-id order)))
-              (vreset! result :install)
-              (let [pending (when-not (replay/separate-pages? pending changes) pending)]
-                {:undo pending :remote-steps steps :redo pending :separate-steps true
-                 :on-applied
-                 (fn [state]
-                   (let [order (assoc order :incremental-base true)
-                         state (assoc-in state [:persistence :file-order file-id] order)
-                         state (reduce (fn [state {:keys [id] :as row}]
-                                         (record-applied-message state
-                                                                 (assoc row :file-id file-id :vern vern
-                                                                        :revision-ids [id] :catch-up-verified true)))
-                                       state rows)
-                         demand (dissoc demand :token :entry-id :in-flight-reconnect)]
-                     (if entry-id
-                       (-> state
-                           (assoc-in [:persistence :catch-up]
-                                     (update demand :minimum max (:head response)))
-                           (assoc-in [:persistence :index entry-id ::verified-edit] own))
-                       (if (or (:reconnected demand) (> (:minimum demand) (:through response)))
-                         (assoc-in state [:persistence :catch-up] demand)
-                         (drop-catch-up state)))))})))))
+            (cond
+              (or (nil? rows) (not own-ok?) (:force-reload demand)
+                  (some (fn [{:keys [revn id]}]
+                          (not= id (get-in demand [:expected revn] id)))
+                        (:rows response))) nil
+
+              ;; The overlapping IDs match. Do not rebase or certify the
+              ;; later WebSocket rows the server did not return.
+              (> (:through order) (:through response))
+              (do
+                (when (and (not (:entry-id demand)) (not (:reconnected demand))
+                           (>= (:through order) (:minimum demand)))
+                  (vreset! result :covered))
+                nil)
+
+              ;; The pending head stays optimistic until the rebase
+              ;; succeeds. Its local redo is not a remote row.
+              (and (or until (>= (:through response) (:minimum request 0)))
+                   ;; get-catch-up-rows verified every overlapping ID. If
+                   ;; WebSocket installed the entire range, no new row
+                   ;; needs to commute with the optimistic edits.
+                   (or (empty? rows)
+                       (if resolved
+                         strategy
+                         (replay/safe-pending? data pending changes history (:base-id order)))))
+              (do
+                (vreset! result :install)
+                (vreset! installed rows)
+                (vreset! before (:tokens-lib data))
+                (let [pending (when-not (or (empty? rows)
+                                            (if resolved
+                                              (= :independent strategy)
+                                              (replay/separate-pages? pending changes)))
+                                pending)]
+                  {:undo pending :remote-steps steps :redo pending :separate-steps true
+                   :on-applied
+                   (fn [state]
+                     (let [order (assoc order :incremental-base true)
+                           state (assoc-in state [:persistence :file-order file-id] order)
+                           state (reduce (fn [state {:keys [id] :as row}]
+                                           (record-applied-message state
+                                                                   (assoc row :file-id file-id :vern vern
+                                                                          :revision-ids [id] :catch-up-verified true)))
+                                         state rows)
+                           demand (dissoc demand :token :entry-id :in-flight-reconnect)]
+                       (if entry-id
+                         (-> state
+                             (assoc-in [:persistence :catch-up]
+                                       (update demand :minimum max (:head response)))
+                             (assoc-in [:persistence :index entry-id ::verified-edit] own))
+                         (if (or (:reconnected demand) (> (:minimum demand) (:through response)))
+                           (assoc-in state [:persistence :catch-up] demand)
+                           (drop-catch-up state)))))}))))))
+      :on-skipped
+      (fn [state]
+        (cond-> state (= :covered @result) drop-catch-up))
       :after
       (fn [state outcome]
         (cond
@@ -1755,16 +2071,18 @@
                                    (assoc :minimum (:head response)))))
 
           (= :applied outcome)
-          (cond
-            entry-id (rx/of (settle-opt-in entry-id))
-            (get-catch-up state) (rx/of (request-catch-up file-id load-id {}))
-            :else (rx/empty))
+          (rx/concat
+           (catch-up-effects {:file-id file-id :load-id load-id :vern vern :before @before} @installed)
+           (cond
+             entry-id (rx/of (settle-opt-in entry-id))
+             (get-catch-up state) (rx/of (request-catch-up file-id load-id {}))
+             :else (rx/empty)))
 
           :else (rx/empty)))})))
 
 (defn request-catch-up
   "Collects recovery demands for the current opening and owns one read at a time."
-  [file-id load-id {:keys [minimum reconnected force-reload entry-id]}]
+  [file-id load-id {:keys [minimum reconnected force-reload entry-id repairs library-change expected-id]}]
   (let [action (volatile! nil)]
     (ptk/reify ::request-catch-up
       ptk/UpdateEvent
@@ -1779,7 +2097,12 @@
                 demand  (cond-> (assoc prior :file-id file-id :load-id load-id
                                        :minimum (max (or minimum 0) (:minimum prior 0)))
                           reconnected (assoc :reconnected true)
-                          force-reload (assoc :force-reload true)
+                          (seq repairs) (update :repairs (fnil into #{}) repairs)
+                          library-change (assoc :library-change true)
+                          expected-id (assoc-in [:expected minimum] expected-id)
+                          (or force-reload
+                              (and expected-id (not= expected-id (get-in prior [:expected minimum] expected-id))))
+                          (assoc :force-reload true)
                           entry-id (assoc :entry-id entry-id))
                 head    (get-in state [:persistence :index (peek (get-in state [:persistence :queue]))])
                 own-save (= file-id (:file-id head))
@@ -1872,14 +2195,22 @@
           (get-rebase-recovery state file-id)
           (get-library-restore state file-id)
           (previewing-file? state file-id)
-          (:media-relinked answer)
-          (false? (:edit-matches-request answer))
+          ;; Predecessor IDs can protect History without making the
+          ;; confirmed edit reproducible from the editor's own redo.
+          (and (not (:effective save))
+               (= :reload (get-in answer [:recovery :mode]))
+               (ct/inst? (:received-at answer)))
+          (and (or (contains? answer :effective-row)
+                   (:media-relinked answer)
+                   (false? (:edit-matches-request answer)))
+               (not (confirmed-effect? order save)))
           (::uncertain entry)
           (nil? revisions))
     :reconcile
     (let [action (porder/save-decision order revisions)]
       (if (and (= :wait action)
-               (or (:rejected answer) (= :reload (get-in answer [:recovery :mode]))))
+               (or (and (:rejected answer) (not (:effective save)))
+                   (= :reload (get-in answer [:recovery :mode]))))
         :reconcile
         action))))
 
@@ -1889,6 +2220,20 @@
       (:compensation commit)
       (empty? (:undo-changes commit))))
 
+(defn- effective-installation
+  "The live head has already lost any rejected suffix. Recover the base
+  from the complete pending chain and replay only edits after this POST."
+  [state {:keys [file-id file-vern commits]} order effective]
+  (let [pstate  (:persistence state)
+        pending (pcm/pending-commits pstate file-id file-vern)
+        history (get-in pstate [:remote-changes file-id])
+        data    (:data (get-live-file state file-id))]
+    (when (and (seq commits)
+               (= commits (take (count commits) pending))
+               (replay/safe-optimistic-undo? data pending history (:base-id order)))
+      {:undo pending :remote (:changes effective) :effective true
+       :redo (subvec pending (count commits))})))
+
 (defn- settle-opt-in
   ([entry-id] (settle-opt-in entry-id :observe))
   ([entry-id phase]
@@ -1896,7 +2241,7 @@
      ptk/WatchEvent
      (watch [_ state stream]
        (let [{:keys [file-id file-vern] :as entry} (get-in state [:persistence :index entry-id])
-             {:keys [answer request-id sent-revn load-id] :as save} (::save-result entry)
+             {:keys [answer request-id sent-revn load-id effective] :as save} (::save-result entry)
              {:keys [revn saved-revn repair]} answer
              repairs    (when-let [row (get-save-repair answer)] #{row})
              minimum    (or saved-revn revn)
@@ -1933,33 +2278,39 @@
                             action (save-decision state live save revisions order)]
                         (vreset! decision action)
                         (when (= :apply action)
-                          (let [pending (when repair
+                          (let [pending (when (and repair (not effective))
                                           ;; A before-edit repair needs the accepted head too.
                                           ;; Read it from the live queue after rejection rollback.
                                           (let [source (if (= :before-edit (:position repair))
                                                          state
                                                          (mark-confirmed state entry-id))]
                                             (pcm/pending-commits (:persistence source) file-id file-vern)))
+                                plan    (if effective
+                                          (effective-installation state live order effective)
+                                          (when-not (some unsafe-repair-undo? pending)
+                                            {:undo pending :remote (:changes repair) :redo pending}))
                                 message (cond-> {:revn saved-revn
                                                  :revision-ids (:revision-ids revisions)
-                                                 :catch-up-verified (= (::verified-edit live) (:own revisions))}
+                                                 :catch-up-verified (or (some? effective)
+                                                                        (= (::verified-edit live) (:own revisions)))}
                                           (:repair-base-revn revisions)
                                           (assoc :repair-base-revn (:repair-base-revn revisions)))]
-                            (if (some unsafe-repair-undo? pending)
+                            (if-not plan
                               (do (vreset! decision :reconcile) nil)
-                              {:undo pending :remote (:changes repair) :redo pending
-                               :separate-steps true
-                               :on-applied
-                               (fn [state]
-                                 (let [applied (porder/applied order message)]
-                                   (cond-> (-> state
-                                               (mark-confirmed entry-id)
-                                               (assoc-in [:persistence :file-order file-id] applied)
-                                               (dsh/update-file file-id #(assoc % :revn saved-revn))
-                                               (settle-save-catch-up file-id load-id entry-id (:through applied)))
-                                     repair (update :persistence remember-remote-changes
-                                                    file-id saved-revn (:changes repair))
-                                     repair (update :persistence pcm/mark-undo-uncertain file-id file-vern))))})))))))
+                              (assoc plan
+                                     :separate-steps true
+                                     :on-applied
+                                     (fn [state]
+                                       (let [applied (porder/applied order message)]
+                                         (cond-> (-> state
+                                                     (mark-confirmed entry-id)
+                                                     (assoc-in [:persistence :file-order file-id] applied)
+                                                     (dsh/update-file file-id #(assoc % :revn saved-revn))
+                                                     (settle-save-catch-up file-id load-id entry-id (:through applied)))
+                                           (and repair (not effective))
+                                           (update :persistence remember-remote-changes file-id saved-revn (:changes repair))
+                                           (or effective repair)
+                                           (update :persistence pcm/mark-undo-uncertain file-id file-vern))))))))))))
                 :after
                 (fn [state outcome]
                   (cond
@@ -2028,6 +2379,22 @@
           (rx/of (commit-persisted entry))
           (rx/empty))))))
 
+(defn- remove-save-head
+  [pstate commit-id saved]
+  (let [{:keys [file-id] :as entry} (get-in pstate [:index commit-id])]
+    (when-not (= commit-id (peek (:queue pstate)))
+      (throw (ex-info "Only the head can finish a save" {})))
+    (-> pstate
+        (update :queue pop)
+        (update :index dissoc commit-id)
+        (pcm/keep-saved-commits (when saved entry))
+        (pcm/prune-remote-changes file-id)
+        (d/update-when :rebase-recoveries dissoc file-id)
+        (assoc :last-progress-at (inst-ms (ct/now)))
+        (cond-> (= :retrying (:status pstate)) (assoc :status :saving))
+        (dissoc :stall-reported :failing-since :recovering :slow-failures
+                :attempts :retry-token :retry-for :retry-after-read))))
+
 (defn- discard-commit
   ([commit-id] (discard-commit commit-id nil))
   ([commit-id ready?]
@@ -2040,25 +2407,10 @@
                                      (= :error (get-in state [:persistence :status]))
                                      (= commit-id (get-in state [:persistence :error :commit-id])))]
              (vreset! discarded (if release-error? :released-error :discarded))
-             (update state :persistence (fn [pstate]
-                                          (-> pstate
-                                              (update :queue (fn [queue]
-                                                               (if (= commit-id (peek queue))
-                                                                 (pop queue)
-                                                                 (throw (ex-info "invalid state" {})))))
-                                              (update :index dissoc commit-id)
-                                              (pcm/keep-saved-commits (get-in pstate [:index commit-id]))
-                                              (pcm/prune-remote-changes (get-in pstate [:index commit-id :file-id]))
-                                              (d/update-when :rebase-recoveries dissoc (get-in pstate [:index commit-id :file-id]))
-                                              (assoc :last-progress-at (inst-ms (ct/now)))
-                                              (cond-> (or release-error? (= :retrying (:status pstate)))
-                                                (assoc :status :saving)
-
-                                                release-error?
-                                                (dissoc :error))
-                                              (dissoc :stall-reported :failing-since :recovering
-                                                      :slow-failures :attempts :retry-token
-                                                      :retry-for :retry-after-read)))))
+             (update state :persistence
+                     #(cond-> (remove-save-head % commit-id true)
+                        release-error? (assoc :status :saving)
+                        release-error? (dissoc :error))))
            state))
 
        ptk/WatchEvent
@@ -2067,12 +2419,6 @@
            (if (= :released-error @discarded)
              (rx/of (ntf/hide :tag errors/persistence-failed-tag) (resume-persistence))
              (rx/of (run-persistence-task)))))))))
-
-(defn- without-commits
-  "`buffer` without `commits`."
-  [buffer commits]
-  (let [ids (into #{} (map :id) commits)]
-    (into [] (remove #(contains? ids (:id %))) buffer)))
 
 (defn- persistable-commit?
   [commit]
@@ -2086,30 +2432,37 @@
     ptk/UpdateEvent
     (update [_ state]
       (if (persistable-commit? commit)
-        (let [number (get-in state [:persistence :remote-seq] 0)]
+        (let [number  (get-in state [:persistence :remote-seq] 0)
+              library (get-save-library state (:file-id commit))]
           (update-in state [:persistence :buffer] (fnil conj [])
-                     (cond-> (assoc commit :remote-seq number)
+                     (cond-> (assoc commit :remote-seq number :library-origin library)
                        (contains? (:tags commit) ::compensation)
                        (assoc :compensation true))))
         state))))
 
-(defn- append-commit
-  "Event used internally to append the current change to the
-  persistence queue."
-  [{:keys [id] :as commit}]
+(defn- append-commits
+  "Adds entries from the live state in one update, consuming only the
+  buffered edits that made it into those entries."
+  [get-entries]
   (let [run-id (uuid/next)]
     (ptk/reify ::append-commit
       ptk/UpdateEvent
       (update [_ state]
-        (log/trc :hint "append-commit" :method "update" :commit-id (dm/str id))
-        (update state :persistence
-                (fn [pstate]
-                  (-> pstate
-                      (cond-> (not= :error (:status pstate))
-                        (update :run-id d/nilv run-id))
-                      (update :buffer without-commits (:commits commit))
-                      (update :queue queue-conj id)
-                      (update :index assoc id commit)))))
+        (if-let [entries (seq (get-entries state))]
+          (let [ids (into #{} (comp (mapcat :commits) (map :id)) entries)]
+            (update state :persistence
+                    (fn [pstate]
+                      (reduce (fn [pstate {:keys [id] :as entry}]
+                                (log/trc :hint "append-commit" :method "update" :commit-id (dm/str id))
+                                (-> pstate
+                                    (update :queue queue-conj id)
+                                    (update :index assoc id entry)))
+                              (-> pstate
+                                  (cond-> (not= :error (:status pstate))
+                                    (update :run-id d/nilv run-id))
+                                  (update :buffer #(into [] (remove (comp ids :id)) %)))
+                              entries))))
+          state))
 
       ptk/WatchEvent
       (watch [_ state _]
@@ -2121,6 +2474,14 @@
                      (= run-id (:run-id pstate)))
             (rx/of (update-status :saving)
                    (run-persistence-task))))))))
+
+(defn- append-commit
+  "Adds a direct entry that did not come from the buffer."
+  [{:keys [file-id] :as entry}]
+  (append-commits
+   (fn [state]
+     (let [library (get-save-library state file-id)]
+       [(cond-> entry library (assoc :library-origin library))]))))
 
 (defn- drop-file-commits
   "Removes every queued commit belonging to `file-id`, together with its
@@ -2341,6 +2702,9 @@
   "Tag of the notice that changes to a file not open were rejected."
   :persistence-rejected-other-file)
 
+(def ^:private library-save-rejected-tag
+  :persistence-library-save-rejected)
+
 (def file-repaired-tag
   "Tag of the notice that the backend repaired the open file."
   :file-repaired)
@@ -2353,7 +2717,7 @@
   "True when `notification` is a visible notice of rejected changes or a repair."
   [{:keys [status tag]}]
   (and (= :visible status)
-       (contains? #{rejected-tag other-file-rejected-tag kept-rejected-tag
+       (contains? #{rejected-tag other-file-rejected-tag library-save-rejected-tag kept-rejected-tag
                     file-repaired-tag repaired-rejected-tag}
                   tag)))
 
@@ -2361,15 +2725,29 @@
   "How long the rejected changes notice stays; the report is sent anyway."
   10000)
 
+(defn- notify-library-save-rejected
+  [{:keys [name file-id load-id library-consumer restored uncertain]}]
+  (ptk/reify ::notify-library-save-rejected
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (and (= load-id (:workspace-load-id state))
+                 (= library-consumer (:current-file-id state)))
+        (let [file-name (or name (str file-id))
+              content   (cond
+                          restored (tr "errors.save-library-restored-in-file" file-name)
+                          uncertain (tr "errors.save-library-unavailable-after-uncertain-attempt" file-name)
+                          :else (tr "errors.save-library-unavailable-in-file" file-name))]
+          (rx/of (ntf/show {:type :toast :level :error :tag library-save-rejected-tag
+                            :content content :timeout rejected-timeout-ms})))))))
+
 (defn notify-repaired
-  "Tells the user the backend repaired the open file. The store holds one
-  toast, so a notice of rejected changes to that file still on screen is
-  folded into it, keeping its report link."
+  "Folds a visible rejection of the open file into its repair notice."
   []
   (ptk/reify ::notify-repaired
     ptk/WatchEvent
     (watch [_ state _]
-      (let [{:keys [tag links]} (:notification state)]
+      (let [{:keys [tag links]} (some #(when (contains? #{rejected-tag repaired-rejected-tag kept-rejected-tag} (:tag %)) %)
+                                      (rseq (ntf/get-notifications state)))]
         (rx/of
          (ntf/show
           (if (contains? #{rejected-tag repaired-rejected-tag kept-rejected-tag} tag)
@@ -2380,6 +2758,7 @@
                      :type :toast
                      :level :warning
                      :timeout nil
+                     :group current-save-notice-group
                      :tag (if (= kept-rejected-tag tag) tag repaired-rejected-tag)}
               (seq links)
               (assoc :links links))
@@ -2387,6 +2766,7 @@
              :type :toast
              :level :info
              :timeout nil
+             :group current-save-notice-group
              :tag file-repaired-tag})))))))
 
 (defn- notify-file-repairs
@@ -2426,8 +2806,8 @@
   [state file-id {:keys [preexisting-damage]} {:keys [kept-saved]}]
   (let [file-name (dm/get-in state [:files file-id :name])
         current?  (= file-id (:current-file-id state))
-        repaired? (contains? #{file-repaired-tag repaired-rejected-tag}
-                             (dm/get-in state [:notification :tag]))]
+        repaired? (some #(contains? #{file-repaired-tag repaired-rejected-tag} (:tag %))
+                        (ntf/get-notifications state))]
     (cond
       (seq kept-saved)
       {:hint    (if (and current? repaired?)
@@ -2578,7 +2958,7 @@
   "Events that revert the local data as `plan` says: pending commits are
   undone, saved ones undone by a new commit, and their groups leave the
   undo history."
-  [origin state stream {:keys [files compensate groups undo-index reconcile]}
+  [origin state stream {:keys [files compensate groups undo-index undo-boundary reconcile]}
    {:keys [entry-id saved-file-id minimum]}]
   (let [{:keys [file-id commit-ids] :as fault} (::rollback-failure state)
         fail?   (and fault
@@ -2600,7 +2980,7 @@
      (rx/from rebases)
      (rx/from (map (fn [[fid commits]] (compensate-commits origin state fid commits))
                    (group-by :file-id compensate)))
-     (rx/of (dwu/forget-undo-groups groups undo-index))
+     (rx/of (dwu/forget-undo-groups groups (if (map? undo-index) undo-index (or undo-boundary undo-index))))
      (if (get-preview-file-id state)
        (rx/empty)
        (rx/of (prune-removed-shapes (get (dsh/lookup-page-objects state)
@@ -2622,7 +3002,11 @@
         revisions (if (:saved-revn answer)
                     (porder/save-revisions sent-revn answer)
                     (porder/rejected-base sent-revn answer))]
-    (and (= :apply (save-decision state entry save revisions order))
+    (and (or (= :apply (save-decision state entry save revisions order))
+             (and (:effective save)
+                  (= :wait (save-decision state entry save revisions order))
+                  (= :catch-up (get-in answer [:recovery :mode]))
+                  (effective-installation state entry order (:effective save))))
          (or (not (:repair answer))
              (not-any? unsafe-repair-undo? (pcm/pending-commits (:persistence state) file-id file-vern))))))
 
@@ -2649,7 +3033,8 @@
                            (:repair answer)
                            (assoc :repair-vern file-vern))
                 plan'    (pcm/rollback-plan (:persistence state) entry
-                                            (assoc rejected :preview-file-id (get-preview-file-id state)))]
+                                            (assoc rejected :files (:files state)
+                                                   :preview-file-id (get-preview-file-id state)))]
             (vreset! plan plan')
             (-> state
                 (update :persistence pcm/without-rolled-back entry plan')
@@ -2684,6 +3069,8 @@
                           :level :warning
                           :timeout timeout
                           :tag tag
+                          :group (when (= file-id (:current-file-id state))
+                                   current-save-notice-group)
                           :report-link? true
                           :hint hint)))))))
 
@@ -2749,11 +3136,62 @@
     (persistence-transient-failure commit-id cause elapsed-ms)
     (persistence-failed commit-id cause)))
 
+(defn- reject-library-save
+  "Releases a rejected POST without using the acknowledgement or rollback paths."
+  [commit-id {:keys [file-id request-id library vern]} {:keys [code context]}]
+  (let [rejected (volatile! nil)]
+    (ptk/reify ::reject-library-save
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (save-attempt-current? state commit-id request-id)
+          (let [restored (= :vern-conflict code)
+                entry    (get-save-head state file-id)
+                recovery (get-rebase-recovery state file-id)
+                restore  (get-library-restore state file-id)
+                revn     (:stored-revn context)]
+            (vreset! rejected
+                     (assoc library :file-id file-id :restored restored :uncertain (::uncertain entry)
+                            :minimum (max (if (and (int? revn) (not (neg? revn))) revn 0)
+                                          (:minimum recovery 0)
+                                          (:minimum restore 0))))
+            (update state :persistence remove-save-head commit-id false))
+          state))
+
+      ptk/WatchEvent
+      (watch [_ state _]
+        (if-let [{:keys [restored minimum] :as failure} @rejected]
+          (rx/concat
+           (let [restore (get-library-restore state file-id)]
+             (cond
+               (and restored (library-link-current? state file-id failure))
+               (rx/of (reconcile-file file-id (assoc (get-library-scope failure)
+                                                     :minimum minimum :rejected-vern vern
+                                                     :retry true :library-change true)))
+
+               restore
+               (rx/of (reconcile-file file-id (assoc (select-keys restore [:load-id :library-link-id])
+                                                     :retry true)))
+
+               :else (rx/empty)))
+           (rx/of (run-persistence-task)
+                  (notify-library-save-rejected failure)))
+          (rx/empty))))))
+
+(defn- library-save-rejected?
+  [state {:keys [file-id] :as commit} {:keys [library vern]} {:keys [type code]}]
+  (and library (not= file-id (:current-file-id state))
+       (or (and (= :validation type) (= :vern-conflict code))
+           (and (= :not-found type)
+                (= (:load-id library) (:workspace-load-id state))
+                (= (:library-consumer library) (:current-file-id state))
+                (or (= (:library-read-not-found commit) (assoc (get-library-scope library) :vern vern))
+                    (not (library-link-current? state file-id library)))))))
+
 (defn- save-attempt-failed
   "Routes a failed attempt to send `commit-id`, which took `elapsed-ms`. A
   commit made on a version a restore replaced is dropped instead: the
   reloaded file does not hold it and no resend can save it."
-  [commit-id request-id cause elapsed-ms]
+  [commit-id {:keys [request-id] :as attempt} cause elapsed-ms]
   (ptk/reify ::save-attempt-failed
     ptk/UpdateEvent
     (update [_ state]
@@ -2788,6 +3226,9 @@
         (let [{:keys [file-id] :as commit} (dm/get-in state [:persistence :index commit-id])
               demand (get-library-restore state file-id)]
           (cond
+            (library-save-rejected? state commit attempt (ex-data cause))
+            (rx/of (reject-library-save commit-id attempt (ex-data cause)))
+
             (stale-commit? state commit)
             (rx/of (commit-persisted commit))
 
@@ -2812,6 +3253,10 @@
                          (:revn (get-live-file state file-id) 0))
         order       (get-file-order state file-id)
         base-proven (porder/proven-base? order sent-revn)
+        attempt     {:request-id request-id :file-id file-id :vern file-vern
+                     ;; The live link may permit a read in this opening, but
+                     ;; the edit's origin and terminal read evidence stay put.
+                     :library (or (::request-library-scope commit) (:library-origin commit))}
         params      {:id file-id
                      :revn sent-revn
                      :vern file-vern
@@ -2836,6 +3281,7 @@
            (rx/mapcat (fn [answer]
                         (if (porder/valid-save-response? params answer)
                           (let [result {:answer answer
+                                        :effective (porder/get-effective-row answer)
                                         :request-id request-id
                                         :sent-revn sent-revn
                                         :vern file-vern
@@ -2852,7 +3298,7 @@
                                               :code :invalid-save-response
                                               :file-id file-id})))))
            (rx/catch (fn [cause]
-                       (rx/of (save-attempt-failed id request-id cause (- (inst-ms (ct/now)) sent-at)))))))))
+                       (rx/of (save-attempt-failed id attempt cause (- (inst-ms (ct/now)) sent-at)))))))))
 
 (defn- persist-commit
   "Sends the queued commit, stamping the attempt first. A commit whose
@@ -2861,10 +3307,21 @@
   the server does not use them to deduplicate requests.
   Carries an optional `:token`: retry timers pass the episode token, and a
   stale token (superseded episode) stays silent instead of sending or
-  failing."
-  [commit-id & {:keys [token]}]
-  (let [request-id (uuid/next)
-        sent-file  (volatile! nil)]
+  failing. A read continuation must still own the head and opening."
+  [commit-id & {:keys [token after-read]}]
+  (let [request-id   (uuid/next)
+        sent-file    (volatile! nil)
+        may-attempt? (fn [{:keys [persistence workspace-load-id]}]
+                       (let [{:keys [queue status suspended retry-token retry-for retry-after-read]} persistence]
+                         (and (or (nil? token) (= token retry-token))
+                              (or (nil? after-read)
+                                  (and (= (:load-id after-read) workspace-load-id)
+                                       (= commit-id (peek queue))
+                                       (not suspended)
+                                       (or (= :saving status)
+                                           (and (= :retrying status) token
+                                                (= commit-id retry-for)
+                                                (= token retry-after-read))))))))]
     (ptk/reify ::persist-commit
       IDeref
       (-deref [_] @sent-file)
@@ -2872,22 +3329,21 @@
       ptk/UpdateEvent
       (update [_ state]
         (let [{:keys [retry-for retry-token]} (:persistence state)]
-          (if (or (nil? token) (= token retry-token))
+          (if (may-attempt? state)
             (case (attempt-state state commit-id)
               ;; Stamp the attempt before any I/O, so a request in flight is
               ;; never sent twice in parallel.
-              :ready (let [file-id (get-in state [:persistence :index commit-id :file-id])
-                           file    (get-live-file state file-id)
-                           scope   (when-let [consumer (:library-of file)]
-                                     {:library-consumer consumer
-                                      :load-id (:workspace-load-id state)
-                                      :library-link-id (:library-link-id file)})]
+              :ready (let [path    [:persistence :index commit-id]
+                           file-id (get-in state (conj path :file-id))
+                           library (get-save-library state file-id)]
                        (vreset! sent-file file-id)
                        (cond-> (-> state
-                                   (update-in [:persistence :index commit-id]
-                                              #(-> %
-                                                   (assoc ::request-id request-id ::request-library-scope scope)
-                                                   (dissoc ::failed-for-restore ::failed-for-other-link)))
+                                   (update-in path #(cond-> (-> %
+                                                                (assoc ::request-id request-id
+                                                                       ::request-library-scope library)
+                                                                (dissoc ::failed-for-restore ::failed-for-other-link))
+                                                      (and library (not (contains? % :library-origin)))
+                                                      (assoc :library-origin library)))
                                    (update :persistence dissoc :retry-after-read))
                          (and (= file-id (:file-id (get-catch-up state))) (:token (get-catch-up state)))
                          (update-in [:persistence :catch-up]
@@ -2909,9 +3365,8 @@
                                                                  :commit-id commit-id
                                                                  :file-id (:file-id commit)
                                                                  :unsaved-commits (count-unsaved-commits state)}))))]
-          (if (and (some? token)
-                   (not= token (dm/get-in state [:persistence :retry-token])))
-            ;; Stale retry timer: its episode was superseded. Stay silent.
+          (if (and (nil? @sent-file) (not (may-attempt? state)))
+            ;; A superseded retry or a read from another opening stays silent.
             (rx/empty)
             (case (attempt-state state commit-id)
               :halted            (rx/empty)
@@ -2922,7 +3377,9 @@
               ;; Made on a version a restore replaced, or already emptied by it
               :stale             (rx/of (commit-persisted commit))
               :permission-denied (fail :save-permission-denied "Edit permission was lost before changes could be saved")
-              :ready             (send-queued-commit request-id state commit))))))))
+              :ready             (if @sent-file
+                                   (send-queued-commit request-id state commit)
+                                   (rx/empty)))))))))
 
 
 (defn- run-persistence-task
@@ -3036,7 +3493,7 @@
               commit-id (get-in pstate [:error :commit-id])
               file-id   (get-in pstate [:index commit-id :file-id])
               plan'     (when (and revert? file-id)
-                          (pcm/release-plan pstate file-id (get-preview-file-id state)))]
+                          (pcm/release-plan pstate file-id (get-preview-file-id state) (:files state)))]
           (vreset! plan plan')
           (assoc state :persistence
                  (-> (if plan'
@@ -3075,7 +3532,7 @@
                (pcm/without-other-versions id vern)
                (settle-empty-pending))))
 
-(defn pending-file-changes
+(defn pending-file-steps
   "Queued and buffered edits to restore into a freshly loaded file, oldest
   first. Only edits of the loaded version belong in its data. A
   permanently failed file is excluded because recovery releases its edits."
@@ -3093,11 +3550,15 @@
                       (remove #(or (:confirmed %) (::acknowledged %)))
                       (filter of-file?)
                       (mapcat :commits)
-                      (mapcat :redo-changes))
+                      (map :redo-changes))
                 queue)
           (into (comp (filter of-file?)
-                      (mapcat :redo-changes))
+                      (map :redo-changes))
                 buffer)))))
+
+(defn pending-file-changes
+  [state file]
+  (into [] cat (pending-file-steps state file)))
 
 (defn- initialize-persistence-state
   "Brings persistence to a coherent starting shape when the workspace
@@ -3203,20 +3664,26 @@
            :else
            (rx/empty)))))))
 
-(defn- merge-commit
-  "One queue entry per file and version: a save carries one version."
+(defn- merge-commits
+  "Batches by file and version, keeping consecutive edits with the same
+  rejection context together. Entries start in original buffer order."
   [buffer]
-  (->> (rx/from (group-by (juxt :file-id :file-vern) buffer))
-       (rx/map (fn [[_ commits]]
-                 (pcm/queue-entry
-                  (mapv (fn [commit]
-                          (-> commit
-                              (update :undo-changes mch/merge-reg-objects)
-                              (update :redo-changes mch/merge-reg-objects)))
-                        commits))))))
+  (let [positions (zipmap (map :id buffer) (range))
+        context   (juxt (comp get-library-scope :library-origin) :library-read-not-found)]
+    (->> (group-by (juxt :file-id :file-vern) buffer)
+         (vals)
+         (mapcat (partial partition-by context))
+         (sort-by (comp positions :id first))
+         (map (fn [commits]
+                (pcm/queue-entry
+                 (mapv (fn [commit]
+                         (-> commit
+                             (update :undo-changes mch/merge-reg-objects)
+                             (update :redo-changes mch/merge-reg-objects)))
+                       commits)))))))
 
 (defn- flush-buffer
-  "Queues the buffered commits, merged into one queue entry per file.
+  "Selects the edits to move from the buffer to the save queue.
 
   Skips while `:layout-worker` reflow is in flight so a component sync
   is not saved before other-page worker layout has committed geometry."
@@ -3224,15 +3691,16 @@
   (ptk/reify ::flush-buffer
     ptk/WatchEvent
     (watch [_ state _]
-      (cond
-        (wrf/layout-worker-pending?)
-        (rx/empty)
-
-        :else
-        (if-let [buffer (seq (dm/get-in state [:persistence :buffer]))]
-          (->> (merge-commit buffer)
-               (rx/map append-commit))
-          (rx/empty))))))
+      (if-let [buffer (and (not (wrf/layout-worker-pending?))
+                           (seq (dm/get-in state [:persistence :buffer])))]
+        (let [ids (into #{} (map :id) buffer)]
+          (rx/of (append-commits
+                  (fn [state]
+                    ;; A terminal read can change the selected edits'
+                    ;; context before this event reaches the queue.
+                    (merge-commits (filterv (comp ids :id)
+                                            (dm/get-in state [:persistence :buffer])))))))
+        (rx/empty)))))
 
 (defn- resume-on-online
   "Re-enters the runner for a retrying episode when the browser reports
@@ -3417,6 +3885,7 @@
                     (rx/filter #(or (ptk/type? ::buffer-commit %)
                                     (ptk/type? ::append-commit %)
                                     (ptk/type? ::discard-commit %)
+                                    (ptk/type? ::reject-library-save %)
                                     (ptk/type? ::rollback-rejected %)
                                     (ptk/type? ::release-failed-file %)
                                     (ptk/type? ::reconcile-file %)

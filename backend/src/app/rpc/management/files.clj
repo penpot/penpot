@@ -230,7 +230,7 @@
   ;; `realize?` loads the whole object tree eagerly: the projection
   ;; walks every shape, so lazy pointers (no `load-fn` bound here)
   ;; would fail on first touch. Same choice as the file exporter.
-  (let [file       (bfc/get-file cfg file-id :realize? true)
+  (let [file       (bfc/get-file cfg file-id :realize? true :read-only? true)
         shared     (:shared (db/exec-one! cfg [sql:has-share-link file-id]))
         team-id    (:team-id (db/exec-one! cfg [sql:get-team-id (:project-id file)]))]
     {:id (:id file)

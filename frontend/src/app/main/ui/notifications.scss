@@ -4,6 +4,57 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+@use "ds/_sizes.scss" as *;
+
+.notice-layout {
+  display: contents;
+}
+
+.toast-stack {
+  position: fixed;
+  z-index: var(--z-index-notifications);
+  inset-block-start: var(--sp-l);
+  inset-inline-end: var(--sp-l);
+  inline-size: min($sz-480, calc(100% - 2 * var(--sp-l)));
+  max-block-size: calc(100% - 2 * var(--sp-l));
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  overflow-y: auto;
+  pointer-events: none;
+}
+
+.notice-layout.with-sync-dialog {
+  position: fixed;
+  z-index: var(--z-index-notifications);
+  inset-block: 0 var(--sp-l);
+  inset-inline: var(--sp-l);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sp-s);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  pointer-events: none;
+}
+
+.with-sync-dialog > .toast-stack {
+  position: static;
+  flex: none;
+  inline-size: min($sz-480, 100%);
+  max-block-size: none;
+  overflow: visible;
+}
+
+.toast-stack > .stacked-toast {
+  position: relative;
+  inset: auto;
+  min-inline-size: 0;
+  max-inline-size: none;
+  flex: none;
+  pointer-events: auto;
+}
+
 // Stacks the message and its links as a single item of the notification
 // pill's flex row.
 .toast-body {

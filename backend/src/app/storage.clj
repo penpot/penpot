@@ -397,6 +397,17 @@
        (emit-op! storage "get-bytes" (-> object meta :bucket) object)
        result))))
 
+(defn get-object-bytes-bounded
+  "Read a live object within the byte budget. The backend verifies the actual
+  length against the registered size without downloading an unbounded body."
+  [storage {:keys [size] :as object} limit]
+  (assert (valid-storage? storage))
+  (when (and (readable? object nil) (<= 1 size limit) (< size Integer/MAX_VALUE))
+    (let [result (-> (impl/resolve-backend storage (:backend object))
+                     (impl/get-object-bytes-bounded object))]
+      (emit-op! storage "get-bytes" (-> object meta :bucket) object)
+      result)))
+
 (defn get-object-url
   ([storage object]
    (get-object-url storage object nil))

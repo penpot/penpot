@@ -187,8 +187,10 @@
     (update-file! (:id profile) file-id page-id
                   (add-text-shape-change page-id (uuid/random))
                   0)
+    (th/db-delete! :file-migration {:file-id file-id :name "0031-migrate-stroke-width-token-attr"})
     (let [out (th/management-command! {::th/type :get-file-for-analysis
                                        :file-id file-id})]
+      (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
       (t/is (nil? (:error out)))
       (let [result (:result out)]
         (t/is (= file-id (:id result)))

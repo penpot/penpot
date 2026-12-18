@@ -367,7 +367,9 @@
       (t/is (= #{:materialized :unchanged :skipped} (set (keys (:counts result)))))
       (t/is (not (contains? result :errors)))
       (t/is (= #{"other"} (set (.getArray ^java.sql.Array (:features (th/db-get :team {:id team-id}))))))
-      (t/is (contains? (:features (get-file id)) "other")))
+      (t/is (contains? (:features (get-file id)) "other"))
+      (t/is (= [(:revn (get-file id))]
+               (mapv :revn (remove :label (th/db-query :file-change {:file-id id}))))))
     (let [result (maintenance/retire-pointer-maps th/*system*)]
       (t/is (= 0 (:teams-updated result) (:selected result)))
       (t/is (= {:teams 0 :files 0} (:remaining result))))))

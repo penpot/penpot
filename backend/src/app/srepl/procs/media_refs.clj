@@ -52,8 +52,8 @@
 
   (h/process-file! cfg id
                    (fn [file _opts]
-                     (update-all-media-references cfg file))
+                     (-> (update-all-media-references cfg file)
+                         (update :migrations conj "internal/procs/media-refs")))
                    (assoc options
                           ::bfc/reset-migrations? true
-                          ::h/validate? false))
-  (h/mark-migrated! cfg id "internal/procs/media-refs"))
+                          ::h/validate? false)))

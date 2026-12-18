@@ -54,6 +54,16 @@
             :code :invalid-storage-backend
             :context cfg))
 
+(defmulti get-object-bytes-bounded
+  "Read exactly the registered size, or return nil on a size mismatch."
+  (fn [cfg _] (::sto/type cfg)))
+
+(defmethod get-object-bytes-bounded :default
+  [cfg _]
+  (ex/raise :type :internal
+            :code :invalid-storage-backend
+            :context cfg))
+
 (defmulti get-object-url (fn [cfg _ _] (::sto/type cfg)))
 
 (defmethod get-object-url :default

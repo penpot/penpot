@@ -11,17 +11,22 @@
   (:require
    [app.common.features :as cfeat]
    [app.common.files.revision-commits :as rc]
+   [app.common.files.revision-replay :as replay]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
+   [app.features.file-revisions :as frev]
    [app.loggers.audit :as audit]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files-update :as files-update]
+   [app.rpc.cond :as cond]
    [app.rpc.rlimit :as-alias rlimit]
+   [app.storage :as sto]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -35,16 +40,15 @@
 (t/use-fixtures :each th/database-reset with-validation)
 
 (defn- create-file
-  ([] (create-file false))
-  ([shared]
-   (let [profile (th/create-profile* 1)
-         file    (th/create-file* 1 {:profile-id (:id profile)
-                                     :project-id (:default-project-id profile)
-                                     :is-shared shared})]
-     {:profile-id (:id profile)
-      :file-id    (:id file)
-      :team-id    (:default-team-id profile)
-      :page-id    (-> file :data :pages first)})))
+  [& {:keys [is-shared] :or {is-shared false}}]
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared is-shared})]
+    {:profile-id (:id profile)
+     :file-id    (:id file)
+     :team-id    (:default-team-id profile)
+     :page-id    (-> file :data :pages first)}))
 
 (defn- params
   [{:keys [profile-id file-id]} type values]
@@ -132,8 +136,153 @@
              (get-in rejection [:error :details])))
     (assert-no-save ctx)))
 
+(t/deftest rejects-resolved-file-context-before-prefix-selection
+  (request-with-invalid-commit #(assoc % :changes [{:type :patch-file-context :version 9}])))
+
+(t/deftest legacy-writer-cannot-set-file-context
+  (let [ctx   (create-file)
+        patch {:type :patch-file-context :version 9}]
+    (assert-params-error (save ctx :update-file {:changes [patch] :skip-validate true}))
+    (assert-params-error (save ctx :update-file {:changes-with-metadata [{:changes [patch]}]}))
+    (assert-no-save ctx)))
+
+(defn- token-change
+  [page-id shape-id]
+  {:type :mod-obj :page-id page-id :id shape-id
+   :operations [{:type :patch-applied-tokens :set {:fill "brand.primary"}}]})
+
+(t/deftest legacy-writer-never-accepts-token-patches
+  (let [{:keys [page-id] :as ctx} (create-file)
+        changes [(token-change page-id (uuid/next))]
+        group   {:commit-id (uuid/next) :changes changes}]
+    (assert-params-error (save ctx :update-file {:changes changes}))
+    (assert-params-error (save ctx :update-file {:changes-with-metadata [group] :skip-validate true}))
+    (assert-no-save ctx)))
+
+(t/deftest transit-request-cannot-skip-the-editor-boundary
+  (let [{:keys [page-id] :as ctx} (create-file)
+        id       (uuid/next)
+        prefix   (th/editor-commit [(th/add-rect-change page-id id)])
+        patch    {:type :patch-file-context :version 9}
+        invalid  (assoc (token-change page-id id) :operations [patch])
+        params   {:skip-validate true}
+        messages (atom [])]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! messages conj message))]
+      (assert-params-error (save ctx (assoc params :commits [prefix (th/editor-commit [invalid])])))
+      (assert-params-error (save ctx (assoc params :commits [prefix (th/editor-commit [patch])])))
+      (assert-params-error (save ctx (assoc params :commits [prefix] :source-commits [patch])))
+      (assert-params-error (save ctx :update-file {:skip-validate true
+                                                   :changes-with-metadata [prefix {:changes [invalid]}]})))
+    (t/is (empty? @messages))
+    (assert-no-save ctx)))
+
+(t/deftest update-file-v2-no-longer-accepts-a-version-announcement
+  (let [{:keys [page-id] :as ctx} (create-file)
+        rename  (th/editor-commit [{:type :mod-page :id page-id :name "Legacy"}])]
+    (assert-params-error (save ctx {:changes-version 1 :commits [rename]}))
+    (assert-no-save ctx)
+    (t/is (= 1 (get-in (save ctx {:commits [rename]}) [:result :saved-revn])))))
+
+(t/deftest v1-acknowledges-a-write-without-reading-corrupt-legacy-history
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        legacy {:type :mod-page :id page-id :name "Legacy"}
+        out    (save ctx :update-file {:changes [legacy]})
+        row    (first (get-file-changes ctx))]
+    (t/is (= {:revn 0 :reload true :lagged []} (:result out)))
+    (th/db-update! :file-change {:changes (byte-array [0 99 0 0 0 0])} {:file-id file-id :id (:id row)})
+    (let [out (save ctx :update-file {:changes []})]
+      (t/is (= {:revn 1 :reload true :lagged []} (:result out)))
+      (t/is (= 2 (:revn (th/db-get :file {:id file-id})))))))
+
+(t/deftest a-fresh-file-does-not-advertise-a-protocol-version
+  (let [{:keys [profile-id file-id]} (create-file)
+        params {::th/type :get-file ::rpc/profile-id profile-id :id file-id}
+        json   (th/make-dummy-request :headers {"accept" "application/json"})]
+    (binding [cond/*enabled* true
+              cf/flags (disj cf/flags :file-catch-up)]
+      (let [file  (th/command-raw! params)
+            etag  (get-in (meta file) [:app.http/headers "etag"])
+            match (th/command-raw! (assoc params ::cond/key etag))]
+        (t/is (not (contains? file :changes-version)))
+        (t/is (not (contains? file :storage-object-id)))
+        (t/is (not (contains? (:metadata file) :catch-up-boundary)))
+        (t/is (= {:yetti.response/status 304} (match nil)))
+        (t/is (not (contains? (th/command-raw! (with-meta params {:app.http/request json}))
+                              :changes-version)))))))
+
+(t/deftest filtered-team-projection-shares-the-id-but-not-the-full-edit
+  (do
+    (let [{:keys [file-id page-id team-id profile-id] :as ctx} (create-file :is-shared true)
+          id       (uuid/next)
+          add      (th/editor-commit [(th/add-rect-change page-id id)])
+          rename   {:type :mod-obj :page-id page-id :id id
+                    :operations [{:type :set :attr :name :val "Shared"}]}
+          changes  [{:type :mod-page :id page-id :name "Private"} rename]
+          messages (atom {})]
+      (t/is (= 1 (get-in (save ctx {:commits [add]}) [:result :saved-revn])))
+      (let [out     (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                              (swap! messages assoc topic message))]
+                      (save ctx {:revn 1 :commits [(th/editor-commit changes 1)]}))
+            row-id  (get-in out [:result :written 0 :id])
+            file    (@messages file-id)
+            library (@messages team-id)]
+        (t/is (uuid? row-id))
+        (t/is (= [row-id] (:revision-ids file) (:revision-ids library)))
+        (t/is (= 2 (:revn file) (:revn library)))
+        (t/is (= [:file-change true changes] ((juxt :type :library-change :changes) file)))
+        (t/is (= {:type :library-change :file-id file-id :profile-id profile-id
+                  :session-id (:session-id file) :vern 0 :revn 2 :revision-ids [row-id]
+                  :changes [rename]}
+                 (dissoc library :modified-at)))))))
+
+(t/deftest transit-token-patch-is-an-edit-not-a-replay-certificate
+  (let [{:keys [page-id profile-id file-id] :as ctx} (create-file)
+        id       (uuid/next)
+        changes  [(th/add-rect-change page-id id) (token-change page-id id)]
+        request  {:commits [(th/editor-commit changes)]}
+        next     {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Next"}])]}
+        messages (atom [])]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! messages conj message))]
+      (assert-params-error (th/command!
+                            (with-meta (params ctx :update-file-v2 request)
+                              {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})})))
+      (assert-no-save ctx)
+      (let [out  (save ctx request)
+            row  (first (get-file-changes ctx))
+            file (th/command-raw! {::th/type :get-file ::rpc/profile-id profile-id :id file-id})]
+        (t/is (= 1 (get-in out [:result :saved-revn])))
+        (t/is (= {:fill "brand.primary"} (get-in file [:data :pages-index page-id :objects id :applied-tokens])))
+        (t/is (= changes (:changes row)))
+        (t/is (= [changes] (mapv :changes @messages)))
+        (t/is (not (contains? (first @messages) :changes-version)))
+        (t/is (= {:redo-format "transit"}
+                 (-> (th/db-get :file-data {:file-id file-id :id (:id row)}) :metadata db/decode-json-pgobject)))
+        (t/is (= {:mode :reload}
+                 (get-in (th/command! (with-meta (params ctx :update-file-v2 next)
+                                        {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})}))
+                         [:result :recovery])))
+        (t/is (= [1 2] (mapv :revn (get-in (save ctx next)
+                                           [:result :recovery :required]))))))))
+
+(t/deftest open-editor-values-are-not-instructions
+  (let [{:keys [page-id] :as ctx} (create-file)
+        id       (uuid/next)
+        patch    {:type :patch-file-context :version 10}
+        changes  [(th/add-rect-change page-id id)
+                  {:type :mod-obj :page-id page-id :id id :historical-key patch
+                   :operations [{:type :set :attr :custom-value :val patch}
+                                {:type :assign :value {:custom-data patch}}]}
+                  {:type :set-plugin-data :object-type :file :namespace :plugin
+                   :key "test" :value "{\"type\":\"patch-file-context\"}"}]
+        out      (save ctx {:commits [(th/editor-commit changes)]})]
+    (t/is (= 1 (get-in out [:result :saved-revn])))
+    (t/is (= changes (:changes (first (get-file-changes ctx)))))))
+
 (t/deftest requires-base-revn
   (request-with-invalid-commit #(dissoc % :base-revn)))
+
+(t/deftest rejects-a-client-supplied-reception-time
+  (request-with-invalid-commit #(assoc % :received-at (ct/inst 1000))))
 
 (t/deftest rejects-a-negative-base-revn
   (request-with-invalid-commit #(assoc % :base-revn -1)))
@@ -251,9 +400,7 @@
         out    (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
                                         (when (= sql @#'files-update/sql:revisions-for-save-recovery)
                                           (throw (ex-info "Unexpected predecessor query" {})))
-                                        (apply exec conn query opts))
-                             files-update/get-lagged-changes
-                             (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
+                                        (apply exec conn query opts))]
                  (save ctx {:commits [group]}))
         row    (first (get-file-changes ctx))]
     (t/is (nil? (:error out)))
@@ -268,7 +415,7 @@
     (t/is (= redo (:changes row)))))
 
 (t/deftest stores-the-shape-validation-marker-without-broadcasting-it
-  (let [{:keys [file-id team-id page-id] :as ctx} (create-file true)
+  (let [{:keys [file-id team-id page-id] :as ctx} (create-file :is-shared true)
         edit     (th/add-rect-change page-id (uuid/next))
         validate {:type :validate-shapes :page-id page-id :shape-ids [] :context "test"}
         changes  [edit validate]
@@ -291,7 +438,7 @@
               [team-id :library-change] [edit]}
              topics))))
 
-(t/deftest reports-when-the-written-edit-differs-from-the-request
+(t/deftest a-json-response-reconciles-a-normalized-edit-without-sending-resolved-changes
   (let [{:keys [page-id] :as ctx} (create-file)
         group   (th/editor-commit [{:type :mod-page :id page-id :name "Requested"}])
         written [{:type :mod-page :id page-id :name "Normalized by the server"}]
@@ -300,22 +447,110 @@
                               (fn [cfg file _ commits skip-validate]
                                 (process cfg file written (assoc-in commits [0 :redo-changes] written)
                                          skip-validate))]
-                  (save ctx {:commits [group]}))]
+                  (th/command! (with-meta (params ctx :update-file-v2 {:commits [group]})
+                                 {:app.http/request (th/make-dummy-request :headers {"accept" "application/json"})})))]
     (t/is (nil? (:error out)))
     (t/is (false? (get-in out [:result :edit-matches-request])))
-    (t/is (= {:mode :none} (get-in out [:result :recovery])))
-    (t/is (= written (:changes (first (get-file-changes ctx)))))))
+    (t/is (= {:mode :reload} (get-in out [:result :recovery])))
+    (t/is (= 1 (get-in out [:result :saved-revn])))
+    (t/is (not (contains? (:result out) :effective-row)))))
+
+(t/deftest negotiated-normalization-confirms-a-different-edit-with-its-exact-result
+  (let [{:keys [page-id] :as ctx} (create-file)
+        group   (th/editor-commit [{:type :mod-page :id page-id :name "Requested"}])
+        written [{:type :mod-page :id page-id :name "Normalized"}]
+        process @#'files-update/process-changes-and-validate
+        out     (with-redefs [files-update/process-changes-and-validate
+                              (fn [cfg file _ commits skip-validate]
+                                (process cfg file written (assoc-in commits [0 :redo-changes] written)
+                                         skip-validate))]
+                  (save ctx {:commits [group]}))
+        row     (first (get-file-changes ctx))]
+    (t/is (th/success? out))
+    (t/is (= {:revn 0 :vern 0 :saved-revn 1 :written [{:revn 1 :id (:id row) :kind :edit}]
+              :recovery {:mode :none} :edit-matches-request false
+              :effective-row {:revn 1 :id (:id row) :vern 0 :changes (:changes row)}}
+             (:result out)))
+    (t/is (= [{:type :patch-record :section :pages-index :id page-id :op :modify :set {:name "Normalized"}}]
+             (:changes row)))))
+
+(t/deftest author-proof-uses-the-canonical-revision-without-reading-either-column-or-storage
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        color     {:id (uuid/next) :name "Ink" :color "#101010"}
+        marker    {:type :validate-shapes :page-id page-id :shape-ids [] :context "test"}
+        commit    (th/editor-commit [{:type :add-color :color color} marker])
+        encode    blob/encode
+        corrupt   (byte-array [0 99 0 0 0 0])
+        result    (binding [cf/config (assoc cf/config :file-data-backend "storage")]
+                    (with-redefs [sto/get-object-bytes (fn [& _] (throw (AssertionError. "Unexpected Storage read")))
+                                  sto/get-object-bytes-bounded (fn [& _] (throw (AssertionError. "Unexpected Storage read")))
+                                  fdata/get-inline-revision-bytes (fn [& _] (throw (AssertionError. "Unexpected history read")))
+                                  blob/encode (fn [value & opts]
+                                                (if (replay/valid-resolved-projection? value)
+                                                  corrupt
+                                                  (apply encode value opts)))]
+                      (:result (save ctx {:commits [commit]}))))
+        row       (peek (:written result))
+        where     {:file-id file-id :id (:id row)}
+        payload   (th/db-get :file-data where)
+        canonical (blob/decode (sto/get-object-bytes (sto/resolve th/*system*)
+                                                     (sto/get-object (sto/resolve th/*system*)
+                                                                     (:storage-object-id payload))))
+        [validation & redo] (get-in canonical [:commits 0 :redo-changes])]
+    (t/is (= 1 (:saved-revn result)))
+    (t/is (= (vec corrupt) (vec (:changes (th/db-get :file-change where)))))
+    (t/is (= marker validation))
+    (t/is (= {:id (:id row) :revn 1 :vern 0 :changes (vec redo)}
+             (:effective-row result)))
+    (t/is (replay/valid-resolved-projection? (vec redo)))))
+
+(defn- check-effective-row-limit
+  []
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        id          (uuid/next)
+        good        (th/editor-commit [(th/add-rect-change page-id id)])
+        bad         (th/editor-commit [(break-parent page-id id)])
+        received-at (ct/truncate (ct/now) :millis)
+        events      (atom [])
+        out         (binding [ct/*clock* (ct/fixed-clock received-at)]
+                      (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! events conj message))]
+                        (save ctx {:commits [good bad]})))
+        row         (first (get-file-changes ctx))
+        payload     (blob/decode (:data (th/db-get :file-data {:file-id file-id :id (:id row)})))]
+    (t/is (th/success? out))
+    (t/is (= [(:commit-id bad)] (get-in out [:result :rejected :commit-ids])))
+    (t/is (= {:revn 0 :vern 0 :saved-revn 1 :recovery {:mode :reload} :received-at received-at
+              :written [{:revn 1 :id (:id row) :kind :edit}]}
+             (dissoc (:result out) :rejected)))
+    (t/is (replay/valid-resolved-projection? (:changes row)))
+    (t/is (= [[(:commit-id good) received-at nil]]
+             (mapv (juxt :id :received-at :redo-changes) (:source-commits payload))))
+    (t/is (= [(:changes row)] (mapv :redo-changes (:commits payload))))
+    (t/is (= [[:file-invalidated (:session-id row)]] (mapv (juxt :type :session-id) @events)))))
+
+(t/deftest oversized-encoded-effect-does-not-lose-the-save-acknowledgement
+  (with-redefs [files-update/catch-up-redo-limit 1]
+    (check-effective-row-limit)))
+
+(t/deftest oversized-decoded-effect-does-not-lose-the-save-acknowledgement
+  (with-redefs [files-update/catch-up-decoded-limit 1]
+    (check-effective-row-limit)))
 
 (t/deftest v2-proves-recent-predecessors-without-reading-their-redo
   (let [{:keys [file-id page-id] :as ctx} (create-file)
         group   (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))
-        first   (:result (save ctx {:commits [(group "First")]}))
+        first   (binding [cf/config (assoc cf/config :file-data-backend "storage")
+                          cf/flags (disj cf/flags :file-catch-up)]
+                  (:result (save ctx {:commits [(group "First")]})))
         row     (-> first :written peek (select-keys [:id :revn]))
         recent  {:since 0 :until 1 :required [row]}]
     (th/db-insert! :file-change {:file-id file-id :revn 1 :kind fchanges/snapshot-kind :label "Snapshot"})
-    (th/db-update! :file-change {:changes (byte-array 10)} {:file-id file-id :id (:id row)})
-    (with-redefs [files-update/get-lagged-changes
-                  (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
+    (th/db-update! :file-change {:changes nil} {:file-id file-id :id (:id row)})
+    (t/is (some? (:storage-object-id (th/db-get :file-data {:file-id file-id :id (:id row)}))))
+    (with-redefs [fdata/get-inline-revision-bytes (fn [& _] (throw (AssertionError. "Unexpected payload read")))
+                  fdata/get-offloaded-revision-bytes (fn [& _] (throw (AssertionError. "Unexpected payload read")))
+                  sto/get-object-bytes-bounded (fn [& _] (throw (AssertionError. "Unexpected download")))
+                  blob/decode-bounded (fn [& _] (throw (AssertionError. "Unexpected decoding")))]
       (let [out (binding [cf/flags (disj cf/flags :file-catch-up)]
                   (save ctx {:commits [(group "Second")]}))]
         (t/is (nil? (:error out)))
@@ -393,62 +628,83 @@
           (t/is (= {:mode :reload} (get-in out [:result :recovery])))
           (t/is (= 3 (get-in out [:result :saved-revn]))))))))
 
-(t/deftest oversized-backlog-does-not-read-history-in-v2-but-v1-still-returns-it
+(t/deftest scalar-predecessor-metadata-does-not-abort-a-save
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        group (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))
+        predecessor (-> (save ctx {:commits [(group "First")]}) :result :written peek)]
+    (th/db-exec! ["UPDATE file_data SET metadata = '42'::jsonb WHERE file_id = ? AND id = ?"
+                  file-id (:id predecessor)])
+    (binding [cf/flags (disj cf/flags :file-catch-up)]
+      (let [out (save ctx {:commits [(group "Second")]})]
+        (t/is (th/success? out))
+        (t/is (= {:mode :reload} (get-in out [:result :recovery])))
+        (t/is (= 2 (get-in out [:result :saved-revn]) (:revn (th/db-get :file {:id file-id}))))))))
+
+(t/deftest a-dated-acknowledgement-requires-a-read-but-keeps-proven-predecessor-ids
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        predecessor (-> (save ctx {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Peer"}])]})
+                        :result :written peek)
+        color {:id (uuid/next) :name "Ink" :color "#101010"}
+        date (ct/truncate (ct/now) :millis)
+        out (binding [cf/flags (conj cf/flags :file-catch-up)
+                      ct/*clock* (ct/fixed-clock date)]
+              (with-redefs [files-update/catch-up-redo-limit 1
+                            frev/decode-public-projection (fn [& _] (throw (AssertionError. "Unexpected payload decode")))
+                            fdata/get-inline-revision-bytes (fn [& _] (throw (AssertionError. "Unexpected payload read")))
+                            fdata/get-offloaded-revision-bytes (fn [& _] (throw (AssertionError. "Unexpected payload read")))]
+                (save ctx {:commits [(th/editor-commit [{:type :add-color :color color}])]})))
+        result (:result out)]
+    (t/is (th/success? out))
+    (t/is (= 2 (:saved-revn result) (:revn (th/db-get :file {:id file-id}))))
+    (t/is (= date (:received-at result)))
+    (t/is (not (contains? result :effective-row)))
+    (t/is (= {:mode :reload :since 0 :until 1 :required [(select-keys predecessor [:id :revn])]}
+             (:recovery result)))))
+
+(t/deftest a-dated-acknowledgement-does-not-return-a-partial-predecessor-proof
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        group (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))
+        first (-> (save ctx {:commits [(group "First")]}) :result :written peek)
+        _     (save ctx {:revn 1 :commits [(group "Second")]})
+        color {:id (uuid/next) :name "Ink" :color "#101010"}]
+    (th/db-exec! ["UPDATE file_data SET metadata = '{\"requires-reload\":true}'::jsonb WHERE file_id = ? AND id = ?"
+                  file-id (:id first)])
+    (let [out (with-redefs [files-update/catch-up-redo-limit 1]
+                (save ctx {:commits [(th/editor-commit [{:type :add-color :color color}])]}))]
+      (t/is (th/success? out))
+      (t/is (= 3 (get-in out [:result :saved-revn])))
+      (t/is (ct/inst? (get-in out [:result :received-at])))
+      (t/is (= {:mode :reload} (get-in out [:result :recovery]))))))
+
+(t/deftest oversized-backlog-does-not-read-history-in-either-save-rpc
   (let [{:keys [file-id page-id] :as ctx} (create-file)
         rename-page (fn [name] [{:type :mod-page :id page-id :name name}])
-        old-first   (rename-page "Historical first revision")
-        old-second  (rename-page "Historical second revision")
-        old         (rename-page "Historical")
         v2-redo     (rename-page "Saved by v2")
         v1-redo     (rename-page "Saved by v1")
         total       600
-        now         (ct/now)
-        exec        db/exec!
-        ;; Revision 2 predates revision 1; the rest follow revision order.
-        history     (th/db-exec!
-                     ["INSERT INTO file_change (file_id, session_id, revn, created_at, kind, changes)
-                       SELECT ?, ?, n, now() - interval '48 hours'
-                                      + (CASE n WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE n END) * interval '1 millisecond',
-                              ?, CASE n WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
-                         FROM generate_series(1, ?) AS n
-                        RETURNING id, revn"
-                      file-id (uuid/next) fchanges/revision-kind
-                      (blob/encode old-first) (blob/encode old-second) (blob/encode old) total])
-        history-ids (into {} (map (juxt :revn :id)) history)]
+        exec        db/exec!]
+    (th/db-exec! ["INSERT INTO file_change (file_id, session_id, revn, kind, changes)
+                   SELECT ?, ?, n, ?, ? FROM generate_series(1, ?) AS n"
+                  file-id (uuid/next) fchanges/revision-kind (byte-array [0 99 0 0 0 0]) total])
     (th/db-update! :file {:revn total} {:id file-id})
     (binding [cf/flags (disj cf/flags :file-catch-up)]
-      (let [v2-out (binding [ct/*clock* (ct/fixed-clock now)]
-                     (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
-                                              (when (= sql @#'files-update/sql:revisions-for-save-recovery)
-                                                (throw (ex-info "Unexpected predecessor query" {})))
-                                              (apply exec conn query opts))
-                                   files-update/get-lagged-changes
-                                   (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
-                       (save ctx {:revn 0 :commits [(th/editor-commit v2-redo)]})))
-            v2     (:result v2-out)]
-        (t/is (nil? (:error v2-out)))
-        (t/is (= {:mode :reload} (:recovery v2)))
-        (t/is (= (inc total) (:saved-revn v2)))
-        (t/is (not (contains? v2 :lagged)))
-
-        (let [out  (binding [ct/*clock* (ct/fixed-clock (ct/plus now 1))]
-                     (save ctx :update-file {:revn 0 :changes v1-redo}))
-              rows (get-in out [:result :lagged])]
-          (t/is (nil? (:error out)))
-          (t/is (= #{:revn :lagged} (set (keys (:result out)))))
-          (t/is (= (concat [2 1] (range 3 (+ total 3))) (map :revn rows)))
-          (t/is (= [[(history-ids 2) old-second] [(history-ids 1) old-first]]
-                   (mapv (juxt :id :changes) (take 2 rows))))
-          (t/is (= (repeat (- total 2) old) (map :changes (take (- total 2) (drop 2 rows)))))
-          (t/is (= [v2-redo v1-redo] (mapv :changes (drop total rows))))
-          (t/is (= [{:id (get-in rows [total :id]) :revn (inc total) :kind :edit}]
-                   (:written v2))))))))
+      (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
+                               (when (= sql @#'files-update/sql:revisions-for-save-recovery)
+                                 (throw (AssertionError. "Unexpected predecessor query")))
+                               (apply exec conn query opts))]
+        (let [v2 (:result (save ctx {:revn 0 :commits [(th/editor-commit v2-redo)]}))]
+          (t/is (= {:mode :reload} (:recovery v2)))
+          (t/is (= (inc total) (:saved-revn v2)))
+          (t/is (not (contains? v2 :lagged))))
+        (let [v1 (:result (save ctx :update-file {:revn 0 :changes v1-redo}))]
+          (t/is (= {:revn (inc total) :reload true :lagged []} v1))
+          (t/is (= (+ total 2) (:revn (th/db-get :file {:id file-id})))))))))
 
 (t/deftest with-128-predecessors-the-post-proves-the-range-but-does-not-offer-catch-up
   (let [{:keys [file-id page-id] :as ctx} (create-file)]
-    (th/db-exec! ["INSERT INTO file_change (file_id, session_id, revn, kind)
-                   SELECT ?, ?, n, ? FROM generate_series(1, 128) AS n"
-                  file-id (uuid/next) fchanges/revision-kind])
+    (th/db-exec! ["INSERT INTO file_change (file_id, session_id, revn, kind, changes)
+                   SELECT ?, ?, n, ?, ? FROM generate_series(1, 128) AS n"
+                  file-id (uuid/next) fchanges/revision-kind (blob/encode [])])
     (th/db-update! :file {:revn 128} {:id file-id})
     (let [out (binding [cf/flags (conj cf/flags :file-catch-up)]
                 (save ctx {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Saved"}])]}))
@@ -479,11 +735,10 @@
     (t/testing "the change log holds the accepted commit only"
       (let [rows (get-file-changes ctx)]
         (t/is (= 1 (count rows)))
-        (t/is (= {:revn 0 :vern 0 :saved-revn 1 :recovery {:mode :none}
-                  :written [{:id (:id (first rows)) :revn 1 :kind :edit}]}
-                 (dissoc (:result out) :rejected)))
+        (t/is (= [{:id (:id (first rows)) :revn 1 :kind :edit}]
+                 (get-in out [:result :written])))
         (t/is (= 1 (:revn (first rows))))
-        (t/is (= (:changes commit-1) (:changes (first rows))))))))
+        (t/is (= (:changes (first rows)) (get-in out [:result :effective-row :changes])))))))
 
 (t/deftest rejects-a-commit-without-changes
   (let [{:keys [file-id page-id] :as ctx} (create-file)

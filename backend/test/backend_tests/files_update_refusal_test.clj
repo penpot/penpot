@@ -224,17 +224,14 @@
     (t/is (= 1.0 (soft-failures metrics "affected" "child-not-found")))
     (t/is (= 1.0 (soft-failures metrics "schema" "unknown")))))
 
-(t/deftest lagged-response-records-the-bytes-it-returns
-  (let [{:keys [file-id page-id] :as ctx} (create-file)
+(t/deftest legacy-acknowledgement-does-not-record-history-bytes
+  (let [{:keys [page-id] :as ctx} (create-file)
         metrics (::mtx/metrics th/*system*)]
     (t/is (nil? (:error (save ctx :update-file {:changes [(rename-page page-id "First")]}))))
-    (t/is (nil? (:error (save ctx :update-file {:changes [(rename-page page-id "Second")]}))))
-    (let [before   (histogram-sum metrics "lagged_bytes")
-          out      (save ctx :update-file {:changes [(rename-page page-id "Third")]})
-          after    (histogram-sum metrics "lagged_bytes")
-          expected (transduce (map (comp alength :changes)) + 0 (revisions file-id))]
-      (t/is (nil? (:error out)))
-      (t/is (= (double expected) (- after before))))))
+    (let [before (histogram-sum metrics "lagged_bytes")
+          out    (save ctx :update-file {:changes [(rename-page page-id "Second")]})]
+      (t/is (= {:revn 1 :lagged [] :reload true} (:result out)))
+      (t/is (= before (histogram-sum metrics "lagged_bytes"))))))
 
 (t/deftest hard-failures-count-the-stage-and-code
   (let [{:keys [page-id] :as ctx} (create-file)
@@ -304,9 +301,15 @@
             rows    (revisions file-id)]
         (t/is (th/success? out))
         (t/is (= (mapv :commit-id [bad later]) (get-in result [:rejected :commit-ids])))
-        (t/is (= [(:changes good)] (mapv (comp blob/decode :changes) rows)))
+        (t/is (= [(if (= command :update-file)
+                    (:changes good)
+                    [{:type :patch-record :section :pages-index :id page-id
+                      :op :modify :set {:name "Accepted"}}])]
+                 (mapv (comp blob/decode :changes) rows)))
         (if (= command :update-file)
-          (t/is (= [(:changes good)] (mapv :changes (:lagged result))))
+          (do
+            (t/is (= [] (:lagged result)))
+            (t/is (true? (:reload result))))
           (do
             (t/is (not (contains? result :lagged)))
             (t/is (= 1 (:saved-revn result)))

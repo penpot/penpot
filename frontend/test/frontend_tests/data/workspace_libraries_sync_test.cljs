@@ -388,6 +388,48 @@
      respond
      on-error)))
 
+(defn- check-library-change-after-sync
+  [kind section shape-attrs]
+  (let [library-id (uuid/next)
+        asset-id   (uuid/next)
+        file-id    (uuid/next)
+        page-id    (uuid/next)
+        shape-id   (uuid/next)
+        received   (ct/inst 1000)
+        synced     (ct/inst 2000)
+        saved      (ct/inst 3000)
+        shape      (merge {:id shape-id} (shape-attrs library-id asset-id))
+        consumer   {:id file-id :pages [page-id]
+                    :pages-index {page-id {:id page-id :objects {shape-id shape}}}}
+        library    {:id library-id :synced-at synced :modified-at saved
+                    :data {:id library-id section {asset-id {:id asset-id :modified-at received}}}}
+        date-path  [:data section asset-id :modified-at]
+        updated    (assoc-in library date-path saved)]
+    (t/is (empty? (dwl/assets-need-sync library consumer)))
+    (t/is (= [{:asset-id asset-id :asset-type kind}]
+             (mapv #(select-keys % [:asset-id :asset-type])
+                   (dwl/assets-need-sync updated consumer))))
+    (t/is (empty? (dwl/assets-need-sync (assoc updated :synced-at saved) consumer)))))
+
+(t/deftest a-color-saved-after-library-sync-is-offered-to-its-consumer
+  (check-library-change-after-sync
+   :color :colors
+   (fn [library-id asset-id]
+     {:type :rect :fills [{:fill-color "#112233" :fill-opacity 1
+                           :fill-color-ref-id asset-id :fill-color-ref-file library-id}]})))
+
+(t/deftest a-typography-saved-after-library-sync-is-offered-to-its-consumer
+  (check-library-change-after-sync
+   :typography :typographies
+   (fn [library-id asset-id]
+     {:type :text :content {:text "Text" :typography-ref-id asset-id :typography-ref-file library-id}})))
+
+(t/deftest a-component-saved-after-library-sync-is-offered-to-its-consumer
+  (check-library-change-after-sync
+   :component :components
+   (fn [library-id asset-id]
+     {:type :frame :component-id asset-id :component-file library-id})))
+
 (defn- with-external-library
   [scenario]
   (with-library-persistence
@@ -1602,6 +1644,43 @@
 (defn- get-touch-commits
   [commits]
   (filterv #(= ::dwl/touch-component (:origin %)) @commits))
+
+(t/deftest ^:async an-assignment-alone-synchronizes-a-copy-without-an-echo
+  (await
+   (with-library-persistence
+     (^:async fn [{:keys [store file-id commits]}]
+       (let [file   (-> (cthf/sample-file nil :id file-id)
+                        (ctho/add-simple-component :component :main :main-child)
+                        (cthc/instantiate-component :component :copy :children-labels [:child])
+                        (assoc :vern 0 :revn 0)
+                        (vary-meta assoc ::dps/fresh-file-read true))
+             page   (cthf/current-page-id file)
+             group  (uuid/next)
+             change {:type :mod-obj :id (cthi/id :main-child) :page-id page}
+             copy   (cthi/id :child)
+             tokens #(thp/shape-attr store file-id page copy :applied-tokens)]
+         (ptk/emit! store (thp/open-file file-id page (:data file))
+                    #(dps/file-base-loaded % file)
+                    (dwl/watch-component-changes)
+                    (dch/commit-changes
+                     {:undo-group group
+                      :redo-changes [(assoc change :operations [{:type :patch-applied-tokens :set {:fill "Blue"}}])]
+                      :undo-changes [(assoc change :operations [{:type :patch-applied-tokens :remove [:fill]}])]}))
+         (await (async/wait-for-store store #(= "Blue" (:fill (tokens))) "the copy receives the assignment"))
+         (let [sync (some #(when (contains? (:revision-tags %) :derived/component-sync) %) @commits)
+               ops  (mapcat :operations (filter #(= copy (:id %)) (:redo-changes sync)))]
+           (t/is (= group (:undo-group sync)))
+           (t/is (some #(and (= :patch-applied-tokens (:type %)) (:ignore-touched %)) ops))
+           (t/is (not-any? #(= :applied-tokens (:attr %)) ops)))
+         (await (async/settle))
+         (let [before (count @commits)]
+           (ptk/emit! store (dch/rebase-commits
+                             file-id {:separate-steps true
+                                      :remote [{:type :patch-obj :op :modify :page-id page
+                                                :id copy :tokens {:set {:stroke-color "Remote"}}}]}))
+           (await (async/settle))
+           (t/is (= {:fill "Blue" :stroke-color "Remote"} (tokens)))
+           (t/is (= before (count @commits)))))))))
 
 (t/deftest ^:async a-standalone-touch-does-not-claim-the-last-undo-group
   (await

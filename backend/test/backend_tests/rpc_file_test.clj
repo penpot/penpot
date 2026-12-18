@@ -3720,6 +3720,7 @@
         ;; label) and the snapshot of the previous state (with one).
         changes    (remove :label rows)]
     ;; The event points at the change row of this save.
+    (t/is (= {:revn 0 :reload true :lagged []} result))
     (t/is (= 1 (count changes)))
     (t/is (= (:id (first changes)) change-id))
     ;; The prop survives `clean-props`: a plain key with a uuid value.
@@ -3808,7 +3809,9 @@
                                  :file-id (:id file)
                                  :revn 0
                                  :changes [(th/add-rect-change page-id (uuid/random))]))]
-    (t/is (some #(= (str bfc/sql:get-file " FOR UPDATE of f") %) sqls))
+    (t/is (some #(= [(str bfc/sql:get-file-without-data " FOR UPDATE of f")
+                     bfc/sql:get-file-with-migrations] %)
+                (partition 2 1 sqls)))
     (t/is (not-any? #(str/includes? % "FOR SHARE") sqls))))
 
 (t/deftest get-team-shared-files-does-not-return-the-applied-migrations
@@ -3832,8 +3835,8 @@
     (with-redefs [cf/flags (conj cf/flags :redis-cache)]
       (let [[miss sqls-miss] (th/read-recording-sql shared)
             [hit  sqls-hit]  (th/read-recording-sql shared)]
-        (t/is (= [bfc/sql:get-file] sqls-miss))
-        (t/is (= [bfc/sql:get-file-without-data] sqls-hit))
+        (t/is (= [bfc/sql:get-file-with-migrations] sqls-miss))
+        (t/is (= [bfc/sql:get-file-row-with-migrations] sqls-hit))
 
         (t/testing "the cache miss does not carry the applied migrations"
           (t/is (nil? (:error miss)))

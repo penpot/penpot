@@ -28,13 +28,19 @@
   [file-data]
   (filter :deleted (vals (:components file-data))))
 
+(def ^:dynamic *on-touch*
+  "Called with the component ID when an operation writes its modified time."
+  nil)
+
 (defn- touch
-  [component]
-  (assoc component :modified-at (dt/now)))
+  [component id]
+  (when *on-touch*
+    (*on-touch* id))
+  (assoc component :modified-at (dt/get-asset-change-instant)))
 
 (defn add-component
   [fdata {:keys [id name path main-instance-id main-instance-page annotation variant-id variant-properties]}]
-  (let [fdata (update fdata :components assoc id (touch {:id id :name name :path path}))]
+  (let [fdata (update fdata :components assoc id (touch {:id id :name name :path path} id))]
     (cond-> (update-in fdata [:components id] assoc :main-instance-id main-instance-id :main-instance-page main-instance-page)
       annotation (update-in [:components id] assoc :annotation annotation)
       variant-id (update-in [:components id] assoc :variant-id variant-id)
@@ -67,9 +73,6 @@
                                        (and (contains? change :objects) (nil? objects))
                                        (dissoc :objects)
 
-                                       (some? modified-at)
-                                       (assoc :modified-at modified-at)
-
                                        (some? annotation)
                                        (assoc :annotation annotation)
 
@@ -93,9 +96,22 @@
                                       (ctk/diff-components component new-comp)
                                       #{:annotation :modified-at :variant-id :variant-properties})]
 
-                        (if (empty? diff)
-                          new-comp
-                          (touch new-comp))))))
+                        (cond
+                          ;; A stamped date is a direct write even if it
+                          ;; equals the date before deferred touches run.
+                          (or (seq diff) (and dt/*change-instant* (some? modified-at)))
+                          (touch new-comp id)
+
+                          (some? modified-at)
+                          (do
+                            ;; Unstamped operations keep the supplied date
+                            ;; and may still appear in a dated batch.
+                            (when (and *on-touch* (not= (:modified-at component) modified-at))
+                              (*on-touch* id))
+                            (assoc new-comp :modified-at modified-at))
+
+                          :else
+                          new-comp)))))
 
 (defn get-component
   ([file-data component-id]
@@ -116,7 +132,7 @@
 (defn update-component
   [file-data component-id f & args]
   (d/update-in-when file-data [:components component-id] #(-> (apply f % args)
-                                                              (touch))))
+                                                              (touch component-id))))
 (defn set-component-modified
   [file-data component-id]
   (update-component file-data component-id identity))

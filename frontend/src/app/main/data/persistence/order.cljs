@@ -12,7 +12,12 @@
   continuous revision proved from that base; :latest is the highest revision
   recorded, even when there is a gap. A revision number locates a delta, but
   only a row ID identifies it. Callers apply changes and check the file,
-  version, and workspace opening.")
+  version, and workspace opening."
+  (:require
+   [app.common.files.changes :as cpc]
+   [app.common.files.revision-replay :as replay]
+   [app.common.transit :as transit]
+   [app.main.data.persistence.replay :as pending]))
 
 (def ^:private history-limit
   "Bound the row IDs remembered for ordering and repair notices, and the
@@ -89,9 +94,60 @@
 
 (defn proven-base?
   "True when `revn` is the current end of a continuous revision proof, with no
-  recorded gap."
-  [{:keys [through gap]} revn]
-  (and (not gap) (= through revn)))
+  recorded gap or filtered delta."
+  [{:keys [through gap filtered]} revn]
+  (and (not (or gap filtered)) (= through revn)))
+
+(defn- unique-position?
+  [seen revn id]
+  (not-any? (fn [[n other]] (and (= other id) (not= n revn))) seen))
+
+(defn- valid-origin?
+  [{:keys [origin session-id profile-id] :as row} socket?]
+  (if (contains? row :origin)
+    (and (= origin :system) (not (contains? row :session-id)) (not (contains? row :profile-id)))
+    (and (uuid? session-id) (or (not socket?) (uuid? profile-id)))))
+
+(defn exact-socket-row?
+  "These messages describe one identifiable row, unlike v1 notifications
+  and older aggregate repairs. Verification is not a kind of edit."
+  [message]
+  (or (contains? message :origin)
+      (true? (:catch-up-verified message))
+      (pending/needs-pending-proof? (:changes message))))
+
+(defn valid-socket-identity?
+  [{:keys [vern revision-ids] :as message}]
+  (and (valid-origin? message true)
+       (or (not (exact-socket-row? message))
+           (and (int? vern) (vector? revision-ids) (= 1 (count revision-ids))
+                (uuid? (first revision-ids))
+                (not (contains? message :repair-base-revn))))))
+
+(defn- readable-row?
+  [{:keys [changes] :as row} socket?]
+  (let [resolved? (or (contains? row :origin) (some cpc/resolved-change? changes))
+        sensitive? (pending/needs-pending-proof? changes)]
+    (and (every? #(or (not (contains? row %)) (boolean? (get row %)))
+                 [:repaired :library-change :catch-up-verified])
+         (if socket?
+           (or (not (exact-socket-row? row)) (valid-socket-identity? row))
+           (and (valid-origin? row false) (not (contains? row :repair-base-revn))))
+         (cond
+           resolved?
+           (replay/valid-resolved-projection? changes)
+
+           sensitive?
+           (and socket? (not (:catch-up-verified row))
+                (vector? changes) (seq changes) (every? cpc/valid-change? changes))
+
+           socket?
+           (or (not (:catch-up-verified row))
+               (and (vector? changes) (seq changes) (every? cpc/valid-change? changes)))
+
+           :else
+           (and (not-any? #(contains? row %) [:repaired :library-change])
+                (every? cpc/valid-change? changes))))))
 
 (defn decision
   "Return :ignore for a known delta, :apply if it can follow the current state,
@@ -103,8 +159,17 @@
   [{:keys [latest] :as order}
    {:keys [revn repaired repair-base-revn revision-ids] :as message} library?]
   (cond
+    (or (not (readable-row? message true))
+        (not-every? (fn [[n id]] (unique-position? (:seen order) n id)) (revision-rows message)))
+    :reconcile
+
     (known? order message)
     :ignore
+
+    (and (pending/needs-pending-proof? (:changes message))
+         (or (not= revn (inc latest))
+             (and (not library?) (not (proven-base? order latest)))))
+    :reconcile
 
     (some? repair-base-revn)
     (if (if library?
@@ -140,10 +205,14 @@
   when the predecessor and row count match. Keep incremental eligibility only
   for a verified delta."
   [{:keys [latest] :as order} {:keys [revn] :as message}]
-  (let [base (message-base message)]
+  (let [base     (message-base message)
+        ;; Even a legacy team projection can carry the complete row's ID.
+        filtered (= :library-change (:type message))]
     (cond-> (assoc (update order :latest max revn)
-                   :incremental-base (and (:incremental-base order) (:catch-up-verified message)))
-      (and (= base latest)
+                   :incremental-base (and (not filtered) (:incremental-base order) (:catch-up-verified message)))
+      filtered (assoc :filtered true)
+
+      (and (not filtered) (= base latest)
            (proven-base? order base)
            (= (- revn base) (count (:revision-ids message))))
       (assoc :through revn)
@@ -169,7 +238,10 @@
                  (not (:reload response))
                  (proven-base? order (:latest order))
                  (int? head) (int? end)
-                 (<= since through end head)
+                 (<= since through)
+                 (<= since end head)
+                 ;; Only an unbounded reconnect may finish behind WebSocket.
+                 (or (nil? until) (<= through end))
                  (= end (or until head))
                  (vector? rows)
                  (<= (count rows) history-limit)
@@ -179,6 +251,8 @@
                            (let [revn (:revn row)
                                  id   (:id row)]
                              (and (= revn n) (uuid? id) (vector? (:changes row))
+                                  (unique-position? seen revn id)
+                                  (readable-row? row false)
                                   (or (> revn through) (= id (get seen revn))))))
                          (map vector (range (inc since) (inc end)) rows)))
         (into [] (filter #(> (:revn %) through)) rows)))))
@@ -223,10 +297,9 @@
              (not (contains? answer :saved-revn)))
            (case kinds
              [:edit]
-             (if (contains? answer :repair)
-               (and (matches-repair-row? repair (peek written))
-                    (contains? #{:before-edit :after-edit} (:position repair)))
-               (not media-relinked))
+             (or (not (contains? answer :repair))
+                 (and (matches-repair-row? repair (peek written))
+                      (contains? #{:before-edit :after-edit} (:position repair))))
 
              ;; In-flight saves from a two-row backend retain their old proof.
              [:edit :repair]
@@ -258,6 +331,34 @@
            (or (not (contains? answer :rejected))
                (and (map? rejected) (rejected-suffix? commits rejected)))
            (written-rows? commits answer)))))
+
+(defn get-effective-row
+  "Optional evidence, never part of acknowledgement validation. Only a
+  valid resolved effect of a single edit can replace the optimistic prefix. The server
+  also bounds the stored blob before decoding it."
+  [{:keys [written effective-row vern edit-matches-request]}]
+  (when (and (= [:edit] (mapv :kind written))
+             (not edit-matches-request)
+             (map? effective-row))
+    (try
+      (let [changes (:changes effective-row)]
+        (when (and (= effective-row (assoc (select-keys (first written) [:id :revn])
+                                           :vern vern :changes changes))
+                   (replay/valid-resolved-projection? changes)
+                   (<= (.-byteLength (.encode (js/TextEncoder.) (transit/encode-str changes)))
+                       (* 16 1024 1024)))
+          effective-row))
+      (catch :default _ nil))))
+
+(defn effective-identity-current?
+  "Check the resolved row's identity independently of replay eligibility."
+  [{:keys [seen vern]} row]
+  (and (= vern (:vern row))
+       (unique-position? seen (:revn row) (:id row))))
+
+(defn effective-current?
+  [{:keys [incremental-base] :as order} row]
+  (and incremental-base (effective-identity-current? order row)))
 
 (defn- get-required-revisions
   "Read the exact predecessor IDs between the sent cursor and the pre-save
@@ -307,11 +408,11 @@
 
 (defn save-decision
   "Return :apply once the required predecessor IDs match the proof, :wait
-  while it can still reach the target, or :reconcile if a gap or contradiction
-  makes it unsafe to settle."
-  [{:keys [latest through seen gap]} {:keys [target required]}]
+  while it can still reach the target, or :reconcile if a gap, filtered delta,
+  or contradiction makes it unsafe to settle."
+  [{:keys [latest through seen gap filtered]} {:keys [target required]}]
   (cond
-    (or gap (> latest target)
+    (or gap filtered (> latest target)
         (some (fn [[n id]] (and (<= n through) (not= id (get seen n)))) required))
     :reconcile
 

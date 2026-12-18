@@ -449,17 +449,21 @@
       (t/is (= 2 (:saved-revn result)))
       (let [key     {:file-id file-id :id (get-in result [:written 0 :id])}
             before  (th/db-get :file-data key)
+            payload (blob/decode (:data before))
+            date    (get-in payload [:commits 0 :received-at])
             changes (:changes (th/db-get :file-change key))]
         (t/is (= "db" (:backend before)))
         (t/is (= "revision" (:type before)))
         (t/is (nil? (:deleted-at before)))
         (t/is (= 0 (:catch-up-vern (fdata/decode-metadata (:metadata before)))))
+        (t/is (ct/inst? date))
         (t/is (= {:commits [{:id commit-id
                              :base-revn 1
                              :undo-group group
                              :tags []
+                             :received-at date
                              :redo-changes redo}]}
-                 (blob/decode (:data before))))
+                 payload))
 
         (th/run-task! :offload-file-data {:file-id file-id})
 

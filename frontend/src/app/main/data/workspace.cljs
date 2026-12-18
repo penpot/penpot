@@ -9,7 +9,6 @@
    [app.common.attrs :as attrs]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.focus :as cff]
    [app.common.files.helpers :as cfh]
@@ -147,16 +146,22 @@
                                         (rx/of [k v])))))))
        (rx/reduce conj {})))
 
-(defn- resolve-file
-  [file]
-  (log/inf :hint "resolve file"
-           :file-id (str (:id file))
-           :features (str/join " " (:features file)))
-  ;; fpmap/resolve-file guarantees resolved data or an error; there is
-  ;; no leftover-pointer case to handle here.
-  (->> (fpmap/resolve-file file)
-       (rx/map :data)
-       (rx/map #(assoc file :data %))))
+(defn- fetch-file
+  "Live changes need a fresh base even when incremental reads are disabled."
+  [file-id features]
+  (->> (rp/cmd! :get-file (with-meta {:id file-id :features features} {::rp/cache "no-store"}))
+       (rx/mapcat (fn [file]
+                    (log/inf :hint "resolve file"
+                             :file-id (str (:id file))
+                             :features (str/join " " (:features file)))
+                    (fpmap/resolve-file file)))
+       (rx/map #(vary-meta % assoc ::dps/fresh-file-read true))))
+
+(defn- workspace-stopper
+  [stream]
+  (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                  (ptk/type? ::initialize-workspace %))
+             stream))
 
 (defn- check-libraries-synchronization
   [file-id libraries]
@@ -182,9 +187,7 @@
     ptk/WatchEvent
     (watch [_ state stream]
       (let [load-id   (:workspace-load-id state)
-            stopper-s (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                      (ptk/type? ::initialize-workspace %))
-                                 stream)]
+            stopper-s (workspace-stopper stream)]
         (->> (rx/concat
               (->> (rp/cmd! :get-file-libraries {:file-id file-id})
                    (rx/mapcat
@@ -199,9 +202,8 @@
                           (->> (rx/from libraries)
                                (rx/merge-map
                                 (fn [{:keys [id] :as library}]
-                                  (->> (rp/cmd! :get-file {:id id :features features})
-                                       (rx/mapcat resolve-file)
-                                       (rx/map (partial dps/linked-library-loaded (scope library)))
+                                  (->> (fetch-file id features)
+                                       (rx/map #(dps/linked-library-loaded (scope library) % {:reopening true}))
                                        (rx/catch #(rx/of (dwl/library-load-failed file-id library % (scope library))))))))
                           (->> (rx/from libraries)
                                (rx/mapcat (fn [{:keys [id] :as library}]
@@ -399,24 +401,18 @@
                                 :team-id team-id
                                 :renderer (features/get-active-renderer state))))))))
 
-(defn- restore-pending-changes
-  "Applies the edits still waiting to be saved to a freshly loaded `file`.
-  An edit that no longer applies to the loaded data leaves the file as the
-  server sent it; the save queue keeps the edits either way."
-  [state file]
-  (let [changes (dps/pending-file-changes state file)]
-    (if (empty? changes)
-      file
-      (try
-        (update file :data cpc/process-changes changes false)
-        (catch :default cause
-          (log/wrn :hint "unable to restore pending changes"
-                   :file-id (dm/str (:id file))
-                   :cause cause)
-          file)))))
+(defn- install-file
+  [state file compensation-skipped]
+  (let [[state skipped?] (dps/prepare-file-load state file)
+        restored         (dps/restore-pending-changes state file)]
+    (vreset! compensation-skipped skipped?)
+    (-> state
+        (assoc-in [:files (:id file)] restored)
+        (dps/forget-other-versions file)
+        (dps/file-base-loaded file))))
 
 (defn- bundle-fetched
-  [{:keys [file file-id thumbnails] :as bundle}]
+  [{:keys [file thumbnails] :as bundle}]
   (let [compensation-skipped (volatile! false)]
     (ptk/reify ::bundle-fetched
       IDeref
@@ -424,14 +420,9 @@
 
       ptk/UpdateEvent
       (update [_ state]
-        (let [[state skipped?] (dps/prepare-file-load state file)
-              restored         (restore-pending-changes state file)]
-          (vreset! compensation-skipped skipped?)
-          (-> state
-              (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-              (update :files assoc file-id restored)
-              (dps/forget-other-versions file)
-              (dps/file-base-loaded file))))
+        (-> state
+            (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
+            (install-file file compensation-skipped)))
 
       ptk/WatchEvent
       (watch [_ _ _]
@@ -535,7 +526,6 @@
         (rx/of (dws/select-shapes frames-id)
                dwz/zoom-to-selected-shape)))))
 
-;; FIXME: rename to `fetch-file`
 (defn- fetch-bundle
   "Multi-stage file bundle fetch coordinator"
   [file-id features restore-read]
@@ -545,28 +535,20 @@
       (when (or (nil? restore-read) (restore-read-current? state restore-read))
         (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
 
-        (let [stopper-s (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                        (and restore-read (ptk/type? ::initialize-workspace %)))
-                                   stream)
+        (let [stopper-s (workspace-stopper stream)
               restore-read (when restore-read
                              (assoc restore-read :covered-plugin
-                                    (get-in state [:workspace-versions :plugin-restore :id])))
-              fresh-read (or restore-read (contains? cf/flags :file-catch-up))
-              params    (cond-> {:id file-id :features features}
-                          fresh-read (with-meta {::rp/cache "no-store"}))]
-          (->> (rx/zip (rp/cmd! :get-file params)
+                                    (get-in state [:workspace-versions :plugin-restore :id])))]
+          (->> (rx/zip (fetch-file file-id features)
                        (get-file-object-thumbnails file-id))
                (rx/take 1)
-               (rx/mapcat
+               (rx/map
                 (fn [[file thumbnails]]
-                  (->> (resolve-file file)
-                       (rx/map (fn [file]
-                                 (log/trace :hint "file resolved" :file-id file-id)
-                                 {:file (cond-> file
-                                          fresh-read (vary-meta assoc ::dps/fresh-file-read true))
-                                  :file-id file-id
-                                  :features features
-                                  :thumbnails thumbnails})))))
+                  (log/trace :hint "file resolved" :file-id file-id)
+                  {:file file
+                   :file-id file-id
+                   :features features
+                   :thumbnails thumbnails}))
                (rx/map #(if restore-read
                           (restored-bundle-fetched restore-read %)
                           (bundle-fetched %)))
@@ -686,9 +668,7 @@
     ptk/WatchEvent
     (watch [_ state stream]
       (let [;; A reload starts a new `initialize-workspace`, which replaces these streams
-            stoper-s     (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                         (ptk/type? ::initialize-workspace %))
-                                    stream)
+            stoper-s     (workspace-stopper stream)
             rparams      (rt/get-params state)
             features     (features/get-enabled-features state team-id)
             render-wasm-enabled? (features/active-feature? state "render-wasm/v1")
@@ -718,7 +698,7 @@
                       (rx/take 1)
                       (rx/ignore))
 
-                 (rx/of (ntf/hide)
+                 (rx/of (ntf/hide :legacy true)
                         (dcmt/retrieve-comment-threads file-id)
                         (dcmt/fetch-profiles)
                         (df/fetch-fonts team-id)))
@@ -870,7 +850,7 @@
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
-               (ntf/hide))))))
+               (ntf/hide :legacy true))))))
 
 (defn- reload-current-file
   []

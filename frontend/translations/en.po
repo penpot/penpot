@@ -1946,6 +1946,19 @@ msgstr ""
 "successful save cannot be saved. Download the report to help us fix it, then "
 "reload the page, or leave this file and open it again, to keep editing."
 
+msgid "errors.save-library-restored-in-file"
+msgstr ""
+"Changes to “%s” couldn't be saved because a different version of that file "
+"was restored."
+
+msgid "errors.save-library-unavailable-after-uncertain-attempt"
+msgstr ""
+"The pending save for “%s” was removed because the file isn't available. "
+"We couldn't confirm whether the earlier attempt saved your changes."
+
+msgid "errors.save-library-unavailable-in-file"
+msgstr "Changes to “%s” were discarded because the file isn't available."
+
 #: src/app/main/errors.cljs:763
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"

@@ -45,6 +45,82 @@
   (binding [ffeat/*current* #{"components/v2"}]
     (ctf/make-file-data file-id page-id)))
 
+(t/deftest builder-scopes-token-undo-to-the-edited-assignment
+  (let [shape   (assoc (cts/setup-shape {:type :rect})
+                       :shape-ref (uuid/next)
+                       :touched #{:fill-group :name-group}
+                       :applied-tokens {:fill "Old" :r1 "Radius"})
+        builder (-> (pcb/empty-changes nil (uuid/next))
+                    (pcb/with-objects {(:id shape) shape}))
+        changes (pcb/update-shapes builder [(:id shape)] #(assoc-in % [:applied-tokens :fill] "New"))
+        redo    (mapcat :operations (:redo-changes changes))
+        undo    (mapcat :operations (:undo-changes changes))]
+    (t/is (= [:patch-applied-tokens] (map :type redo) (map :type undo)))
+    (t/is (= {:fill "New"} (:set (first redo))))
+    (t/is (= {:fill "Old"} (:set (first undo))))
+    (t/is (= #{:fill-group} (:restore-touched (first undo))))
+    (t/is (= shape (reduce ch/process-operation shape (concat redo undo))))))
+
+(t/deftest independent-token-operations-on-copy
+  (let [shape (assoc (cts/setup-shape {:type :rect}) :shape-ref (uuid/next)
+                     :remote-synced true :token-values {:r1 2})
+        fill  {:type :patch-applied-tokens :set {:fill "Paint"}}
+        side  {:type :patch-applied-tokens :set {:stroke-width-top "Wide"}}
+        undo  {:type :patch-applied-tokens :remove [:fill] :restore-touched #{}}
+        apply' #(reduce ch/process-operation shape %)
+        both  (apply' [fill side])]
+    (t/is (= both (apply' [side fill fill])))
+    (t/is (= {:fill "Paint" :stroke-width-top "Wide"} (:applied-tokens both)))
+    (t/is (= (apply' [side]) (apply' [fill side undo])))
+    (t/is (not (:remote-synced both)))
+    (t/is (= (:token-values shape) (:token-values both)))
+    (t/is (not (contains? (apply' [fill undo]) :applied-tokens)))
+    (t/is (= {} (:applied-tokens (apply' [fill (assoc undo :empty :map)]))))))
+
+(t/deftest resolved-library-effects-distinguish-definitions-from-assignments
+  (let [assign [{:type :patch-obj :tokens {:set {:fill "Blue"}}}]
+        lib    (ctob/make-tokens-lib)
+        added  (ctob/add-set lib (ctob/make-token-set {:name "New"}))
+        items  [{:type :patch-file-data :set {:tokens-lib added}}]]
+    (t/is (not (ch/tokens-lib-changed? assign)))
+    (t/is (ch/tokens-lib-changed? items))
+    (t/is (ch/tokens-lib-changed? [{:type :patch-file-data :remove [:tokens-lib]}]))
+    (t/is (not (ch/tokens-lib-changed? [{:type :patch-file-data :set {:options {}}}])))
+    (t/is (ch/notifiable-token-change-occured? items lib added))
+    (t/is (not (ch/notifiable-token-change-occured? items added added)))))
+
+(t/deftest removing-an-unassigned-token-is-a-no-op
+  (let [shape (assoc (cts/setup-shape {:type :rect}) :applied-tokens {})
+        op    {:type :patch-applied-tokens :remove [:r1]}]
+    (t/is (identical? shape (ch/process-operation shape op)))))
+
+(t/deftest resolved-context-refuses-contradictory-updates
+  (let [valid? #(ch/valid-change? (assoc % :type :patch-file-context))]
+    (t/is (not (valid? {:version 1 :remove [:version]})))
+    (t/is (not (valid? {:add-features ["a"] :remove-features ["a"]})))
+    (t/is (not (valid? {:migrations ["a" "a"]})))))
+
+(t/deftest typography-assignments-exclude-conflicting-keys-at-application
+  (let [shape {:applied-tokens {:other "Legacy"}}
+        font  {:type :patch-applied-tokens :set {:font-size "Size"}}
+        typo  {:type :patch-applied-tokens :set {:typography "Title"}}]
+    (t/is (= {:other "Legacy" :typography "Title"}
+             (:applied-tokens (reduce ch/process-operation shape [font typo]))))
+    (t/is (= {:other "Legacy" :font-size "Size"}
+             (:applied-tokens (reduce ch/process-operation shape [typo font]))))))
+
+(t/deftest token-patch-schema-rejects-ambiguous-or-legacy-keys
+  (let [valid? #(ch/valid-change? {:type :mod-obj :id (uuid/next)
+                                   :operations [(assoc % :type :patch-applied-tokens)]})]
+    (t/is (valid? {:set {:fill "Paint"}}))
+    (t/is (valid? {:remove [:stroke-width-left]}))
+    (t/is (not (valid? {:set {:typography "Title" :font-size "Size"}})))
+    (t/is (not (valid? {:remove [:fill :fill]})))
+    (t/is (not (valid? {:remove [:stroke-width]})))
+    (t/is (not (valid? {:set {:other "Unknown"}})))
+    (t/is (not (valid? {:set {:fill "Bad name"}})))
+    (t/is (not (valid? {:set {:fill "Paint"} :remove [:fill]})))))
+
 (defn- without-modified-at
   [data]
   (walk/prewalk
@@ -435,6 +511,47 @@
 
 (defn- move-rect-changes [data page-id rect-id parents dx]
   (:redo (resize-rect data page-id rect-id parents dx)))
+
+(t/deftest prepare-change-uses-the-current-candidate-without-flushing-touched-effects
+  (let [{:keys [data page-a rect-a inner-a outer-a]} (make-nested-groups)
+        frame-id    (uuid/custom 41 10)
+        component   (uuid/custom 41 11)
+        initial     (ct/inst 500)
+        edited      (ct/inst 1000)
+        comp-path   [:components component]
+        data        (-> (ch/process-changes
+                         data [{:type :add-obj :id frame-id :page-id page-a
+                                :frame-id uuid/zero :parent-id uuid/zero
+                                :obj (cts/setup-shape
+                                      {:id frame-id :type :frame :name "Main"
+                                       :component-id component :component-file (:id data)
+                                       :main-instance true :component-root true})}])
+                        (assoc-in comp-path {:id component :name "Main" :path ""
+                                             :main-instance-id frame-id :main-instance-page page-a
+                                             :modified-at initial}))
+        rect-path   [:pages-index page-a :objects rect-a]
+        outer-path  [:pages-index page-a :objects outer-a]
+        observations (atom [])
+        prepare     (fn [candidate change]
+                      (if (= :reg-objects (:type change))
+                        (let [x (get-in candidate (conj rect-path :x))]
+                          (swap! observations conj
+                                 [(double x) (double (get-in candidate (conj outer-path :x)))
+                                  (get-in candidate (conj comp-path :modified-at))])
+                          (cond-> candidate
+                            (== 100 x) (update-in rect-path gsh/move (gpt/point 10 0))))
+                        candidate))
+        items       (ch/flatten-commit-redo
+                     [{:received-at edited
+                       :redo-changes
+                       (into [{:type :mod-obj :id frame-id :page-id page-a
+                               :operations [{:type :set :attr :opacity :val 0.4}]}]
+                             (concat (move-rect-changes data page-a rect-a [outer-a inner-a] 100)
+                                     (move-rect-changes data page-a rect-a [outer-a inner-a] 200)))}])
+        result      (ch/process-file-changes {:data data} items :file nil nil prepare)]
+    (t/is (= [[100.0 0.0 initial] [200.0 110.0 initial]] @observations))
+    (t/is (== 200 (get-in (:data result) (conj outer-path :x))))
+    (t/is (= edited (get-in (:data result) (conj comp-path :modified-at))))))
 
 (t/deftest merge-reg-objects-collapses-per-container
   (t/testing "one change per container, with the union of the shapes"

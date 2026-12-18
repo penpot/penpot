@@ -15,6 +15,8 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-migrations :as fmigr]
+   [app.features.file-revisions :as frev]
    [app.features.file-snapshots :as fsnap]
    [app.system :as sys]))
 
@@ -68,16 +70,6 @@
                ::db/check-deleted false})
       (update :features db/decode-pgarray #{})))
 
-(defn reset-file-data!
-  "Hardcode replace of the data of one file."
-  [system id data]
-  (db/tx-run! system
-              (fn [system]
-                (db/update! system :file
-                            {:data data}
-                            {:id id}))))
-
-
 (def ^:private sql:available-admin-snapshots
   ;; Match the administrative visibility predicate in fsnap/load-snapshot
   ;; without loading the payload. Restore rechecks visibility by ID.
@@ -93,40 +85,43 @@
   (let [sql (str sql:available-admin-snapshots " AND file_id = ? ORDER BY created_at DESC")]
     (db/exec! cfg [sql (ct/now) file-id])))
 
-(defn mark-migrated!
-  "A helper that inserts an entry in the file migration table for make
-  file migrated for the specified migration label."
-  [system file-id label]
-  (db/insert! system :file-migration
-              {:file-id file-id
-               :name label}
-              {::db/return-keys false}))
+(defn persist-transition
+  [system {:keys [file] :as step} reset-migrations? & [original]]
+  (fdata/with-tracked-pointers system
+    (let [target  (cond-> (vary-meta file dissoc ::fmg/migrated)
+                    original (->> (fdata/reattach-unchanged original)))
+          written (bfc/update-file! system target ::bfc/reset-migrations? reset-migrations?)
+          file    (fmigr/resolve-applied-migrations system file)]
+      (bfc/record-transition system step file written)
+      true)))
 
 (defn process-file!
   [system file-id update-fn
    & {:keys [::profile-id ::snapshot-label ::validate? ::with-libraries?]
       :or {validate? true} :as opts}]
-  (let [file  (bfc/get-file system file-id
-                            :lock-for-update? true
-                            :realize? true)
+  (let [locked   (bfc/get-file system file-id :lock-for-update? true)
+        original (fdata/original-pointers (:data locked))
+        file     (fdata/realize system locked)
 
-        libs  (when with-libraries?
-                (bfc/get-resolved-file-libraries system file))
+        libs     (when with-libraries?
+                   (bfc/get-resolved-file-libraries system file))
 
         ;; The libraries stay lazy, so the loader must be bound while the
         ;; transformation walks them.
-        file' (fdata/with-pointers system
-                (when file
-                  (if with-libraries?
-                    (update-fn file libs opts)
-                    (update-fn file opts))))]
-
-    (when (and (some? file')
-               (or (fmg/migrated? file)
-                   (not (identical? file file'))))
+        file'    (fdata/with-pointers system
+                   (when file
+                     (if with-libraries?
+                       (update-fn file libs opts)
+                       (update-fn file opts))))
+        ;; A custom transformation cannot redirect the locked write,
+        ;; change the epoch, or supply a different storage pointer.
+        step     (when file'
+                   (frev/transition file (merge file (select-keys file' [:data :features :version :migrations]))
+                                    :derived/repair))]
+    (when step
 
       (when validate?
-        (cfv/validate-file-schema! file'))
+        (cfv/validate-file-schema! (:file step)))
 
       (when (string? snapshot-label)
         (fsnap/create! system file
@@ -135,6 +130,8 @@
                         :deleted-at (ct/in-future {:days 30})
                         :created-by "system"}))
 
-      (let [file' (update file' :revn inc)]
-        (bfc/update-file! system file' ::bfc/reset-migrations? (::bfc/reset-migrations? opts))
-        true))))
+      (persist-transition system step
+                          (or (::bfc/reset-migrations? opts)
+                              (not= (seq (:migrations file)) (seq (:migrations (:file step)))))
+                          (when (contains? (:features (:file step)) "fdata/pointer-map")
+                            original)))))

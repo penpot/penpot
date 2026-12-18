@@ -26,13 +26,8 @@
 (def ^:private delete-node-statement            #'app.graph.sync/delete-node-statement)
 (def ^:private create-edge-statement            #'app.graph.sync/create-edge-statement)
 (def ^:private delete-edge-statement            #'app.graph.sync/delete-edge-statement)
-(def ^:private set-edge-position-statement      #'app.graph.sync/set-edge-position-statement)
-(def ^:private create-instance-of-statement     #'app.graph.sync/create-instance-of-statement)
-(def ^:private delete-instance-of-statement     #'app.graph.sync/delete-instance-of-statement)
-(def ^:private set-node-attr-statement          #'app.graph.sync/set-node-attr-statement)
-(def ^:private set-page-name-statement          #'app.graph.sync/set-page-name-statement)
-(def ^:private remove-node-attr-statement       #'app.graph.sync/remove-node-attr-statement)
-(def ^:private set-document-revision-statement  #'app.graph.sync/set-document-revision-statement)
+(def ^:private set-node-attrs-statement         #'app.graph.sync/set-node-attrs-statement)
+(def ^:private read-statement                   #'app.graph.sync/read-statement)
 
 ;; Dummy identities. Fixed rather than generated: a gate failure should read
 ;; the same on every run.
@@ -43,7 +38,7 @@
 (def ^:private component-id #uuid "00000000-0000-0000-0000-0000000000e0")
 
 (def ^:private child-edge
-  {:from-table "Rectangle" :from-id shape-id
+  {:rel "IsChildOf" :from-table "Rectangle" :from-id shape-id
    :to-table   "Page"      :to-id   page-id
    :position   3})
 
@@ -74,7 +69,7 @@
             (str label " read-only? " (:read-only? result) ", expected " read-only?)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; the eleven sync templates
+;; Sync templates
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest create-node-binds
@@ -100,39 +95,32 @@
         (delete-edge-statement (dissoc child-edge :position))
         false))
 
-(t/deftest set-edge-position-binds
-  (gate "set-edge-position-statement"
-        (set-edge-position-statement child-edge)
-        false))
-
-(t/deftest create-instance-of-binds
-  (gate "create-instance-of-statement"
-        (create-instance-of-statement frame-id component-id)
-        false))
-
-(t/deftest delete-instance-of-binds
-  (gate "delete-instance-of-statement"
-        (delete-instance-of-statement frame-id)
-        false))
+(t/deftest derived-relationships-bind
+  (doseq [edge [{:from-table "Frame" :from-id frame-id :rel "IsInstanceOf"
+                 :to-table "Component" :to-id component-id}
+                {:from-table "Group" :from-id shape-id :rel "RefersTo"
+                 :to-table "Frame" :to-id frame-id}
+                {:from-table "Rectangle" :from-id shape-id :rel "FillsSwapSlot"
+                 :to-table "Boolean" :to-id frame-id}]]
+    (gate (:rel edge) (create-edge-statement edge) false)
+    (gate (:rel edge) (delete-edge-statement edge) false)))
 
 (t/deftest set-node-attr-binds
-  (gate "set-node-attr-statement"
-        (set-node-attr-statement "Rectangle" shape-id :name "a shape")
+  (gate "set-node-attrs-statement"
+        (set-node-attrs-statement "Rectangle" shape-id
+                                  {:name "a shape" :applied-tokens {:stroke-width-top "thin"}}
+                                  [:name :applied-tokens :opacity])
         false))
 
-(t/deftest set-page-name-binds
-  (gate "set-page-name-statement"
-        (set-page-name-statement page-id "a page")
-        false))
-
-(t/deftest remove-node-attr-binds
-  (gate "remove-node-attr-statement"
-        (remove-node-attr-statement "Rectangle" shape-id :name)
-        false))
+(t/deftest read-shape-attrs-binds
+  (gate "read-statement"
+        (read-statement "Text" shape-id [:transform-inverse :content :fills :blocked :opacity])
+        true))
 
 (t/deftest set-document-revision-binds
   (gate "set-document-revision-statement"
-        (set-document-revision-statement doc-id 42)
+        (set-node-attrs-statement "Document" doc-id {:revn 42 :migrations ["b" "a"]}
+                                  [:revn :migrations :options])
         false))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

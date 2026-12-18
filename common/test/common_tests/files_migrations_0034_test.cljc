@@ -7,10 +7,12 @@
 (ns common-tests.files-migrations-0034-test
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
    [app.common.math :as mth]
+   [app.common.transit :as transit]
    [app.common.types.modifiers :as ctm]
    [app.common.types.path :as path]
    [app.common.types.path.segment :as segment]
@@ -47,7 +49,12 @@
   [shape]
   (let [page-id (uuid/next)
         data    {:pages-index {page-id {:objects {(:id shape) shape}}}}
-        data'   (cfm/migrate-data data migration)]
+        data'   (cfm/migrate-data data migration)
+        redo    (cfm/emit-migration data migration)
+        payload (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
+    (t/is (vector? redo))
+    (t/is (every? #(= #{:content} (set (keys (:set %)))) redo))
+    (t/is (= data' (:data (replay/apply-revision {:data data} payload))))
     (get-in data' [:pages-index page-id :objects (:id shape)])))
 
 (defn- content-matches-box?

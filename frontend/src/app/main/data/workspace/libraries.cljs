@@ -822,13 +822,17 @@
 
 (defn library-change-effects
   "Refreshes the effects of a library delta after the store has applied it."
-  [library-id changes notify-token-update?]
+  [library-id changes notify-token-update? before]
   (ptk/reify ::library-change-effects
     IDeref
     (-deref [_] library-id)
     ptk/WatchEvent
-    (watch [_ _ stream]
-      (let [stopper-s (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+    (watch [_ state stream]
+      (let [file      (dsh/lookup-file state)
+            context   {:file-id (:current-file-id state) :vern (:vern file)
+                       :load-id (:workspace-load-id state)}
+            after     (:tokens-lib (dsh/lookup-file-data state library-id))
+            stopper-s (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
                                       (and (ptk/type? ::library-change-effects %)
                                            (= library-id @%)))
                                  stream)]
@@ -838,11 +842,20 @@
                (rx/delay 5000)
                (rx/map fetch-library-thumbnails))
           (when (ch/tokens-lib-changed? changes)
-            (rx/of (dwtp/propagate-workspace-tokens)))
-          (when (and notify-token-update? (ch/notifiable-token-change-occured? changes))
+            (rx/of (dwtp/propagate-workspace-tokens nil context)))
+          (when (and notify-token-update? (ch/notifiable-token-change-occured? changes before after))
             (rx/of (ntf/info (tr "workspace.tokens.notifications.source-sets-or-themes-updated")))))
 
          (rx/take-until stopper-s))))))
+
+(defmethod ptk/resolve ::recovered-changes
+  [_ {:keys [file-id changes repaired before] :as context}]
+  (ptk/reify ::recovered-changes
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (dwtp/reconciliation-context-current? state context)
+        (rx/of (library-change-effects file-id changes (not repaired) before)
+               (notify-sync-file))))))
 
 (defn reset-component
   "Cancels all modifications in the shape with the given id, and all its children, in
@@ -1640,10 +1653,10 @@
                                     ;; Launch a local tokens propagation, so that the copies have the token values
                                     ;; with the local tokens status, not the one coming from the external library.
                                     (st/emit! (dwtp/propagate-workspace-tokens))
-                                    (st/emit! (ntf/hide)))
+                                    (st/emit! (ntf/hide :tag :sync-dialog)))
 
                                do-dismiss
-                               #(st/emit! ignore-sync (ntf/hide))]
+                               #(st/emit! ignore-sync (ntf/hide :tag :sync-dialog))]
 
                            (ntf/dialog
                             :content (tr "workspace.updates.there-are-updates")
@@ -1872,7 +1885,13 @@
                  (rx/mapcat
                   (fn [[{:keys [file-id changes]} old-data]]
                     (if (= file-id (:id old-data))
-                      (->> (into #{} (mapcat (partial ch/components-changed old-data)) changes)
+                      (->> changes
+                           (mapcat (fn [change]
+                                     (if (= :patch-obj (:type change))
+                                       (concat (ch/affected-components old-data change)
+                                               (ch/affected-components @refs/workspace-data change))
+                                       (ch/components-changed old-data change))))
+                           (into #{})
                            (rx/from)
                            (rx/map #(update-component-thumbnail % file-id)))
                       (rx/empty)))))]
@@ -2041,8 +2060,10 @@
                           :library-link-id (get-in state [:files library-id :library-link-id])}
                 linked?  #(dps/library-link-current? % library-id scope)]
             (rx/merge
-             (->> (rp/cmd! :get-file {:id library-id :features features})
+             (->> (rp/cmd! :get-file (with-meta {:id library-id :features features}
+                                       {::rp/cache "no-store"}))
                   (rx/merge-map fpmap/resolve-file)
+                  (rx/map #(vary-meta % assoc ::dps/fresh-file-read true))
                   (rx/map (partial dps/linked-library-loaded scope))
                   (rx/catch (fn [cause]
                               (rx/of (ptk/reify ::load-linked-library-error

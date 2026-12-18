@@ -22,7 +22,7 @@ Model, schema, and persistence shape:
 - URL construction on either runtime: `mem:common/uri` for relative-path resolution and preserving a deployment subpath.
 - For organization and team permission rules shared across runtimes, start at `app.common.types.organization`.
 - Config and team feature flags, activation and persistence, file compatibility, and mixed-version rollout risks: `mem:common/feature-flags`.
-- Design token model, import/export and workspace application: `mem:common/tokens`.
+- Design token model, import/export, active themes, sets and token schema: `mem:common/tokens`.
 - Shared schema coercion, validators and build-mode resolution: `mem:common/schema`.
 - Custom `:decode/json` on schemas consumed at the RPC/plugin boundary: type-safe decoders and the unhandled-500 trap: `mem:common/schema-json-decoding`.
 

@@ -10,7 +10,9 @@
   A snapshot is the state of a file at a point: it has a label and its
   data lives in `file_data` (old `legacy-db` payloads live in
   `file_change.data`). A revision is the delta of a save: it has
-  no label and it holds the changes.")
+  no label and it holds the changes."
+  (:require
+   [app.common.types.tokens-lib :as tokens]))
 
 (def snapshot-kind
   "The kind of a snapshot row."
@@ -19,3 +21,46 @@
 (def revision-kind
   "The kind of a revision row."
   2)
+
+(def ^:private library-sections #{:colors :typographies :media :components})
+(def ^:private library-fields #{:tokens-lib :options})
+
+(defn library-effect?
+  "Page objects can be part of a main instance. A page title or a
+  file plugin value alone does not change library assets."
+  [{:keys [type section sections remove] assigned :set}]
+  (case type
+    (:patch-obj :patch-file-context) true
+    :patch-record (contains? library-sections section)
+    :patch-file-data (or (some library-sections (keys sections))
+                         (some library-fields (concat (keys assigned) remove)))
+    false))
+
+(defn- public-fields?
+  [allowed {:keys [value remove] assigned :set}]
+  (and (or (nil? assigned) (map? assigned))
+       (every? allowed (concat (keys value) (keys assigned) remove))
+       (not-any? coll? (concat (vals value) (vals assigned)))))
+
+(defn library-safe?
+  "Allow only self-contained asset results. Do not send a page, plugin
+  data, context, or an incomplete subset of a coupled correction."
+  [{:keys [type section sections component-id op remove] assigned :set :as change}]
+  (case type
+    :patch-record
+    (and (library-sections section)
+         (public-fields? #{:id :name :path :modified-at :color :opacity :deleted
+                           :main-instance-id :main-instance-page} change))
+
+    :patch-obj
+    (and component-id (= :modify op)
+         (public-fields? #{:name :modified-at} change)
+         (every? string? (vals (get-in change [:tokens :set]))))
+
+    :patch-file-data
+    (and (every? library-sections (keys sections))
+         (every? library-fields (concat (keys assigned) remove))
+         (or (nil? (:tokens-lib assigned)) (tokens/tokens-lib? (:tokens-lib assigned)))
+         (public-fields? #{:components-v2 :base-font-size} {:set (:options assigned)}))
+
+    false))

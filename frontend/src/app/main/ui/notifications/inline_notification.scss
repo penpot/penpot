@@ -19,6 +19,22 @@
   z-index: deprecated.$z-index-modal;
 }
 
+.new-inline.in-stack {
+  position: static;
+  flex: none;
+  align-self: center;
+  margin-block: deprecated.$s-72 0;
+  margin-inline: 0;
+  min-width: min(100%, deprecated.$s-640);
+  max-width: min(100%, deprecated.$s-960);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+
+  @media (width <= deprecated.$s-640) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .link {
   @extend %link;
 

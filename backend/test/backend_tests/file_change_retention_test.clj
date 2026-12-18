@@ -134,7 +134,12 @@
                   (assoc params :commits [(th/editor-commit changes (:revn file))]))
         result  (th/command! params)]
     (t/is (nil? (:error result)))
-    (-> result :result (get (if (= :update-file command) :lagged :written)) peek :id)))
+    (if (= :update-file command)
+      (do
+        (t/is (= {:revn (:revn file) :reload true :lagged []} (:result result)))
+        (:id (th/db-get :file-change {:file-id (:id file) :revn (inc (:revn file))
+                                      :kind fchanges/revision-kind})))
+      (-> result :result :written peek :id))))
 
 (defn- request-delete
   [profile file]

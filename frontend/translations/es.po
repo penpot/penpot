@@ -1980,6 +1980,19 @@ msgstr ""
 "ayudarnos a arreglarlo y recarga la página, o sal de este fichero y vuelve a "
 "abrirlo, para seguir editando."
 
+msgid "errors.save-library-restored-in-file"
+msgstr ""
+"No se pudieron guardar los cambios en «%s» porque se restauró otra versión "
+"de ese archivo."
+
+msgid "errors.save-library-unavailable-after-uncertain-attempt"
+msgstr ""
+"Se retiró el guardado pendiente de «%s» porque el archivo no está disponible. "
+"No se pudo confirmar si el intento anterior guardó tus cambios."
+
+msgid "errors.save-library-unavailable-in-file"
+msgstr "Se descartaron cambios en «%s» porque el archivo no está disponible."
+
 #: src/app/main/errors.cljs:763
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"

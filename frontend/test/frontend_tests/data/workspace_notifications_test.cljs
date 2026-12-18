@@ -31,6 +31,7 @@
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.versions :as dwv]
    [app.main.repo :as rp]
+   [app.main.store :as st]
    [app.main.worker :as mw]
    [app.util.i18n :as i18n]
    [app.util.mouse :as mse]
@@ -39,6 +40,7 @@
    [cljs.test :as t :include-macros true]
    [clojure.datafy :refer [datafy]]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.i18n :refer [tr-stub]]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.persistence :as thp]
    [potok.v2.core :as ptk]))
@@ -111,6 +113,23 @@
     (t/is (= dps/repaired-rejected-tag (:tag notice)))
     (t/is (= [link] (:links notice)))
     (t/is (nil? (:timeout notice)))))
+
+(t/deftest a-repair-combines-with-the-consumer-rejection-without-replacing-the-library-notice
+  (let [store (ptk/store {:state {:route {:data {:name :workspace}}}})
+        link  {:label "report.txt" :callback identity}]
+    (try
+      (ptk/emit! store
+                 (ntf/show {:type :toast :tag dps/rejected-tag :group ::dps/current-save-notice
+                            :content "Consumer rejection" :links [link]})
+                 (ntf/show {:type :toast :tag :persistence-library-save-rejected :content "Library rejection"})
+                 (dps/notify-repaired))
+      (let [[library repaired :as notices] (ntf/get-notifications @store)]
+        (t/is (= 2 (count notices)))
+        (t/is (= "Library rejection" (:content library)))
+        (t/is (= dps/repaired-rejected-tag (:tag repaired)))
+        (t/is (= [link] (:links repaired)))
+        (t/is (nil? (:timeout repaired))))
+      (finally (rx/dispose! store)))))
 
 (t/deftest ^:async ordinary-file-change-does-not-notify
   (let [events (await (watch-file-change (file-change-msg {})))]
@@ -213,6 +232,68 @@
   (when-let [timer (get @timers attempt)]
     (rx/push! timer 0))
   (await (async/settle)))
+
+(t/deftest ^:async file-invalidations-coalesce-without-catch-up-and-replay-pending-edits
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store file-id team-id page-id shape-id response requests]}]
+       (let [msg     {:type :file-invalidated :file-id file-id :topic file-id :vern 0 :revn 1}
+             pending {:file-id file-id :file-vern 0
+                      :redo-changes [(thp/rename page-id shape-id "Pending")]}]
+         (ptk/emit! store #(assoc-in % [:persistence :buffer] [pending])
+                    (websocket-message (assoc msg :topic team-id :library-change true))
+                    (websocket-message (assoc msg :vern 2))
+                    (websocket-message (assoc msg :topic team-id))
+                    (websocket-message (assoc msg :revn 0)))
+         (await (async/settle))
+         (t/is (empty? @requests))
+         (ptk/emit! store (websocket-message msg) (websocket-message (assoc msg :revn 2)))
+         (await (async/settle))
+         (t/is (= [:get-file] (mapv first @requests)))
+         (t/is (= "no-store" (::rp/cache (meta (second (first @requests))))))
+         (rx/push! response {:id file-id :vern 0 :revn 1 :data (thp/file-data page-id shape-id "Behind")})
+         (await (async/settle))
+         (t/is (= 0 (get-in @store [:files file-id :revn])))
+         (t/is (= [:get-file :get-file] (mapv first @requests)))
+         (rx/push! response {:id file-id :vern 0 :revn 2 :data (thp/file-data page-id shape-id "Server")})
+         (await (async/settle))
+         (ptk/emit! store (websocket-message msg))
+         (await (async/settle))
+         (t/is (= 2 (get-in @store [:files file-id :revn])))
+         (t/is (= "Pending" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (nil? (::modal/modal @store)))
+         (t/is (= 2 (count @requests))))))))
+
+(t/deftest ^:async team-invalidations-only-refresh-linked-libraries
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store file-id team-id page-id shape-id response requests]}]
+       (let [lib-id (uuid/next)
+             lib    {:id lib-id :vern 0 :revn 1 :data (thp/file-data page-id shape-id "Library")}
+             msg    {:type :file-invalidated :file-id lib-id :topic team-id
+                     :library-change true :vern 0 :revn 2}]
+         (ptk/emit! store #(assoc-in % [:files lib-id] lib) (websocket-message msg))
+         (await (async/settle))
+         (t/is (empty? @requests))
+         (ptk/emit! store #(assoc-in % [:files lib-id :library-of] file-id)
+                    (websocket-message msg) (websocket-message msg))
+         (await (async/settle))
+         (t/is (= [[:get-file lib-id]] (mapv (fn [[cmd params]] [cmd (:id params)]) @requests)))
+         (rx/push! response (assoc lib :revn 2 :data (thp/file-data page-id shape-id "Updated")))
+         (await (async/settle))
+         (t/is (= "Updated" (thp/shape-name store lib-id page-id shape-id)))
+         (t/is (= file-id (get-in @store [:files lib-id :library-of])))
+         (ptk/emit! store (websocket-message (assoc msg :vern 99 :revn 3)))
+         (await (async/settle))
+         (ptk/emit! store #(update-in % [:files lib-id] dissoc :library-of))
+         (rx/push! response (assoc lib :vern 99 :revn 3))
+         (await (async/settle))
+         (t/is (= [lib-id lib-id] (get-file-reads requests)))
+         (t/is (= 2 (get-in @store [:files lib-id :revn])))
+         (t/is (nil? (get-in @store [:persistence :reconciliations lib-id])))
+         (t/is (= "Original" (thp/shape-name store file-id page-id shape-id))))))))
 
 (t/deftest ^:async only-reconnect-requests-a-file-subscription-ready
   (await
@@ -366,11 +447,940 @@
        (t/is (= 2 (count (filter #(= :subscribe-team (:type %)) @sent))))
        (t/is (empty? @timers))))))
 
+(t/deftest ^:async reconnect-and-retry-send-no-changes-version
+  (await
+   (with-reconnect-subscription
+     {}
+     (^:async fn [{:keys [sent timers store file-id requests] :as fixture}]
+       (await (open-websocket fixture))
+       (await (expire-ready-wait timers 0))
+       (t/is (= {:subscribe-file 3 :subscribe-team 2} (frequencies (map :type @sent))))
+       (t/is (not-any? #(contains? % :changes-version) @sent))
+       (let [[_ first-attempt retry] (file-subscriptions sent)]
+         (await (deliver-ready store file-id (:subscription-id first-attempt)))
+         (t/is (empty? @requests))
+         (await (deliver-ready store file-id (:subscription-id retry)))
+         (t/is (= [[:get-file-changes {:file-id file-id :since 0 :vern 0}]]
+                  @requests)))))))
+
+(defn- system-change
+  [{:keys [file-id page-id shape-id]}]
+  {:type :file-change :topic file-id :file-id file-id :vern 0 :revn 1
+   :origin :system :catch-up-verified true
+   :revision-ids [(uuid/next)]
+   :changes [{:type :patch-obj :page-id page-id :id shape-id :op :modify
+              :set {:name "System"}}]})
+
+(t/deftest ^:async live-system-and-human-changes-work-without-catch-up
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store sent requests file-id page-id shape-id] :as fixture}]
+       (await (open-websocket fixture))
+       (t/is (= 4 (count @sent)))
+       (t/is (not-any? #(contains? % :changes-version) @sent))
+       (t/is (not-any? :subscription-id @sent))
+       (let [system (system-change fixture)
+             human  (-> system
+                        (dissoc :origin)
+                        (assoc :profile-id (uuid/next) :session-id (uuid/next)
+                               :revn 2 :revision-ids [(uuid/next)])
+                        (assoc-in [:changes 0 :set] {:opacity 0.25}))]
+         (ptk/emit! store (websocket-message system) (websocket-message human))
+         (await (async/settle))
+         (t/is (= "System" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= 0.25 (thp/shape-attr store file-id page-id shape-id :opacity)))
+         (t/is (= 2 (get-in @store [:files file-id :revn])))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async an-ambiguous-author-invalidates-without-ending-the-subscription
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store file-id requests response page-id shape-id] :as fixture}]
+       (let [message (system-change fixture)
+             file    (get-in @store [:files file-id])]
+         (ptk/emit! store (websocket-message (assoc message :session-id (uuid/next))))
+         (await (async/settle))
+         (t/is (= "Original" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= [file-id] (get-file-reads requests)))
+         (rx/push! response (assoc file :revn 1))
+         (await (async/settle))
+         (ptk/emit! store (websocket-message (assoc message :revn 2 :revision-ids [(uuid/next)])))
+         (await (async/settle))
+         (t/is (= "System" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= 2 (get-in @store [:files file-id :revn]))))))))
+
+(t/deftest ^:async an-opening-replaced-between-delivery-and-rebase-keeps-its-own-base
+  (await
+   (with-reconnect-subscription
+     {}
+     (^:async fn [{:keys [store file-id] :as fixture}]
+       (let [event  (dwntf/handle-file-change (system-change fixture))
+             rebase (atom nil)
+             state  (assoc @store :workspace-load-id (uuid/next))]
+         (await (async/observe (ptk/watch event @store (rx/empty))
+                               :on-next #(reset! rebase %)))
+         (t/is (ptk/type? ::dch/rebase-commits @rebase))
+         (t/is (= (get-in state [:files file-id])
+                  (get-in (ptk/update @rebase state) [:files file-id]))))))))
+
+(t/deftest ^:async a-replaced-opening-cannot-apply-a-delayed-file-or-library-change
+  (await
+   (with-reconnect-subscription
+     {}
+     (^:async fn [{:keys [store file-id team-id requests] :as fixture}]
+       (let [library-id (uuid/next)
+             library    (assoc (get-in @store [:files file-id]) :id library-id :library-of file-id)
+             message    (system-change fixture)
+             team-copy  (assoc message :type :library-change :topic team-id
+                               :file-id library-id :modified-at (ct/now))]
+         (ptk/emit! store #(-> %
+                               (assoc-in [:files library-id] library)
+                               (dps/file-base-loaded library))
+                    (websocket-message (assoc message :topic team-id))
+                    (websocket-message (assoc team-copy :topic file-id))
+                    #(assoc % :workspace-load-id (uuid/next))
+                    (websocket-message message)
+                    (websocket-message team-copy)
+                    (websocket-message {:type :file-restored :topic file-id :file-id file-id
+                                        :vern 1 :revn 2}))
+         (await (async/settle))
+         (t/is (= 0 (get-in @store [:files file-id :revn]) (get-in @store [:files library-id :revn])))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async resolved-library-changes-require-the-live-link
+  (await
+   (with-reconnect-subscription
+     {}
+     (^:async fn [{:keys [store file-id team-id requests] :as fixture}]
+       (let [library-id (uuid/next)
+             color-id   (uuid/next)
+             library    (-> (get-in @store [:files file-id])
+                            (assoc :id library-id)
+                            (assoc-in [:data :colors color-id] (library-color color-id "Original")))
+             message    (assoc (system-change fixture) :type :library-change :topic team-id
+                               :file-id library-id :modified-at (ct/now)
+                               :changes [{:type :patch-record :section :colors :id color-id
+                                          :op :modify :set {:name "Library"}}])]
+         (ptk/emit! store #(-> %
+                               (assoc-in [:files library-id] library)
+                               (dps/file-base-loaded library))
+                    (websocket-message message))
+         (await (async/settle))
+         (t/is (= "Original" (get-color-name store library-id color-id)))
+         (ptk/emit! store #(assoc-in % [:files library-id :library-of] file-id)
+                    (websocket-message message))
+         (await (async/settle))
+         (t/is (= "Library" (get-color-name store library-id color-id)))
+         (t/is (not (porder/proven-base? (get-in @store [:persistence :file-order library-id]) 1)))
+         (t/is (= 0 (get-in @store [:files file-id :revn])))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async a-resolved-library-gap-cannot-install-after-unlinking
+  (await
+   (with-reconnect-subscription
+     {}
+     (^:async fn [{:keys [store file-id team-id requests response] :as fixture}]
+       (let [id      (uuid/next)
+             library (assoc (get-in @store [:files file-id]) :id id :library-of file-id)
+             message (assoc (system-change fixture) :type :library-change :topic team-id
+                            :file-id id :modified-at (ct/now) :revn 3)]
+         (ptk/emit! store #(-> %
+                               (assoc-in [:files id] library)
+                               (dps/file-base-loaded library))
+                    (websocket-message message))
+         (await (async/settle))
+         (t/is (= [id] (get-file-reads requests)))
+         (ptk/emit! store #(update-in % [:files id] dissoc :library-of))
+         (rx/push! response (assoc library :revn 3))
+         (await (async/settle))
+         (t/is (= 0 (get-in @store [:files id :revn])))
+         (t/is (nil? (get-in @store [:files id :library-of])))
+         (t/is (nil? (get-in @store [:persistence :reconciliations id]))))))))
+
+(t/deftest resolved-changes-require-a-single-row-and-an-unambiguous-author
+  (let [msg (file-change-msg {:revision-ids [(uuid/next)]
+                              :changes [{:type :patch-file-data :set {:options {}}}]})
+        lib (assoc msg :type :library-change :modified-at (ct/now))]
+    (t/is (ptk/type? ::dwntf/handle-library-change (dwntf/handle-library-change lib)))
+    (t/is (thrown? js/Error (dwntf/handle-file-change (assoc msg :origin :system))))
+    (t/is (thrown? js/Error (dwntf/handle-file-change (dissoc msg :revision-ids))))
+    (t/is (thrown? js/Error (dwntf/handle-file-change (update msg :revision-ids conj (uuid/next)))))
+    (t/is (thrown? js/Error (dwntf/handle-library-change (dissoc lib :modified-at))))
+    (t/is (thrown? js/Error (dwntf/handle-library-change (dissoc lib :vern))))))
+
 (defn- library-effect?
   [event]
   (contains? #{::dwl/library-change-effects ::dwl/notify-sync-file
                ::dwtp/propagate-workspace-tokens}
              (ptk/type event)))
+
+(defn- put-linked-library
+  [state library]
+  (-> state
+      (assoc-in [:files (:id library)] (assoc library :library-of (:current-file-id state)))
+      (dps/file-base-loaded library)))
+
+(defn- library-invalidation
+  [team-id file-id vern revn]
+  {:type :file-invalidated :topic team-id :file-id file-id
+   :vern vern :revn revn :library-change true})
+
+(defn- ^:async retry-reconciliation
+  [store]
+  (let [notice (some #(when (= :persistence-reconciliation-failed (:tag %)) %)
+                     (ntf/get-notifications @store))
+        retry  (get-in notice [:links 0 :callback])]
+    (t/is (fn? retry) "the failed read offers Retry")
+    (when retry
+      (await (mock/with-mocks*
+               {st/emit! (fn
+                           ([event] (ptk/emit! store event))
+                           ([event & events] (apply ptk/emit! store event events)))}
+               (retry)
+               (await (async/settle)))))))
+
+(defn- with-library-save-race
+  [read-first f & [{:keys [buffer-only library-only]}]]
+  (let [read-answer (rx/subject)
+        lib-answer  (rx/subject)
+        file-answer (rx/subject)
+        library-id  (uuid/next)
+        answer      (fn [subject]
+                      (->> subject
+                           (rx/take 1)
+                           (rx/observe-on :async)
+                           (rx/mapcat #(if (instance? js/Error %)
+                                         (rx/throw %)
+                                         (rx/of %)))))]
+    (thp/with-persistence
+      (^:async fn [{:keys [store file-id requests] :as fixture}]
+        (let [load-id   (uuid/next)
+              page-id   (uuid/next)
+              shape-id  (uuid/next)
+              lib-page  (uuid/next)
+              lib-shape (uuid/next)
+              file      {:id file-id :revn 0 :vern 0 :data (thp/file-data page-id shape-id "Consumer")}
+              library   {:id library-id :name "Shared library" :revn 5 :vern 0
+                         :data (thp/file-data lib-page lib-shape "Library")}
+              group     (uuid/next)
+              edit      (fn [file page shape from to]
+                          (dch/commit {:file-id (:id file) :file-vern (:vern file) :file-revn (:revn file)
+                                       :undo-group group
+                                       :redo-changes [(thp/rename page shape to)]
+                                       :undo-changes [(thp/rename page shape from)]}))
+              lib-edit  (edit library lib-page lib-shape "Library" "Edited library")
+              file-edit (edit file page-id shape-id "Consumer" "Edited consumer")
+              notice    (fn [vern revn]
+                          (dps/reconcile-invalidated-file
+                           {:file-id library-id :vern vern :revn revn :library-change true}
+                           load-id))
+              calls     #(filterv (comp #{:get-file :update-file-v2} first) @requests)
+              acks      (atom [])
+              sub       (->> (ptk/input-stream store)
+                             (rx/filter (ptk/type? ::dps/commit-persisted))
+                             (rx/subs! #(swap! acks conj (:id @%))))]
+          (try
+            (ptk/emit! store #(-> %
+                                  (assoc :workspace-load-id load-id :current-page-id page-id)
+                                  (assoc-in [:files file-id] file)
+                                  (dps/file-base-loaded file)
+                                  (put-linked-library library)))
+            (when read-first
+              (ptk/emit! store (notice 19 7)))
+            (ptk/emit! store lib-edit)
+            (when-not library-only
+              (ptk/emit! store file-edit))
+            (when-not buffer-only
+              (ptk/emit! store ::dps/force-persist))
+            (await (async/settle))
+            (await (f (assoc fixture :library library :calls calls :notice notice :acks acks
+                             :load-id load-id :page-id page-id :shape-id shape-id
+                             :lib-edit @lib-edit :file-edit @file-edit
+                             :later-edit #(edit library lib-page lib-shape "Edited library" %)
+                             :read-answer read-answer :lib-answer lib-answer :file-answer file-answer)))
+            (finally (rx/dispose! sub)))))
+      (fn [cmd params]
+        (case cmd
+          :get-file              (answer read-answer)
+          :update-file-v2        (answer (if (= library-id (:id params)) lib-answer file-answer))
+          :unlink-file-from-library (rx/of nil)
+          :get-file-libraries    (rx/of [])
+          (rx/empty))))))
+
+(defn- ^:async expect-library-save-to-drain
+  [{:keys [store library file-id calls lib-edit file-edit acks lib-answer file-answer]}]
+  (let [library-id (:id library)]
+    (t/is (nil? (get-in @store [:persistence :reconciliations library-id])))
+    (t/is (= [:get-file :update-file-v2] (mapv first (calls)))
+          "closing the read wakes the head, not its successor")
+    (t/is (= [(:id lib-edit) (:id file-edit)] (vec (get-in @store [:persistence :queue]))))
+    (t/is (empty? @acks) "a closed read is not a save acknowledgement")
+    (when-let [[_ params] (second (calls))]
+      (t/is (= [library-id 0 (:id lib-edit) (:redo-changes lib-edit)]
+               [(:id params) (:vern params) (get-in params [:commits 0 :commit-id])
+                (get-in params [:commits 0 :changes])]))
+      (rx/push! lib-answer (thp/save-response 5))
+      (await (async/settle))
+      (t/is (= [library-id library-id file-id] (mapv (comp :id second) (calls))))
+      (rx/push! file-answer (thp/save-response 0))
+      (await (async/settle))
+      (t/is (= [(:id lib-edit) (:id file-edit)] @acks))
+      (t/is (= :saved (get-in @store [:persistence :status])))
+      (t/is (empty? (get-in @store [:persistence :queue]))))))
+
+(t/deftest ^:async unlinking-during-a-library-read-unblocks-the-unattempted-save
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library file-id calls read-answer] :as fixture}]
+       (t/is (= [:get-file] (mapv first (calls))))
+       (ptk/emit! store (dwl/unlink-file-from-library file-id (:id library)))
+       (rx/push! read-answer (assoc library :vern 19 :revn 7))
+       (await (async/settle))
+       (t/is (nil? (get-in @store [:files (:id library)])))
+       (await (expect-library-save-to-drain fixture))))))
+
+(t/deftest ^:async unlinking-before-library-read-retry-unblocks-the-unattempted-save
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library file-id calls read-answer] :as fixture}]
+       (t/is (= [:get-file] (mapv first (calls))))
+       (rx/push! read-answer (ex-info "Network failure" {:type :network}))
+       (await (async/settle))
+       (ptk/emit! store (dwl/unlink-file-from-library file-id (:id library)))
+       (await (retry-reconciliation store))
+       (t/is (nil? (get-in @store [:files (:id library)])))
+       (await (expect-library-save-to-drain fixture))))))
+
+(t/deftest ^:async library-read-not-found-leaves-the-unattempted-save-for-the-server
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library calls read-answer] :as fixture}]
+       (t/is (= [:get-file] (mapv first (calls))))
+       (rx/push! read-answer (ex-info "Library unavailable" {:type :not-found}))
+       (await (async/settle))
+       (t/is (= 0 (get-in @store [:files (:id library) :vern])))
+       (await (expect-library-save-to-drain fixture))))))
+
+(defn- ^:async check-library-read-and-backoff
+  [timer-first]
+  (let [backoff (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))}
+       (await
+        (with-library-save-race
+          false
+          (^:async fn [{:keys [store library calls lib-answer read-answer]}]
+            (rx/push! lib-answer (ex-info "Response lost" {:type :network}))
+            (await (async/settle))
+            (let [token (get-in @store [:persistence :retry-token])]
+              (ptk/emit! store (#'dps/reconcile-file (:id library) {}))
+              (await (async/settle))
+              (when timer-first
+                (rx/push! backoff :tick)
+                (await (async/settle)))
+              (t/is (= [:update-file-v2 :get-file] (mapv first (calls))))
+              (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+              (await (async/settle))
+              (when-not timer-first
+                (t/is (= [:update-file-v2 :get-file] (mapv first (calls))) "respect the active backoff")
+                (rx/push! backoff :tick)
+                (await (async/settle)))
+              (t/is (= [:update-file-v2 :get-file :update-file-v2] (mapv first (calls))))
+              (t/is (= token (get-in @store [:persistence :retry-token])))
+              (t/is (= 1 (get-in @store [:persistence :attempts])))
+              (t/is (= (:commits (second (first (calls)))) (:commits (second (peek (calls))))))))))))))
+
+(t/deftest ^:async a-closed-library-read-does-not-bypass-an-active-backoff
+  (await (check-library-read-and-backoff false)))
+
+(t/deftest ^:async a-closed-library-read-wakes-an-expired-backoff-once
+  (await (check-library-read-and-backoff true)))
+
+(defn- restore-conflict
+  [revn]
+  (ex-info "A different version was restored"
+           {:type :validation :code :vern-conflict :context {:stored-revn revn}}))
+
+(defn- ^:async expect-rejection-to-release-consumer
+  ([fixture] (expect-rejection-to-release-consumer fixture 1))
+  ([{:keys [store library file-id file-edit calls acks file-answer tasks]} library-attempts]
+   (let [posts #(into [] (comp (filter (comp #{:update-file-v2} first)) (map (comp :id second))) (calls))]
+     (t/is (= file-id (peek (posts))) "the consumer sends without waiting for a library read")
+     (t/is (empty? (get-in @store [:persistence :saved])) "the rejected shared group is not saved")
+     (t/is (empty? @acks))
+     (when (= file-id (peek (posts)))
+       (t/is (contains? @tasks :persistence) "the consumer's queued edit still needs protection")
+       (rx/push! file-answer (thp/save-response 0))
+       (await (async/settle))
+       (t/is (= [(:id file-edit)] @acks))
+       (t/is (= :saved (get-in @store [:persistence :status])))
+       (t/is (= library-attempts (count (filter #{(:id library)} (posts)))))))))
+
+(t/deftest ^:async a-library-save-conflict-recovers-only-the-library
+  (let [global-events (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/emit! (fn
+                   ([event] (swap! global-events conj event))
+                   ([event & events] (swap! global-events into (cons event events))))
+        i18n/tr tr-stub}
+       (await
+        (with-library-save-race
+          false
+          (^:async fn [{:keys [store library file-id load-id page-id shape-id calls notice read-answer lib-answer]
+                        :as fixture}]
+            (t/is (= [:update-file-v2] (mapv first (calls))))
+            (ptk/emit! store (notice 19 7))
+            (await (async/settle))
+            (t/is (= [:update-file-v2] (mapv first (calls))) "the in-flight POST owns the outcome")
+            (rx/push! lib-answer (restore-conflict 7))
+            (await (async/settle))
+            (t/is (not-any? (ptk/type? ::dw/reload-current-file) @global-events))
+            (let [reads (filterv #(= :get-file (first %)) (calls))]
+              (t/is (= [[(:id library) "no-store"]]
+                       (mapv (fn [[_ params]] [(:id params) (::rp/cache (meta params))]) reads)))
+              (await (expect-rejection-to-release-consumer fixture))
+              (t/is (= (tr-stub "errors.save-library-restored-in-file" "Shared library")
+                       (get-in @store [:notification :content])))
+              (t/is (= [file-id load-id page-id]
+                       ((juxt :current-file-id :workspace-load-id :current-page-id) @store)))
+              (t/is (= "Edited consumer" (thp/shape-name store file-id page-id shape-id)))
+              (t/is (nil? (::modal/modal @store)))
+              (when (seq reads)
+                (ptk/emit! store (notice 20 8))
+                (rx/push! read-answer (assoc library :vern 20 :revn 8))
+                (await (async/settle))
+                (t/is (= 20 (get-in @store [:files (:id library) :vern])))
+                (t/is (= file-id (get-in @store [:files (:id library) :library-of]))))))))))))
+
+(t/deftest ^:async a-library-save-conflict-requires-the-server-revision-without-an-invalidation
+  (await
+   (with-library-save-race
+     false
+     (^:async fn [{:keys [store library calls read-answer lib-answer] :as fixture}]
+       (rx/push! lib-answer (restore-conflict 8))
+       (await (async/settle))
+       (let [library-id (:id library)
+             reads      #(get-file-reads (atom (calls)))]
+         (t/is (= [library-id] (reads)))
+         (await (expect-rejection-to-release-consumer fixture))
+         (when (seq (reads))
+           (rx/push! read-answer (assoc library :vern 19 :revn 7))
+           (await (async/settle))
+           (t/is (= 0 (get-in @store [:files library-id :vern])))
+           (await (retry-reconciliation store))
+           (rx/push! read-answer (assoc library :vern 0 :revn 8))
+           (await (async/settle))
+           (t/is (= 5 (get-in @store [:files library-id :revn])) "the rejected version is not a recovery")
+           (await (retry-reconciliation store))
+           (rx/push! read-answer (assoc library :vern 19 :revn 8))
+           (await (async/settle))
+           (t/is (= 19 (get-in @store [:files library-id :vern])))))))))
+
+(t/deftest ^:async an-unavailable-library-post-after-a-terminal-read-releases-the-consumer
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store calls read-answer lib-answer] :as fixture}]
+       (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+       (await (async/settle))
+       (t/is (= [:get-file :update-file-v2] (mapv first (calls))))
+       (ptk/emit! store #(assoc % :route {:data {:name :workspace}})
+                  (ntf/show {:type :toast :level :error :tag dps/rejected-tag :content "Consumer warning"}))
+       (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+       (await (async/settle))
+       (await (expect-rejection-to-release-consumer fixture))
+       (t/is (= [dps/rejected-tag :persistence-library-save-rejected]
+                (mapv :tag (ntf/get-notifications @store))))
+       (ptk/emit! store (ntf/hide :tag dps/rejected-tag))
+       (await (async/settle))
+       (t/is (= [:persistence-library-save-rejected] (mapv :tag (ntf/get-notifications @store))))))))
+
+(t/deftest ^:async a-detached-library-post-not-found-releases-the-consumer-without-a-read
+  (await
+   (with-library-save-race
+     false
+     (^:async fn [{:keys [store library file-id calls lib-answer] :as fixture}]
+       (t/is (= [:update-file-v2] (mapv first (calls))))
+       (ptk/emit! store (dwl/unlink-file-from-library file-id (:id library)))
+       (await (async/settle))
+       (t/is (= [:update-file-v2] (mapv first (calls))) "unlink does not cancel or duplicate the POST")
+       (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+       (await (async/settle))
+       (await (expect-rejection-to-release-consumer fixture))
+       (t/is (empty? (filter #(= :get-file (first %)) (calls))))
+       (t/is (= :persistence-library-save-rejected (get-in @store [:notification :tag])))))))
+
+(t/deftest ^:async an-unlinked-library-conflict-does-not-read-or-reload
+  (await
+   (with-library-save-race
+     false
+     (^:async fn [{:keys [store library file-id calls lib-answer] :as fixture}]
+       (ptk/emit! store (dwl/unlink-file-from-library file-id (:id library)))
+       (await (async/settle))
+       (rx/push! lib-answer (restore-conflict 9))
+       (await (async/settle))
+       (await (expect-rejection-to-release-consumer fixture))
+       (t/is (empty? (filter #(= :get-file (first %)) (calls))))
+       (t/is (= :persistence-library-save-rejected (get-in @store [:notification :tag])))))))
+
+(defn- check-consumer-retry-after-library-rejection
+  [cause]
+  (with-library-save-race
+    false
+    (^:async fn [{:keys [store file-id library calls load-id lib-answer read-answer
+                         file-answer acks file-edit]}]
+      (let [file       (get-in @store [:files file-id])
+            notice     #(some (fn [n] (when (= % (:tag n)) n)) (ntf/get-notifications @store))
+            retry-tag  :persistence-reconciliation-failed
+            reject-tag :persistence-library-save-rejected]
+        (ptk/emit! store #(assoc % :route {:data {:name :workspace}})
+                   (dps/reconcile-invalidated-file {:file-id file-id :vern 0 :revn 1} load-id))
+        (await (async/settle))
+        (rx/push! read-answer (ex-info "Read failed" {:type :network}))
+        (await (async/settle))
+        (t/is (some? (notice retry-tag)))
+        (ptk/emit! store (ntf/info "First") (ntf/info "Second") (ntf/info "Third")
+                   (dwl/unlink-file-from-library file-id (:id library)))
+        (await (async/settle))
+        (rx/push! lib-answer cause)
+        (await (async/settle))
+        (t/is (= 4 (count (ntf/get-notifications @store))))
+        (t/is (some? (notice retry-tag)))
+        (t/is (some? (notice reject-tag)))
+        (t/is (= [(:id library) file-id] (mapv (comp :id second) (calls))))
+        (t/is (empty? @acks))
+        (ptk/emit! store (ntf/hide :id (::ntf/id (notice reject-tag))))
+        (await (retry-reconciliation store))
+        (t/is (= [(:id library) file-id file-id] (mapv (comp :id second) (calls))))
+        (rx/push! read-answer (assoc file :revn 1))
+        (await (async/settle))
+        (t/is (= [:update-file-v2 :get-file :get-file :update-file-v2] (mapv first (calls))))
+        (rx/push! file-answer (thp/save-response 1))
+        (await (async/settle))
+        (t/is (= [(:id file-edit)] @acks))
+        (t/is (= :saved (get-in @store [:persistence :status])))
+        (t/is (nil? (notice retry-tag)))
+        (t/is (= ["Second" "Third"] (mapv :content (ntf/get-notifications @store))))))))
+
+(t/deftest ^:async the-consumer-retry-remains-available-after-library-not-found
+  (await (check-consumer-retry-after-library-rejection (ex-info "Library unavailable" {:type :not-found}))))
+
+(t/deftest ^:async the-consumer-retry-remains-available-after-a-detached-library-conflict
+  (await (check-consumer-retry-after-library-rejection (restore-conflict 6))))
+
+(t/deftest ^:async a-library-edit-buffered-before-unlinking-does-not-reload-the-consumer
+  (let [global-events (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/emit! (fn
+                   ([event] (swap! global-events conj event))
+                   ([event & events] (swap! global-events into (cons event events))))
+        i18n/tr tr-stub}
+       (await
+        (with-library-save-race
+          false
+          (^:async fn [{:keys [store library file-id calls lib-answer lib-edit] :as fixture}]
+            (t/is (= (:id lib-edit) (get-in @store [:persistence :buffer 0 :id])))
+            (t/is (empty? (calls)))
+            (ptk/emit! store (dwl/unlink-file-from-library file-id (:id library)))
+            (await (async/wait-for-store store #(nil? (get-in @store [:files (:id library)]))
+                                         "the library is unlinked before the flush"))
+            (ptk/emit! store ::dps/force-persist)
+            (await (async/settle))
+            (t/is (= [(:id lib-edit)]
+                     (mapv :commit-id (get-in (first (calls)) [1 :commits]))))
+            (rx/push! lib-answer (restore-conflict 9))
+            (await (async/settle))
+            (await (expect-rejection-to-release-consumer fixture))
+            (t/is (= [:update-file-v2 :update-file-v2] (mapv first (calls))))
+            (t/is (not-any? (ptk/type? ::dw/reload-current-file) @global-events)))
+          {:buffer-only true}))))))
+
+(t/deftest ^:async a-terminal-library-read-before-the-flush-releases-a-rejected-save
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library calls read-answer lib-answer lib-edit] :as fixture}]
+       (t/is (= (:id lib-edit) (get-in @store [:persistence :buffer 0 :id])))
+       (t/is (= [:get-file] (mapv first (calls))))
+       (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+       (await (async/wait-for-store store #(nil? (get-in @store [:persistence :reconciliations (:id library)]))
+                                    "the read ends while the edit is buffered"))
+       (t/is (= [:get-file] (mapv first (calls))) "the read alone does not send or release the edit")
+       (ptk/emit! store ::dps/force-persist)
+       (await (async/settle))
+       (t/is (= [:get-file :update-file-v2] (mapv first (calls))))
+       (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+       (await (async/settle))
+       (await (expect-rejection-to-release-consumer fixture)))
+     {:buffer-only true})))
+
+(t/deftest ^:async an-accepted-library-save-after-a-terminal-read-still-confirms-the-edit
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store read-answer] :as fixture}]
+       (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+       (await (async/settle))
+       (ptk/emit! store ::dps/force-persist)
+       (await (async/settle))
+       (await (expect-library-save-to-drain fixture)))
+     {:buffer-only true})))
+
+(t/deftest ^:async terminal-library-read-evidence-does-not-apply-to-later-edits-in-the-same-flush
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store file-id library calls acks lib-edit file-edit
+                          later-edit read-answer lib-answer file-answer]}]
+       (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+       (await (async/settle))
+       (let [late-lib (later-edit "Later library edit")
+             posts    #(into [] (comp (filter (comp #{:update-file-v2} first)) (map second)) (calls))
+             payload  (fn [edit]
+                        {:commit-id (:id edit) :base-revn (:base-revn edit)
+                         :undo-group (:undo-group edit) :tags [] :changes (:redo-changes edit)})
+             expected [[(:id library) 0 [(payload lib-edit)]]
+                       [file-id 0 [(payload file-edit)]]
+                       [(:id library) 0 [(payload @late-lib)]]]]
+         (ptk/emit! store late-lib ::dps/force-persist)
+         (await (async/settle))
+         (t/is (= (subvec expected 0 1) (mapv (juxt :id :vern :commits) (posts))))
+         (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+         (await (async/settle))
+         (t/is (= (subvec expected 0 2) (mapv (juxt :id :vern :commits) (posts))))
+         (rx/push! file-answer (thp/save-response 0))
+         (await (async/settle))
+         (t/is (= expected (mapv (juxt :id :vern :commits) (posts))))
+         (rx/push! lib-answer (ex-info "Later library save unavailable" {:type :not-found}))
+         (await (async/settle))
+         (t/is (= :error (get-in @store [:persistence :status])) "the later POST follows ordinary failure handling")
+         (t/is (= [(:id @late-lib)] (vec (get-in @store [:persistence :queue]))))
+         (t/is (= file-id (get-in @store [:files (:id library) :library-of])))
+         (t/is (= [(:id file-edit)] @acks))))
+     {:buffer-only true})))
+
+(t/deftest ^:async a-terminal-read-between-flush-selection-and-append-keeps-its-evidence
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library calls acks lib-edit later-edit read-answer lib-answer tasks]}]
+       (let [appends (atom [])
+             late-lib (later-edit "Not in the selected flush")]
+         (await (async/observe (ptk/watch (#'dps/flush-buffer) @store (ptk/input-stream store))
+                               :on-next #(swap! appends conj %)))
+         (t/is (seq @appends))
+         (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+         (await (async/settle))
+         (ptk/emit! store late-lib)
+         (apply ptk/emit! store @appends)
+         (await (async/settle))
+         (t/is (= [(:id lib-edit)] (mapv :commit-id (get-in (second (calls)) [1 :commits]))))
+         (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+         (await (async/settle))
+         (t/is (empty? (get-in @store [:persistence :queue])))
+         (t/is (= [(:id @late-lib)] (mapv :id (get-in @store [:persistence :buffer]))))
+         (t/is (contains? @tasks :persistence) "a buffered edit still needs protection")
+         (t/is (= [(:id library) (:id library)] (mapv (comp :id second) (calls))))
+         (t/is (empty? @acks))))
+     {:buffer-only true :library-only true})))
+
+(t/deftest ^:async a-buffered-library-edit-does-not-carry-terminal-read-evidence-to-a-new-opening
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library file-id calls acks lib-edit read-answer lib-answer]}]
+       (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+       (await (async/settle))
+       (ptk/emit! store #(assoc % :workspace-load-id (uuid/next)) ::dps/force-persist)
+       (await (async/settle))
+       (t/is (= [:get-file :update-file-v2] (mapv first (calls))))
+       (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+       (await (async/settle))
+       (t/is (= :error (get-in @store [:persistence :status])))
+       (t/is (= (:id lib-edit) (peek (get-in @store [:persistence :queue]))))
+       (t/is (= file-id (get-in @store [:files (:id library) :library-of])))
+       (t/is (empty? @acks)))
+     {:buffer-only true})))
+
+(t/deftest ^:async a-stale-library-read-token-does-not-mark-buffered-edits
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library calls acks lib-edit read-answer lib-answer]}]
+       (let [path [:persistence :reconciliations (:id library)]]
+         ;; Supersede the first request while preserving the live demand.
+         (ptk/emit! store #(update-in % path assoc :token (uuid/next) :loading false))
+         (rx/push! read-answer (ex-info "Old library read unavailable" {:type :not-found}))
+         (await (async/settle))
+         (t/is (some? (get-in @store path)))
+         (ptk/emit! store (#'dps/reconcile-file (:id library) {:retry true}))
+         (await (async/settle))
+         (rx/push! read-answer (assoc library :revn 7))
+         (await (async/settle))
+         (ptk/emit! store ::dps/force-persist)
+         (await (async/settle))
+         (t/is (= [:get-file :get-file :update-file-v2] (mapv first (calls))))
+         (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+         (await (async/settle))
+         (t/is (= :error (get-in @store [:persistence :status])))
+         (t/is (= (:id lib-edit) (peek (get-in @store [:persistence :queue]))))
+         (t/is (empty? @acks))))
+     {:buffer-only true})))
+
+(t/deftest ^:async rejecting-the-only-library-edit-releases-the-leave-page-guard
+  (await
+   (with-library-save-race
+     true
+     (^:async fn [{:keys [store library calls acks read-answer lib-answer tasks]}]
+       (swap! tasks conj :reflow)
+       (t/is (contains? @tasks :persistence))
+       (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+       (await (async/settle))
+       (t/is (= [:get-file :update-file-v2] (mapv first (calls))))
+       (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+       (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                    "the rejected head leaves the save queue empty"))
+       (await (async/settle))
+       (t/is (empty? (get-in @store [:persistence :queue])))
+       (t/is (= #{:reflow} @tasks))
+       (t/is (empty? @acks))
+       (t/is (= [(:id library) (:id library)] (mapv (comp :id second) (calls)))))
+     {:library-only true})))
+
+(t/deftest ^:async the-rejection-from-a-superseded-library-attempt-does-not-release-the-head
+  (await
+   (with-library-save-race
+     false
+     (^:async fn [{:keys [store lib-edit calls acks lib-answer]}]
+       (let [new-attempt (uuid/next)
+             path        [:persistence :index (:id lib-edit) ::dps/request-id]]
+         (ptk/emit! store #(assoc-in % path new-attempt))
+         (rx/push! lib-answer (restore-conflict 9))
+         (await (async/settle))
+         (t/is (= new-attempt (get-in @store path)))
+         (t/is (= (:id lib-edit) (peek (get-in @store [:persistence :queue]))))
+         (t/is (= [:update-file-v2] (mapv first (calls))))
+         (t/is (empty? @acks)))))))
+
+(t/deftest ^:async a-library-post-not-found-does-not-resolve-an-earlier-uncertain-attempt
+  (let [backoff (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))
+        i18n/tr tr-stub}
+       (await
+        (with-library-save-race
+          true
+          (^:async fn [{:keys [store calls read-answer lib-answer] :as fixture}]
+            (rx/push! read-answer (ex-info "Library read unavailable" {:type :not-found}))
+            (await (async/settle))
+            (rx/push! lib-answer (ex-info "Response lost" {:type :network}))
+            (await (async/settle))
+            (t/is (= :retrying (get-in @store [:persistence :status])))
+            (t/is (= [:get-file :update-file-v2] (mapv first (calls))))
+            (rx/push! backoff :tick)
+            (await (async/settle))
+            (let [[_ [_ first-attempt] [_ retry-attempt]] (calls)]
+              (t/is (= [:get-file :update-file-v2 :update-file-v2] (mapv first (calls))))
+              (t/is (= (:commits first-attempt) (:commits retry-attempt))))
+            (rx/push! lib-answer (ex-info "Library save unavailable" {:type :not-found}))
+            (await (async/settle))
+            (await (expect-rejection-to-release-consumer fixture 2))
+            (t/is (= (tr-stub "errors.save-library-unavailable-after-uncertain-attempt" "Shared library")
+                     (get-in @store [:notification :content]))))))))))
+
+(t/deftest ^:async a-library-restore-coalesces-the-team-notices-and-reads-only-the-library
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store file-id team-id page-id shape-id response requests]}]
+       (let [library-id (uuid/next)
+             color-id   (uuid/next)
+             library    {:id library-id :vern 22 :revn 5 :synced-at (ct/now) :is-indirect true
+                         :data {:colors {color-id (library-color color-id "Original library")}}}
+             msg        (library-invalidation team-id library-id 11 7)
+             later      (library-change-msg {:topic team-id :file-id library-id :vern 4 :revn 8
+                                             :changes [{:type :mod-color :color (library-color color-id "Delta only")}]})
+             pending    {:file-id file-id :file-vern 0
+                         :redo-changes [(thp/rename page-id shape-id "Pending consumer edit")]}
+             load-id    (:workspace-load-id @store)
+             effects    (atom [])
+             sub        (->> (ptk/input-stream store)
+                             (rx/filter library-effect?)
+                             (rx/subs! #(swap! effects conj (ptk/type %))))]
+         (try
+           (ptk/emit! store #(-> %
+                                 (put-linked-library library)
+                                 (assoc-in [:persistence :buffer] [pending])
+                                 (assoc-in [:files file-id :data :pages-index page-id :objects shape-id :name]
+                                           "Pending consumer edit"))
+                      (websocket-message msg)
+                      (websocket-message msg)
+                      (websocket-message later))
+           (await (async/settle))
+           (t/is (= [library-id] (get-file-reads requests)))
+           (t/is (= "no-store" (::rp/cache (meta (get-in @requests [0 1])))))
+           (t/is (= "Original library" (get-color-name store library-id color-id)))
+           (t/is (empty? @effects))
+           (rx/push! response (assoc library :vern 11 :revn 7))
+           (await (async/settle))
+           (t/is (= 5 (get-in @store [:files library-id :revn])) "the second notice raises the minimum")
+           (t/is (= [library-id library-id] (get-file-reads requests)))
+           (t/is (= "no-store" (::rp/cache (meta (get-in @requests [1 1])))))
+           (rx/push! response (-> library
+                                  (dissoc :synced-at :is-indirect)
+                                  (assoc :vern 4 :revn 8)
+                                  (assoc-in [:data :colors color-id :name] "Fresh library")))
+           (await (async/settle))
+           (ptk/emit! store (websocket-message msg) (websocket-message later))
+           (await (async/settle))
+           (t/is (= [file-id load-id page-id] ((juxt :current-file-id :workspace-load-id :current-page-id) @store)))
+           (t/is (= "Pending consumer edit" (thp/shape-name store file-id page-id shape-id)))
+           (t/is (= [pending] (get-in @store [:persistence :buffer])))
+           (t/is (= {:library-of file-id :synced-at (:synced-at library) :is-indirect true :vern 4 :revn 8}
+                    (select-keys (get-in @store [:files library-id]) [:library-of :synced-at :is-indirect :vern :revn])))
+           (t/is (= "Fresh library" (get-color-name store library-id color-id)))
+           (t/is (= [::dwl/notify-sync-file] @effects))
+           (t/is (nil? (::modal/modal @store)))
+           (t/is (= [library-id library-id] (get-file-reads requests)))
+           (finally (rx/dispose! sub))))))))
+
+(t/deftest ^:async a-cross-version-team-delta-must-be-newer-than-the-latest-filtered-revision
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store file-id team-id response requests]}]
+       (let [library-id (uuid/next)
+             color-id   (uuid/next)
+             library    {:id library-id :vern 9 :revn 5 :data {:colors {color-id (library-color color-id "Original")}}}
+             delta      (library-change-msg {:file-id library-id :topic team-id :vern 9 :revn 8
+                                             :changes [{:type :mod-color :color (library-color color-id "Recent")}]})]
+         (ptk/emit! store #(put-linked-library % library) (websocket-message delta))
+         (await (async/settle))
+         (t/is (= "Recent" (get-color-name store library-id color-id)))
+         (ptk/emit! store (websocket-message (library-invalidation team-id library-id 0 7))
+                    (websocket-message (assoc delta :vern 0)))
+         (await (async/settle))
+         (t/is (empty? (get-file-reads requests)) "the missing team revision is not a newer base")
+         (ptk/emit! store (websocket-message (assoc delta :vern 0 :revn 9)))
+         (await (async/settle))
+         (t/is (= [library-id] (get-file-reads requests)) "a newer delta from another version requests a base")
+         (t/is (= "Recent" (get-color-name store library-id color-id))
+               "the delta from a different version cannot apply")
+         (rx/push! response (-> library (assoc :vern 0 :revn 9)
+                                (assoc-in [:data :colors color-id :name] "New base")))
+         (await (async/settle))
+         (t/is (= "New base" (get-color-name store library-id color-id)))
+         (t/is (= 9 (get-in @store [:persistence :file-order library-id :through])))
+         (t/is (= file-id (:current-file-id @store))))))))
+
+(t/deftest ^:async a-library-restore-read-cannot-install-after-the-consumer-reopens
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store team-id response requests]}]
+       (let [library {:id (uuid/next) :vern 0 :revn 5 :data {}}
+             id      (:id library)
+             msg     (library-invalidation team-id id 19 6)]
+         (ptk/emit! store #(put-linked-library % library) (websocket-message msg))
+         (await (async/settle))
+         (t/is (= [id] (get-file-reads requests)))
+         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next)))
+         (rx/push! response (assoc library :vern 19 :revn 6))
+         (await (async/settle))
+         (t/is (= 0 (get-in @store [:files id :vern])))
+         (t/is (nil? (::modal/modal @store))))))))
+
+(t/deftest ^:async retrying-a-restore-read-after-unlinking-does-not-request-the-library
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [store team-id response requests]}]
+       (let [library {:id (uuid/next) :vern 0 :revn 5 :data {}}
+             id      (:id library)]
+         (ptk/emit! store #(put-linked-library % library)
+                    (websocket-message (library-invalidation team-id id 19 6)))
+         (await (async/settle))
+         (t/is (= [id] (get-file-reads requests)))
+         (rx/push! response nil)
+         (await (async/settle))
+         (ptk/emit! store #(update % :files dissoc id))
+         (await (retry-reconciliation store))
+         (t/is (nil? (get-in @store [:files id])))
+         (t/is (nil? (get-in @store [:persistence :reconciliations id])))
+         (t/is (nil? (:notification @store)))
+         (t/is (= [id] (get-file-reads requests))))))))
+
+(t/deftest ^:async a-library-restore-waits-for-the-post-and-never-replays-its-confirmed-edit
+  (let [post (rx/subject)
+        read (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {cf/flags #{}
+        dws/send (mock/stub (fn [_] (ptk/data-event ::sent {})))}
+       (await
+        (thp/with-persistence
+          (^:async fn [{:keys [store file-id requests requests$]}]
+            (let [library-id (uuid/next)
+                  team-id    (uuid/next)
+                  load-id    (uuid/next)
+                  page-id    (uuid/next)
+                  shape-id   (uuid/next)
+                  library    {:id library-id :vern 0 :revn 5
+                              :data (thp/file-data page-id shape-id "Original")}
+                  edit       (dch/commit {:file-id library-id :file-vern 0 :file-revn 5
+                                          :redo-changes [(thp/rename page-id shape-id "Sent")]
+                                          :undo-changes [(thp/rename page-id shape-id "Original")]})
+                  calls      #(filterv (comp #{:update-file-v2 :get-file} first) @requests)]
+              (ptk/emit! store #(-> %
+                                    (assoc :workspace-load-id load-id)
+                                    (put-linked-library library))
+                         (dwntf/initialize team-id file-id) edit ::dps/force-persist)
+              (await (async/wait-for #(seq (calls)) "the POST starts" {:signal requests$}))
+              (ptk/emit! store (websocket-message (library-invalidation team-id library-id 19 7)))
+              (await (async/settle))
+              (t/is (= [:update-file-v2] (mapv first (calls))))
+              (t/is (= "Sent" (thp/shape-name store library-id page-id shape-id)))
+              (t/is (= [(:id @edit)] (vec (get-in @store [:persistence :queue]))))
+              (rx/push! post (thp/save-response 5))
+              (await (async/settle))
+              (t/is (= [:update-file-v2 :get-file] (mapv first (calls)))
+                    "the restore demand survives the acknowledgement of an otherwise ordinary POST")
+              (t/is (true? (get-in @store [:persistence :index (:id @edit) :confirmed])))
+              (ptk/emit! store (websocket-message (library-invalidation team-id library-id 20 8)))
+              (await (async/settle))
+              (rx/push! read {:id library-id :vern 19 :revn 7
+                              :data (thp/file-data page-id shape-id "First restored library")})
+              (await (async/settle))
+              (t/is (= "Sent" (thp/shape-name store library-id page-id shape-id))
+                    "a read behind the highest notice cannot settle the confirmed edit")
+              (t/is (= [(:id @edit)] (vec (get-in @store [:persistence :queue]))))
+              (await (retry-reconciliation store))
+              (t/is (= [:update-file-v2 :get-file :get-file] (mapv first (calls))))
+              (rx/push! read {:id library-id :vern 20 :revn 8
+                              :data (thp/file-data page-id shape-id "Restored")})
+              (await (async/settle))
+              (t/is (= "Restored" (thp/shape-name store library-id page-id shape-id)))
+              (t/is (= file-id (:current-file-id @store)))
+              (t/is (empty? (get-in @store [:persistence :queue])))
+              (t/is (nil? (::modal/modal @store)))
+              (t/is (= [[:update-file-v2 library-id nil]
+                        [:get-file library-id "no-store"]
+                        [:get-file library-id "no-store"]]
+                       (mapv (fn [[cmd params]] [cmd (:id params) (::rp/cache (meta params))])
+                             (calls))))))
+          (fn [cmd _]
+            (->> (case cmd :update-file-v2 post :get-file read (rx/empty))
+                 (rx/take 1)
+                 (rx/observe-on :async)))))))))
 
 (t/deftest ^:async an-unmarked-delta-does-not-run-effects-just-because-the-open-file-is-shared
   (let [set-id (uuid/next)
@@ -1065,7 +2075,7 @@
                          (dwntf/handle-library-restored (assoc notice :file-id file-id)))
               (await (async/settle))
               (t/is (empty? (get-file-reads requests)))
-              (ptk/emit! store (@#'dwntf/process-message notice))
+              (ptk/emit! store (#'dwntf/process-message notice team-id (:workspace-load-id @store)))
               (await (async/wait-for #(seq (get-file-reads requests)) "the restore triggers a read"
                                      {:signal requests$}))
               (t/is (= "no-store"
@@ -1441,7 +2451,7 @@
                                         "the legacy delta arrives before the restore notice"))
            (ptk/emit! store (dwntf/handle-library-restored
                              {:topic team-id :file-id library-id :revn 8 :vern 1}))
-           (await (async/wait-for #(seq (get-file-reads requests)) "the unversioned delta cannot prove the base"
+           (await (async/wait-for #(seq (get-file-reads requests)) "the legacy delta cannot prove the base"
                                   {:signal requests$}))
            (rx/push! read {:id library-id :revn 9 :vern 1 :data (library-data library-id restored)})
            (await (async/wait-for-store store #(= 1 (get-in @store [:files library-id :vern]))
@@ -1799,11 +2809,14 @@
   (await
    (mock/with-mocks*
      {cf/flags                   #{:file-catch-up}
-      dps/reconcile-restored-file #(ptk/data-event ::restore-details %)}
+      dps/reconcile-restored-file (mock/stub (fn [details load-id]
+                                               (ptk/data-event ::restore-details [details load-id])))}
      (let [file-id    (uuid/next)
+           load-id    (uuid/next)
            profile-id (uuid/next)
            created-at (ct/now)
            state      {:current-file-id file-id
+                       :workspace-load-id load-id
                        :files {file-id {:id file-id :vern 1}}
                        :profiles {profile-id {:id profile-id :fullname "Ada"}}}
            events     (await (restored-events state {:type :file-restored
@@ -1815,7 +2828,7 @@
                                                      :created-at created-at}))]
        (t/is (= [::restore-details] (mapv ptk/type events))
              "persistence coordinates reload and notice; neither starts directly")
-       (t/is (= {:file-id file-id :vern 2 :fullname "Ada" :label "Hand-off v2" :date created-at}
+       (t/is (= [{:file-id file-id :vern 2 :fullname "Ada" :label "Hand-off v2" :date created-at} load-id]
                 (some #(when (ptk/type? ::restore-details %) @%) events)))))))
 
 (defn- ^:async subscription-messages

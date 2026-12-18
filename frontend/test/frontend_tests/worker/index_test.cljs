@@ -146,9 +146,78 @@
 
 (t/deftest every-change-type-is-replayed-or-skipped
   (let [known (set/union idx/index-change-types idx/skipped-change-types)]
-    (t/is (= #{} (set/difference (set (keys (methods ch/process-change))) known))
+    (t/is (= #{} (set/difference (into ch/resolved-types (keys (methods ch/process-change))) known))
           "Add the new change type to one set; replaying it may need attributes in `app.worker.trim`")
     (t/is (= #{} (set/intersection idx/index-change-types idx/skipped-change-types)))))
+
+(t/deftest resolved-object-and-page-updates-match-reinitialization
+  (let [page    (make-page "Resolved")
+        page-id (:id page)
+        id      (first (keys (dissoc (:objects page) uuid/zero)))
+        guid    (uuid/next)
+        guides  {guid {:id guid :axis :x :position 33}}
+        changes [{:type :patch-obj :op :modify :id id :page-id page-id :set {:hidden true}}
+                 {:type :patch-record :section :pages-index :op :modify :id page-id
+                  :set {:guides guides}}]]
+    (initialize page)
+    (update-index page-id changes)
+    (let [indexed (get-in @idx/state [:pages-index page-id])]
+      (initialize (-> page (assoc :guides guides) (assoc-in [:objects id :hidden] true)))
+      (t/is (= (get-in @idx/state [:pages-index page-id]) indexed)))
+    (update-index page-id [{:type :patch-record :section :pages-index :id page-id :op :delete}])
+    (t/is (= {:pages #{} :snap #{} :selection #{}} (indexed-ids @idx/state)))))
+
+(t/deftest a-resolved-assignment-rebuilds-neither-page-index
+  (let [page  (make-page "Current")
+        other (make-page "Other")
+        id    (first (keys (dissoc (:objects page) uuid/zero)))]
+    (initialize page)
+    (initialize other)
+    (let [before @idx/state]
+      (update-index (:id page) [{:type :patch-obj :op :modify :page-id (:id page)
+                                 :id id :tokens {:set {:fill "Blue"}}}])
+      (t/is (identical? (::idx/selection before) (::idx/selection @idx/state)))
+      (t/is (identical? (::idx/snap before) (::idx/snap @idx/state)))
+      (t/is (identical? (get-in before [:pages-index (:id other)])
+                        (get-in @idx/state [:pages-index (:id other)]))))))
+
+(t/deftest an-assignment-keeps-both-worker-indexes-across-five-large-pages
+  (let [pages (mapv (fn [i]
+                      (let [page (make-page (str "Page " i))
+                            id   (:id page)
+                            data {:pages [id] :pages-index {id page}}
+                            adds (mapv #(add-rect-change id %) (repeatedly 199 uuid/next))]
+                        (get-in (ch/process-changes data adds) [:pages-index id])))
+                    (range 5))
+        page  (first pages)
+        id    (first (keys (dissoc (:objects page) uuid/zero)))]
+    (run! initialize pages)
+    (let [before @idx/state]
+      (update-index (:id page) [{:type :patch-obj :op :modify :page-id (:id page)
+                                 :id id :tokens {:set {:stroke-color "Border"}}}])
+      (t/is (= 5 (count (::idx/selection before)) (count (::idx/snap before))))
+      (t/is (identical? (::idx/selection before) (::idx/selection @idx/state)))
+      (t/is (identical? (::idx/snap before) (::idx/snap @idx/state))))))
+
+(t/deftest resolved-creation-and-deletion-update-selection
+  (let [page    (make-page "Current")
+        page-id (:id page)
+        id      (uuid/next)
+        obj     (:obj (add-rect-change page-id id))
+        target  {:type :patch-obj :page-id page-id :id id}
+        parent  (assoc target :op :modify :id uuid/zero)
+        prior   (get-in page [:objects uuid/zero :shapes])
+        hits    #(set (impl/handler {:cmd :index/query-selection :page-id page-id
+                                     :rect (grc/make-rect 190 190 70 70)}))]
+    (initialize page)
+    (update-index page-id [(assoc target :op :create :value obj)
+                           (assoc parent :set {:shapes (conj prior id)})])
+    (t/is (contains? (hits) id))
+    (update-index page-id [(assoc parent :set {:shapes prior}) (assoc target :op :delete)])
+    (t/is (not (contains? (hits) id)))
+    (let [updated (get-in @idx/state [:pages-index page-id])]
+      (initialize page)
+      (t/is (= (get-in @idx/state [:pages-index page-id]) updated)))))
 
 (t/deftest update-skips-unknown-change-types
   (let [page     (make-page "Page 1")

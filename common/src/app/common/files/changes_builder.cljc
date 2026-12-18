@@ -8,6 +8,7 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.files.change-patches :as patches]
    [app.common.files.changes :as cfc]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
@@ -18,6 +19,7 @@
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.types.component :as ctk]
+   [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
@@ -576,6 +578,62 @@
       (let [attrs (or attrs (d/concat-set (keys object) (keys new-obj)))]
         (filter (partial changed? object new-obj) attrs)))))
 
+(defn- token-patch
+  [before after]
+  (let [patch (patches/diff-tokens before after)]
+    ;; Empty and absent maps can be restored after the last removal,
+    ;; but changing only the representation is not an assignment.
+    (when (or (:set patch) (:remove patch))
+      (cond-> (assoc patch :type :patch-applied-tokens)
+        (= :nil (:empty patch)) (assoc :empty :absent)))))
+
+(def ^:private valid-token-operation?
+  (sm/lazy-validator cfc/schema:operation))
+
+(defn token-operations
+  "Build the forward and inverse assignment operations and their override
+  groups. Keep the whole-map operation for assignments outside the patch schema."
+  [before after ignore-touched]
+  (let [redo (token-patch before after)
+        undo (token-patch after before)]
+    (cond
+      (and redo (valid-token-operation? redo) (valid-token-operation? undo))
+      (let [groups (when (and (not ignore-touched) (ctk/in-component-copy? before))
+                     (ctn/get-token-groups before (:applied-tokens after)))]
+        [(assoc redo :ignore-touched ignore-touched)
+         (cond-> (assoc undo :ignore-touched true)
+           (seq groups) (assoc :restore-touched (into #{} (filter groups) (:touched before))))
+         groups])
+
+      (not= (:applied-tokens before) (:applied-tokens after))
+      [{:type :set :attr :applied-tokens :val (:applied-tokens after) :ignore-touched ignore-touched}
+       {:type :set :attr :applied-tokens :val (:applied-tokens before) :ignore-touched true}
+       nil])))
+
+(defn- derived-override?
+  "An updater using set-shape-attr may already have applied the copy
+  effects. Never serialize those effects as absolute attribute writes."
+  [old new groups attr]
+  (and (seq groups)
+       (case attr
+         :remote-synced (nil? (:remote-synced new))
+         :touched (= (:touched new) (into groups (:touched old)))
+         false)))
+
+(defn- restore-shape-overrides
+  [old groups rops uops]
+  ;; A direct edit can unapply a token in the same operation. Its
+  ;; inverse patch already restores that concrete attribute's group.
+  (let [other? (fn [{:keys [attr]}]
+                 (when-let [group (ctk/resolve-sync-group (:type old) attr)]
+                   (not (contains? groups group))))]
+    (cond-> uops
+      (or (nil? groups) (some other? rops))
+      (conj {:type :set-touched :touched (:touched old)})
+
+      (and (:remote-synced old) (seq groups))
+      (conj {:type :set-remote-synced :remote-synced true}))))
+
 (defn update-shapes
   "Calculate the changes and undos to be done when a function is applied to a
   single object"
@@ -591,29 +649,22 @@
          objects      (lookup-objects changes)
 
          generate-operations
-         (fn [attrs old new]
+         (fn [attrs old new groups]
            (loop [rops  []
                   uops  '()
                   attrs (seq attrs)]
              (if-let [attr (first attrs)]
                (let [old-val (get old attr)
-                     new-val (get new attr)
-                     changed? (not= old-val new-val)
-
-                     rops
-                     (cond-> rops
-                       changed?
-                       (conj  {:type :set :attr attr :val new-val
-                               :ignore-geometry ignore-geometry?
-                               :ignore-touched ignore-touched}))
-
-                     uops
-                     (cond-> uops
-                       changed?
-                       (conj  {:type :set :attr attr :val old-val
-                               :ignore-touched true}))]
-
-                 (recur rops uops (rest attrs)))
+                     new-val (get new attr)]
+                 (if (or (= old-val new-val)
+                         (= attr :applied-tokens)
+                         (derived-override? old new groups attr))
+                   (recur rops uops (rest attrs))
+                   (recur (conj rops {:type :set :attr attr :val new-val
+                                      :ignore-geometry ignore-geometry?
+                                      :ignore-touched ignore-touched})
+                          (conj uops {:type :set :attr attr :val old-val :ignore-touched true})
+                          (rest attrs))))
                [rops uops])))
 
          update-shape
@@ -622,12 +673,19 @@
                  new-obj (if with-objects? (update-fn old-obj objects) (update-fn old-obj))]
              (if (= old-obj new-obj)
                changes
-               (let [[rops uops] (-> (or attrs (d/concat-set (keys old-obj) (keys new-obj)))
-                                     (generate-operations old-obj new-obj))
+               (let [[redo undo groups]
+                     (when (and (not= (:applied-tokens old-obj) (:applied-tokens new-obj))
+                                (or (nil? attrs) (some #{:applied-tokens} attrs)))
+                       (token-operations old-obj new-obj ignore-touched))
 
-                     uops        (cond-> uops
-                                   (seq uops)
-                                   (conj {:type :set-touched :touched (:touched old-obj)}))
+                     [rops uops] (-> (or attrs (d/concat-set (keys old-obj) (keys new-obj)))
+                                     (generate-operations old-obj new-obj groups))
+                     rops        (cond-> rops redo (conj redo))
+                     uops        (cond-> uops undo (conj undo))
+                     uops        (if (and (seq uops) (not ignore-touched)
+                                          (ctk/in-component-copy? old-obj))
+                                   (restore-shape-overrides old-obj groups rops uops)
+                                   uops)
 
                      change      (cond-> {:type :mod-obj :id id}
                                    (some? page-id)
@@ -945,12 +1003,15 @@
    the component (deleted components keep them in `:objects`) travel as
    `:mod-obj` changes scoped with `:component-id`, which is what the component
    sync emits. Pass `:objects? true` to put the whole `:objects` map in the
-   change: it replaces the stored shapes, or drops them when the map is nil."
+   change: it replaces the stored shapes, or drops them when the map is nil.
+   Redo carries a date only when the update supplies a different, non-nil
+   :modified-at. Undo never restores the previous date."
   [changes id update-fn & {:keys [apply-changes-local-library? objects?]}]
   (assert-library! changes)
   (let [library-data   (::library-data (meta changes))
         prev-component (get-in library-data [:components id])
-        new-component  (update-fn prev-component)]
+        new-component  (update-fn prev-component)
+        modified-at    (:modified-at new-component)]
     (if prev-component
       (-> changes
           (update :redo-changes conj (cond-> {:type :mod-component
@@ -959,8 +1020,10 @@
                                               :path (:path new-component)
                                               :main-instance-id (:main-instance-id new-component)
                                               :main-instance-page (:main-instance-page new-component)
-                                              :annotation (:annotation new-component)
-                                              :modified-at (:modified-at new-component)}
+                                              :annotation (:annotation new-component)}
+
+                                       (and (some? modified-at) (not= (:modified-at prev-component) modified-at))
+                                       (assoc :modified-at modified-at)
 
                                        objects? (assoc :objects (:objects new-component))
 

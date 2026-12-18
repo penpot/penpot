@@ -22,6 +22,7 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.features.fdata :as fdata]
+   [app.features.file-revisions :as frev]
    [app.features.file-snapshots :as fsnap]
    [app.http :as http]
    [app.http.errors :as errors]
@@ -29,8 +30,10 @@
    [app.http.session :as session]
    [app.msgbus :as mbus]
    [app.rpc :as rpc]
+   [app.srepl.main :as srepl]
    [app.storage :as sto]
    [app.storage.impl :as-alias stimpl]
+   [app.system :as sys]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
@@ -71,6 +74,84 @@
     ;; (th/print-result! out)
     (t/is (nil? (:error out)))
     (:result out)))
+
+(t/deftest replacement-retains-marked-file-media-without-reading-pages
+  (let [profile    (th/create-profile* 1)
+        file       (th/create-file* 1 {:profile-id (:id profile)
+                                       :project-id (:default-project-id profile)})
+        file-id    (:id file)
+        storage-id (uuid/next)
+        _          (th/db-insert! :storage-object {:id storage-id :size 100 :backend "test"})
+        image      (th/create-file-media-object* {:file-id file-id :media-id storage-id})
+        snap       (fsnap/create! th/*system* (bfc/get-file th/*system* file-id)
+                                  {:profile-id (:id profile)})]
+    (th/db-update! :file-media-object {:deleted-at (ct/now)} {:id (:id image)})
+    (db/tx-run! th/*system* fsnap/restore! file-id (:id snap))
+    (let [row (th/db-get :file-data {:file-id file-id :type "revision"})]
+      (t/is (= #{(:id image)} (get-in (blob/decode (:data row)) [:replacement :file-media-ids]))))))
+
+(t/deftest restore-rolls-back-when-the-history-write-fails
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        request {::rpc/profile-id (:id profile) :file-id (:id file)}
+        snap    (th/command! (assoc request ::th/type :create-file-snapshot :label "Original"))
+        id      (get-in snap [:result :id])
+        events  (atom [])
+        write   frev/insert-revision
+        out     (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! events conj message))
+                              frev/insert-revision (fn [cfg row]
+                                                     (write cfg row)
+                                                     (throw (ex-info "history failed" {:code :history-failed})))]
+                  (th/command! (assoc request ::th/type :restore-file-snapshot :id id)))]
+    (t/is (= :history-failed (th/ex-code (:error out))))
+    (t/is (empty? @events))
+    (t/is (= [id] (mapv :id (th/db-query :file-change {:file-id (:id file)}))))
+    (t/is (empty? (th/db-query :file-data {:file-id (:id file) :type "revision"})))
+    (t/is (= {:revn 0 :vern 0} (select-keys (th/db-get :file {:id (:id file)}) [:revn :vern])))))
+
+(defn- create-restore-request
+  [shared]
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared shared})
+        request {::rpc/profile-id (:id profile) :file-id (:id file)}
+        snap    (th/command! (assoc request ::th/type :create-file-snapshot :label "Original"))]
+    (t/is (nil? (:error snap)))
+    (assoc request ::th/type :restore-file-snapshot :id (get-in snap [:result :id])
+           :team-id (:default-team-id profile))))
+
+(t/deftest operator-restore-publishes-after-committing-the-replacement
+  (let [{:keys [file-id team-id id]} (create-restore-request true)
+        events (atom [])]
+    (with-redefs [sys/system th/*system*
+                  mbus/pub! (fn [_ & {:keys [topic message]}]
+                              (let [head    (th/db-get :file {:id file-id})
+                                    payload (th/db-get :file-data {:file-id file-id :type "revision"})]
+                                (swap! events conj [topic message (select-keys head [:revn :vern])
+                                                    (some-> payload :data blob/decode :replacement)])))]
+      (srepl/restore-file-snapshot! file-id :id id))
+    (let [head (select-keys (th/db-get :file {:id file-id}) [:revn :vern])]
+      (t/is (= [[team-id (assoc head :type :library-restored :file-id file-id) head
+                 {:snapshot-id id :vern (:vern head) :file-media-ids #{}}]]
+               @events)))))
+
+(t/deftest rolled-back-library-restore-does-not-publish
+  (let [{:keys [file-id id]} (create-restore-request true)
+        events (atom [])]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! events conj message))]
+      (db/tx-run! (assoc th/*system* ::db/rollback true) fsnap/restore! file-id id :operator true)
+      (t/is (empty? @events)))
+    (t/is (= {:revn 0 :vern 0} (select-keys (th/db-get :file {:id file-id}) [:revn :vern])))))
+
+(t/deftest private-restore-publishes-only-the-file-notice
+  (let [{:keys [file-id] :as request} (create-restore-request false)
+        events (atom [])]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}] (swap! events conj [topic (:type message)]))]
+      (t/is (nil? (:error (th/command! (dissoc request :team-id))))))
+    (t/is (= [[file-id :file-restored]] @events))))
 
 (t/deftest saving-the-same-version-reuses-the-manual-snapshot
   (let [profile (th/create-profile* 1)
@@ -502,6 +583,7 @@
         ;; snapshot has now (the previous block renamed it)
         (t/is (= (:id profile) (:profile-id sent)))
         (t/is (= "label1-updated" (:label sent)))
+        (t/is (= (:revn (th/db-get :file {:id (:id file)})) (:revn sent)))
         (t/is (ct/inst? (:created-at sent)))
         (t/is (= [:file-restored] (mapv :type @calls))))
 
@@ -510,7 +592,14 @@
                          {:file-id (:id file)}
                          {:order-by [:created-at]})]
 
-        (t/is (= 1 (count rows)))
+        (t/is (= 2 (count rows)))
+        (let [revision (second rows)
+              payload  (th/db-get :file-data {:file-id (:id file) :id (:id revision)})]
+          (t/is (nil? (:changes revision)))
+          (t/is (= "revision" (:type payload)))
+          (t/is (= {:snapshot-id @snapshot-id :file-media-ids #{}
+                    :vern (:vern (th/db-get :file {:id (:id file)}))}
+                   (:replacement (blob/decode (:data payload))))))
         (t/is (= @snapshot-id (:id row)))
         (t/is (= "user" (:created-by row)))))
 
@@ -807,7 +896,7 @@
                                    :label "pinned"}))]
     (t/is (nil? (:error out)))
     (t/is (uuid? (get-in out [:result :id])))
-    (t/is (= [(str bfc/sql:get-file " FOR UPDATE of f")]
+    (t/is (= [(str bfc/sql:get-file-without-data " FOR UPDATE of f") bfc/sql:get-file-with-migrations]
              sqls))))
 
 (t/deftest snapshot-creation-serializes-with-file-gc
@@ -916,7 +1005,7 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
-                                    :is-shared false})
+                                    :is-shared true})
         file-id (:id file)
         page-id (first (get-in file [:data :pages]))
         snap-id (:id (:result (th/command! {::th/type :create-file-snapshot
@@ -935,15 +1024,16 @@
                      (update-file! :profile-id (:id profile)
                                    :file-id file-id
                                    :changes [{:type :mod-page :id page-id :name "Concurrent edit"}])
+                     (reset! messages [])
                      (reset! saved (select-keys (get-head) [:revn :vern :data]))))]
         (t/is (= 409 (::yres/status out)))
         (t/is (= :file-modified (get-in out [::yres/body :code])))
-        (t/is (not-any? #(= :file-restored (:type %)) @messages))
+        (t/is (empty? @messages))
         (t/is (= @saved (select-keys (get-head) [:revn :vern :data])))
         (t/is (= "Concurrent edit" (get-in @saved [:data :pages-index page-id :name]))))
 
       (t/is (= 204 (::yres/status (restore))))
-      (t/is (= 1 (count (filter #(= :file-restored (:type %)) @messages))))
+      (t/is (= {:file-restored 1 :library-restored 1} (frequencies (map :type @messages))))
       (t/is (= [snap-id] (mapv :id (th/db-query :file-data {:file-id file-id :type "snapshot"}))))
       (t/is (= 2 (:revn (get-head)))))))
 
@@ -1298,12 +1388,16 @@
           original (->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
                         (#(assoc % :id file-id))
                         (fdata/realize th/*system*))]
-      ;; Until revision accounting covers read-time migrations, the same
-      ;; revision number can denote two states.
-      (t/is (= (:revn snapshot) (:revn live) 1))
+      (t/is (= 1 (:revn snapshot)))
+      (t/is (= 2 (:revn live)))
       (t/is (= {:stroke-width "token"} (get-in original token-key)))
       (t/is (contains? (get-in live token-key) :stroke-width-top))
-      (t/is (= :snapshot-version-conflict (th/ex-code (:error result))))
+      (t/is (= :created (get-in result [:result :snapshot-result])))
+      (t/is (= :existing (get-in (th/command! {::th/type :create-file-snapshot
+                                               ::rpc/profile-id (:id profile)
+                                               :file-id file-id
+                                               :label "After migration"})
+                                 [:result :snapshot-result])))
       (t/is (= {:label "internal/snapshot/1" :created-by "system"}
                (select-keys original [:label :created-by]))))))
 

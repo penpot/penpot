@@ -184,6 +184,7 @@
    ::rpc/id-type :file
    ::cond/get-object #(get-minimal-file-with-perms %1 %2)
    ::cond/key-fn get-file-etag
+   ::cond/reuse-key? false
    ::sm/params schema:get-file
    ::sm/result schema:file-with-permissions
    ::db/transaction true}

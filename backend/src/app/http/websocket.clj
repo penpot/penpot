@@ -10,6 +10,7 @@
    [app.binfile.common :as bfc]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
+   [app.common.files.changes :as cpc]
    [app.common.json :as json]
    [app.common.logging :as l]
    [app.common.pprint :as pp]
@@ -429,8 +430,35 @@
               :cause cause)
       nil)))
 
+(defn- compatible-message?
+  [format {:keys [changes origin session-id profile-id] :as message}]
+  (if (or (contains? message :origin) (cpc/requires-transit? changes))
+    (and (= :transit format)
+         (case origin
+           :system (and (nil? session-id) (nil? profile-id))
+           nil (and (uuid? session-id) (uuid? profile-id))
+           false))
+    true))
+
+(defn- project-message
+  [format {:keys [type] :as message}]
+  (if (and (#{:file-change :library-change} type)
+           (not (compatible-message? format message)))
+    (cond-> (assoc (select-keys message [:topic :file-id :revn :vern]) :type :file-invalidated)
+      (= :library-change type) (assoc :library-change true))
+    (cond-> (dissoc message :document-attrs :changes-version)
+      (= type :file-invalidated) (dissoc :session-id))))
+
+(defn- subscription-channel
+  "Use the socket format. Filter the author before dropping
+  identity on invalidation, and project before enqueueing any client data."
+  [{:keys [::session-id ::format]}]
+  (sp/chan :buf (sp/dropping-buffer 64)
+           :xf (comp (remove #(= (:session-id %) session-id))
+                     (map #(project-message format %)))))
+
 (defmethod handle-message :subscribe-team
-  [cfg {:keys [::ws/id ::ws/state ::session-id ::profile-id] :as wsp} {:keys [team-id] :as params}]
+  [cfg {:keys [::ws/id ::ws/state ::profile-id] :as wsp} {:keys [team-id]}]
   (l/trace :fn "handle-message" :event "subscribe-team" :team-id team-id :conn-id id)
   (teams/check-read-permissions! cfg profile-id team-id)
   (let [prev-subs       (::team-subscription @state)
@@ -439,8 +467,7 @@
         topics          (cond-> [team-id]
                           (some? organization-id)
                           (conj organization-id))
-        channel         (sp/chan :buf (sp/dropping-buffer 64)
-                                 :xf  (remove #(= (:session-id %) session-id)))]
+        channel         (subscription-channel wsp)]
 
     ;; The team topic also carries library change diffs, so a
     ;; subscription that outlives access to the team leaks content, not
@@ -521,7 +548,7 @@
                  :cause cause)))))
 
 (defmethod handle-message :subscribe-file
-  [{:keys [::mbus/msgbus] :as cfg} {:keys [::ws/id ::ws/state ::session-id ::profile-id] :as wsp}
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::ws/id ::ws/state ::profile-id] :as wsp}
    {:keys [file-id subscription-id] :as params}]
   (l/trace :fn "handle-message" :event "subscribe-file" :file-id file-id :conn-id id)
   (when (and (contains? params :subscription-id) (not (uuid? subscription-id)))
@@ -530,8 +557,7 @@
               :hint "subscription-id must be a UUID"))
   (bfc/check-file-exists cfg file-id)
   (files/check-read-permissions! cfg profile-id file-id)
-  (let [channel      (sp/chan :buf (sp/dropping-buffer 64)
-                              :xf  (remove #(= (:session-id %) session-id)))
+  (let [channel      (subscription-channel wsp)
         confirmation (when subscription-id (sp/chan :buf 1))
         subs         {:file-id file-id :channel channel :topic file-id
                       :confirmation confirmation}]
@@ -764,6 +790,7 @@
                                      ::ws/encode-fn (resolve-encoder format)
                                      ::ws/decode-fn (resolve-decoder format)
                                      ::ws/prepare-fn (partial prepare-message format)
+                                     ::format format
                                      ::profile-id profile-id
                                      ::session-id session-id)}))))
 

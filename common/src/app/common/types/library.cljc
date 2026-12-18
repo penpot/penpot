@@ -34,7 +34,7 @@
 
 (defn- touch
   [color]
-  (assoc color :modified-at (dt/now)))
+  (assoc color :modified-at (dt/get-asset-change-instant)))
 
 (defn add-color
   [file-data color]

@@ -116,7 +116,7 @@
     ptk/WatchEvent
     (watch [_ state _]
       (when (and (= opening (get-opening state))
-                 (not (dwp/visible-rejection-or-repair? (:notification state))))
+                 (not-any? dwp/visible-rejection-or-repair? (ntf/get-notifications state)))
         (rx/of (ntf/info (tr "workspace.versions.create-existing")))))))
 
 (defn- reveal-saved-version

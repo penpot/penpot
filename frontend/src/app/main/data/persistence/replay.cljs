@@ -6,10 +6,23 @@
 
 (ns app.main.data.persistence.replay
   "Prove when peer changes can be applied without undoing and replaying pending
-  local edits. The shortcut handles only ordinary leaf renames; callers still
-  check ordering and choose whether to rebase or reconcile."
+  local edits. Keep the ordinary rename shortcut separate from resolved
+  effects and token assignment patches. Callers still check ordering and file context."
   (:require
+   [app.common.files.changes :as cpc]
+   [app.common.types.component :as ctk]
+   [app.common.types.token :as cto]
    [app.common.uuid :as uuid]))
+
+(defn needs-pending-proof?
+  "Resolved effects and token patches need field-level proof before a rebase."
+  [changes]
+  (boolean
+   (some (fn [{:keys [type operations] :as change}]
+           (or (cpc/resolved-change? change)
+               (and (= :mod-obj type)
+                    (some #(= :patch-applied-tokens (:type %)) operations))))
+         changes)))
 
 (defn- ordinary-leaf?
   "Check that a shape has a complete chain of parents to the page root,
@@ -113,3 +126,177 @@
        (seq changes)
        (let [remote-pages (into #{} (map :page-id) changes)]
          (not-any? #(contains? remote-pages (first %)) (mapcat :replay-targets pending)))))
+
+;; These leaf attributes have exact set/remove semantics. In particular,
+;; no typography exclusions, parent links, geometry or whole token maps.
+(def ^:private attributes
+  #{:name :fills :strokes :opacity :r1 :r2 :r3 :r4})
+
+(defn- get-token-writes
+  [page id {:keys [empty] :as patch}]
+  (let [writes (merge (zipmap (:remove patch) (repeat nil)) (:set patch))]
+    (when (and (or (nil? empty) (= :absent empty))
+               (every? #(attributes (cto/token-attr->shape-attr %)) (keys writes)))
+      (into {} (map (fn [[k v]] [[page id :applied-tokens k] v])) writes))))
+
+(defn- get-object-writes
+  "Only a builder's empty touched restore is inert on an ordinary leaf
+  without overrides. Never accept a standalone touched restore."
+  [{:keys [type page-id component-id id operations]} undo?]
+  (when (and (= :mod-obj type) (uuid? page-id) (nil? component-id)
+             (uuid? id) (not= uuid/zero id))
+    (not-empty
+     (reduce
+      (fn [writes {:keys [type attr val] :as op}]
+        (cond
+          (and (= :set type) (attributes attr))
+          (assoc writes [page-id id attr] val)
+
+          (= :patch-applied-tokens type)
+          (if-let [tokens (get-token-writes page-id id op)]
+            (into writes tokens)
+            (reduced nil))
+
+          (and undo? (= op {:type :set-touched :touched nil})) writes
+          :else (reduced nil)))
+      {} operations))))
+
+(defn- get-writes
+  "Index the last write to each field, or reject the entire commit."
+  [changes undo?]
+  (reduce (fn [acc change]
+            (if-let [writes (get-object-writes change undo?)]
+              (into acc writes)
+              (reduced nil)))
+          {} changes))
+
+(defn- matches-field?
+  "Check the old values at capture and the optimistic values at install.
+  A nil write removes a key, so a present nil is not a valid inverse.
+  Concrete edits can clear :token-values; token removal must also restore
+  the exact presence of :applied-tokens."
+  [data [page id attr token] v]
+  (let [objects (get-in data [:pages-index page :objects])
+        shape   (get objects id)
+        tokens  (:applied-tokens shape)
+        record  (if token tokens shape)
+        key     (or token attr)]
+    (and (empty? (:shapes shape))
+         (ordinary-leaf? objects id)
+         (not (contains? shape :touched))
+         (or (not token) (not (contains? shape :applied-tokens)) (seq tokens))
+         (or token (= attr :name) (not (contains? shape :token-values)) (= {} (:token-values shape)))
+         (if (nil? v) (not (contains? record key)) (= v (get record key))))))
+
+(defn- get-group
+  [[page id attr token]]
+  [page id (ctk/resolve-sync-group nil (if token (cto/token-attr->shape-attr token) attr))])
+
+(defn history-base
+  "Compare a full read to the captured fields before pending edits. If
+  the provisional value already matches a peer write, equality cannot
+  protect an inverse without evidence of the predecessor. This view is
+  for reviewing history only, never for rollback or installation."
+  [data pending]
+  (reduce
+   (fn [{:keys [data] :as result} {:keys [replay-proof redo-changes]}]
+     (let [{:keys [before after]} replay-proof]
+       (if (and (seq before) (every? (fn [[field v]] (matches-field? data field v)) after))
+         (assoc result :data
+                (reduce-kv
+                 (fn [data [page id attr token] value]
+                   (let [path (cond-> [:pages-index page :objects id] token (conj attr))
+                         key  (or token attr)]
+                     (if (nil? value)
+                       (update-in data path dissoc key)
+                       (assoc-in data (conj path key) value))))
+                 data before))
+         (update result :unproved into redo-changes))))
+   {:data data :unproved []} (reverse pending)))
+
+(defn capture-proof
+  "Capture only fields whose complete undo agrees with the pre-commit
+  file. Do not feed non-rename targets to the ordinary replay shortcut."
+  [{:keys [data migrations]} {:keys [redo-changes undo-changes] :as commit} base-id]
+  (let [targets (capture data commit)
+        redo    (not-empty (get-writes redo-changes false))
+        undo    (when redo (get-writes undo-changes true))]
+    (cond-> {:replay-base base-id}
+      targets (assoc :replay-targets targets)
+      (and redo (= (set (keys redo)) (set (keys undo)))
+           (every? (fn [[field v]] (matches-field? data field v)) undo))
+      (assoc :replay-proof {:before undo :after redo
+                            :groups (into #{} (map get-group) (keys redo))
+                            :migrations (vec migrations)}))))
+
+(defn- compatible-write?
+  "Require known leaf or migration semantics and exclude the supplied
+  sync groups. Ordered replay excludes no groups on the incoming step."
+  [{:keys [groups migrations]} {:keys [type op page-id id tokens] :as change}]
+  (case type
+    :patch-file-context
+    (= change {:type :patch-file-context
+               :migrations (conj migrations "0031-migrate-stroke-width-token-attr")})
+
+    :patch-obj
+    (let [attrs  (concat (keys (:set change)) (:remove change))
+          writes (get-token-writes page-id id tokens)]
+      (and (= :modify op)
+           (every? attributes attrs)
+           writes
+           (not-any? (comp groups get-group) (keys writes))
+           (not-any? #(groups (get-group [page-id id %])) attrs)))
+
+    :mod-obj
+    (when-let [writes (get-object-writes change false)]
+      (not-any? (comp groups get-group) (keys writes)))
+
+    false))
+
+(defn safe-resolved-pending?
+  "Prove independence against each commit's own history and the incoming
+  changes. Check the visible values newest first: a later local write
+  can mask an earlier one, but its captured undo must bridge the two."
+  [data pending changes remote-history base-id]
+  (loop [commits (reverse pending), restored {}]
+    (if-let [{:keys [replay-base replay-proof remote-seq undo-uncertain compensation
+                     undo-changes redo-changes]} (first commits)]
+      (let [{:keys [before after]} replay-proof
+            safe? (partial compatible-write? replay-proof)]
+        (and (some? base-id) (= base-id replay-base) (not (empty? after))
+             (integer? remote-seq) (not (or undo-uncertain compensation))
+             (= before (get-writes undo-changes true))
+             (= after (get-writes redo-changes false))
+             (every? safe? changes)
+             (every? (fn [{:keys [seq changes]}]
+                       (and (integer? seq)
+                            (or (<= seq remote-seq) (every? safe? changes))))
+                     remote-history)
+             (every? (fn [[field v]]
+                       (if (contains? restored field)
+                         (= (get restored field) v)
+                         (matches-field? data field v)))
+                     after)
+             (recur (next commits) (merge restored before))))
+      true)))
+
+(defn safe-optimistic-undo?
+  "True when undoing the pending suffix restores the proven predecessor
+  without replaying any installed peer row."
+  [data pending remote-history base-id]
+  (safe-resolved-pending? data pending [] remote-history base-id))
+
+(defn pending-strategy
+  "Overlapping leaf writes need ordered undo, peer rows, then local redo.
+  This proof is for the current installation only: the next attempt must
+  check those peer rows as history before reusing any inverse."
+  [data pending changes remote-history base-id]
+  (cond
+    (safe-resolved-pending? data pending changes remote-history base-id)
+    :independent
+
+    (and (safe-optimistic-undo? data pending remote-history base-id)
+         (every? (fn [{:keys [replay-proof]}]
+                   (every? (partial compatible-write? (assoc replay-proof :groups #{})) changes))
+                 pending))
+    :ordered))

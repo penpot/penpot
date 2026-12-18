@@ -49,9 +49,11 @@
                                        :path (str (.getRequestURI exchange))
                                        :range (.getFirst (.getRequestHeaders exchange) "Range")}
                               _       (swap! requests conj request)
-                              {:keys [status body]} (respond request)
+                              {:keys [status body content-range]} (respond request)
                               body    (if (bytes? body) body (.getBytes ^String (or body "") "UTF-8"))]
                           (.add (.getResponseHeaders exchange) "Content-Type" "application/xml")
+                          (when content-range
+                            (.add (.getResponseHeaders exchange) "Content-Range" content-range))
                           (if (= "HEAD" (:method request))
                             (.sendResponseHeaders exchange status -1)
                             (do (.sendResponseHeaders exchange status (long (count body)))
@@ -115,6 +117,25 @@
     (fn [backend requests]
       (t/is (true? (impl/readable-object? backend {:id (uuid/random)})))
       (t/is (= ["bytes=0-0"] (mapv :range @requests))))))
+
+(t/deftest bounded-object-download-requests-at-most-the-registered-bytes
+  (with-s3 (constantly {:status 206 :body "data" :content-range "bytes 0-3/4"})
+    (fn [backend requests]
+      (let [bytes (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})]
+        (t/is (= [100 97 116 97] (vec bytes)))
+        (t/is (= ["bytes=0-3"] (mapv :range @requests)))))))
+
+(t/deftest bounded-object-download-rejects-a-prefix-of-a-larger-object
+  (with-s3 (constantly {:status 206 :body "data" :content-range "bytes 0-3/8192"})
+    (fn [backend requests]
+      (t/is (nil? (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})))
+      (t/is (= ["bytes=0-3"] (mapv :range @requests))))))
+
+(t/deftest bounded-object-download-rejects-a-server-that-ignores-range
+  (with-s3 (constantly {:status 200 :body (.repeat "x" (* 1024 1024))})
+    (fn [backend requests]
+      (t/is (nil? (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})))
+      (t/is (= ["bytes=0-3"] (mapv :range @requests))))))
 
 (t/deftest service-unavailable-propagates
   (assert-probe-fails (error-response 503 "ServiceUnavailable") 503))

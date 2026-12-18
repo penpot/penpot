@@ -8,17 +8,19 @@
   "Pure functions over the commits of the persistence state: buffered,
   queued and saved ones, and the plan to roll some of them back."
   (:require
-   [app.common.data :as d]))
+   [app.common.data :as d]
+   [app.main.data.persistence.replay :as replay]))
 
 (def ^:private entry-keys
   "Keys a queue entry keeps of the first commit merged into it."
-  [:id :created-at :origin :features :file-id :file-revn :file-vern])
+  [:id :created-at :origin :features :file-id :file-revn :file-vern
+   :library-origin :library-read-not-found])
 
 (def ^:private commit-keys
   "Keys a queue entry keeps of each of its commits."
-  [:id :origin :undo-group :redo-changes :undo-changes :remote-seq :undo-index
+  [:id :origin :undo-group :redo-changes :undo-changes :remote-seq :undo-index :undo-boundary
    :undo-uncertain :stale-move-base :compensation :replay-base :replay-targets
-   :base-revn :revision-tags :revision-undo-group])
+   :replay-proof :set-clock-proof :base-revn :revision-tags :revision-undo-group])
 
 (def ^:private saved-keys
   "Keys a saved commit takes from its queue entry."
@@ -207,14 +209,37 @@
             [fid (subvec commits i)]))]
     (into {} (keep from-first-reverted) pending)))
 
+(defn- get-rollback-steps
+  [pstate files fid pending reverted]
+  (let [since   (:remote-seq (first pending) 0)
+        history (filterv #(> (:seq %) since) (get-in pstate [:remote-changes fid]))
+        steps   (mapv :changes history)
+        plan    {:separate-steps true :reverted reverted}]
+    ;; Never reapply a creation, resolved result or token intent over the
+    ;; already installed rows. With proven inverses we can remove just
+    ;; the rejected suffix, leaving both the rows and the prefix intact.
+    (if (or (some replay/needs-pending-proof? steps)
+            (some #(not-every? (fn [change] (= :mod-obj (:type change))) %) steps)
+            (some #(or (replay/needs-pending-proof? (:redo-changes %))
+                       (replay/needs-pending-proof? (:undo-changes %))) pending))
+      (let [data    (get-in files [fid :data])
+            base-id (get-in pstate [:file-order fid :base-id])]
+        (if (replay/safe-optimistic-undo? data pending history base-id)
+          (assoc plan :undo reverted :remote-steps [] :redo [])
+          plan))
+      (assoc plan
+             :undo pending
+             :remote-steps steps
+             :redo (subvec pending 0 (- (count pending) (count reverted)))))))
+
 (defn rollback-plan
   "How to roll back the save of `entry` that came back `rejected`. Whole
   undo groups are reverted, across files and saves.
 
-  Each file in `:files` undoes all its pending commits, applies again the
-  remote changes that came after them and redoes the commits that stay, so
-   a peer's later value for an attribute survives. Files in `:reconcile`
-   must be reloaded instead of applying that local rebase.
+  Pass the live `:files` map in the rejection options to prove local
+  rollback across installed results. Each file plan preserves commit and
+  row boundaries for rebase-commits. Files in `:reconcile` must be reloaded
+  instead of applying that local rebase.
 
    Reach later saved commits of the same file and their undo groups, since
    they may depend on the changes being undone. Put reached saved commits
@@ -222,7 +247,7 @@
    the file needs reconciliation. `repair-vern` identifies a pending repair
    that makes compensation unsafe. `:undo-index` identifies the history
    boundary before the oldest undo or redo commit this plan reverts, if any."
-  [pstate {:keys [id file-id] :as entry} {:keys [commit-ids uncertain preview-file-id repair-vern]}]
+  [pstate {:keys [id file-id] :as entry} {:keys [commit-ids uncertain preview-file-id repair-vern files]}]
   (let [commits   (:commits (get-in pstate [:index id] entry))
         rejected  (set commit-ids)
         accepted  (into [] (remove #(contains? rejected (:id %))) commits)
@@ -239,6 +264,9 @@
               [reverted reached groups]
               (recur groups''))))
 
+        plans            (d/mapm (fn [fid commits]
+                                   (get-rollback-steps pstate files fid (get pending fid) commits))
+                                 reverted)
         uncertain-groups (into #{}
                                (comp (filter :undo-uncertain) (keep :undo-group))
                                (concat saved (mapcat val pending)))
@@ -252,7 +280,8 @@
 
         reconcile
         (cond-> (into (into #{} (map :file-id) kept-saved)
-                      (filter #(some :undo-uncertain (get pending %)))
+                      (filter #(or (nil? (:undo (get plans %)))
+                                   (some :undo-uncertain (get pending %))))
                       (keys reverted))
           (or (contains? reverted preview-file-id)
               (some #(= preview-file-id (:file-id %)) candidates))
@@ -264,36 +293,29 @@
         ;; wasn't marked. Never apply it in a file we are about to read.
         {also-kept true compensate false}
         (group-by #(contains? reconcile (:file-id %)) candidates)
+        cursor (some #(when (some? (:undo-index %)) %) (concat compensate (mapcat val reverted)))]
 
-        file-plan
-        (fn [[fid commits]]
-          (let [all       (get pending fid)
-                since     (:remote-seq (first all) 0)
-                xf:remote (comp (filter #(> (:seq %) since))
-                                (mapcat :changes))]
-            [fid {:undo     all
-                  :remote   (into [] xf:remote (get-in pstate [:remote-changes fid]))
-                  :redo     (subvec all 0 (- (count all) (count commits)))
-                  :reverted commits}]))]
-
-    {:files      (into {} (map file-plan) reverted)
+    {:files      plans
      :compensate (or compensate [])
      :kept-saved (into (or kept-saved []) also-kept)
      :reconcile  reconcile
      :groups     groups
      ;; Compensated commits are older than pending ones. Kept commits
      ;; need no index rewind, since their effects stay.
-     :undo-index (some :undo-index (concat compensate (mapcat val reverted)))}))
+     :undo-index (:undo-index cursor)
+     :undo-boundary (:undo-boundary cursor)}))
 
 (defn release-plan
   "How to roll back every pending commit of `file-id`, as if the server had
   rejected them all, together with the rest of their undo groups. Like
   `rollback-plan`, it includes later saved commits that may depend on them."
   ([pstate file-id] (release-plan pstate file-id nil))
-  ([pstate file-id preview-file-id]
+  ([pstate file-id preview-file-id] (release-plan pstate file-id preview-file-id nil))
+  ([pstate file-id preview-file-id files]
    (rollback-plan pstate
                   {:file-id file-id :commits []}
                   {:commit-ids (map :id (pending-commits pstate file-id))
+                   :files files
                    :preview-file-id preview-file-id})))
 
 (defn rollback-summary
@@ -380,8 +402,9 @@
                         (fn [commits]
                           (into [] (remove (comp unsaved :id)) commits)))
       (update $ :saved (fn [saved] (into [] (remove (comp forgotten :id)) saved)))
-      (update $ :remote-changes dissoc file-id)
-      (reduce prune-remote-changes $ (disj (set (keys files)) file-id)))))
+      ;; The accepted prefix may still need proof before its effective
+      ;; result is installed. Keep its history until the head settles.
+      (reduce prune-remote-changes $ (conj (set (keys files)) file-id)))))
 
 (defn compensation-changes
   "Changes that undo the saved `commits` of one file, newest first."

@@ -107,6 +107,48 @@
         (t/is (empty? (:buffer pstate')))
         (t/is (empty? (:saved pstate')))))))
 
+(t/deftest rollback-keeps-ordinary-remote-rows-separate
+  (let [fid    (uuid/next)
+        page   (uuid/next)
+        id     (uuid/next)
+        change (fn [name] {:type :mod-obj :page-id page :id id
+                           :operations [{:type :set :attr :name :val name}]})
+        kept   (assoc (commit fid nil) :remote-seq 1)
+        bad    (assoc (commit fid nil) :remote-seq 1)
+        head   (pcm/queue-entry [kept bad])
+        pstate (assoc (queued head) :remote-changes
+                      {fid [{:seq 1 :changes [(change "Old")]}
+                            {:seq 2 :changes [(change "First")]}
+                            {:seq 3 :changes [(change "Second")]}]})
+        plan   (pcm/rollback-plan pstate head {:commit-ids [(:id bad)]})
+        file   (get-in plan [:files fid])]
+    (t/is (empty? (:reconcile plan)))
+    (t/is (:separate-steps file))
+    (t/is (= [[(change "First")] [(change "Second")]] (:remote-steps file)))
+    (t/is (= [(:id kept)] (mapv :id (:redo file))))))
+
+(t/deftest rollback-never-replays-an-installed-creation-or-its-later-modification
+  (let [fid    (uuid/next)
+        lib    (uuid/next)
+        group  (uuid/next)
+        bad    (commit fid group)
+        linked (commit lib group)
+        saved  (commit lib group)
+        head   (pcm/queue-entry [bad])
+        target {:type :patch-obj :page-id (uuid/next) :id (uuid/next)}
+        pstate (assoc (queued head)
+                      :buffer [linked]
+                      :saved [saved]
+                      :remote-changes
+                      {lib [{:seq 1 :changes [(assoc target :op :create :value {:name "First"})]}
+                            {:seq 2 :changes [(assoc target :op :modify :set {:name "Later"})]}]})
+        plan   (pcm/rollback-plan pstate head {:commit-ids [(:id bad)]})]
+    (t/is (= #{lib} (:reconcile plan)))
+    (t/is (= [saved] (:kept-saved plan)))
+    (t/is (empty? (:compensate plan)))
+    (t/is (empty? (get-in plan [:files lib :remote-steps])))
+    (t/is (= #{fid lib} (:file-ids (pcm/rollback-targets plan))))))
+
 (t/deftest an-entry-left-without-commits-leaves-the-queue
   (let [file-id (uuid/next)
         lib-id  (uuid/next)

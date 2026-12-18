@@ -645,7 +645,7 @@
            (recur (next containers)
                   (pcb/concat-changes ;;TODO Remove concat changes
                    changes
-                   (generate-sync-container (pcb/empty-changes nil)
+                   (generate-sync-container (pcb/empty-changes)
                                             asset-type
                                             asset-id
                                             library-id
@@ -687,7 +687,7 @@
            (recur (next local-components)
                   (pcb/concat-changes ;;TODO Remove concat changes
                    changes
-                   (generate-sync-container (pcb/empty-changes nil)
+                   (generate-sync-container (pcb/empty-changes)
                                             asset-type
                                             asset-id
                                             library-id
@@ -1933,24 +1933,13 @@
                              token-attrs)]
     (if (= dest-tokens dest-tokens')
       changes
-      (-> changes
-          (update :redo-changes conj (make-change
-                                      container
-                                      {:type :mod-obj
-                                       :id (:id dest-shape)
-                                       :operations [{:type :set
-                                                     :attr :applied-tokens
-                                                     :val dest-tokens'
-                                                     :ignore-touched true}]}))
-          (update :undo-changes conj (make-change
-                                      container
-                                      {:type :mod-obj
-                                       :id (:id dest-shape)
-                                       :operations [{:type :set
-                                                     :attr :applied-tokens
-                                                     :val dest-tokens
-                                                     :ignore-touched true}]}))
-          (pcb/apply-changes-local)))))
+      (let [[redo undo] (pcb/token-operations dest-shape
+                                              (assoc dest-shape :applied-tokens dest-tokens') true)
+            change      (make-change container {:type :mod-obj :id (:id dest-shape)})]
+        (-> changes
+            (update :redo-changes conj (assoc change :operations [redo]))
+            (update :undo-changes conj (assoc change :operations [undo]))
+            (pcb/apply-changes-local))))))
 
 (defn- generate-update-tokens
   [changes container dest-shape origin-shape touched omit-touched? valid-attrs]

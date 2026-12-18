@@ -193,9 +193,11 @@
       (t/is (nil? (:touched-at (th/db-get :storage-object {:id sobject}
                                           {::db/remove-deleted false}))))
 
+      (th/db-delete! :file-migration {:file-id (:id file1) :name "0031-migrate-stroke-width-token-attr"})
       (let [out (th/command! {::th/type :duplicate-file
                               ::rpc/profile-id (:id profile)
                               :file-id (:id file1)})]
+        (t/is (empty? (th/db-query :file-change {:file-id (:id file1)})))
         (t/is (nil? (:error out)))
         (t/is (not (contains? (:result out) :storage-object-id)))
 

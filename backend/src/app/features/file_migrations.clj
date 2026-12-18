@@ -14,7 +14,8 @@
    [app.db.sql :as-alias sql]))
 
 (def ^:private sql:get-file-migrations
-  "SELECT name FROM file_migration WHERE file_id = ? ORDER BY created_at ASC")
+  ;; clock_timestamp() can tie for adjacent rows in one INSERT.
+  "SELECT name FROM file_migration WHERE file_id = ? ORDER BY created_at ASC, name ASC")
 
 (defn resolve-applied-migrations
   [cfg {:keys [id] :as file}]

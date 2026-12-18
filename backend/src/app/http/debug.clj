@@ -136,12 +136,6 @@
    ::yres/body
    (t/encode file {:type :json-verbose})})
 
-(def sql:retrieve-range-of-changes
-  "select revn, changes from file_change where file_id=? and revn >= ? and revn <= ? order by revn")
-
-(def sql:retrieve-single-change
-  "select revn, changes, data from file_change where file_id=? and revn = ?")
-
 (defn- download-file-data
   [cfg {:keys [params ::session/profile-id] :as request}]
   (let [file-id  (some-> params :file-id parse-uuid)
@@ -207,17 +201,9 @@
 
         (if (and reuse-id? file-id
                  (is-file-exists? pool file-id))
-          (db/tx-run! cfg
-                      (fn [{:keys [::db/conn] :as cfg}]
-                        (db/update! conn :file
-                                    {:data (:data file)
-                                     :features (into-array (:features file))
-                                     :deleted-at nil}
-                                    {:id file-id}
-                                    {::db/return-keys false})
-                        (feat.fmig/reset-migrations! conn file)
-                        {::yres/status 200
-                         ::yres/body "OK UPDATED"}))
+          (ex/raise :type :validation
+                    :code :file-already-exists
+                    :hint "raw imports cannot replace an existing file; restore a snapshot instead")
 
           (db/tx-run! cfg
                       (fn [{:keys [::db/conn] :as cfg}]
@@ -827,7 +813,6 @@
                 file
                 (let [changes (cfr/repair-file file libs errors)]
                   (-> file
-                      (update :revn inc)
                       (update :data cfc/process-changes changes))))))]
 
       (add-watch l/log-record ::repair-watcher

@@ -149,10 +149,31 @@
             (rx/push! response [entry])
             (t/is (= [entry] (get-in @store [:workspace-versions :data])))
             (if (= :visible scenario)
-              (t/is (= (assoc notice :status :visible) (:notification @store)))
+              (t/is (= (assoc notice :status :visible) (dissoc (:notification @store) ::ntf/id)))
               (t/is (= {:type :toast :level :info :content "workspace.versions.create-existing"}
                        (select-keys (:notification @store) [:type :level :content])))))
           (finally (rx/dispose! store)))))))
+
+(t/deftest reuse-confirmation-yields-to-a-repair-that-is-not-the-last-toast
+  (let [entry {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Version"}
+        store (ptk/store {:state {:current-file-id (uuid/next)
+                                  :workspace-load-id (uuid/next)
+                                  :route {:data {:name :workspace}}}
+                          :on-error #(t/is false (str %))})]
+    (try
+      (with-redefs [refs/persistence (atom {:status :saved})
+                    rp/cmd! (mock/stub (fn [cmd _]
+                                         (case cmd
+                                           :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                           :get-file-snapshots (rx/of [entry]))))]
+        (ptk/emit! store (ntf/show {:type :toast :tag :file-repaired :content "Repair"})
+                   (ntf/info "Unrelated information")
+                   (versions/create-version))
+        (t/is (= [entry] (get-in @store [:workspace-versions :data])))
+        (t/is (= ["Repair" "Unrelated information"]
+                 (mapv :content (ntf/get-notifications @store)))))
+      (finally
+        (rx/dispose! store)))))
 
 (t/deftest reopening-the-same-file-discards-the-previous-version-refresh
   (let [file-id  (uuid/next)

@@ -601,7 +601,7 @@
   synchronously from inside an error handler creates a re-entrant
   event-processing cycle that can exhaust the JS call stack
   (RangeError: Maximum call stack size exceeded)."
-  [& {:keys [type hint cause timeout tag report-link? links level]
+  [& {:keys [type hint cause timeout tag group report-link? links level]
       :or {type :handled timeout 5000 level :error}}]
   (js/Promise.
    (fn [resolve _reject]
@@ -631,6 +631,9 @@
                           :timeout timeout}
                    (some? tag)
                    (assoc :tag tag)
+
+                   (some? group)
+                   (assoc :group group)
 
                    (seq all-links)
                    (assoc :links all-links))))

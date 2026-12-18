@@ -236,7 +236,7 @@
             (extract-ids [{:keys [page-id type] :as change}]
               (case type
                 :add-obj [[page-id (:id change)]]
-                :mod-obj [[page-id (:id change)]]
+                (:mod-obj :patch-obj) [[page-id (:id change)]]
                 :del-obj [[page-id (:id change)]]
                 :mov-objects (->> (:shapes change) (map #(vector page-id %)))
                 []))
@@ -368,6 +368,7 @@
                  (rx/filter #(or (dch/commit? %)
                                  (ptk/type? ::dch/rebase-commits %)))
                  (rx/map deref)
+                 (rx/filter #(and (= file-id (:file-id %)) (seq (:changes %))))
                  (rx/observe-on :async)
                  (rx/with-latest-from workspace-data-s)
                  (rx/merge-map (partial extract-frame-changes page-id))

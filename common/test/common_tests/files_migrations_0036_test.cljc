@@ -7,6 +7,7 @@
 (ns common-tests.files-migrations-0036-test
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
    [app.common.types.file :as ctf]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
@@ -127,4 +128,9 @@
     (t/is (not (contains? cfm/available-migrations "legacy-36"))
           "the withdrawn legacy-36 id stays out of available-migrations")
     (t/is (not (contains? (get-in file' [:data :components component-id :objects]) nil))
-          "nil key is cleared through the full migrate-file path")))
+          "nil key is cleared through the full migrate-file path")
+    (let [redo    (cfm/get-emitted-changes file')
+          payload {:commits [{:redo-changes redo}]}]
+      (t/is (= [{:type :patch-obj :op :delete :id nil :component-id component-id}] redo))
+      (t/is (= (:data file') (:data (replay/apply-revision file payload))))
+      (t/is (= [] (cfm/emit-migration (:data file') migration))))))

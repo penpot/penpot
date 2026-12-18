@@ -15,7 +15,9 @@
    [app.common.types.token :as ctt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.main.data.changes :as dch]
    [app.main.data.notifications :as ntf]
+   [app.main.data.persistence :as dps]
    [app.main.data.workspace.colors :as dc]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
@@ -1776,6 +1778,31 @@
              (t/is (= "color.primary" (:fill (:applied-tokens rect-in-group-2'))))
              (t/is (= "#ff0000" (get-in rect-in-group-1' [:fills 0 :fill-color])))
              (t/is (nil? (:applied-tokens group-1'))))))))))
+
+(t/deftest ^:async negotiated-fill-uses-granular-undo-throughout-the-action
+  (let [file    (-> (setup-file-with-design-tab-tokens)
+                    (assoc :vern 0 :revn 0)
+                    (vary-meta assoc ::dps/fresh-file-read true))
+        store   (ths/setup-store file)
+        commits (atom [])
+        sub     (->> (ptk/input-stream store) (rx/filter dch/commit?) (rx/subs! #(swap! commits conj @%)))
+        ops     #(into [] (comp (mapcat %) (mapcat :operations)) @commits)]
+    (try
+      (ptk/emit! store #(dps/file-base-loaded % file)
+                 (dwta/apply-token-from-input {:token (toht/get-token file "color.primary")
+                                               :attrs #{:fill}
+                                               :shape-ids [(cthi/id :rect-1)]
+                                               :expand-with-children true}))
+      (await (async/wait-for-store store #(some (fn [op] (= :fills (:attr op))) (ops :redo-changes))
+                                   "the concrete fill follows the token name"))
+      (t/is (= [{:fill "color.primary"}] (into [] (keep :set) (ops :redo-changes))))
+      (t/is (= [[:fill]] (into [] (keep :remove) (ops :undo-changes))))
+      (t/is (not-any? #(or (= :set-touched (:type %)) (= :applied-tokens (:attr %)))
+                      (concat (ops :redo-changes) (ops :undo-changes))))
+      (t/is (= 1 (count (set (map :undo-group @commits)))))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
 
 (t/deftest test-apply-token-from-input-fill-and-stroke
   (t/testing "the fill and stroke rows apply a color token to their attribute only"

@@ -7,6 +7,7 @@
 (ns common-tests.logic.comp-sync-test
   (:require
    [app.common.data :as d]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
@@ -29,6 +30,36 @@
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest assignment-only-component-sync-preserves-a-later-copy-override
+  (let [file     (-> (thf/sample-file :file)
+                     (tho/add-simple-component-with-copy :component :main :child :copy
+                                                         :copy-root-params {:children-labels [:copy-child]})
+                     (ths/update-shape :copy-child :remote-synced true))
+        page     (thf/current-page file)
+        builder  (-> (pcb/empty-changes nil (:id page))
+                     (pcb/with-objects (:objects page)))
+        edit     (pcb/update-shapes builder [(thi/id :child)] #(assoc-in % [:applied-tokens :fill] "Paint"))
+        updated  (thf/apply-changes file edit)
+        file-id  (:id file)
+        changes  (cll/generate-sync-file-changes
+                  (pcb/empty-changes)
+                  :group :components file-id (thi/id :component) file-id {file-id updated} file-id)
+        synced   (thf/apply-changes updated changes)
+        peer     (pcb/update-shapes builder [(thi/id :copy-child)]
+                                    #(assoc-in % [:applied-tokens :stroke-color] "Border"))
+        combined (-> updated (thf/apply-changes peer) (thf/apply-changes changes))
+        undone   (thf/apply-undo-changes combined changes)]
+    (t/is (= #{(thi/id :component)}
+             (cfc/components-changed (:data file) (first (:redo-changes edit)))))
+    (t/is (= :group (:undo-group changes)))
+    (t/is (= [:patch-applied-tokens] (map :type (mapcat :operations (:redo-changes changes)))))
+    (t/is (= [:patch-applied-tokens] (map :type (mapcat :operations (:undo-changes changes)))))
+    (t/is (:remote-synced (ths/get-shape synced :copy-child)))
+    (t/is (nil? (:touched (ths/get-shape synced :copy-child))))
+    (t/is (= {:stroke-color "Border" :fill "Paint"} (:applied-tokens (ths/get-shape combined :copy-child))))
+    (t/is (= {:stroke-color "Border"} (:applied-tokens (ths/get-shape undone :copy-child))))
+    (t/is (= #{:stroke-group} (:touched (ths/get-shape undone :copy-child))))))
 
 (t/deftest test-sync-when-changing-attribute
   (let [;; ==== Setup

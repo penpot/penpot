@@ -19,6 +19,11 @@
   `mock/with-mocks` with an explicit `done` chain."
   (:require
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as pcb]
+   [app.common.files.migrations :as fmg]
+   [app.common.files.revision-replay :as replay]
+   [app.common.files.tokens :as cfo]
+   [app.common.logic.tokens :as clo]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
@@ -27,6 +32,8 @@
    [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.shape :as cts]
+   [app.common.types.tokens-lib :as tokens]
+   [app.common.types.typography :as typography]
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -40,17 +47,22 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.persistence.commits :as pcm]
+   [app.main.data.persistence.order :as order]
    [app.main.data.render-wasm :as drw]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.common :as dwc]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.notifications :as dwn]
+   [app.main.data.workspace.pages :as dwp]
+   [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
    [app.main.errors :as errors]
+   [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.worker :as mw]
+   [app.render-wasm.shape :as wasm.shape]
    [app.util.i18n :as i18n]
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
@@ -63,6 +75,91 @@
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each {:before cthi/reset-idmap!})
+
+(t/deftest rebase-installs-data-and-file-context-together
+  (let [id      (uuid/next)
+        page-id (uuid/next)
+        shape   (uuid/next)
+        file    {:data (thp/file-data page-id shape "Old") :version 8}
+        state   {:files {id file} :current-file-id id :current-page-id page-id}
+        event   (dch/rebase-commits
+                 id {:separate-steps true
+                     :remote-steps [[{:type :patch-file-context :version 9}]
+                                    [{:type :patch-obj :page-id page-id :op :modify
+                                      :id shape :set {:name "New"}}]]})
+        result  (ptk/update event state)]
+    (t/is (= 9 (get-in result [:files id :version])))
+    (t/is (= "New" (get-in result [:files id :data :pages-index page-id :objects shape :name])))
+    (t/is (nil? (:workspace-undo result)))
+    (t/is (nil? (:persistence result)))))
+
+(t/deftest rebase-missing-final-target-does-not-publish-the-prefix
+  (let [id    (uuid/next)
+        state {:files {id {:data {:pages-index {}} :version 8}}}
+        event (dch/rebase-commits
+               id {:separate-steps true
+                   :remote-steps [[{:type :patch-file-context :version 9}]
+                                  [{:type :patch-obj :page-id (uuid/next) :id (uuid/next)
+                                    :op :modify :set {:name "Lost"}}]]})]
+    (t/is (= state (ptk/update event state)))
+    (t/is (:failed @event))
+    (t/is (nil? (:changes @event)))))
+
+(t/deftest ^:async rebase-with-failed-proof-does-not-touch-the-renderer
+  (let [id      (uuid/next)
+        page-id (uuid/next)
+        shape   (uuid/next)
+        state   {:files {id {:data (thp/file-data page-id shape "Old")}}
+                 :current-file-id id :current-page-id page-id}
+        calls   (atom 0)
+        event   (dch/rebase-commits
+                 id {:separate-steps true
+                     :remote [{:type :patch-obj :page-id page-id :op :modify
+                               :id shape :set {:hidden true}}]
+                     :on-applied (fn [_] (throw (js/Error. "Invalid base")))})]
+    (await
+     (mock/with-mocks*
+       {features/active-feature? (mock/stub (fn [_ _] true))
+        wasm.shape/process-shape-changes! (mock/stub (fn [_ _] (swap! calls inc)))}
+       (let [updated (ptk/update event state)
+             events  (atom [])]
+         (await (async/observe (ptk/watch event updated (rx/empty))
+                               :on-next #(swap! events conj (ptk/type %))))
+         (t/is (= state updated))
+         (t/is (:failed @event))
+         (t/is (= [::dw/reload-current-file] @events))
+         (t/is (zero? @calls)))))))
+
+(t/deftest ^:async renderer-sees-only-the-current-page-after-a-successful-rebase
+  (let [id       (uuid/next)
+        page     (uuid/next)
+        other    (uuid/next)
+        shape    (uuid/next)
+        make     (fn [pid]
+                   (-> (thp/file-data pid shape "Old")
+                       (get-in [:pages-index pid])
+                       (update-in [:objects shape] wasm.shape/create-shape)))
+        state    {:files {id {:data {:pages-index {page (make page) other (make other)}}}}
+                  :current-file-id id :current-page-id page}
+        calls    (atom [])
+        apply-to (fn [pid]
+                   (let [event   (dch/rebase-commits
+                                  id {:separate-steps true
+                                      :remote [{:type :patch-obj :page-id pid :op :modify
+                                                :id shape :set {:hidden true}}]})
+                         updated (ptk/update event state)]
+                     (t/is (empty? @calls))
+                     (ptk/watch event updated (rx/empty))))]
+    (await
+     (mock/with-mocks*
+       {features/active-feature? (mock/stub (fn [_ _] true))
+        wasm.shape/process-shape-changes! (mock/stub (fn [objects changes]
+                                                       (swap! calls conj [(get-in objects [shape :hidden])
+                                                                          (mapv first changes)])))}
+       (apply-to other)
+       (t/is (empty? @calls))
+       (apply-to page)
+       (t/is (= [[true [shape]]] @calls))))))
 
 (t/deftest explicitly-empty-redo-does-not-enter-the-save-buffer
   (let [file-id (uuid/next)
@@ -1928,6 +2025,70 @@
 (t/deftest ^:async a-rejected-stale-move-recovers-without-a-new-write
   (await (check-rejected-stale-move false)))
 
+(defn- ^:async check-deferred-restore
+  [rejected]
+  (await
+   (with-peer-move-save {}
+     (^:async fn [{:keys [store file-id requests remote row-7 save read answer stored edit-id] :as fixture}]
+       (let [notice (dwn/handle-file-restored {:type :file-restored :file-id file-id
+                                               :vern 1 :revn 10 :label "Published"})
+             result (if rejected
+                      (assoc (thp/rejection edit-id) :revn 7 :recovery {:mode :reload})
+                      answer)]
+         ;; The restore may itself be the first notice after the move
+         ;; invalidated the inverse, before any recovery demand exists.
+         (when rejected (remote row-7))
+         (ptk/emit! store notice)
+         (await (async/settle))
+         (t/is (= [:update-file-v2] (mapv first @requests)))
+         (rx/push! save result)
+         (await (wait-for-move-read fixture 2))
+         (rx/push! read {:id file-id :vern 1 :revn 9 :data stored})
+         (await (async/settle))
+         (t/is (= 0 (get-in @store [:files file-id :vern])))
+         (t/is (= [:update-file-v2 :get-file :get-file] (mapv first @requests)))
+         (rx/push! read {:id file-id :vern 1 :revn 10 :data stored})
+         (await (wait-for-move-save store))
+         (ptk/emit! store notice)
+         (rx/push! save answer)
+         (await (async/settle))
+         (t/is (= 10 (get-in @store [:files file-id :revn])))
+         (t/is (= "Published" (get-in @store [::modal/modal :props :label])))
+         (t/is (false? (get-in @store [::modal/modal :props :unsaved])))
+         (t/is (= 3 (count @requests))))))))
+
+(t/deftest ^:async a-restore-before-save-confirmation-keeps-its-details-and-floor
+  (await (check-deferred-restore false)))
+
+(t/deftest ^:async a-restore-before-save-rejection-keeps-its-details-and-floor
+  (await (check-deferred-restore true)))
+
+(t/deftest ^:async a-deferred-restore-survives-post-backoff-and-discards-the-old-buffer
+  (await
+   (with-peer-move-save {}
+     (^:async fn [{:keys [store file-id page-id ids requests requests$ remote row-7 save read stored answer timers]
+                   :as fixture}]
+       (let [delay   (first @#'dps/retry-delays-ms)
+             pending (thp/rename-commit file-id page-id (first ids) "A" "Not saved")]
+         (remote row-7)
+         (ptk/emit! store (dwn/handle-file-restored {:type :file-restored :file-id file-id
+                                                     :vern 1 :revn 9 :label "Restored"})
+                    (dch/commit @pending))
+         (rx/push! save ::failed-post)
+         (await (async/wait-for #(seq (get @timers delay)) "the POST backs off"))
+         (t/is (= [:update-file-v2] (mapv first @requests)))
+         (rx/push! (peek (get @timers delay)) :tick)
+         (await (async/wait-for #(= 2 (count @requests)) "the POST retries" {:signal requests$}))
+         (rx/push! save (assoc answer :recovery (thp/recovery :wait 6 [row-7])))
+         (await (wait-for-move-read fixture 3))
+         (rx/push! read {:id file-id :vern 1 :revn 9 :data stored})
+         (await (wait-for-move-save store))
+         (t/is (= "Restored" (get-in @store [::modal/modal :props :label])))
+         (t/is (true? (get-in @store [::modal/modal :props :unsaved])))
+         (t/is (= "A" (thp/shape-name store file-id page-id (first ids))))
+         (t/is (empty? (get-in @store [:persistence :buffer])))
+         (t/is (= [:update-file-v2 :update-file-v2 :get-file] (mapv first @requests))))))))
+
 (t/deftest ^:async a-stale-move-read-can-install-a-recognized-restore
   (await
    (with-peer-move-save {}
@@ -2047,6 +2208,38 @@
          (t/is (= "Stored" (thp/shape-name store file-id page-id shape-id)))
          (t/is (= [:update-file-v2 :get-file] (mapv first @requests))))))))
 
+(defn- ^:async check-save-after-migration
+  [notified]
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [load-id  (uuid/next)
+             page-id  (uuid/next)
+             shape-id (uuid/next)
+             edit     (thp/rename-commit file-id page-id shape-id "Original" "Saved")]
+         (open-catch-up-file store file-id load-id page-id (thp/file-data page-id shape-id "Original"))
+         (ptk/emit! store (dch/commit @edit) ::dps/force-persist)
+         (await (async/wait-for #(seq @requests) "the edit is sent" {:signal requests$}))
+         (t/is (= 5 (:revn (second (first @requests)))))
+         (when notified
+           (ptk/emit! store (dps/reconcile-invalidated-file {:file-id file-id :vern 0 :revn 6} load-id))
+           (await (async/settle)))
+         (t/is (= [:update-file-v2] (mapv first @requests)))
+         (rx/push! response (assoc (thp/save-response 6) :recovery {:mode :reload}))
+         (await (async/wait-for #(= 2 (count @requests)) "the internal predecessor forces a read"
+                                {:signal requests$}))
+         (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+         (rx/push! response {:id file-id :vern 0 :revn 7 :data (thp/file-data page-id shape-id "Migrated")})
+         (await (wait-for-move-save store))
+         (t/is (= "Migrated" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= [:update-file-v2 :get-file] (mapv first @requests))))))))
+
+(t/deftest ^:async a-migration-before-the-saved-edit-needs-a-full-read-not-another-post
+  (await (check-save-after-migration false)))
+
+(t/deftest ^:async a-migration-notice-waits-for-the-post-before-reading-the-saved-edit
+  (await (check-save-after-migration true)))
+
 (t/deftest ^:async reconnect-and-forward-gap-share-a-read
   (await
    (with-persistence
@@ -2104,12 +2297,2088 @@
          (t/is (= 2 (get-in @store [:persistence :remote-seq])))
          (t/is (= [:get-file-changes] (mapv first @requests))))))))
 
+(t/deftest ^:async a-reconnect-reply-behind-websocket-does-not-certify-later-rows
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [load-id  (uuid/next)
+             page-id  (uuid/next)
+             shape-id (uuid/next)
+             row-6    (revision-row file-id 6 repair-session-id [(thp/rename page-id shape-id "Six")])
+             row-7    (revision-row file-id 7 repair-session-id [(thp/rename page-id shape-id "Seven")])]
+         (open-catch-up-file store file-id load-id page-id (thp/file-data page-id shape-id "Five"))
+         (ptk/emit! store (dps/request-catch-up file-id load-id {:reconnected true}))
+         (await (async/wait-for #(seq @requests) "catch-up starts" {:signal requests$}))
+         (ptk/emit! store (dwn/handle-file-change (file-message file-id repair-session-id row-6))
+                    (dwn/handle-file-change (file-message file-id repair-session-id row-7)))
+         (await (async/wait-for-store store #(= 7 (get-in @store [:files file-id :revn])) "both rows apply"))
+         (let [proof (get-in @store [:persistence :file-order file-id])
+               reply {:vern 0 :head 6 :through 6 :rows [row-6]}]
+           (t/is (= [] (order/get-catch-up-rows proof 5 nil reply)))
+           (t/is (nil? (order/get-catch-up-rows proof 5 nil (assoc-in reply [:rows 0 :id] (uuid/next)))))
+           (t/is (nil? (order/get-catch-up-rows proof 5 6 reply)))
+           (rx/push! response reply))
+         (await (async/settle))
+         (t/is (= "Seven" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= 2 (get-in @store [:persistence :remote-seq])))
+         (t/is (not (get-in @store [:persistence :file-order file-id :incremental-base])))
+         (t/is (nil? (get-in @store [:persistence :catch-up])))
+         (t/is (= [:get-file-changes] (mapv first @requests))))))))
+
+(t/deftest ^:async a-cached-base-needs-a-full-read-and-a-replacement-invalidates-the-old-get
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [load-id  (uuid/next)
+             page-id  (uuid/next)
+             shape-id (uuid/next)
+             file     {:id file-id :vern 0 :revn 5 :data (thp/file-data page-id shape-id "A")}
+             request  #(dps/request-catch-up file-id load-id {:reconnected true})]
+         (await
+          (mock/with-mocks*
+            {cf/flags #{:file-catch-up}}
+            (ptk/emit! store #(-> %
+                                  (assoc :workspace-load-id load-id :current-page-id page-id)
+                                  (assoc-in [:files file-id] file)
+                                  (dps/file-base-loaded file))
+                       (request))
+            (await (async/wait-for #(seq @requests) "read B" {:signal requests$}))
+            (t/is (= :get-file (ffirst @requests)))
+            (t/is (= "no-store" (::rp/cache (meta (second (first @requests))))))
+            (rx/push! response (assoc file :data (thp/file-data page-id shape-id "B")))
+            (await (async/wait-for-store store #(= "B" (thp/shape-name store file-id page-id shape-id)) "B installs"))
+            (ptk/emit! store (request))
+            (await (async/wait-for #(= 2 (count @requests)) "read from B" {:signal requests$}))
+            (open-catch-up-file store file-id load-id page-id (thp/file-data page-id shape-id "Replacement"))
+            (rx/push! response {:vern 0 :head 6 :through 6
+                                :rows [(revision-row file-id 6 repair-session-id
+                                                     [(thp/rename page-id shape-id "Stale")])]})
+            (await (async/settle))
+            (t/is (= "Replacement" (thp/shape-name store file-id page-id shape-id)))
+            (t/is (= [:get-file :get-file-changes] (mapv first @requests))))))))))
+
 (defn- checked-rename
   [file-id page-id shape-id from to]
   (dch/commit {:file-id file-id :file-vern 0 :file-revn 5
                :redo-changes [(thp/rename page-id shape-id to)]
                :undo-changes [(update (thp/rename page-id shape-id from) :operations
                                       #(into [{:type :set-touched :touched nil}] %))]}))
+
+(defn- system-row
+  [page-id shape-id revn]
+  {:origin :system :id (uuid/next) :revn revn
+   :changes [{:type :patch-obj :page-id page-id :id shape-id :op :modify
+              :tokens {:set {:stroke-color "Blue"}}}]})
+
+(defn- system-message
+  [file-id row]
+  (-> row
+      (dissoc :id)
+      (assoc :type :file-change :file-id file-id :vern 0
+             :catch-up-verified true :revision-ids [(:id row)])))
+
+(t/deftest resolved-rows-require-consistent-identity-and-origin
+  (let [row     (system-row (uuid/next) (uuid/next) 6)
+        message (system-message (uuid/next) row)
+        base    (order/loaded 0 5)
+        next    (order/applied base message)
+        check   #(order/decision base % false)
+        rows    #(order/get-catch-up-rows next 6 nil {:head 7 :through 7 :vern 0 :rows [%]})]
+    (t/is (= :apply (check message)))
+    (t/is (= :ignore (order/decision next message false)))
+    (t/is (= :reconcile (check (dissoc message :origin))))
+    (t/is (= :reconcile (check (assoc message :session-id (uuid/next)))))
+    (t/is (= :reconcile (check (assoc message :profile-id nil))))
+    (t/is (= :reconcile (check (assoc message :revision-ids []))))
+    (t/is (= :reconcile (order/decision next (assoc message :revn 7) false)))
+    (t/is (= :reconcile (order/decision next (assoc message :revision-ids [(uuid/next)]) false)))
+    (t/is (nil? (rows (assoc row :revn 7))))
+    (t/is (some? (rows (assoc row :revn 7 :id (uuid/next)))))
+    (t/is (nil? (rows (assoc row :revn 7 :id (uuid/next) :session-id (uuid/next)))))))
+
+(t/deftest resolved-socket-row-without-replay-certificate-does-not-certify-catch-up
+  (let [row     (system-row (uuid/next) (uuid/next) 6)
+        message (dissoc (system-message (uuid/next) row) :catch-up-verified)
+        base    (assoc (order/loaded 0 5) :incremental-base true)]
+    (t/is (= :apply (order/decision base message false)))
+    (let [applied (order/applied base message)]
+      (t/is (order/proven-base? applied 6))
+      (t/is (not (:incremental-base applied))))))
+
+(t/deftest verified-redo-keeps-its-ordinary-envelope-without-becoming-a-resolved-effect
+  (let [page    (uuid/next)
+        shape   (uuid/next)
+        file    (uuid/next)
+        peer    (uuid/next)
+        row     (revision-row file 6 peer [(thp/rename page shape "Peer")])
+        message (assoc (file-message file peer row) :catch-up-verified true)
+        base    (assoc (order/loaded 0 5) :incremental-base true)]
+    (t/is (= :apply (order/decision base message false)))
+    (t/is (:incremental-base (order/applied base message)))
+    (t/is (= :reconcile (order/decision base (assoc message :origin :system) false)))))
+
+(defn- open-versioned-file
+  [store file-id load-id page-id shape-id]
+  (let [file (with-meta {:id file-id :vern 0 :revn 5
+                         :data (thp/file-data page-id shape-id "Original")}
+               {::dps/fresh-file-read true})]
+    (ptk/emit! store #(-> %
+                          (assoc :workspace-load-id load-id :current-page-id page-id)
+                          (assoc-in [:files file-id] file)
+                          (dps/file-base-loaded file)))))
+
+(defn- record-local-history
+  "Install the undo consumer that normally belongs to initialize-workspace."
+  [store]
+  (rx/subs! #(ptk/emit! store %) (dwu/watch-commits (ptk/input-stream store))))
+
+(defn- pending-action
+  [file-id undo-group redo undo]
+  (dch/commit {:file-id file-id :file-vern 0 :file-revn 5 :undo-group undo-group
+               :redo-changes [redo] :undo-changes [undo]}))
+
+(defn- ^:async check-page-undo
+  [peer? earlier?]
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests requests$ response]}]
+       (let [[page shape new-page child] (repeatedly 4 uuid/next)
+             subscription (record-local-history store)
+             commits      (atom [])
+             sub          (->> (ptk/input-stream store)
+                               (rx/filter dch/commit?)
+                               (rx/subs! #(swap! commits conj @%)))]
+         (try
+           (open-versioned-file store file-id (uuid/next) page shape)
+           (when earlier?
+             (ptk/emit! store (dch/commit-changes {:redo-changes [(thp/rename page shape "Mine")]
+                                                   :undo-changes [(thp/rename page shape "Original")]})))
+           (ptk/emit! store (dwp/create-page {:file-id file-id :page-id new-page}) ::dps/force-persist)
+           (await (async/wait-for #(some (comp #{:update-file-v2} first) @requests)
+                                  "save the new page" {:signal requests$}))
+           (rx/push! response (thp/save-response 5))
+           (await (async/settle))
+           (t/is (empty? (pcm/pending-commits (:persistence @store) file-id 0)))
+           (t/is (= [{:type :del-page :id new-page}]
+                    (:undo-changes (peek (get-in @store [:workspace-undo :items])))))
+           (when peer?
+             (let [obj (get-in (thp/file-data new-page child "Peer") [:pages-index new-page :objects child])]
+               (ptk/emit! store (dps/apply-remote-message
+                                 {:type :file-change :file-id file-id :vern 0 :revn 7
+                                  :revision-ids [(uuid/next)] :session-id (uuid/next)
+                                  :changes [{:type :add-obj :page-id new-page :id child
+                                             :parent-id uuid/zero :frame-id uuid/zero :obj obj}]} nil))
+               (await (async/settle))
+               (t/is (= "Peer" (thp/shape-name store file-id new-page child)))))
+           (reset! commits [])
+           (ptk/emit! store dwu/undo ::dps/force-persist)
+           (await (async/settle))
+           (let [expected (cond
+                            (not peer?) [{:type :del-page :id new-page}]
+                            earlier? [(thp/rename page shape "Original")]
+                            :else [])
+                 saves    (filter #(= :update-file-v2 (first %)) @requests)]
+             (t/is (= expected (mapcat :redo-changes @commits)))
+             (t/is (= expected (mapcat :changes (get-in (second saves) [1 :commits]))))
+             (t/is (= (if (seq expected) 2 1) (count saves)))
+             (t/is (= "Original" (thp/shape-name store file-id page shape)))
+             (if peer?
+               (t/is (= "Peer" (thp/shape-name store file-id new-page child)))
+               (t/is (nil? (get-in @store [:files file-id :data :pages-index new-page])))))
+           (finally
+             (rx/dispose! sub)
+             (rx/dispose! subscription))))))))
+
+(t/deftest ^:async a-saved-page-can-still-be-undone
+  (await (check-page-undo false false)))
+
+(t/deftest ^:async a-peer-shape-prevents-undoing-the-page-creation
+  (await (check-page-undo true false)))
+
+(t/deftest ^:async undo-skips-the-unsafe-page-and-reverts-the-previous-edit
+  (await (check-page-undo true true)))
+
+(defn- shape-edit
+  [data page]
+  (-> (pcb/empty-changes)
+      (pcb/with-page (get-in data [:pages-index page]))
+      (pcb/with-objects (get-in data [:pages-index page :objects]))))
+
+(defn- ^:async check-container-undo
+  [mode]
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests requests$ response]}]
+       (let [[page x parent container peer-shape peer] (repeatedly 6 uuid/next)
+             sub       (record-local-history store)
+             commits   (atom [])
+             observed  (->> (ptk/input-stream store)
+                            (rx/filter dch/commit?)
+                            (rx/subs! #(swap! commits conj @%)))
+             frame     (fn [id] (cts/setup-shape {:id id :name "Board" :type :frame
+                                                  :parent-id uuid/zero :frame-id uuid/zero}))
+             objects   #(get-in @store [:files file-id :data :pages-index page :objects])
+             data      #(get-in @store [:files file-id :data])
+             title     (fn [name] {:type :mod-page :id page :name name})
+             rename    {:redo-changes [(title "Mine")] :undo-changes [(title "Page")]}
+             earlier?  (#{:undo :jump} mode)
+             n         (if earlier? 3 2)
+             saves     #(filterv (comp #{:update-file-v2} first) @requests)]
+         (try
+           (open-versioned-file store file-id (uuid/next) page x)
+           (ptk/emit! store
+                      (fn [state]
+                        (update-in state [:files file-id :data]
+                                   (fn [data]
+                                     (let [shape   (get-in data [:pages-index page :objects x])
+                                           builder (-> (shape-edit data page)
+                                                       (pcb/add-object (frame parent))
+                                                       (pcb/change-parent parent [shape]))]
+                                       (cpc/process-changes data (:redo-changes builder)))))))
+           (when earlier? (ptk/emit! store (dch/commit-changes rename)))
+           (ptk/emit! store (dch/commit-changes (pcb/add-object (shape-edit (data) page) (frame container))))
+           (await (async/wait-for-store store #(some? (get (objects) container)) "create the container"))
+           (ptk/emit! store (dch/commit-changes (pcb/change-parent (shape-edit (data) page) container [(get (objects) x)])))
+           (when (= mode :jump)
+             (ptk/emit! store (dch/commit-changes {:redo-changes [(thp/rename page x "Later")]
+                                                   :undo-changes [(thp/rename page x "Original")]})))
+           (ptk/emit! store ::dps/force-persist)
+           (await (async/wait-for #(= 1 (count (saves))) "save the two actions" {:signal requests$}))
+           (rx/push! response (thp/save-response 5))
+           (await (async/settle))
+           (let [items (get-in @store [:workspace-undo :items])]
+             (t/is (= (cond-> n (= mode :jump) inc) (count items)))
+             (t/is (= (count items) (count (set (map :undo-group items)))))
+             (t/is (= :del-obj (:type (first (:undo-changes (items (- n 2)))))))
+             (t/is (= parent (:parent-id (first (:undo-changes (items (dec n))))))))
+           (t/is (= container (:parent-id (get (objects) x))))
+           (t/is (empty? (pcm/pending-commits (:persistence @store) file-id 0)))
+           (when-not (= mode :control)
+             (let [peer-obj (cts/setup-shape {:id peer-shape :type :rect :name "Peer"
+                                              :parent-id parent :frame-id parent})
+                   change   {:type :add-obj :page-id page :id peer-shape :parent-id parent :frame-id parent :obj peer-obj}
+                   row      (revision-row file-id 7 peer [change])]
+               (ptk/emit! store (dwn/handle-file-change (file-message file-id peer row)))
+               (await (async/wait-for-store store #(some? (get (objects) peer-shape)) "install the peer shape"))
+               (t/is (= [peer-shape] (:shapes (get (objects) parent))))
+               (t/is (empty? (pcm/pending-commits (:persistence @store) file-id 0)))))
+           (reset! commits [])
+           (ptk/emit! store (if (= mode :jump) (dwu/undo-to-index -1) dwu/undo))
+           (await (async/settle))
+           (when (= mode :control)
+             (t/is (= parent (:parent-id (get (objects) x))))
+             (ptk/emit! store dwu/undo)
+             (await (async/settle)))
+           (ptk/emit! store ::dps/force-persist)
+           (await (async/settle))
+           (if (= mode :control)
+             (do
+               (t/is (nil? (get (objects) container)))
+               (t/is (= parent (:parent-id (get (objects) x)))))
+             (do
+               (t/is (= container (:parent-id (get (objects) x))))
+               (t/is (some? (get (objects) container)))
+               (t/is (some? (get (objects) peer-shape)))
+               (t/is (not-any? #(= :del-obj (:type %)) (mapcat :redo-changes @commits)))
+               (t/is (not-any? #(= :del-obj (:type %)) (mapcat :changes (get-in (second (saves)) [1 :commits]))))
+               (t/is (= (if earlier? 2 1) (count (saves))))
+               (when earlier?
+                 (t/is (= "Page" (get-in (data) [:pages-index page :name])))
+                 (t/is (= "Original" (:name (get (objects) x)))))))
+           (finally
+             (rx/dispose! observed)
+             (rx/dispose! sub))))))))
+
+(t/deftest ^:async a-discarded-move-cannot-make-container-undo-delete-a-preexisting-shape
+  (await (check-container-undo :undo)))
+
+(t/deftest ^:async jumping-past-a-discarded-move-protects-the-shape
+  (await (check-container-undo :jump)))
+
+(t/deftest ^:async a-discarded-move-without-independent-history-sends-no-undo
+  (await (check-container-undo :alone)))
+
+(t/deftest ^:async undo-can-remove-the-container-after-returning-its-shape
+  (await (check-container-undo :control)))
+
+(defn- effective-answer
+  [page id revn]
+  (let [answer (thp/save-response revn)
+        edit   (peek (:written answer))]
+    (assoc answer :edit-matches-request false
+           :effective-row {:id (:id edit) :revn (:revn edit) :vern 0
+                           :changes [{:type :patch-obj :op :modify :page-id page :id id
+                                      :set {:name "Final"}}]})))
+
+(defn- token-set-edit
+  [data id token-set]
+  (-> (pcb/empty-changes)
+      (pcb/with-library-data data)
+      (pcb/set-token-set id token-set)))
+
+(defn- token-theme-edit
+  [data theme]
+  (-> (pcb/empty-changes)
+      (pcb/with-library-data data)
+      (pcb/set-token-theme (:id theme) theme)))
+
+(defn- ^:async check-peer-theme-reference
+  [read? existing? member?]
+  (await
+   (mock/with-mocks*
+     {cf/flags (if read? #{} #{:file-catch-up})}
+     (do
+       (await
+        (with-persistence
+          (^:async fn [{:keys [store file-id requests requests$ response]}]
+            (let [[page shape id theme-id load-id peer] (repeatedly 6 uuid/next)
+                  sub    (record-local-history store)
+                  brand  (tokens/make-token-set :id id :name "Brand")
+                  theme  (tokens/make-token-theme :id theme-id :name "Theme")
+                  data   #(get-in @store [:files file-id :data])
+                  saves  #(filterv (comp #{:update-file-v2} first) @requests)
+                  title  (fn [name] {:type :mod-page :id page :name name})]
+              (try
+                (open-versioned-file store file-id load-id page shape)
+                (ptk/emit! store #(assoc-in % [:files file-id :data :tokens-lib]
+                                            (cond-> (tokens/make-tokens-lib) existing? (tokens/add-theme theme)))
+                           (dch/commit-changes {:redo-changes [(title "Mine")] :undo-changes [(title "Page")]}))
+                (ptk/emit! store (dch/commit-changes (token-set-edit (data) id brand)) ::dps/force-persist)
+                (await (async/wait-for #(= 1 (count (saves))) "save the set" {:signal requests$}))
+                (rx/push! response (thp/save-response 5))
+                (await (async/settle))
+                (t/is (empty? (pcm/pending-commits (:persistence @store) file-id 0)))
+                (t/is (= [{:type :set-token-set :id id :attrs nil}]
+                         (:undo-changes (peek (get-in @store [:workspace-undo :items])))))
+                (let [base  (get-in @store [:files file-id])
+                      theme (cond-> (assoc theme :description "Peer") member? (tokens/enable-set "Brand"))
+                      after (cpc/process-changes (:data base) (:redo-changes (token-theme-edit (:data base) theme)))
+                      row   (assoc (revision-row file-id 7 peer (replay/derive-resolved base (assoc base :data after)))
+                                   :catch-up-verified true)]
+                  (if read?
+                    (do
+                      (ptk/emit! store (dps/reconcile-invalidated-file {:file-id file-id :vern 0 :revn 7} load-id))
+                      (await (async/wait-for #(some (comp #{:get-file} first) @requests)
+                                             "read the peer theme" {:signal requests$}))
+                      (rx/push! response (assoc base :revn 7 :data after)))
+                    (ptk/emit! store (dwn/handle-file-change (file-message file-id peer row))))
+                  (await (async/wait-for-store store #(= 7 (get-in @store [:files file-id :revn]))
+                                               "install the peer theme")))
+                (t/is (= "Peer" (:description (tokens/get-theme (:tokens-lib (data)) theme-id))))
+                (ptk/emit! store dwu/undo ::dps/force-persist)
+                (await (async/wait-for #(= 2 (count (saves))) "save the undo" {:signal requests$}))
+                (let [changes (mapcat :changes (get-in (second (saves)) [1 :commits]))]
+                  (if member?
+                    (do
+                      (t/is (= [(title "Page")] changes))
+                      (t/is (some? (tokens/get-set (:tokens-lib (data)) id)))
+                      (t/is (= #{"Brand"} (:sets (tokens/get-theme (:tokens-lib (data)) theme-id)))))
+                    (do
+                      (t/is (= [{:type :set-token-set :id id :attrs nil}] changes))
+                      (t/is (nil? (tokens/get-set (:tokens-lib (data)) id))))))
+                (t/is (= "Peer" (:description (tokens/get-theme (:tokens-lib (data)) theme-id))))
+                (finally (rx/dispose! sub)))))))))))
+
+(t/deftest ^:async undo-cannot-delete-a-set-added-to-an-existing-peer-theme
+  (await (check-peer-theme-reference false true true)))
+
+(t/deftest ^:async a-full-read-protects-a-set-referenced-by-a-new-peer-theme
+  (await (check-peer-theme-reference true false true)))
+
+(t/deftest ^:async an-unrelated-theme-edit-does-not-prevent-undoing-a-set-creation
+  (await (check-peer-theme-reference false true false)))
+
+(defn- import-token-library
+  [data lib]
+  (-> (pcb/empty-changes)
+      (pcb/with-library-data data)
+      (pcb/set-tokens-lib lib)
+      (pcb/set-tokens-status (cfo/make-tokens-status-from-lib lib))))
+
+(defn- editor-saves
+  [requests]
+  (into [] (keep (fn [[cmd params]] (when (= :update-file-v2 cmd) params))) @requests))
+
+(defn- ^:async save-history-step
+  [{:keys [store file-id requests requests$ response answers]} event]
+  (let [n (count (editor-saves requests))]
+    (ptk/emit! store event ::dps/force-persist)
+    (await (async/wait-for #(< n (count (editor-saves requests))) "send the history step" {:signal requests$}))
+    (let [{:keys [revn vern] :as saved} (nth (editor-saves requests) n)
+          ack   (thp/save-response revn vern)]
+      (await (thp/answer! response answers ack))
+      (await (async/wait-for-store store
+                                   #(and (= (:saved-revn ack) (get-in @store [:files file-id :revn]))
+                                         (empty? (pcm/pending-commits (:persistence @store) file-id vern)))
+                                   "confirm the history step"))
+      (into [] (mapcat :changes) (:commits saved)))))
+
+(defn- ^:async install-peer-token-edit
+  [{:keys [store file-id requests requests$ response]} load-id other read?]
+  (let [base    (get-in @store [:files file-id])
+        revn    (inc (:revn base))
+        vern    (:vern base)
+        other'  (tokens/set-description other "Peer")
+        changes (token-set-edit (:data base) (tokens/get-id other) other')
+        after   (cpc/process-file-changes base (:redo-changes changes))]
+    (if read?
+      (do
+        (ptk/emit! store (dps/reconcile-invalidated-file {:file-id file-id :vern vern :revn revn} load-id))
+        (await (async/wait-for #(some (comp #{:get-file} first) @requests) "read the peer library"
+                               {:signal requests$}))
+        (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+        (rx/push! response (assoc after :revn revn)))
+      (let [peer (uuid/next)
+            row  (assoc (revision-row file-id revn peer (replay/derive-resolved base after))
+                        :catch-up-verified true)]
+        (t/is (= [:patch-file-data] (mapv :type (:changes row))))
+        (ptk/emit! store (dwn/handle-file-change (file-message file-id peer row)))))
+    (await (async/wait-for-store store #(= revn (get-in @store [:files file-id :revn]))
+                                 "install the peer library"))
+    (t/is (= (if read? [:get-file] []) (into [] (remove #{:update-file-v2}) (map first @requests))))))
+
+(defn- ^:async check-import-theme-history
+  [mode]
+  (await
+   (mock/with-mocks*
+     {cf/flags (if (#{:jump :missing} mode) #{} #{:file-catch-up})}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id requests] :as fixture}]
+          (let [[page shape theme-id load-id] (repeatedly 4 uuid/next)
+                brand     (tokens/make-token-set :name "Color/Brand")
+                imported  (tokens/make-token-set :name "Color/Brand")
+                stable    (tokens/make-token-set :name "Stable")
+                other     (tokens/make-token-set :name "Other")
+                name      (if (= mode :safe) "Stable" "Color/Brand")
+                theme     (tokens/make-token-theme :id theme-id :name "Dark" :sets #{name}
+                                                   :modified-at (ct/inst 12000) :external-id "dark")
+                base      (cond-> (-> (tokens/make-tokens-lib) (tokens/add-set stable) (tokens/add-set other))
+                            (not= mode :missing) (tokens/add-set brand)
+                            (= mode :undo) (tokens/add-theme theme))
+                library   (-> (tokens/make-tokens-lib)
+                              (tokens/add-set imported) (tokens/add-set stable) (tokens/add-set other))
+                items     #(get-in @store [:workspace-undo :items])
+                index     #(get-in @store [:workspace-undo :index])
+                data      #(get-in @store [:files file-id :data])
+                lib       #(:tokens-lib (data))
+                bind      #(tokens/get-id (tokens/get-set-by-name (lib) %))
+                got       #(tokens/get-theme (lib) theme-id)
+                step      (partial save-history-step fixture)
+                sub       (record-local-history store)
+                commits   (atom [])
+                observed  (->> (ptk/input-stream store) (rx/filter dch/commit?) (rx/subs! #(swap! commits conj @%)))
+                title     {:type :mod-page :id page :name "Local page"}
+                edit      (thp/rename page shape "Local shape")
+                earlier   (cond-> []
+                            (#{:websocket :jump :undo} mode) (conj title)
+                            (= mode :jump) (conj edit))]
+            (try
+              (open-versioned-file store file-id load-id page shape)
+              (ptk/emit! store #(assoc-in % [:files file-id :data :tokens-lib] base))
+              (when (some #{title} earlier)
+                (await (step (dch/commit-changes {:redo-changes [title]
+                                                  :undo-changes [(assoc title :name "Page")]}))))
+              (when (some #{edit} earlier)
+                (await (step (dch/commit-changes {:redo-changes [edit]
+                                                  :undo-changes [(thp/rename page shape "Original")]}))))
+              (when (= mode :undo)
+                (await (step (dch/commit-changes (-> (pcb/empty-changes)
+                                                     (pcb/with-library-data (data))
+                                                     (pcb/set-token-theme theme-id nil))))))
+              (await (step (dch/commit-changes (import-token-library (data) library))))
+              (when-not (= mode :undo)
+                (await (step (dch/commit-changes (token-theme-edit (data) theme))))
+                (dotimes [_ (+ 2 (count earlier))]
+                  (await (step dwu/undo))))
+              (t/is (nil? (got)))
+              (t/is (= (+ 2 (count earlier)) (count (items))))
+              (t/is (= (if (= mode :undo) (dec (count (items))) -1) (index)))
+              (t/is (= (cond
+                         (= mode :missing) nil
+                         (= mode :undo) (tokens/get-id imported)
+                         :else (tokens/get-id brand))
+                       (bind "Color/Brand")))
+              (if (= mode :clean)
+                (do
+                  (await (step dwu/redo))
+                  (await (step dwu/redo))
+                  (t/is (= #{"Color/Brand"} (:sets (got))))
+                  (t/is (= (tokens/get-id imported) (bind "Color/Brand"))))
+                (do
+                  (await (install-peer-token-edit fixture load-id other (#{:jump :missing} mode)))
+                  (reset! commits [])
+                  (cond
+                    (= mode :missing)
+                    (let [n (count (editor-saves requests))]
+                      (ptk/emit! store dwu/redo ::dps/force-persist)
+                      (await (async/settle))
+                      (t/is (= n (count (editor-saves requests))))
+                      (t/is (empty? @commits)))
+
+                    (= mode :safe)
+                    (let [sent (await (step dwu/redo))]
+                      (t/is (= [:set-token-theme] (mapv :type sent)))
+                      (t/is (= #{"Stable"} (:sets (got))))
+                      (t/is (= (tokens/get-id stable) (bind "Stable"))))
+
+                    :else
+                    (let [event    (case mode
+                                     :jump (dwu/undo-to-index (dec (count (items))))
+                                     :undo dwu/undo
+                                     dwu/redo)
+                          expected (if (= mode :undo) [(assoc title :name "Page")] earlier)
+                          sent     (await (step event))]
+                      (t/is (= expected (into [] (mapcat :redo-changes) @commits) sent))))
+                  (when-not (= mode :safe) (t/is (nil? (got))))
+                  (t/is (= "Peer" (tokens/get-description (tokens/get-set (lib) (tokens/get-id other)))))))
+              (finally
+                (rx/dispose! observed)
+                (rx/dispose! sub))))))))))
+
+(t/deftest ^:async a-peer-edit-prevents-redoing-the-theme-with-the-wrong-set
+  (await (check-import-theme-history :websocket)))
+
+(t/deftest ^:async a-full-read-keeps-both-safe-actions-in-a-redo-jump
+  (await (check-import-theme-history :jump)))
+
+(t/deftest ^:async a-discarded-import-with-no-safe-redo-sends-no-save
+  (await (check-import-theme-history :missing)))
+
+(t/deftest ^:async a-theme-can-redo-with-the-same-set-after-discarding-the-import
+  (await (check-import-theme-history :safe)))
+
+(t/deftest ^:async without-a-peer-edit-redo-restores-the-imported-set-and-theme
+  (await (check-import-theme-history :clean)))
+
+(t/deftest ^:async undo-skips-a-theme-that-needs-the-library-it-cannot-restore
+  (await (check-import-theme-history :undo)))
+
+(defn- token-route-builder
+  [data]
+  (-> (pcb/empty-changes)
+      (pcb/with-library-data data)))
+
+(defn- rename-history-page
+  [data page]
+  (pcb/mod-page (pcb/empty-changes) (get-in data [:pages-index page]) {:name "Local page"}))
+
+(defn- get-token-set-id
+  [data name]
+  (tokens/get-id (tokens/get-set-by-name (:tokens-lib data) name)))
+
+(defn- get-token-set-description
+  [data token-set]
+  (tokens/get-description (tokens/get-set (:tokens-lib data) (tokens/get-id token-set))))
+
+(defn- ^:async with-token-route-history
+  [read? library f]
+  (await
+   (mock/with-mocks*
+     {cf/flags (if read? #{} #{:file-catch-up})}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id] :as fixture}]
+          (let [[page shape load-id] (repeatedly 3 uuid/next)
+                commits  (atom [])
+                history  (record-local-history store)
+                observed (->> (ptk/input-stream store)
+                              (rx/filter dch/commit?)
+                              (rx/map deref)
+                              (rx/filter #(= :local (:source %)))
+                              (rx/subs! #(swap! commits conj %)))]
+            (try
+              (open-versioned-file store file-id load-id page shape)
+              (ptk/emit! store #(assoc-in % [:files file-id :data :tokens-lib] library))
+              (await (f (assoc fixture
+                               :page page :load-id load-id :commits commits :read? read?
+                               :data #(get-in @store [:files file-id :data])
+                               :items #(get-in @store [:workspace-undo :items])
+                               :index #(get-in @store [:workspace-undo :index])
+                               :step (partial save-history-step fixture))))
+              (finally
+                (rx/dispose! observed)
+                (rx/dispose! history))))))))))
+
+(defn- ^:async reconcile-token-route-history
+  [{:keys [store file-id data load-id read?] :as fixture} other]
+  (t/is (empty? (pcm/pending-commits (:persistence @store) file-id))
+        "No pending commits for the file in either the queue or the buffer")
+  (await (install-peer-token-edit fixture load-id other read?))
+  (t/is (= "Peer" (get-token-set-description (data) other))))
+
+(defn- ^:async check-token-route-replay
+  [{:keys [commits requests step]} event expected]
+  (let [before   (count (editor-saves requests))
+        expected [(vec expected)]]
+    (reset! commits [])
+    (await (step event))
+    (let [saves (editor-saves requests)]
+      (t/is (= (inc before) (count saves)))
+      (t/is (= expected (mapv :redo-changes @commits)))
+      (t/is (= expected (mapv :changes (:commits (peek saves))))))))
+
+(t/deftest ^:async websocket-reconciliation-skips-redo-that-would-rename-the-wrong-token-set
+  (let [brand    (tokens/make-token-set :name "Color/Brand")
+        imported (tokens/make-token-set :name "Color/Brand")
+        other    (tokens/make-token-set :name "Other")
+        theme    (tokens/make-token-theme :name "Dark" :sets #{"Palette/Brand"})
+        base     (-> (tokens/make-tokens-lib) (tokens/add-set brand) (tokens/add-set other))
+        library  (-> (tokens/make-tokens-lib) (tokens/add-set imported) (tokens/add-set other))]
+    (await
+     (with-token-route-history
+       false base
+       (^:async fn [{:keys [page data items index step] :as fixture}]
+         (await (step (dch/commit-changes (import-token-library (data) library))))
+         (await (step (dch/commit-changes
+                       (pcb/rename-token-set-group (token-route-builder (data)) ["Color"] "Palette"))))
+         (await (step (dch/commit-changes (token-theme-edit (data) theme))))
+         ;; Leave the independent action after the unsafe actions in redo order.
+         (let [page-edit (rename-history-page (data) page)]
+           (await (step (dch/commit-changes page-edit)))
+           (t/is (= (tokens/get-id imported) (get-token-set-id (data) "Palette/Brand")))
+           (dotimes [_ 4]
+             (await (step dwu/undo)))
+           (t/is (= 4 (count (items))))
+           (t/is (= -1 (index)))
+           (t/is (= (tokens/get-id brand) (get-token-set-id (data) "Color/Brand")))
+           (t/is (nil? (get-token-set-id (data) "Palette/Brand")))
+           (let [independent (peek (items))]
+             (await (reconcile-token-route-history fixture other))
+             (t/is (= [independent] (items)))
+             (t/is (= -1 (index))))
+           (await (check-token-route-replay fixture dwu/redo (:redo-changes page-edit)))
+           (t/is (= 0 (index)))
+           (t/is (= "Local page" (get-in (data) [:pages-index page :name])))
+           (t/is (= (tokens/get-id brand) (get-token-set-id (data) "Color/Brand")))
+           (t/is (nil? (get-token-set-id (data) "Palette/Brand")))
+           (t/is (nil? (tokens/get-theme (:tokens-lib (data)) (tokens/get-id theme))))
+           (t/is (= "Peer" (get-token-set-description (data) other)))))))))
+
+(t/deftest ^:async websocket-reconciliation-skips-undo-that-would-rename-the-wrong-token-set
+  (let [brand    (tokens/make-token-set :name "Color/Brand")
+        imported (tokens/make-token-set :name "Palette/Brand")
+        other    (tokens/make-token-set :name "Other")
+        theme    (tokens/make-token-theme :name "Dark" :sets #{"Color/Brand"})
+        base     (-> (tokens/make-tokens-lib)
+                     (tokens/add-set brand)
+                     (tokens/add-set other)
+                     (tokens/add-theme theme))
+        library  (-> (tokens/make-tokens-lib) (tokens/add-set imported) (tokens/add-set other))]
+    (await
+     (with-token-route-history
+       false base
+       (^:async fn [{:keys [page data items index step] :as fixture}]
+         (let [page-edit (rename-history-page (data) page)]
+           (await (step (dch/commit-changes page-edit)))
+           (await (step (dch/commit-changes
+                         (pcb/set-token-theme (token-route-builder (data)) (tokens/get-id theme) nil))))
+           (await (step (dch/commit-changes
+                         (pcb/rename-token-set-group (token-route-builder (data)) ["Color"] "Palette"))))
+           (await (step (dch/commit-changes (import-token-library (data) library))))
+           (t/is (= 4 (count (items))))
+           (t/is (= 3 (index)))
+           (t/is (= (tokens/get-id imported) (get-token-set-id (data) "Palette/Brand")))
+           (t/is (nil? (get-token-set-id (data) "Color/Brand")))
+           (let [independent (first (items))]
+             (await (reconcile-token-route-history fixture other))
+             (t/is (= [independent] (items)))
+             (t/is (= 0 (index))))
+           (await (check-token-route-replay fixture dwu/undo (:undo-changes page-edit)))
+           (t/is (= -1 (index)))
+           (t/is (= "Page" (get-in (data) [:pages-index page :name])))
+           (t/is (= (tokens/get-id imported) (get-token-set-id (data) "Palette/Brand")))
+           (t/is (nil? (get-token-set-id (data) "Color/Brand")))
+           (t/is (nil? (tokens/get-theme (:tokens-lib (data)) (tokens/get-id theme))))
+           (t/is (= "Peer" (get-token-set-description (data) other)))))))))
+
+(t/deftest ^:async full-read-reconciliation-keeps-a-token-set-rename-and-its-theme-in-a-redo-jump
+  (let [brand    (tokens/make-token-set :name "Color/Old")
+        edited   (tokens/make-token-set :name "Imported")
+        other    (tokens/make-token-set :name "Other")
+        theme    (tokens/make-token-theme :name "Dark" :sets #{"Color/Brand"})
+        base     (-> (tokens/make-tokens-lib)
+                     (tokens/add-set brand)
+                     (tokens/add-set edited)
+                     (tokens/add-set other))]
+    (await
+     (with-token-route-history
+       true base
+       (^:async fn [{:keys [data items index step] :as fixture}]
+         (let [import-lib (fn [description]
+                            (tokens/update-set (:tokens-lib (data)) (tokens/get-id edited)
+                                               #(tokens/set-description % description)))]
+           (await (step (dch/commit-changes (import-token-library (data) (import-lib "First import")))))
+           (let [rename-set (pcb/rename-token-set (token-route-builder (data)) (tokens/get-id brand) "Color/Brand")]
+             (await (step (dch/commit-changes rename-set)))
+             (await (step (dch/commit-changes (import-token-library (data) (import-lib "Second import")))))
+             (let [add-theme (token-theme-edit (data) theme)]
+               (await (step (dch/commit-changes add-theme)))
+               (t/is (= (tokens/get-id brand) (get-token-set-id (data) "Color/Brand")))
+               (dotimes [_ 4]
+                 (await (step dwu/undo)))
+               (t/is (= 4 (count (items))))
+               (t/is (= -1 (index)))
+               (t/is (= (tokens/get-id brand) (get-token-set-id (data) "Color/Old")))
+               (t/is (nil? (get-token-set-id (data) "Color/Brand")))
+               (let [[_ renamed _ themed] (items)]
+                 (await (reconcile-token-route-history fixture other))
+                 (t/is (= [renamed themed] (items)))
+                 (t/is (= -1 (index))))
+               (let [jump     (dwu/undo-to-index (dec (count (items))))
+                     expected (into (:redo-changes rename-set) (:redo-changes add-theme))]
+                 (await (check-token-route-replay fixture jump expected)))
+               (t/is (= 1 (index)))
+               (t/is (= (tokens/get-id brand) (get-token-set-id (data) "Color/Brand")))
+               (t/is (nil? (get-token-set-id (data) "Color/Old")))
+               (t/is (= #{"Color/Brand"} (:sets (tokens/get-theme (:tokens-lib (data)) (tokens/get-id theme)))))
+               (t/is (= "Peer" (get-token-set-description (data) other)))))))))))
+
+(defn- wait-for-token-history-saves
+  [store]
+  (async/wait-for-store store
+                        #(let [{:keys [queue buffer]} (:persistence @store)]
+                           (and (empty? queue) (empty? buffer)))
+                        "drain the save queue and buffer before the peer edit"))
+
+(t/deftest ^:async websocket-reconciliation-skips-a-group-rename-with-an-unsafe-inverse
+  (let [brand   (tokens/make-token-set :name "Color/Brand")
+        extra   (tokens/make-token-set :name "Palette/Extra")
+        other   (tokens/make-token-set :name "Other")
+        theme   (tokens/make-token-theme :name "Dark" :sets #{"Palette/Extra"})
+        library (-> (tokens/make-tokens-lib) (tokens/add-set brand) (tokens/add-set other))
+        base    (-> library (tokens/add-set extra) (tokens/add-theme theme))]
+    (await
+     (with-token-route-history
+       false base
+       (^:async fn [{:keys [store page data items index step] :as fixture}]
+         (let [set-id     #(get-token-set-id (data) %)
+               theme-sets #(:sets (tokens/get-theme (:tokens-lib (data)) (:id theme)))]
+           (await (step (dch/commit-changes (import-token-library (data) library))))
+           (await (step (dch/commit-changes
+                         (pcb/rename-token-set-group (token-route-builder (data)) ["Color"] "Palette"))))
+           (t/is (= (tokens/get-id brand) (set-id "Palette/Brand")))
+           (t/is (nil? (set-id "Palette/Extra")))
+           (let [page-edit (rename-history-page (data) page)]
+             (await (step (dch/commit-changes page-edit)))
+             (dotimes [_ 3]
+               (await (step dwu/undo)))
+             (t/is (= 3 (count (items))))
+             (t/is (= -1 (index)))
+             (let [independent (peek (items))]
+               (await (wait-for-token-history-saves store))
+               (await (reconcile-token-route-history fixture other))
+               (t/is (= [independent] (items)))
+               (t/is (= -1 (index))))
+             (await (check-token-route-replay fixture dwu/redo (:redo-changes page-edit)))
+             (t/is (= 0 (index)))
+             (t/is (= "Local page" (get-in (data) [:pages-index page :name])))
+             (t/is (= (tokens/get-id extra) (set-id "Palette/Extra")))
+             (t/is (= #{"Palette/Extra"} (theme-sets)))
+             (await (check-token-route-replay fixture dwu/undo (:undo-changes page-edit)))
+             (t/is (= -1 (index)))
+             (t/is (= "Page" (get-in (data) [:pages-index page :name])))
+             (t/is (= (tokens/get-id brand) (set-id "Color/Brand")))
+             (t/is (= (tokens/get-id extra) (set-id "Palette/Extra")))
+             (t/is (nil? (set-id "Color/Extra")))
+             (t/is (= #{"Palette/Extra"} (theme-sets)))
+             (t/is (= "Peer" (get-token-set-description (data) other))))))))))
+
+(t/deftest ^:async full-read-reconciliation-skips-an-edit-of-a-discarded-imported-token
+  (let [original (tokens/make-token :name "spacing" :type :spacing :value "8px")
+        imported (tokens/make-token :name "spacing" :type :spacing :value "16px")
+        brand    (tokens/add-token- (tokens/make-token-set :name "Color/Old") original)
+        brand-id (tokens/get-id brand)
+        other    (tokens/make-token-set :name "Other")
+        base     (-> (tokens/make-tokens-lib) (tokens/add-set brand) (tokens/add-set other))
+        library  (tokens/add-token base brand-id imported)]
+    (await
+     (with-token-route-history
+       true base
+       (^:async fn [{:keys [store page data items index step] :as fixture}]
+         (await (step (dch/commit-changes (import-token-library (data) library))))
+         (await (step (dch/commit-changes
+                       (pcb/rename-token-set (token-route-builder (data)) brand-id "Color/Brand"))))
+         (let [token (tokens/get-token (:tokens-lib (data)) brand-id (:id imported))
+               edit  (pcb/set-token (token-route-builder (data)) brand-id (:id token)
+                                    (assoc token :description "Local description"))]
+           (await (step (dch/commit-changes edit))))
+         (let [page-edit (rename-history-page (data) page)]
+           (await (step (dch/commit-changes page-edit)))
+           (t/is (= brand-id (get-token-set-id (data) "Color/Brand")))
+           (t/is (= [(:id imported) "16px" "Local description"]
+                    ((juxt :id :value :description)
+                     (tokens/get-token-by-name (:tokens-lib (data)) "Color/Brand" "spacing"))))
+           (dotimes [_ 4]
+             (await (step dwu/undo)))
+           (t/is (= 4 (count (items))))
+           (t/is (= -1 (index)))
+           (let [independent (peek (items))]
+             (await (wait-for-token-history-saves store))
+             (await (reconcile-token-route-history fixture other))
+             (t/is (= [independent] (items)))
+             (t/is (= -1 (index))))
+           (await (check-token-route-replay fixture (dwu/undo-to-index (dec (count (items))))
+                                            (:redo-changes page-edit)))
+           (t/is (= 0 (index)))
+           (t/is (= "Local page" (get-in (data) [:pages-index page :name])))
+           (t/is (= brand-id (get-token-set-id (data) "Color/Old")))
+           (t/is (nil? (get-token-set-id (data) "Color/Brand")))
+           (t/is (= [(:id original) "8px" ""]
+                    ((juxt :id :value :description)
+                     (tokens/get-token-by-name (:tokens-lib (data)) "Color/Old" "spacing"))))
+           (t/is (nil? (tokens/get-token (:tokens-lib (data)) brand-id (:id imported))))
+           (t/is (= "Peer" (get-token-set-description (data) other)))))))))
+
+(t/deftest ^:async full-read-reconciliation-redoes-a-theme-with-the-original-token-set
+  (let [spacing  (tokens/make-token :name "spacing" :type :spacing :value "8px")
+        brand    (tokens/add-token- (tokens/make-token-set :name "Color/Old") spacing)
+        brand-id (tokens/get-id brand)
+        other    (tokens/make-token-set :name "Other")
+        theme    (tokens/make-token-theme :name "Dark" :sets #{"Color/Old"})
+        base     (-> (tokens/make-tokens-lib) (tokens/add-set brand) (tokens/add-set other))
+        library  (tokens/add-token base brand-id (assoc spacing :value "16px"))]
+    (await
+     (with-token-route-history
+       true base
+       (^:async fn [{:keys [store page data items index step] :as fixture}]
+         (await (step (dch/commit-changes (import-token-library (data) library))))
+         (await (step (dch/commit-changes
+                       (pcb/rename-token-set (token-route-builder (data)) brand-id "Color/Brand"))))
+         (let [second-import (tokens/update-set (:tokens-lib (data)) brand-id #(tokens/rename % "Color/Old"))]
+           (await (step (dch/commit-changes (import-token-library (data) second-import)))))
+         (let [add-theme (token-theme-edit (data) theme)]
+           (await (step (dch/commit-changes add-theme)))
+           ;; Keep another redo available so a missing theme fails on the saved payload.
+           (await (step (dch/commit-changes (rename-history-page (data) page))))
+           (t/is (= "16px" (:value (tokens/get-token-by-name (:tokens-lib (data)) "Color/Old" "spacing"))))
+           (dotimes [_ 5]
+             (await (step dwu/undo)))
+           (t/is (= 5 (count (items))))
+           (t/is (= -1 (index)))
+           (let [[_ _ _ themed independent] (items)]
+             (await (wait-for-token-history-saves store))
+             (await (reconcile-token-route-history fixture other))
+             (t/is (= [themed independent] (items)))
+             (t/is (= -1 (index))))
+           (await (check-token-route-replay fixture dwu/redo (:redo-changes add-theme)))
+           (t/is (= 0 (index)))
+           (t/is (= "Page" (get-in (data) [:pages-index page :name])))
+           (t/is (= brand-id (get-token-set-id (data) "Color/Old")))
+           (t/is (nil? (get-token-set-id (data) "Color/Brand")))
+           (t/is (= "8px" (:value (tokens/get-token-by-name (:tokens-lib (data)) "Color/Old" "spacing"))))
+           (t/is (= #{"Color/Old"} (:sets (tokens/get-theme (:tokens-lib (data)) (:id theme)))))
+           (t/is (= "Peer" (get-token-set-description (data) other)))))))))
+
+(t/deftest ^:async full-read-redo-jump-keeps-the-token-value-edit-without-the-discarded-description
+  (let [spacing  (tokens/make-token :name "spacing" :type :spacing :value "16px")
+        brand    (tokens/add-token- (tokens/make-token-set :name "Color/Old") spacing)
+        brand-id (tokens/get-id brand)
+        token-id (:id spacing)
+        other    (tokens/make-token-set :name "Other")
+        base     (-> (tokens/make-tokens-lib) (tokens/add-set brand) (tokens/add-set other))]
+    (await
+     (with-token-route-history
+       true base
+       (^:async fn [{:keys [store data items index step] :as fixture}]
+         (let [get-spacing #(tokens/get-token-by-name (:tokens-lib (data)) "Color/Old" "spacing")
+               edit-token  #(pcb/set-token (token-route-builder (data)) brand-id token-id %)
+               token-state #(select-keys (get-spacing) [:id :value :description])
+               value-edit  (edit-token (assoc (get-spacing) :value "8px"))]
+           (await (step (dch/commit-changes value-edit)))
+           ;; Import the original value without changing the set, name or token ID.
+           (await (step (dch/commit-changes (import-token-library (data) base))))
+           (await (step (dch/commit-changes (edit-token (assoc (get-spacing) :description "Local description")))))
+           (t/is (= {:id token-id :value "16px" :description "Local description"} (token-state)))
+           (dotimes [_ 3]
+             (await (step dwu/undo)))
+           (t/is (= 3 (count (items))))
+           (t/is (= -1 (index)))
+           (t/is (= {:id token-id :value "16px" :description ""} (token-state)))
+           (let [value-entry (first (items))]
+             (await (wait-for-token-history-saves store))
+             (await (reconcile-token-route-history fixture other))
+             (t/is (= [value-entry] (items)))
+             (t/is (= -1 (index))))
+           (await (check-token-route-replay fixture (dwu/undo-to-index (dec (count (items))))
+                                            (:redo-changes value-edit)))
+           (t/is (= 0 (index)))
+           (t/is (= brand-id (get-token-set-id (data) "Color/Old")))
+           (t/is (= {:id token-id :value "8px" :description ""} (token-state)))
+           (t/is (= "Peer" (get-token-set-description (data) other)))))))))
+
+(t/deftest ^:async websocket-reconciliation-skips-a-theme-edit-with-an-unsafe-inverse
+  (let [spacing  (tokens/make-token :name "spacing" :type :spacing :value "8px")
+        brand    (tokens/add-token- (tokens/make-token-set :name "Color/Old") spacing)
+        brand-id (tokens/get-id brand)
+        stable   (tokens/make-token-set :name "Stable")
+        other    (tokens/make-token-set :name "Other")
+        theme    (tokens/make-token-theme :name "Dark" :sets #{"Color/Old"})
+        base     (-> (tokens/make-tokens-lib)
+                     (tokens/add-set brand)
+                     (tokens/add-set stable)
+                     (tokens/add-set other)
+                     (tokens/add-theme theme))
+        library  (tokens/add-token base brand-id (assoc spacing :value "16px"))]
+    (await
+     (with-token-route-history
+       false base
+       (^:async fn [{:keys [store page data items index step] :as fixture}]
+         (let [get-theme #(tokens/get-theme (:tokens-lib (data)) (:id theme))]
+           (await (step (dch/commit-changes (import-token-library (data) library))))
+           (await (step (dch/commit-changes
+                         (pcb/rename-token-set (token-route-builder (data)) brand-id "Color/Brand"))))
+           (t/is (= brand-id (get-token-set-id (data) "Color/Brand")))
+           (t/is (= #{"Color/Brand"} (:sets (get-theme))))
+           (let [theme-edit (clo/generate-update-token-theme (token-route-builder (data))
+                                                             (assoc (get-theme) :sets #{"Stable"}))
+                 summarize  (fn [changes] (mapv (juxt :type #(get-in % [:attrs :sets])) changes))]
+             (t/is (= [[:set-token-theme #{"Stable"}]] (summarize (:redo-changes theme-edit))))
+             (t/is (= [[:set-token-theme #{"Color/Brand"}]] (summarize (:undo-changes theme-edit))))
+             (await (step (dch/commit-changes theme-edit)))
+             (t/is (= #{"Stable"} (:sets (get-theme)))))
+           (let [page-edit (rename-history-page (data) page)]
+             (await (step (dch/commit-changes page-edit)))
+             (dotimes [_ 4]
+               (await (step dwu/undo)))
+             (t/is (= 4 (count (items))))
+             (t/is (= -1 (index)))
+             (t/is (= #{"Color/Old"} (:sets (get-theme))))
+             (let [independent (peek (items))]
+               (await (wait-for-token-history-saves store))
+               (await (reconcile-token-route-history fixture other))
+               (t/is (= [independent] (items)))
+               (t/is (= -1 (index))))
+             (t/is (= (tokens/get-id stable) (get-token-set-id (data) "Stable")))
+             (await (check-token-route-replay fixture dwu/redo (:redo-changes page-edit)))
+             (t/is (= 0 (index)))
+             (t/is (= "Local page" (get-in (data) [:pages-index page :name])))
+             (t/is (= #{"Color/Old"} (:sets (get-theme))))
+             (await (check-token-route-replay fixture dwu/undo (:undo-changes page-edit)))
+             (t/is (= -1 (index)))
+             (t/is (= "Page" (get-in (data) [:pages-index page :name])))
+             (t/is (= #{"Color/Old"} (:sets (get-theme))))
+             (t/is (= brand-id (get-token-set-id (data) "Color/Old")))
+             (t/is (nil? (get-token-set-id (data) "Color/Brand")))
+             (t/is (= "Peer" (get-token-set-description (data) other))))))))))
+
+(t/deftest ^:async websocket-reconciliation-skips-a-theme-edit-that-would-restore-a-missing-set
+  (let [spacing       (tokens/make-token :name "spacing" :type :spacing :value "8px")
+        brand         (tokens/add-token- (tokens/make-token-set :name "Color/Old") spacing)
+        brand-id      (tokens/get-id brand)
+        stable        (tokens/make-token-set :name "Stable")
+        extra         (tokens/make-token-set :name "Extra")
+        other         (tokens/make-token-set :name "Other")
+        theme         (tokens/make-token-theme :name "Dark" :sets #{"Color/Old"})
+        base          (-> (tokens/make-tokens-lib)
+                          (tokens/add-set brand)
+                          (tokens/add-set stable)
+                          (tokens/add-set other)
+                          (tokens/add-theme theme))
+        first-import  (tokens/add-token base brand-id (assoc spacing :value "16px"))
+        second-import (-> first-import
+                          (tokens/add-set extra)
+                          (tokens/add-theme (assoc theme :sets #{"Color/Old" "Extra"})))]
+    (await
+     (with-token-route-history
+       false base
+       (^:async fn [{:keys [store page data items index step] :as fixture}]
+         (let [get-lib       #(:tokens-lib (data))
+               get-theme     #(tokens/get-theme (get-lib) (:id theme))
+               set-id        #(get-token-set-id (data) %)
+               spacing-value #(:value (tokens/get-token-by-name (get-lib) "Color/Old" "spacing"))
+               check-library (fn []
+                               (t/is (= #{"Color/Old"} (:sets (get-theme))))
+                               (t/is (= brand-id (set-id "Color/Old")))
+                               (t/is (nil? (set-id "Color/Brand")))
+                               (t/is (nil? (set-id "Extra")))
+                               (t/is (= "8px" (spacing-value))))]
+           (await (step (dch/commit-changes (import-token-library (data) first-import))))
+           (await (step (dch/commit-changes
+                         (pcb/rename-token-set (token-route-builder (data)) brand-id "Color/Brand"))))
+           (t/is (= brand-id (set-id "Color/Brand")))
+           ;; The skipped rename delegates Color/Old, but never touched Extra.
+           (await (step (dch/commit-changes (import-token-library (data) second-import))))
+           (t/is (= brand-id (set-id "Color/Old")))
+           (t/is (= (tokens/get-id extra) (set-id "Extra")))
+           (t/is (= "16px" (spacing-value)))
+           (let [theme-edit (clo/generate-update-token-theme (token-route-builder (data))
+                                                             (assoc (get-theme) :sets #{"Stable"}))
+                 summarize  (fn [changes] (mapv (juxt :type #(get-in % [:attrs :sets])) changes))]
+             (t/is (= [[:set-token-theme #{"Stable"}]] (summarize (:redo-changes theme-edit))))
+             (t/is (= [[:set-token-theme #{"Color/Old" "Extra"}]] (summarize (:undo-changes theme-edit))))
+             (await (step (dch/commit-changes theme-edit))))
+           (let [page-edit (rename-history-page (data) page)]
+             (await (step (dch/commit-changes page-edit)))
+             (dotimes [_ 5]
+               (await (step dwu/undo)))
+             (t/is (= 5 (count (items))))
+             (t/is (= -1 (index)))
+             (check-library)
+             (let [independent (peek (items))]
+               (await (wait-for-token-history-saves store))
+               (await (reconcile-token-route-history fixture other))
+               (t/is (= [independent] (items)))
+               (t/is (= -1 (index))))
+             (await (check-token-route-replay fixture dwu/redo (:redo-changes page-edit)))
+             (t/is (= 0 (index)))
+             (t/is (= "Local page" (get-in (data) [:pages-index page :name])))
+             (check-library)
+             (await (check-token-route-replay fixture dwu/undo (:undo-changes page-edit)))
+             (t/is (= -1 (index)))
+             (t/is (= "Page" (get-in (data) [:pages-index page :name])))
+             (check-library)
+             (t/is (= "Peer" (get-token-set-description (data) other))))))))))
+
+(defn- ^:async check-delete-set-history
+  [newer?]
+  (await
+   (mock/with-mocks*
+     {cf/flags #{}}
+     (do
+       (await
+        (with-persistence
+          (^:async fn [{:keys [store file-id requests requests$ response]}]
+            (let [[page shape id theme-id] (repeatedly 4 uuid/next)
+                  sub    (record-local-history store)
+                  brand  (tokens/make-token-set :id id :name "Brand" :modified-at (ct/inst 12000))
+                  theme  (tokens/make-token-theme :id theme-id :name "Dark" :external-id "dark"
+                                                  :modified-at (ct/inst 13000))
+                  file   #(get-in @store [:files file-id])
+                  lib    #(get-in (file) [:data :tokens-lib])
+                  got    #(tokens/get-theme (lib) theme-id)
+                  items  #(get-in @store [:workspace-undo :items])
+                  saves  #(filterv (comp #{:update-file-v2} first) @requests)]
+              (try
+                (open-versioned-file store file-id (uuid/next) page shape)
+                (ptk/emit! store #(assoc-in % [:files file-id :data :tokens-lib]
+                                            (tokens/add-set (tokens/make-tokens-lib) brand)))
+                (ptk/emit! store (dch/commit-changes (token-theme-edit (:data (file)) theme)) ::dps/force-persist)
+                (await (async/wait-for #(= 1 (count (saves))) "send the theme creation" {:signal requests$}))
+                (rx/push! response (thp/save-response 5))
+                (await (async/settle))
+                (t/is (= theme (got)))
+                (t/is (= 1 (count (items))))
+                (t/is (empty? (pcm/pending-commits (:persistence @store) file-id 0)))
+                (let [base    (file)
+                      builder (token-set-edit (:data base) id nil)
+                      saved   (with-redefs [ct/now (constantly (ct/inst 14000))]
+                                (update base :data cpc/process-changes (:redo-changes builder)))
+                      answer  (assoc-in (effective-answer page shape 6) [:effective-row :changes]
+                                        (replay/derive-resolved base saved))]
+                  (ptk/emit! store (dch/commit-changes builder) ::dps/force-persist)
+                  (await (async/wait-for #(= 2 (count (saves))) "send the set deletion" {:signal requests$}))
+                  (t/is (= 2 (count (items))))
+                  (t/is (some? (order/get-effective-row answer)))
+                  (rx/push! response answer)
+                  (await (async/wait-for #(= :get-file (ffirst (rseq @requests))) "read the confirmed file"
+                                         {:signal requests$}))
+                  (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+                  (rx/push! response
+                            (cond-> (assoc saved :revn (if newer? 8 7))
+                              newer? (update :data cpc/process-changes
+                                             (:redo-changes (token-theme-edit (:data saved)
+                                                                              (assoc theme :description "Peer"))))))
+                  (await (async/wait-for-store store #(= (if newer? 8 7) (:revn (file))) "install the confirmed file")))
+                (t/is (= [:update-file-v2 :update-file-v2 :get-file] (mapv first @requests)))
+                (t/is (= (if newer? 1 2) (count (items))))
+                (when-not newer? (t/is (= theme (got))))
+                (ptk/emit! store dwu/undo ::dps/force-persist)
+                (await (async/wait-for #(= 3 (count (saves))) "save the restored set" {:signal requests$}))
+                (t/is (= brand (tokens/get-set (lib) id)))
+                (rx/push! response (thp/save-response (:revn (file))))
+                (await (async/settle))
+                (ptk/emit! store dwu/undo ::dps/force-persist)
+                (await (async/settle))
+                (if newer?
+                  (do
+                    (t/is (= "Peer" (:description (got))))
+                    (t/is (= 3 (count (saves)))))
+                  (do
+                    (t/is (nil? (got)))
+                    (t/is (= 4 (count (saves))))))
+                (t/is (= brand (tokens/get-set (lib) id)))
+                (finally (rx/dispose! sub)))))))))))
+
+(t/deftest ^:async deleting-a-set-keeps-a-confirmed-independent-theme-action
+  (await (check-delete-set-history false)))
+
+(t/deftest ^:async a-later-peer-theme-edit-still-invalidates-the-independent-theme-action
+  (await (check-delete-set-history true)))
+
+(defn- apply-received-redo
+  [file changes date]
+  (cpc/process-file-changes file (cpc/flatten-commit-redo [{:redo-changes changes :received-at date}])))
+
+(defn- ^:async check-referenced-set-clock
+  [{:keys [rename predecessor effect repair-theme peer-content pending bad-proof]}]
+  (await
+   (mock/with-mocks*
+     {cf/flags #{}
+      ct/now (constantly (ct/inst 13000))}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id requests requests$ response] :as fixture}]
+          (let [[page shape peer] (repeatedly 3 uuid/next)
+                sub       (record-local-history store)
+                brand     (tokens/make-token-set :name "Brand" :modified-at (ct/inst 12000))
+                theme     (tokens/make-token-theme :name "Dark" :sets #{"Brand"} :modified-at (ct/inst 13000))
+                other     (tokens/make-token-theme :name "Light" :modified-at (ct/inst 13000))
+                lib       (-> (tokens/make-tokens-lib) (tokens/add-set brand)
+                              (tokens/add-theme theme) (tokens/add-theme other))
+                file      #(get-in @store [:files file-id])
+                get-lib   #(get-in (file) [:data :tokens-lib])
+                get-theme #(tokens/get-theme (get-lib) (:id theme))
+                items     #(get-in @store [:workspace-undo :items])
+                date      (ct/inst 14000)]
+            (try
+              (open-versioned-file store file-id (uuid/next) page shape)
+              (ptk/emit! store #(assoc-in % [:files file-id :data :tokens-lib] lib))
+              (await (save-history-step fixture
+                                        (dch/commit-changes
+                                         (token-theme-edit (:data (file)) (assoc theme :description "Local")))))
+              (when repair-theme
+                (await (save-history-step fixture
+                                          (dch/commit-changes
+                                           (token-theme-edit (:data (file)) (assoc other :description "Other local"))))))
+              (when effect
+                (t/is (not (get-in @store [:persistence :file-order file-id :incremental-base]))
+                      "the previous acknowledgement proved order, not incremental replay"))
+              (let [description (first (items))
+                    unrelated   (when repair-theme (peek (items)))
+                    base        (file)
+                    sent        (:revn base)
+                    prefix      (when (= :prefix predecessor)
+                                  (token-theme-edit (:data base) (assoc other :description "Earlier edit")))
+                    builder     (if rename
+                                  (pcb/rename-token-set (token-route-builder (:data base)) (tokens/get-id brand) "Renamed")
+                                  (token-set-edit (:data base) (tokens/get-id brand) nil))
+                    changes     (:redo-changes builder)
+                    prior       (when predecessor
+                                  (revision-row file-id (inc sent) peer
+                                                (if (#{:membership :prefix} predecessor)
+                                                  (:redo-changes
+                                                   (token-theme-edit (:data base) (assoc other :sets #{"Brand"})))
+                                                  [{:type :mod-page :id page :name "Peer page"}])))
+                    pre-edit    (if prior (:revn prior) sent)
+                    server-base (cond-> (assoc base :revn pre-edit)
+                                  prior (update :data cpc/process-changes (:changes prior)))
+                    saved       (binding [ct/*change-instant* date]
+                                  (cond-> (apply-received-redo server-base
+                                                               (into (vec (:redo-changes prefix)) changes) date)
+                                    repair-theme
+                                    (update-in [:data :tokens-lib] tokens/update-theme
+                                               (:id other) #(assoc % :modified-at date))
+                                    peer-content
+                                    (update-in [:data :tokens-lib] tokens/update-theme
+                                               (:id theme) #(assoc % :description "Peer"))))
+                    answer      (cond-> (assoc (thp/save-response pre-edit)
+                                               :edit-matches-request false
+                                               :recovery (if (and prior (not prefix))
+                                                           (thp/recovery :reload sent [prior])
+                                                           {:mode (if effect :none :reload)}))
+                                  (not effect) (assoc :received-at date))
+                    answer      (if effect
+                                  (assoc answer :effective-row
+                                         (assoc (select-keys (peek (:written answer)) [:id :revn])
+                                                :vern 0 :changes (replay/derive-resolved server-base saved)))
+                                  answer)
+                    n           (count (editor-saves requests))]
+                (when prefix
+                  (ptk/emit! store (dch/commit-changes (assoc prefix :save-undo? false)))
+                  (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer]))
+                                               "buffer an earlier token definition edit"))
+                  (ptk/emit! store (dps/apply-remote-message (file-message file-id peer prior) nil))
+                  (await (async/wait-for-store store #(= pre-edit (:revn (file)))
+                                               "rebase the earlier edit before capturing set membership")))
+                (ptk/emit! store (dch/commit-changes builder) ::dps/force-persist)
+                (await (async/wait-for #(= (inc n) (count (editor-saves requests)))
+                                       "send the set edit" {:signal requests$}))
+                (t/is (= changes (-> (editor-saves requests) peek :commits peek :changes)))
+                (when effect
+                  (t/is (some? (order/get-effective-row answer))))
+                (when bad-proof
+                  (let [id (-> (editor-saves requests) peek :commits first :commit-id)]
+                    (ptk/emit! store
+                               #(update-in % [:persistence :index id :commits 0]
+                                           (fn [commit]
+                                             (if (= :absent bad-proof)
+                                               (dissoc commit :set-clock-proof)
+                                               (assoc-in commit [:set-clock-proof :edits 0 :ordinal] -1)))))))
+                (when (and prior (not prefix))
+                  (ptk/emit! store (dps/apply-remote-message (file-message file-id peer prior) nil))
+                  (await (async/wait-for-store store #(= pre-edit (:revn (file))) "install the peer revision")))
+                (when pending
+                  (ptk/emit! store
+                             (dch/commit-changes {:redo-changes [{:type :mod-page :id page :name "Pending"}]
+                                                  :undo-changes [{:type :mod-page :id page :name "Page"}]
+                                                  :save-undo? false})
+                             ::dps/force-persist)
+                  (await (async/wait-for-store store #(= 2 (count (get-in @store [:persistence :queue])))
+                                               "queue the later page edit without a leaf inverse proof")))
+                (rx/push! response answer)
+                (await (async/wait-for #(= :get-file (ffirst (rseq @requests))) "read the confirmed file"
+                                       {:signal requests$}))
+                (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+                (t/is (= pre-edit (:revn (file))))
+                (rx/push! response (assoc saved :revn (inc pre-edit)))
+                (await (async/wait-for-store store #(= (inc pre-edit) (:revn (file))) "install the server's date"))
+                (t/is (= date (:modified-at (get-theme))))
+                (t/is (= (if rename #{"Renamed"} #{}) (:sets (get-theme))))
+                (when pending
+                  (t/is (= "Pending" (get-in (file) [:data :pages-index page :name])))
+                  (await (async/wait-for #(= (+ n 2) (count (editor-saves requests)))
+                                         "save the later page edit separately" {:signal requests$}))
+                  (rx/push! response (thp/save-response (:revn (file)))))
+                (await (async/wait-for-store store #(empty? (get-in @store [:persistence :queue]))
+                                             "finish the confirmed saves"))
+                (if (or bad-proof peer-content (#{:membership :prefix} predecessor))
+                  (t/is (not-any? #(= (:history-id description) (:history-id %)) (items)))
+                  (do
+                    (t/is (= 2 (count (items))))
+                    (t/is (= (:history-id description) (:history-id (first (items)))))
+                    (when repair-theme
+                      (t/is (not-any? #(= (:history-id unrelated) (:history-id %)) (items))))
+                    (when (= 2 (count (items)))
+                      (if rename
+                        ;; Undo itself renames the set back. Its pre-redo
+                        ;; memberships must also be captured on preparation.
+                        (let [base  (file)
+                              n     (count (editor-saves requests))
+                              date  (ct/inst 15000)
+                              saved (apply-received-redo base (:undo-changes builder) date)]
+                          (ptk/emit! store dwu/undo ::dps/force-persist)
+                          (await (async/wait-for #(= (inc n) (count (editor-saves requests)))
+                                                 "send the reverse set rename" {:signal requests$}))
+                          (t/is (= (:undo-changes builder)
+                                   (-> (editor-saves requests) peek :commits first :changes)))
+                          (rx/push! response (assoc (thp/save-response (:revn base))
+                                                    :received-at date :edit-matches-request false
+                                                    :recovery {:mode :reload}))
+                          (await (async/wait-for #(= :get-file (ffirst (rseq @requests)))
+                                                 "read the confirmed reverse rename" {:signal requests$}))
+                          (rx/push! response (update saved :revn inc))
+                          (await (async/wait-for-store store #(empty? (get-in @store [:persistence :queue]))
+                                                       "finish the reverse rename"))
+                          (t/is (= date (:modified-at (get-theme))))
+                          (t/is (= 2 (count (items)))))
+                        (t/is (= (:undo-changes builder) (await (save-history-step fixture dwu/undo)))))
+                      (t/is (= "Brand" (tokens/get-name (tokens/get-set (get-lib) (tokens/get-id brand)))))
+                      ;; Undo of a deletion restores the set, not the references.
+                      (t/is (= (if rename #{"Brand"} #{}) (:sets (get-theme))))
+                      (await (save-history-step fixture dwu/undo))
+                      (t/is (= theme (get-theme)))
+                      (await (save-history-step fixture dwu/redo))
+                      (t/is (= (assoc theme :description "Local") (get-theme)))))))
+              (finally (rx/dispose! sub))))))))))
+
+(t/deftest ^:async deleting-a-referenced-set-keeps-theme-description-history-after-an-effective-ack
+  (await (check-referenced-set-clock {:effect true :pending true})))
+
+(t/deftest ^:async renaming-a-referenced-set-keeps-theme-history-after-a-dated-reload
+  (await (check-referenced-set-clock {:rename true :predecessor :page})))
+
+(t/deftest ^:async a-set-edit-does-not-attribute-the-date-of-an-unrelated-theme
+  (await (check-referenced-set-clock {:effect true :repair-theme true})))
+
+(t/deftest ^:async a-set-edit-does-not-protect-different-theme-content
+  (await (check-referenced-set-clock {:peer-content true})))
+
+(t/deftest ^:async a-peer-membership-edit-invalidates-the-captured-set-clock
+  (await (check-referenced-set-clock {:predecessor :membership})))
+
+(t/deftest ^:async a-set-clock-capture-cannot-trust-an-earlier-token-edit-rebased-over-peer-membership
+  (await (check-referenced-set-clock {:predecessor :prefix})))
+
+(t/deftest ^:async an-absent-set-clock-proof-cannot-protect-theme-history
+  (await (check-referenced-set-clock {:bad-proof :absent})))
+
+(t/deftest ^:async a-set-clock-proof-for-an-invalid-redo-position-cannot-protect-theme-history
+  (await (check-referenced-set-clock {:bad-proof :ordinal})))
+
+(t/deftest ^:async a-rejected-set-edit-cannot-prove-a-theme-date-in-the-accepted-save
+  (await
+   (mock/with-mocks*
+     {cf/flags #{}
+      ct/now (constantly (ct/inst 13000))}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id requests requests$ response] :as fixture}]
+          (let [[page shape peer] (repeatedly 3 uuid/next)
+                sub   (record-local-history store)
+                brand (tokens/make-token-set :name "Brand")
+                theme (tokens/make-token-theme :name "Dark" :sets #{"Brand"})
+                lib   (-> (tokens/make-tokens-lib) (tokens/add-set brand) (tokens/add-theme theme))
+                file  #(get-in @store [:files file-id])
+                date  (ct/inst 14000)]
+            (try
+              (open-versioned-file store file-id (uuid/next) page shape)
+              (ptk/emit! store #(assoc-in % [:files file-id :data :tokens-lib] lib))
+              (await (save-history-step fixture
+                                        (dch/commit-changes
+                                         (token-theme-edit (:data (file)) (assoc theme :description "Local")))))
+              (let [base     (file)
+                    sent     (:revn base)
+                    accepted (checked-rename file-id page shape "Original" "Accepted")
+                    rejected (-> (token-route-builder (:data base))
+                                 (pcb/rename-token-set (tokens/get-id brand) "Temporary")
+                                 (pcb/rename-token-set (tokens/get-id brand) "Brand")
+                                 (dch/commit-changes))
+                    peer-row (revision-row file-id (inc sent) peer [{:type :mod-page :id page :name "Peer page"}])
+                    saved    (binding [ct/*change-instant* date]
+                               (-> base
+                                   (assoc :revn (+ sent 2))
+                                   (update :data cpc/process-changes
+                                           (into (:changes peer-row) (:redo-changes @accepted)))
+                                   (update-in [:data :tokens-lib] tokens/update-theme
+                                              (:id theme) #(assoc % :modified-at date))))]
+                (ptk/emit! store accepted rejected ::dps/force-persist)
+                (await (async/wait-for #(= 2 (count (editor-saves requests))) "send the accepted and rejected edits"
+                                       {:signal requests$}))
+                (let [[accepted-change rejected-change] (-> (editor-saves requests) peek :commits)]
+                  (t/is (= (:id @accepted) (:commit-id accepted-change)))
+                  (t/is (= 2 (count (:changes rejected-change))))
+                  (ptk/emit! store (dps/apply-remote-message (file-message file-id peer peer-row) nil))
+                  (await (async/wait-for-store store #(= (inc sent) (:revn (file))) "install the confirmed predecessor"))
+                  (rx/push! response (assoc (thp/partial-rejection (inc sent) (:commit-id rejected-change))
+                                            :received-at date :recovery (thp/recovery :reload sent [peer-row]))))
+                (await (async/wait-for #(= :get-file (ffirst (rseq @requests))) "read the partially accepted save"
+                                       {:signal requests$}))
+                (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+                (rx/push! response saved)
+                (await (async/wait-for-store store #(= (+ sent 2) (:revn (file))) "install the partially accepted save"))
+                (t/is (= "Accepted" (thp/shape-name store file-id page shape)))
+                (t/is (= ["Local" #{"Brand"} date]
+                         ((juxt :description :sets :modified-at)
+                          (tokens/get-theme (get-in (file) [:data :tokens-lib]) (:id theme)))))
+                (t/is (empty? (get-in @store [:workspace-undo :items])))
+                (t/is (= [:update-file-v2 :update-file-v2 :get-file] (mapv first @requests))))
+              (finally (rx/dispose! sub))))))))))
+
+(defn- ^:async check-generated-clock
+  [kind newer?]
+  (await
+   (mock/with-mocks*
+     {cf/flags #{}}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [file-id store requests requests$ response]}]
+          (let [[page shape id] (repeatedly 3 uuid/next)
+                sub       (record-local-history store)
+                token?    (= :token-set kind)
+                change    (if token?
+                            {:type :set-token-set :id id :attrs {:id id :name "Brand"}}
+                            {:type :add-component :id id :name "Brand" :path ""
+                             :main-instance-id shape :main-instance-page page})
+                inverse   (if token? (assoc change :attrs nil) {:type :del-component :id id :skip-undelete? true})
+                initial   (cond-> (thp/file-data page shape "Original")
+                            token? (assoc :tokens-lib (tokens/make-tokens-lib)))
+                saved     (cpc/process-changes initial [change])
+                timestamp (ct/inst 123456789)
+                saved     (if token?
+                            (assoc saved :tokens-lib
+                                   (tokens/add-set (:tokens-lib initial)
+                                                   (tokens/make-token-set :id id :name "Brand" :modified-at timestamp)))
+                            (assoc-in saved [:components id :modified-at] timestamp))
+                file      {:id file-id :vern 0 :revn 5 :data initial}
+                effect    (replay/derive-resolved file (assoc file :data saved))
+                answer    (assoc-in (effective-answer page shape 5) [:effective-row :changes] effect)
+                get-data  #(get-in @store [:files file-id :data])]
+            (try
+              (open-versioned-file store file-id (uuid/next) page shape)
+              (ptk/emit! store #(assoc-in % [:files file-id :data] initial)
+                         (dch/commit-changes {:redo-changes [change] :undo-changes [inverse]}) ::dps/force-persist)
+              (await (async/wait-for #(some (comp #{:update-file-v2} first) @requests)
+                                     "save the library definition" {:signal requests$}))
+              (t/is (= 1 (count (get-in @store [:workspace-undo :items]))))
+              (t/is (some? (order/get-effective-row answer)))
+              (ptk/emit! store (checked-rename file-id page shape "Original" "Buffered"))
+              (rx/push! response answer)
+              (await (async/settle))
+              (t/is (= [:update-file-v2 :get-file] (mapv first @requests)))
+              (rx/push! response (assoc file :revn (if newer? 7 6)
+                                        :data (cond-> saved newer? (assoc-in [:components id :name] "Peer"))))
+              (await (async/settle))
+              (t/is (= [:update-file-v2 :get-file] (mapv first @requests)))
+              (t/is (= "Buffered" (thp/shape-name store file-id page shape)))
+              (t/is (= timestamp (if token?
+                                   (tokens/get-modified-at (tokens/get-set (:tokens-lib (get-data)) id))
+                                   (get-in (get-data) [:components id :modified-at]))))
+              (ptk/emit! store dwu/undo)
+              (await (async/settle))
+              (cond
+                newer? (t/is (= "Peer" (get-in (get-data) [:components id :name])))
+                token? (t/is (nil? (tokens/get-set (:tokens-lib (get-data)) id)))
+                :else (t/is (nil? (get-in (get-data) [:components id]))))
+              (finally
+                (rx/dispose! sub))))))))))
+
+(t/deftest ^:async a-confirmed-component-clock-keeps-its-own-undo
+  (await (check-generated-clock :component false)))
+
+(t/deftest ^:async a-confirmed-token-set-clock-keeps-its-own-undo
+  (await (check-generated-clock :token-set false)))
+
+(t/deftest ^:async a-newer-read-cannot-attribute-a-peer-component-edit-to-the-author
+  (await (check-generated-clock :component true)))
+
+(defn- ^:async check-asset-clock
+  [kind read-kind & [without-effect? predecessor timers]]
+  (await
+   (mock/with-mocks*
+     {cf/flags (if predecessor #{:file-catch-up} #{})}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [file-id store requests requests$ response] :as fixture}]
+          (let [[page shape id other-id] (repeatedly 4 uuid/next)
+                history (record-local-history store)
+                section (case kind :color :colors :typography :typographies (:component :annotation) :components)
+                record  (case kind
+                          :color {:id id :name "Ink" :color "#111111"}
+                          :typography (typography/make-typography {:id id})
+                          (:component :annotation) {:id id :name "Brand" :path ""
+                                                    :main-instance-id shape :main-instance-page page})
+                change  (case kind
+                          :color {:type :add-color :color record}
+                          :typography {:type :add-typography :typography record}
+                          :component (assoc record :type :add-component)
+                          :annotation (assoc record :type :mod-component :annotation "Local"))
+                inverse (case kind
+                          :color {:type :del-color :id id}
+                          :typography {:type :del-typography :id id}
+                          :component {:type :del-component :id id :skip-undelete? true}
+                          :annotation (assoc change :annotation nil))
+                path    [section id]
+                receipt (ct/inst 123455789)
+                date    (ct/inst 123456789)
+                initial (cond-> (thp/file-data page shape "Original")
+                          (= kind :annotation) (assoc-in path (assoc record :modified-at (ct/inst (- (inst-ms receipt) 1000)))))
+                file    {:id file-id :vern 0 :revn 5 :data initial}
+                saved   (assoc-in initial path (cond-> (assoc record :modified-at date)
+                                                 (= kind :annotation) (assoc :annotation "Local")))
+                proof   (if (= :other read-kind)
+                          (assoc-in initial [section other-id] (assoc record :id other-id :modified-at date))
+                          saved)
+                peer    (uuid/next)
+                row     (when predecessor
+                          (revision-row file-id 6 peer [{:type :mod-page :id page :name "Peer page"}]))
+                pre-edit (if row 6 5)
+                effect  (replay/derive-resolved file (assoc file :data proof))
+                answer  (cond-> (assoc-in (effective-answer page shape pre-edit) [:effective-row :changes] effect)
+                          without-effect? (-> (dissoc :effective-row)
+                                              (assoc :received-at receipt :recovery {:mode :reload}))
+                          row (assoc :recovery (thp/recovery :reload 5 [row])))
+                head    (+ pre-edit (if (= :newer read-kind) 2 1))
+                read    (cond-> saved
+                          row (cpc/process-changes (:changes row))
+                          (= :peer read-kind) (assoc-in (conj path :name) "Peer"))
+                asset   #(get-in @store (into [:files file-id :data] path))
+                revn    #(get-in @store [:files file-id :revn])
+                items   #(get-in @store [:workspace-undo :items])]
+            (try
+              (open-versioned-file store file-id (uuid/next) page shape)
+              (ptk/emit! store #(assoc-in % [:files file-id :data] initial)
+                         (dch/commit-changes {:redo-changes [change] :undo-changes [inverse]})
+                         ::dps/force-persist)
+              (await (async/wait-for #(= 1 (count (editor-saves requests)))
+                                     "save the asset" {:signal requests$}))
+              (t/is (= 1 (count (items))))
+              (t/is (= (not without-effect?) (some? (order/get-effective-row answer))))
+              (when (#{:before :different} predecessor)
+                (let [delta (cond-> row (= :different predecessor) (assoc :id (uuid/next)))]
+                  (ptk/emit! store (dps/apply-remote-message (file-message file-id peer delta) nil))
+                  (await (async/wait-for-store store #(= 6 (revn)) "install the predecessor before the acknowledgement"))))
+              (ptk/emit! store (checked-rename file-id page shape "Original" "Buffered"))
+              (rx/push! response answer)
+              (await (async/wait-for #(= :get-file (ffirst (rseq @requests)))
+                                     "read the confirmed file" {:signal requests$}))
+              (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+              (when timers
+                (t/is (empty? @timers)))
+              (t/is (= (if (#{:before :different} predecessor) 6 5) (revn)))
+              (t/is (not (empty? (get-in @store [:persistence :queue]))))
+              (t/is (not= date (:modified-at (asset))) "the acknowledgement did not install the server result")
+              (when (= :after predecessor)
+                (ptk/emit! store (dps/apply-remote-message (file-message file-id peer row) nil))
+                (await (async/settle)))
+              (rx/push! response (cond-> (assoc file :revn head :data read)
+                                   (not= :missing-date read-kind)
+                                   (assoc :modified-at (if (= :metadata-change read-kind)
+                                                         (ct/inst (+ (inst-ms date) 1000))
+                                                         date))))
+              (await (async/wait-for-store store #(= head (get-in @store [:files file-id :revn]))
+                                           "install the confirmed file"))
+              (t/is (= "Buffered" (thp/shape-name store file-id page shape)))
+              (t/is (= (get-in read path) (asset)))
+              (t/is (= 1 (count (editor-saves requests))))
+              (cond
+                (and (= :exact read-kind) (not (#{:after :different} predecessor)))
+                (do
+                  (t/is (= 1 (count (items))))
+                  (when (seq (items))
+                    (let [undo (await (save-history-step fixture dwu/undo))]
+                      (t/is (= [inverse] (filterv #(= (:type inverse) (:type %)) undo)))
+                      (t/is (nil? (asset))))
+                    (let [redo (await (save-history-step fixture dwu/redo))]
+                      (t/is (= [change] redo))
+                      (t/is (= record (dissoc (asset) :modified-at))))))
+
+                (= :unattributed read-kind)
+                (do
+                  ;; The annotation does not depend on the component date.
+                  ;; Its inverse must not overwrite the file read's date.
+                  (t/is (= 1 (count (items))))
+                  (let [undo (await (save-history-step fixture dwu/undo))]
+                    (t/is (= [(thp/rename page shape "Buffered") inverse] undo))
+                    (t/is (= date (:modified-at (asset))))
+                    (t/is (not (contains? (asset) :annotation)))))
+
+                :else
+                (do
+                  (t/is (empty? (items)))
+                  (ptk/emit! store dwu/undo)
+                  (await (async/settle))
+                  (t/is (= 1 (count (editor-saves requests))))
+                  (t/is (= (get-in read path) (asset)))))
+              (finally (rx/dispose! history))))))))))
+
+(defn- ^:async check-dated-reload
+  [predecessor]
+  (let [timers (atom [])
+        timer  rx/timer]
+    (await
+     (mock/with-mocks*
+       {rx/timer (mock/stub (fn [ms]
+                              (if (= ms @#'dps/unseen-changes-timeout-ms)
+                                (do (swap! timers conj ms) (rx/subject))
+                                (timer ms))))}
+       (await (check-asset-clock :color :exact true predecessor timers))))))
+
+(t/deftest ^:async a-confirmed-color-clock-keeps-its-own-undo-and-redo
+  (await (check-asset-clock :color :exact)))
+
+(t/deftest ^:async a-confirmed-color-clock-keeps-its-own-undo-without-an-effective-row
+  (await (check-asset-clock :color :exact true)))
+
+(t/deftest ^:async a-confirmed-typography-clock-keeps-its-own-undo-without-an-effective-row
+  (await (check-asset-clock :typography :exact true)))
+
+(t/deftest ^:async a-confirmed-component-clock-keeps-its-own-undo-without-an-effective-row
+  (await (check-asset-clock :component :exact true)))
+
+(t/deftest ^:async an-absent-file-date-cannot-prove-a-resource-clock
+  (await (check-asset-clock :color :missing-date true)))
+
+(t/deftest ^:async a-metadata-write-at-the-same-revision-cannot-prove-a-resource-clock
+  (await (check-asset-clock :color :metadata-change true)))
+
+(t/deftest ^:async an-annotation-undo-does-not-overwrite-an-unattributed-component-clock
+  (await (check-asset-clock :annotation :unattributed true)))
+
+(t/deftest ^:async a-dated-reload-with-installed-predecessors-reads-before-settling
+  (await (check-dated-reload :before)))
+
+(t/deftest ^:async a-predecessor-arriving-during-the-read-cannot-prove-the-received-clock
+  (await (check-dated-reload :after)))
+
+(t/deftest ^:async a-different-installed-predecessor-cannot-prove-the-received-clock
+  (await (check-dated-reload :different)))
+
+(t/deftest ^:async a-later-read-cannot-use-the-received-color-clock
+  (await (check-asset-clock :color :newer true)))
+
+(t/deftest ^:async a-confirmed-typography-clock-keeps-its-own-undo-and-redo
+  (await (check-asset-clock :typography :exact)))
+
+(t/deftest ^:async a-confirmed-color-clock-does-not-cover-a-peer-value
+  (await (check-asset-clock :color :peer)))
+
+(t/deftest ^:async a-confirmed-clock-for-another-color-is-not-proof
+  (await (check-asset-clock :color :other)))
+
+(t/deftest ^:async a-later-read-cannot-use-the-confirmed-color-clock
+  (await (check-asset-clock :color :newer)))
+
+(t/deftest ^:async the-effective-row-replaces-the-optimistic-edit-not-the-buffer
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [page    (uuid/next)
+             id      (uuid/next)
+             answer  (effective-answer page id 5)
+             applied (atom [])]
+         (open-versioned-file store file-id (uuid/next) page id)
+         (ptk/emit! store (checked-rename file-id page id "Original" "Mine") ::dps/force-persist)
+         (await (async/wait-for #(seq @requests) "send the first edit" {:signal requests$}))
+         (ptk/emit! store (checked-rename file-id page id "Mine" "Later"))
+         (->> (ptk/input-stream store)
+              (rx/filter (ptk/type? ::dch/rebase-commits))
+              (rx/take 1)
+              (rx/subs! #(reset! applied (:changes @%))))
+         (rx/push! response answer)
+         (await (async/settle))
+         (t/is (= [:update-file-v2] (mapv first @requests)))
+         (t/is (= (get-in answer [:effective-row :id])
+                  (get-in @store [:persistence :file-order file-id :seen 6])))
+         (t/is (= ["Mine" "Original" "Final" "Later"]
+                  (mapv #(or (get-in % [:set :name]) (some :val (:operations %))) @applied)))
+         (t/is (= "Later" (thp/shape-name store file-id page id)))
+         (t/is (= 1 (count (get-in @store [:persistence :buffer])))))))))
+
+(t/deftest effective-evidence-needs-one-resolved-edit-in-the-same-epoch
+  (let [answer (effective-answer (uuid/next) (uuid/next) 5)
+        row    (:effective-row answer)]
+    (t/is (= row (order/get-effective-row answer)))
+    (t/is (nil? (order/get-effective-row (assoc-in answer [:effective-row :vern] 1))))
+    (t/is (nil? (order/get-effective-row (assoc-in answer [:effective-row :revn] 7))))
+    (t/is (nil? (order/get-effective-row (assoc-in answer [:effective-row :changes] []))))
+    (t/is (nil? (order/get-effective-row (assoc answer :written []))))
+    (t/is (nil? (order/get-effective-row (update answer :written conj {:kind :repair}))))
+    (t/is (nil? (order/get-effective-row (assoc answer :edit-matches-request true))))))
+
+(t/deftest ^:async a-rejected-suffix-is-removed-before-replacing-the-accepted-prefix
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [page     (uuid/next)
+             id       (uuid/next)
+             accepted (checked-rename file-id page id "Original" "Mine")
+             rejected (checked-rename file-id page id "Mine" "Rejected")
+             answer   (thp/partial-rejection 5 (:id @rejected))
+             edit     (peek (:written answer))
+             effect   (assoc (:effective-row (effective-answer page id 5)) :id (:id edit))]
+         (open-versioned-file store file-id (uuid/next) page id)
+         (ptk/emit! store accepted rejected ::dps/force-persist)
+         (await (async/wait-for #(seq @requests) "send both edits" {:signal requests$}))
+         (t/is (= "Rejected" (thp/shape-name store file-id page id)))
+         (rx/push! response (assoc answer :effective-row effect))
+         (await (async/settle))
+         (t/is (= [:update-file-v2] (mapv first @requests)))
+         (t/is (= "Final" (thp/shape-name store file-id page id)))
+         (t/is (= :saved (get-in @store [:persistence :status])))
+         (t/is (= (:id edit) (get-in @store [:persistence :file-order file-id :seen 6]))))))))
+
+(t/deftest ^:async a-total-effect-does-not-also-execute-the-inline-repair
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [page   (uuid/next)
+             id     (uuid/next)
+             answer (dissoc (effective-answer page id 5) :edit-matches-request)
+             repair (assoc (select-keys (:effective-row answer) [:id :revn])
+                           :position :before-edit :changes [(thp/set-attr page id :opacity 0.25)])]
+         (open-versioned-file store file-id (uuid/next) page id)
+         (let [original (thp/shape-attr store file-id page id :opacity)]
+           (ptk/emit! store (checked-rename file-id page id "Original" "Mine") ::dps/force-persist)
+           (await (async/wait-for #(seq @requests) "send the edit" {:signal requests$}))
+           (rx/push! response (assoc answer :repair repair))
+           (await (async/settle))
+           (t/is (= [:update-file-v2] (mapv first @requests)))
+           (t/is (= original (thp/shape-attr store file-id page id :opacity)))
+           (t/is (= "Final" (thp/shape-name store file-id page id)))
+           (t/is (= :saved (get-in @store [:persistence :status])))))))))
+
+(defn- ^:async check-unusable-effect
+  [alter-answer]
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [page (uuid/next)
+             id   (uuid/next)]
+         (open-versioned-file store file-id (uuid/next) page id)
+         (ptk/emit! store (checked-rename file-id page id "Original" "Mine") ::dps/force-persist)
+         (await (async/wait-for #(seq @requests) "send the edit" {:signal requests$}))
+         (rx/push! response (alter-answer (effective-answer page id 5)))
+         (await (async/wait-for #(= 2 (count @requests)) "read the confirmed state" {:signal requests$}))
+         (t/is (= "Mine" (thp/shape-name store file-id page id)))
+         (rx/push! response {:id file-id :vern 0 :revn 6 :data (thp/file-data page id "Read")})
+         (await (async/settle))
+         (t/is (= [:update-file-v2 :get-file] (mapv first @requests)))
+         (t/is (= "Read" (thp/shape-name store file-id page id)))
+         (t/is (= :saved (get-in @store [:persistence :status]))))))))
+
+(t/deftest ^:async inconsistent-effective-evidence-does-not-invalidate-the-acknowledgement
+  (await (check-unusable-effect #(assoc-in % [:effective-row :id] (uuid/next)))))
+
+(t/deftest ^:async an-absent-effect-does-not-retry-the-confirmed-post
+  (await (check-unusable-effect #(dissoc % :effective-row))))
+
+(t/deftest ^:async an-oversized-effect-does-not-retry-the-confirmed-post
+  (await (check-unusable-effect #(assoc-in % [:effective-row :changes 0 :set :name]
+                                           (.repeat "a" (* 16 1024 1024))))))
+
+(defn- ^:async install-after-predecessor
+  [live]
+  (let [timer (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {cf/flags #{:file-catch-up}
+        rx/timer (mock/stub (fn [ms]
+                              (if (= ms @#'dps/unseen-changes-timeout-ms) timer (rx/subject))))}
+       (await
+        (with-persistence
+          (^:async fn [{:keys [file-id store requests requests$ response]}]
+            (let [page    (uuid/next)
+                  id      (uuid/next)
+                  prior   (system-row page id 6)
+                  answer  (-> (effective-answer page id 6)
+                              (dissoc :edit-matches-request)
+                              (assoc :media-relinked true :recovery (thp/recovery :catch-up 5 [prior])))
+                  message (system-message file-id prior)
+                  own     (select-keys (:effective-row answer) [:id :revn])
+                  saved   (atom [])]
+              (open-versioned-file store file-id (uuid/next) page id)
+              (->> (ptk/input-stream store)
+                   (rx/filter (ptk/type? ::dps/commit-persisted))
+                   (rx/subs! #(swap! saved conj (:id @%))))
+              (ptk/emit! store (checked-rename file-id page id "Original" "Mine") ::dps/force-persist)
+              (await (async/wait-for #(seq @requests) "send the edit" {:signal requests$}))
+              (when live (ptk/emit! store (dps/apply-remote-message message nil)))
+              (rx/push! response answer)
+              (await (async/settle))
+              (when-not live
+                (rx/push! timer :tick)
+                (await (async/settle))
+                (t/is (= (:id own) (get-in @requests [1 1 :confirm-id])))
+                (rx/push! response {:vern 0 :head 7 :through 6 :rows [prior] :confirmed-row own})
+                (await (async/settle)))
+              (ptk/emit! store (dps/apply-remote-message message nil))
+              (await (async/settle))
+              (t/is (= (cond-> [:update-file-v2] (not live) (conj :get-file-changes))
+                       (mapv first @requests)))
+              (t/is (= {6 (:id prior) 7 (:id own)} (get-in @store [:persistence :file-order file-id :seen])))
+              (t/is (= "Final" (thp/shape-name store file-id page id)))
+              (t/is (= {:stroke-color "Blue"} (thp/shape-attr store file-id page id :applied-tokens)))
+              (t/is (= 1 (count @saved)))))))))))
+
+(t/deftest ^:async an-effective-relink-follows-the-live-predecessor
+  (await (install-after-predecessor true)))
+
+(t/deftest ^:async an-effective-relink-follows-only-the-missing-predecessor
+  (await (install-after-predecessor false)))
+
+(t/deftest ^:async buffered-fill-keeps-a-peer-stroke-and-sends-only-the-original-assignment
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests requests$ response]}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             group    (uuid/next)
+             row      (system-row page-id shape-id 6)]
+         (open-versioned-file store file-id (uuid/next) page-id shape-id)
+         (ptk/emit! store (dwsh/update-shapes-buffer-start {:undo-group group})
+                    (dwsh/update-shapes [shape-id] #(assoc-in % [:applied-tokens :fill] "Local")
+                                        {:revision-undo-group group})
+                    (dps/apply-remote-message (system-message file-id row) nil)
+                    (dwsh/update-shapes-buffer-stop))
+         (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer])) "fill buffered"))
+         (t/is (= {:stroke-color "Blue" :fill "Local"}
+                  (thp/shape-attr store file-id page-id shape-id :applied-tokens)))
+         (let [local (first (get-in @store [:persistence :buffer]))]
+           (ptk/emit! store ::dps/force-persist)
+           (await (async/wait-for #(some (comp #{:update-file-v2} first) @requests)
+                                  "fill posted" {:signal requests$}))
+           (let [body   (second (first (filter (comp #{:update-file-v2} first) @requests)))
+                 commit (first (:commits body))
+                 op     (get-in commit [:changes 0 :operations 0])]
+             (t/is (not (contains? body :changes-version)))
+             (t/is (= (:id local) (:commit-id commit)))
+             (t/is (= group (:undo-group commit)))
+             (t/is (= :patch-applied-tokens (:type op)))
+             (t/is (= {:fill "Local"} (:set op)))
+             (t/is (not (contains? op :val)))
+             (rx/push! response (thp/save-response 6))
+             (await (async/settle)))))))))
+
+(t/deftest ^:async live-migration-preserves-a-rename-of-the-same-shape
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests]}]
+       (let [load-id   (uuid/next)
+             page-id   (uuid/next)
+             shape-id  (uuid/next)
+             migration "0031-migrate-stroke-width-token-attr"
+             previous  (disj fmg/available-migrations migration)
+             data      (assoc-in (thp/file-data page-id shape-id "Original")
+                                 [:pages-index page-id :objects shape-id :applied-tokens]
+                                 {:stroke-width "Wide" :stroke-width-top "Custom"})
+             before    (with-meta {:id file-id :vern 0 :revn 5
+                                   :migrations previous :data data}
+                         {::dps/fresh-file-read true})
+             after     (-> before
+                           (update :data fmg/migrate-data migration)
+                           (update :migrations conj migration))
+             row       (assoc (system-row page-id shape-id 6) :changes (replay/derive-resolved before after))
+             message   (assoc (system-message file-id row) :load-id load-id)]
+         (ptk/emit! store #(-> %
+                               (assoc :workspace-load-id load-id :current-page-id page-id)
+                               (assoc-in [:files file-id] before)
+                               (dps/file-base-loaded before))
+                    (checked-rename file-id page-id shape-id "Original" "Local")
+                    (dps/apply-remote-message (assoc message :load-id (uuid/next)) nil))
+         (await (async/settle))
+         (t/is (= 5 (get-in @store [:files file-id :revn])))
+         (ptk/emit! store (dps/apply-remote-message message nil))
+         (await (async/settle))
+         (t/is (= 6 (get-in @store [:files file-id :revn])))
+         (t/is (= (vec (:migrations after)) (vec (get-in @store [:files file-id :migrations]))))
+         (t/is (= "Local" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= {:stroke-width-left "Wide" :stroke-width-right "Wide"
+                   :stroke-width-bottom "Wide" :stroke-width-top "Custom"}
+                  (thp/shape-attr store file-id page-id shape-id :applied-tokens)))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async a-late-reconnect-result-matching-the-live-row-keeps-the-pending-fill
+  (await
+   (mock/with-mocks*
+     {cf/flags #{:file-catch-up}}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id requests requests$ response]}]
+          (let [load-id (uuid/next)
+                page    (uuid/next)
+                shape   (uuid/next)
+                group   (uuid/next)
+                row     (system-row page shape 6)
+                change  {:type :mod-obj :id shape :page-id page}
+                action  (pending-action file-id group
+                                        (assoc change :operations [{:type :patch-applied-tokens :set {:fill "Local"}}])
+                                        (assoc change :operations [{:type :patch-applied-tokens :remove [:fill]}]))]
+            (open-versioned-file store file-id load-id page shape)
+            (ptk/emit! store (dwu/append-undo (thp/undo-entry action) false)
+                       action
+                       (dps/request-catch-up file-id load-id {:reconnected true}))
+            (await (async/wait-for #(seq @requests) "start the reconnect GET" {:signal requests$}))
+            (ptk/emit! store (dps/apply-remote-message (system-message file-id row) nil))
+            (await (async/settle))
+            (t/is (= 6 (get-in @store [:files file-id :revn])))
+            (rx/push! response {:head 6 :through 6 :vern 0 :rows [row]})
+            (await (async/settle))
+            (t/is (= [:get-file-changes] (mapv first @requests)))
+            (t/is (= 1 (get-in @store [:persistence :remote-seq])))
+            (t/is (nil? (get-in @store [:persistence :catch-up])))
+            (ptk/emit! store dwu/undo)
+            (await (async/settle))
+            (t/is (= {:stroke-color "Blue"} (thp/shape-attr store file-id page shape :applied-tokens)))
+            (ptk/emit! store dwu/redo)
+            (await (async/settle))
+            (t/is (= {:stroke-color "Blue" :fill "Local"}
+                     (thp/shape-attr store file-id page shape :applied-tokens))))))))))
+
+(t/deftest ^:async a-full-read-matching-an-unproved-pending-title-cannot-authorize-its-inverse
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests requests$ response]}]
+       (let [[page shape load-id] (repeatedly 3 uuid/next)
+             sub    (record-local-history store)
+             rename (fn [name] {:type :mod-page :id page :name name})]
+         (try
+           (open-versioned-file store file-id load-id page shape)
+           (ptk/emit! store (dch/commit-changes {:redo-changes [(thp/rename page shape "Local")]
+                                                 :undo-changes [(thp/rename page shape "Original")]})
+                      (dch/commit-changes {:redo-changes [(rename "Same")] :undo-changes [(rename "Page")]})
+                      (dps/reconcile-invalidated-file {:file-id file-id :revn 6 :vern 0} load-id))
+           (await (async/wait-for #(some (comp #{:get-file} first) @requests)
+                                  "read the peer title" {:signal requests$}))
+           (t/is (= 2 (count (get-in @store [:workspace-undo :items]))))
+           (rx/push! response {:id file-id :vern 0 :revn 6
+                               :data (assoc-in (thp/file-data page shape "Original") [:pages-index page :name] "Same")})
+           (await (async/settle))
+           (t/is (= 2 (count (pcm/pending-commits (:persistence @store) file-id 0))))
+           (ptk/emit! store dwu/undo)
+           (await (async/settle))
+           (t/is (= "Same" (get-in @store [:files file-id :data :pages-index page :name])))
+           (t/is (= "Original" (thp/shape-name store file-id page shape)))
+           (finally
+             (rx/dispose! sub))))))))
+
+(t/deftest ^:async a-fresh-base-keeps-an-independent-pending-assignment-in-history
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests requests$ response]}]
+       (let [page    (uuid/next)
+             id      (uuid/next)
+             load-id (uuid/next)
+             group   (uuid/next)
+             change  {:type :mod-obj :id id :page-id page}
+             action  (pending-action file-id group
+                                     (assoc change :operations [{:type :patch-applied-tokens :set {:fill "Local"}}])
+                                     (assoc change :operations [{:type :patch-applied-tokens :remove [:fill]}]))]
+         (open-versioned-file store file-id load-id page id)
+         (ptk/emit! store (dwu/append-undo (thp/undo-entry action) false)
+                    action
+                    (dps/reconcile-invalidated-file {:file-id file-id :revn 6 :vern 0} load-id))
+         (await (async/wait-for #(seq @requests) "read a fresh base" {:signal requests$}))
+         (rx/push! response {:id file-id :vern 0 :revn 6
+                             :data (thp/file-data page id "Original" :applied-tokens {:stroke-color "Blue"})})
+         (await (async/settle))
+         (t/is (= [:get-file] (mapv first @requests)))
+         (t/is (= {:stroke-color "Blue" :fill "Local"} (thp/shape-attr store file-id page id :applied-tokens)))
+         (ptk/emit! store dwu/undo)
+         (await (async/settle))
+         (t/is (= {:stroke-color "Blue"} (thp/shape-attr store file-id page id :applied-tokens))))))))
+
+(t/deftest ^:async resolved-repair-gap-keeps-a-rename-created-during-the-read
+  (await
+   (mock/with-mocks*
+     {cf/flags #{:file-catch-up}}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id requests requests$ response]}]
+          (let [load-id  (uuid/next)
+                page-id  (uuid/next)
+                shape-id (uuid/next)
+                six      (system-row page-id shape-id 6)
+                seven    (-> (system-row page-id shape-id 7)
+                             (assoc :repaired true)
+                             (assoc-in [:changes 0 :tokens :set :stroke-color] "Green"))
+                deliver  #(dps/apply-remote-message (system-message file-id %) nil)]
+            (open-versioned-file store file-id load-id page-id shape-id)
+            (ptk/emit! store (deliver seven))
+            (await (async/wait-for #(seq @requests) "read the missing rows" {:signal requests$}))
+            (t/is (= [:get-file-changes] (mapv first @requests)))
+            (t/is (not (contains? (second (first @requests)) :changes-version)))
+            (ptk/emit! store (checked-rename file-id page-id shape-id "Original" "Local")
+                       (deliver six))
+            (rx/push! response {:head 7 :through 7 :vern 0 :rows [six seven]})
+            (await (async/settle))
+            (ptk/emit! store (deliver six) (deliver seven))
+            (await (async/settle))
+            (t/is (= 2 (get-in @store [:persistence :remote-seq])))
+            (t/is (= #{[7 (:id seven)]} (get-in @store [:persistence :file-order file-id :announced-repairs])))
+            (t/is (= "Local" (thp/shape-name store file-id page-id shape-id)))
+            (t/is (= {:stroke-color "Green"} (thp/shape-attr store file-id page-id shape-id :applied-tokens)))
+            (t/is (= [:get-file-changes] (mapv first @requests))))))))))
+
+(t/deftest an-uncertain-post-defers-resolved-deltas-until-its-outcome-is-known
+  (let [id      (uuid/next)
+        entry   (uuid/next)
+        page    (uuid/next)
+        shape   (uuid/next)
+        file    (with-meta {:id id :revn 5 :vern 0
+                            :data (thp/file-data page shape "Original")}
+                  {::dps/fresh-file-read true})
+        state   (dps/file-base-loaded
+                 {:current-file-id id :workspace-load-id (uuid/next) :files {id file}
+                  :persistence {:queue [entry]
+                                :index {entry {:id entry :file-id id :file-vern 0
+                                               ::dps/request-id (uuid/next) ::dps/uncertain true}}}}
+                 file)
+        apply'  (fn [state revn]
+                  (let [msg (system-message id (system-row page shape revn))]
+                    (ptk/update (dps/apply-remote-message msg nil) state)))
+        updated (-> state (apply' 6) (apply' 8) (apply' 7))]
+    (t/is (= file (get-in updated [:files id])))
+    (t/is (= 8 (get-in updated [:persistence :rebase-recoveries id :minimum])))
+    (t/is (nil? (get-in updated [:persistence :reconciliations id])))))
+
+(t/deftest ^:async conflicting-stroke-intents-rebase-once-without-combining-the-strokes
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests]}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             change   (fn [side width]
+                        {:type :mod-obj :page-id page-id :id shape-id
+                         :operations [{:type :patch-applied-tokens :set {side (str "Width" width)}}
+                                      {:type :set :attr :strokes :val [{:stroke-width width}]
+                                       :ignore-touched true}]})
+             mine     (change :stroke-width-top 4)
+             peer     (change :stroke-width-left 6)
+             group    (uuid/next)
+             undo     (assoc mine :operations [{:type :set :attr :strokes :val [{:stroke-width 1}]
+                                                :ignore-touched true}
+                                               {:type :patch-applied-tokens :remove [:stroke-width-top]}])
+             action   (pending-action file-id group mine undo)
+             message  (file-message file-id (uuid/next) (revision-row file-id 6 (uuid/next) [peer]))]
+         (open-versioned-file store file-id (uuid/next) page-id shape-id)
+         (ptk/emit! store #(assoc-in % [:files file-id :data :pages-index page-id :objects shape-id :strokes]
+                                     [{:stroke-width 1}])
+                    (dwu/append-undo (thp/undo-entry action) false)
+                    action
+                    (dps/apply-remote-message message nil))
+         (await (async/settle))
+         (t/is (= 6 (get-in @store [:files file-id :revn])))
+         (t/is (= {:stroke-width-top "Width4" :stroke-width-left "Width6"}
+                  (thp/shape-attr store file-id page-id shape-id :applied-tokens)))
+         (t/is (= [{:stroke-width 4}] (thp/shape-attr store file-id page-id shape-id :strokes)))
+         (t/is (empty? (get-in @store [:workspace-undo :items])))
+         (t/is (= -1 (get-in @store [:workspace-undo :index])))
+         (t/is (= [undo] (:undo-changes (first (get-in @store [:persistence :buffer])))))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async a-proven-local-inverse-restores-the-new-predecessor
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests]}]
+       (let [page    (uuid/next)
+             id      (uuid/next)
+             group   (uuid/next)
+             redo    (thp/rename page id "Mine")
+             undo    (thp/rename page id "Original")
+             row     (assoc (system-row page id 6)
+                            :changes [{:type :patch-obj :op :modify :page-id page :id id :set {:name "Peer"}}])
+             action  (pending-action file-id group redo undo)]
+         (open-versioned-file store file-id (uuid/next) page id)
+         (ptk/emit! store (dwu/append-undo (thp/undo-entry action) false)
+                    action
+                    (dps/apply-remote-message (system-message file-id row) nil))
+         (await (async/settle))
+         (t/is (= "Mine" (thp/shape-name store file-id page id)))
+         (t/is (= [undo] (:undo-changes (first (get-in @store [:persistence :buffer])))))
+         (ptk/emit! store dwu/undo)
+         (await (async/settle))
+         (t/is (= "Peer" (thp/shape-name store file-id page id)))
+         (ptk/emit! store dwu/redo)
+         (await (async/settle))
+         (t/is (= "Mine" (thp/shape-name store file-id page id)))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async recovered-library-effects-use-only-the-new-suffix
+  (let [effects (atom [])]
+    (await
+     (mock/with-mocks*
+       {dwl/library-change-effects (mock/stub (fn [id changes toast _]
+                                                (swap! effects conj [id changes toast])
+                                                (fn [state] state)))
+        dwl/notify-sync-file (mock/stub (fn [] (fn [state] state)))}
+       (await
+        (with-persistence
+          (^:async fn [{:keys [store file-id requests requests$ response]}]
+            (let [load-id  (uuid/next)
+                  page-id  (uuid/next)
+                  shape-id (uuid/next)
+                  six      (assoc (system-row page-id shape-id 6) :library-change true)
+                  seven    (assoc (system-row page-id shape-id 7) :library-change true :repaired true
+                                  :changes [{:type :patch-file-data :remove [:tokens-lib]}])]
+              (open-versioned-file store file-id load-id page-id shape-id)
+              (ptk/emit! store (dps/request-catch-up file-id load-id {:reconnected true}))
+              (await (async/wait-for #(seq @requests) "reconnect read" {:signal requests$}))
+              (ptk/emit! store (dwn/handle-file-change (system-message file-id six)))
+              (rx/push! response {:head 7 :through 7 :vern 0 :rows [six seven]})
+              (await (async/settle))
+              (t/is (= [[file-id (:changes six) true] [file-id (:changes seven) false]] @effects))
+              (t/is (= [:get-file-changes] (mapv first @requests)))))))))))
+
+(t/deftest ^:async conflicting-announcement-and-catch-up-reconcile-without-applying-a-prefix
+  (await
+   (mock/with-mocks*
+     {cf/flags #{:file-catch-up}}
+     (await
+      (with-persistence
+        (^:async fn [{:keys [store file-id requests requests$ response]}]
+          (let [page-id  (uuid/next)
+                shape-id (uuid/next)
+                six      (system-row page-id shape-id 6)
+                seven    (system-row page-id shape-id 7)]
+            (open-versioned-file store file-id (uuid/next) page-id shape-id)
+            (ptk/emit! store (dps/apply-remote-message (system-message file-id seven) nil))
+            (await (async/wait-for #(seq @requests) "read missing rows" {:signal requests$}))
+            (rx/push! response {:head 7 :through 7 :vern 0 :rows [six (assoc seven :id (uuid/next))]})
+            (await (async/wait-for #(= 2 (count @requests)) "read a fresh base" {:signal requests$}))
+            (t/is (= 5 (get-in @store [:files file-id :revn])))
+            (t/is (= 5 (get-in @store [:persistence :file-order file-id :through])))
+            (t/is (= [:get-file-changes :get-file] (mapv first @requests))))))))))
 
 (t/deftest ^:async independent-renames-only-index-the-remote-step
   (doseq [[source case] [[:websocket :independent] [:catch-up :independent] [:websocket :same-page]
@@ -2575,6 +4844,69 @@
   [requests]
   (filterv (comp #{:update-file-v2 :get-file :get-file-changes} first) @requests))
 
+(t/deftest a-file-with-library-effects-is-complete-but-a-team-delivery-never-is
+  (let [base     (assoc (order/loaded 0 5) :incremental-base true)
+        complete {:type :file-change :library-change true :revn 6 :revision-ids [(uuid/next)]}
+        legacy   (order/applied base {:type :library-change :revn 6})
+        partial  (order/applied base (assoc complete :type :library-change))
+        later    (order/applied partial {:type :file-change :revn 7 :revision-ids [(uuid/next)]})]
+    (t/is (order/proven-base? (order/applied base complete) 6))
+    (t/is (:filtered legacy))
+    (t/is (not (order/proven-base? legacy 6)))
+    (t/is (not (order/proven-base? later 7)))
+    (t/is (= 5 (:through later)))))
+
+(defn- ^:async check-filtered-library-save
+  [in-flight?]
+  (await
+   (with-persistence
+     (^:async fn [{:keys [store file-id requests requests$ response]}]
+       (let [[library page shape revision] (repeatedly 4 uuid/next)
+             base    (with-meta {:id library :vern 0 :revn 5
+                                 :data (thp/file-data page shape "Original")}
+                       {::dps/fresh-file-read true})
+             message {:type :library-change :file-id library :modified-at (ct/now)
+                      :session-id (uuid/next) :profile-id (uuid/next) :vern 0 :revn 6
+                      :revision-ids [revision]
+                      :changes [{:type :mod-obj :id shape :page-id page
+                                 :operations [{:type :set :attr :opacity :val 0.5}]}]}
+             order   #(get-in @store [:persistence :file-order library])
+             send    (^:async fn []
+                       (ptk/emit! store (checked-rename library page shape "Original" "Mine") ::dps/force-persist)
+                       (await (async/wait-for #(some (comp #{:update-file-v2} first) @requests)
+                                              "send the library save" {:signal requests$})))]
+         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next)))
+         (open-linked-library store file-id base)
+         (when in-flight? (await (send)))
+         (ptk/emit! store (dwn/handle-library-change message) (dwn/handle-library-change message))
+         (await (async/settle))
+         (t/is (= 0.5 (thp/shape-attr store library page shape :opacity)))
+         (t/is (= {:latest 6 :through 5 :filtered true :seen {6 revision}}
+                  (select-keys (order) [:latest :through :filtered :seen])))
+         (t/is (not (:incremental-base (order))))
+         (when-not in-flight? (await (send)))
+         (t/is (= [:update-file-v2] (mapv first (get-save-and-read-requests requests))))
+         (rx/push! response (cond-> (thp/save-response 6)
+                              in-flight? (assoc :recovery (thp/recovery :wait 5 [{:revn 6 :id revision}]))))
+         (await (async/settle))
+         (let [calls (get-save-and-read-requests requests)]
+           (t/is (= [:update-file-v2 :get-file] (mapv first calls)))
+           (t/is (= "no-store" (::rp/cache (meta (second (last calls)))))))
+         (rx/push! response (assoc base :revn 7 :data (assoc-in (thp/file-data page shape "Mine" :opacity 0.5)
+                                                                [:pages-index page :name] "Omitted")))
+         (await (async/settle))
+         (t/is (= "Omitted" (get-in @store [:files library :data :pages-index page :name])))
+         (t/is (= file-id (get-in @store [:files library :library-of])))
+         (t/is (= 7 (:through (order))))
+         (t/is (not (:filtered (order))))
+         (t/is (empty? (get-in @store [:persistence :queue]))))))))
+
+(t/deftest ^:async a-filtered-library-row-cannot-prove-the-next-save-base
+  (await (check-filtered-library-save false)))
+
+(t/deftest ^:async a-filtered-library-row-cannot-prove-an-in-flight-save-predecessor
+  (await (check-filtered-library-save true)))
+
 (defn- ^:async answer-reconciliation
   [store read result]
   (let [applied (async/observe
@@ -2683,14 +5015,15 @@
              (await (scenario (assoc fixture :library-id library-id :page-id page-id :shape-id shape-id
                                      :entry-id (:id @edit) :read (first @reads) :reads reads :save save
                                      :restored restored :linked-file linked-file)))))
-         (fn [cmd params]
+         (fn [cmd _]
            (->> (case cmd
                   :update-file-v2 save
-                  :get-file (if (= "no-store" (::rp/cache (meta params)))
+                  :get-file (if-let [file @linked-file]
+                              (do (reset! linked-file nil)
+                                  (rx/of file))
                               (let [read (rx/subject)]
                                 (swap! reads conj read)
-                                read)
-                              (rx/of @linked-file))
+                                read))
                   :unlink-file-from-library (rx/of nil)
                   :get-file-libraries (rx/of [])
                   :link-file-to-library (rx/of [])
@@ -2882,7 +5215,7 @@
          (await (settle-consumer-save fixture))
          (t/is (nil? (get-in @store path)))
          (t/is (= [[:update-file-v2 library-id] [:get-file library-id "no-store"]
-                   [:get-file library-id] [:get-file library-id "no-store"] [:update-file-v2 file-id]]
+                   [:get-file library-id "no-store"] [:get-file library-id "no-store"] [:update-file-v2 file-id]]
                   (mapv (fn [[cmd params]]
                           (cond-> [cmd (:id params)]
                             (::rp/cache (meta params)) (conj (::rp/cache (meta params)))))
@@ -3077,7 +5410,7 @@
                queue  (select-keys (:persistence @store) [:index :queue :buffer])]
            (await
             (mock/with-mocks*
-              {cpc/process-changes (mock/stub (fn [_ _ _] (throw (js/Error. "Unable to replay the local edit"))))}
+              {cpc/process-file-changes (mock/stub (fn [_ _ _] (throw (js/Error. "Unable to replay the local edit"))))}
               (await (answer-reconciliation store (peek @reads) restored))
               (await (get-library-retry store))))
            (t/is (= before (select-keys @store [:files :workspace-undo])))
@@ -3396,6 +5729,49 @@
    :written [(thp/written-row :repair repair)
              {:id (uuid/next) :revn 2 :kind :edit}]
    :recovery {:mode :none}})
+
+(defn- ^:async check-media-relink
+  [partial]
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store requests requests$ response]}]
+       (let [page-id   (uuid/next)
+             shape-id  (uuid/next)
+             fills     (fn [] [{:fill-image {:id (uuid/next) :width 10 :height 10 :mtype "image/png"}}])
+             source    (fills)
+             final     (fills)
+             data      #(assoc-in (thp/file-data page-id shape-id "Original")
+                                  [:pages-index page-id :objects shape-id :fills] %)
+             edit      (thp/attr-commit file-id page-id shape-id :fills [] source)
+             rejected  (thp/rename-commit file-id page-id shape-id "Original" "Rejected")
+             answer    (if partial
+                         (thp/partial-rejection 0 (:id @rejected))
+                         (dissoc (thp/save-response 0) :edit-matches-request))]
+         (ptk/emit! store (thp/open-file file-id page-id (data source)) edit)
+         (when partial (ptk/emit! store rejected))
+         (ptk/emit! store ::dps/force-persist)
+         (await (async/wait-for #(seq @requests) "send the edit" {:signal requests$}))
+         (rx/push! response (assoc answer :media-relinked true))
+         (await (async/wait-for #(= 2 (count @requests)) "read the final image" {:signal requests$}))
+         (t/is (= [:update-file-v2 :get-file] (mapv first @requests)))
+         (t/is (= "no-store" (::rp/cache (meta (second (peek @requests))))))
+         (rx/push! response {:id file-id :vern 0 :revn 1 :data (data final)})
+         (await (wait-for-move-save store))
+         (t/is (= final (thp/shape-attr store file-id page-id shape-id :fills)))
+         (t/is (not= dps/file-repaired-tag (get-in @store [:notification :tag])))
+         (t/is (= [:update-file-v2 :get-file] (mapv first @requests))))))))
+
+(t/deftest ^:async a-media-relink-without-repair-reads-the-final-image-id
+  (await (check-media-relink false)))
+
+(t/deftest ^:async a-partial-media-relink-without-repair-reads-the-final-image-id
+  (await (check-media-relink true)))
+
+(t/deftest media-relink-needs-a-write-and-cannot-claim-an-exact-edit
+  (let [id     (uuid/next)
+        params {:revn 0 :vern 0 :commits [{:commit-id id :changes [{}]}]}]
+    (t/is (not (order/valid-save-response? params (assoc (thp/rejection id) :media-relinked true))))
+    (t/is (not (order/valid-save-response? params (assoc (thp/save-response 0) :media-relinked true))))))
 
 (t/deftest ^:async a-fallback-save-with-relinked-media-reads-the-final-image-id
   (let [save (rx/subject)

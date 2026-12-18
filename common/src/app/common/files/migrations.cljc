@@ -9,10 +9,12 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.features :as cfeat]
+   [app.common.files.change-patches :as patches]
    [app.common.files.changes :as cpc]
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.defaults :as cfd]
    [app.common.files.helpers :as cfh]
+   [app.common.files.revision-ops :as ops]
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.geom.matrix :as gmt]
@@ -53,9 +55,86 @@
 
 (def version cfd/version)
 
-(defmulti migrate-data
-  "A reduce function that responsible to apply a migration identified by `id`."
+(defmulti emit-migration
+  "Return the ordered changes for a migration, or an empty vector for a no-op."
   (fn [_data id] id))
+
+(defmethod emit-migration :default
+  [_ id]
+  (throw (ex-info "missing migration emitter" {:type :internal :code :missing-migration :id id})))
+
+(defn- apply-emitted
+  [data changes]
+  (:data (ops/apply-operations {:data data} changes)))
+
+(defn migrate-data
+  "Apply the emitted Changes of one migration to file data."
+  [data id]
+  (apply-emitted data (emit-migration data id)))
+
+(defn- emit-container-changes
+  [data emit]
+  (letfn [(container [key [id {:keys [objects]}]]
+            (emit {key id} objects))]
+    (-> (into [] (mapcat (partial container :page-id)) (:pages-index data))
+        (into (mapcat (partial container :component-id)) (:components data)))))
+
+(defn- replace-objects
+  [{:keys [page-id component-id] :as target} put]
+  {:type :revision/patch-container
+   :section (if (contains? target :page-id) :pages-index :components)
+   :id (or page-id component-id)
+   :put put
+   :remove []})
+
+(defn- shape-field-change
+  [target id shape fields]
+  (if (and (some? id) (map? shape) (some? (or (:page-id target) (:component-id target))))
+    (into (assoc target :type :patch-obj :op :modify :id id) fields)
+    ;; Earlier steps can encounter nil placeholders that are not
+    ;; public patch targets and that later steps will remove.
+    (let [shape (cond-> (patches/apply-fields (or shape {}) fields)
+                  (:tokens fields) (patches/apply-tokens (:tokens fields)))]
+      (replace-objects target {id shape}))))
+
+(defn- emit-shape-fields
+  [data get-fields]
+  (emit-container-changes
+   data
+   (fn [target objects]
+     (keep (fn [[id shape]]
+             (when-let [fields (get-fields shape)]
+               (shape-field-change target id shape fields)))
+           objects))))
+
+(defn- emit-shape-transform
+  [data transform]
+  (emit-shape-fields data #(not-empty (patches/diff-fields % (transform %)))))
+
+(defn- emit-page-shape-transform
+  [data transform]
+  (into []
+        (mapcat (fn [[page-id page]]
+                  (keep (fn [[id shape]]
+                          (when-let [fields (not-empty (patches/diff-fields shape (transform page shape)))]
+                            (shape-field-change {:page-id page-id} id shape fields)))
+                        (:objects page))))
+        (:pages-index data)))
+
+(defn- emit-shadow-update
+  [data xform]
+  (emit-shape-fields data
+                     (fn [{:keys [shadow] :as shape}]
+                       (when (contains? shape :shadow)
+                         (let [result (into [] xform shadow)]
+                           (when (or (not (vector? shadow)) (not= result shadow))
+                             {:set {:shadow result}}))))))
+
+(defn get-emitted-changes
+  "Read the ordered content redo of a migration batch, or nil if the
+  runner was not invoked. An empty vector records a batch without content effects."
+  [file]
+  (::emitted-changes (meta file)))
 
 (defn need-migration?
   [file]
@@ -71,29 +150,26 @@
 
 (defn migrate
   [{:keys [id] :as file} libs]
-
-  (let [diff
-        (set/difference available-migrations (:migrations file))
-
-        data (-> (:data file)
-                 (assoc :libs libs))
-
-        data
-        (reduce migrate-data data diff)
-
-        data
-        (-> data
-            (assoc :id id)
-            (dissoc :version)
-            (dissoc :libs)
-            (ctf/check-file-data))]
+  (let [pending (set/difference available-migrations (:migrations file))
+        input   (cond-> (dissoc (:data file) :libs)
+                  (some? libs) (assoc :libs libs))
+        [data emitted]
+        (reduce (fn [[data emitted] migration]
+                  (let [changes (emit-migration data migration)]
+                    [(apply-emitted data changes) (into emitted changes)]))
+                [input []]
+                pending)
+        data (-> data
+                 (assoc :id id)
+                 (dissoc :version :libs)
+                 (ctf/check-file-data))]
 
     (-> file
         (assoc :data data)
         ;; `:migrations` is an ordered set everywhere; keep it that way
         ;; even if a caller hands a plain set.
-        (update :migrations #(into (d/ordered-set) (set/union % diff)))
-        (vary-meta assoc ::migrated (not-empty diff)))))
+        (update :migrations #(into (d/ordered-set) (set/union % pending)))
+        (vary-meta assoc ::migrated (not-empty pending) ::emitted-changes emitted))))
 
 (defn generate-migrations-from-version
   "A function that generates new format migration from the old,
@@ -143,20 +219,14 @@
 
 ;; -- MIGRATIONS --
 
-(defmethod migrate-data "legacy-2"
+(defmethod emit-migration "legacy-2"
   [data _]
-  (letfn [(update-object [object]
-            (d/update-when object :shapes
-                           (fn [shapes]
-                             (if (seq? shapes)
-                               (into [] shapes)
-                               shapes))))
-          (update-page [page]
-            (update page :objects d/update-vals update-object))]
+  (emit-shape-fields (dissoc data :components)
+                     (fn [{:keys [shapes]}]
+                       (when (seq? shapes)
+                         {:set {:shapes (vec shapes)}}))))
 
-    (update data :pages-index d/update-vals update-page)))
-
-(defmethod migrate-data "legacy-3"
+(defmethod emit-migration "legacy-3"
   [data _]
   (letfn [(migrate-path [shape]
             (if-not (contains? shape :content)
@@ -204,29 +274,32 @@
               (and (empty? (:points object)) (not= (:id object) uuid/zero))
               (fix-empty-points)))
 
-          (update-page [page]
-            (update page :objects d/update-vals update-object))]
+          (emit [target objects]
+            (let [put (into {}
+                            (keep (fn [[id before]]
+                                    (let [after (update-object before)]
+                                      (when (or (not= before after)
+                                                (not= (cts/shape? before) (cts/shape? after)))
+                                        [id after]))))
+                            objects)]
+              (when (seq put)
+                [(replace-objects target put)])))]
 
-    (update data :pages-index d/update-vals update-page)))
+    ;; setup-shape can replace a legacy plain map with a Shape.
+    (emit-container-changes (dissoc data :components) emit)))
 
 ;; Put the id of the local file in :component-file in instances of
 ;; local components
-(defmethod migrate-data "legacy-5"
+(defmethod emit-migration "legacy-5"
   [data _]
-  (letfn [(update-object [object]
-            (if (and (some? (:component-id object))
-                     (nil? (:component-file object)))
-              (assoc object :component-file (:id data))
-              object))
-
-          (update-page [page]
-            (update page :objects d/update-vals update-object))]
-
-    (update data :pages-index d/update-vals update-page)))
+  (emit-shape-fields (dissoc data :components)
+                     (fn [{:keys [component-id component-file]}]
+                       (when (and (some? component-id) (nil? component-file))
+                         {:set {:component-file (:id data)}}))))
 
 ;; Fixes issues with selrect/points for shapes with width/height =
 ;; 0 (line-like paths)
-(defmethod migrate-data "legacy-6"
+(defmethod emit-migration "legacy-6"
   [data _]
   (letfn [(fix-line-paths [shape]
             (if (= (:type shape) :path)
@@ -247,30 +320,28 @@
                            :transform transform
                            :transform-inverse transform-inv))
                   shape))
-              shape))
+              shape))]
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals fix-line-paths))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+    (emit-shape-transform data fix-line-paths)))
 
 ;; Remove interactions pointing to deleted frames
-(defmethod migrate-data "legacy-7"
+(defmethod emit-migration "legacy-7"
   [data _]
-  (letfn [(update-object [page object]
-            (d/update-when object :interactions
-                           (fn [interactions]
-                             (filterv #(get-in page [:objects (:destination %)]) interactions))))
-
-          (update-page [page]
-            (update page :objects d/update-vals (partial update-object page)))]
-
-    (update data :pages-index d/update-vals update-page)))
+  (emit-container-changes
+   (dissoc data :components)
+   (fn [target objects]
+     (keep (fn [[id {:keys [interactions] :as shape}]]
+             (when (contains? shape :interactions)
+               (let [clean (filterv #(get objects (:destination %)) interactions)]
+                 (when-not (and (vector? interactions) (= interactions clean))
+                   (if (some? id)
+                     (assoc target :type :patch-obj :op :modify :id id
+                            :set {:interactions clean})
+                     (replace-objects target {id (assoc shape :interactions clean)}))))))
+           objects))))
 
 ;; Remove groups without any shape, both in pages and components
-(defmethod migrate-data "legacy-8"
+(defmethod emit-migration "legacy-8"
   [data _]
   (letfn [(clean-parents [obj deleted?]
             (d/update-when obj :shapes
@@ -306,13 +377,32 @@
                   (recur (inc n) objects)
                   (-> container
                       (assoc :objects objects)
-                      (d/without-nils))))))]
+                      (d/without-nils))))))
 
-    (-> data
-        (update :pages-index d/update-vals clean-container)
-        (d/update-when :components d/update-vals clean-container))))
+          (emit [section [id container]]
+            (let [after      (clean-container container)
+                  objects    (:objects container)
+                  objects'   (:objects after)
+                  attributes (dissoc after :objects)]
+              (if (map? objects)
+                (let [put   (into {}
+                                  (filter (fn [[id shape]]
+                                            (let [old (get objects id)]
+                                              (or (not= old shape)
+                                                  (not= (vector? (:shapes old))
+                                                        (vector? (:shapes shape)))))))
+                                  objects')
+                      drop' (filterv #(not (contains? objects' %)) (keys objects))]
+                  (when (or (seq put) (seq drop') (not= attributes (dissoc container :objects)))
+                    (cond-> {:type :revision/patch-container :section section :id id :put put :remove drop'}
+                      (not= attributes (dissoc container :objects))
+                      (assoc :attributes attributes))))
+                (when (not= container after)
+                  {:type :revision/put-record :section section :id id :value after}))))]
+    (-> (into [] (keep (partial emit :pages-index)) (:pages-index data))
+        (into (keep (partial emit :components)) (:components data)))))
 
-(defmethod migrate-data "legacy-9"
+(defmethod emit-migration "legacy-9"
   [data _]
   (letfn [(find-empty-groups [objects]
             (->> (vals objects)
@@ -324,75 +414,96 @@
                                             (:shapes shape))))))
                  (map :id)))
 
-          (calculate-changes [[page-id page]]
-            (let [objects (:objects page)
-                  eids    (find-empty-groups objects)]
+          (clean-page [page-id page]
+            (let [page-path [:pages-index page-id]]
+              (loop [candidate (assoc-in {} page-path page)]
+                (let [objects (get-in candidate (conj page-path :objects))
+                      ids     (seq (find-empty-groups objects))]
+                  (if ids
+                    (recur (cpc/process-changes
+                            candidate (mapv (fn [id] {:type :del-obj :page-id page-id :id id}) ids)))
+                    objects)))))
 
-              (map (fn [id]
-                     {:type :del-obj
-                      :page-id page-id
-                      :id id})
-                   eids)))]
+          (emit [[id {:keys [objects] :as page}]]
+            (let [after  (clean-page id page)
+                  remove (filterv #(not (contains? after %)) (keys objects))]
+              (when (seq remove)
+                (let [put (into {}
+                                (filter (fn [[id shape]]
+                                          (let [old (get objects id)]
+                                            (or (not= old shape)
+                                                (not= (vector? (:shapes old))
+                                                      (vector? (:shapes shape)))))))
+                                after)]
+                  {:type :revision/patch-container :section :pages-index :id id :put put :remove remove}))))]
+    ;; :del-obj is only used to calculate the page's historical effects.
+    ;; Replay does not run the editor processor or repeat the deletion search.
+    (into [] (keep emit) (:pages-index data))))
 
-    (loop [data data]
-      (let [changes (mapcat calculate-changes (:pages-index data))]
-        (if (seq changes)
-          (recur (cpc/process-changes data changes))
-          data)))))
-
-(defmethod migrate-data "legacy-10"
+(defmethod emit-migration "legacy-10"
   [data _]
-  (letfn [(update-page [page]
-            (d/update-in-when page [:objects uuid/zero] dissoc :points :selrect))]
-    (update data :pages-index d/update-vals update-page)))
+  (emit-container-changes
+   (dissoc data :components)
+   (fn [target objects]
+     (let [before (get objects uuid/zero)
+           after  (dissoc before :points :selrect)]
+       (when-let [fields (not-empty (patches/diff-fields before after))]
+         [(into (assoc target :type :patch-obj :op :modify :id uuid/zero) fields)])))))
 
-(defmethod migrate-data "legacy-11"
+(defmethod emit-migration "legacy-11"
   [data _]
-  (letfn [(update-object [objects shape]
-            (if (cfh/frame-shape? shape)
-              (d/update-when shape :shapes (fn [shapes]
-                                             (filterv (fn [id] (contains? objects id)) shapes)))
-              shape))
+  (into []
+        (keep (fn [[page-id {:keys [objects] :as page}]]
+                (cond
+                  (and (nil? objects) (or (nil? page-id) (nil? page)))
+                  {:type :revision/put-record :section :pages-index :id page-id :value (assoc page :objects {})}
 
-          (update-page [page]
-            (update page :objects (fn [objects]
-                                    (update-vals objects (partial update-object objects)))))]
+                  (nil? objects)
+                  {:type :patch-record :section :pages-index :op :modify :id page-id :objects-state :map}
 
-    (update data :pages-index d/update-vals update-page)))
+                  :else
+                  (let [put (into {}
+                                  (keep (fn [[id {:keys [shapes] :as shape}]]
+                                          (when (and (cfh/frame-shape? shape) (contains? shape :shapes))
+                                            (let [clean (filterv #(contains? objects %) shapes)]
+                                              (when-not (and (vector? shapes) (= shapes clean))
+                                                [id (assoc shape :shapes clean)])))))
+                                  objects)]
+                    ;; A surviving child can still name another parent.
+                    (when (seq put)
+                      (replace-objects {:page-id page-id} put))))))
+        (:pages-index data)))
 
-(defmethod migrate-data "legacy-12"
+(defmethod emit-migration "legacy-12"
   [data _]
   (letfn [(update-grid [grid]
             (cond-> grid
               (= :auto (:size grid))
-              (assoc :size nil)))
-
-          (update-page [page]
-            (d/update-in-when page [:options :saved-grids] d/update-vals update-grid))]
-
-    (update data :pages-index d/update-vals update-page)))
+              (assoc :size nil)))]
+    (into []
+          (keep (fn [[id page]]
+                  (let [before (:options page)
+                        after  (d/update-when before :saved-grids d/update-vals update-grid)]
+                    (when (not= before after)
+                      (if (nil? id)
+                        {:type :revision/put-record :section :pages-index :id nil
+                         :value (assoc page :options after)}
+                        {:type :patch-record :section :pages-index :op :modify :id id
+                         :set {:options after}})))))
+          (:pages-index data))))
 
 ;; Add rx and ry to images
-(defmethod migrate-data "legacy-13"
+(defmethod emit-migration "legacy-13"
   [data _]
-  (letfn [(fix-radius [shape]
-            (if-not (or (contains? shape :rx) (contains? shape :r1))
-              (-> shape
-                  (assoc :rx 0)
-                  (assoc :ry 0))
-              shape))
+  (emit-shape-fields
+   (dissoc data :components)
+   (fn [shape]
+     (when (and (cfh/image-shape? shape)
+                (not (contains? shape :rx))
+                (not (contains? shape :r1)))
+       {:set {:rx 0 :ry 0}}))))
 
-          (update-object [object]
-            (cond-> object
-              (cfh/image-shape? object)
-              (fix-radius)))
-
-          (update-page [page]
-            (update page :objects d/update-vals update-object))]
-
-    (update data :pages-index d/update-vals update-page)))
-
-(defmethod migrate-data "legacy-14"
+(defmethod emit-migration "legacy-14"
   [data _]
   (letfn [(process-shape [shape]
             (let [fill-color   (str/upper (:fill-color shape))
@@ -417,12 +528,28 @@
                            (rest shapes))))
                 (-> container
                     (assoc :objects objects)
-                    (d/without-nils)))))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+                    (d/without-nils)))))
 
-(defmethod migrate-data "legacy-16"
+          (emit [section [id container]]
+            (let [after      (update-container container)
+                  objects    (:objects container)
+                  attributes (dissoc after :objects)
+                  target     (if (= :pages-index section) {:page-id id} {:component-id id})]
+              (if (map? objects)
+                (cond-> (into []
+                              (keep (fn [[shape-id shape]]
+                                      (let [old (get objects shape-id)]
+                                        (when-let [fields (not-empty (patches/diff-fields old shape))]
+                                          (shape-field-change target shape-id old fields)))))
+                              (:objects after))
+                  (not= attributes (dissoc container :objects))
+                  (conj (assoc (replace-objects target {}) :attributes attributes)))
+                (when (not= container after)
+                  [{:type :revision/put-record :section section :id id :value after}]))))]
+    (-> (into [] (mapcat (partial emit :pages-index)) (:pages-index data))
+        (into (mapcat (partial emit :components)) (:components data)))))
+
+(defmethod emit-migration "legacy-16"
   [data _]
   (letfn [(assign-fills [shape]
             (let [attrs {:fill-color (:fill-color shape)
@@ -459,16 +586,11 @@
 
               (and (not (cfh/text-shape? object))
                    (not (contains? object :fills)))
-              (assign-fills)))
+              (assign-fills)))]
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
+    (emit-shape-transform data update-object)))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-17"
+(defmethod emit-migration "legacy-17"
   [data _]
   (letfn [(affected-object? [object]
             (and (cfh/image-shape? object)
@@ -483,84 +605,56 @@
                    (and (= color-old color-new)
                         (or (= "#B1B2B5" color-old)
                             (= "#7B7D85" color-old))
-                        (= 1 opacity-old opacity-new)))))
+                        (= 1 opacity-old opacity-new)))))]
 
-          (update-object [object]
-            (cond-> object
-              (affected-object? object)
-              (assoc :fills [])))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+    (emit-shape-fields data (fn [object]
+                              (when (affected-object? object)
+                                {:set {:fills []}})))))
 
 ;; Remove position-data to solve a bug with the text positioning
-(defmethod migrate-data "legacy-18"
+(defmethod emit-migration "legacy-18"
   [data _]
-  (letfn [(update-object [object]
-            (cond-> object
-              (cfh/text-shape? object)
-              (dissoc :position-data)))
+  (emit-shape-fields data (fn [object]
+                            (when (and (cfh/text-shape? object) (contains? object :position-data))
+                              {:remove [:position-data]}))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-19"
+(defmethod emit-migration "legacy-19"
   [data _]
-  (letfn [(update-object [object]
-            (cond-> object
-              (and (cfh/text-shape? object)
-                   (d/not-empty? (:position-data object))
-                   (not (gsht/overlaps-position-data? object (:position-data object))))
-              (dissoc :position-data)))
+  (emit-shape-fields
+   data
+   (fn [{:keys [position-data] :as object}]
+     (when (and (cfh/text-shape? object)
+                (seq position-data)
+                (not (gsht/overlaps-position-data? object position-data)))
+       {:remove [:position-data]}))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-25"
+(defmethod emit-migration "legacy-25"
   [data _]
   (some-> cfeat/*new* (swap! conj "fdata/shape-data-type"))
-  (letfn [(update-object [object]
-            (if (cfh/root? object)
-              object
-              (-> object
-                  (update :selrect grc/make-rect)
-                  (cts/create-shape))))
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+  (emit-container-changes
+   data
+   (fn [target objects]
+     (let [put (into {}
+                     (keep (fn [[id object]]
+                             (when-not (cfh/root? object)
+                               (let [shape (-> object (update :selrect grc/make-rect) (cts/create-shape))]
+                                 (when-not (and (cts/shape? object) (= object shape))
+                                   [id shape])))))
+                     objects)]
+       (when (seq put)
+         [(replace-objects target put)])))))
 
-(defmethod migrate-data "legacy-26"
+(defmethod emit-migration "legacy-26"
   [data _]
-  (letfn [(update-object [object]
-            (cond-> object
-              (nil? (:transform object))
-              (assoc :transform (gmt/matrix))
+  (emit-shape-fields
+   data
+   (fn [{:keys [transform transform-inverse]}]
+     (let [attrs (cond-> {}
+                   (nil? transform) (assoc :transform (gmt/matrix))
+                   (nil? transform-inverse) (assoc :transform-inverse (gmt/matrix)))]
+       (when (seq attrs) {:set attrs})))))
 
-              (nil? (:transform-inverse object))
-              (assoc :transform-inverse (gmt/matrix))))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-27"
+(defmethod emit-migration "legacy-27"
   [data _]
   (letfn [(update-object [object]
             (cond-> object
@@ -582,16 +676,10 @@
 
               (contains? object :saved-component-root?)
               (-> (assoc :saved-component-root (:saved-component-root? object))
-                  (dissoc :saved-component-root?))))
+                  (dissoc :saved-component-root?))))]
+    (emit-shape-transform data update-object)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-28"
+(defmethod emit-migration "legacy-28"
   [data _]
   (letfn [(update-object [objects object]
             (let [frame-id (:frame-id object)
@@ -608,16 +696,19 @@
                        :id (:id object)
                        :current (dm/get-in objects [frame-id :name])
                        :calculated (get-in objects [calculated-frame-id :name])))
-              (assoc object :frame-id calculated-frame-id)))
+              (assoc object :frame-id calculated-frame-id)))]
+    (emit-container-changes
+     data
+     (fn [target objects]
+       (keep (fn [[id before]]
+               (let [after (update-object objects before)]
+                 (when (not= before after)
+                   (if (and (some? id) (map? before) (some? (or (:page-id target) (:component-id target))))
+                     (assoc target :type :patch-obj :op :modify :id id :set {:frame-id (:frame-id after)})
+                     (replace-objects target {id after})))))
+             objects)))))
 
-          (update-container [container]
-            (d/update-when container :objects #(update-vals % (partial update-object %))))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-29"
+(defmethod emit-migration "legacy-29"
   [data _]
   (letfn [(valid-ref? [ref]
             (or (uuid? ref)
@@ -643,49 +734,31 @@
             (let [invalid-node? (complement valid-node?)]
               (cond-> object
                 (cfh/text-shape? object)
-                (update :content #(types.text/transform-nodes invalid-node? fix-node %)))))
+                (update :content #(types.text/transform-nodes invalid-node? fix-node %)))))]
+    (emit-shape-transform data update-object)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-31"
+(defmethod emit-migration "legacy-31"
   [data _]
-  (letfn [(update-object [object]
-            (cond-> object
-              (contains? object :use-for-thumbnail?)
-              (-> (assoc :use-for-thumbnail (:use-for-thumbnail? object))
-                  (dissoc :use-for-thumbnail?))))
+  (emit-shape-fields data #(when (contains? % :use-for-thumbnail?)
+                             {:set {:use-for-thumbnail (:use-for-thumbnail? %)}
+                              :remove [:use-for-thumbnail?]})))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-32"
+(defmethod emit-migration "legacy-32"
   [data _]
   (some-> cfeat/*new* (swap! conj "fdata/shape-data-type"))
-  (letfn [(update-object [object]
-            (as-> object object
-              (if (contains? object :svg-attrs)
-                (update object :svg-attrs csvg/attrs->props)
-                object)
-              (if (contains? object :svg-viewbox)
-                (update object :svg-viewbox grc/make-rect)
-                object)))
+  (emit-shape-fields
+   data
+   (fn [{:keys [svg-attrs svg-viewbox] :as shape}]
+     (let [attrs (when (contains? shape :svg-attrs) (csvg/attrs->props svg-attrs))
+           fields (cond-> {}
+                    (not= attrs svg-attrs)
+                    (assoc :svg-attrs attrs)
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
+                    (and (contains? shape :svg-viewbox) (not (grc/rect? svg-viewbox)))
+                    (assoc :svg-viewbox (grc/make-rect svg-viewbox)))]
+       (when (seq fields) {:set fields})))))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-33"
+(defmethod emit-migration "legacy-33"
   [data _]
   (letfn [(update-object [object]
             ;; Ensure all root objects are well formed shapes.
@@ -698,31 +771,33 @@
                   (dissoc :selrect)
                   (dissoc :points)
                   (cts/setup-shape))
-              object))
+              object))]
+    (emit-container-changes
+     (dissoc data :components)
+     (fn [target objects]
+       (let [put (into {}
+                       (keep (fn [[id before]]
+                               (let [after (update-object before)]
+                                 (when (or (not= before after)
+                                           (not= (cts/shape? before) (cts/shape? after)))
+                                   [id after]))))
+                       objects)]
+         (when (seq put) [(replace-objects target put)]))))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-    (-> data
-        (update :pages-index d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-34"
+(defmethod emit-migration "legacy-34"
   [data _]
-  (letfn [(update-object [object]
-            (if (or (cfh/path-shape? object)
-                    (cfh/bool-shape? object))
-              (dissoc object :x :y :width :height)
-              object))
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+  (emit-shape-transform data
+                        #(if (or (cfh/path-shape? %) (cfh/bool-shape? %))
+                           (dissoc % :x :y :width :height)
+                           %)))
 
-(defmethod migrate-data "legacy-37"
+(defmethod emit-migration "legacy-37"
   [data _]
-  (d/without-nils data))
+  (if (some nil? (vals data))
+    [{:type :revision/remove-nil-data-entries}]
+    []))
 
-(defmethod migrate-data "legacy-38"
+(defmethod emit-migration "legacy-38"
   [data _]
   (letfn [(fix-gradient [{:keys [type] :as gradient}]
             (if (string? type)
@@ -741,62 +816,49 @@
                 (-> shape
                     (update :content (partial types.text/transform-nodes identity update-fill))
                     (d/update-when :position-data #(mapv update-object %)))
-                shape)))
+                shape)))]
+    (emit-shape-fields
+     data
+     (fn [before]
+       (let [after  (update-shape before)
+             fields (cond-> (patches/diff-fields before after)
+                      (and (vector? (:fills after)) (not (vector? (:fills before))))
+                      (assoc-in [:set :fills] (:fills after))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
+                      (and (vector? (:position-data after)) (not (vector? (:position-data before))))
+                      (assoc-in [:set :position-data] (:position-data after)))]
+         (not-empty fields))))))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-39"
+(defmethod emit-migration "legacy-39"
   [data _]
-  (letfn [(update-shape [shape]
-            (cond
-              (and (cfh/bool-shape? shape)
-                   (not (contains? shape :bool-content)))
-              (assoc shape :bool-content [])
+  (emit-shape-fields
+   data
+   (fn [shape]
+     (cond
+       (and (cfh/bool-shape? shape)
+            (not (contains? shape :bool-content)))
+       {:set {:bool-content []}}
 
-              (and (cfh/path-shape? shape)
-                   (not (contains? shape :content)))
-              (assoc shape :content [])
+       (and (cfh/path-shape? shape)
+            (not (contains? shape :content)))
+       {:set {:content []}}
 
-              :else
-              shape))
+       :else nil))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-40"
+(defmethod emit-migration "legacy-40"
   [data _]
-  (letfn [(update-shape [{:keys [content shapes] :as shape}]
-            ;; Fix frame shape that in reallity is a path shape
-            (if (and (cfh/frame-shape? shape)
-                     (contains? shape :selrect)
-                     (seq content)
-                     (not (seq shapes))
-                     (contains? (first content) :command))
-              (-> shape
-                  (assoc :type :path)
-                  (assoc :x nil)
-                  (assoc :y nil)
-                  (assoc :width nil)
-                  (assoc :height nil))
-              shape))
+  (emit-shape-fields
+   data
+   (fn [{:keys [content shapes] :as shape}]
+     ;; Some paths were stored as frames.
+     (when (and (cfh/frame-shape? shape)
+                (contains? shape :selrect)
+                (seq content)
+                (not (seq shapes))
+                (contains? (first content) :command))
+       {:set {:type :path :x nil :y nil :width nil :height nil}}))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-41"
+(defmethod emit-migration "legacy-41"
   [data _]
   (letfn [(update-shape [shape]
             (cond
@@ -820,36 +882,23 @@
                     (assoc :height (:height selrect))))
 
               :else
-              shape))
+              shape))]
+    (emit-shape-transform data update-shape)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-42"
+(defmethod emit-migration "legacy-42"
   [data _]
-  (letfn [(update-object [object]
-            (if (and (or (cfh/frame-shape? object)
-                         (cfh/group-shape? object)
-                         (cfh/bool-shape? object))
-                     (not (:shapes object)))
-              (assoc object :shapes [])
-              object))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+  (emit-shape-fields data
+                     (fn [shape]
+                       (when (and (or (cfh/frame-shape? shape)
+                                      (cfh/group-shape? shape)
+                                      (cfh/bool-shape? shape))
+                                  (not (:shapes shape)))
+                         {:set {:shapes []}}))))
 
 (def ^:private valid-fill?
   (sm/lazy-validator types.fills/schema:fill))
 
-(defmethod migrate-data "legacy-43"
+(defmethod emit-migration "legacy-43"
   [data _]
   (letfn [(number->string [v]
             (if (number? v)
@@ -863,39 +912,30 @@
                 (d/update-when :font-weight number->string)
                 (d/without-nils)))
 
-          (update-object [object]
-            (if (cfh/text-shape? object)
-              (update object :content #(types.text/transform-nodes types.text/is-content-node? update-text-node %))
-              object))
+          (get-fields [{:keys [content] :as object}]
+            (when (cfh/text-shape? object)
+              ;; Lists and vectors can compare equal, but fills must be vectors.
+              (let [materialized (volatile! false)
+                    update-node  (fn [{:keys [fills] :as node}]
+                                   (when (and (contains? node :fills) (not (vector? fills)))
+                                     (vreset! materialized true))
+                                   (update-text-node node))
+                    result       (types.text/transform-nodes types.text/is-content-node? update-node content)]
+                (when (or @materialized (not= content result) (not (contains? object :content)))
+                  {:set {:content result}}))))]
+    (emit-shape-fields data get-fields)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-44"
+(defmethod emit-migration "legacy-44"
   [data _]
   (letfn [(fix-shadow [shadow]
             (let [color (if (string? (:color shadow))
                           {:color (:color shadow)
                            :opacity 1}
                           (d/without-nils (:color shadow)))]
-              (assoc shadow :color color)))
+              (assoc shadow :color color)))]
+    (emit-shadow-update data (comp (map fix-shadow) (filter ctss/valid-shadow?)))))
 
-          (update-object [object]
-            (let [xform (comp (map fix-shadow)
-                              (filter ctss/valid-shadow?))]
-              (d/update-when object :shadow #(into [] xform %))))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-45"
+(defmethod emit-migration "legacy-45"
   [data _]
   (letfn [(fix-shape [shape]
             (let [frame-id  (or (:frame-id shape)
@@ -903,25 +943,23 @@
                   parent-id (or (:parent-id shape)
                                 frame-id)]
               (assoc shape :frame-id frame-id
-                     :parent-id parent-id)))
+                     :parent-id parent-id)))]
+    (emit-container-changes
+     (dissoc data :components)
+     (fn [target objects]
+       (let [put (into {}
+                       (keep (fn [[id before]]
+                               (let [after (fix-shape before)]
+                                 (when (not= before after) [id after]))))
+                       objects)]
+         ;; The default parent need not list this shape until a later step.
+         (when (seq put) [(replace-objects target put)]))))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals fix-shape))]
-    (-> data
-        (update :pages-index d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-46"
+(defmethod emit-migration "legacy-46"
   [data _]
-  (letfn [(update-object [object]
-            (dissoc object :thumbnail))
+  (emit-shape-fields data #(when (contains? % :thumbnail) {:remove [:thumbnail]})))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-47"
+(defmethod emit-migration "legacy-47"
   [data _]
   (letfn [(fix-shape [page shape]
             (let [file {:id (:id data) :data data}
@@ -937,53 +975,40 @@
                        (= shape-swap-slot ref-swap-slot)
                        (ctk/main-instance? ref-parent))
                 (ctk/remove-swap-slot shape)
-                shape)))
+                shape)))]
+    (emit-page-shape-transform data fix-shape)))
 
-          (update-page [page]
-            (d/update-when page :objects d/update-vals (partial fix-shape page)))]
-    (-> data
-        (update :pages-index d/update-vals update-page))))
-
-(defmethod migrate-data "legacy-48"
+(defmethod emit-migration "legacy-48"
   [data _]
   (letfn [(fix-shape [shape]
             (let [swap-slot (ctk/get-swap-slot shape)]
               (if (and (some? swap-slot)
                        (not (ctk/subcopy-head? shape)))
                 (ctk/remove-swap-slot shape)
-                shape)))
-
-          (update-page [page]
-            (d/update-when page :objects d/update-vals fix-shape))]
-    (-> data
-        (update :pages-index d/update-vals update-page))))
+                shape)))]
+    (emit-shape-transform (dissoc data :components) fix-shape)))
 
 ;; Remove hide-in-viewer for shapes that are origin or destination of an interaction
-(defmethod migrate-data "legacy-49"
+(defmethod emit-migration "legacy-49"
   [data _]
-  (letfn [(update-object [destinations object]
-            (cond-> object
-              (or (:interactions object)
-                  (contains? destinations (:id object)))
-              (dissoc object :hide-in-viewer)))
-
-          (update-page [page]
-            (let [destinations (->> page
-                                    :objects
-                                    (vals)
-                                    (mapcat :interactions)
-                                    (map :destination)
-                                    (set))]
-              (update page :objects d/update-vals (partial update-object destinations))))]
-
-    (update data :pages-index d/update-vals update-page)))
+  (emit-container-changes
+   (dissoc data :components)
+   (fn [target objects]
+     (let [destinations (into #{} (comp (mapcat :interactions) (map :destination)) (vals objects))]
+       (keep (fn [[id shape]]
+               (when (and (contains? shape :hide-in-viewer)
+                          (or (:interactions shape) (contains? destinations (:id shape))))
+                 (if (and (some? id) (some? (:page-id target)))
+                   (assoc target :type :patch-obj :op :modify :id id :remove [:hide-in-viewer])
+                   (replace-objects target {id (dissoc shape :hide-in-viewer)}))))
+             objects)))))
 
 ;; This migration mainly fixes paths with curve-to segments
 ;; without :c1x :c1y :c2x :c2y properties. Additionally, we found a
 ;; case where the params instead to be plain hash-map, is a points
 ;; instance. This migration normalizes all params to plain map.
 
-(defmethod migrate-data "legacy-50"
+(defmethod emit-migration "legacy-50"
   [data _]
   (let [update-segment
         (fn [{:keys [command params] :as segment}]
@@ -1011,64 +1036,47 @@
 
             (assoc segment :params params)))
 
-        update-shape
-        (fn [shape]
-          (if (cfh/path-shape? shape)
-            (d/update-when shape :content (fn [content] (mapv update-segment content)))
-            shape))
+        get-fields
+        (fn [{:keys [content] :as shape}]
+          (when (and (cfh/path-shape? shape) (contains? shape :content))
+            (let [result (mapv update-segment content)]
+              (when (or (not (vector? content))
+                        (not= content result)
+                        (some #(gpt/point? (:params %)) content))
+                {:set {:content result}}))))]
+    (emit-shape-fields data get-fields)))
 
-        update-container
-        (fn [page]
-          (d/update-when page :objects d/update-vals update-shape))]
+(defmethod emit-migration "legacy-51"
+  [{:keys [colors] :as data} _]
+  (if (and (contains? data :colors) (nil? colors))
+    [{:type :patch-file-data :sections {:colors :map}}]
+    (into []
+          (keep (fn [[id color]]
+                  (when-not (types.color/valid-library-color? color)
+                    {:type :patch-record :section :colors :op :delete :id id})))
+          colors)))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-51"
+(defmethod emit-migration "legacy-52"
   [data _]
-  (let [update-colors
-        (fn [colors]
-          (into {} (filter #(-> % val types.color/valid-library-color?) colors)))]
-    (d/update-when data :colors update-colors)))
+  (emit-shape-fields (dissoc data :components)
+                     #(when (= :no-wrap (:layout-wrap-type %))
+                        {:set {:layout-wrap-type :nowrap}})))
 
-(defmethod migrate-data "legacy-52"
+(defmethod emit-migration "legacy-53"
   [data _]
-  (letfn [(update-shape [shape]
-            (if (= :no-wrap (:layout-wrap-type shape))
-              (assoc shape :layout-wrap-type :nowrap)
-              shape))
-
-          (update-page [page]
-            (d/update-when page :objects d/update-vals update-shape))]
-
-    (update data :pages-index d/update-vals update-page)))
-
-(defmethod migrate-data "legacy-53"
-  [data _]
-  (migrate-data data "legacy-26"))
+  (emit-migration data "legacy-26"))
 
 ;; Fixes shapes with invalid colors in shadow: it first tries a non
 ;; destructive fix, and if it is not possible, then, shadow is removed
-(defmethod migrate-data "legacy-54"
+(defmethod emit-migration "legacy-54"
   [data _]
   (letfn [(fix-shadow [shadow]
-            (update shadow :color d/without-nils))
+            (update shadow :color d/without-nils))]
+    (emit-shadow-update data (comp (map fix-shadow) (filter ctss/valid-shadow?)))))
 
-          (update-shape [shape]
-            (let [xform (comp (map fix-shadow)
-                              (filter ctss/valid-shadow?))]
-              (d/update-when shape :shadow #(into [] xform %))))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
 
 ;; This migration moves page options to the page level
-(defmethod migrate-data "legacy-55"
+(defmethod emit-migration "legacy-55"
   [data _]
   (let [update-page
         (fn [{:keys [options] :as page}]
@@ -1094,37 +1102,48 @@
                  (not (contains? page :comment-thread-positions)))
             (assoc :comment-thread-positions (:comment-threads-position options))))]
 
-    (update data :pages-index d/update-vals update-page)))
+    (into []
+          (keep (fn [[id page]]
+                  (let [after  (update-page page)
+                        fields (patches/diff-fields page after)]
+                    (when (seq fields)
+                      (if (some? id)
+                        (into {:type :patch-record :section :pages-index :op :modify :id id} fields)
+                        {:type :revision/put-record :section :pages-index :id id :value after})))))
+          (:pages-index data))))
 
-(defmethod migrate-data "legacy-56"
+(defmethod emit-migration "legacy-56"
   [data _]
-  (letfn [(fix-fills [object]
-            (d/update-when object :fills (partial filterv valid-fill?)))
+  (emit-shape-fields
+   data
+   (fn [{:keys [fills content] :as object}]
+     (let [text?        (cfh/text-shape? object)
+           fixed-fills  (when (contains? object :fills) (filterv valid-fill? fills))
+           ;; Keep a content patch when the only change is list to vector.
+           materialized (volatile! false)
+           fix-node     (fn [{:keys [fills] :as node}]
+                          (if (contains? node :fills)
+                            (do
+                              (when-not (vector? fills) (vreset! materialized true))
+                              (assoc node :fills (filterv valid-fill? fills)))
+                            node))
+           fixed-text   (when text?
+                          (types.text/transform-nodes types.text/is-content-node? fix-node content))
+           fields       (cond-> {}
+                          (and (contains? object :fills)
+                               (or (not (vector? fills)) (not= fills fixed-fills)))
+                          (assoc-in [:set :fills] fixed-fills)
 
-          (update-object [object]
-            (-> object
-                (fix-fills)
+                          (and (contains? object :shape-ref) (nil? (:shape-ref object)))
+                          (assoc :remove [:shape-ref])
 
-                ;; If shape contains shape-ref but has a nil value, we
-                ;; should remove it from shape object
-                (cond-> (and (contains? object :shape-ref)
-                             (nil? (get object :shape-ref)))
-                  (dissoc :shape-ref))
-
-                ;; The text shape also can has fills on the text
-                ;; fragments so we need to fix fills there
-                (cond-> (cfh/text-shape? object)
-                  (update :content (partial types.text/transform-nodes types.text/is-content-node? fix-fills)))))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+                          (and text?
+                               (or @materialized (not= fixed-text content) (not (contains? object :content))))
+                          (assoc-in [:set :content] fixed-text))]
+       (not-empty fields)))))
 
 
-(defmethod migrate-data "legacy-57"
+(defmethod emit-migration "legacy-57"
   [data _]
   (letfn [(fix-thread-positions [positions]
             (reduce-kv (fn [result id {:keys [position] :as data}]
@@ -1142,36 +1161,37 @@
                        positions
                        positions))
 
-          (update-page [page]
-            (d/update-when page :comment-thread-positions fix-thread-positions))]
+          (emit [[id {:keys [comment-thread-positions]}]]
+            (cond
+              (nil? id)
+              {:type :revision/remove-record :section :pages-index :id nil}
 
-    (-> data
-        (update :pages (fn [pages] (into [] (remove nil?) pages)))
-        (update :pages-index dissoc nil)
-        (update :pages-index d/update-vals update-page))))
+              (some #(not (gpt/point? (:position %))) (vals comment-thread-positions))
+              {:type :patch-record :section :pages-index :op :modify :id id
+               :set {:comment-thread-positions (fix-thread-positions comment-thread-positions)}}))]
+    (let [before (:pages data)
+          after  (into [] (remove nil?) before)
+          items  (cond-> []
+                   (or (not (vector? before)) (not= before after))
+                   (conj {:type :patch-file-data :set {:pages after}}))]
+      (into items (keep emit) (:pages-index data)))))
 
-(defmethod migrate-data "legacy-59"
+(defmethod emit-migration "legacy-59"
   [data _]
-  (letfn [(fix-touched [elem]
-            (cond-> elem (string? elem) keyword))
+  (emit-shape-fields data
+                     (fn [{:keys [touched] :as shape}]
+                       (when (contains? shape :touched)
+                         (let [groups (into #{} (map #(if (string? %) (keyword %) %)) touched)]
+                           (when (not= touched groups)
+                             {:set {:touched groups}}))))))
 
-          (update-shape [shape]
-            (d/update-when shape :touched #(into #{} (map fix-touched) %)))
-
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-62"
+(defmethod emit-migration "legacy-62"
   [data _]
   (let [xform-cycles-ids
         (comp (filter #(= (:id %) (:shape-ref %)))
               (map :id))
 
-        remove-cycles
+        get-replacements
         (fn [objects]
           (let [cycles-ids (into #{} xform-cycles-ids (vals objects))
                 to-detach  (->> cycles-ids
@@ -1183,86 +1203,81 @@
                                 (map :id)
                                 set)]
 
-            (reduce-kv (fn [objects id shape]
-                         (if (contains? to-detach id)
-                           (assoc objects id (ctk/detach-shape shape))
-                           objects))
-                       objects
-                       objects)))
+            (into {}
+                  (keep (fn [[id shape]]
+                          (when (contains? to-detach id)
+                            (let [after (ctk/detach-shape shape)]
+                              (when (not= shape after) [id after])))))
+                  objects)))]
+    ;; Only stored component trees are affected.
+    (emit-container-changes
+     (dissoc data :pages-index)
+     (fn [target objects]
+       (let [put (get-replacements objects)]
+         (when (seq put) [(replace-objects target put)]))))))
 
-        update-component
-        (fn [component]
-          ;; we only have encounter this on deleted components,
-          ;; so the relevant objects are inside the component
-          (d/update-when component :objects remove-cycles))]
-
-    (d/update-when data :components d/update-vals update-component)))
-
-(defmethod migrate-data "legacy-65"
+(defmethod emit-migration "legacy-65"
   [data _]
-  (let [update-object
-        (fn [object]
-          (d/update-when object :plugin-data d/without-nils))
+  (letfn [(get-fields [{:keys [plugin-data]}]
+            (let [clean (d/without-nils plugin-data)]
+              (when (not= plugin-data clean)
+                {:set {:plugin-data clean}})))
 
-        update-page
-        (fn [page]
-          (-> (update-object page)
-              (update :objects d/update-vals update-object)))]
+          (emit-records [items section]
+            (into items
+                  (keep (fn [[id object]]
+                          (when-let [fields (get-fields object)]
+                            (if (some? id)
+                              (into {:type :patch-record :section section :op :modify :id id} fields)
+                              {:type :revision/put-record :section section :id id
+                               :value (patches/apply-fields object fields)}))))
+                  (get data section)))]
+    (-> (if-let [fields (get-fields data)]
+          [(assoc fields :type :patch-file-data)]
+          [])
+        (emit-records :pages-index)
+        (into (emit-shape-fields (dissoc data :components) get-fields))
+        (emit-records :colors)
+        (emit-records :typographies)
+        (emit-records :components))))
 
-    (-> data
-        (update-object)
-        (update :pages-index d/update-vals update-page)
-        (d/update-when :colors d/update-vals update-object)
-        (d/update-when :typographies d/update-vals update-object)
-        (d/update-when :components d/update-vals update-object))))
-
-(defmethod migrate-data "legacy-66"
+(defmethod emit-migration "legacy-66"
   [data _]
-  (letfn [(update-object [object]
-            (if (and (:rx object) (not (:r1 object)))
-              (-> object
-                  (assoc :r1 (:rx object))
-                  (assoc :r2 (:rx object))
-                  (assoc :r3 (:rx object))
-                  (assoc :r4 (:rx object)))
-              object))
+  (emit-shape-fields data
+                     (fn [{:keys [rx r1]}]
+                       (when (and rx (not r1))
+                         {:set {:r1 rx :r2 rx :r3 rx :r4 rx}}))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "legacy-67"
+(defmethod emit-migration "legacy-67"
   [data _]
-  (letfn [(update-object [object]
-            (d/update-when object :shadow #(into [] (reverse %))))
+  (emit-shape-fields
+   data
+   (fn [{:keys [shadow] :as shape}]
+     (when (contains? shape :shadow)
+       (let [reversed (into [] (reverse shadow))]
+         (when (or (not (vector? shadow)) (not= shadow reversed))
+           {:set {:shadow reversed}}))))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0001-remove-tokens-from-groups"
+(defmethod emit-migration "0001-remove-tokens-from-groups"
   [data _]
-  (letfn [(update-object [object]
-            (cond-> object
-              (and (= :group (:type object))
-                   (contains? (:applied-tokens object) :fill))
-              (assoc :fills [])
-              (and (= :group (:type object))
-                   (contains? object :applied-tokens))
-              (dissoc :applied-tokens)))
+  (emit-container-changes
+   (dissoc data :components)
+   (fn [target objects]
+     (keep (fn [[id shape]]
+             (when (and (= :group (:type shape)) (contains? shape :applied-tokens))
+               (let [tokens      (:applied-tokens shape)
+                     clear-fills (contains? tokens :fill)
+                     after       (cond-> (dissoc shape :applied-tokens)
+                                   clear-fills (assoc :fills []))]
+                 (if (every? keyword? (keys tokens))
+                   (shape-field-change target id shape
+                                       (cond-> {:tokens (patches/diff-tokens shape after)}
+                                         clear-fills (assoc :set {:fills []})))
+                   ;; The token patch only accepts keyword assignment keys.
+                   (replace-objects target {id after})))))
+           objects))))
 
-          (update-page [page]
-            (d/update-when page :objects d/update-vals update-object))]
-
-    (update data :pages-index d/update-vals update-page)))
-
-(defmethod migrate-data "0002-clean-shape-interactions"
+(defmethod emit-migration "0002-clean-shape-interactions"
   [data _]
   (let [decode-fn   (sm/decoder ctsi/schema:interaction sm/json-transformer)
         validate-fn (sm/validator ctsi/schema:interaction)
@@ -1273,62 +1288,53 @@
          (filter validate-fn))
 
         update-object
-        (fn [object]
-          (d/update-when object :interactions
-                         (fn [interactions]
-                           (into [] xform interactions))))
+        (fn [{:keys [interactions] :as shape}]
+          (when (contains? shape :interactions)
+            (let [kept (into [] xform interactions)]
+              (when (or (not (vector? interactions)) (not= interactions kept))
+                {:set {:interactions kept}}))))]
 
-        update-container
-        (fn [container]
-          (d/update-when container :objects d/update-vals update-object))]
+    (emit-shape-fields data update-object)))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0002-normalize-bool-content-v2"
+(defmethod emit-migration "0002-normalize-bool-content-v2"
   [data _]
-  (letfn [(update-object [object]
-            (if (cfh/bool-shape? object)
-              (if (contains? object :content)
-                (dissoc object :bool-content)
-                (let [content (:bool-content object)]
-                  (-> object
-                      (assoc :content content)
-                      (dissoc :bool-content))))
+  (emit-shape-fields
+   data
+   (fn [shape]
+     (if (cfh/bool-shape? shape)
+       (not-empty
+        (cond-> {}
+          (not (contains? shape :content)) (assoc :set {:content (:bool-content shape)})
+          (contains? shape :bool-content) (assoc :remove [:bool-content])))
+       (let [removed (filterv #(contains? shape %) [:bool-content :bool-type])]
+         (when (seq removed)
+           {:remove removed}))))))
 
-              (dissoc object :bool-content :bool-type)))
+(defn- reset-root-geometry
+  [shape]
+  (-> shape
+      (assoc :parent-id uuid/zero :frame-id uuid/zero)
+      (dissoc :selrect :points)
+      (cts/setup-shape)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0003-fix-root-shape"
+(defmethod emit-migration "0003-fix-root-shape"
   [data _]
-  (letfn [(update-object [shape]
-            (if (= (:id shape) uuid/zero)
-              (-> shape
-                  (assoc :parent-id uuid/zero)
-                  (assoc :frame-id uuid/zero)
-                  ;; We explicitly dissoc them and let the shape-setup
-                  ;; to regenerate it with valid values.
-                  (dissoc :selrect)
-                  (dissoc :points)
-                  (cts/setup-shape))
-              shape))
+  (let [redo (emit-container-changes
+              data
+              (fn [target objects]
+                (keep (fn [[id shape]]
+                        (when (= uuid/zero (:id shape))
+                          (let [root (reset-root-geometry shape)]
+                            (if-not (cts/shape? shape)
+                              (replace-objects target {id root})
+                              (when-let [fields (not-empty (patches/diff-fields shape root))]
+                                (shape-field-change target id shape fields))))))
+                      objects)))]
+    (cond-> redo
+      (some nil? (vals data))
+      (conj {:type :revision/remove-nil-data-entries}))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container)
-        (d/without-nils))))
-
-(defmethod migrate-data "0003-convert-path-content-v2"
+(defmethod emit-migration "0003-convert-path-content-v2"
   [data _]
   (some-> cfeat/*new* (swap! conj "fdata/path-data"))
 
@@ -1346,55 +1352,26 @@
             false))
 
         update-object
-        (fn [object]
-          (if (or (cfh/bool-shape? object)
-                  (cfh/path-shape? object))
-            (let [content (get object :content)
-                  content (cond
-                            (path/content? content)
-                            content
+        (fn [{:keys [content] :as object}]
+          (when (and (or (cfh/bool-shape? object) (cfh/path-shape? object))
+                     (not (path/content? content)))
+            {:set {:content (if (nil? content)
+                              (path/content [])
+                              (->> content (decode-segments) (filterv valid-segment?) (path/content)))}}))]
+    (emit-shape-fields data update-object)))
 
-                            (nil? content)
-                            (path/content [])
-
-                            :else
-                            (->> content
-                                 (decode-segments)
-                                 (filterv valid-segment?)
-                                 (path/content)))]
-              (assoc object :content content))
-            object))
-
-        update-container
-        (fn [container]
-          (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0005-deprecate-image-type"
+(defmethod emit-migration "0005-deprecate-image-type"
   [data _]
-  (letfn [(update-object [object]
-            (if (cfh/image-shape? object)
-              (let [metadata (:metadata object)
-                    fills (into [{:fill-image (assoc metadata :keep-aspect-ratio false)
-                                  :opacity    1}]
-                                (:fills object))]
-                (-> object
-                    (assoc :fills fills)
-                    (dissoc :metadata)
-                    (assoc :type :rect)))
-              object))
+  (emit-shape-fields
+   data
+   (fn [shape]
+     (when (cfh/image-shape? shape)
+       (let [image {:fill-image (assoc (:metadata shape) :keep-aspect-ratio false)
+                    :opacity    1}]
+         (cond-> {:set {:type :rect :fills (into [image] (:fills shape))}}
+           (contains? shape :metadata) (assoc :remove [:metadata])))))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0006-fix-old-texts-fills"
+(defmethod emit-migration "0006-fix-old-texts-fills"
   [data _]
   (letfn [(fix-fills [node]
             (let [;; In the old format refs were strings
@@ -1422,16 +1399,10 @@
           (update-object [object]
             (if (cfh/text-shape? object)
               (update object :content (partial types.text/transform-nodes types.text/is-content-node? fix-fills))
-              object))
+              object))]
+    (emit-shape-transform data update-object)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0008-fix-library-colors-v4"
+(defmethod emit-migration "0008-fix-library-colors-v4"
   [data _]
   (letfn [(clear-color-opacity [color]
             (if (and (contains? color :opacity)
@@ -1445,20 +1416,24 @@
                 (clear-color-opacity)
                 (d/without-nils)))]
 
-    (d/update-when data :colors d/update-vals clear-color)))
+    (into []
+          (keep (fn [[id color]]
+                  (let [normalized (clear-color color)]
+                    (if (nil? color)
+                      {:type :revision/put-record :section :colors :id id :value normalized}
+                      (when-let [fields (not-empty (patches/diff-fields color normalized))]
+                        (into {:type :patch-record :section :colors :id id :op :modify} fields))))))
+          (:colors data))))
 
-(defmethod migrate-data "0009-clean-library-colors"
+(defmethod emit-migration "0009-clean-library-colors"
   [data _]
-  (d/update-when data :colors
-                 (fn [colors]
-                   (reduce-kv (fn [colors id color]
-                                (if (types.color/valid-library-color? color)
-                                  colors
-                                  (dissoc colors id)))
-                              colors
-                              colors))))
+  (into []
+        (keep (fn [[id color]]
+                (when-not (types.color/valid-library-color? color)
+                  {:type :patch-record :section :colors :id id :op :delete})))
+        (:colors data)))
 
-(defmethod migrate-data "0009-add-partial-text-touched-flags"
+(defmethod emit-migration "0009-add-partial-text-touched-flags"
   [data _]
   (letfn [(update-object [page object]
             (if (and (cfh/text-shape? object)
@@ -1476,14 +1451,10 @@
                                                     touched
                                                     partial-touched)))
                   object))
-              object))
+              object))]
+    (emit-page-shape-transform data update-object)))
 
-          (update-page [page]
-            (d/update-when page :objects d/update-vals (partial update-object page)))]
-
-    (update data :pages-index d/update-vals update-page)))
-
-(defmethod migrate-data "0010-fix-swap-slots-pointing-non-existent-shapes"
+(defmethod emit-migration "0010-fix-swap-slots-pointing-non-existent-shapes"
   [data _]
   (letfn [(fix-shape [page shape]
             (if (ctk/get-swap-slot shape)
@@ -1492,31 +1463,22 @@
                 (if (nil? ref-id)
                   (ctk/remove-swap-slot shape)
                   shape))
-              shape))
+              shape))]
+    (emit-page-shape-transform data fix-shape)))
 
-          (update-page [page]
-            (d/update-when page :objects d/update-vals (partial fix-shape page)))]
-    (-> data
-        (update :pages-index d/update-vals update-page))))
-
-(defmethod migrate-data "0011-fix-invalid-text-touched-flags"
+(defmethod emit-migration "0011-fix-invalid-text-touched-flags"
   [data _]
-  (letfn [(fix-shape [shape]
-            (let [touched-groups (ctk/normal-touched-groups shape)
-                  content-touched? (touched-groups :content-group)
-                  text-touched?    (or (touched-groups :text-content-text)
-                                       (touched-groups :text-content-attribute)
-                                       (touched-groups :text-content-structure))]
-              (if (and text-touched? (not content-touched?))
-                (update shape :touched ctk/set-touched-group :content-group)
-                shape)))
+  (emit-shape-fields
+   (dissoc data :components)
+   (fn [shape]
+     (let [touched (ctk/normal-touched-groups shape)]
+       (when (and (not (touched :content-group))
+                  (or (touched :text-content-text)
+                      (touched :text-content-attribute)
+                      (touched :text-content-structure)))
+         {:set {:touched (ctk/set-touched-group (:touched shape) :content-group)}})))))
 
-          (update-page [page]
-            (d/update-when page :objects d/update-vals fix-shape))]
-    (-> data
-        (update :pages-index d/update-vals update-page))))
-
-(defmethod migrate-data "0012-fix-position-data"
+(defmethod emit-migration "0012-fix-position-data"
   [data _]
   (let [decode-fn
         (sm/decoder ctst/schema:position-data sm/json-transformer)
@@ -1525,27 +1487,22 @@
         (fn [object]
           (if (cfh/text-shape? object)
             (d/update-when object :position-data decode-fn)
-            object))
+            object))]
+    (emit-shape-transform data update-object)))
 
-        update-container
-        (fn [container]
-          (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0013-fix-component-path"
+(defmethod emit-migration "0013-fix-component-path"
   [data _]
-  (let [update-component
-        (fn [component]
-          (update component :path #(d/nilv % "")))]
-    (d/update-when data :components d/update-vals update-component)))
+  (into []
+        (keep (fn [[id component]]
+                (when (nil? (:path component))
+                  {:type :patch-record :section :components :op :modify :id id
+                   :set {:path ""}})))
+        (:components data)))
 
 (def ^:private valid-stroke?
   (sm/lazy-validator cts/schema:stroke))
 
-(defmethod migrate-data "0013-clear-invalid-strokes-and-fills"
+(defmethod emit-migration "0013-clear-invalid-strokes-and-fills"
   [data _]
   (letfn [(clear-color-image [image]
             (select-keys image types.color/image-attrs))
@@ -1590,6 +1547,20 @@
                 (d/update-when :strokes fix-strokes)
                 (d/update-when :fills fix-fills)))
 
+          (paints-vectorized? [before after]
+            (or (patches/vectorized? (:strokes before) (:strokes after))
+                (patches/vectorized? (:fills before) (:fills after))))
+
+          (text-paints-vectorized? [before after]
+            (cond
+              (map? after)
+              (or (and (types.text/is-content-node? after)
+                       (paints-vectorized? before after))
+                  (some (fn [[k v]] (text-paints-vectorized? (get before k) v)) after))
+
+              (sequential? after)
+              (some identity (map text-paints-vectorized? before after))))
+
           (fix-text-content [content]
             (->> content
                  (types.text/transform-nodes types.text/is-content-node? fix-object)
@@ -1605,26 +1576,46 @@
                 (cond-> (cfh/text-shape? object)
                   (update :content fix-text-content))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
+          (get-fields [shape]
+            (let [text?       (cfh/text-shape? shape)
+                  normalized? (fn [k before after]
+                                (case k
+                                  (:strokes :fills) (patches/vectorized? before after)
+                                  :position-data (or (patches/vectorized? before after)
+                                                     (some true? (map paints-vectorized? before after)))
+                                  :content (and text? (text-paints-vectorized? before after))
+                                  false))]
+              (not-empty (patches/diff-fields shape (update-shape shape) normalized?))))]
+    (emit-shape-fields data get-fields)))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0014-fix-tokens-lib-duplicate-ids"
+(defmethod emit-migration "0014-fix-tokens-lib-duplicate-ids"
   [data _]
-  (d/update-when data :tokens-lib ctob/fix-duplicate-token-set-ids))
+  (let [before (select-keys data [:tokens-lib])
+        after  (d/update-when before :tokens-lib ctob/fix-duplicate-token-set-ids)
+        fields (patches/diff-fields before after)]
+    (cond-> []
+      (seq fields) (conj (assoc fields :type :patch-file-data)))))
 
-(defmethod migrate-data "0014-clear-components-nil-objects"
+(defmethod emit-migration "0014-clear-components-nil-objects"
   [data _]
   ;; Because of a bug in migrations, several files have migrations
   ;; applied in an incorrect order and because of other bug on old
   ;; migrations, some files have components with `:objects` with `nil`
   ;; as value; this migration fixes it.
-  (d/update-when data :components d/update-vals d/without-nils))
+  (into []
+        (keep (fn [[id component]]
+                (let [cleaned (d/without-nils component)
+                      fields  (patches/diff-fields (dissoc component :objects) (dissoc cleaned :objects))
+                      fields  (cond-> fields
+                                (and (contains? component :objects) (not (contains? cleaned :objects)))
+                                (assoc :objects-state :absent))]
+                  (when (seq fields)
+                    (if (every? keyword? (:remove fields))
+                      (assoc fields :type :patch-record :op :modify :section :components :id id)
+                      {:type :revision/put-record :section :components :id id :value cleaned})))))
+        (:components data)))
 
-(defmethod migrate-data "0015-fix-text-attrs-blank-strings"
+(defmethod emit-migration "0015-fix-text-attrs-blank-strings"
   [data _]
   ;; After making text validation more restrictive (using ::sm/text
   ;; instead of :string), we need to fix text attributes that contain
@@ -1667,21 +1658,20 @@
           (fix-text-content [content]
             (types.text/transform-nodes types.text/is-content-node? fix-text-attrs content))
 
-          (update-shape [object]
-            (if (cfh/text-shape? object)
-              (-> object
-                  (d/update-when :content fix-text-content)
-                  (d/update-when :position-data fix-position-data))
-              object))
+          (get-fields [shape]
+            (when (cfh/text-shape? shape)
+              (let [before (select-keys shape [:content :position-data])
+                    after  (-> before
+                               (d/update-when :content fix-text-content)
+                               (d/update-when :position-data fix-position-data))
+                    fields (patches/diff-fields before after)]
+                (not-empty
+                 (cond-> fields
+                   (and (contains? before :position-data) (not (vector? (:position-data before))))
+                   (assoc-in [:set :position-data] (:position-data after)))))))]
+    (emit-shape-fields data get-fields)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0015-clean-shadow-color"
+(defmethod emit-migration "0015-clean-shadow-color"
   [data _]
   (let [decode-shadow-color
         (sm/decoder ctss/schema:color sm/json-transformer)
@@ -1706,23 +1696,19 @@
         clean-xform
         (comp
          (keep clean-shadow)
-         (filter ctss/valid-shadow?))
-
-        update-object
-        (fn [object]
-          (d/update-when object :shadow #(into [] clean-xform %)))
-
-        update-container
-        (fn [container]
-          (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+         (filter ctss/valid-shadow?))]
+    (emit-shape-fields
+     data
+     (fn [shape]
+       (when (contains? shape :shadow)
+         (let [before (:shadow shape)
+               after  (into [] clean-xform before)]
+           (when-not (and (vector? before) (= before after))
+             {:set {:shadow after}})))))))
 
 ;; Copy fills from position-data to text nodes when all text nodes lack fills,
 ;; all position-data have fills, and the counts match
-(defmethod migrate-data "0016-copy-fills-from-position-data-to-text-node"
+(defmethod emit-migration "0016-copy-fills-from-position-data-to-text-node"
   [data _]
   (letfn [(get-text-nodes [content]
             ;; Get all leaf text nodes from the content tree
@@ -1773,73 +1759,72 @@
                   object))
 
               ;; Not a text shape, return as-is
-              object))
+              object))]
+    (emit-shape-transform data update-object)))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0017-fix-layout-flex-dir"
+(defmethod emit-migration "0017-fix-layout-flex-dir"
   [data _]
-  (let [fix-layout-flex-dir
-        (fn [value]
-          (if (= value :reverse-row)
-            :row-reverse
-            value))
+  (emit-shape-fields
+   data
+   (fn [shape]
+     (when (= :reverse-row (:layout-flex-dir shape))
+       {:set {:layout-flex-dir :row-reverse}}))))
 
-        update-object
-        (fn [object]
-          (d/update-when object :layout-flex-dir fix-layout-flex-dir))
-
-        update-container
-        (fn [container]
-          (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0018-remove-unneeded-objects-from-components"
+(defmethod emit-migration "0018-remove-unneeded-objects-from-components"
   [data _]
-  (cfcp/remove-unneeded-objects-in-components data))
+  (let [before (:components data)
+        after  (:components (cfcp/remove-unneeded-objects-in-components (select-keys data [:id :components])))]
+    (into []
+          (keep (fn [[id component]]
+                  (let [old    (get before id)
+                        fields (cond-> {}
+                                 ;; The processor removes the temporary container type.
+                                 (contains? old :type) (assoc :remove [:type])
+                                 (not= (find old :objects) (find component :objects))
+                                 (assoc :objects-state (if (contains? component :objects) :map :absent)))]
+                    (cond
+                      (nil? old) {:type :revision/put-record :section :components :id id :value component}
+                      (seq fields) (assoc fields :type :patch-record :op :modify :section :components :id id)))))
+          after)))
 
-(defmethod migrate-data "0019-fix-missing-swap-slots"
+(defmethod emit-migration "0019-fix-missing-swap-slots"
   [data _]
   (let [libraries (if (:libs data)
                     (deref (:libs data))
                     {})]
-    (cfcp/fix-missing-swap-slots data libraries)))
+    (second (cfcp/fix-missing-swap-slots data libraries true))))
 
-(defmethod migrate-data "0020-sync-component-id-with-near-main"
+(defmethod emit-migration "0020-sync-component-id-with-near-main"
   [data _]
   (let [libraries (if (:libs data)
                     (deref (:libs data))
                     {})]
-    (cfcp/sync-component-id-with-ref-shape data libraries)))
+    (second (cfcp/sync-component-id-with-ref-shape data libraries true))))
 
 ;; Re-run the 0019 and 0020 fixers after normalizing :component-root.
 ;; Migrations 0019 and 0020 missed shapes with an explicit :component-root
 ;; false because subcopy-head? expects nil. Normalize first, then re-run.
-(defmethod migrate-data "0022-normalize-component-root-and-resync"
+(defmethod emit-migration "0022-normalize-component-root-and-resync"
   [data _]
-  (let [libraries (if (:libs data)
-                    (deref (:libs data))
-                    {})]
-    (-> data
-        (cfcp/normalize-component-root)
-        (cfcp/fix-missing-swap-slots libraries)
-        (cfcp/sync-component-id-with-ref-shape libraries))))
+  (let [libraries          (if (:libs data)
+                             (deref (:libs data))
+                             {})
+        [data roots]       (cfcp/normalize-component-root data true)
+        [data slots]       (cfcp/fix-missing-swap-slots data libraries true)
+        [_ component-refs] (cfcp/sync-component-id-with-ref-shape data libraries true)]
+    (into (into roots slots) component-refs)))
 
-(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets"
+(defmethod emit-migration "0023-repair-token-themes-with-inexistent-sets"
   [data _]
-  (d/update-when data :tokens-lib ctob/fix-missing-sets-in-themes))
+  (let [before (select-keys data [:tokens-lib])
+        after  (d/update-when before :tokens-lib ctob/fix-missing-sets-in-themes)
+        fields (patches/diff-fields before after)]
+    (cond-> []
+      (seq fields) (conj (assoc fields :type :patch-file-data)))))
 
 ;; This will fix incorrectly created strokes from SVG imports
 ;; that have the stroke-cap at the shape level instead of at the stroke level
-(defmethod migrate-data "0024b-fix-stroke-cap-placement"
+(defmethod emit-migration "0024b-fix-stroke-cap-placement"
   [data _]
   (letfn [(check-strokes [strokes]
             (->> strokes
@@ -1865,16 +1850,18 @@
 
                       (and (some? cap-end) (seq (:strokes shape)))
                       (assoc-in [:strokes 0 :stroke-cap-end] cap-end)))
-                shape)))
+                shape)))]
+    (emit-shape-fields
+     data
+     (fn [shape]
+       (let [after  (fix-shape shape)
+             fields (patches/diff-fields shape after)]
+         (not-empty
+          (cond-> fields
+            (and (vector? (:strokes after)) (not (vector? (:strokes shape))))
+            (assoc-in [:set :strokes] (:strokes after)))))))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals fix-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0025-repair-empty-text-content"
+(defmethod emit-migration "0025-repair-empty-text-content"
   ;; Repair text shapes whose :content tree has empty/missing :children
   ;; at any of the three levels:
   ;;   Level 1: root with no paragraph-set
@@ -1965,20 +1952,20 @@
                                     (select-keys content types.text/root-attrs)
                                     {:children (mapv repair-paragraph-set children)}))))
 
-        ;; Simplified gatekeeper - just check if it's a text shape
-        fix-shape (fn [shape]
-                    (if (cfh/text-shape? shape)
-                      (update shape :content repair-content)
-                      shape))
+        vector-children? (fn vector-children? [node depth]
+                           (or (zero? depth)
+                               (and (vector? (:children node))
+                                    (every? #(vector-children? % (dec depth)) (:children node)))))]
+    (emit-shape-fields
+     data
+     (fn [shape]
+       (when (cfh/text-shape? shape)
+         (let [before (:content shape)
+               after  (repair-content before)]
+           (when-not (and (= before after) (vector-children? before 3))
+             {:set {:content after}})))))))
 
-        update-container (fn [container]
-                           (d/update-when container :objects d/update-vals fix-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0026-fix-svg-raw-shapes-uuids"
+(defmethod emit-migration "0026-fix-svg-raw-shapes-uuids"
   ;; Before the svg-raw schema declared :shapes as a vector of uuid,
   ;; the JSON decoder had no type information for those child ids and
   ;; left them as plain strings on any round trip, so they got
@@ -1986,26 +1973,33 @@
   ;; fail schema validation; this migration parses the strings back
   ;; into uuid instances.
   [data _]
-  (letfn [(update-object [object]
-            (cond-> object
-              (cfh/svg-raw-shape? object)
-              (d/update-when :shapes #(mapv uuid/coerce %))))
+  (emit-container-changes
+   data
+   (fn [target objects]
+     (let [put (into {}
+                     (keep (fn [[id shape]]
+                             (when (and (cfh/svg-raw-shape? shape) (contains? shape :shapes))
+                               (let [before (:shapes shape)
+                                     after  (mapv uuid/coerce before)]
+                                 (when-not (and (vector? before) (= before after))
+                                   [id (assoc shape :shapes after)])))))
+                     objects)]
+       ;; Coerce the IDs without certifying parent/child links. Missing
+       ;; or invalid targets can still be repaired by a later step.
+       (when (seq put)
+         [(replace-objects target put)])))))
 
-          (update-container [container]
-            (d/update-when container :objects d/update-vals update-object))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0027-separate-tokens-status"
+(defmethod emit-migration "0027-separate-tokens-status"
   [data _]
   (if-let [tokens-lib (:tokens-lib data)]
-    (assoc data :tokens-status
-           (cfo/make-tokens-status-from-lib tokens-lib))
-    data))
+    (let [before (select-keys data [:tokens-status])
+          after  {:tokens-status (cfo/make-tokens-status-from-lib tokens-lib)}
+          fields (patches/diff-fields before after)]
+      (cond-> []
+        (seq fields) (conj (assoc fields :type :patch-file-data))))
+    []))
 
-(defmethod migrate-data "0028-normalize-constrained-values"
+(defmethod emit-migration "0028-normalize-constrained-values"
   ;; Existing files can contain values outside the limits now shared by the UI
   ;; and file schemas. Normalize them before checking the migrated file.
   [data _]
@@ -2093,44 +2087,42 @@
                 (d/update-when :name truncate-property-text)
                 (d/update-when :value truncate-property-text)))
 
-          (repair-container [container]
-            (-> container
-                (d/update-when :objects d/update-vals repair-shape)
-                (d/update-when :variant-properties repair-vector repair-variant-property)))
+          (repair-container-attrs [container]
+            (d/update-when container :variant-properties repair-vector repair-variant-property))
 
-          (repair-page [page]
+          (repair-page-attrs [page]
             (-> page
-                (repair-container)
-                (d/update-when :default-grids repair-default-grids)))]
+                (repair-container-attrs)
+                (d/update-when :default-grids repair-default-grids)))
 
-    (-> data
-        (update :pages-index d/update-vals repair-page)
-        (d/update-when :components d/update-vals repair-container))))
+          (derive-record-changes [section attrs repair]
+            (keep (fn [[id container]]
+                    (let [before (select-keys container attrs)
+                          fields (patches/diff-fields before (repair before))]
+                      (when (seq fields)
+                        (assoc fields :type :patch-record :op :modify :section section :id id))))
+                  (get data section)))]
 
-(defmethod migrate-data "0029-move-background-blur-out-of-blur"
+    (-> (emit-shape-transform data repair-shape)
+        (into (derive-record-changes :pages-index [:variant-properties :default-grids] repair-page-attrs))
+        (into (derive-record-changes :components [:variant-properties] repair-container-attrs)))))
+
+(defmethod emit-migration "0029-move-background-blur-out-of-blur"
   ;; Before background blur got its own attribute, `:blur` accepted a
   ;; `:background-blur` type, so the editor and the plugin API saved those maps
   ;; under `:blur`. Once the shape schema was tightened, such files fail
   ;; validation; move the map to the `:background-blur` attribute. When the
   ;; shape already has a `:background-blur`, keep it and drop the mis-typed one.
   [data _]
-  (letfn [(repair-shape [shape]
-            (if (= :background-blur (get-in shape [:blur :type]))
-              (if (contains? shape :background-blur)
-                (dissoc shape :blur)
-                (-> shape
-                    (dissoc :blur)
-                    (assoc :background-blur (:blur shape))))
-              shape))
+  (emit-shape-fields
+   data
+   (fn [{:keys [blur] :as shape}]
+     (when (= :background-blur (:type blur))
+       (cond-> {:remove [:blur]}
+         (not (contains? shape :background-blur))
+         (assoc :set {:background-blur blur}))))))
 
-          (repair-container [container]
-            (d/update-when container :objects d/update-vals repair-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals repair-container)
-        (d/update-when :components d/update-vals repair-container))))
-
-(defmethod migrate-data "0030-remove-stroke-per-side-attr"
+(defmethod emit-migration "0030-remove-stroke-per-side-attr"
   ;; Individual stroke widths shipped with a `:stroke-per-side` boolean on every
   ;; stroke, telling the renderer and the CSS generator whether the four side
   ;; widths were meaningful. Comparing the sides answers that on its own, so
@@ -2139,17 +2131,13 @@
   ;; fail validation with an `:malli.core/extra-key` error; drop the attribute
   ;; and keep the side widths, which hold the real design data.
   [data _]
-  (letfn [(repair-shape [shape]
-            (d/update-when shape :strokes d/update-vals #(dissoc % :stroke-per-side)))
+  (emit-shape-fields
+   data
+   (fn [{:keys [strokes]}]
+     (when (some #(contains? % :stroke-per-side) strokes)
+       {:set {:strokes (d/update-vals strokes #(dissoc % :stroke-per-side))}}))))
 
-          (repair-container [container]
-            (d/update-when container :objects d/update-vals repair-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals repair-container)
-        (d/update-when :components d/update-vals repair-container))))
-
-(defmethod migrate-data "0031-migrate-stroke-width-token-attr"
+(defmethod emit-migration "0031-migrate-stroke-width-token-attr"
   ;; Stroke width tokens used to be applied to the single `:stroke-width` token
   ;; attribute, replaced by the four per-side attributes. The editor reads only
   ;; the new keys, so a file written before the change keeps the token on
@@ -2158,30 +2146,49 @@
   ;; the token resolves all sides) and drop the old key. A side that already
   ;; carries a reference wins over the recycled global one.
   [data _]
-  (letfn [(repair-shape [shape]
-            (let [applied (:applied-tokens shape)
-                  token   (:stroke-width applied)]
-              (if (some? token)
-                (update shape :applied-tokens
-                        (fn [applied]
-                          (-> (zipmap cto/per-side-stroke-width-keys (repeat token))
-                              (merge applied)
-                              (dissoc :stroke-width))))
-                shape)))
-
-          (repair-container [container]
-            (d/update-when container :objects d/update-vals repair-shape))]
-
-    (-> data
-        (update :pages-index d/update-vals repair-container)
-        (d/update-when :components d/update-vals repair-container))))
+  (emit-shape-fields
+   data
+   (fn [{:keys [applied-tokens]}]
+     (when-some [token (:stroke-width applied-tokens)]
+       (let [missing (remove #(contains? applied-tokens %) cto/per-side-stroke-width-keys)]
+         {:tokens (cond-> {:remove [:stroke-width]}
+                    (seq missing) (assoc :set (zipmap missing (repeat token))))})))))
 
 ;; A shape can point to an existing parent that does not list it in its
 ;; `:shapes`. Such shapes are unreachable from the root, and operations
 ;; that walk the tree through `:shapes` miss them; e.g. deleting a variant
 ;; also deleted its container, which looked empty, and left the other
 ;; variants pointing to a deleted parent. Add them back to their parent.
-(defmethod migrate-data "0032-fix-children-not-in-parent"
+(defn- emit-tree-repair
+  [target before after]
+  (let [changes (into []
+                      (keep (fn [[id shape]]
+                              (let [old    (get before id)
+                                    keys   [:name :shapes]
+                                    fields (cond-> (patches/diff-fields (select-keys old keys)
+                                                                        (select-keys shape keys))
+                                             (and (vector? (:shapes shape)) (not (vector? (:shapes old))))
+                                             (assoc-in [:set :shapes] (:shapes shape)))]
+                                (when (seq fields)
+                                  (into (assoc target :type :patch-obj :op :modify :id id) fields)))))
+                      after)]
+    (when (seq changes)
+      (let [path [(if (contains? target :page-id) :pages-index :components)
+                  (or (:page-id target) (:component-id target)) :objects]
+            old  (assoc-in {} path before)
+            new  (assoc-in {} path after)]
+        (if (and (every? #(and (cpc/valid-change? %) (patches/target-present? old %)) changes)
+                 (try
+                   (patches/check-links new (reduce #(patches/collect-links %1 old new %2) {} changes))
+                   true
+                   (catch #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo) cause
+                     (if (= :invalid-revision (:code (ex-data cause))) false (throw cause)))))
+          changes
+          ;; Some old trees have intermediate links that only a later
+          ;; migration fixes. Keep the exact internal state of these shapes.
+          [(replace-objects target (select-keys after (map :id changes)))])))))
+
+(defmethod emit-migration "0032-fix-children-not-in-parent"
   [data _]
   (letfn [(get-unlisted-children [objects]
             ;; Returns a {parent-id -> [child-id]} map
@@ -2207,12 +2214,10 @@
                        objects
                        (get-unlisted-children objects)))
 
-          (update-container [container]
-            (d/update-when container :objects fix-objects))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+          (emit [target objects]
+            (when (map? objects)
+              (emit-tree-repair target objects (fix-objects objects))))]
+    (emit-container-changes data emit)))
 
 (defn- repair-shape-children
   [objects shape]
@@ -2241,7 +2246,7 @@
                               objects
                               objects))))
 
-(defmethod migrate-data "0033-normalize-main-instance-names-v2"
+(defmethod emit-migration "0033-normalize-main-instance-names-v2"
   [data _]
   ;; In penpot shape names always have "/" characters normalized with one space between and after,
   ;; to form paths. But this is not enforced and may be places that still admit names like
@@ -2304,13 +2309,16 @@
                   root      (ctn/get-container-root container)]
               (if root
                 (update-shape container (:id root))
-                container)))]
+                container)))
+          (emit [target objects]
+            (when (map? objects)
+              (let [container (if (contains? target :page-id)
+                                (get-in data [:pages-index (:page-id target)])
+                                (get-in data [:components (:component-id target)]))]
+                (emit-tree-repair target objects (:objects (update-container container))))))]
+    (emit-container-changes data emit)))
 
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0034-fix-path-content-offset"
+(defmethod emit-migration "0034-fix-path-content-offset"
   [data _]
   ;; A path stores its geometry twice: the box (:selrect and :points) and the
   ;; drawing (:content), and the box is always derived from the drawing. Some
@@ -2320,36 +2328,22 @@
   ;; has another size than its box is not a displaced drawing, and is left as
   ;; it is.
   (let [tolerance 0.1]
-    (letfn [(fix-path [shape]
-              (when (and (cfh/path-shape? shape)
-                         (some? (:selrect shape))
-                         (some? (path.segment/content->selrect (:content shape))))
-                (let [selrect  (:selrect shape)
-                      derived  (:selrect (path/update-geometry shape))
-                      offset   (gpt/subtract (grc/rect->center selrect)
-                                             (grc/rect->center derived))]
-                  (when (and (mth/close? (:width selrect) (:width derived) tolerance)
-                             (mth/close? (:height selrect) (:height derived) tolerance)
-                             (or (> (abs (:x offset)) tolerance)
-                                 (> (abs (:y offset)) tolerance)))
-                    (update shape :content path/move-content offset)))))
+    (emit-shape-fields
+     data
+     (fn [{:keys [selrect content] :as shape}]
+       (when (and (cfh/path-shape? shape)
+                  (some? selrect)
+                  (some? (path.segment/content->selrect content)))
+         (let [derived (:selrect (path/update-geometry shape))
+               offset  (gpt/subtract (grc/rect->center selrect)
+                                     (grc/rect->center derived))]
+           (when (and (mth/close? (:width selrect) (:width derived) tolerance)
+                      (mth/close? (:height selrect) (:height derived) tolerance)
+                      (or (> (abs (:x offset)) tolerance)
+                          (> (abs (:y offset)) tolerance)))
+             {:set {:content (path/move-content content offset)}})))))))
 
-            (fix-objects [objects]
-              (reduce-kv (fn [objects id shape]
-                           (if-let [shape (fix-path shape)]
-                             (assoc objects id shape)
-                             objects))
-                         objects
-                         objects))
-
-            (update-container [container]
-              (d/update-when container :objects fix-objects))]
-
-      (-> data
-          (update :pages-index d/update-vals update-container)
-          (d/update-when :components d/update-vals update-container)))))
-
-(defmethod migrate-data "0035-fix-dangling-children"
+(defmethod emit-migration "0035-fix-dangling-children"
   [data _]
   ;; A shape may list a child id that does not exist in the objects map of
   ;; the page or component that owns it (a dangling reference). Such a
@@ -2357,28 +2351,21 @@
   ;; the children lists trips on it, and the file cannot be migrated nor
   ;; opened. Here we remove the dangling ids from the children lists,
   ;; keeping every shape that really exists.
-  (letfn [(fix-shape [container-id objects shape]
-            (d/update-when shape :shapes
-                           (fn [shapes]
-                             (let [shapes' (filterv #(contains? objects %) shapes)]
-                               (when (not= shapes shapes')
-                                 (l/trc :hint "fix dangling children"
-                                        :container (str container-id)
-                                        :shape-id (str (:id shape))
-                                        :removed (remove #(contains? objects %) shapes)))
-                               shapes'))))
+  (emit-container-changes
+   data
+   (fn [target objects]
+     (keep (fn [[id {:keys [shapes] :as shape}]]
+             (when (contains? shape :shapes)
+               (let [children (filterv #(contains? objects %) shapes)]
+                 (when (or (not (vector? shapes)) (not= shapes children))
+                   (l/trc :hint "fix dangling children"
+                          :container (str (first (vals target)))
+                          :shape-id (str id)
+                          :removed (remove #(contains? objects %) shapes))
+                   (shape-field-change target id shape {:set {:shapes children}})))))
+           objects))))
 
-          (fix-objects [container-id objects]
-            (d/update-vals objects (partial fix-shape container-id objects)))
-
-          (update-container [container]
-            (d/update-when container :objects #(fix-objects (:id container) %)))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
-
-(defmethod migrate-data "0037-fix-shape-svg-attrs-and-defs-v2"
+(defmethod emit-migration "0037-fix-shape-svg-attrs-and-defs-v2"
   ;; Stored svg attribute keys are kebab-case (issue #11947): the v3 reader
   ;; already outputs kebab and birth normalizes any outside spelling, so
   ;; export/import converges to the same state. Old birth and the cleaner
@@ -2408,32 +2395,21 @@
   ;; normalized shapes pass through unchanged.
   [data _]
   (some-> cfeat/*new* (swap! conj "fdata/shape-data-type"))
-  (letfn [(migrate-container [container]
-            (d/update-when container :objects d/update-vals csvg/normalize-shape))]
+  (emit-shape-fields data #(not-empty (patches/diff-fields % (csvg/normalize-shape %)))))
 
-    (-> data
-        (update :pages-index d/update-vals migrate-container)
-        (d/update-when :components d/update-vals migrate-container))))
-
-(defmethod migrate-data "0036-clear-nil-keys-in-objects"
+(defmethod emit-migration "0036-clear-nil-keys-in-objects"
   [data _]
   ;; Soft-delete can leave a nil key in `:objects` (gsh/move on a missing
   ;; main, then index-by :id). That fails the file schema on duplicate-file
   ;; (#12336). "legacy-36" did the same cleanup but its id was withdrawn
   ;; from `available-migrations` below: files that recorded it migrate
   ;; again through this one.
-  (letfn [(update-container [container]
-            (d/update-when container :objects
-                           (fn [objects]
-                             (if (contains? objects nil)
-                               (do
-                                 (l/trc :hint "clear nil key in objects"
-                                        :container-id (:id container))
-                                 (dissoc objects nil))
-                               objects))))]
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+  (emit-container-changes
+   data
+   (fn [target objects]
+     (when (contains? objects nil)
+       (l/trc :hint "clear nil key in objects" :container-id (first (vals target)))
+       [(assoc target :type :patch-obj :op :delete :id nil)]))))
 
 ;; Property names and values used to accept `,` and `=`. The formula
 ;; editor treats those as separators, and a later edit strips them.
@@ -2455,7 +2431,7 @@
      {:objects   (:objects component)
       :container shape})))
 
-(defmethod migrate-data "0038-sanitize-variant-property-text"
+(defmethod emit-migration "0038-sanitize-variant-property-text"
   [data _]
   (let [entries  (variant-container-entries data)
         used-ids (into #{}
@@ -2463,64 +2439,93 @@
                                        (cfv/qualifying-variant-members data objects container)))
                              (map :component-id))
                        entries)
-        data     (reduce (fn [data {:keys [objects container]}]
-                           (cfv/sanitize-variant-container data objects container))
-                         data
-                         entries)]
-    (->> (vals (:components data))
-         (filter ctk/is-variant?)
-         (remove #(contains? used-ids (:id %)))
-         (reduce cfv/sanitize-variant-component data))))
+        [candidate members]
+        (reduce (fn [[candidate members] {:keys [objects container]}]
+                  (let [items (cfv/get-variant-members-props candidate objects container ctv/sanitize-properties-set)]
+                    [(reduce (fn [candidate {:keys [component props]}]
+                               (cfv/update-variant-properties candidate component (constantly props)))
+                             candidate
+                             items)
+                     (into members (map :component-id) items)]))
+                [data #{}]
+                entries)
+        others (->> (vals (:components candidate))
+                    (filter ctk/is-variant?)
+                    (remove #(contains? used-ids (:id %))))
+        result (reduce cfv/sanitize-variant-component candidate others)
+        members (into members (map :id) others)]
+    (into []
+          (mapcat
+           (fn [id]
+             (let [component (get-in data [:components id])
+                   shape     (cfv/get-variant-main-shape data component)
+                   attrs     #(select-keys (get-in % [:components id]) [:variant-properties])
+                   fields    (patches/diff-fields (attrs data) (attrs result))
+                   updated   (cfv/get-variant-main-shape result component)
+                   label     (patches/diff-fields (select-keys shape [:variant-name])
+                                                  (select-keys updated [:variant-name]))]
+               (cond-> []
+                 (seq fields)
+                 (conj (into {:type :patch-record :op :modify :section :components :id id} fields))
+
+                 (seq label)
+                 (conj (into (cond-> {:type :patch-obj :op :modify :id (:main-instance-id component)}
+                               (:deleted component) (assoc :component-id id)
+                               (not (:deleted component)) (assoc :page-id (:main-instance-page component)))
+                             label))))))
+          (sort members))))
 
 ;; The board name and each main's layer name are already normalized.
 ;; The library entry could still carry the previous path. Point every
 ;; member of the board at that board name.
-(defmethod migrate-data "0039-align-variant-component-names"
+(defmethod emit-migration "0039-align-variant-component-names"
   [data _]
-  (letfn [(align-container [data objects container]
-            (let [board-name         (or (:name container) "")
-                  [path item-name]   (cpn/split-group-name board-name)]
-              (reduce (fn [data child-id]
-                        (let [child     (get objects child-id)
-                              component (when child
-                                          (get-in data [:components (:component-id child)]))]
-                          (if (and (ctk/is-variant? child)
-                                   (= (:id container) (:variant-id child))
-                                   (some? component)
-                                   (= (:id container) (:variant-id component))
-                                   (not= board-name
-                                         (cpn/merge-path-item (:path component) (:name component))))
-                            (update-in data [:components (:id component)]
-                                       assoc :path path :name item-name)
-                            data)))
-                      data
-                      (:shapes container))))
-
-          (containers-in [objects]
-            (filter ctk/is-variant-container? (vals objects)))]
-
-    (reduce (fn [data objects]
-              (reduce #(align-container %1 objects %2)
-                      data
-                      (containers-in objects)))
-            data
-            (concat (map :objects (vals (:pages-index data)))
-                    (map :objects (vals (:components data)))))))
+  (let [components (:components data)
+        align-container
+        (fn [updates {:keys [objects container]}]
+          (let [board-name       (or (:name container) "")
+                [path item-name] (cpn/split-group-name board-name)]
+            (reduce (fn [updates child-id]
+                      (let [child     (get objects child-id)
+                            id        (:component-id child)
+                            component (get updates id (get components id))]
+                        (if (and (ctk/is-variant? child)
+                                 (= (:id container) (:variant-id child))
+                                 (some? component)
+                                 (= (:id container) (:variant-id component))
+                                 (not= board-name
+                                       (cpn/merge-path-item (:path component) (:name component))))
+                          (let [id (:id component)]
+                            (assoc updates id (assoc (get updates id (get components id))
+                                                     :path path :name item-name)))
+                          updates)))
+                    updates
+                    (:shapes container))))
+        updates (reduce align-container {} (variant-container-entries data))]
+    (into []
+          (keep (fn [[id component]]
+                  (if-let [before (get components id)]
+                    (when-let [fields (not-empty (patches/diff-fields (select-keys before [:name :path])
+                                                                      (select-keys component [:name :path])))]
+                      (into {:type :patch-record :section :components :op :modify :id id} fields))
+                    {:type :patch-record :section :components :op :create :id id :value component})))
+          updates)))
 
 ;; Layout children saved at the 0.01 px minimum (issue 13353) get back an
 ;; exact size: the sizing of their main, the stored layout of a text, or a
 ;; hug board whose content got one of those. The layout then sizes them.
 ;; Every other shape stays as it is.
-(defmethod migrate-data "0040-repair-collapsed-layout-children"
+(defmethod emit-migration "0040-repair-collapsed-layout-children"
   [data _]
   (let [file {:id (:id data) :data data}
         libs (some-> (:libs data) deref)]
-    (update data :pages-index
-            d/update-vals
-            (fn [page]
-              (let [{:keys [objects ids]} (clc/repair-page file page libs)]
-                (cond-> page
-                  (seq ids) (assoc :objects objects)))))))
+    (into []
+          (mapcat (fn [[page-id page]]
+                    (let [{:keys [objects ids]} (clc/repair-page file page libs)
+                          before (:objects page)]
+                      (when (and (seq ids) (not (identical? before objects)))
+                        (patches/derive-objects {:page-id page-id} before objects)))))
+          (:pages-index data))))
 
 ;; A transform that blew up could save a shape far outside the range the
 ;; file schema accepts (e.g. :x 1.0E13), and then the whole file fails to
@@ -2571,28 +2576,21 @@
         (assoc :flip-y nil)
         (dissoc :position-data))))
 
-(defmethod migrate-data "0041-reset-out-of-range-geometry"
+(defmethod emit-migration "0041-reset-out-of-range-geometry"
   [data _]
-  (letfn [(fix-objects [container-id objects]
-            (reduce-kv (fn [result id shape]
-                         (if (and (not (cfh/path-shape? shape))
-                                  (not (cfh/bool-shape? shape))
-                                  (out-of-range-geometry? shape))
-                           (do
-                             (l/trc :hint "reset out-of-range geometry"
-                                    :container (str container-id)
-                                    :shape-id (str id))
-                             (assoc result id (reset-geometry objects shape)))
-                           result))
-                       objects
-                       objects))
-
-          (update-container [container]
-            (d/update-when container :objects #(fix-objects (:id container) %)))]
-
-    (-> data
-        (update :pages-index d/update-vals update-container)
-        (d/update-when :components d/update-vals update-container))))
+  (emit-container-changes
+   data
+   (fn [target objects]
+     (keep (fn [[id shape]]
+             (when (and (not (cfh/path-shape? shape))
+                        (not (cfh/bool-shape? shape))
+                        (out-of-range-geometry? shape))
+               (l/trc :hint "reset out-of-range geometry"
+                      :container (str (first (vals target)))
+                      :shape-id (str id))
+               (into (assoc target :type :patch-obj :op :modify :id id)
+                     (patches/diff-fields shape (reset-geometry objects shape)))))
+           objects))))
 
 (def available-migrations
   (into (d/ordered-set)

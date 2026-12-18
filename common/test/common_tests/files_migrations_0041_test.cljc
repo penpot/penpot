@@ -7,8 +7,10 @@
 (ns common-tests.files-migrations-0041-test
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.rect :as grc]
+   [app.common.transit :as transit]
    [app.common.types.file :as ctf]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
@@ -66,9 +68,15 @@
 
 (defn- migrate-objects
   [page-id objects]
-  (-> (page-data page-id objects)
-      (cfm/migrate-data migration)
-      (get-in [:pages-index page-id :objects])))
+  (let [data    (page-data page-id objects)
+        data'   (cfm/migrate-data data migration)
+        redo    (cfm/emit-migration data migration)
+        payload (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
+    (t/is (vector? redo))
+    (t/is (every? #(= :patch-obj (:type %)) redo))
+    (t/is (= data' (:data (replay/apply-revision {:data data} payload))))
+    (t/is (= [] (cfm/emit-migration data' migration)))
+    (get-in data' [:pages-index page-id :objects])))
 
 (defn- coherent-box?
   [shape]

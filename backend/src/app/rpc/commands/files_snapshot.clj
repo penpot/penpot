@@ -178,6 +178,7 @@
                                                    :session-id session-id
                                                    :profile-id profile-id
                                                    :file-id file-id
+                                                   :revn (inc expected-revn)
                                                    :vern vern
                                                    :created-at (:created-at snapshot)}
                                             (= "user" (:created-by snapshot))

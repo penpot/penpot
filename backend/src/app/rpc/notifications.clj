@@ -6,9 +6,61 @@
 
 (ns app.rpc.notifications
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.features.file-changes :as fchanges]
    [app.msgbus :as mbus]))
+
+(defn- invalidation
+  [{:keys [id revn vern]}]
+  {:type :file-invalidated :file-id id :revn revn :vern vern})
+
+(defn- team-message
+  [file message {:keys [changes session-id] :as library}]
+  (if (and (cpc/requires-transit? (:changes message))
+           (not (every? fchanges/library-safe? changes)))
+    ;; Keep the author filter on the bus. The relay removes the session
+    ;; before forwarding the notice to any other client.
+    (cond-> (assoc (invalidation file) :library-change true)
+      session-id (assoc :session-id session-id))
+    library))
+
+(defn notify-change
+  "Capture optional file and team messages in the writing transaction.
+  The callback owns neither the connection nor a lazy file. Maintenance may run offline."
+  [{:keys [::mbus/msgbus]} {:keys [id team-id] :as file} message library]
+  (let [library (when (and team-id library) (team-message file message library))]
+    (when (and msgbus (or message library))
+      (db/after-commit
+       (fn []
+         (when message
+           (mbus/pub! msgbus :topic id :message message))
+         (when library
+           (mbus/pub! msgbus :topic team-id :message library)))))))
+
+(defn notify-file-invalidated
+  ([cfg file]
+   (notify-file-invalidated cfg file nil))
+  ([cfg file session-id]
+   (let [message (cond-> (invalidation file)
+                   session-id (assoc :session-id session-id))]
+     (notify-change cfg file message (when (:is-shared file) (assoc message :library-change true))))))
+
+(defn notify-revision
+  "Publish the certified file effect, never its proof or internal
+  Document supplement on the team topic."
+  [cfg file {:keys [id redo-changes library-change] :as row} document-attrs]
+  (let [common  (assoc (select-keys row [:file-id :revn :origin :repaired
+                                         :profile-id :session-id])
+                       :vern (:vern file) :revision-ids [id])
+        event   (cond-> (assoc common :type :file-change :changes redo-changes
+                               :catch-up-verified true :document-attrs document-attrs)
+                  library-change (assoc :library-change true))
+        library (when library-change
+                  (assoc common :type :library-change :changes redo-changes
+                         :modified-at (:modified-at file)))]
+    (notify-change cfg file event library)))
 
 (defn notify-team-change
   [cfg team notification]

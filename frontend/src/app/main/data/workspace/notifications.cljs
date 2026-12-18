@@ -18,6 +18,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.persistence :as dps]
+   [app.main.data.persistence.order :as porder]
    [app.main.data.plugins :as dpl]
    [app.main.data.websocket :as dws]
    [app.main.data.workspace :as-alias dw]
@@ -122,8 +123,7 @@
             file-msg   {:type :subscribe-file
                         :file-id file-id
                         :version (obj/get global "penpotVersion")}
-            team-msg   {:type :subscribe-team
-                        :team-id team-id}
+            team-msg   {:type :subscribe-team :team-id team-id}
             subscribe  #(rx/of (dws/send file-msg) (dws/send team-msg))
 
             endmsg     {:type :unsubscribe-file
@@ -144,7 +144,7 @@
                                                    (= topic file-id)
                                                    (when (some? organization-id)
                                                      (= topic organization-id)))))
-                                  (rx/map process-message))
+                                  (rx/map #(process-message % team-id load-id)))
 
                              ;; If the socket was not open at initialization,
                              ;; the first opened event is the initial subscription.
@@ -272,19 +272,73 @@
                                  :cause cause)
                        (rx/empty)))))))
 
+(def ^:private schema:change-message
+  [:and
+   [:map
+    [:file-id ::sm/uuid]
+    [:origin {:optional true} [:= :system]]
+    [:session-id {:optional true} ::sm/uuid]
+    [:profile-id {:optional true} ::sm/uuid]
+    [:revn :int]
+    [:vern {:optional true} :int]
+    [:changes cpc/schema:changes]
+    [:catch-up-verified {:optional true} :boolean]
+    [:revision-ids {:optional true} [:vector ::sm/uuid]]
+    [:repair-base-revn {:optional true} :int]
+    [:repaired {:optional true} :boolean]
+    [:library-change {:optional true} :boolean]]
+   [:fn porder/valid-socket-identity?]])
+
+(def ^:private schema:handle-file-change
+  [:and schema:change-message
+   [:map {:title "handle-file-change"}
+    [:type [:= :file-change]]
+    [:vern :int]]])
+
+(def ^:private schema:handle-library-change
+  [:and schema:change-message
+   [:map {:title "handle-library-change"}
+    [:type [:= :library-change]]
+    [:modified-at ::ct/inst]]])
+
+(def ^:private valid-file-change? (sm/lazy-validator schema:handle-file-change))
+(def ^:private valid-library-change? (sm/lazy-validator schema:handle-library-change))
+
+(defn- process-change-message
+  [{:keys [type file-id vern revn] :as msg} load-id]
+  (let [library? (= type :library-change)
+        valid?   (if library? valid-library-change? valid-file-change?)
+        handler  (if library? handle-library-change handle-file-change)]
+    (if (valid? msg)
+      (handler (assoc msg :load-id load-id))
+      ;; A malformed or newer delta must not end the receive stream.
+      (when (and (uuid? file-id) (int? vern) (int? revn))
+        (dps/reconcile-invalidated-file
+         (cond-> (select-keys msg [:file-id :vern :revn])
+           library? (assoc :library-change true))
+         load-id)))))
+
 (defn- process-message
-  [{:keys [type] :as msg}]
+  [{:keys [type topic file-id library-change vern revn] :as msg} team-id load-id]
   (case type
     :join-file               (handle-presence msg)
     :leave-file              (handle-presence msg)
     :presence                (handle-presence msg)
     :disconnect              (handle-presence msg)
     :pointer-update          (handle-pointer-update msg)
-    :file-change             (handle-file-change msg)
-    :file-deleted            (handle-file-deleted msg)
-    :file-restored           (handle-file-restored msg)
-    :library-change          (handle-library-change msg)
-    :library-restored        (handle-library-restored msg)
+    :file-change             (when (= topic file-id)
+                               (process-change-message msg load-id))
+    :file-invalidated        (when (and (uuid? file-id) (int? vern) (int? revn)
+                                        (if (true? library-change)
+                                          (= topic team-id)
+                                          (and (nil? library-change) (= topic file-id))))
+                               (dps/reconcile-invalidated-file msg load-id))
+    :file-deleted            (handle-file-deleted (assoc msg :load-id load-id))
+    :file-restored           (handle-file-restored (assoc msg :load-id load-id))
+    :library-change          (when (= topic team-id)
+                               (process-change-message msg load-id))
+    :library-restored        (when (= topic team-id)
+                               (handle-library-restored (assoc msg :load-id load-id)))
     :notification            (dc/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
     :team-permissions-change (handle-change-team-permissions msg)
@@ -385,35 +439,25 @@
                           :updated-at (ct/now)
                           :page-id page-id))))))
 
-(def ^:private
-  schema:handle-file-change
-  [:map {:title "handle-file-change"}
-   [:type :keyword]
-   [:profile-id ::sm/uuid]
-   [:file-id ::sm/uuid]
-   [:session-id ::sm/uuid]
-   [:revn :int]
-   [:vern :int]
-   [:changes cpc/schema:changes]
-   [:library-change {:optional true} :boolean]
-   [:revision-ids {:optional true} [:vector ::sm/uuid]]
-   [:repair-base-revn {:optional true} :int]
-   [:repaired {:optional true} :boolean]])
+(defn- current-opening?
+  [state msg]
+  (or (not (contains? msg :load-id))
+      (= (:load-id msg) (:workspace-load-id state))))
 
-(def ^:private check-file-change-params!
-  (sm/check-fn schema:handle-file-change))
+(defn- apply-change
+  [state msg effects]
+  (dps/apply-remote-message (assoc msg :load-id (:workspace-load-id state)) effects))
 
 (defn- library-effects
-  [file-id changes notify-token-update?]
-  (rx/of (dwl/library-change-effects file-id changes notify-token-update?)
+  [state file-id changes notify-token-update?]
+  (rx/of (dwl/library-change-effects file-id changes notify-token-update?
+                                     (:tokens-lib (dsh/lookup-file-data state file-id)))
          (dwl/notify-sync-file)))
 
 (defn handle-file-change
   [{:keys [file-id changes library-change repaired] :as msg}]
 
-  (dm/assert!
-   "expected valid parameters"
-   (check-file-change-params! msg))
+  (dm/assert! "expected valid parameters" (valid-file-change? msg))
 
   (ptk/reify ::handle-file-change
     IDeref
@@ -421,15 +465,15 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      (if (= file-id (:current-file-id state))
+      (if (and (= file-id (:current-file-id state)) (current-opening? state msg))
         (let [effects (fn []
                         (rx/concat
                          (rx/of (dwe/clear-removed-edition))
                          ;; Keep the repair warning and any rejection link.
                          (if library-change
-                           (library-effects file-id changes (not repaired))
+                           (library-effects state file-id changes (not repaired))
                            (rx/empty))))]
-          (rx/of (dps/apply-remote-message msg effects)))
+          (rx/of (apply-change state msg effects)))
         (rx/empty)))))
 
 (defn handle-file-deleted
@@ -440,7 +484,7 @@
       (let [curr-file-id (:current-file-id state)
             team-id      (:current-team-id state)]
         ;; If the deleted file is the currently open one
-        (when (= file-id curr-file-id)
+        (when (and (= file-id curr-file-id) (current-opening? state msg))
           (rx/of
            (rt/nav :dashboard-recent {:team-id team-id})))))))
 
@@ -450,6 +494,7 @@
    [:type :keyword]
    [:file-id ::sm/uuid]
    [:vern :int]
+   [:revn {:optional true} :int]
    [:profile-id {:optional true} ::sm/uuid]
    [:label {:optional true} :string]
    [:created-at {:optional true} ::ct/inst]])
@@ -469,7 +514,7 @@
   "Reloads the file a peer restored to an earlier version and tells the
   user who restored which version, and whether their edits not saved yet
   were dropped with the replaced version."
-  [{:keys [file-id vern session-id profile-id label created-at] :as msg}]
+  [{:keys [file-id vern revn session-id profile-id label created-at] :as msg}]
 
   (assert (check-file-restored-params msg)
           "expected valid parameters")
@@ -477,13 +522,15 @@
   (ptk/reify ::handle-file-restored
     ptk/WatchEvent
     (watch [_ state _]
-      (if (= file-id (:current-file-id state))
+      (if (and (= file-id (:current-file-id state)) (current-opening? state msg))
         (let [details {:fullname (restorer-fullname state profile-id session-id)
                        :label label
                        :date created-at}]
-          (if (contains? cf/flags :file-catch-up)
+          (if (or revn (contains? cf/flags :file-catch-up))
             ;; The same restore may already have been detected by a read.
-            (rx/of (dps/reconcile-restored-file (assoc details :file-id file-id :vern vern)))
+            (rx/of (dps/reconcile-restored-file (cond-> (assoc details :file-id file-id :vern vern)
+                                                  revn (assoc :revn revn))
+                                                (:workspace-load-id state)))
             (let [file (dsh/lookup-file state file-id)]
               (if (not= vern (:vern file))
                 (rx/of (ptk/event ::dw/reload-current-file)
@@ -493,42 +540,28 @@
                 (rx/empty)))))
         (rx/empty)))))
 
-(def ^:private schema:handle-library-change
-  [:map {:title "handle-library-change"}
-   [:type :keyword]
-   [:profile-id ::sm/uuid]
-   [:file-id ::sm/uuid]
-   [:session-id ::sm/uuid]
-   [:revn :int]
-   [:modified-at ::ct/inst]
-   [:vern {:optional true} :int]
-   [:revision-ids {:optional true} [:vector ::sm/uuid]]
-   [:repair-base-revn {:optional true} :int]
-   [:repaired {:optional true} :boolean]
-   [:changes cpc/schema:changes]])
-
-(def ^:private check-library-change-params
-  (sm/check-fn schema:handle-library-change))
-
 (defn handle-library-change
   [{:keys [file-id changes] :as msg}]
-  (assert (check-library-change-params msg)
-          "expected valid arguments")
+  (dm/assert! "expected valid arguments" (valid-library-change? msg))
 
   (ptk/reify ::handle-library-change
     ptk/WatchEvent
     (watch [_ state _]
       ;; The open file consumes only its complete file-topic delta. The
       ;; team topic is filtered and may arrive before or after that delta.
-      (if (= file-id (:current-file-id state))
-        (rx/empty)
-        (rx/of (dps/apply-remote-message msg #(library-effects file-id changes true)))))))
+      (let [current (:current-file-id state)]
+        (if (and (current-opening? state msg)
+                 (some? current) (not= file-id current)
+                 (= current (dm/get-in state [:files file-id :library-of])))
+          (rx/of (apply-change state msg #(library-effects state file-id changes (not (:repaired msg)))))
+          (rx/empty))))))
 
 (defn handle-library-restored
   [{:keys [topic file-id revn vern] :as msg}]
   (ptk/reify ::handle-library-restored
     ptk/WatchEvent
     (watch [_ state _]
-      (when (and (uuid? topic) (= topic (:current-team-id state))
+      (when (and (current-opening? state msg)
+                 (uuid? topic) (= topic (:current-team-id state))
                  (uuid? file-id) (int? revn) (int? vern))
         (rx/of (dps/reconcile-restored-library msg))))))

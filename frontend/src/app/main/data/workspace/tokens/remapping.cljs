@@ -166,7 +166,8 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-data     (dh/lookup-file-data state)
-            token-changes (build-remap-changes file-data old-token-name new-token-name :undo-group undo-group)]
+            token-changes (build-remap-changes file-data old-token-name new-token-name
+                                               :undo-group undo-group)]
         (log/info :hint "token-remapping"
                   :old-name old-token-name
                   :new-name new-token-name)

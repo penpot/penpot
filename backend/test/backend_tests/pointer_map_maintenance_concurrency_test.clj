@@ -99,7 +99,11 @@
                   file   (bfc/get-file th/*system* file-id :migrate? false)
                   data   (:data (fdata/realize-pointers th/*system* file))]
               (t/is (= 1 (get-in result [:counts :materialized])))
-              (t/is (= (inc (:revn before)) (:revn file)))
+              ;; The edit and the removal of the pointer feature are
+              ;; separate transitions, even though the page stays equal.
+              (t/is (= (+ 2 (:revn before)) (:revn file)))
+              (t/is (= [(inc (:revn before)) (:revn file)]
+                       (sort (map :revn (remove :label (th/db-query :file-change {:file-id file-id}))))))
               (t/is (= "concurrent edit" (get-in data [:pages-index page-id :objects shape-id :name])))
               (t/is (= (get-in before-data [:pages-index page-id :objects uuid/zero :name])
                        (get-in data [:pages-index page-id :objects uuid/zero :name])))

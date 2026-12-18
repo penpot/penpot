@@ -20,8 +20,9 @@
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
+   [app.features.file-revisions :as frev]
    [app.jobs :as jobs]
-   [app.msgbus :as mbus]
+   [app.rpc.notifications :as ntf]
    [app.storage :as sto]
    [app.storage.impl :as-alias stimpl]
    [app.util.blob :as blob]
@@ -495,10 +496,11 @@
 
 (defn restore!
   "Restore a snapshot in the caller's transaction and return the new vern.
-  Register the team invalidation of a live shared library on that commit."
-  [{:keys [::db/conn ::mbus/msgbus] :as cfg} file-id snapshot-id & {:keys [operator expected-revn] :or {operator false}}]
-  (let [lock-sql (str sql:get-minimal-file " FOR UPDATE OF f SKIP LOCKED")
-        row      (db/exec-one! conn [lock-sql file-id])]
+  Notify the owning team after committing a live shared library restore."
+  [{:keys [::db/conn] :as cfg} file-id snapshot-id & {:keys [operator expected-revn] :or {operator false}}]
+  ;; Read storage metadata in a fresh statement after taking the row lock.
+  (let [locked (db/exec-one! conn ["SELECT id FROM file WHERE id = ? FOR UPDATE SKIP LOCKED" file-id])
+        row    (when locked (db/exec-one! conn [sql:get-minimal-file file-id]))]
 
     (when-not row
       (ex/raise :type :conflict
@@ -609,6 +611,7 @@
         ;; unloaded ones).
         (fdata/with-pointers cfg
           (bfc/update-file! cfg file ::bfc/reset-migrations? true))
+        (frev/record-replacement cfg file snapshot-id)
 
         ;; FIXME: this should be separated functions, we should not have
         ;; inline sql here.
@@ -632,12 +635,11 @@
         (when (and (:is-shared row)
                    (nil? (:deleted-at row))
                    (:active team))
-          (let [team-id (:id team)
-                message {:type :library-restored
-                         :file-id file-id
-                         :revn (:revn file)
-                         :vern vern}]
-            (db/after-commit #(mbus/pub! msgbus :topic team-id :message message))))
+          (ntf/notify-change cfg (assoc file :team-id (:id team)) nil
+                             {:type :library-restored
+                              :file-id file-id
+                              :revn (:revn file)
+                              :vern vern}))
 
         vern))))
 

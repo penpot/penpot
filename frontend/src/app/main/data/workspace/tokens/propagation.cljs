@@ -305,6 +305,14 @@
                (buffered nil (propagate-tokens state resolved-tokens scope)))
      commit)))
 
+(defn- get-resolution-input
+  [state]
+  (let [source-id (cfo/get-effective-tokens-source (dsh/lookup-file-data state))
+        source    (dsh/lookup-file state source-id)]
+    [source-id (:vern source) (:library-of source)
+     (dsh/get-token-resolution-input (dsh/lookup-tokens-status state)
+                                     (dsh/lookup-tokens-lib state))]))
+
 (defn- apply-reconciled-workspace-tokens
   [context token-input resolved-tokens scope]
   (ptk/reify ::apply-reconciled-workspace-tokens
@@ -314,8 +322,7 @@
       ;; and undo transaction synchronously. Delayed layout and text
       ;; measurement read the live model, not these resolved values.
       (if (and (reconciliation-context-current? state context)
-               (= token-input (dsh/get-token-resolution-input (dsh/lookup-tokens-status state)
-                                                              (dsh/lookup-tokens-lib state))))
+               (= token-input (get-resolution-input state)))
         (apply-workspace-tokens state resolved-tokens scope)
         (rx/empty)))))
 
@@ -337,7 +344,7 @@
        (when (or (nil? context) (reconciliation-context-current? state context))
          (let [tokens-status (dsh/lookup-tokens-status state)
                tokens-lib    (dsh/lookup-tokens-lib state)
-               token-input   (when context (dsh/get-token-resolution-input tokens-status tokens-lib))]
+               token-input   (when context (get-resolution-input state))]
            (some->> (resolve-active-tokens tokens-status tokens-lib)
                     (rx/mapcat
                      (fn [resolved-tokens]

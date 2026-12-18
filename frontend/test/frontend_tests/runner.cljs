@@ -26,8 +26,10 @@
    [frontend-tests.data.jobs-test]
    [frontend-tests.data.modal-test]
    [frontend-tests.data.nitrate-test]
+   [frontend-tests.data.notifications-test]
    [frontend-tests.data.persistence-commits-test]
    [frontend-tests.data.persistence-lock-test]
+   [frontend-tests.data.persistence-replay-test]
    [frontend-tests.data.persistence-retry-test]
    [frontend-tests.data.persistence-rollback-test]
    [frontend-tests.data.persistence-test]
@@ -234,6 +236,7 @@
    [frontend-tests.ui.measurements-test]
    [frontend-tests.ui.measures-menu-props-test]
    [frontend-tests.ui.modal-test]
+   [frontend-tests.ui.notifications-test]
    [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
    [frontend-tests.ui.paste-without-formatting-menu-test]
@@ -316,8 +319,10 @@
    'frontend-tests.data.fix-deleted-fonts-test
    'frontend-tests.data.modal-test
    'frontend-tests.data.nitrate-test
+   'frontend-tests.data.notifications-test
    'frontend-tests.data.persistence-commits-test
    'frontend-tests.data.persistence-lock-test
+   'frontend-tests.data.persistence-replay-test
    'frontend-tests.data.persistence-retry-test
    'frontend-tests.data.persistence-rollback-test
    'frontend-tests.data.persistence-test
@@ -532,6 +537,7 @@
    'frontend-tests.ui.measurements-test
    'frontend-tests.ui.measures-menu-props-test
    'frontend-tests.ui.modal-test
+   'frontend-tests.ui.notifications-test
    'frontend-tests.ui.options-path-editing-test
    'frontend-tests.ui.organization-team-switch-test
    'frontend-tests.ui.paste-without-formatting-menu-test

@@ -8,6 +8,7 @@
   (:require
    [app.common.data :as d]
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
    [app.common.files.tokens :as cfo]
    [app.common.geom.rect :as grc]
    [app.common.test-helpers.components :as thk]
@@ -16,6 +17,7 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.variants :as thv]
+   [app.common.transit :as transit]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
    [app.common.types.path :as path]
@@ -26,20 +28,56 @@
 
 (t/use-fixtures :each thi/test-fixture)
 
-(defmethod cfm/migrate-data "test/1" [data _] (update data :sum inc))
-(defmethod cfm/migrate-data "test/2" [data _] (update data :sum inc))
-(defmethod cfm/migrate-data "test/3" [data _] (update data :sum inc))
+(defn- increment-sum
+  [data]
+  [{:type :patch-file-data :set {:options (update (:options data) :sum inc)}}])
+
+(defmethod cfm/emit-migration "test/1" [data _] (increment-sum data))
+(defmethod cfm/emit-migration "test/2" [data _] (increment-sum data))
+(defmethod cfm/emit-migration "test/3" [data _] (increment-sum data))
 
 (t/deftest generic-migration-subsystem-1
   (let [migrations (into (d/ordered-set) ["test/1" "test/2" "test/3"])]
     (with-redefs [cfm/available-migrations migrations
                   ctf/check-file-data identity]
-      (let [file  {:data {:sum 1}
+      (let [file  {:data {:options {:sum 1}}
                    :id 1
                    :migrations (d/ordered-set "test/1")}
             file' (cfm/migrate file nil)]
         (t/is (= cfm/available-migrations (:migrations file')))
-        (t/is (= 3 (:sum (:data file'))))))))
+        (t/is (= 3 (get-in file' [:data :options :sum])))
+        (t/is (= [2 3] (mapv #(get-in % [:set :options :sum]) (cfm/get-emitted-changes file'))))))))
+
+(t/deftest background-blur-and-strokes-compose-as-replayable-field-changes
+  (let [blur-step   "0029-move-background-blur-out-of-blur"
+        stroke-step "0030-remove-stroke-per-side-attr"
+        file        (ctf/make-file {:name "Historical styles"})
+        page-id     (first (get-in file [:data :pages]))
+        shape-id    (uuid/next)
+        blur        {:id (uuid/next) :type :background-blur :value 10 :hidden false}
+        stroke      {:stroke-width 2 :stroke-color "#000000" :stroke-per-side true}
+        path        [:data :pages-index page-id :objects shape-id]
+        shape       (assoc (cts/setup-shape {:id shape-id :type :rect})
+                           :blur blur :strokes [stroke])
+        before      (-> file
+                        (assoc-in path shape)
+                        (assoc :migrations (disj cfm/available-migrations blur-step stroke-step)))
+        after       (cfm/migrate-file before nil)
+        changes     (cfm/get-emitted-changes after)
+        payload     (-> {:commits [{:redo-changes changes}]} transit/encode-str transit/decode-str)
+        result      (replay/apply-revision before payload)]
+    (t/is (= [{:type :patch-obj :op :modify :id shape-id :page-id page-id
+               :set {:background-blur blur} :remove [:blur]}
+              {:type :patch-obj :op :modify :id shape-id :page-id page-id
+               :set {:strokes [(dissoc stroke :stroke-per-side)]}}]
+             changes))
+    (t/is (= (:data result) (:data after)))
+    (t/is (= (-> shape
+                 (dissoc :blur)
+                 (assoc :background-blur blur :strokes [(dissoc stroke :stroke-per-side)]))
+             (get-in result path)))
+    (t/is (= [] (cfm/emit-migration (:data result) blur-step)))
+    (t/is (= [] (cfm/emit-migration (:data result) stroke-step)))))
 
 (t/deftest migration-0024b-fix-stroke-cap-placement
   (let [shape-id (uuid/next)

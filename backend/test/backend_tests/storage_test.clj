@@ -32,6 +32,7 @@
    (io.prometheus.client
     Counter
     Counter$Child)
+   java.io.ByteArrayInputStream
    (java.util.concurrent
     CompletableFuture
     TimeoutException)
@@ -41,10 +42,14 @@
     ResponseInputStream)
    (software.amazon.awssdk.core.async
     AsyncResponseTransformer)
+   (software.amazon.awssdk.http
+    Abortable
+    AbortableInputStream)
    (software.amazon.awssdk.services.s3
     S3AsyncClient)
    (software.amazon.awssdk.services.s3.model
     GetObjectRequest
+    GetObjectResponse
     HeadObjectResponse
     NoSuchBucketException
     NoSuchKeyException
@@ -1494,6 +1499,22 @@
   {::sto/type         :s3
    ::sto.s3/client    (reify S3AsyncClient)
    ::sto.s3/presigner (reify S3Presigner)})
+
+(t/deftest s3-bounded-download-aborts-a-short-body
+  (let [aborted (atom false)
+        body    (AbortableInputStream/create
+                 (ByteArrayInputStream. (byte-array [1 2 3]))
+                 (reify Abortable (abort [_] (reset! aborted true))))
+        headers (.. (GetObjectResponse/builder)
+                    (contentLength (long 4))
+                    (contentRange "bytes 0-3/4")
+                    (build))
+        client  (reify S3AsyncClient
+                  (^CompletableFuture getObject [_ ^GetObjectRequest _request ^AsyncResponseTransformer _transformer]
+                    (CompletableFuture/completedFuture (ResponseInputStream. headers body))))
+        backend (assoc (fake-s3-backend) ::sto.s3/client client)]
+    (t/is (nil? (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})))
+    (t/is (true? @aborted))))
 
 (t/deftest filesystem-readable-probe-checks-blob-and-root
   (let [storage (configure-storage-backend (:app.storage/storage th/*system*))

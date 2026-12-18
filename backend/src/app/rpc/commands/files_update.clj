@@ -11,26 +11,31 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes :as cpc]
+   [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as fmg]
    [app.common.files.repair :as cfr]
    [app.common.files.revision-commits :as rc]
+   [app.common.files.revision-replay :as replay]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.container :as ctn]
+   [app.common.types.tokens-lib :as tokens]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
    [app.features.file-migrations :as fmigr]
+   [app.features.file-revisions :as frev]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
+   [app.http.content-negotiation :as cnegot]
    [app.http.errors :as errors]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
    [app.metrics :as mtx]
-   [app.msgbus :as mbus]
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as climit]
@@ -38,15 +43,14 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.notifications :as notifications]
    [app.rpc.rlimit :as-alias rlimit]
    [app.storage.impl :as-alias stimpl]
-   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
    [clojure.set :as set]
    [cuerdas.core :as str]))
 
-(declare ^:private get-lagged-changes)
 (declare ^:private send-notifications)
 (declare ^:private update-file)
 (declare ^:private update-file*)
@@ -63,6 +67,8 @@
 (declare get-file)
 
 (def ^:private catch-up-row-limit 128)
+(def ^:private catch-up-redo-limit (* 4 1024 1024))
+(def ^:private catch-up-decoded-limit (* 16 1024 1024))
 (def ^:private catch-up-window (ct/duration "24h"))
 
 ;; --- SCHEMA
@@ -75,10 +81,10 @@
    [:revn {:min 0} ::sm/int]
    [:vern {:min 0} ::sm/int]
    [:features {:optional true} ::cfeat/features]
-   [:changes {:optional true} [:vector cpc/schema:change]]
+   [:changes {:optional true} [:vector cpc/schema:legacy-editor-change]]
    [:changes-with-metadata {:optional true}
     [:vector [:map
-              [:changes [:vector cpc/schema:change]]
+              [:changes [:vector cpc/schema:legacy-editor-change]]
               [:commit-id {:optional true} ::sm/uuid]
               [:hint-origin {:optional true} :keyword]
               [:hint-events {:optional true} [:vector [:string {:max 250}]]]]]]
@@ -113,7 +119,7 @@
       [:base-revn [::sm/int {:min 0}]]
       [:undo-group [:maybe ::sm/uuid]]
       [:tags schema:editor-tags]
-      [:changes [:vector {:min 1} cpc/schema:change]]]]]])
+      [:changes [:vector {:min 1} cpc/schema:editor-change]]]]]])
 
 (def ^:private schema:rejection-detail
   [:or
@@ -147,13 +153,14 @@
 
 (def ^:private schema:update-file-result
   [:map {:title "update-file-result"}
+   [:reload {:optional true} :boolean]
    ;; The revision the file had before this update
    [:revn {:min 0} ::sm/int]
-   ;; Every change stored after the incoming revision, this one included
+   ;; Only complete legacy projections after the incoming revision.
    [:lagged
     [:vector
      [:map
-      [:changes [:vector cpc/schema:change]]
+      [:changes [:vector cpc/schema:legacy-editor-change]]
       [:file-id ::sm/uuid]
       [:id ::sm/uuid]
       [:revn {:min 0} ::sm/int]
@@ -190,8 +197,13 @@
    [:recovery schema:save-recovery]
    ;; Present only when the request wrote a revision
    [:saved-revn {:optional true :min 0} ::sm/int]
+   [:received-at {:optional true} ::ct/inst]
    [:edit-matches-request {:optional true} ::sm/boolean]
    [:media-relinked {:optional true} ::sm/boolean]
+   [:effective-row {:optional true}
+    (conj schema:confirmed-row
+          [:vern [::sm/int {:min 0}]]
+          [:changes [:vector {:min 1} cpc/schema:change]])]
    [:repair {:optional true}
     [:map {:closed true}
      [:id ::sm/uuid]
@@ -209,6 +221,15 @@
    [:confirm-revn {:optional true} [::sm/int {:min 0}]]
    [:confirm-id {:optional true} ::sm/uuid]])
 
+(def ^:private schema:catch-up-row
+  (let [row (into schema:confirmed-row
+                  [[:changes [:vector {:min 1} cpc/schema:change]]
+                   [:repaired {:optional true} :boolean]
+                   [:library-change {:optional true} :boolean]])]
+    [:or
+     (conj row [:session-id ::sm/uuid])
+     (conj row [:origin [:= :system]])]))
+
 (def ^:private schema:get-file-changes-result
   [:or
    [:map {:closed true}
@@ -219,10 +240,7 @@
     [:head [::sm/int {:min 0}]]
     [:vern [::sm/int {:min 0}]]
     [:through [::sm/int {:min 0}]]
-    [:rows [:vector [:merge schema:confirmed-row
-                     [:map
-                      [:session-id ::sm/uuid]
-                      [:changes [:vector cpc/schema:change]]]]]]
+    [:rows [:vector schema:catch-up-row]]
     [:confirmed-row {:optional true} schema:confirmed-row]]])
 
 ;; --- HELPERS
@@ -336,10 +354,6 @@
   [errors]
   (into [] (keep :code) errors))
 
-(defn- flatten-redo-changes
-  [commits]
-  (into [] (mapcat :redo-changes) commits))
-
 (defn- legacy-params
   "Normalizes the params of `update-file`: the flat list and the groups of
   `:changes-with-metadata` are the forward changes of the save. The command
@@ -351,7 +365,7 @@
                           :redo-changes (vec (:changes group))})
                        changes-with-metadata))
         redo-changes (if (some? groups)
-                       (flatten-redo-changes groups)
+                       (cpc/flatten-commit-redo groups)
                        (vec changes))]
     (assoc params
            :redo-changes redo-changes
@@ -361,12 +375,14 @@
 
 (defn- commit-params
   "Normalizes `update-file-v2` commits and flattens their changes in edit order."
-  [{:keys [commits] :as params}]
+  [{:keys [commits] :as params} received-at]
   (let [groups (mapv (fn [{:keys [changes] :as commit}]
-                       (-> commit (assoc :redo-changes changes) (dissoc :changes)))
+                       (-> commit
+                           (assoc :received-at received-at :redo-changes changes)
+                           (dissoc :changes)))
                      commits)]
     (assoc params
-           :redo-changes (flatten-redo-changes groups)
+           :redo-changes (cpc/flatten-commit-redo groups)
            :commits groups)))
 
 (defn- update-file
@@ -395,7 +411,9 @@
                      (assoc :team team)
                      (assoc :file file))
 
-        cfg      (assoc cfg ::timestamp (ct/now)
+        ;; Transit carries instants at millisecond precision. Use the
+        ;; same instant for PostgreSQL and live Document projection.
+        cfg      (assoc cfg ::timestamp (ct/truncate (ct/now) :millis)
                         ::validation-timings (atom {})
                         ::incoming-revn (:revn params)
                         ::stored-revn (:revn file))
@@ -486,6 +504,8 @@
           (throw cause))))))
 
 (sv/defmethod ::update-file
+  "Save legacy editor changes. Lagged omits incompatible revisions;
+  reload after a committed write."
   {::rpc/id-type :file
    ::climit/id [[:update-file/by-profile ::rpc/profile-id]
                 [:update-file/global]]
@@ -502,7 +522,15 @@
   [cfg params]
   (update-file cfg (legacy-params params) :v1))
 
+(defn- transit-response?
+  [params]
+  (if-let [request (-> params meta :app.http/request)]
+    (= :transit (cnegot/negotiate-format request))
+    true))
+
 (sv/defmethod ::update-file-v2
+  "Save editor commits. Per-key token assignments require a Transit response.
+  Resolved changes are never writable."
   {::rpc/id-type :file
    ::climit/id [[:update-file/by-profile ::rpc/profile-id]
                 [:update-file/global]]
@@ -523,58 +551,27 @@
    ::doc/added "2.21"
    ::db/transaction true}
   [cfg params]
-  ;; The audit log, the webhooks and the telemetry keep the name of the
-  ;; command this one replaces.
-  (-> (update-file cfg (commit-params params) :v2)
-      (rph/with-meta {::audit/name "update-file"})))
-
-(defn- encode-revision
-  [commits]
-  (blob/encode {:commits commits}))
-
-(defn- write-revision
-  "Writes the revision row of a save and its payload.
-
-  The payload lives in `file_data` with `type = \"revision\"`, the same id
-  as the `file_change` row. Neither row carries a deletion date: both
-  follow the file and the collector removes them with it. It is the place
-  where the changes are heading: `file_change.changes` stays written for
-  the readers deployed today, and a later step can read the payload with a
-  fallback to the column."
-  [{:keys [::db/conn] :as cfg}
-   {:keys [id session-id profile-id created-at file-id revn
-           version commits redo-changes catch-up-vern]}]
-  (let [redo (blob/encode redo-changes)]
-    (db/insert! conn :file-change
-                {:id id
-                 :kind fchanges/revision-kind
-                 :session-id session-id
-                 :profile-id profile-id
-                 :created-at created-at
-                 :updated-at created-at
-                 :file-id file-id
-                 :revn revn
-                 :version version
-                 :changes redo}
-                {::db/return-keys false})
-
-    (fdata/upsert! cfg (cond-> {:id id
-                                :file-id file-id
-                                :type "revision"
-                                :created-at created-at
-                                ;; A revision payload is a new row every save.
-                                :storage-object-id nil
-                                :data (encode-revision commits)}
-                         (some? catch-up-vern)
-                         (assoc :metadata {:catch-up-vern catch-up-vern})))))
+  (let [received-at (ct/truncate (ct/now) :millis)
+        transit?    (transit-response? params)
+        params      (commit-params params received-at)]
+    ;; Check the entire request before prefix selection, even with skip-validate.
+    (when (and (not transit?) (cpc/requires-transit? (:redo-changes params)))
+      (ex/raise :type :validation
+                :code :params-validation
+                :hint "update-file-v2 token assignments require a transit response"))
+    ;; The audit log, the webhooks and the telemetry keep the name of the
+    ;; command this one replaces.
+    (-> (update-file cfg (assoc params ::transit-response transit?) :v2)
+        (rph/with-meta {::audit/name "update-file"}))))
 
 (defn- revision-commit
-  [{:keys [commit-id base-revn undo-group tags redo-changes] :or {tags []}}]
-  {:id commit-id
-   :base-revn base-revn
-   :undo-group undo-group
-   :tags tags
-   :redo-changes redo-changes})
+  [{:keys [commit-id base-revn undo-group tags redo-changes received-at] :or {tags []}}]
+  (cond-> {:id commit-id
+           :base-revn base-revn
+           :undo-group undo-group
+           :tags tags
+           :redo-changes redo-changes}
+    received-at (assoc :received-at received-at)))
 
 (defn- generated-commit
   [base-revn tags redo-changes]
@@ -583,7 +580,7 @@
 
 (defn- revision-with-commits
   [row commits]
-  (assoc row :commits commits :redo-changes (flatten-redo-changes commits)))
+  (assoc row :commits commits :redo-changes (cpc/flatten-commit-redo commits)))
 
 (defn- build-save-revision
   [file-change-id session-id revn commits repair media-relink-changes]
@@ -597,12 +594,16 @@
                            commits)))
 
 (defn- build-legacy-save-revisions
-  [file-change-id session-id revn redo-changes commits repair]
+  [file-change-id session-id revn redo-changes commits repair media-relink-changes]
   (let [fix     (when repair (generated-commit revn [:derived/repair] (:changes repair)))
         commits (if (some? commits)
                   (mapv revision-commit commits)
                   ;; A legacy request without complete IDs is all-or-nothing.
                   [(generated-commit nil [] (vec redo-changes))])
+        commits (cond-> commits
+                  media-relink-changes
+                  (conj (generated-commit (if fix (inc revn) revn)
+                                          [:derived/media-relink] media-relink-changes)))
         edit    (revision-with-commits {:id file-change-id :kind :edit
                                         :session-id session-id :revn (+ revn (if fix 2 1))}
                                        commits)]
@@ -617,13 +618,18 @@
   "Reads the IDs and retention metadata for revisions between the client's
    cursor (exclusive) and the locked file's pre-save revision (inclusive).
    The save response uses these IDs to check the client's base without
-   returning redo or including the revision written by this save.
+   returning redo or including the revision written by this save. Historical
+   rows without a file version or payload can still prove identity. For a
+   current write a missing payload hides its minimum reader level.
    Requires migration 0160 to have classified the history by kind."
-  "SELECT s.id, s.revn, s.created_at,
-          (s.deleted_at IS NULL OR s.deleted_at > now()) AS live
+  "SELECT s.id, s.revn, s.created_at, s.session_id, s.profile_id, s.version, fd.metadata,
+          ((s.deleted_at IS NULL OR s.deleted_at > now()) AND
+           (fd.deleted_at IS NULL OR fd.deleted_at > now())) AS live
      FROM file_change AS s
+     LEFT JOIN file_data AS fd ON (fd.file_id = s.file_id AND fd.id = s.id)
     WHERE s.file_id = ? AND s.revn > ? AND s.revn <= ?
       AND s.kind = ?
+      AND (fd.type = 'revision' OR (fd.id IS NULL AND s.version IS NULL))
     ORDER BY s.revn
     LIMIT ?")
 
@@ -636,8 +642,12 @@
   [cutoff {:keys [created-at]}]
   (ct/is-after-or-equal? created-at cutoff))
 
+(defn- get-revision-candidates
+  [conn query]
+  (mapv #(update % :metadata db/decode-json-pgobject) (db/exec! conn query)))
+
 (defn- get-save-recovery
-  [{:keys [::db/conn ::timestamp]} {:keys [id] since :revn} until edit-matches?]
+  [{:keys [::db/conn ::timestamp]} {:keys [id vern ::transit-response] since :revn} until can-confirm?]
   (cond
     (= since until)
     {:mode :none}
@@ -646,16 +656,17 @@
     {:mode :reload}
 
     :else
-    (let [rows (db/exec! conn [sql:revisions-for-save-recovery id since until
-                               fchanges/revision-kind (inc catch-up-row-limit)])]
+    (let [rows (get-revision-candidates conn [sql:revisions-for-save-recovery id since until
+                                              fchanges/revision-kind (inc catch-up-row-limit)])]
       ;; Age and expiry affect recovery but do not erase a complete identity proof.
-      (if (contiguous-revisions? since until rows)
+      (if (and (contiguous-revisions? since until rows)
+               (every? #(frev/readable-revision? vern transit-response %) rows))
         (let [cutoff (ct/minus timestamp catch-up-window)
               mode   (cond
                        (not-every? #(and (:live %) (recent-revision? cutoff %)) rows)
                        :reload
 
-                       (not (and edit-matches? (contains? cf/flags :file-catch-up)))
+                       (not (and can-confirm? (contains? cf/flags :file-catch-up)))
                        :wait
 
                        ;; The save must prove the same epoch the GET requires.
@@ -676,17 +687,141 @@
            :required (mapv #(select-keys % [:id :revn]) rows)})
         {:mode :reload}))))
 
+(declare ^:private same-data?)
+
+(defn- projection-file
+  "Identical persistent pages cannot contribute to a diff. Exclude them
+  on both sides before realizing pointers, not from the file we write."
+  [cfg file other]
+  (let [pages (get-in other [:data :pages-index])]
+    (->> (update-in file [:data :pages-index]
+                    #(d/removem (fn [[id page]] (identical? page (get pages id ::absent))) %))
+         (fdata/realize cfg))))
+
+(defn- matches-data?
+  [before after changes]
+  (fdata/with-untracked
+    (binding [cpc/*state* (atom {})]
+      (same-data? (:data after) (cpc/process-changes (:data before) changes)))))
+
+(declare ^:private generates-edit-values?)
+
+(defn- verify-projection
+  "A flat public batch can have different derived effects than several
+  repair passes. Record exact operations as the canonical redo
+  when the public projection would lose part of the transition."
+  [cfg row before after normalized?]
+  (cond
+    (::resolve-edit cfg)
+    (fdata/with-untracked
+      (frev/resolve-edit row (projection-file cfg before after) (projection-file cfg after before)))
+
+    ;; The legacy response cannot carry a resolved effect. Keep it in
+    ;; canonical history even when an immediate replay reads the same clock.
+    (or (and (::legacy-save cfg)
+             (or normalized?
+                 (generates-edit-values? (:data before) (:data after) (:redo-changes row))))
+        (not (matches-data? before after (:redo-changes row))))
+    (frev/with-exact-redo row
+      (fdata/with-untracked
+        (replay/derive-changes (projection-file cfg before after)
+                               (projection-file cfg after before))))
+
+    :else
+    row))
+
+(defn- get-effective-row
+  "A proof is optional. Budget and validate the canonical revision
+  without turning an unavailable proof into a failed acknowledgement."
+  [{:keys [id revn replay-vern] :as row} {:keys [bytes metadata]}]
+  (when (and replay-vern (<= (alength ^bytes bytes) catch-up-redo-limit)
+             (frev/replay-certified? replay-vern true (assoc row :metadata metadata)))
+    (when-let [{:keys [changes]} (frev/decode-public-projection metadata bytes catch-up-decoded-limit)]
+      {:id id :revn revn :vern replay-vern :changes changes})))
+
+(defn- get-inline-repair
+  "A legacy author has only the repair and the submitted edits. Do not
+  offer that path when it would miss another server-side effect."
+  [params row before file repair]
+  (when (and repair
+             (or (not (:source-commits row))
+                 (and (::effective-row row)
+                      (matches-data? before (:repaired-file repair) (:changes repair))
+                      (or (::transit-response params)
+                          ;; A JSON recipient does not have the canonical
+                          ;; commit timestamps when it replays raw operations.
+                          (matches-data? before file (into [] (mapcat :redo-changes) (::frev/request-commits row)))))))
+    repair))
+
 (defn- get-update-file-v2-result
-  [cfg {:keys [vern redo-changes] :as params} revn revisions repair rejected media-relinked]
-  (let [written   (mapv #(select-keys % [:id :revn :kind]) revisions)
-        ordinary? (and (seq written) (nil? repair) (nil? rejected) (not media-relinked))
-        matches?  (and ordinary? (= redo-changes (:redo-changes (peek revisions))))]
+  [cfg {:keys [vern redo-changes ::transit-response] :as params} revn revisions repair rejected media-relinked]
+  (let [row       (peek revisions)
+        written   (mapv #(select-keys % [:id :revn :kind]) revisions)
+        effective (when transit-response (::effective-row row))
+        received  (when (and transit-response (not effective))
+                    (some :received-at (:source-commits row)))
+        reload?   (or (and (:source-commits row) (not effective) (not repair))
+                      (and repair (not transit-response) (cpc/requires-transit? (:changes repair))))
+        inline    (when-not reload? repair)
+        ;; A single edit with no inline repair, rejection or relink needs
+        ;; a boolean acknowledgement independent of optional replay evidence.
+        report?   (and row (nil? inline) (nil? rejected) (not media-relinked))
+        matches?  (and report? (not reload?) (= redo-changes (:redo-changes row)))]
     (cond-> {:revn revn
              :vern vern
              :written written
-             :recovery (get-save-recovery cfg params revn matches?)}
-      (seq written) (assoc :saved-revn (:revn (peek written)))
-      ordinary? (assoc :edit-matches-request matches?))))
+             :recovery (if reload?
+                         (if received
+                           ;; Predecessor IDs can prove History, not replay of
+                           ;; this save. A full read remains mandatory.
+                           (assoc (get-save-recovery cfg params revn false) :mode :reload)
+                           {:mode :reload})
+                         (get-save-recovery cfg params revn
+                                            (or effective
+                                                (and matches?
+                                                     (not (frev/includes-shape-validation? redo-changes))))))}
+      row (assoc :saved-revn (:revn row))
+      received (assoc :received-at received)
+      effective (assoc :effective-row effective)
+      (and row inline)
+      (assoc :repair {:id (:id row) :revn (:revn row)
+                      :changes (:changes inline) :position :before-edit})
+      report? (assoc :edit-matches-request matches?))))
+
+(defn- write-save-revision
+  [{:keys [::timestamp] :as cfg} {:keys [profile-id]} file row]
+  (let [row       (cond-> (assoc row :profile-id profile-id :file-id (:id file)
+                                 :version (:version file) :created-at timestamp)
+                    (and (:replay-vern row) (:is-shared file)
+                         (some fchanges/library-effect? (:redo-changes row)))
+                    (assoc :library-change true))
+        canonical (frev/insert-revision cfg row)]
+    (cond-> row
+      (:replay-vern row) (assoc ::effective-row (get-effective-row row canonical)))))
+
+(defn- notify-save
+  [cfg params file revisions written repair v2?]
+  (let [edit (peek revisions)]
+    (cond
+      (::effective-row edit)
+      (notifications/notify-revision cfg (assoc file :modified-at (::timestamp cfg)) edit
+                                     (:document-attrs written))
+
+      (some :source-commits revisions)
+      (notifications/notify-file-invalidated cfg file (when (::resolve-edit cfg) (:session-id edit)))
+
+      :else
+      (doseq [{:keys [id kind session-id revn redo-changes catch-up-vern]} revisions]
+        (let [attrs (if (and (= :repair kind) (::document-before file))
+                      (frev/document-attrs (::document-before file)
+                                           (assoc (:repaired-file repair) :revn revn) nil)
+                      (:document-attrs written))
+              event (cond-> {:session-id session-id :revn revn :changes redo-changes}
+                      (or (= :repair kind) (and v2? repair)) (assoc :repaired true)
+                      v2? (assoc :revision-ids [id])
+                      attrs (assoc :document-attrs attrs)
+                      (and attrs v2? catch-up-vern) (assoc :catch-up-verified true))]
+          (send-notifications cfg params file event))))))
 
 (defn- update-file*
   "Internal function, part of the update-file process, that encapsulates
@@ -702,13 +837,17 @@
 
   (fdata/with-tracked-pointers cfg
 
-    (let [file-features (-> features
+    (let [v2?           (= :v2 response-version)
+          cfg           (cond-> cfg
+                          (not v2?) (assoc ::legacy-save true)
+                          v2?
+                          (assoc ::resolve-edit true ::requested-redo redo-changes))
+          file-features (-> features
                             (set/difference cfeat/frontend-only-features)
                             (set/union (:features file)))
           can-classify? (and (contains? cf/flags :file-catch-up)
                              (not (:is-shared file))
                              (= file-features (:features file)))
-          file          (assoc file :features file-features)
 
           ;; We need to preserve the original revn for the response
           revn
@@ -717,7 +856,7 @@
           file
           (binding [cfeat/*current*  features
                     cfeat/*previous* (:features file)]
-            (update-file-data! (assoc cfg ::save-version response-version
+            (update-file-data! (assoc cfg ::file-features file-features
                                       ::classify-catch-up can-classify?)
                                file
                                process-changes-and-validate
@@ -728,16 +867,21 @@
           accepted-commits     (::accepted-commits file)
           rejected             (::rejected file)
           repair               (::repair file)
+          before               (::projection-base file)
+          normalized?          (::normalized file)
           media-relink-changes (::media-relink-changes file)
           media-relinked       (some? media-relink-changes)
           catch-up-vern        (::catch-up-vern file)
           file                 (dissoc file ::redo-changes ::accepted-commits ::rejected
-                                       ::repair ::media-relink-changes ::catch-up-vern)
+                                       ::repair ::projection-base ::normalized
+                                       ::media-relink-changes ::catch-up-vern)
 
           ;; A request whose first commit is rejected leaves the file as is
-          v2?      (= :v2 response-version)
-          saved?   (if v2? (seq accepted-commits) (or (nil? rejected) (seq redo-changes)))
-          snapshot (when saved? (::snapshot file))
+          saved?    (if v2? (seq accepted-commits) (or (nil? rejected) (seq redo-changes)))
+          snapshot  (when saved? (::snapshot file))
+          migration (when saved? (::migration file))
+          base-revn (or (get-in migration [:file :revn]) revn)
+          revn      (if v2? base-revn revn)
 
           ;; The id of the change row (xlog) goes to the audit event
           ;; too: a consumer that reads the event needs to know what the
@@ -750,26 +894,64 @@
             (if v2?
               [(build-save-revision file-change-id session-id revn accepted-commits
                                     repair media-relink-changes)]
-              (build-legacy-save-revisions file-change-id session-id revn redo-changes
-                                           accepted-commits repair)))
+              (build-legacy-save-revisions file-change-id session-id base-revn redo-changes
+                                           accepted-commits repair media-relink-changes)))
 
           file
           (cond-> file
             saved? (assoc :revn (:revn (peek revisions))))
 
-          response-repair
-          (when (and v2? saved? repair)
-            (let [{:keys [id revn]} (peek revisions)]
-              {:id id :revn revn :changes (:changes repair) :position :before-edit}))]
+          _ (when snapshot
+              (fsnap/create! cfg snapshot
+                             {:label (str "internal/snapshot/" (:revn snapshot))
+                              :created-by "system"
+                              :deleted-at (ct/plus timestamp (ldel/get-deletion-delay team))
+                              :profile-id profile-id
+                              :session-id session-id
+                              :skip-existing true}))
 
-      (when snapshot
-        (fsnap/create! cfg snapshot
-                       {:label (str "internal/snapshot/" revn)
-                        :created-by "system"
-                        :deleted-at (ct/plus timestamp (ldel/get-deletion-delay team))
-                        :profile-id profile-id
-                        :session-id session-id
-                        :skip-existing true}))
+          written
+          (when saved?
+            (persist-file! cfg (cond-> file
+                                 (next revisions)
+                                 (assoc ::document-before
+                                        (frev/document-fields (assoc (:repaired-file repair)
+                                                                     :revn (:revn (first revisions))))))))
+
+          ;; The registration order belongs to the migration, not the
+          ;; following edit. Read it once under the lock after the write.
+          file
+          (if migration
+            (fmigr/resolve-applied-migrations cfg file)
+            file)
+
+          _ (when migration
+              (bfc/record-transition cfg migration (assoc (:file migration) :migrations (:migrations file)) nil))
+
+          revisions
+          (cond
+            (not (and saved? before)) revisions
+            (next revisions)
+            [(verify-projection cfg (first revisions) before (:repaired-file repair) false)
+             (verify-projection cfg (peek revisions) (:repaired-file repair) file normalized?)]
+            :else
+            [(verify-projection cfg (first revisions) (assoc before :migrations (:migrations file)) file normalized?)])
+
+          revisions
+          (when saved?
+            (let [first-row (cond-> (first revisions)
+                              (and v2? repair) (assoc :repaired true)
+                              (and catch-up-vern (not (:source-commits (first revisions))))
+                              (assoc :catch-up-vern catch-up-vern))]
+              (cond-> [(write-save-revision cfg params file first-row)]
+                ;; Keep the legacy repair and edit in timestamp order.
+                (next revisions)
+                (conj (write-save-revision (assoc cfg ::timestamp (ct/plus timestamp (ct/duration {:millis 1})))
+                                           params file (peek revisions))))))
+
+          inline-repair
+          (when v2?
+            (get-inline-repair params (peek revisions) before file repair))]
 
       (when saved?
         (when repair
@@ -780,34 +962,9 @@
                  :change-count (count (:changes repair)))
           (record-repair-outcome cfg :repaired))
 
-        (let [[first-revision legacy-edit] revisions]
-          (letfn [(persist-revision [row created-at]
-                    (write-revision cfg
-                                    (assoc row
-                                           :profile-id profile-id
-                                           :created-at created-at
-                                           :file-id (:id file)
-                                           :version (:version file)
-                                           :catch-up-vern catch-up-vern)))]
-            (persist-revision first-revision timestamp)
-            ;; Keep the edit after the repair in the timestamp-ordered v1 :lagged.
-            (when legacy-edit
-              (persist-revision legacy-edit (ct/plus timestamp (ct/duration {:millis 1}))))))
-
-        (persist-file! cfg file)
-
         (when (contains? cf/flags :redis-cache)
           (invalidate-caches! cfg file))
-
-        ;; Peers must only see committed writes, even if audit or the
-        ;; response fails after the transaction has committed.
-        (db/after-commit
-         (fn []
-           (doseq [{:keys [id kind session-id revn redo-changes]} revisions]
-             (send-notifications cfg params file
-                                 (cond-> {:session-id session-id :revn revn :changes redo-changes}
-                                   (or (= :repair kind) response-repair) (assoc :repaired true)
-                                   v2? (assoc :revision-ids [id])))))))
+        (notify-save cfg params file revisions written repair v2?))
 
       ;; A rejection result is counted only if this transaction commits,
       ;; even when the accepted prefix wrote no revision.
@@ -815,13 +972,14 @@
         (db/after-commit #(record-rejection cfg rejected (count commits))))
 
       (with-meta (cond-> (if v2?
-                           (get-update-file-v2-result cfg params revn revisions repair rejected media-relinked)
-                           {:revn revn :lagged (get-lagged-changes cfg params)})
-                   media-relinked
-                   (assoc :media-relinked true)
+                           (get-update-file-v2-result cfg params revn revisions inline-repair
+                                                      rejected media-relinked)
+                           {:revn revn :lagged []})
+                   (and saved? (not v2?))
+                   (assoc :reload true)
 
-                   response-repair
-                   (assoc :repair response-repair)
+                   (and v2? media-relinked)
+                   (assoc :media-relinked true)
 
                    (some? rejected)
                    (assoc :rejected rejected))
@@ -889,22 +1047,16 @@
                 {:id (:project-id file)}
                 {::db/return-keys false})
 
-    (bfc/update-file! cfg file)))
+    (let [written (bfc/update-file! cfg file)]
+      (if-let [before (::document-before file)]
+        (assoc written :document-attrs (frev/document-attrs before file written))
+        written))))
 
 (defn- invalidate-caches!
   [cfg {:keys [id] :as file}]
   (rds/run! cfg (fn [{:keys [::rds/conn]}]
                   (let [key (files/file-summary-cache-key id)]
                     (rds/del conn key)))))
-
-(defn- attach-snapshot
-  "Attach snapshot data to the file. Snapshots share fragment rows with
-  the live file, so the snapshot is kept as-is (with pointers); it is
-  NOT realized/materialized here. The file-gc liveness set unions main
-  and snapshots, so shared fragments survive while any of them needs
-  them."
-  [file]
-  (assoc file ::snapshot file))
 
 (defn- update-file-data!
   "Perform a file data transformation in with all update context setup.
@@ -918,21 +1070,20 @@
 
   [cfg {:keys [id] :as file} update-fn & args]
   ;; 2.20 only: decode legacy pointers with their owning file id on saves.
-  (let [file (fdata/decode-file-data cfg file)
-        cfg  (cond-> cfg
-               (not= id (get-in file [:data :id])) (dissoc ::classify-catch-up))
-        file (update file :data assoc :id id)
+  (let [base (fdata/decode-file-data cfg file)
+        file (-> base
+                 (assoc :features (::file-features cfg))
+                 (update :data assoc :id id))
         libs (delay (bfc/get-resolved-file-libraries cfg file))
 
         need-migration?
         (fmg/need-migration? file)
 
         take-snapshot?
-        (take-snapshot? file)
+        (take-snapshot? base)
 
-        ;; Captured before anything mutates the data so pages that remain
-        ;; value-equal can keep their original fragment ids. Nothing is
-        ;; loaded here.
+        ;; Capture before migration so untouched, value-equal fragments can
+        ;; keep their ids. Nothing is loaded here.
         original
         (fdata/original-pointers (:data file))
 
@@ -943,23 +1094,32 @@
         file
         (cond-> file
           take-snapshot?
-          (->> (attach-snapshot)))
+          (assoc ::snapshot base))
 
-        ;; A migration may create modified pointers that reattach-unchanged
-        ;; discards. Do not track those intermediate pointers; encode-file
-        ;; tracks the pointers that remain in the final data.
+        ;; Do not track intermediate migration pointers. The accepted
+        ;; materialized result is wrapped and tracked by encode-file.
         file
         (if need-migration?
           (fdata/with-untracked
             (fmg/migrate-file file libs))
           file)
 
+        step
+        (when (or need-migration?
+                  (not= id (get-in base [:data :id]))
+                  (not= (:features base) (:features file)))
+          (frev/migration-transition (fdata/realize cfg base)
+                                     (fdata/realize cfg file)
+                                     (if need-migration? (fmg/get-emitted-changes file) [])))
+
         file
-        (if need-migration?
-          (fdata/reattach-unchanged original file)
+        (if step
+          (assoc (fdata/reattach-after-migration original (:emitted-content step) (:file step))
+                 ::migration step)
           file)]
 
-    (apply update-fn (cond-> cfg need-migration? (assoc ::file-migrated true)) file args)))
+    (-> (apply update-fn (cond-> cfg step (assoc ::file-migrated true)) file args)
+        (assoc ::document-before (frev/document-fields file)))))
 
 (defn- get-schema-error-path
   "Get declared keys from the deepest Malli schema path, not instance keys."
@@ -1088,6 +1248,17 @@
       "stack-overflow" (throw (StackOverflowError. message))
       (ex/raise :type :validation :code :unknown-debug-fault :hint fault))))
 
+(defn- apply-normalized-redo
+  [{:keys [::resolve-edit ::timestamp]} file changes]
+  ;; Only the editor attempt gets the time captured after locking the
+  ;; file. The recorded effect carries the resulting dates, not a clock.
+  (let [changed (binding [cpc/*reject-invalid-moves* true
+                          ct/*asset-change-instant* (when resolve-edit timestamp)]
+                  (cpc/process-changes (:data file) changes))
+        data    (d/without-nils changed)]
+    (cond-> (assoc file :data data)
+      (not (identical? changed data)) (assoc ::normalized true))))
+
 (defn- apply-redo-changes
   "Applies the edit. With the `debug-save-faults` flag, a debug marker
   in the changes makes this fail with the error it names."
@@ -1095,11 +1266,7 @@
   (when (contains? cf/flags :debug-save-faults)
     (some-> (get-debug-fault changes) (raise-debug-fault)))
   (with-validation-timing cfg :process-changes-ms "process-changes"
-    (update file :data (fn [data]
-                         (binding [cpc/*reject-invalid-moves* true]
-                           (-> data
-                               (cpc/process-changes changes)
-                               (d/without-nils)))))))
+    (apply-normalized-redo cfg file changes)))
 
 (defn- apply-changes
   [cfg file libs changes skip-validate]
@@ -1195,7 +1362,7 @@
   (reset! pmap/*tracked* tracked)
   (reset! state {})
   (let [prefix       (subvec commits 0 n)
-        redo-changes (flatten-redo-changes prefix)]
+        redo-changes (cpc/flatten-commit-redo prefix)]
     (try
       (let [file (apply-changes cfg file libs redo-changes skip-validate)]
         {:file    (assoc file ::redo-changes redo-changes ::accepted-commits prefix)
@@ -1279,15 +1446,13 @@
             ;; Collect media refs from the edit, not intermediate repair passes.
             (reset! cpc/*state* {})
             (let [file (with-validation-timing cfg :reprocess-changes-ms "reprocess-changes"
-                         (update (:file result) :data
-                                 #(binding [cpc/*reject-invalid-moves* true]
-                                    (d/without-nils (cpc/process-changes % changes)))))]
+                         (apply-normalized-redo cfg (:file result) changes))]
               (fdata/with-untracked
                 (val/validate-file-affected! file libs (into fixes changes))
                 (when (contains? cf/flags :file-schema-validation)
                   (with-validation-timing cfg :validate-schema-ms "validate-schema"
                     (val/validate-file-schema! file))))
-              {:file file :changes fixes :errors errors})))))
+              {:file file :repaired-file (:file result) :changes fixes :errors errors})))))
     (catch Throwable cause
       (when-not (change-failure? cause)
         (throw cause))
@@ -1434,11 +1599,96 @@
 (defn- relink-media
   [cfg file media-refs]
   (let [relinked (bfc/update-media-references! cfg file media-refs)
-        repair   (::repair file)
-        changes  (when (and (= :v2 (::save-version cfg)) repair)
-                   (get-media-relink-changes file relinked media-refs))]
+        changes  (get-media-relink-changes file relinked media-refs)]
     (cond-> relinked
       (seq changes) (assoc ::media-relink-changes changes))))
+
+(defn- may-touch-component?
+  [data {:keys [component-id page-id id type]} check-touched?]
+  ;; Only a single edit still has its own touched flag. A later edit
+  ;; can clear it without cancelling the first edit's pending touch.
+  (let [objects (when page-id (get-in data [:pages-index page-id :objects]))]
+    (or component-id
+        (and id objects
+             (or (not check-touched?) (= :reorder-children type) (::ctn/touched (meta (get objects id))))
+             (some #(:main-instance (get objects %))
+                   (take (count objects) (cfh/get-parent-ids-seq-with-self objects id)))))))
+
+(defn- generates-component-date?
+  [before after changes]
+  ;; Only a direct date write, a structural edit or a final touched
+  ;; shape can renew the date. An annotation alone does not.
+  (let [components     (:components before)
+        updated        (:components after)
+        check-touched? (and (identical? components updated) (= 1 (count changes)))]
+    ;; A touched component was necessarily read, but assoc can reuse
+    ;; the original map if the clock returned the very same Instant.
+    (and updated
+         (or (not (pmap/pointer-map? updated)) (pmap/loaded? updated))
+         (some (fn [{:keys [type id skip-undelete?] :as change}]
+                 (case type
+                   (:add-component :restore-component) true
+                   (:mod-obj :reorder-children) (may-touch-component? after change check-touched?)
+                   :del-component (not skip-undelete?)
+                   :mod-component
+                   (let [old (get components id)]
+                     (or (and (some? (:modified-at change))
+                              (or (::cpc/received-at (meta change))
+                                  (not= (:modified-at old) (:modified-at change))))
+                         (contains? change :objects)
+                         (some #(and (some? (get change %)) (not= (get change %) (get old %)))
+                               [:name :path :main-instance-id :main-instance-page])))
+                   false))
+               changes))))
+
+(defn- generates-token-values?
+  [before after changes]
+  (let [old (:tokens-lib before)
+        lib (:tokens-lib after)]
+    (when-not (identical? old lib)
+      ;; A complete assignment supplies the final values. In contrast,
+      ;; even a status change can create the library and its hidden theme.
+      (let [definitions (filter #(token-change-types (:type %)) changes)
+            {:keys [type id attrs from-path to-path]} (first definitions)]
+        (cond
+          (and lib (some #(identical? lib (:tokens-lib %)) definitions)) false
+          (or (nil? old) (next definitions)) true
+          ;; Replacing a set can also rename it in existing themes.
+          (= :set-token-set type)
+          (or (nil? (:modified-at attrs))
+              (when-let [prev (tokens/get-set old id)]
+                (not= (tokens/get-name prev) (:name attrs))))
+
+          (= :set-token-theme type)
+          (and attrs
+               ;; Updating an existing theme renews its date even when
+               ;; the request supplies both fields.
+               (or (some? (tokens/get-theme old id))
+                   (nil? (:external-id attrs))
+                   (nil? (:modified-at attrs))))
+
+          (= :move-token-set-group type) (not= from-path to-path)
+          :else true)))))
+
+(defn- generates-edit-values?
+  [before after changes]
+  (or (some (fn [{:keys [type color typography]}]
+              (case type
+                (:add-color :add-typography) true
+                :mod-color (contains? (:colors before) (:id color))
+                :mod-typography (contains? (:typographies before) (:id typography))
+                false))
+            changes)
+      (generates-component-date? before after changes)
+      (generates-token-values? before after changes)))
+
+(defn- needs-effective-edit?
+  [cfg original file]
+  (or (::normalized file)
+      (and (::resolve-edit cfg)
+           (or (::rejected file) (not= (::requested-redo cfg) (::redo-changes file))))
+      (and (or (::resolve-edit cfg) (::legacy-save cfg))
+           (generates-edit-values? (:data original) (:data file) (::redo-changes file)))))
 
 (defn- process-changes-and-validate
   "Applies and validates all `changes` at once. If that fails, repairs
@@ -1490,11 +1740,17 @@
             (catch Throwable cause
               (repair-or-reject cfg original file libs changes commits skip-validate tracked cause))))]
 
-    (if-let [media-refs (-> @state :media-refs not-empty)]
-      (relink-media cfg file media-refs)
+    (let [refs (not-empty (:media-refs @state))
+          file (if refs (relink-media cfg file refs) file)]
       (cond-> file
+        (or (::repair file) (::media-relink-changes file)
+            (needs-effective-edit? cfg original file)
+            (some nil? (vals (:data original))))
+        (assoc ::projection-base original)
+
         (and (::classify-catch-up cfg)
-             (not (::file-migrated cfg))
+             (not refs)
+             (or (not (::file-migrated cfg)) (::resolve-edit cfg))
              (not (::repair file))
              (not (::rejected file))
              (exactly-reproducible-redo? (:data original) (:data file) (::redo-changes file)))
@@ -1513,31 +1769,8 @@
           (> (inst-ms (ct/diff modified-at (ct/now)))
              (inst-ms timeout))))))
 
-(def ^:private sql:lagged-changes
-  "select s.id, s.revn, s.file_id,
-          s.session_id, s.changes
-     from file_change as s
-    where s.file_id = ?
-      and s.revn > ?
-    order by s.created_at asc")
-
-(defn- get-lagged-changes
-  [cfg {:keys [id revn] :as params}]
-  (let [rows (->> (db/exec! cfg [sql:lagged-changes id revn])
-                  (filter :changes)
-                  (vec))]
-    (when (seq rows)
-      (record-metric cfg {:id :update-file-lagged-bytes
-                          :val (double (transduce (map (comp alength :changes)) + 0 rows))}))
-    (mapv (fn [row]
-            (update row :changes blob/decode))
-          rows)))
-
-(def ^:private catch-up-redo-limit (* 4 1024 1024))
-(def ^:private catch-up-decoded-limit (* 16 1024 1024))
-
 (def ^:private sql:catch-up-head
-  "SELECT f.id, f.revn, f.vern, f.version,
+  "SELECT f.id, f.revn, f.vern, f.version, f.features,
           fd.metadata -> 'catch-up-boundary' AS boundary
      FROM file AS f
      JOIN project AS p ON (p.id = f.project_id AND p.deleted_at IS NULL)
@@ -1548,34 +1781,30 @@
 
 (def ^:private sql:catch-up-candidates
   "WITH candidates AS MATERIALIZED (
-     SELECT s.id, s.file_id, s.revn, s.session_id, s.created_at,
-            (s.deleted_at IS NULL OR s.deleted_at > now()) AS live,
-            octet_length(s.changes) AS redo_size
+     SELECT s.id, s.file_id, s.revn, s.session_id, s.profile_id, s.version, s.created_at,
+            (s.deleted_at IS NULL OR s.deleted_at > now()) AS live
        FROM file_change AS s
       WHERE s.file_id = ? AND s.revn > ? AND s.revn <= ?
         AND s.kind = ?
       ORDER BY s.revn
       LIMIT ?
+   ), payloads AS (
+     SELECT c.id, c.revn, c.session_id, c.profile_id, c.version, c.created_at, c.live,
+            fd.metadata, fd.backend, fd.storage_object_id,
+            CASE fd.backend
+              WHEN 'db' THEN CASE WHEN fd.storage_object_id IS NULL THEN octet_length(fd.data) END
+              WHEN 'storage' THEN CASE WHEN fd.data IS NULL AND so.size >= 0 THEN so.size END
+            END AS payload_size
+       FROM candidates AS c
+       LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id AND fd.id = c.id
+                                    AND fd.type = 'revision'
+                                    AND (fd.deleted_at IS NULL OR fd.deleted_at > now()))
+       LEFT JOIN storage_object AS so ON (so.id = fd.storage_object_id
+                                          AND so.deleted_at IS NULL AND so.status = 'valid')
    )
-   SELECT c.id, c.revn, c.session_id, c.created_at, c.live, c.redo_size,
-          sum(c.redo_size) OVER () <= ? AS within_budget,
-          fd.metadata ->> 'catch-up-vern' AS vern,
-          fd.type = 'revision'
-          AND (fd.deleted_at IS NULL OR fd.deleted_at > now())
-          AND (CASE fd.backend
-                 WHEN 'db' THEN fd.data IS NOT NULL AND fd.storage_object_id IS NULL
-                 WHEN 'storage' THEN fd.data IS NULL AND EXISTS (
-                   SELECT 1 FROM storage_object AS so
-                    WHERE so.id = fd.storage_object_id
-                      AND so.deleted_at IS NULL AND so.status = 'valid')
-                 ELSE false
-               END) AS payload_ready
-     FROM candidates AS c
-     LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id AND fd.id = c.id)
-    ORDER BY c.revn")
-
-(def ^:private sql:catch-up-redo
-  "SELECT id, changes FROM file_change WHERE file_id = ? AND id = ANY(?)")
+   SELECT *, sum(payload_size) OVER () <= ? AS within_budget
+     FROM payloads
+    ORDER BY revn")
 
 (defn- valid-catch-up-boundary?
   "Only an explicit boundary can prove the current epoch. Restoring a
@@ -1592,21 +1821,20 @@
            false))))
 
 (defn- eligible-catch-up-row?
-  [vern {:keys [live session-id payload-ready within-budget redo-size]
-         row-vern :vern}]
-  (and live session-id payload-ready within-budget redo-size
-       (= (str vern) row-vern)))
+  [vern transit? {:keys [live within-budget payload-size] :as row}]
+  (and live within-budget payload-size (frev/replay-certified? vern transit? row)))
 
 (defn- get-catch-up-candidates
-  [conn file-id since through vern confirm-revn confirm-id cutoff]
+  [conn file-id since through vern confirm-revn confirm-id cutoff transit?]
   (let [end        (or confirm-revn through)
         candidates (if (= since end)
                      []
-                     (db/exec! conn [sql:catch-up-candidates file-id since end
-                                     fchanges/revision-kind (inc catch-up-row-limit) catch-up-redo-limit]))]
+                     (get-revision-candidates conn [sql:catch-up-candidates file-id since end
+                                                    fchanges/revision-kind (inc catch-up-row-limit)
+                                                    catch-up-redo-limit]))]
     ;; Check the full revision range before rejecting expired or unproved rows.
     (when (and (contiguous-revisions? since end candidates)
-               (every? #(eligible-catch-up-row? vern %) candidates)
+               (every? #(eligible-catch-up-row? vern transit? %) candidates)
                (or (nil? confirm-id) (= confirm-id (:id (peek candidates))))
                ;; The confirmation counts toward every budget and still has
                ;; to be live, but it isn't one of the missing deltas.
@@ -1615,33 +1843,43 @@
       candidates)))
 
 (defn- get-catch-up-rows
-  [conn file-id candidates]
-  (if (empty? candidates)
-    []
-    (let [ids   (db/create-array conn "uuid" (map :id candidates))
-          blobs (into {} (map (juxt :id :changes)) (db/exec! conn [sql:catch-up-redo file-id ids]))]
-      (loop [candidates (seq candidates)
-             limit      catch-up-decoded-limit
-             result     []]
-        (if-let [{:keys [id] :as row} (first candidates)]
-          (when-let [bytes (get blobs id)]
-            ;; The eligibility marker is written with this immutable redo.
-            (when-let [{:keys [data uncompressed-size]}
-                       (try
-                         (blob/decode-bounded bytes limit)
-                         (catch Exception _ nil))]
-              (recur (next candidates)
-                     (- limit uncompressed-size)
-                     (conj result (assoc (select-keys row [:id :revn :session-id])
-                                         :changes data)))))
-          result)))))
+  [cfg file-id candidates]
+  (try
+    (let [{inline "db" offloaded "storage"} (group-by :backend candidates)
+          inline-limit (reduce - catch-up-redo-limit (map :payload-size offloaded))]
+      (when-let [blobs (if (seq inline)
+                         (fdata/get-inline-revision-bytes cfg file-id inline inline-limit)
+                         {})]
+        (loop [candidates (seq candidates)
+               encoded    catch-up-redo-limit
+               decoded    catch-up-decoded-limit
+               result     []]
+          (if-let [{:keys [id revn session-id metadata payload-size backend] :as candidate} (first candidates)]
+            (when-let [bytes (case backend
+                               "db" (get blobs id)
+                               "storage" (fdata/get-offloaded-revision-bytes cfg candidate encoded)
+                               nil)]
+              ;; Decode even the adjacent confirmation before omitting its redo.
+              (when (= payload-size (alength ^bytes bytes))
+                (when-let [{:keys [changes uncompressed-size]} (frev/decode-public-projection metadata bytes decoded)]
+                  (let [row (cond-> {:id id :revn revn :changes changes}
+                              session-id (assoc :session-id session-id)
+                              (:origin metadata) (assoc :origin :system)
+                              :always (merge (select-keys metadata [:repaired :library-change])))]
+                    (recur (next candidates)
+                           (- encoded payload-size)
+                           (- decoded uncompressed-size)
+                           (conj result row))))))
+            result))))
+    (catch InterruptedException cause (throw cause))
+    (catch Exception _ nil)))
 
 (defn- get-file-changes*
   [{:keys [::db/conn] :as cfg}
-   {:keys [::rpc/profile-id file-id since until vern confirm-revn confirm-id]}]
+   {:keys [::rpc/profile-id file-id since until vern confirm-revn confirm-id] :as params}]
   (files/check-read-permissions! cfg profile-id file-id)
   (let [{head :revn head-vern :vern :as file}
-        (db/get-with-sql conn [sql:catch-up-head file-id])
+        (files/decode-row (db/get-with-sql conn [sql:catch-up-head file-id]))
         through (or until head)
         result  {:head head :vern head-vern}
         cutoff  (ct/minus (ct/now) catch-up-window)]
@@ -1654,10 +1892,11 @@
                             (<= confirm-revn head)))
                    (<= (- (or confirm-revn through) since) catch-up-row-limit)
                    (valid-catch-up-boundary? file since)
-                   (not (fmg/need-migration? (fmigr/resolve-applied-migrations cfg file))))
+                   (let [file (fmigr/resolve-applied-migrations cfg file)]
+                     (and (frev/compatible-context? file) (not (fmg/need-migration? file)))))
           (when-let [candidates (get-catch-up-candidates conn file-id since through vern
-                                                         confirm-revn confirm-id cutoff)]
-            (when-let [rows (get-catch-up-rows conn file-id candidates)]
+                                                         confirm-revn confirm-id cutoff (transit-response? params))]
+            (when-let [rows (get-catch-up-rows cfg file-id candidates)]
               (if confirm-id
                 (assoc result :through through :rows (pop rows)
                        :confirmed-row {:revn confirm-revn :id confirm-id})
@@ -1683,30 +1922,20 @@
       (rph/with-header "cache-control" "no-store")))
 
 (defn- send-notifications
-  [cfg {:keys [team session-id profile-id]} file
+  [cfg {:keys [session-id profile-id]} file
    {:keys [changes revn repaired revision-ids] :as event}]
   ;; The editor validates shapes against its own libraries. Keep the marker
   ;; in the revision but never ask peers to validate it against theirs.
   (let [changes  (vec (cpc/skip-validate-changes changes))
         lchanges (when (:is-shared file)
-                   (seq (filter library-change? changes)))
-        msgbus   (::mbus/msgbus cfg)
-        common   {:profile-id profile-id :file-id (:id file) :revn revn}]
-
-    (mbus/pub! msgbus
-               :topic (:id file)
-               :message (cond-> (merge common event {:type :file-change
-                                                     :vern (:vern file)
-                                                     :changes changes})
-                          lchanges (assoc :library-change true)))
-
-    (when lchanges
-      (mbus/pub! msgbus
-                 :topic (:id team)
-                 :message (cond-> (assoc common
-                                         :type :library-change
-                                         :session-id session-id
-                                         :modified-at (ct/now)
-                                         :changes lchanges)
-                            revision-ids (assoc :vern (:vern file))
-                            (and revision-ids repaired) (assoc :repaired true))))))
+                   (not-empty (filterv library-change? changes)))
+        common   {:profile-id profile-id :file-id (:id file) :revn revn}
+        message  (cond-> (merge common event {:type :file-change :vern (:vern file) :changes changes})
+                   lchanges (assoc :library-change true))
+        library  (when lchanges
+                   (cond-> (assoc common :type :library-change :session-id session-id
+                                  :modified-at (::timestamp cfg) :changes lchanges)
+                     revision-ids (assoc :vern (:vern file))
+                     revision-ids (assoc :revision-ids revision-ids)
+                     (and revision-ids repaired) (assoc :repaired true)))]
+    (notifications/notify-change cfg file message library)))

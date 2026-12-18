@@ -664,7 +664,7 @@
 
 ;; --- SHAPE UPDATE
 
-(defn- get-token-groups
+(defn get-token-groups
   "Get the sync attrs groups that are affected by changes in applied tokens.
 
    If any token has been applied or unapplied in the shape, calculate the corresponding

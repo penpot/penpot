@@ -1033,6 +1033,37 @@
     (t/is (= (count sets-tree') 1))
     (t/is (nil? token-set'))))
 
+(t/deftest deleting-a-set-only-dates-themes-that-referenced-its-full-name
+  (let [initial (ct/inst 1000)
+        deleted (ct/inst 2000)
+        brand   (ctob/make-token-set :name "Product/Brand" :modified-at initial)
+        sibling (ctob/make-token-set :name "Marketing/Brand" :modified-at initial)
+        core    (ctob/make-token-set :name "Core" :modified-at initial)
+        hidden  (ctob/make-hidden-theme :sets #{"Marketing/Brand"} :modified-at initial)
+        dark    (ctob/make-token-theme :name "Dark" :group "Mode" :description "Product colors"
+                                       :external-id "dark" :is-source true :modified-at initial
+                                       :sets #{"Product/Brand" "Core"})
+        light   (ctob/make-token-theme :name "Light" :group "Mode" :external-id "light"
+                                       :modified-at initial :sets #{"Marketing/Brand"})
+        active  #{ctob/hidden-theme-path "Mode/Dark"}
+        lib     (-> (ctob/make-tokens-lib :active-themes active)
+                    (ctob/add-set sibling)
+                    (ctob/add-set brand)
+                    (ctob/add-set core)
+                    (ctob/add-theme hidden)
+                    (ctob/add-theme dark)
+                    (ctob/add-theme light))
+        result  (with-redefs [ct/now (constantly deleted)]
+                  (ctob/delete-set lib (ctob/get-id brand)))]
+    (t/is (= ["Marketing/Brand" "Core"] (vec (ctob/get-set-names result))))
+    (t/is (= (mapv ctob/get-id [sibling core]) (mapv ctob/get-id (ctob/get-sets result))))
+    (t/is (= (mapv :id [hidden dark light]) (mapv :id (ctob/get-themes result))))
+    (t/is (= hidden (ctob/get-theme result (:id hidden))))
+    (t/is (= light (ctob/get-theme result (:id light))))
+    (t/is (= (assoc dark :sets #{"Core"} :modified-at deleted)
+             (ctob/get-theme result (:id dark))))
+    (t/is (= active (ctob/get-legacy-active-themes result)))))
+
 (t/deftest update-token-theme-in-groups
   (let [theme-1-id   (uuid/next)
         theme-2-id   (uuid/next)

@@ -1249,9 +1249,9 @@
   "Ids of the pages `changes` modify, or nil if a change has a type not
   known here."
   [changes]
-  (reduce (fn [page-ids {:keys [type page-id id page object-type object-id]}]
+  (reduce (fn [page-ids {:keys [type page-id id page object-type object-id section]}]
             (case type
-              (:add-obj :mod-obj :del-obj :fix-obj :mov-objects :reorder-children :reg-objects
+              (:add-obj :mod-obj :patch-obj :del-obj :fix-obj :mov-objects :reorder-children :reg-objects
                         :set-guide :set-flow :set-default-grid :set-comment-thread-position)
               (cond-> page-ids (some? page-id) (conj page-id))
 
@@ -1260,6 +1260,9 @@
 
               :mod-page
               (conj page-ids id)
+
+              :patch-record
+              (cond-> page-ids (= section :pages-index) (conj id))
 
               :set-plugin-data
               (case object-type

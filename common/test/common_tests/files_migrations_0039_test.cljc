@@ -7,12 +7,14 @@
 (ns common-tests.files-migrations-0039-test
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
    [app.common.path-names :as cpn]
    [app.common.test-helpers.components :as thk]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.variants :as thv]
+   [app.common.transit :as transit]
    [app.common.types.file :as ctf]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
@@ -57,8 +59,15 @@
         comp1' (thk/get-component file' :component1)
         comp2' (thk/get-component file' :component2)
         root1' (ths/get-shape file' :root1)
-        copy'  (ths/get-shape file' :copy2)]
+        copy'  (ths/get-shape file' :copy2)
+        redo   (cfm/emit-migration (:data file) migration-id)
+        wire   (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
 
+    (t/is (= 2 (count redo)))
+    (t/is (every? #(= [:patch-record :components {:path "Group"}]
+                      ((juxt :type :section :set) %)) redo))
+    (t/is (= data' (:data (replay/apply-revision file wire))))
+    (t/is (= [] (cfm/emit-migration data' migration-id)))
     (t/is (= "Group" (:path comp1') (:path comp2')))
     (t/is (= "Button" (:name comp1') (:name comp2')))
     (t/is (= "Group / Button" (cpn/merge-path-item (:path comp1') (:name comp1'))))
@@ -115,10 +124,9 @@
                   (thk/update-component :component1 {:path "UI"
                                                      :name "Button"
                                                      :variant-properties [{:name "Size=Big" :value "blue"}]}))
-        data' (-> (ctf/file-data file)
-                  (cfm/migrate-data text-migration-id)
-                  (cfm/migrate-data migration-id))
-        file' (assoc file :data data')
+        file  (assoc file :migrations (disj cfm/available-migrations text-migration-id migration-id))
+        file' (cfm/migrate-file file nil)
+        data' (:data file')
         comp2 (thk/get-component file' :component2)
         comp1 (thk/get-component file' :component1)
         root2 (ths/get-shape file' :root2)
