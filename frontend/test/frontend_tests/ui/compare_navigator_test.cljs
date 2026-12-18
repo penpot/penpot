@@ -15,6 +15,17 @@
    [cljs.test :as t :include-macros true]
    [potok.v2.core :as ptk]))
 
+;; --- Keys
+
+(t/deftest the-key-that-shows-main-works-only-while-comparing-the-branch
+  (t/is (cc/can-peek? {:phase :compare :mode {}}))
+  (t/is (not (cc/can-peek? {:phase :resolve :mode {}}))
+        "resolving, the canvas shows the choices made")
+  (t/is (not (cc/can-peek? {:phase :compare :incoming true :mode {}}))
+        "listing main's changes, the canvas shows them brought in")
+  (t/is (not (cc/can-peek? {:phase :compare :mode {:hidden true}}))
+        "with the changes hidden, the canvas shows the branch"))
+
 ;; --- Changes
 
 (defn- change

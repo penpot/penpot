@@ -12627,10 +12627,6 @@ msgid "workspace.tasks.make-task.hint"
 msgstr "Title taken from the comment. The thread stays attached to the task."
 
 #: src/app/main/ui/workspace/review/tasks.cljs
-msgid "workspace.tasks.new-task"
-msgstr "New task"
-
-#: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.new-task.hint"
 msgstr "The title is the first message of its thread, where anyone can go on commenting."
 
@@ -12956,6 +12952,10 @@ msgid "workspace.compare.navigator.next-key"
 msgstr "next"
 
 #: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.peek-key"
+msgstr "show main state"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.review-first"
 msgstr "Review first change"
 
@@ -12992,12 +12992,6 @@ msgstr "Show changes"
 
 msgid "workspace.compare.canvas.main"
 msgstr "main as it is now"
-
-msgid "workspace.compare.canvas.result"
-msgstr "Preview - the result of your choices"
-
-msgid "workspace.compare.canvas.update"
-msgstr "Preview - %s after the update"
 
 msgid "workspace.compare.side.aligned"
 msgstr "Main is shifted %s, %s to line up the change"

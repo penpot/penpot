@@ -156,6 +156,15 @@
         {:x (- (:x to) (:x from))
          :y (- (:y to) (:y from))}))))
 
+(defn can-peek?
+  "Whether holding M shows main on the canvas: only while comparing a
+  branch to main, with the changes shown, where the canvas shows the
+  branch as it is (`canvas-objects`)."
+  [{:keys [mode phase incoming]}]
+  (and (not= phase :resolve)
+       (not incoming)
+       (not (:hidden mode))))
+
 (defn canvas-objects
   "The layers of the page `page-id` as the canvas shows them in the
   compare mode, from `objects`, the page as the open branch has it. The

@@ -36,11 +36,22 @@
   []
   (st/emit! (dwcp/start-resolve)))
 
+(mf/defc key-hint*
+  "A key of the navigator and what it does, under the arrows. The key
+  works on the whole canvas, so the hint is not read out on its own."
+  {::mf/private true}
+  [{:keys [content command label]}]
+  [:div {:class (stl/css :navigator-key-hint) :aria-hidden true}
+   [:> shortcuts-keys* {:content content :command command}]
+   [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-key-label)}
+    label]])
+
 (mf/defc navigator*
   "Goes through the rows of the list one at a time: each arrow next to
   the key that does the same, the place of the row chosen between them,
-  while resolving the key that goes to the next thing to decide and,
-  under them, how far the review or the decisions are."
+  under them a key of the phase (while resolving the one that goes to
+  the next thing to decide, while comparing the one held to see main)
+  and how far the review or the decisions are."
   {::mf/private true}
   [{:keys [comparison]}]
   (let [{:keys [rows selected phase model viewed conflicts]} comparison
@@ -82,11 +93,16 @@
                          :on-click on-next}]
        [:span {:aria-hidden true}
         [:> shortcuts-keys* {:content "j" :command :compare-step}]]]]
-     (when resolving?
-       [:div {:class (stl/css :navigator-pending-key) :aria-hidden true}
-        [:> shortcuts-keys* {:content "n" :command :compare-next-pending}]
-        [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-key-label)}
-         (tr "workspace.compare.navigator.next-key")]])
+     (cond
+       resolving?
+       [:> key-hint* {:content "n"
+                      :command :compare-next-pending
+                      :label (tr "workspace.compare.navigator.next-key")}]
+
+       (cc/can-peek? comparison)
+       [:> key-hint* {:content "m"
+                      :command :compare-peek-main
+                      :label (tr "workspace.compare.navigator.peek-key")}])
      [:> progress-bar* {:value done
                         :total goal
                         :class (stl/css :navigator-progress)

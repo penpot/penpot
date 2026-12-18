@@ -12773,10 +12773,6 @@ msgid "workspace.tasks.make-task.hint"
 msgstr "Título tomado del comentario. El hilo queda unido a la tarea."
 
 #: src/app/main/ui/workspace/review/tasks.cljs
-msgid "workspace.tasks.new-task"
-msgstr "Nueva tarea"
-
-#: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.new-task.hint"
 msgstr "El título es el primer mensaje de su hilo, donde todos pueden seguir comentando."
 
@@ -13102,6 +13098,10 @@ msgid "workspace.compare.navigator.next-key"
 msgstr "siguiente"
 
 #: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.navigator.peek-key"
+msgstr "mostrar estado de main"
+
+#: src/app/main/ui/workspace/compare/detail.cljs
 msgid "workspace.compare.navigator.review-first"
 msgstr "Revisar el primer cambio"
 
@@ -13138,12 +13138,6 @@ msgstr "Mostrar cambios"
 
 msgid "workspace.compare.canvas.main"
 msgstr "main tal como está ahora"
-
-msgid "workspace.compare.canvas.result"
-msgstr "Vista previa - el resultado de tus elecciones"
-
-msgid "workspace.compare.canvas.update"
-msgstr "Vista previa - %s tras la actualización"
 
 msgid "workspace.compare.side.aligned"
 msgstr "Main está desplazado %s, %s para alinear el cambio"

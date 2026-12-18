@@ -325,12 +325,11 @@
                        :zoom zoom
                        :show-rulers show-rulers}])
      [:div {:class (stl/css :notes)}
-      (when (some? projection)
+      ;; only main held in place of the branch says so: the bar below
+      ;; already tells an update or the choices made are not applied yet
+      (when (= :main (:kind projection))
         [:> text* {:as "span" :typography t/body-small :class (stl/css :note)}
-         (case (:kind projection)
-           :update (tr "workspace.compare.canvas.update" (get-in comparison [:branch :name]))
-           :result (tr "workspace.compare.canvas.result")
-           :main   (tr "workspace.compare.canvas.main"))])
+         (tr "workspace.compare.canvas.main")])
       (when side?
         [:> text* {:as "span" :typography t/body-small :class (stl/css :note)}
          (cond
