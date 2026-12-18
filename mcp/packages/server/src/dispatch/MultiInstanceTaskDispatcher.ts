@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { PenpotSession, PluginTaskRequest } from "@penpot/mcp-common";
+import type { PluginTaskRequest } from "@penpot/mcp-common";
+import type { DiscoveredPenpotSession } from "../PenpotSessionSchema";
 import type { PenpotConnection } from "../PenpotConnection";
 import type { AbstractPluginTask } from "../PluginTask";
 import { RemotePluginTask } from "../RemotePluginTask";
@@ -11,6 +12,7 @@ import {
     TaskDispatcher,
     type TaskDispatchHost,
 } from "./TaskDispatcher";
+import { PenpotMcpServer } from "../PenpotMcpServer";
 
 /** Routes tasks over Redis and discovers live sessions across MCP instances. */
 export class MultiInstanceTaskDispatcher extends TaskDispatcher {
@@ -24,28 +26,29 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
     private readonly confirmedClaims = new WeakSet<PenpotConnection>();
 
     constructor(
-        private readonly host: TaskDispatchHost,
+        host: TaskDispatchHost,
+        mcpServer: PenpotMcpServer,
         private readonly redisBridge: RedisBridge,
         private readonly discoveryTimeoutMs = 5000
     ) {
-        super();
+        super(host, mcpServer);
     }
 
-    async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void> {
+    async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId: string): Promise<void> {
         const token = this.requireUserToken(userToken);
-        const targetId = sessionId ?? this.selectOnlySession(await this.discoverSessions(token));
+        const targetId = this.requireSessionId(sessionId);
         this.host.sendRemoteTask(task, token, targetId);
     }
 
-    async discoverSessions(userToken: string | null): Promise<PenpotSession[]> {
+    async discoverSessions(userToken: string | null): Promise<DiscoveredPenpotSession[]> {
         const token = this.requireUserToken(userToken);
         const requestId = randomUUID();
-        const responses = new Map<string, PenpotSession[]>();
+        const responses = new Map<string, DiscoveredPenpotSession[]>();
         let expectedResponses: number | undefined;
         let settled = false;
-        let resolve!: (sessions: PenpotSession[]) => void;
+        let resolve!: (sessions: DiscoveredPenpotSession[]) => void;
         let reject!: (error: Error) => void;
-        const result = new Promise<PenpotSession[]>((res, rej) => {
+        const result = new Promise<DiscoveredPenpotSession[]>((res, rej) => {
             resolve = res;
             reject = rej;
         });
@@ -172,8 +175,8 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
     }
 
     /** Removes repeated sessions reported while a displaced connection is being closed. */
-    private uniqueSessions(sessions: PenpotSession[]): PenpotSession[] {
-        const unique = new Map<string, PenpotSession>();
+    private uniqueSessions(sessions: DiscoveredPenpotSession[]): DiscoveredPenpotSession[] {
+        const unique = new Map<string, DiscoveredPenpotSession>();
         for (const session of sessions) {
             if (!unique.has(session.sessionId)) unique.set(session.sessionId, session);
         }

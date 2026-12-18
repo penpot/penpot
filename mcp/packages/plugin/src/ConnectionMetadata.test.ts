@@ -309,7 +309,10 @@ test("disconnect cancels metadata initialization and ignores a late acknowledgem
     assert.equal(ui.timers.size, 0);
 });
 
-test("integrated plugin stays idle until explicitly connected, including while the UI loads", () => {
+/** Runs the bundled plugin with a simulated frontend and captures its UI messages. */
+function integratedPlugin(mode: "hosted" | "local") {
+    const local = mode === "local";
+    let hidden = false;
     let onMessage!: (message: any) => void;
     const events = new Map<string, () => void>();
     const messages: any[] = [];
@@ -322,7 +325,9 @@ test("integrated plugin stays idle until explicitly connected, including while t
             theme: "dark",
             version: "0.0.0",
             ui: {
-                open() {},
+                open: (_title: string, _url: string, options: { hidden: boolean }) => {
+                    hidden = options.hidden;
+                },
                 onMessage: (handler: (message: any) => void) => {
                     onMessage = handler;
                 },
@@ -332,14 +337,20 @@ test("integrated plugin stays idle until explicitly connected, including while t
         },
         penpotMgmt: { on() {} },
         mcp: {
-            getToken: () => "test-token",
+            getToken: () => (local ? undefined : "test-token"),
+            ...(local ? { isRemote: () => false } : {}),
             getServerUrl: () => "ws://localhost:4402",
-            isConnectionRequested: () => false,
+            isConnectionRequested: () => local,
             setMcpStatus: (status: string) => statuses.push(status),
             on: (event: string, callback: () => void) => events.set(event, callback),
         },
         require: pluginRequire,
     });
+    return { onMessage, events, messages, statuses, hidden };
+}
+
+test("integrated plugin stays idle until explicitly connected, including while the UI loads", () => {
+    const { onMessage, events, messages, statuses } = integratedPlugin("hosted");
     assert.ok(!statuses.includes("connecting"));
     events.get("connect")!();
     events.get("disconnect")!();
@@ -415,4 +426,14 @@ test("dashboard sessions use the short session ID and publish context changes wi
         assert.deepEqual(ui.sockets[0].sent.at(-1), { type: "context-update", context });
     }
     assert.equal(ui.sockets.length, 1);
+});
+
+test("integrated local plugin auto-connects without hosted credentials or hosted response limits", () => {
+    const { onMessage, messages, hidden } = integratedPlugin("local");
+    onMessage({ type: "ui-initialized" });
+    assert.equal(hidden, true);
+    assert.equal(messages.find((message) => message.type === "mcp-mode").integratedRemoteMcp, false);
+    const start = messages.find((message) => message.type === "start-server");
+    assert.equal(start.url, "ws://localhost:4402");
+    assert.equal(start.token, undefined);
 });

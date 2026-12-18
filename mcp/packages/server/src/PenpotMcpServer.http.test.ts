@@ -69,7 +69,7 @@ test("serves repeated modern client requests without allocating a session", asyn
             const tool = result.tools.find((tool) => tool.name === "execute_code");
             assert.ok(tool);
             assert.equal(tool.inputSchema.type, "object");
-            assert.deepEqual(tool.inputSchema.required, ["code"]);
+            assert.deepEqual(tool.inputSchema.required, ["code", "sessionId"]);
         }
     } finally {
         await client.close();
@@ -94,7 +94,7 @@ test("isolates user tokens across overlapping tool calls with the same request I
                 "tools/call",
                 {
                     name: "execute_code",
-                    arguments: { code: "return 1;" },
+                    arguments: { code: "return 1;", sessionId: "test-session" },
                 },
                 token === "alice" ? "" : `?userToken=${token}`,
                 token === "alice" ? token : undefined
@@ -130,7 +130,10 @@ test("passes an explicit Penpot session ID from the tool call to plugin dispatch
 test("accepts tool calls with request bodies larger than 100 KiB", async (t) => {
     t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "ok" }));
     const code = `return "${"x".repeat(200_000)}".length;`;
-    const response = await modernRequest("tools/call", { name: "execute_code", arguments: { code } });
+    const response = await modernRequest("tools/call", {
+        name: "execute_code",
+        arguments: { code, sessionId: "test-session" },
+    });
     assert.equal(response.status, 200);
 });
 
@@ -254,7 +257,7 @@ function answerTasks(t: { mock: any }, responses: Array<Record<string, unknown>>
 async function callExecuteCode(): Promise<CallToolResult> {
     const response = await modernRequest(
         "tools/call",
-        { name: "execute_code", arguments: { code: "return 1;" } },
+        { name: "execute_code", arguments: { code: "return 1;", sessionId: "test-session" } },
         "?userToken=alice"
     );
     const body = (await response.json()) as { result: CallToolResult };

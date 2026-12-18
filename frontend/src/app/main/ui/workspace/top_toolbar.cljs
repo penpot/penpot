@@ -9,12 +9,12 @@
   (:require
    [app.common.data :as d]
    [app.common.geom.point :as gpt]
-   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.common :as dwc]
    [app.main.data.workspace.drawing.common :as dwdc]
+   [app.main.data.workspace.mcp :as mcp]
    [app.main.data.workspace.media :as dwm]
    [app.main.data.workspace.path.state :as pst]
    [app.main.data.workspace.shortcuts :as sc]
@@ -306,13 +306,8 @@
         read-only?       (mf/use-ctx ctx/workspace-read-only?)
 
         mcp-conn-status  (get mcp :connection-status)
-        mcp-valid-token? (get mcp :token-valid)
-        mcp-enabled?     (get mcp :enabled)
-
         mcp-connected?   (= "connected" mcp-conn-status)
-        mcp-show?        (and (contains? cf/flags :mcp)
-                              mcp-enabled?
-                              mcp-valid-token?)
+        mcp-show?        (mcp/connection-controls-visible? mcp)
 
         separator?       (or plugins-enabled? *assert* mcp-show?)
 

@@ -19,6 +19,8 @@
    [app.main.data.workspace.mcp :as mcp]
    [app.main.errors :as errors]
    [app.main.features :as feat]
+   [app.main.host :as host]
+   [app.main.mcp-local :as mcp-local]
    [app.main.rasterizer :as thr]
    [app.main.store :as st]
    [app.main.ui :as ui]
@@ -130,6 +132,9 @@
      :reason (dm/str "stale JS: compiled=" cf/compiled-version-tag
                      " expected=" cf/version-tag))
     (do
+      ;; Consume tab-local activation before authentication or router redirects.
+      (mcp-local/initialize)
+      (host/initialize)
       (some-> (unchecked-get options "defaultTranslations")
               (i18n/set-default-translations))
       (mw/init!)

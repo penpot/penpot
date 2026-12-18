@@ -25,11 +25,8 @@ export abstract class Tool<TArgs extends object> {
         .string()
         .min(1)
         .max(128)
-        .optional()
-        .describe(
-            "Penpot session to use. Optional when exactly one session is connected. " +
-                "If several sessions are listed in an error, ask the user to select one and pass its sessionId."
-        );
+        .refine((value) => value.trim().length > 0, "sessionId must not be blank")
+        .describe("Required Penpot session ID (available sessions returned by high_level_overview or list_sessions).");
 
     private readonly logger = createLogger("Tool");
 

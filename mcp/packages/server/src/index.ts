@@ -20,15 +20,19 @@ async function main(): Promise<void> {
     try {
         const args = process.argv.slice(2);
         let multiUser = false; // default to single-user mode
+        let desktop = process.env.PENPOT_MCP_DESKTOP === "true";
 
         // parse command line arguments
         for (let i = 0; i < args.length; i++) {
             if (args[i] === "--multi-user") {
                 multiUser = true;
+            } else if (args[i] === "--desktop") {
+                desktop = true;
             } else if (args[i] === "--help" || args[i] === "-h") {
                 logger.info("Usage: node dist/index.js [options]");
                 logger.info("Options:");
                 logger.info("  --multi-user           Enable multi-user mode (default: single-user)");
+                logger.info("  --desktop              Start the desktop app and enable its tools (local mode only)");
                 logger.info("  --help, -h             Show this help message");
                 logger.info("");
                 logger.info("Note that configuration is mostly handled through environment variables.");
@@ -37,7 +41,7 @@ async function main(): Promise<void> {
             }
         }
 
-        const server = new PenpotMcpServer(multiUser);
+        const server = new PenpotMcpServer(multiUser, desktop);
         await server.start();
 
         // keep the process alive

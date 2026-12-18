@@ -15,6 +15,7 @@
    [app.main.data.auth :as-alias auth]
    [app.main.data.plugins :as dp]
    [app.main.data.profile :as du]
+   [app.main.mcp-local :as mcp-local]
    [app.main.store :as st]
    [app.plugins.register :as preg]
    [app.util.globals :as globals]
@@ -80,13 +81,29 @@
     (reset! session-lock-release nil)
     (release)))
 
+(defn menu-visible?
+  "Whether MCP menus are available for this tab, including local mode without hosted MCP."
+  [mcp-state]
+  (boolean (or (:local mcp-state)
+               (contains? cf/flags :mcp))))
+
+(defn connection-controls-visible?
+  "Whether the tab can show MCP status and connection controls.
+  Local connections need no hosted token; hosted connections require a valid one."
+  [mcp-state]
+  (boolean (and (menu-visible? mcp-state)
+                (:enabled mcp-state)
+                (or (:local mcp-state)
+                    (:token-valid mcp-state)))))
+
 (defn connect-mcp
   []
   (ptk/reify ::connect-mcp
     ptk/UpdateEvent
     (update [_ state]
       (if (and (get-in state [:mcp :enabled])
-               (get-in state [:mcp :token-valid]))
+               (or (get-in state [:mcp :local])
+                   (get-in state [:mcp :token-valid])))
         (update state :mcp assoc
                 :connection-requested true
                 :connection-status "connecting")
@@ -208,7 +225,7 @@
 
 (defn- init-mcp-plugin
   "Waits the plugin runtime and initializes the bundled MCP plugin."
-  [{:keys [token]}]
+  [{:keys [token server-url local]}]
   (ptk/reify ::init-mcp-plugin
     ptk/EffectEvent
     (effect [_ _ stream]
@@ -234,7 +251,8 @@
                                     session-id))))
 
             extension #js {:getToken (constantly token)
-                           :getServerUrl #(str cf/mcp-ws-uri)
+                           :getServerUrl #(or server-url (str cf/mcp-ws-uri))
+                           :isRemote #(not local)
                            :isConnectionRequested #(and @active?
                                                         (get-in @st/state [:mcp :connection-requested]))
                            :setMcpStatus
@@ -315,13 +333,16 @@
   (ptk/reify ::init
     ptk/UpdateEvent
     (update [_ state]
-      (let [profile      (get state :profile)
-            mcp-enabled? (-> profile :props :mcp-enabled boolean)]
-        (update state :mcp assoc
-                :enabled mcp-enabled?
+      (let [local-config (mcp-local/get-config)
+            mcp-enabled? (or (some? local-config)
+                             (-> state :profile :props :mcp-enabled boolean))]
+        ;; A local tab must neither inherit hosted credentials nor change profile props.
+        (assoc state :mcp
+               {:enabled mcp-enabled?
+                :local (some? local-config)
                 :connection-requested false
                 :connection-status "disconnected"
-                :session-id nil)))
+                :session-id nil})))
 
     ptk/WatchEvent
     (watch [_ state stream]
@@ -331,41 +352,46 @@
 
             mcp-state  (get state :mcp)]
 
-        (->> (rx/merge
-              (rx/of (du/fetch-access-tokens))
+        (if (:local mcp-state)
+          ;; No access-token request or cross-tab preference subscription in local mode.
+          ;; connect-mcp records intent before the async plugin UI becomes ready.
+          (rx/of (init-mcp-plugin (assoc (mcp-local/get-config) :local true))
+                 (connect-mcp))
+          (->> (rx/merge
+                (rx/of (du/fetch-access-tokens))
 
-              ;; Wait until access tokens are initialized and are
-              ;; setup on the state
-              (->> stream
-                   (rx/filter (ptk/type? ::du/access-tokens-fetched))
-                   (rx/map deref)
-                   (rx/take 1)
-                   (rx/map init-mcp-state))
-
-              (if (:enabled mcp-state)
+                ;; Wait until access tokens are initialized and are
+                ;; setup on the state
                 (->> stream
-                     (rx/filter (ptk/type? ::init-mcp-state))
-                     (rx/take 1)
+                     (rx/filter (ptk/type? ::du/access-tokens-fetched))
                      (rx/map deref)
-                     (rx/filter some?)
-                     (rx/map init-mcp-plugin))
-                (rx/empty))
+                     (rx/take 1)
+                     (rx/map init-mcp-state))
 
-              (->> mbc/stream
-                   (rx/filter (mbc/type? :mcp/enable))
-                   (rx/mapcat (fn [_]
-                                ;; initialize the idle plugin now that MCP is enabled
-                                (rx/of (update-mcp-status true)
-                                       (init)))))
+                (if (:enabled mcp-state)
+                  (->> stream
+                       (rx/filter (ptk/type? ::init-mcp-state))
+                       (rx/take 1)
+                       (rx/map deref)
+                       (rx/filter some?)
+                       (rx/map init-mcp-plugin))
+                  (rx/empty))
 
-              (->> mbc/stream
-                   (rx/filter (mbc/type? :mcp/disable))
-                   (rx/mapcat (fn [_]
-                                (rx/of (update-mcp-status false)
-                                       (user-disconnect-mcp)
-                                       (stop-mcp-plugin))))))
+                (->> mbc/stream
+                     (rx/filter (mbc/type? :mcp/enable))
+                     (rx/mapcat (fn [_]
+                                  ;; initialize the idle plugin now that MCP is enabled
+                                  (rx/of (update-mcp-status true)
+                                         (init)))))
 
-             (rx/take-until stopper-s))))))
+                (->> mbc/stream
+                     (rx/filter (mbc/type? :mcp/disable))
+                     (rx/mapcat (fn [_]
+                                  (rx/of (update-mcp-status false)
+                                         (user-disconnect-mcp)
+                                         (stop-mcp-plugin))))))
+
+               (rx/take-until stopper-s)))))))
 
 (defn initialize
   "Initialize the MCP controller for each authenticated app session."
@@ -373,7 +399,7 @@
   (ptk/reify ::initialize
     ptk/WatchEvent
     (watch [_ _ stream]
-      (if (contains? cf/flags :mcp)
+      (if (or (contains? cf/flags :mcp) (some? (mcp-local/get-config)))
         (->> stream
              (rx/filter #(or (ptk/type? ::du/set-profile %)
                              (ptk/type? ::auth/logged-out %)))

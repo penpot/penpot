@@ -10,6 +10,7 @@ export class ConfigurationLoader {
     private readonly baseDir: string;
     private readonly initialInstructions: string;
     private readonly baseInstructions: string;
+    private readonly desktopAppInstructions: string;
 
     /**
      * Creates a new configuration loader instance.
@@ -20,6 +21,7 @@ export class ConfigurationLoader {
         this.baseDir = baseDir;
         this.initialInstructions = this.loadFileContent(join(this.baseDir, "data", "initial_instructions.md"));
         this.baseInstructions = this.loadFileContent(join(this.baseDir, "data", "base_instructions.md"));
+        this.desktopAppInstructions = this.loadFileContent(join(this.baseDir, "data", "desktop_app_instructions.md"));
     }
 
     private loadFileContent(filePath: string): string {
@@ -37,6 +39,16 @@ export class ConfigurationLoader {
      */
     public getInitialInstructions(): string {
         return this.initialInstructions;
+    }
+
+    /**
+     * Gets the instructions for the desktop app integration, which shall be provided to clients in addition
+     * to the initial instructions when desktop mode is enabled.
+     *
+     * @returns The desktop app instructions string
+     */
+    public getDesktopAppInstructions(): string {
+        return this.desktopAppInstructions;
     }
 
     /**

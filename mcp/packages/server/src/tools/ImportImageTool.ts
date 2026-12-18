@@ -43,7 +43,7 @@ export class ImportImageArgs {
 
     height?: number;
 
-    sessionId?: string;
+    sessionId!: string;
 }
 
 /**

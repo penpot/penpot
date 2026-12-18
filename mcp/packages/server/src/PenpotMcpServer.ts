@@ -13,6 +13,7 @@ import { SubmitFeedbackTool } from "./tools/SubmitFeedbackTool";
 import { createLogger } from "./logger";
 import { Tool } from "./Tool";
 import { HighLevelOverviewTool } from "./tools/HighLevelOverviewTool";
+import { ListSessionsTool } from "./tools/ListSessionsTool";
 import { PenpotApiInfoTool } from "./tools/PenpotApiInfoTool";
 import { ExportShapeTool } from "./tools/ExportShapeTool";
 import { ImportImageTool } from "./tools/ImportImageTool";
@@ -28,6 +29,9 @@ import { ReplServer } from "./ReplServer";
 import { ApiDocs } from "./ApiDocs";
 import { McpAuthentication } from "./McpAuthentication";
 import { RequestGuard } from "./RequestGuard";
+import { DesktopApp } from "./desktop/DesktopApp";
+import { DesktopStatusTool } from "./tools/DesktopStatusTool";
+import { DesktopOpenTabTool } from "./tools/DesktopOpenTabTool";
 
 /**
  * Time that in-flight requests get to deliver their replies during shutdown.
@@ -181,7 +185,14 @@ export class PenpotMcpServer {
      */
     private readonly maxBodySize: string;
 
-    constructor(private isMultiUser: boolean = false) {
+    /** Present only when desktop interaction was explicitly enabled. */
+    public readonly desktopApp?: DesktopApp;
+
+    constructor(
+        private isMultiUser: boolean = false,
+        desktop = false
+    ) {
+        this.desktopApp = desktop ? new DesktopApp(process.env, isMultiUser) : undefined;
         this.authentication = new McpAuthentication(process.env.PENPOT_MCP_AUTH_URI, isMultiUser);
         // read port configuration from environment variables
         this.host = process.env.PENPOT_MCP_SERVER_HOST ?? "localhost";
@@ -193,7 +204,10 @@ export class PenpotMcpServer {
         this.maxBodySize = process.env.PENPOT_MCP_MAX_BODY_SIZE ?? "10mb";
         const toolTimeoutSecs = parseInt(process.env.PENPOT_MCP_TOOL_TIMEOUT_S ?? "120", 10);
 
-        this.requestGuard = RequestGuard.fromEnvironment(process.env, this.isMultiUserMode());
+        this.requestGuard = RequestGuard.fromEnvironment(
+            this.desktopApp?.guardEnvironment(process.env) ?? process.env,
+            this.isMultiUserMode()
+        );
 
         this.configLoader = new ConfigurationLoader(process.cwd());
         this.apiDocs = new ApiDocs();
@@ -201,6 +215,8 @@ export class PenpotMcpServer {
         // prepare instructions
         let instructions = this.configLoader.getInitialInstructions();
         instructions = instructions.replace("$api_types", this.apiDocs.getTypeNames().join(", "));
+        const dynamicInstructions = this.isDesktopMode() ? this.configLoader.getDesktopAppInstructions() : "";
+        instructions = instructions.replace("$dynamic_instructions", dynamicInstructions);
         this.penpotHighLevelOverview = instructions;
         this.connectionInstructions = this.configLoader.getBaseInstructions();
 
@@ -232,6 +248,14 @@ export class PenpotMcpServer {
      */
     public isMultiUserMode(): boolean {
         return this.isMultiUser;
+    }
+
+    /**
+     * Indicates whether the server is running in desktop mode, where the server can interact with
+     * the local Penpot desktop app running on the user's machine.
+     */
+    public isDesktopMode(): boolean {
+        return this.desktopApp !== undefined;
     }
 
     /**
@@ -299,9 +323,13 @@ export class PenpotMcpServer {
         const toolInstances: Tool<any>[] = [
             new ExecuteCodeTool(this),
             new HighLevelOverviewTool(this),
+            new ListSessionsTool(this),
             new PenpotApiInfoTool(this, this.apiDocs),
             new ExportShapeTool(this),
         ];
+        if (this.desktopApp) {
+            toolInstances.push(new DesktopStatusTool(this), new DesktopOpenTabTool(this));
+        }
         if (this.isFileSystemAccessEnabled()) {
             toolInstances.push(new ImportImageTool(this));
         }
@@ -368,6 +396,20 @@ export class PenpotMcpServer {
     }
 
     private setupHttpEndpoints(): void {
+        if (this.desktopApp) {
+            // Native-process reports use a per-launch secret, independent of Penpot credentials.
+            this.app.post("/desktop/status", (req, res) => {
+                try {
+                    const accepted = this.desktopApp!.receive(
+                        req.get("authorization")?.replace(/^Bearer /, ""),
+                        req.body
+                    );
+                    res.sendStatus(accepted ? 204 : 403);
+                } catch {
+                    res.sendStatus(400);
+                }
+            });
+        }
         const handleMcpRequest = toNodeHandler(this.mcpHandler);
         this.app.all("/mcp", async (req, res) => {
             const authResult = this.authentication.authenticate(req, res);
@@ -407,7 +449,7 @@ export class PenpotMcpServer {
 
         this.setupHttpEndpoints();
 
-        return new Promise((resolve, reject) => {
+        await new Promise<void>((resolve, reject) => {
             this.httpServer = this.app.listen(this.port, this.host, async () => {
                 this.logger.info(`Multi-user mode: ${this.isMultiUserMode()}`);
                 this.logger.info(`OAuth enabled: ${this.authentication.isOAuthEnabled}`);
@@ -441,6 +483,8 @@ export class PenpotMcpServer {
             });
             this.httpServer.once("error", reject);
         });
+        // The native app can report login/status immediately; bind the callback endpoint first.
+        await this.desktopApp?.start(this.port);
     }
 
     /**

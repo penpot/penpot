@@ -6,11 +6,11 @@ import type { ContentRollbackEvent, PluginConnectionInit } from "../../common/sr
 import type { WorkspaceContext } from "@penpot/plugin-types";
 import { LocalStorageRollbackStore, RollbackLog, type RollbackStore } from "./RollbackLog";
 
-/**
- * indicates whether the plugin is running in an environment with the Penpot-integrated remote MCP server
- * enabled (as opposed to a local server used with the explicitly loaded plugin)
- */
-const isIntegratedRemoteMcp = !!mcp;
+/** Bundled plugins have no visible UI, whether connected locally or to the hosted server. */
+const isIntegratedMcp = !!mcp;
+
+/** Older frontends expose no mode method and always use the hosted server. */
+const isRemoteMcp = mcp ? (mcp.isRemote?.() ?? true) : false;
 
 /**
  * the management API, which Penpot only exposes to plugins running with global scope;
@@ -58,7 +58,7 @@ function createRollbackStore(): RollbackStore | undefined {
 penpot.ui.open("Penpot MCP Plugin", `?theme=${penpot.theme}`, {
     width: 236,
     height: 210,
-    hidden: isIntegratedRemoteMcp,
+    hidden: isIntegratedMcp,
 } as any);
 
 // Register message handlers
@@ -79,7 +79,7 @@ penpot.ui.onMessage<
         // Inform the UI about the operating mode
         penpot.ui.sendMessage({
             type: "mcp-mode",
-            integratedRemoteMcp: isIntegratedRemoteMcp,
+            integratedRemoteMcp: isRemoteMcp,
         });
         // Check Penpot version compatibility
         const penpotVersionPrefix = penpot.version ? extractMinorVersion(penpot.version) : "<2.15"; // pre-2.15 versions don't have version info
@@ -93,7 +93,7 @@ penpot.ui.onMessage<
             });
         }
         // connect only when requested in this tab
-        if (isIntegratedRemoteMcp && mcp?.isConnectionRequested()) {
+        if (isIntegratedMcp && mcp?.isConnectionRequested()) {
             penpot.ui.sendMessage({
                 type: "start-server",
                 url: mcp?.getServerUrl(),
