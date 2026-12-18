@@ -17,6 +17,7 @@
    [app.main.data.fonts :as df]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
+   [app.main.errors :as errors]
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.components.context-menu-a11y :refer [context-menu*]]
@@ -350,6 +351,19 @@
                            (rx/map :body)
                            (rx/map (fn [blob] (d/vec2 name blob)))))))))
 
+(defn- download-font-with-error-handling
+  [team-id font-id variants]
+  (->> (download-font team-id font-id variants)
+       (rx/catch (fn [error]
+                   (let [data (if (map? error) error (ex-data error))]
+                     (if (and (= :authentication (:type data))
+                              (= :nitrate-sso-required (:code data)))
+                       (errors/on-error error)
+                       (do
+                         (js/console.error "error downloading font" error)
+                         (st/emit! (ntf/error (tr "errors.generic"))))))
+                   (rx/empty)))))
+
 (mf/defc installed-font*
   {::mf/private true
    ::mf/wrap [mf/memo]}
@@ -424,12 +438,9 @@
         (mf/use-fn
          (mf/deps team-id font-id variants)
          (fn [_event]
-           (->> (download-font team-id font-id variants)
+           (->> (download-font-with-error-handling team-id font-id variants)
                 (rx/subs! (fn [[filename blob]]
-                            (dom/trigger-download filename blob))
-                          (fn [error]
-                            (js/console.error "error downloading font" error)
-                            (st/emit! (ntf/error (tr "errors.generic"))))))))
+                            (dom/trigger-download filename blob))))))
 
         on-delete-variant
         (mf/use-fn

@@ -8,7 +8,6 @@
   "The organization SSO gate of the RPC methods."
   (:require
    [app.common.exceptions :as ex]
-   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.http :as-alias http]
    [app.http.session :as session]
@@ -187,7 +186,7 @@
   "Runs one SSO check of a request, and raises :nitrate-sso-required when
   it does not let the request through. Returns its result, or nil when
   the check does not apply."
-  [cfg request profile-id exemptions policies check]
+  [cfg request profile-id exemptions seen-exemptions policies check]
   (let [result (check-organization-sso cfg request profile-id check)]
     (when (and (some? result)
                (not (:authorized result)))
@@ -202,7 +201,9 @@
                              :resource        {:type type :id id}}
                       (and (nil? (:organization-id check)) (:team-id result))
                       (assoc :team-id (:team-id result)))]
-          (swap! exemptions #(if (some #{entry} %) % (conj % entry))))))
+          (when-not (contains? @seen-exemptions entry)
+            (swap! seen-exemptions conj entry)
+            (swap! exemptions conj entry)))))
     (when (and policies result (nil? (:organization-id check)) (:team-id result))
       (swap! policies assoc (:team-id result) (:organization-id result)))
     result))
@@ -228,10 +229,20 @@
                 :hint "prepared SSO references are invalid")))
   (let [org-refs      (filterv #(= :organization (:type %)) refs)
         resource-refs (remove #(= :organization (:type %)) refs)
-        teams         (->> resource-refs (map :team-id) distinct)
+        grouped       (reduce (fn [{:keys [resources seen] :as acc} ref]
+                                (let [team-id (:team-id ref)
+                                      resource [(:type ref) (:id ref)]]
+                                  (cond-> acc
+                                    (not (contains? resources team-id))
+                                    (update :teams conj team-id)
+                                    (not (contains? seen [team-id resource]))
+                                    (-> (update-in [:resources team-id] (fnil conj []) resource)
+                                        (update :seen conj [team-id resource])))))
+                              {:teams [] :resources {} :seen #{}}
+                              resource-refs)
+        first-team    (first (:teams grouped))
         org-checks    (mapv (fn [org-ref]
-                              (let [first-team (or (:team-id org-ref)
-                                                   (some :team-id resource-refs))]
+                              (let [first-team (or (:team-id org-ref) first-team)]
                                 {:organization-id (:id org-ref)
                                  :team-id         (delay first-team)
                                  :method          method
@@ -239,16 +250,12 @@
                                  :applies         (delay true)}))
                             org-refs)
         team-checks   (mapv (fn [team-id]
-                              (let [team-refs (->> resource-refs
-                                                   (filter #(= team-id (:team-id %)))
-                                                   (map (juxt :type :id))
-                                                   distinct
-                                                   vec)]
+                              (let [team-refs (get-in grouped [:resources team-id])]
                                 {:team-id   team-id
                                  :method    method
                                  :resources (delay team-refs)
                                  :applies   (delay true)}))
-                            teams)]
+                            (:teams grouped))]
     (into org-checks team-checks)))
 
 (defn- run-prepared-sso
@@ -265,12 +272,13 @@
                         (nitrate/with-request-budget cfg))
           checks      (get-prepared-checks method refs)
           exemptions  (::audit/sso-exemptions meta-data)
+          seen-exemptions (atom (set (when exemptions @exemptions)))
           policies    (::audit/sso-team-policies meta-data)]
-      (run! (partial run-sso-check gate-cfg request profile-id exemptions policies) checks)
+      (run! (partial run-sso-check gate-cfg request profile-id exemptions seen-exemptions policies) checks)
       (when-let [recheck (::rpc/recheck meta-data)]
         (let [gained (recheck gate-cfg)]
           (when (seq gained)
-            (run! (partial run-sso-check gate-cfg request profile-id exemptions policies)
+            (run! (partial run-sso-check gate-cfg request profile-id exemptions seen-exemptions policies)
                   (get-prepared-checks method gained))))))))
 
 (defn wrap-nitrate-sso
@@ -341,7 +349,7 @@
    of the request that the profile may reach."
   [_ f mdata]
   (if (and (contains? cf/flags :admin-console)
-           (::rpc/auth mdata true) ;; only for endpoints that needs auth
+           (or (::rpc/auth mdata true) (::nitrate/sso-optional-auth mdata))
            (::nitrate/sso mdata true))
     (let [method (::sv/name mdata)]
       (fn [cfg params]

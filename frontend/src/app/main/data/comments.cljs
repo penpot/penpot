@@ -66,6 +66,18 @@
 (declare retrieve-comment-threads)
 (declare refresh-comment-thread)
 
+(defn- sso-required?
+  [cause]
+  (let [data (if (map? cause) cause (ex-data cause))]
+    (and (= :authentication (:type data))
+         (= :nitrate-sso-required (:code data)))))
+
+(defn- comment-error
+  ([cause]
+   (comment-error cause {:type :comment-error}))
+  ([cause fallback]
+   (rx/throw (if (sso-required? cause) cause fallback))))
+
 (def r-mentions #"@\[([^\]]*)\]\(([^\)]*)\)")
 
 (defn valid-comment-content?
@@ -147,7 +159,7 @@
                           (if (and (= type :restriction)
                                    (= code :max-quote-reached))
                             (rx/throw cause)
-                            (rx/throw {:type :comment-error}))))))))))
+                            (comment-error cause))))))))))
 
 (defn created-thread-on-viewer
   [{:keys [id comment page-id] :as thread}]
@@ -200,7 +212,7 @@
                          (if (and (= type :restriction)
                                   (= code :max-quote-reached))
                            (rx/throw cause)
-                           (rx/throw {:type :comment-error})))))))))
+                           (comment-error cause)))))))))
 
 (defn update-comment-thread-status
   [thread-id]
@@ -211,7 +223,7 @@
             share-id (-> state :viewer-local :share-id)]
         (->> (rp/cmd! :update-comment-thread-status {:id thread-id :share-id share-id})
              (rx/map (constantly done))
-             (rx/catch #(rx/throw {:type :comment-error})))))))
+             (rx/catch #(comment-error %)))))))
 
 (defn update-comment-thread
   [{:keys [id is-resolved] :as thread}]
@@ -241,7 +253,7 @@
                           (if (and (= type :restriction)
                                    (= code :max-quote-reached))
                             (rx/throw cause)
-                            (rx/throw {:type :comment-error}))))
+                            (comment-error cause))))
               (rx/ignore)))))))
 
 (defn add-comment
@@ -280,7 +292,7 @@
                           (if (and (= type :restriction)
                                    (= code :max-quote-reached))
                             (rx/throw cause)
-                            (rx/throw {:type :comment-error})))))
+                            (comment-error cause)))))
          (rx/of (refresh-comment-thread thread)))))))
 
 (defn update-comment
@@ -306,7 +318,7 @@
             params   {:id id :content content :share-id share-id}
             params   (update-mentions params)]
         (->> (rp/cmd! :update-comment params)
-             (rx/catch #(rx/throw {:type :comment-error}))
+             (rx/catch #(comment-error %))
              (rx/map #(retrieve-comment-threads file-id)))))))
 
 (defn delete-comment-thread-on-workspace
@@ -327,7 +339,7 @@
      (watch [it _ _]
        (rx/concat
         (->> (rp/cmd! :delete-comment-thread {:id id})
-             (rx/catch #(rx/throw {:type :comment-error}))
+             (rx/catch #(comment-error %))
              (rx/tap on-delete)
              (rx/ignore))
         (rx/of (ev/event
@@ -356,7 +368,7 @@
       (let [share-id (-> state :viewer-local :share-id)]
         (rx/concat
          (->> (rp/cmd! :delete-comment-thread {:id id :share-id share-id})
-              (rx/catch #(rx/throw {:type :comment-error}))
+              (rx/catch #(comment-error %))
               (rx/ignore))
          (rx/of (ev/event
                  {::ev/name "delete-comment-thread"
@@ -382,7 +394,7 @@
     (watch [_ state _]
       (let [share-id (-> state :viewer-local :share-id)]
         (->> (rp/cmd! :delete-comment {:id id :share-id share-id})
-             (rx/catch #(rx/throw {:type :comment-error}))
+             (rx/catch #(comment-error %))
              (rx/ignore))))))
 
 (defn refresh-comment-thread
@@ -398,7 +410,7 @@
         (let [share-id (-> state :viewer-local :share-id)]
           (->> (rp/cmd! :get-comment-thread {:file-id file-id :id id :share-id share-id})
                (rx/map #(partial fetched %))
-               (rx/catch #(rx/throw {:type :comment-error}))))))))
+               (rx/catch #(comment-error %))))))))
 
 
 (defn- comment-threads-fetched
@@ -447,7 +459,7 @@
         (let [share-id (-> state :viewer-local :share-id)]
           (->> (rp/cmd! :get-comments {:thread-id thread-id :share-id share-id})
                (rx/map #(partial fetched %))
-               (rx/catch #(rx/throw {:type :comment-error}))))))))
+               (rx/catch #(comment-error %))))))))
 
 
 (defn retrieve-unread-comment-threads
@@ -460,7 +472,7 @@
       (let [fetched-comments #(assoc %2 :comment-threads (d/index-by :id %1))]
         (->> (rp/cmd! :get-unread-comment-threads {:team-id team-id})
              (rx/map #(partial fetched-comments %))
-             (rx/catch #(rx/throw {:type :comment-error})))))))
+             (rx/catch #(comment-error %)))))))
 
 ;; Has to fit in the limit of the backend rpc
 ;; (backend/src/app/rpc/commands/comments.clj).
@@ -493,12 +505,13 @@
               (rx/map (fn [_] refresh-event))
               ;; Each batch commits on the server on its own, so a failure in
               ;; a later batch leaves the previous ones already marked as
-              ;; read. The unread list is re-read anyway and the error is
-              ;; propagated afterwards, so the success toast below stays
-              ;; limited to a full success.
-              (rx/catch (fn [_]
-                          (rx/concat (rx/of refresh-event)
-                                     (rx/throw {:type :comment-error})))))
+              ;; read. Re-read the unread list after other errors, but let
+              ;; SSO recovery run without starting another challenged RPC.
+              (rx/catch (fn [cause]
+                          (if (sso-required? cause)
+                            (rx/throw cause)
+                            (rx/concat (rx/of refresh-event)
+                                       (comment-error cause))))))
          (rx/of (ntf/show {:level :info
                            :type :toast
                            :content (tr "dashboard.mark-all-as-read.success")
@@ -726,7 +739,7 @@
      (watch [_ _ _]
        (let [thread-id (:id thread)]
          (->> (rp/cmd! :update-comment-thread-frame {:id thread-id  :frame-id frame-id})
-              (rx/catch #(rx/throw {:type :comment-error :code :update-comment-thread-frame}))
+              (rx/catch #(comment-error % {:type :comment-error :code :update-comment-thread-frame}))
               (rx/ignore)))))))
 
 (defn detach-comment-thread

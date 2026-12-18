@@ -15,6 +15,7 @@
    [app.nitrate :as nitrate]
    [app.nitrate.sso :as sso]
    [app.rpc :as-alias rpc]
+   [app.rpc.permissions :as perms]
    [app.rpc.prepare :as prepare]
    [app.util.services :as-alias sv]
    [backend-tests.helpers :as th]
@@ -56,6 +57,132 @@
      :file        file
      :stranger-file stranger-file}))
 
+(t/deftest large-custom-reference-batches-preserve-first-seen-order
+  (let [team-a    (uuid/random)
+        team-b    (uuid/random)
+        org       (uuid/random)
+        refs      (mapv (fn [n]
+                          {:type :file :id (uuid/random)
+                           :team-id (if (even? n) team-a team-b)})
+                        (range 3000))
+        project   {:type :project :id (uuid/random) :team-id team-b}
+        org-ref   {:type :organization :id org}
+        captured  (atom nil)
+        mdata     {::sm/params [:map]
+                   ::rpc/prepare (fn [_cfg params]
+                                   {:params params
+                                    :sso-refs (vec (concat [org-ref project] refs refs [project]))})}
+        wrapped   (binding [cf/flags (conj cf/flags :admin-console)]
+                    (wrap-prepare (fn [_cfg params] (reset! captured params)) mdata))]
+    (wrapped th/*system* (with-request {} (uuid/random)))
+    (let [prepared (::rpc/sso-refs (meta @captured))
+          checks   (#'sso/get-prepared-checks "batch" prepared)]
+      (t/is (= (into [(assoc org-ref :team-id team-b) project] refs) prepared))
+      (t/is (= [org team-b team-a]
+               (mapv #(or (:organization-id %) (force (:team-id %))) checks)))
+      (t/is (= (into [[:project (:id project)]]
+                     (map (juxt :type :id))
+                     (filter #(= team-b (:team-id %)) refs))
+               (force (:resources (second checks)))))
+      (t/is (= (mapv (juxt :type :id) (filter #(= team-a (:team-id %)) refs))
+               (force (:resources (nth checks 2))))))))
+
+(t/deftest custom-skipped-project-is-rechecked-with-its-own-team
+  (let [team-id    (uuid/random)
+        project-id (uuid/random)
+        reachable  (atom false)
+        captured   (atom nil)
+        mdata      {::sm/params [:map]
+                    ::rpc/prepare (fn [_cfg params]
+                                    {:params params
+                                     :sso-refs []
+                                     :sso-skipped [{:ref [:project project-id]
+                                                    :access (fn [_cfg] (when @reachable {:team-id team-id}))}]})}
+        wrapped    (binding [cf/flags (conj cf/flags :admin-console)]
+                     (wrap-prepare (fn [_cfg params] (reset! captured params)) mdata))]
+    (wrapped th/*system* (with-request {} (uuid/random)))
+    (let [recheck (::rpc/recheck (meta @captured))]
+      (t/is (= [] (recheck th/*system*)))
+      (reset! reachable true)
+      (t/is (= [{:type :project :id project-id :team-id team-id}]
+               (recheck th/*system*))))))
+
+(t/deftest skipped-reference-is-rechecked-before-deduplicating-by-team
+  (let [old-team (uuid/random)
+        new-team (uuid/random)
+        project-id (uuid/random)
+        captured (atom nil)
+        mdata {::sm/params [:map]
+               ::rpc/prepare (fn [_cfg params]
+                               {:params params
+                                :sso-refs [{:type :team :id old-team :team-id old-team}]
+                                :sso-skipped [{:ref [:project project-id]
+                                               :team-id old-team
+                                               :access (fn [_cfg] {:team-id new-team})}]})}
+        wrapped (binding [cf/flags (conj cf/flags :admin-console)]
+                  (wrap-prepare (fn [_cfg params] (reset! captured params)) mdata))]
+    (wrapped th/*system* (with-request {} (uuid/random)))
+    (t/is (= [{:type :project :id project-id :team-id new-team}]
+             ((::rpc/recheck (meta @captured)) th/*system*)))))
+
+(t/deftest direct-reference-retains-authorization-snapshot-when-project-moves
+  (let [owner (th/create-profile* 81 {:is-active true})
+        other (th/create-profile* 82 {:is-active true})
+        project-id (:default-project-id owner)
+        old-team (:default-team-id owner)
+        new-team (:default-team-id other)
+        original perms/get-project-read-permissions
+        moved (atom false)
+        captured (atom nil)
+        wrapped (binding [cf/flags (conj cf/flags :admin-console)]
+                  (wrap-prepare (fn [_cfg params] (reset! captured params))
+                                {::sm/params [:map [:project-id ::sm/uuid]]}))]
+    (with-redefs [perms/get-project-read-permissions
+                  (fn [cfg profile-id id]
+                    (when (compare-and-set! moved false true)
+                      (th/db-update! :project {:team-id new-team} {:id project-id}))
+                    (original cfg profile-id id))]
+      (wrapped th/*system* (with-request {:project-id project-id} (:id owner)))
+      (t/is @moved)
+      (t/is (= [{:type :project :id project-id :team-id old-team}]
+               (::rpc/sso-refs (meta @captured)))))))
+
+(t/deftest direct-skipped-project-rechecks-its-new-team
+  (let [owner (th/create-profile* 83 {:is-active true})
+        other (th/create-profile* 84 {:is-active true})
+        project-id (:default-project-id other)
+        new-team (:default-team-id owner)
+        captured (atom nil)
+        wrapped (binding [cf/flags (conj cf/flags :admin-console)]
+                  (wrap-prepare (fn [_cfg params] (reset! captured params))
+                                {::sm/params [:map [:project-id ::sm/uuid]]}))]
+    (wrapped th/*system* (with-request {:project-id project-id} (:id owner)))
+    (t/is (= [] (::rpc/sso-refs (meta @captured))))
+    (th/db-update! :project {:team-id new-team} {:id project-id})
+    (t/is (= [{:type :project :id project-id :team-id new-team}]
+             ((::rpc/recheck (meta @captured)) th/*system*)))))
+
+(t/deftest direct-project-move-during-authorization-does-not-expose-old-team
+  (let [owner (th/create-profile* 85 {:is-active true})
+        other (th/create-profile* 86 {:is-active true})
+        project-id (:default-project-id other)
+        new-team (:default-team-id owner)
+        original perms/get-project-read-permissions
+        moved (atom false)
+        captured (atom nil)
+        wrapped (binding [cf/flags (conj cf/flags :admin-console)]
+                  (wrap-prepare (fn [_cfg params] (reset! captured params))
+                                {::sm/params [:map [:project-id ::sm/uuid]]}))]
+    (with-redefs [perms/get-project-read-permissions
+                  (fn [cfg profile-id id]
+                    (when (compare-and-set! moved false true)
+                      (th/db-update! :project {:team-id new-team} {:id project-id}))
+                    (original cfg profile-id id))]
+      (wrapped th/*system* (with-request {:project-id project-id} (:id owner)))
+      (t/is @moved)
+      (t/is (= [{:type :project :id project-id :team-id new-team}]
+               (::rpc/sso-refs (meta @captured)))))))
+
 (t/deftest default-preparation-builds-direct-and-organization-references
   (let [{:keys [owner stranger team project file stranger-file]} (create-fixture)
         organization-id (uuid/random)
@@ -71,7 +198,7 @@
                                       [:file-id {:optional true} ::sm/uuid]]}
         wrapped         (binding [cf/flags (conj cf/flags :admin-console)]
                           (wrap-prepare handler mdata))]
-    (with-redefs [nitrate/organization-access?
+    (with-redefs [nitrate/strict-organization-access?
                   (fn [_cfg profile-id organization-id']
                     (and (= (:id owner) profile-id)
                          (= organization-id organization-id')))]

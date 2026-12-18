@@ -1211,14 +1211,108 @@
                                                        ::rpc/profile-id (:id outsider)
                                                        :thread-id thread-id}))))))
 
-(t/deftest sso-gate-get-comments-challenges-a-share-link-that-allows-comments
-  (let [{:keys [outsider page-id thread-id nitrate-call] :as fixture} (sso-comment-fixture 705)
+(t/deftest sso-gate-get-comments-exempts-a-share-link-that-allows-comments
+  (let [{:keys [outsider page-id thread-id nitrate-call lookups] :as fixture} (sso-comment-fixture 705)
         share-id                                                      (create-share-link fixture #{page-id} "all")]
     (with-redefs [nitrate/call nitrate-call]
+      (t/is (th/success? (gated-command {::th/type :get-comments
+                                         ::rpc/profile-id (:id outsider)
+                                         :thread-id thread-id
+                                         :share-id share-id})))
+      (t/is (zero? @lookups)))))
+
+(t/deftest sso-gate-member-with-share-link-still-requires-sso
+  (let [{:keys [owner-id page-id thread-id nitrate-call] :as fixture} (sso-comment-fixture 1401)
+        share-id (create-share-link fixture #{page-id} "all")]
+    (with-redefs [nitrate/call nitrate-call]
       (t/is (sso-challenge? fixture (gated-command {::th/type :get-comments
-                                                    ::rpc/profile-id (:id outsider)
+                                                    ::rpc/profile-id owner-id
                                                     :thread-id thread-id
                                                     :share-id share-id}))))))
+
+(t/deftest comment-enabled-share-link-does-not-authorize-anonymous-comments
+  (let [{:keys [file-id page-id] :as fixture} (sso-comment-fixture 1413)
+        share-id (create-share-link fixture #{page-id} "all")]
+    (t/is (nil? (perms/get-comment-permissions th/*system* nil file-id share-id)))))
+
+(t/deftest share-comment-snapshot-survives-revocation-and-membership-gain
+  (let [{:keys [outsider team-id page-id thread-id nitrate-call lookups] :as fixture}
+        (sso-comment-fixture 1403)
+        share-id (create-share-link fixture #{page-id} "all")
+        original perms/authorize]
+    (with-redefs [nitrate/call nitrate-call
+                  perms/authorize
+                  (fn [& args]
+                    (let [result (apply original args)]
+                      (th/db-delete! :share-link {:id share-id})
+                      (th/create-team-role* {:team-id team-id
+                                             :profile-id (:id outsider)
+                                             :role :viewer})
+                      result))]
+      (let [out (gated-command {::th/type :create-comment
+                                ::rpc/profile-id (:id outsider)
+                                :thread-id thread-id
+                                :share-id share-id
+                                :content "accepted"})]
+        (t/is (th/success? out))
+        (t/is (= "accepted" (get-in out [:result :content])))
+        (t/is (zero? @lookups))))))
+
+(t/deftest share-comment-refuses-a-thread-moved-after-authorization
+  (let [{:keys [outsider page-id thread-id nitrate-call] :as fixture} (sso-comment-fixture 1411)
+        share-id (create-share-link fixture #{page-id} "all")
+        original perms/authorize]
+    (with-redefs [nitrate/call nitrate-call
+                  perms/authorize
+                  (fn [& args]
+                    (let [result (apply original args)]
+                      (th/db-update! :comment-thread {:page-id (uuid/random)} {:id thread-id})
+                      result))]
+      (let [out (gated-command {::th/type :create-comment
+                                ::rpc/profile-id (:id outsider)
+                                :thread-id thread-id :share-id share-id
+                                :content "not accepted"})]
+        (t/is (= :not-found (:type (ex-data (:error out)))))
+        (t/is (= 1 (count (th/db-query :comment {:thread-id thread-id}))))))))
+
+(t/deftest share-comment-exemption-does-not-exempt-another-team
+  (let [{:keys [outsider file-id page-id nitrate-call] :as fixture} (sso-comment-fixture 1405)
+        share-id (create-share-link fixture #{page-id} "all")
+        organization-id (uuid/random)]
+    (with-redefs [nitrate/call nitrate-call
+                  nitrate/get-sso-policy
+                  (fn [_ _ team-id _]
+                    (when (= team-id (:default-team-id outsider))
+                      {:organization-id organization-id
+                       :active true :has-issuer true :exempt false}))]
+      (let [out (gated-command {::th/type :get-comment-threads
+                                ::rpc/profile-id (:id outsider)
+                                :file-id file-id
+                                :team-id (:default-team-id outsider)
+                                :share-id share-id})]
+        (t/is (= :nitrate-sso-required (:code (ex-data (:error out)))))
+        (t/is (= organization-id (:organization-id (ex-data (:error out)))))))))
+
+(t/deftest share-page-read-is-exempt-from-sso
+  (let [{:keys [outsider file-id page-id nitrate-call lookups] :as fixture} (sso-comment-fixture 1407)
+        share-id (create-share-link fixture #{page-id} "all")]
+    (with-redefs [nitrate/call nitrate-call]
+      (let [out (gated-command {::th/type :get-page
+                                ::rpc/profile-id (:id outsider)
+                                :file-id file-id :page-id page-id :share-id share-id})]
+        (t/is (th/success? out))
+        (t/is (= page-id (get-in out [:result :id])))
+        (t/is (zero? @lookups))))))
+
+(t/deftest share-font-variants-read-is-exempt-from-sso
+  (let [{:keys [outsider file-id page-id nitrate-call lookups] :as fixture} (sso-comment-fixture 1409)
+        share-id (create-share-link fixture #{page-id} "all")]
+    (with-redefs [nitrate/call nitrate-call]
+      (let [out (gated-command {::th/type :get-font-variants
+                                ::rpc/profile-id (:id outsider)
+                                :file-id file-id :share-id share-id})]
+        (t/is (th/success? out))
+        (t/is (zero? @lookups))))))
 
 (t/deftest sso-gate-get-comments-hides-the-organization-behind-a-share-link-without-comments
   (let [{:keys [outsider page-id thread-id nitrate-call] :as fixture} (sso-comment-fixture 707)

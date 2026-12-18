@@ -206,6 +206,14 @@
                 :code :object-not-found
                 :hint "not found")))
 
+(defn- require-prepared-location
+  [params thread]
+  (let [context (require-found (prepare/get-context params))]
+    (when-not (= (select-keys context [:file-id :page-id])
+                 (select-keys thread [:file-id :page-id]))
+      (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+    thread))
+
 (def ^:private sql:get-thread-location
   "SELECT ct.file_id, ct.page_id
      FROM comment_thread AS ct
@@ -249,7 +257,8 @@
   {:context  {:file-id     file-id
               :page-id     page-id
               :permissions permissions}
-   :sso-refs [{:type :file :id file-id :team-id team-id}]})
+   :sso-refs [(cond-> {:type :file :id file-id :team-id team-id}
+                (= :share-link (:type permissions)) (assoc :sso-exempt true))]})
 
 (defn- prepare-file-comment
   "Preparation of a comment method that reaches `file-id` through `share-id`,
@@ -479,15 +488,16 @@
    [:share-id {:optional true} [:maybe ::sm/uuid]]])
 
 (def ^:private sql:get-comment-thread
-  (get-comment-threads-sql "AND ct.file_id = ? AND ct.id = ?"))
+  (get-comment-threads-sql "AND ct.file_id = ? AND ct.id = ? AND ct.page_id = ?"))
 
 (sv/defmethod ::get-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:get-comment-thread
    ::rpc/prepare prepare-get-comment-thread}
-  [cfg {:keys [::rpc/profile-id file-id id]}]
+  [cfg {:keys [::rpc/profile-id file-id id] :as params}]
   (db/run! cfg (fn [{:keys [::db/conn]}]
-                 (some-> (db/exec-one! conn [sql:get-comment-thread profile-id file-id id])
+                 (some-> (db/exec-one! conn [sql:get-comment-thread profile-id file-id id
+                                             (:page-id (prepare/get-context params))])
                          (decode-row)))))
 
 ;; --- COMMAND: Retrieve Comments
@@ -507,7 +517,8 @@
   [cfg {:keys [thread-id] :as params}]
   (require-found (prepare/get-context params))
   (db/run! cfg (fn [{:keys [::db/conn]}]
-                 (get-comments conn thread-id))))
+                 (let [{:keys [file-id page-id]} (prepare/get-context params)]
+                   (get-comments conn thread-id file-id page-id)))))
 
 (def sql:get-comments
   "SELECT c.*,
@@ -518,12 +529,12 @@
      FROM comment AS c
     INNER JOIN comment_thread AS ct ON (ct.id = c.thread_id)
      LEFT JOIN profile AS pf ON (c.owner_id = pf.id)
-    WHERE c.thread_id = ?
+     WHERE c.thread_id = ? AND ct.file_id = ? AND ct.page_id = ?
     ORDER BY c.created_at ASC")
 
 (defn- get-comments
-  [conn thread-id]
-  (->> (db/exec! conn [sql:get-comments thread-id])
+  [conn thread-id file-id page-id]
+  (->> (db/exec! conn [sql:get-comments thread-id file-id page-id])
        (into [] xf-decode-row)))
 
 ;; --- COMMAND: Get file comments users
@@ -722,7 +733,7 @@
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (require-found (prepare/get-context params))
-  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (require-prepared-location params (require-found (get-comment-thread conn id ::sql/for-update true)))
   (upsert-comment-thread-status! conn profile-id id))
 
 ;; --- COMMAND: Update Comment Thread
@@ -741,7 +752,7 @@
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [id is-resolved] :as params}]
   (require-found (prepare/get-context params))
-  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (require-prepared-location params (require-found (get-comment-thread conn id ::sql/for-update true)))
   (db/update! conn :comment-thread
               {:is-resolved is-resolved}
               {:id id})
@@ -766,7 +777,7 @@
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id content mentions] :as params}]
   (require-found (prepare/get-context params))
   (let [{:keys [file-id page-id] :as thread}
-        (require-found (get-comment-thread conn thread-id ::sql/for-update true))]
+        (require-prepared-location params (require-found (get-comment-thread conn thread-id ::sql/for-update true)))]
     (let [{:keys [team-id project-id] :as file}
           (get-file cfg file-id page-id)]
 
@@ -839,7 +850,7 @@
         (require-found (get-comment conn id ::sql/for-update true))
 
         {:keys [file-id page-id] :as thread}
-        (require-found (get-comment-thread conn thread-id ::sql/for-update true))]
+        (require-prepared-location params (require-found (get-comment-thread conn thread-id ::sql/for-update true)))]
 
     ;; Don't allow edit comments to not owners
     (when-not (= owner-id profile-id)
@@ -880,7 +891,7 @@
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (require-found (prepare/get-context params))
   (let [{:keys [owner-id] :as thread}
-        (require-found (get-comment-thread conn id ::sql/for-update true))]
+        (require-prepared-location params (require-found (get-comment-thread conn id ::sql/for-update true)))]
     (when-not (= owner-id profile-id)
       (ex/raise :type :validation
                 :code :not-allowed))
@@ -904,8 +915,9 @@
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (require-found (prepare/get-context params))
-  (let [{:keys [owner-id] :as comment}
+  (let [{:keys [owner-id thread-id] :as comment}
         (require-found (get-comment conn id ::sql/for-update true))]
+    (require-prepared-location params (require-found (get-comment-thread conn thread-id ::sql/for-update true)))
     (when-not (= owner-id profile-id)
       (ex/raise :type :validation
                 :code :not-allowed))
@@ -931,7 +943,7 @@
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/request-at id position frame-id] :as params}]
   (require-found (prepare/get-context params))
-  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (require-prepared-location params (require-found (get-comment-thread conn id ::sql/for-update true)))
   (db/update! conn :comment-thread
               {:modified-at request-at
                :position (db/pgpoint position)
@@ -956,7 +968,7 @@
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/request-at id frame-id] :as params}]
   (require-found (prepare/get-context params))
-  (require-found (get-comment-thread conn id ::sql/for-update true))
+  (require-prepared-location params (require-found (get-comment-thread conn id ::sql/for-update true)))
   (db/update! conn :comment-thread
               {:modified-at request-at
                :frame-id frame-id}
@@ -1009,20 +1021,21 @@
       (let [rows     (get-comment-threads-files cfg thread-ids)
             found    (into #{} (map :id) rows)
             file-ids (distinct (map :file-id rows))]
-        (when-not (and (= (count thread-ids) (count found))
-                       (every? #(some? (perms/get-comment-permissions cfg profile-id % nil))
-                               file-ids))
+        (when-not (= (count thread-ids) (count found))
           (ex/raise :type :not-found
                     :code :object-not-found
                     :hint "not found"))
-        (let [team-ids (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)]
+        (let [refs (mapv (fn [file-id]
+                           (let [{:keys [team-id]}
+                                 (perms/authorize cfg profile-id
+                                                  {:resource [:file file-id]
+                                                   :access :comment
+                                                   :include-deleted? true})]
+                             {:type :file :id file-id :team-id team-id}))
+                         file-ids)]
           {:params   params
            :context  {:thread-ids thread-ids}
-           :sso-refs (mapv (fn [file-id]
-                             {:type    :file
-                              :id      file-id
-                              :team-id (get team-ids file-id)})
-                           file-ids)})))))
+           :sso-refs refs})))))
 
 (defn- check-comment-threads-exist
   "Raises the standard :not-found error when any of `thread-ids` does not

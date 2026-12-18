@@ -12,6 +12,7 @@
    [app.nitrate :as nitrate]
    [app.rpc.permissions :as perms]
    [backend-tests.helpers :as th]
+   [clojure.string :as str]
    [clojure.test :as t]))
 
 (t/use-fixtures :once th/state-init)
@@ -65,6 +66,24 @@
                             :pages        (db/create-array conn "uuid" [page-id])
                             :owner-id     owner-id})))
     share-id))
+
+(defn- with-snapshot-interleaving
+  [before after f]
+  (let [original db/exec!
+        observed (atom false)]
+    (with-redefs [db/exec! (fn [conn statement & opts]
+                             (if (and (string? (first statement))
+                                      (str/starts-with? (first statement) "WITH resource AS (")
+                                      (compare-and-set! observed false true))
+                               (do
+                                 (before)
+                                 (let [result (apply original conn statement opts)]
+                                   (after)
+                                   result))
+                               (apply original conn statement opts)))]
+      (let [result (f)]
+        (t/is @observed)
+        result))))
 
 (t/deftest authorize-enforces-read-edit-comment-and-delete
   (let [{:keys [owner editor viewer outsider team project file]} (create-resources)
@@ -161,7 +180,20 @@
       (t/is (authorized? (:id viewer)
                          {:resource [:file (:id file)]
                           :access :comment
+                          :share-id share-all
                           :page-id other-page})))))
+
+(t/deftest authorize-keeps-share-precedence-over-organization-owner-for-comments
+  (let [{:keys [owner outsider team file page-id]} (create-resources)
+        share-id (create-share-link! (:id owner) (:id file) page-id "team")]
+    (with-redefs [nitrate/organization-owner-of-team?
+                  (fn [_cfg profile-id team-id]
+                    (and (= profile-id (:id outsider)) (= team-id (:id team))))]
+      (t/is (not (authorized? (:id outsider)
+                              {:resource [:file (:id file)]
+                               :access :comment
+                               :share-id share-id
+                               :page-id page-id}))))))
 
 (t/deftest authorize-uses-organization-owner-read-only-fallback
   (let [{:keys [outsider team project file]} (create-resources)
@@ -186,6 +218,112 @@
       (t/is (not (authorized? outsider-id {:resource [:team (:id team)] :access :delete})))
       (t/is (not (authorized? outsider-id {:resource [:project (:id project)] :access :delete})))
       (t/is (not (authorized? outsider-id {:resource [:file (:id file)] :access :delete}))))))
+
+(t/deftest authorize-uses-destination-team-when-project-moves-before-snapshot
+  (let [{:keys [owner outsider project]} (create-resources)
+        destination (th/create-team* 2 {:profile-id (:id outsider)})]
+    (with-snapshot-interleaving
+      #(db/update! th/*system* :project {:team-id (:id destination)} {:id (:id project)})
+      (constantly nil)
+      #(t/is (= (:id destination)
+                (:team-id (perms/authorize th/*system* (:id outsider)
+                                           {:resource [:project (:id project)] :access :edit})))))
+    (t/is (authorized? (:id outsider) {:resource [:project (:id project)] :access :edit}))
+    (t/is (not (authorized? (:id owner) {:resource [:project (:id project)] :access :edit})))))
+
+(t/deftest authorize-accepts-project-move-after-permission-read
+  (let [{:keys [owner outsider team project]} (create-resources)
+        destination (th/create-team* 2 {:profile-id (:id outsider)})]
+    (with-snapshot-interleaving
+      (constantly nil)
+      #(db/update! th/*system* :project {:team-id (:id destination)} {:id (:id project)})
+      #(t/is (= (:id team)
+                (:team-id (perms/authorize th/*system* (:id owner)
+                                           {:resource [:project (:id project)] :access :edit})))))
+    (t/is (authorized? (:id outsider) {:resource [:project (:id project)] :access :edit}))))
+
+(t/deftest authorize-accepts-unrelated-project-update-after-permission-read
+  (let [{:keys [owner team project]} (create-resources)]
+    (with-snapshot-interleaving
+      (constantly nil)
+      #(db/update! th/*system* :project {:name "Renamed"} {:id (:id project)})
+      #(t/is (= (:id team)
+                (:team-id (perms/authorize th/*system* (:id owner)
+                                           {:resource [:project (:id project)] :access :edit})))))))
+
+(t/deftest authorize-accepts-permission-removal-after-permission-read
+  (let [{:keys [editor team project]} (create-resources)]
+    (with-snapshot-interleaving
+      (constantly nil)
+      #(db/delete! th/*system* :team-profile-rel {:team-id (:id team) :profile-id (:id editor)})
+      #(t/is (= (:id team)
+                (:team-id (perms/authorize th/*system* (:id editor)
+                                           {:resource [:project (:id project)] :access :edit})))))))
+
+(t/deftest authorize-uses-file-team-at-snapshot-during-move-away-and-back
+  (let [{:keys [owner outsider team project file]} (create-resources)
+        destination (th/create-team* 2 {:profile-id (:id outsider)})]
+    (with-snapshot-interleaving
+      #(db/update! th/*system* :project {:team-id (:id destination)} {:id (:id project)})
+      #(db/update! th/*system* :project {:team-id (:id team)} {:id (:id project)})
+      #(t/is (= (:id destination)
+                (:team-id (perms/authorize th/*system* (:id outsider)
+                                           {:resource [:file (:id file)] :access :edit})))))
+    (t/is (authorized? (:id owner) {:resource [:file (:id file)] :access :edit}))))
+
+(t/deftest authorize-uses-share-link-team-at-snapshot-before-project-move
+  (let [{:keys [owner outsider team project file page-id]} (create-resources)
+        destination (th/create-team* 2 {:profile-id (:id owner)})
+        share-id    (create-share-link! (:id owner) (:id file) page-id "all")]
+    (with-snapshot-interleaving
+      (constantly nil)
+      #(db/update! th/*system* :project {:team-id (:id destination)} {:id (:id project)})
+      #(let [result (perms/authorize th/*system* (:id outsider)
+                                     {:resource [:file (:id file)]
+                                      :access :read :share-id share-id :page-id page-id})]
+         (t/is (= (:id team) (:team-id result)))
+         (t/is (= :share-link (get-in result [:permissions :type])))))
+    (t/is (authorized? (:id outsider) {:resource [:file (:id file)]
+                                       :access :read
+                                       :share-id share-id
+                                       :page-id page-id}))))
+
+(t/deftest authorize-pins-organization-owner-fallback-to-snapshot-team
+  (let [{:keys [owner outsider team project]} (create-resources)
+        destination (th/create-team* 2 {:profile-id (:id owner)})
+        looked-up (atom nil)]
+    (with-redefs [nitrate/organization-owner-of-team?
+                  (fn [_cfg profile-id team-id]
+                    (reset! looked-up team-id)
+                    (and (= profile-id (:id outsider)) (= team-id (:id team))))]
+      (with-snapshot-interleaving
+        (constantly nil)
+        #(db/update! th/*system* :project {:team-id (:id destination)} {:id (:id project)})
+        #(t/is (= (:id team)
+                  (:team-id (perms/authorize th/*system* (:id outsider)
+                                             {:resource [:project (:id project)] :access :read})))))
+      (t/is (= (:id team) @looked-up)))))
+
+(t/deftest authorize-does-not-extend-owner-fallback-to-deleted-project
+  (let [{:keys [outsider team project]} (create-resources)]
+    (db/update! th/*system* :project {:deleted-at (ct/now)} {:id (:id project)})
+    (with-redefs [nitrate/organization-owner-of-team?
+                  (fn [_cfg profile-id team-id]
+                    (and (= profile-id (:id outsider)) (= team-id (:id team))))]
+      (t/is (not (authorized? (:id outsider)
+                              {:resource [:project (:id project)]
+                               :access :read
+                               :include-deleted? true}))))))
+
+(t/deftest authorize-observes-uncommitted-ownership-on-provided-connection
+  (let [{:keys [outsider project]} (create-resources)
+        destination (th/create-team* 2 {:profile-id (:id outsider)})]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (db/update! cfg :project {:team-id (:id destination)} {:id (:id project)})
+                  (t/is (= (:id destination)
+                           (:team-id (perms/authorize cfg (:id outsider)
+                                                      {:resource [:project (:id project)] :access :edit}))))))))
 
 (t/deftest authorize-refuses-soft-deleted-resources
   (let [{:keys [owner team project file]} (create-resources)

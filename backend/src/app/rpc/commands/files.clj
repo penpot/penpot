@@ -35,6 +35,7 @@
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.msgbus :as mbus]
+   [app.nitrate :as-alias nitrate]
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.projects :as projects]
@@ -44,6 +45,7 @@
    [app.rpc.helpers :as rph]
    [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.util.events :as events]
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
@@ -291,11 +293,13 @@
   "Retrieve a file fragment by its ID. Only authenticated users."
   {::doc/added "1.17"
    ::rpc/auth false
+   ::nitrate/sso-optional-auth true
+   ::rpc/prepare prepare/prepare-file-read
    ::sm/params schema:get-file-fragment
    ::sm/result schema:file-fragment}
-  [cfg {:keys [::rpc/profile-id file-id fragment-id share-id]}]
+  [cfg {:keys [file-id fragment-id] :as params}]
   (db/run! cfg (fn [cfg]
-                 (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)]
+                 (let [perms (:permissions (prepare/get-context params))]
                    (check-read-permissions! perms)
                    (when (= :share-link (:type perms))
                      (check-fragment-scope cfg file-id fragment-id (:pages perms)))
@@ -442,7 +446,8 @@
               :code :params-validation
               :hint "page-id is required when object-id is provided"))
 
-  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)
+  (let [perms (or (:permissions (prepare/get-context params))
+                  (perms/get-file-read-permissions cfg profile-id file-id share-id))
         file  (bfc/get-file cfg file-id :read-only? true)
 
         resolved-page-id (or page-id (-> file :data :pages first))
@@ -485,6 +490,10 @@
    [:object-id {:optional true} [:or ::sm/uuid [::sm/set ::sm/uuid]]]
    [:features {:optional true} ::cfeat/features]])
 
+(defn- prepare-get-page
+  [cfg {:keys [page-id] :as params}]
+  (prepare/prepare-file-read cfg params page-id))
+
 (sv/defmethod ::get-page
   "Retrieves the page data from file and returns it. If no page-id is
   specified, the first page will be returned. If object-id is
@@ -497,11 +506,11 @@
   Mainly used for rendering purposes on the exporter. It does not
   accepts client features."
   {::doc/added "1.17"
-   ::sm/params schema:get-page}
-  [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
+   ::sm/params schema:get-page
+   ::rpc/prepare prepare-get-page}
+  [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg
               (fn [cfg]
-                (check-read-permissions! cfg profile-id file-id share-id)
                 (get-page cfg (assoc params :profile-id profile-id)))))
 
 ;; --- COMMAND QUERY: get-team-shared-files

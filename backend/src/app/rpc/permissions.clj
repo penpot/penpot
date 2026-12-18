@@ -119,6 +119,16 @@
    :is-admin false
    :can-edit false})
 
+;; Bound only while the authorizer applies its existing permission helpers.
+;; Their other callers continue to read current state through their cfg.
+(def ^:dynamic ^:private *authorization-snapshot* nil)
+
+(defn- snapshot-for
+  [profile-id resource]
+  (when (and (= profile-id (:profile-id *authorization-snapshot*))
+             (= resource (:resource *authorization-snapshot*)))
+    *authorization-snapshot*))
+
 (def ^:private sql:team-permissions
   "SELECT tpr.is_owner,
           tpr.is_admin,
@@ -131,9 +141,11 @@
 
 (defn get-team-permissions
   [conn profile-id team-id]
-  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
-    (when (seq rows)
-      (assoc (ctt/derive-role-flags rows) :can-read true))))
+  (if-let [snapshot (snapshot-for profile-id [:team team-id])]
+    (:membership snapshot)
+    (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
+      (when (seq rows)
+        (assoc (ctt/derive-role-flags rows) :can-read true)))))
 
 (def ^:private sql:project-permissions
   "select tpr.is_owner,
@@ -166,11 +178,13 @@
 
 (defn get-project-permissions
   [conn profile-id project-id]
-  (let [rows (db/exec! conn [sql:project-permissions
-                             project-id profile-id
-                             project-id profile-id])]
-    (when (seq rows)
-      (assoc (ctt/derive-role-flags rows) :can-read true))))
+  (if-let [snapshot (snapshot-for profile-id [:project project-id])]
+    (:membership snapshot)
+    (let [rows (db/exec! conn [sql:project-permissions
+                               project-id profile-id
+                               project-id profile-id])]
+      (when (seq rows)
+        (assoc (ctt/derive-role-flags rows) :can-read true)))))
 
 (defn get-team-id-for-resource
   "Returns the team that owns the resource of a `[type id]` reference,
@@ -255,20 +269,39 @@
   the team/project/file referenced by `params`, returns read-only viewer
   permissions; otherwise nil."
   [cfg profile-id & {:as params}]
-  (when-let [team-id (resolve-team-id cfg params)]
-    (when (nitrate/organization-owner-of-team? cfg profile-id team-id)
-      (assoc viewer-role-flags
-             :can-read true
-             :type :membership
-             :is-logged (some? profile-id)))))
+  (let [resource (cond
+                   (:team-id params)    [:team (:team-id params)]
+                   (:project-id params) [:project (:project-id params)]
+                   (:file-id params)    [:file (:file-id params)])
+        snapshot (snapshot-for profile-id resource)
+        team-id  (if snapshot
+                   (when (and (:live snapshot) (:team-live snapshot))
+                     (:team-id snapshot))
+                   (resolve-team-id cfg params))]
+    (when team-id
+      (when (nitrate/organization-owner-of-team? cfg profile-id team-id)
+        (assoc viewer-role-flags
+               :can-read true
+               :type :membership
+               :is-logged (some? profile-id))))))
+
+(defn- get-file-membership-permissions
+  [cfg profile-id file-id]
+  (if-let [snapshot (snapshot-for profile-id [:file file-id])]
+    (:membership snapshot)
+    (bfc/get-file-permissions cfg profile-id file-id)))
 
 (defn get-file-read-permissions
   ([cfg profile-id file-id]
-   (or (bfc/get-file-permissions cfg profile-id file-id)
+   (or (get-file-membership-permissions cfg profile-id file-id)
        (get-organization-owner-permissions cfg profile-id :file-id file-id)))
 
   ([cfg profile-id file-id share-id]
-   (or (bfc/get-file-permissions cfg profile-id file-id share-id)
+   (or (if-let [snapshot (snapshot-for profile-id [:file file-id])]
+         (or (:membership snapshot)
+             (when (= share-id (:share-id snapshot))
+               (:share-permissions snapshot)))
+         (bfc/get-file-permissions cfg profile-id file-id share-id))
        (get-organization-owner-permissions cfg profile-id :file-id file-id))))
 
 (defn get-team-read-permissions
@@ -294,6 +327,63 @@
                 (and (:is-logged perms) (= (:who-comment perms) "all"))))
       perms)))
 
+(defn- get-authorization-snapshot
+  "Reads ownership, membership, and share-link facts in one statement on
+  the supplied connection, including any uncommitted changes it can see."
+  [cfg profile-id [type id :as resource] share-id include-deleted?]
+  (let [[resource-sql permission-sql permission-args]
+        (case type
+          :team
+          [(str "SELECT t.id AS team_id, t.deleted_at IS NULL AS live,"
+                " t.deleted_at IS NULL AS team_live FROM team t WHERE t.id = ?"
+                (when-not include-deleted? " AND t.deleted_at IS NULL"))
+           sql:team-permissions [profile-id id]]
+
+          :project
+          [(str "SELECT p.team_id, p.deleted_at IS NULL AS live,"
+                " EXISTS (SELECT 1 FROM team t WHERE t.id = p.team_id AND t.deleted_at IS NULL) AS team_live"
+                " FROM project p WHERE p.id = ?"
+                (when-not include-deleted? " AND p.deleted_at IS NULL"))
+           sql:project-permissions [id profile-id id profile-id]]
+
+          :file
+          [(str "SELECT p.team_id, (f.deleted_at IS NULL AND p.deleted_at IS NULL) AS live,"
+                " EXISTS (SELECT 1 FROM team t WHERE t.id = p.team_id AND t.deleted_at IS NULL) AS team_live"
+                " FROM file f JOIN project p ON p.id = f.project_id WHERE f.id = ?"
+                (when-not include-deleted? " AND f.deleted_at IS NULL AND p.deleted_at IS NULL"))
+           bfc/sql:file-permissions [id profile-id id profile-id id profile-id]]
+
+          (ex/raise :type :internal
+                    :code :invalid-resource-type
+                    :hint (str "unknown resource type: " (pr-str type))))
+        file? (= :file type)
+        sql   (str "WITH resource AS (" resource-sql ")"
+                   " SELECT r.team_id, r.live, r.team_live, m.is_owner, m.is_admin, m.can_edit, m.present"
+                   (when file? ", s.id AS share_id, s.pages, s.who_comment, s.who_inspect")
+                   " FROM resource r LEFT JOIN (SELECT x.*, true AS present FROM ("
+                   permission-sql ") x) m ON true"
+                   (when file?
+                     (str " LEFT JOIN (" bfc/sql:file-share-link ") s ON true")))
+        args  (cond-> (into [sql id] permission-args)
+                file? (into [share-id id]))
+        rows  (db/exec! cfg args)
+        row   (first rows)
+        roles (filter :present rows)
+        membership (when (seq roles)
+                     (cond-> (assoc (ctt/derive-role-flags roles) :can-read true)
+                       file? (assoc :type :membership :is-logged (some? profile-id))))
+        share (when (:share-id row)
+                (bfc/make-share-link-permissions profile-id row))]
+    (when row
+      {:resource          resource
+       :profile-id        profile-id
+       :team-id           (:team-id row)
+       :live              (:live row)
+       :team-live         (:team-live row)
+       :membership        membership
+       :share-id          share-id
+       :share-permissions share})))
+
 (defn- get-resource-permissions
   [cfg profile-id [type id] access share-id]
   (case type
@@ -318,9 +408,9 @@
     :file
     (case access
       :read    (get-file-read-permissions cfg profile-id id share-id)
-      :edit    (bfc/get-file-permissions cfg profile-id id)
+      :edit    (get-file-membership-permissions cfg profile-id id)
       :comment (get-comment-permissions cfg profile-id id share-id)
-      :delete  (bfc/get-file-permissions cfg profile-id id)
+      :delete  (get-file-membership-permissions cfg profile-id id)
       (ex/raise :type :internal
                 :code :invalid-access-requirement
                 :hint (str "unsupported access requirement for a file: " (pr-str access))))))
@@ -361,9 +451,13 @@
     (ex/raise :type :internal
               :code :invalid-access-requirement
               :hint (str "unsupported access requirement: " (pr-str access))))
-  (let [team-id (get-team-id-for-resource cfg resource :include-deleted? include-deleted?)
-        perms   (when team-id
-                  (get-resource-permissions cfg profile-id resource access share-id))]
+  (let [snapshot (get-authorization-snapshot cfg profile-id resource
+                                             (when (#{:read :comment} access) share-id)
+                                             include-deleted?)
+        team-id  (:team-id snapshot)
+        perms    (when team-id
+                   (binding [*authorization-snapshot* snapshot]
+                     (get-resource-permissions cfg profile-id resource access share-id)))]
     (when-not (and team-id
                    (access-allowed? (first resource) access perms page-id))
       (ex/raise :type :not-found

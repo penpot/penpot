@@ -22,7 +22,6 @@
    [app.rpc.climit :as climit]
    [app.rpc.commands.files :as files]
    [app.rpc.doc :as-alias doc]
-   [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -261,62 +260,6 @@
                     (assoc :name (d/nilv name "unknown")))]
     (db/run! cfg create-file-media-object params)))
 
-
-;; --- Clone File Media object (Upload and create from url)
-
-(declare clone-file-media-object)
-
-(def ^:private schema:clone-file-media-object
-  [:map {:title "clone-file-media-object"}
-   [:file-id ::sm/uuid]
-   [:is-local ::sm/boolean]
-   [:id ::sm/uuid]])
-
-(defn- prepare-clone-file-media-object
-  "Preparation of clone-file-media-object: resolves the source media
-  object, checks edit access to the destination file and read access to
-  the source file, and returns both file references."
-  [cfg {:keys [::rpc/profile-id id file-id] :as params}]
-  (let [{dest-team-id :team-id}
-        (perms/authorize cfg profile-id {:resource [:file file-id]
-                                         :access   :edit})
-        mobj           (db/get-by-id cfg :file-media-object id)
-        source-file-id (:file-id mobj)
-        {source-team-id :team-id}
-        (perms/authorize cfg profile-id {:resource [:file source-file-id]
-                                         :access   :read})]
-    {:params   params
-     :context  nil
-     :sso-refs [{:type :file :id file-id :team-id dest-team-id}
-                {:type :file :id source-file-id :team-id source-team-id}]}))
-
-(sv/defmethod ::clone-file-media-object
-  {::doc/added "1.17"
-   ::sm/params schema:clone-file-media-object
-   ::rpc/prepare prepare-clone-file-media-object
-   ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
-  (files/check-edition-permissions! conn profile-id file-id)
-  (clone-file-media-object cfg params))
-
-(defn clone-file-media-object
-  [{:keys [::db/conn] :as cfg} {:keys [id file-id is-local] :as params}]
-  (let [mobj (db/get-by-id conn :file-media-object id)]
-    (when-not mobj
-      (ex/raise :type :not-found
-                :code :object-not-found
-                :hint "source media object not found"))
-    (files/check-read-permissions! conn (::rpc/profile-id params) (:file-id mobj))
-    (db/insert! conn :file-media-object
-                {:id (uuid/next)
-                 :file-id file-id
-                 :is-local is-local
-                 :name (:name mobj)
-                 :media-id (:media-id mobj)
-                 :thumbnail-id (:thumbnail-id mobj)
-                 :width  (:width mobj)
-                 :height (:height mobj)
-                 :mtype  (:mtype mobj)})))
 
 ;; --- Chunked Upload: Create an upload session
 

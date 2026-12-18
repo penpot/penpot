@@ -20,6 +20,7 @@
    [app.common.schema :as sm]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.db :as db]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.permissions :as perms]))
@@ -28,6 +29,22 @@
   "Returns the server-only prepared context attached to `params`, or nil."
   [params]
   (::rpc/context (meta params)))
+
+(defn prepare-file-read
+  "Authorize a file read and retain its effective permissions for the handler.
+  Callers that declare a page parameter pass it explicitly."
+  ([cfg params]
+   (prepare-file-read cfg params nil))
+  ([cfg {:keys [::rpc/profile-id file-id share-id] :as params} page-id]
+   (let [{:keys [team-id permissions]}
+         (perms/authorize cfg profile-id {:resource [:file file-id]
+                                          :access   :read
+                                          :share-id share-id
+                                          :page-id  page-id})]
+     {:params params
+      :context {:file-id file-id :permissions permissions}
+      :sso-refs [(cond-> {:type :file :id file-id :team-id team-id}
+                   (= :share-link (:type permissions)) (assoc :sso-exempt true))]})))
 
 (def ^:private sso-ref-types
   #{:team :project :file :organization})
@@ -71,7 +88,7 @@
 (defn- sso-active?
   [mdata]
   (and (contains? cf/flags :admin-console)
-       (::rpc/auth mdata true)
+       (or (::rpc/auth mdata true) (::nitrate/sso-optional-auth mdata))
        (::nitrate/sso mdata true)))
 
 (defn- get-direct-params
@@ -81,37 +98,47 @@
       (contains? sso-resource-types id-type)
       (conj [:id id-type]))))
 
-(defn- resource-readable?
-  [cfg profile-id [type id] team-id share-id]
-  (case type
-    :team
-    (some? (perms/get-team-read-permissions cfg profile-id id))
-
-    :project
-    (or (some? (perms/get-project-read-permissions cfg profile-id id))
-        (some? (perms/get-team-read-permissions cfg profile-id team-id)))
-
-    :file
-    (or (some? (if (some? share-id)
-                 (perms/get-file-read-permissions cfg profile-id id share-id)
-                 (perms/get-file-read-permissions cfg profile-id id)))
-        (some? (perms/get-team-read-permissions cfg profile-id team-id)))))
+(defn get-resource-read-snapshot
+  "Return a reachable resource's owning team and, when available, its
+  resource authorization. Team fallback checks ownership and membership in
+  one statement, including for deleted resources. An organization owner
+  check uses that same team outside any transaction lock."
+  [cfg profile-id [type id :as resource] share-id]
+  (let [auth (try
+               (perms/authorize cfg profile-id {:resource resource
+                                                :access :read
+                                                :share-id share-id
+                                                :include-deleted? true})
+               (catch clojure.lang.ExceptionInfo cause
+                 (if (= :not-found (:type (ex-data cause)))
+                   nil
+                   (throw cause))))]
+    (if auth
+      {:team-id (:team-id auth) :authorization auth}
+      (when (#{:project :file} type)
+        (let [source (case type
+                       :project "project p"
+                       :file "file f JOIN project p ON p.id = f.project_id")
+              id-col (case type :project "p.id" :file "f.id")
+              sql (str "SELECT p.team_id, (tpr.profile_id IS NOT NULL) AS member"
+                       " FROM " source
+                       " JOIN team t ON t.id = p.team_id AND t.deleted_at IS NULL"
+                       " LEFT JOIN team_profile_rel tpr ON tpr.team_id = t.id AND tpr.profile_id = ?"
+                       " WHERE " id-col " = ?")
+              {:keys [team-id member]} (db/exec-one! cfg [sql profile-id id])]
+          (when (and team-id
+                     (or member (nitrate/organization-owner-of-team? cfg profile-id team-id)))
+            {:team-id team-id}))))))
 
 (defn- get-direct-resource-refs
   [cfg profile-id refs share-id]
   (reduce
-   (fn [{:keys [reachable skipped] :as acc} [type id :as ref]]
-     (if-let [team-id (perms/get-team-id-for-resource cfg ref :include-deleted? true)]
-       (let [access (fn [access-cfg]
-                      (resource-readable? access-cfg profile-id ref team-id share-id))]
-         (if (access cfg)
-           (update acc :reachable conj {:type    type
-                                        :id      id
-                                        :team-id team-id})
-           (update acc :skipped conj {:ref ref
-                                      :team-id team-id
-                                      :access access})))
-       acc))
+   (fn [acc [type id :as ref]]
+     (let [access (fn [access-cfg]
+                    (get-resource-read-snapshot access-cfg profile-id ref share-id))]
+       (if-let [snapshot (access cfg)]
+         (update acc :reachable conj {:type type :id id :team-id (:team-id snapshot)})
+         (update acc :skipped conj {:ref ref :access access}))))
    {:reachable [] :skipped []}
    refs))
 
@@ -120,13 +147,16 @@
   (when-not (and (map? ref)
                  (contains? sso-ref-types (:type ref))
                  (uuid? (:id ref))
+                 (or (not (contains? ref :sso-exempt))
+                     (and (= :file (:type ref))
+                          (true? (:sso-exempt ref))))
                  (if (= :organization (:type ref))
                    (or (nil? (:team-id ref)) (uuid? (:team-id ref)))
                    (uuid? (:team-id ref))))
     (ex/raise :type :internal
               :code :invalid-prepare-ref
               :hint "prepare returned an invalid SSO reference"))
-  (select-keys ref [:type :id :team-id]))
+  (select-keys ref [:type :id :team-id :sso-exempt]))
 
 (defn- normalize-custom-result
   [result]
@@ -140,6 +170,16 @@
     (ex/raise :type :internal
               :code :invalid-prepare-result
               :hint "prepare returned invalid :params"))
+  (when-not (every? (fn [{:keys [ref access]}]
+                      (and (vector? ref)
+                           (= 2 (count ref))
+                           (contains? sso-resource-types (first ref))
+                           (uuid? (second ref))
+                           (fn? access)))
+                    (:sso-skipped result))
+    (ex/raise :type :internal
+              :code :invalid-prepare-result
+              :hint "prepare returned invalid skipped references"))
   (update result :sso-refs #(mapv normalize-custom-ref %)))
 
 (defn- get-organization-candidate
@@ -148,13 +188,13 @@
     (when-let [organization-id (uuid/coerce (:organization-id params))]
       (when-not (contains? custom-org-ids organization-id)
         (let [access (fn [access-cfg]
-                       (nitrate/organization-access? access-cfg profile-id organization-id))]
+                       (nitrate/strict-organization-access? access-cfg profile-id organization-id))]
           {:id organization-id
            :access access
            :accessible (access cfg)})))))
 
 (defn- merge-prepared-refs
-  [cfg mdata profile-id params custom-refs]
+  [cfg mdata profile-id params custom-refs custom-skipped]
   (let [declared        (if-let [schema (::sm/params mdata)]
                           (get-schema-keys schema)
                           #{})
@@ -176,20 +216,22 @@
         direct-refs     (remove (fn [{:keys [type id]}]
                                   (contains? custom-res-ids [type id]))
                                 (:reachable direct))
-        skipped         (remove (fn [{:keys [ref]}]
-                                  (contains? custom-res-ids ref))
-                                (:skipped direct))
-        custom-non-file (filterv #(not= :file (:type %)) custom-res)
-        custom-files    (filterv #(= :file (:type %)) custom-res)
-        resource-refs   (->> (concat direct-refs custom-non-file custom-files)
-                             (reduce (fn [acc ref]
-                                       (if (some #(and (= (:type %) (:type ref))
-                                                       (= (:id %) (:id ref)))
-                                                 acc)
-                                         acc
-                                         (conj acc ref)))
-                                     [])
-                             vec)
+        skipped         (concat (remove (fn [{:keys [ref]}]
+                                          (contains? custom-res-ids ref))
+                                        (:skipped direct))
+                                custom-skipped)
+        custom-non-file (filterv #(and (not (:sso-exempt %)) (not= :file (:type %))) custom-res)
+        custom-files    (filterv #(and (not (:sso-exempt %)) (= :file (:type %))) custom-res)
+        resource-refs   (:refs
+                         (reduce (fn [{:keys [seen] :as acc} ref]
+                                   (let [key [(:type ref) (:id ref)]]
+                                     (if (contains? seen key)
+                                       acc
+                                       (-> acc
+                                           (update :seen conj key)
+                                           (update :refs conj ref)))))
+                                 {:seen #{} :refs []}
+                                 (concat direct-refs custom-non-file custom-files)))
         first-team      (some :team-id resource-refs)
         default-org     (when (and org-candidate
                                    (:accessible org-candidate)
@@ -202,16 +244,18 @@
                                     (assoc ref :team-id (or (:team-id ref) first-team))))
                              vec)
         initial-teams   (into #{} (keep :team-id) resource-refs)
-        skipped         (remove (fn [{:keys [team-id]}]
-                                  (contains? initial-teams team-id))
-                                skipped)
         recheck         (fn [access-cfg]
                           (let [gained-res (->> skipped
-                                                (keep (fn [{:keys [ref team-id access]}]
-                                                        (when (access access-cfg)
-                                                          {:type    (first ref)
-                                                           :id      (second ref)
-                                                           :team-id team-id})))
+                                                (keep (fn [{:keys [ref access]}]
+                                                        (when-let [snapshot (access access-cfg)]
+                                                          (when-not (and (map? snapshot) (uuid? (:team-id snapshot)))
+                                                            (ex/raise :type :internal
+                                                                      :code :invalid-prepare-result
+                                                                      :hint "skipped reference returned invalid access snapshot"))
+                                                          (when-not (contains? initial-teams (:team-id snapshot))
+                                                            {:type    (first ref)
+                                                             :id      (second ref)
+                                                             :team-id (:team-id snapshot)}))))
                                                 vec)
                                 all-teams  (concat (map :team-id resource-refs)
                                                    (map :team-id gained-res))
@@ -267,7 +311,8 @@
                   refs-result (if (and active? (uuid? profile-id))
                                 (merge-prepared-refs budget-cfg mdata profile-id
                                                      (merge params (:params result))
-                                                     (:sso-refs result))
+                                                     (:sso-refs result)
+                                                     (:sso-skipped result))
                                 {:sso-refs (:sso-refs result)
                                  :recheck  (constantly [])})
                   params'    (wrap-prepared-params params result refs-result budget-cfg)]

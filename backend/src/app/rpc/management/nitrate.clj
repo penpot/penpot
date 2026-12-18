@@ -974,7 +974,8 @@ RETURNING id")
         add-reassign-to (partial add-reassign-to cfg profile-id organization-owner-id)
 
         teams-to-transfer    (mapv add-reassign-to valid-teams-to-transfer)
-        valid-teams-to-leave (into valid-teams-to-exit teams-to-transfer)]
+        valid-teams-to-leave (into valid-teams-to-exit teams-to-transfer)
+        membership           (cnit/assert-leave-organization-membership cfg profile-id organization-id default-team-id)]
 
     ;; `leave-team` only hands a team to one of its members: the
     ;; organization owner joins the teams it takes over and is not in.
@@ -990,7 +991,8 @@ RETURNING id")
                                         :skip-validation true
                                         :user-who-delete-member actor-profile-id
                                         :deleted-by-role (when actor-profile-id
-                                                           "organization-owner")))
+                                                           "organization-owner"))
+                             membership)
     (notifications/notify-user-organization-change cfg profile-id organization-id organization-name "dashboard.user-no-longer-belong-organization")
     nil))
 

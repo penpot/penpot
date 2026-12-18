@@ -16,11 +16,12 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.nitrate :as-alias nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as-alias cond]
    [app.rpc.doc :as-alias doc]
-   [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.util.services :as sv]
    [cuerdas.core :as str]))
 
@@ -184,7 +185,7 @@
       (assoc :can-read true)))
 
 (defn- get-view-only-bundle
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id file-id share-id ::perms] :as params}]
+  [{:keys [::db/conn] :as cfg} {:keys [profile-id file-id share-id ::perms ::team-id] :as params}]
   (let [;; The storage pointer is internal bookkeeping: this bundle is an RPC
         ;; response and must not expose it.
         file    (-> (bfc/get-file cfg file-id)
@@ -193,6 +194,9 @@
         project (db/get conn :project
                         {:id (:project-id file)}
                         {:columns [:id :name :team-id]})
+
+        _       (when-not (= team-id (:team-id project))
+                  (ex/raise :type :not-found :code :object-not-found))
 
         team    (-> (db/get conn :team {:id (:team-id project)})
                     (teams/decode-row))
@@ -295,16 +299,25 @@
    [:share-id {:optional true} ::sm/uuid]
    [:features {:optional true} ::cfeat/features]])
 
+(defn- prepare-view-only-bundle
+  [cfg params]
+  (let [result (prepare/prepare-file-read cfg params)]
+    (assoc-in result [:context :team-id] (get-in result [:sso-refs 0 :team-id]))))
+
 (sv/defmethod ::get-view-only-bundle
   {::rpc/auth false
+   ::nitrate/sso-optional-auth true
    ::doc/added "1.17"
-   ::sm/params schema:get-view-only-bundle}
-  [system {:keys [::rpc/profile-id file-id share-id] :as params}]
+   ::sm/params schema:get-view-only-bundle
+   ::rpc/prepare prepare-view-only-bundle}
+  [system {:keys [::rpc/profile-id] :as params}]
   (db/run! system
            (fn [system]
-             (let [perms  (perms/get-file-read-permissions system profile-id file-id share-id)
+             (let [{:keys [permissions team-id]} (prepare/get-context params)
+                   perms  permissions
                    params (-> params
                               (assoc ::perms perms)
+                              (assoc ::team-id team-id)
                               (assoc :profile-id profile-id))]
 
                ;; When we have neither profile nor share, we just return a not

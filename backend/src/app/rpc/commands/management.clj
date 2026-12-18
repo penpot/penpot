@@ -420,22 +420,30 @@
   and to the project of every moved file, and returns their references.
   The source set constraints stay in the handler after the SSO gate."
   [cfg {:keys [::rpc/profile-id ids project-id] :as params}]
-  (let [files             (db/run! cfg (fn [{:keys [::db/conn]}]
-                                         (db/exec! conn [sql:get-files
-                                                         (db/create-array conn "uuid" ids)])))
-        {:keys [team-id]} (perms/authorize cfg profile-id
-                                           {:resource [:project project-id]
-                                            :access   :edit})
-        source-projects   (distinct (map :project-id files))]
-    (doseq [source-project-id source-projects]
-      (perms/authorize cfg profile-id {:resource [:project source-project-id]
-                                       :access   :edit}))
-    {:params   params
-     :context  nil
-     :sso-refs (into [{:type :project :id project-id :team-id team-id}]
-                     (map (fn [{:keys [id team-id]}]
-                            {:type :file :id id :team-id team-id}))
-                     files)}))
+  (db/tx-run! cfg
+              (fn [{:keys [::db/conn] :as tx-cfg}]
+                ;; Bind file ownership and project permissions to one database
+                ;; snapshot without holding a transaction during the SSO gate.
+                (db/exec! conn ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"])
+                (let [files             (db/exec! conn [sql:get-files
+                                                        (db/create-array conn "uuid" ids)])
+                      {:keys [team-id]} (perms/authorize tx-cfg profile-id
+                                                         {:resource [:project project-id]
+                                                          :access   :edit})
+                      source-projects   (distinct (map :project-id files))
+                      source-teams      (into {}
+                                              (map (fn [source-project-id]
+                                                     [source-project-id
+                                                      (:team-id (perms/authorize tx-cfg profile-id
+                                                                                 {:resource [:project source-project-id]
+                                                                                  :access :edit}))]))
+                                              source-projects)]
+                  {:params   params
+                   :context  nil
+                   :sso-refs (into [{:type :project :id project-id :team-id team-id}]
+                                   (map (fn [{:keys [id project-id]}]
+                                          {:type :file :id id :team-id (get source-teams project-id)}))
+                                   files)}))))
 
 (sv/defmethod ::move-files
   "Move a set of files from one project to other."

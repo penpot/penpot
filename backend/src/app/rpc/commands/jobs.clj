@@ -25,11 +25,11 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
-   [app.rpc.commands.files :as files]
    [app.rpc.commands.media :as media]
    [app.rpc.commands.projects :as projects]
    [app.rpc.doc :as-alias doc]
    [app.rpc.permissions :as perms]
+   [app.rpc.prepare :as prepare]
    [app.rpc.quotes :as quotes]
    [app.tasks.export-binfile :as export-binfile]
    [app.tasks.import-binfile :as import-binfile]
@@ -126,18 +126,6 @@
                             (= 1 (count teams)))
                    (first teams)))))))
 
-(defn- check-export-files
-  "Raises the error of an export of `file-ids` that has no files or a file
-  the profile may not read (:not-found)."
-  [cfg profile-id file-ids]
-  (when (empty? file-ids)
-    (ex/raise :type :validation
-              :code :no-files-to-export
-              :hint "expected at least one file to export"))
-
-  (doseq [file-id file-ids]
-    (files/check-read-permissions! cfg profile-id file-id)))
-
 (defn- check-export-quota
   "Raises when `profile-id` has spent its export job quota."
   [cfg profile-id]
@@ -150,15 +138,21 @@
   export quota, which can notify and stays in the handler."
   [cfg {:keys [::rpc/profile-id params] :as envelope}]
   (let [file-ids (:file-ids params)]
-    (check-export-files cfg profile-id file-ids)
-    (let [team-ids (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)]
+    (when (empty? file-ids)
+      (ex/raise :type :validation
+                :code :no-files-to-export
+                :hint "expected at least one file to export"))
+    (let [refs (mapv (fn [file-id]
+                       (let [{:keys [team-id]}
+                             (perms/authorize cfg profile-id
+                                              {:resource [:file file-id]
+                                               :access :read
+                                               :include-deleted? true})]
+                         {:type :file :id file-id :team-id team-id}))
+                     file-ids)]
       {:params   envelope
        :context  {:file-ids file-ids}
-       :sso-refs (mapv (fn [file-id]
-                         {:type    :file
-                          :id      file-id
-                          :team-id (get team-ids file-id)})
-                       file-ids)})))
+       :sso-refs refs})))
 
 (sv/defmethod ::create-export-binfile-job
   "Create a durable job that exports a set of files as a `.penpot`
@@ -315,35 +309,27 @@
       (assoc :error (jobs/decode-job-error (:error job))))))
 
 (defn- get-job-params-refs
-  "Returns the prepared SSO references of the resources stored in the
-  params of `job` that `profile-id` can still reach. A resource that no
-  longer exists, or moved to a team the profile cannot reach, is skipped
-  with no SSO data for its team."
-  [cfg profile-id job]
+  "Resolve stored job resources and retain their access checks. Missing
+  resources are skipped; inaccessible resources may be rechecked after the
+  initial SSO policy lookups without exposing their teams."
+  [profile-id job]
   (case (keyword (:name job))
     :export-binfile
-    (let [file-ids (into [] (keep uuid/coerce) (-> job :params :file-ids))
-          team-ids (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)]
-      (->> file-ids
-           (keep (fn [file-id]
-                   (when-let [team-id (get team-ids file-id)]
-                     (when (or (files/has-read-permissions? cfg profile-id file-id)
-                               (some? (perms/get-team-read-permissions cfg profile-id team-id)))
-                       {:type    :file
-                        :id      file-id
-                        :team-id team-id}))))
-           vec))
+    (let [file-ids (into [] (keep uuid/coerce) (-> job :params :file-ids))]
+      (mapv (fn [file-id]
+              (let [ref [:file file-id]]
+                {:ref ref
+                 :access (fn [access-cfg]
+                           (prepare/get-resource-read-snapshot access-cfg profile-id ref nil))}))
+            (distinct file-ids)))
 
     :import-binfile
-    (let [project-id (uuid/coerce (-> job :params :project-id))
-          team-id    (when project-id
-                       (perms/get-team-id-for-resource cfg [:project project-id] :include-deleted? true))]
-      (if (and team-id
-               (or (projects/has-read-permissions? cfg profile-id project-id)
-                   (some? (perms/get-team-read-permissions cfg profile-id team-id))))
-        [{:type    :project
-          :id      project-id
-          :team-id team-id}]
+    (let [project-id (uuid/coerce (-> job :params :project-id))]
+      (if project-id
+        (let [ref [:project project-id]]
+          [{:ref ref
+            :access (fn [access-cfg]
+                      (prepare/get-resource-read-snapshot access-cfg profile-id ref nil))}])
         []))
 
     []))
@@ -353,10 +339,16 @@
   job, then resolves the stored resources it reaches. An ownership error
   carries no SSO references."
   [cfg {:keys [::rpc/profile-id id] :as params}]
-  (let [job (get-owned-job cfg profile-id id)]
+  (let [job        (get-owned-job cfg profile-id id)
+        candidates (get-job-params-refs profile-id job)
+        evaluated  (mapv #(assoc % :snapshot ((:access %) cfg)) candidates)
+        grouped    (group-by (comp boolean :snapshot) evaluated)]
     {:params   params
      :context  nil
-     :sso-refs (get-job-params-refs cfg profile-id job)}))
+     :sso-refs (mapv (fn [{:keys [ref snapshot]}]
+                       {:type (first ref) :id (second ref) :team-id (:team-id snapshot)})
+                     (get grouped true))
+     :sso-skipped (vec (get grouped false))}))
 
 (sv/defmethod ::get-job
   "Read a job the caller created: its state and, once it is over, what it

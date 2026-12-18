@@ -151,7 +151,7 @@
     (catch Throwable _
       false)))
 
-(defn- with-validate [handler uri schema & {:keys [throw-on-error? absent-error]}]
+(defn- with-validate [handler uri schema & {:keys [throw-on-error? absent-error expected-status]}]
   (fn []
     (let [response (handler)
           status (:status response)]
@@ -182,6 +182,11 @@
              (some? absent-error)
              (absent-response? response absent-error))
         ::absent
+
+        (and expected-status (not= status expected-status))
+        (ex/raise :type :nitrate-unavailable
+                  :status status
+                  :hint (str "unexpected nitrate response at " uri))
 
         (>= status 400)
         ;; For client error status codes (4xx), fail immediately without validation
@@ -225,13 +230,14 @@
               nil)))))))
 
 (defn- request-to-nitrate
-  [cfg method uri schema {:keys [::rpc/profile-id ::deadline request-params throw-on-error? absent-error] :as params}]
+  [cfg method uri schema {:keys [::rpc/profile-id ::deadline request-params throw-on-error? absent-error expected-status] :as params}]
   (let [shared-key     (-> cfg ::setup/shared-keys :admin-console)
         full-http-call (-> (request-builder cfg method uri shared-key profile-id request-params deadline)
                            (with-retries 3 deadline uri)
                            (with-validate uri schema
                              :throw-on-error? throw-on-error?
-                             :absent-error absent-error))]
+                             :absent-error absent-error
+                             :expected-status expected-status))]
     (full-http-call)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -371,7 +377,10 @@
                        (str organization-id "/")
                        "members/"
                        profile-id)
-                      schema:profile-organization params))
+                      schema:profile-organization
+                      (cond-> params
+                        (::strict params) (assoc :expected-status 200
+                                                 :absent-error "Organization not found"))))
 
 (defn- get-organization-membership-by-team-api
   [cfg {:keys [profile-id team-id] :as params}]
@@ -390,7 +399,10 @@
                        "api/organizations/"
                        (str organization-id "/")
                        "summary")
-                      schema:organization-summary params))
+                      schema:organization-summary
+                      (cond-> params
+                        (::strict params) (assoc :expected-status 200
+                                                 :absent-error "Organization not found"))))
 
 (defn- get-owned-organizations-api
   [cfg {:keys [profile-id] :as params}]
@@ -1063,7 +1075,8 @@
 
     (when-not (:is-member membership)
       (ex/raise :type :validation
-                :code :user-doesnt-belong-organization))))
+                :code :user-doesnt-belong-organization))
+    membership))
 
 (defn organization-access?
   "True when `profile-id` may act for `organization-id`: it is a member of
@@ -1079,3 +1092,57 @@
       (= (:owner-id (call cfg :get-organization-summary {:organization-id organization-id
                                                          ::rpc/profile-id profile-id}))
          profile-id))))
+
+(defn- fetch-strict-organization-response
+  [cfg method params]
+  (try
+    (call cfg method (assoc params ::strict true))
+    (catch Exception cause
+      (if (or (nil? (ex-data cause))
+              (= :nitrate-http-error (:type (ex-data cause))))
+        (ex/raise :type :nitrate-unavailable
+                  :hint "invalid organization access response from nitrate"
+                  :cause cause)
+        (throw cause)))))
+
+(defn- get-strict-organization-membership
+  [cfg profile-id organization-id]
+  (let [membership (fetch-strict-organization-response
+                    cfg :get-organization-membership
+                    {:profile-id profile-id :organization-id organization-id})]
+    (cond
+      (= ::absent membership) ::absent
+      (or (not= organization-id (:organization-id membership))
+          (not (boolean? (:is-member membership))))
+      (ex/raise :type :nitrate-unavailable
+                :hint "invalid organization membership response from nitrate")
+      :else membership)))
+
+(defn assert-strict-membership
+  "Checks membership for RPC preparation and fails closed on inconclusive replies."
+  [cfg profile-id organization-id]
+  (let [membership (get-strict-organization-membership cfg profile-id organization-id)]
+    (when (= ::absent membership)
+      (ex/raise :type :validation :code :organization-does-not-exist))
+    (when-not (:is-member membership)
+      (ex/raise :type :validation :code :user-doesnt-belong-organization))
+    membership))
+
+(defn strict-organization-access?
+  "Checks organization access for RPC preparation, rejecting inconclusive replies."
+  [cfg profile-id organization-id]
+  (let [membership (get-strict-organization-membership cfg profile-id organization-id)]
+    (cond
+      (= ::absent membership) false
+      (:is-member membership) true
+      :else
+      (let [summary (fetch-strict-organization-response
+                     cfg :get-organization-summary
+                     {:organization-id organization-id ::rpc/profile-id profile-id})]
+        (cond
+          (= ::absent summary) false
+          (or (not= organization-id (:id summary))
+              (not (uuid? (:owner-id summary))))
+          (ex/raise :type :nitrate-unavailable
+                    :hint "invalid organization summary response from nitrate")
+          :else (= profile-id (:owner-id summary)))))))

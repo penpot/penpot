@@ -21,6 +21,7 @@
    [app.http.client :as http.client]
    [app.http.errors :as http-errors]
    [app.http.session :as session]
+   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
    [app.nitrate.sso :as sso]
@@ -76,7 +77,11 @@
      (case method
        :get-organization-summary organization-summary
        :get-organization-membership {:is-member true
-                                     :organization-id (:id organization-summary)}
+                                     :organization-id (:id organization-summary)
+                                     :default-team-id (->> (:teams organization-summary)
+                                                           (filter :is-your-penpot)
+                                                           first
+                                                           :id)}
        :remove-profile-from-organization (when remove-profile-params
                                            (reset! remove-profile-params params))
        nil))))
@@ -1481,6 +1486,7 @@
   (let [{:keys [profile-id team-id project-id sso-team-id organization-id lookups nitrate-call]} (hidden-sso-team-fixture 973)
         file                                                                                     (th/create-file* 975 {:profile-id profile-id
                                                                                                                        :project-id project-id})]
+    (t/is (nil? (perms/get-team-permissions th/*system* profile-id sso-team-id)))
     (with-redefs [nitrate/call (fn [cfg method params]
                                  (when (and (= method :get-organization-sso-by-team)
                                             (= team-id (:team-id params)))
@@ -1491,7 +1497,7 @@
                                                           :role       :editor}))
                                  (nitrate-call cfg method params))
                   audit/submit (constantly nil)]
-      (let [out  (gated-command {::th/type        :get-font-variants
+      (let [out  (gated-command {::th/type        :get-team-users
                                  ::rpc/profile-id profile-id
                                  :team-id         sso-team-id
                                  :file-id         (:id file)})
@@ -1499,7 +1505,8 @@
         (t/is (= :nitrate-sso-required (:code data)))
         (t/is (= organization-id (:organization-id data)))
         (t/is (= sso-team-id (:team-id data)))
-        (t/is (= [team-id sso-team-id] @lookups))))))
+        (t/is (= [team-id sso-team-id] @lookups))
+        (t/is (some? (perms/get-team-permissions th/*system* profile-id sso-team-id)))))))
 
 (t/deftest sso-gate-get-projects-ignores-an-organization-id-it-does-not-declare
   (let [profile         (th/create-profile* 621 {:is-active true})
@@ -1772,9 +1779,8 @@
       (deliver release true)
       (deref in-flight 10000 ::timeout))))
 
-;; A file that moves to another team after the gate resolved its team
-;; completes against the team resolved when the request arrived; the next
-;; request resolves the team it moved to.
+;; A file that moves after access is accepted completes against the team
+;; resolved by that check; the next request resolves the new team.
 
 (t/deftest sso-gate-answers-for-the-team-resolved-before-a-file-moved-to-another-team
   (let [{:keys [profile-id file-id waiting-team-id] :as fixture} (moved-file-fixture 1005 1005)
@@ -1791,22 +1797,36 @@
         (t/is (= organization-id (:organization-id data)))
         (t/is (= sso-team-id (:team-id data)))))))
 
-(t/deftest sso-gate-answers-for-the-team-resolved-before-a-gained-file-moved-to-another-team
-  (let [{:keys [profile-id file-id waiting-team-id] :as fixture} (moved-file-fixture 1007 1009)
-        ;; The file is skipped when the profile cannot reach it yet, and
-        ;; checked again once every lookup has run.
+(t/deftest sso-gate-checks-the-team-of-a-file-that-becomes-accessible-after-moving
+  (let [{:keys [profile-id file-id waiting-team-id sso-team-id organization-id nitrate-call] :as fixture}
+        (moved-file-fixture 1007 1009)
+        ;; The file is initially unreachable. Rechecking after the move must
+        ;; authorize it and resolve its team together.
         gate (binding [cf/flags (conj cf/flags :admin-console)]
                (wrap-sso-pipeline (fn [_cfg _params] ::handler-called)
                                   {::sm/params [:map
                                                 [:team-id ::sm/uuid]
                                                 [:file-id ::sm/uuid]]}))
         params {:team-id waiting-team-id
-                :file-id file-id}]
-    (with-redefs [nitrate/call (:nitrate-call fixture)
+                :file-id file-id}
+        lookups (atom [])
+        tracked-call (fn [cfg method params]
+                       (when (= method :get-organization-sso-by-team)
+                         (swap! lookups conj (:team-id params)))
+                       (nitrate-call cfg method params))
+        fixture (assoc fixture :nitrate-call tracked-call)]
+    (sso/invalidate-organization-sso-cache-by-team waiting-team-id)
+    (sso/invalidate-organization-sso-cache-by-team sso-team-id)
+    (with-redefs [nitrate/call tracked-call
                   audit/submit (constantly nil)]
-      (t/is (= ::handler-called (move-file-during-the-waiting-lookup fixture gate params)))
-      (let [{:keys [organization-id sso-team-id]} fixture
-            data (ex-data (sso-gate-call gate profile-id params))]
+      (t/is (nil? (perms/get-file-read-permissions th/*system* profile-id file-id)))
+      (t/is (not= sso-team-id (perms/get-team-id-for-file th/*system* file-id)))
+      (let [data (ex-data (move-file-during-the-waiting-lookup fixture gate params))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))
+        (t/is (= [waiting-team-id sso-team-id] @lookups)))
+      (let [data (ex-data (sso-gate-call gate profile-id params))]
         (t/is (= :nitrate-sso-required (:code data)))
         (t/is (= organization-id (:organization-id data)))
         (t/is (= sso-team-id (:team-id data)))))))
@@ -2138,7 +2158,9 @@
                                                :who-inspect "all"}))
         organization-id (uuid/random)]
     {:outsider-id     (:id outsider)
+     :owner-id        (:id owner)
      :file-id         (:id file)
+     :page-id         page-id
      :share-id        (:id share)
      :organization-id organization-id
      :nitrate-call    (organization-sso-mock (:default-team-id owner) (active-sso organization-id) {})}))
@@ -2146,29 +2168,75 @@
 ;; A method that checks no page ignores a :page-id the request adds: the
 ;; page is not part of the access check of its handler.
 
-(t/deftest sso-gate-get-comment-threads-ignores-a-page-id-it-does-not-take
-  (let [{:keys [outsider-id file-id share-id organization-id nitrate-call]} (share-link-comment-fixture 1001)]
+(t/deftest share-link-viewer-ignores-an-undeclared-page-id
+  (let [{:keys [outsider-id file-id page-id share-id nitrate-call]} (share-link-comment-fixture 1021)
+        policies (atom 0)]
     (with-redefs [nitrate/call nitrate-call
+                  nitrate/get-sso-policy (fn [& _] (swap! policies inc) nil)]
+      (let [out (gated-command {::th/type :get-view-only-bundle
+                                ::rpc/profile-id outsider-id
+                                :file-id file-id :share-id share-id
+                                :page-id (uuid/random)})]
+        (t/is (th/success? out))
+        (t/is (= [page-id] (get-in out [:result :file :data :pages])))
+        (t/is (zero? @policies))))))
+
+(t/deftest share-link-font-variants-ignore-an-undeclared-page-id
+  (let [{:keys [outsider-id file-id share-id nitrate-call]} (share-link-comment-fixture 1023)
+        policies (atom 0)]
+    (with-redefs [nitrate/call nitrate-call
+                  nitrate/get-sso-policy (fn [& _] (swap! policies inc) nil)]
+      (let [out (gated-command {::th/type :get-font-variants
+                                ::rpc/profile-id outsider-id
+                                :file-id file-id :share-id share-id
+                                :page-id (uuid/random)})]
+        (t/is (th/success? out))
+        (t/is (empty? (:result out)))
+        (t/is (zero? @policies))))))
+
+(t/deftest share-link-get-page-enforces-its-declared-page-id
+  (let [{:keys [outsider-id file-id page-id share-id nitrate-call]} (share-link-comment-fixture 1025)
+        policies (atom 0)]
+    (with-redefs [nitrate/call nitrate-call
+                  nitrate/get-sso-policy (fn [& _] (swap! policies inc) nil)]
+      (let [params {::th/type :get-page ::rpc/profile-id outsider-id
+                    :file-id file-id :share-id share-id}
+            allowed (gated-command (assoc params :page-id page-id))
+            denied (gated-command (assoc params :page-id (uuid/random)))]
+        (t/is (th/success? allowed))
+        (t/is (= page-id (get-in allowed [:result :id])))
+        (t/is (= :not-found (:type (ex-data (:error denied)))))
+        (t/is (zero? @policies))))))
+
+(t/deftest sso-gate-get-comment-threads-ignores-a-page-id-it-does-not-take
+  (let [{:keys [outsider-id file-id page-id share-id nitrate-call]} (share-link-comment-fixture 1001)
+        policies (atom 0)]
+    (with-redefs [nitrate/call nitrate-call
+                  nitrate/get-sso-policy (fn [& _] (swap! policies inc) nil)
                   audit/submit (constantly nil)]
       (let [out (gated-command {::th/type :get-comment-threads
                                 ::rpc/profile-id outsider-id
                                 :file-id file-id
                                 :share-id share-id
                                 :page-id (uuid/random)})]
-        (t/is (= :nitrate-sso-required (-> out :error ex-data :code)))
-        (t/is (= organization-id (-> out :error ex-data :organization-id)))))))
+        (t/is (th/success? out))
+        (t/is (= [page-id] (mapv :page-id (:result out))))
+        (t/is (zero? @policies))))))
 
 (t/deftest sso-gate-get-profiles-for-file-comments-ignores-a-page-id-it-does-not-take
-  (let [{:keys [outsider-id file-id share-id organization-id nitrate-call]} (share-link-comment-fixture 1003)]
+  (let [{:keys [outsider-id owner-id file-id share-id nitrate-call]} (share-link-comment-fixture 1003)
+        policies (atom 0)]
     (with-redefs [nitrate/call nitrate-call
+                  nitrate/get-sso-policy (fn [& _] (swap! policies inc) nil)
                   audit/submit (constantly nil)]
       (let [out (gated-command {::th/type :get-profiles-for-file-comments
                                 ::rpc/profile-id outsider-id
                                 :file-id file-id
                                 :share-id share-id
                                 :page-id (uuid/random)})]
-        (t/is (= :nitrate-sso-required (-> out :error ex-data :code)))
-        (t/is (= organization-id (-> out :error ex-data :organization-id)))))))
+        (t/is (th/success? out))
+        (t/is (= #{owner-id outsider-id} (into #{} (map :id) (:result out))))
+        (t/is (zero? @policies))))))
 
 (t/deftest sso-gate-get-comments-leaves-an-unknown-thread-to-the-handler
   (t/is (reaches-the-handler? (organization-sso-fixture) :get-comments {:thread-id (uuid/random)})))
@@ -2278,19 +2346,6 @@
     (th/db-update! :team-font-variant {:deleted-at (ct/now)} {:id (:id variant)})
     (t/is (refused-with-the-handler-error? fixture :download-font-family {:font-id font-id}
                                            :object-not-found))))
-
-(t/deftest sso-gate-clone-file-media-object-checks-the-file-of-the-source
-  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
-        other                         (other-team-fixture fixture)
-        storage                       (::sto/storage th/*system*)
-        sobject                       (sto/put-object! storage {::sto/content (sto/content "image data")
-                                                                :bucket "file-media-object"
-                                                                :content-type "text/plain"})
-        mobj                          (th/create-file-media-object* {:file-id file-id
-                                                                     :media-id (:id sobject)})]
-    (t/is (sso-required-for-the-fixture-team? fixture :clone-file-media-object {:id (:id mobj)
-                                                                                :file-id (:file-id other)
-                                                                                :is-local true}))))
 
 (t/deftest sso-gate-create-export-binfile-job-checks-its-files
   (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
@@ -2469,16 +2524,6 @@
                          :who-comment "team"
                          :who-inspect "all"})))
 
-(defn- create-media-object*
-  "Creates a media object on `file-id` and returns it."
-  [file-id]
-  (let [storage (::sto/storage th/*system*)
-        sobject (sto/put-object! storage {::sto/content (sto/content "image data")
-                                          :bucket "file-media-object"
-                                          :content-type "text/plain"})]
-    (th/create-file-media-object* {:file-id file-id
-                                   :media-id (:id sobject)})))
-
 (t/deftest delete-share-link-leaves-a-viewer-to-the-handler
   (let [{:keys [profile-id owner-id sso-team-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 711)
         slink                                                                     (create-share-link* owner-id file-id)]
@@ -2514,51 +2559,6 @@
                                 ::rpc/profile-id profile-id
                                 :id (:id slink)})]
         (t/is (sso-required-for-the-hidden-team? fixture out))))))
-
-(t/deftest clone-file-media-object-leaves-a-viewer-of-the-destination-to-the-handler
-  (let [{:keys [profile-id project-id sso-team-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 717)
-        source                                                                      (th/create-file* 718 {:profile-id profile-id
-                                                                                                          :project-id project-id})
-        mobj                                                                        (create-media-object* (:id source))]
-    (th/create-team-role* {:team-id sso-team-id
-                           :profile-id profile-id
-                           :role :viewer})
-    (with-redefs [nitrate/call nitrate-call]
-      (let [out (gated-command {::th/type :clone-file-media-object
-                                ::rpc/profile-id profile-id
-                                :id (:id mobj)
-                                :file-id file-id
-                                :is-local true})]
-        (t/is (refused-by-the-handler? fixture out :object-not-found))))))
-
-(t/deftest clone-file-media-object-checks-the-organization-of-the-destination
-  (let [{:keys [profile-id project-id sso-team-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 719)
-        source                                                                      (th/create-file* 720 {:profile-id profile-id
-                                                                                                          :project-id project-id})
-        mobj                                                                        (create-media-object* (:id source))]
-    (th/create-team-role* {:team-id sso-team-id
-                           :profile-id profile-id
-                           :role :editor})
-    (with-redefs [nitrate/call nitrate-call]
-      (let [out (gated-command {::th/type :clone-file-media-object
-                                ::rpc/profile-id profile-id
-                                :id (:id mobj)
-                                :file-id file-id
-                                :is-local true})]
-        (t/is (sso-required-for-the-hidden-team? fixture out))))))
-
-(t/deftest clone-file-media-object-leaves-a-source-the-profile-cannot-read-to-the-handler
-  (let [{:keys [profile-id project-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 721)
-        destination                                                     (th/create-file* 722 {:profile-id profile-id
-                                                                                              :project-id project-id})
-        mobj                                                            (create-media-object* file-id)]
-    (with-redefs [nitrate/call nitrate-call]
-      (let [out (gated-command {::th/type :clone-file-media-object
-                                ::rpc/profile-id profile-id
-                                :id (:id mobj)
-                                :file-id (:id destination)
-                                :is-local true})]
-        (t/is (refused-by-the-handler? fixture out :object-not-found))))))
 
 (t/deftest delete-file-object-thumbnails-leaves-a-viewer-to-the-handler
   (let [{:keys [profile-id sso-team-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 723)]
@@ -2929,6 +2929,39 @@
         (t/is (= "completed" (-> out :result :status)))
         (t/is (not-any? #{sso-team-id} @lookups))))))
 
+(defn- job-gains-file-during-policy-check
+  [method n]
+  (let [{:keys [profile-id project-id team-id sso-team-id file-id organization-id nitrate-call lookups]}
+        (hidden-sso-team-fixture n)
+        file   (th/create-file* (inc n) {:profile-id profile-id :project-id project-id})
+        job-id (completed-export-job* profile-id (:id file))
+        gate   (method-sso-gate method)]
+    ;; Stored params are server-owned, and JSON UUIDs are decoded as strings.
+    (th/db-exec! ["UPDATE job SET params = jsonb_set(params, '{file-ids}', ?::jsonb) WHERE id = ?"
+                  (json/encode [(str (:id file)) (str file-id) (str file-id)])
+                  job-id])
+    (t/is (= [(str (:id file)) (str file-id) (str file-id)]
+             (-> (jobs/get-job th/*system* job-id) :params :file-ids)))
+    (with-redefs [nitrate/call (fn [cfg operation params]
+                                 (when (and (= :get-organization-sso-by-team operation)
+                                            (= team-id (:team-id params)))
+                                   (th/create-team-role* {:team-id sso-team-id
+                                                          :profile-id profile-id
+                                                          :role :viewer}))
+                                 (nitrate-call cfg operation params))
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call gate profile-id {:id job-id}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= sso-team-id (:team-id data)))
+        (t/is (= [team-id sso-team-id] @lookups))))))
+
+(t/deftest get-job-rechecks-file-access-gained-during-policy-check
+  (job-gains-file-during-policy-check :get-job 16001))
+
+(t/deftest cancel-job-rechecks-file-access-gained-during-policy-check
+  (job-gains-file-during-policy-check :cancel-job 16003))
+
 (t/deftest cancel-job-checks-the-organization-of-the-files-of-an-export
   (let [{:keys [owner-id file-id nitrate-call] :as fixture} (hidden-sso-team-fixture 991)
         job-id                                              (completed-export-job* owner-id file-id)]
@@ -3031,7 +3064,8 @@
                   :name        "Test Org"
                   :default-team-id your-penpot-id
                   :teams-to-delete []
-                  :teams-to-leave  []}
+                  :teams-to-leave  []
+                  :keep-default-team-requested? true}
             out  (th/command! data)]
 
         (t/is (th/success? out))
@@ -3564,12 +3598,66 @@
                   :name        "Test Org"
                   :default-team-id your-penpot-id
                   :teams-to-delete []
-                  :teams-to-leave  []}
+                  :teams-to-leave  []
+                  :skip-validation true
+                  :keep-default-team-requested? true}
             out  (th/command! data)]
 
         (t/is (not (th/success? out)))
         (t/is (= :validation (th/ex-type (:error out))))
         (t/is (= :organization-owner-cannot-leave (th/ex-code (:error out))))))))
+
+(t/deftest leave-organization-cannot-delete-an-unrelated-read-only-owner-team
+  (let [owner       (th/create-profile* 1 {:is-active true})
+        profile     (th/create-profile* 2 {:is-active true})
+        personal    (th/create-team* 98 {:profile-id (:id profile)})
+        other       (th/create-team* 99 {:profile-id (:id profile)})
+        org-id      (uuid/random)
+        summary     (make-organization-summary :organization-id org-id
+                                               :organization-name "Test Org"
+                                               :owner-id (:id owner)
+                                               :your-penpot-teams [(:id personal)]
+                                               :organization-teams [(:id other)])]
+    (th/db-update! :team-profile-rel
+                   {:is-owner true :is-admin false :can-edit false}
+                   {:team-id (:id other) :profile-id (:id profile)})
+    (with-redefs [nitrate/call (nitrate-call-mock summary)]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id profile)
+                              :id org-id
+                              :name "Test Org"
+                              :default-team-id (:id personal)
+                              :teams-to-delete [(:id other)]
+                              :teams-to-leave []})]
+        (t/is (not (th/success? out)))
+        (t/is (nil? (:deleted-at (th/db-get :team {:id (:id other)}
+                                            {::db/remove-deleted false}))))))))
+
+(t/deftest leave-organization-does-not-trust-a-forged-personal-team
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        profile  (th/create-profile* 2 {:is-active true})
+        personal (th/create-team* 98 {:profile-id (:id profile)})
+        other    (th/create-team* 99 {:profile-id (:id profile)})
+        org-id   (uuid/random)
+        summary  (make-organization-summary :organization-id org-id
+                                            :organization-name "Test Org"
+                                            :owner-id (:id owner)
+                                            :your-penpot-teams [(:id personal)]
+                                            :organization-teams [(:id other)])]
+    (th/db-update! :team-profile-rel
+                   {:is-owner true :is-admin false :can-edit false}
+                   {:team-id (:id other) :profile-id (:id profile)})
+    (with-redefs [nitrate/call (nitrate-call-mock summary)]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id profile)
+                              :id org-id
+                              :name "Test Org"
+                              :default-team-id (:id other)
+                              :teams-to-delete [(:id personal)]
+                              :teams-to-leave []})]
+        (t/is (not (th/success? out)))
+        (t/is (nil? (:deleted-at (th/db-get :team {:id (:id other)}
+                                            {::db/remove-deleted false}))))))))
 
 (t/deftest leave-organization-error-invalid-default-team-id
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
@@ -4972,6 +5060,138 @@
     (fn [cfg]
       (call-or-cause #(nitrate/get-sso-policy cfg nil team-id (uuid/random))))))
 
+(defn- get-strict-organization-access
+  [organization-id profile-id handler]
+  (with-nitrate-http
+    handler
+    (atom 0)
+    (fn [cfg]
+      (call-or-cause #(nitrate/strict-organization-access? cfg profile-id organization-id)))))
+
+(t/deftest strict-organization-access-accepts-a-valid-member
+  (let [org-id (uuid/random)]
+    (t/is (true? (get-strict-organization-access
+                  org-id (uuid/random)
+                  (constantly (json-response 200 {:organization-id (str org-id)
+                                                  :is-member true})))))))
+
+(t/deftest strict-organization-access-checks-owner-after-valid-nonmembership
+  (let [org-id  (uuid/random)
+        profile (uuid/random)]
+    (t/is (true? (get-strict-organization-access
+                  org-id profile
+                  (fn [request]
+                    (if (str/ends-with? (str (:uri request)) "/summary")
+                      (json-response 200 {:id (str org-id) :name "Organization"
+                                          :owner-id (str profile) :teams []})
+                      (json-response 200 {:organization-id (str org-id) :is-member false}))))))))
+
+(t/deftest strict-organization-access-rejects-a-valid-nonmember-and-nonowner
+  (let [org-id (uuid/random)]
+    (t/is (false? (get-strict-organization-access
+                   org-id (uuid/random)
+                   (fn [request]
+                     (if (str/ends-with? (str (:uri request)) "/summary")
+                       (json-response 200 {:id (str org-id) :name "Organization"
+                                           :owner-id (str (uuid/random)) :teams []})
+                       (json-response 200 {:organization-id (str org-id) :is-member false}))))))))
+
+(t/deftest strict-organization-access-accepts-confirmed-absence
+  (t/is (false? (get-strict-organization-access
+                 (uuid/random) (uuid/random)
+                 (constantly (json-response 404 {:error "Organization not found"}))))))
+
+(defn- strict-access-error-type
+  [response]
+  (let [result (get-strict-organization-access (uuid/random) (uuid/random) (constantly response))]
+    (:type (ex-data result))))
+
+(t/deftest strict-organization-access-rejects-proxy-404
+  (t/is (= :nitrate-unavailable (strict-access-error-type {:status 404 :body "<html>Not Found</html>"}))))
+
+(t/deftest strict-organization-access-rejects-no-content
+  (t/is (= :nitrate-unavailable (strict-access-error-type {:status 204 :body ""}))))
+
+(t/deftest strict-organization-access-rejects-unexpected-success-status
+  (t/is (= :nitrate-unavailable (strict-access-error-type (json-response 201 {})))))
+
+(t/deftest strict-organization-access-rejects-malformed-json
+  (t/is (= :nitrate-unavailable (strict-access-error-type {:status 200 :body "{"}))))
+
+(t/deftest strict-organization-access-rejects-missing-membership
+  (t/is (= :nitrate-unavailable (strict-access-error-type (json-response 200 {})))))
+
+(t/deftest strict-organization-access-rejects-nonboolean-membership
+  (let [org-id (uuid/random)
+        result (get-strict-organization-access
+                org-id (uuid/random)
+                (constantly (json-response 200 {:organization-id (str org-id)
+                                                :is-member nil})))]
+    (t/is (= :nitrate-unavailable (:type (ex-data result))))))
+
+(t/deftest strict-organization-access-rejects-wrong-organization
+  (t/is (= :nitrate-unavailable
+           (strict-access-error-type (json-response 200 {:organization-id (str (uuid/random))
+                                                         :is-member true})))))
+
+(t/deftest strict-organization-access-rejects-client-error
+  (t/is (= :nitrate-unavailable (strict-access-error-type (json-response 403 {:error "Forbidden"})))))
+
+(t/deftest strict-organization-access-rejects-server-error
+  (t/is (= :nitrate-unavailable (strict-access-error-type (json-response 503 {:error "Unavailable"})))))
+
+(t/deftest strict-organization-access-rejects-mismatched-owner-summary
+  (let [org-id (uuid/random)
+        result (get-strict-organization-access
+                org-id (uuid/random)
+                (fn [request]
+                  (if (str/ends-with? (str (:uri request)) "/summary")
+                    (json-response 200 {:id (str (uuid/random)) :name "Organization"
+                                        :owner-id (str (uuid/random)) :teams []})
+                    (json-response 200 {:organization-id (str org-id) :is-member false}))))]
+    (t/is (= :nitrate-unavailable (:type (ex-data result))))))
+
+(t/deftest strict-organization-access-accepts-absence-after-nonmembership
+  (let [org-id (uuid/random)]
+    (t/is (false? (get-strict-organization-access
+                   org-id (uuid/random)
+                   (fn [request]
+                     (if (str/ends-with? (str (:uri request)) "/summary")
+                       (json-response 404 {:error "Organization not found"})
+                       (json-response 200 {:organization-id (str org-id)
+                                           :is-member false}))))))))
+
+(t/deftest strict-organization-access-rejects-invalid-owner-summary
+  (let [org-id (uuid/random)
+        result (get-strict-organization-access
+                org-id (uuid/random)
+                (fn [request]
+                  (if (str/ends-with? (str (:uri request)) "/summary")
+                    {:status 204 :body ""}
+                    (json-response 200 {:organization-id (str org-id)
+                                        :is-member false}))))]
+    (t/is (= :nitrate-unavailable (:type (ex-data result))))))
+
+(t/deftest organization-preparation-fails-closed-and-recovers-after-an-invalid-response
+  (let [profile (th/create-profile* 813 {:is-active true})
+        org-id  (uuid/random)
+        valid?  (atom false)
+        gate    (sso-gate-of {::sm/params [:map [:organization-id ::sm/uuid]]})
+        params  (request-params (:id profile) {:organization-id org-id})]
+    (with-nitrate-http
+      (fn [request]
+        (if (sso-request? request)
+          (json-response 200 {:organization-id (str org-id) :active false})
+          (if @valid?
+            (json-response 200 {:organization-id (str org-id) :is-member true})
+            {:status 204 :body ""})))
+      (atom 0)
+      (fn [cfg]
+        (t/is (= :nitrate-unavailable
+                 (:type (ex-data (call-or-cause #(gate cfg params))))))
+        (reset! valid? true)
+        (t/is (= ::handler-called (gate cfg params)))))))
+
 (t/deftest sso-policy-of-an-inactive-config-is-inactive
   (let [policy (get-policy-from (uuid/random)
                                 (json-response 200 {:organization-id (str (uuid/random))
@@ -5299,24 +5519,6 @@
          (change)
          (th/command! (-> params (with-meta nil) (assoc ::th/type type))))
        mdata))))
-
-(t/deftest clone-file-media-object-refuses-a-source-that-comes-in-reach-after-the-gate
-  (let [{:keys [profile-id project-id sso-team-id file-id lookups nitrate-call]} (hidden-sso-team-fixture 961)
-        destination                                                            (th/create-file* 963 {:profile-id profile-id
-                                                                                                     :project-id project-id})
-        mobj                                                                   (create-media-object* file-id)
-        ;; The profile joins the team of the source once the gate is done.
-        gate                                                                   (gate-before :clone-file-media-object
-                                                                                            #(th/create-team-role* {:team-id    sso-team-id
-                                                                                                                    :profile-id profile-id
-                                                                                                                    :role       :viewer}))]
-    (with-redefs [nitrate/call nitrate-call]
-      (let [cause (sso-gate-call gate profile-id {:id       (:id mobj)
-                                                  :file-id  (:id destination)
-                                                  :is-local true})]
-        (t/is (= :object-not-found (:code (ex-data cause))))
-        (t/is (not-any? #{sso-team-id} @lookups))
-        (t/is (empty? (th/db-query :file-media-object {:file-id (:id destination)})))))))
 
 (t/deftest move-project-refuses-a-destination-that-comes-in-reach-after-the-gate
   (let [{:keys [profile-id team-id sso-team-id lookups nitrate-call]} (hidden-sso-team-fixture 965)

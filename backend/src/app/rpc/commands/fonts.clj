@@ -26,7 +26,6 @@
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.media :refer [assemble-chunks]]
-   [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
@@ -62,34 +61,88 @@
     [:share-id {:optional true} ::sm/uuid]]
    [::sm/contains-any #{:team-id :file-id :project-id}]])
 
+(defn- get-font-read-authorization
+  [cfg profile-id resource]
+  (try
+    (perms/authorize cfg profile-id {:resource resource :access :read :include-deleted? true})
+    (catch clojure.lang.ExceptionInfo cause
+      (if (= :not-found (:type (ex-data cause)))
+        nil
+        (throw cause)))))
+
+(defn- prepare-font-resource
+  [cfg profile-id type id params]
+  (let [resource [type id]
+        accepted (atom nil)
+        access   (fn [cfg]
+                   (let [snapshot (prepare/get-resource-read-snapshot cfg profile-id resource nil)]
+                     (when snapshot
+                       (reset! accepted snapshot))
+                     snapshot))
+        snapshot (access cfg)
+        team-id  (:team-id snapshot)
+        auth     (:authorization snapshot)]
+    {:params (assoc params :team-id nil :project-id nil :file-id nil)
+     :context {:resource resource :team-id team-id :authorization auth :accepted accepted}
+     :sso-refs (if snapshot [{:type type :id id :team-id team-id}] [])
+     :sso-skipped (if (nil? snapshot)
+                    [{:ref resource :access access}]
+                    [])}))
+
+(defn- prepare-font-variants
+  [cfg {:keys [::rpc/profile-id team-id project-id file-id] :as params}]
+  (cond
+    (uuid? team-id)
+    (prepare-font-resource cfg profile-id :team team-id params)
+
+    (uuid? project-id)
+    (prepare-font-resource cfg profile-id :project project-id params)
+
+    (uuid? file-id)
+    (let [result (prepare/prepare-file-read cfg (assoc params :team-id nil :project-id nil))]
+      (assoc-in result [:context :team-id] (get-in result [:sso-refs 0 :team-id])))))
+
 (sv/defmethod ::get-font-variants
   {::doc/added "1.18"
-   ::sm/params schema:get-font-variants}
-  [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id file-id project-id share-id] :as params}]
-  (dm/with-open [conn (db/open pool)]
-    (cond
-      (uuid? team-id)
-      (do
-        (teams/check-read-permissions! cfg profile-id team-id)
-        (db/query conn :team-font-variant
-                  {:team-id team-id
-                   :deleted-at nil}))
+   ::sm/params schema:get-font-variants
+   ::rpc/prepare prepare-font-variants}
+  [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
+  (let [{:keys [resource authorization accepted] prepared-team-id :team-id} (prepare/get-context params)
+        snapshot (when accepted @accepted)
+        authorization (or (:authorization snapshot) authorization)
+        prepared-team-id (or (:team-id snapshot) prepared-team-id)
+        [type id] resource]
+    (dm/with-open [conn (db/open pool)]
+      (cond
+        (= type :team)
+        (let [_ (when-not authorization
+                  (teams/check-read-permissions! cfg profile-id id))]
+          (db/query conn :team-font-variant
+                    {:team-id id
+                     :deleted-at nil}))
 
-      (uuid? project-id)
-      (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})]
-        (projects/check-read-permissions! cfg profile-id project-id)
-        (db/query conn :team-font-variant
-                  {:team-id (:team-id project)
-                   :deleted-at nil}))
+        (= type :project)
+        (let [project (db/get-by-id conn :project id {:columns [:id :team-id]})
+              auth    (or authorization (get-font-read-authorization cfg profile-id resource))
+              team-id (:team-id auth)]
+          (when-not (and auth
+                         (= team-id (:team-id project))
+                         (or (nil? prepared-team-id) (= prepared-team-id team-id)))
+            (ex/raise :type :not-found :code :object-not-found))
+          (db/query conn :team-font-variant
+                    {:team-id team-id
+                     :deleted-at nil}))
 
-      (uuid? file-id)
-      (let [file    (db/get-by-id conn :file file-id {:columns [:id :project-id]})
-            project (db/get-by-id conn :project (:project-id file) {:columns [:id :team-id]})
-            perms   (perms/get-file-read-permissions cfg profile-id file-id share-id)]
-        (files/check-read-permissions! perms)
-        (db/query conn :team-font-variant
-                  {:team-id (:team-id project)
-                   :deleted-at nil})))))
+        (uuid? file-id)
+        (let [file    (db/get-by-id conn :file file-id {:columns [:id :project-id]})
+              project (db/get-by-id conn :project (:project-id file) {:columns [:id :team-id]})
+              perms   (:permissions (prepare/get-context params))]
+          (files/check-read-permissions! perms)
+          (when-not (= prepared-team-id (:team-id project))
+            (ex/raise :type :not-found :code :object-not-found))
+          (db/query conn :team-font-variant
+                    {:team-id prepared-team-id
+                     :deleted-at nil}))))))
 
 
 (declare create-font-variant)

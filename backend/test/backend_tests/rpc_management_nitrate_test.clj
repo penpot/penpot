@@ -22,6 +22,7 @@
    [app.nitrate :as nitrate]
    [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
+   [app.rpc.commands.nitrate :as cnit]
    [app.rpc.commands.profile :as profile]
    [app.rpc.prepare :as prepare]
    [app.storage :as sto]
@@ -1700,7 +1701,11 @@
      (case method
        :get-organization-summary organization-summary
        :get-organization-membership {:organization-id (:id organization-summary)
-                                     :is-member true}
+                                     :is-member true
+                                     :default-team-id (->> (:teams organization-summary)
+                                                           (filter :is-your-penpot)
+                                                           first
+                                                           :id)}
        :remove-profile-from-organization (when remove-profile-params
                                            (reset! remove-profile-params params))
        :get-team-organization-viewers []
@@ -1815,6 +1820,125 @@
         ;; --- Verify: empty default team is soft-deleted ---
         (let [team (th/db-get :team {:id (:id organization-team)} {::db/remove-deleted false})]
           (t/is (some? (:deleted-at team))))))))
+
+(t/deftest remove-from-organization-deletes-an-empty-viewer-personal-team
+  (let [[owner user team]
+        (binding [cf/flags (disj cf/flags :admin-console)]
+          (let [owner (th/create-profile* 1 {:is-active true})
+                user  (th/create-profile* 2 {:is-active true})
+                team  (th/create-team* 2 {:profile-id (:id user)})]
+            [owner user team]))
+        org-id   (uuid/random)
+        summary  (make-organization-summary :organization-id org-id
+                                            :organization-name "Acme Org"
+                                            :owner-id (:id owner)
+                                            :your-penpot-teams [(:id team)])]
+    (th/db-update! :team-profile-rel
+                   {:is-owner true :is-admin false :can-edit false}
+                   {:team-id (:id team) :profile-id (:id user)})
+    (with-redefs [nitrate/call (nitrate-call-mock summary)
+                  mbus/pub! (constantly nil)]
+      (let [out (th/management-command! {::th/type :remove-from-organization
+                                         ::rpc/profile-id uuid/zero
+                                         :profile-id (:id user)
+                                         :organization-id org-id
+                                         :organization-name "Acme Org"
+                                         :default-team-id (:id team)})]
+        (t/is (th/success? out))
+        (t/is (some? (:deleted-at (th/db-get :team {:id (:id team)}
+                                             {::db/remove-deleted false}))))))))
+
+(defn- forged-default-team-fixture
+  []
+  (binding [cf/flags (disj cf/flags :admin-console)]
+    (let [owner    (th/create-profile* 1 {:is-active true})
+          user     (th/create-profile* 2 {:is-active true})
+          personal (th/create-team* 98 {:profile-id (:id user)})
+          other    (th/create-team* 99 {:profile-id (:id user)})
+          project  (th/create-project* 99 {:profile-id (:id user) :team-id (:id other)})
+          _        (th/create-file* 99 {:profile-id (:id user) :project-id (:id project)})
+          org-id   (uuid/random)
+          summary  (make-organization-summary :organization-id org-id
+                                              :organization-name "Acme Org"
+                                              :owner-id (:id owner)
+                                              :your-penpot-teams [(:id personal)]
+                                              :organization-teams [(:id other)])]
+      {:owner owner :user user :personal personal :other other
+       :org-id org-id :summary summary})))
+
+(defn- assert-forged-default-team-rejected
+  [{:keys [personal other]} out before calls]
+  (t/is (= :not-valid-teams (th/ex-code (:error out))))
+  (t/is (= before (select-keys (th/db-get :team {:id (:id other)})
+                               [:name :is-default :deleted-at])))
+  (t/is (nil? (:deleted-at (th/db-get :team {:id (:id personal)}
+                                      {::db/remove-deleted false}))))
+  (t/is (not-any? #{:remove-team-from-organization :remove-profile-from-organization} @calls)))
+
+(t/deftest leave-organization-rejects-a-forged-default-team-with-files
+  (let [{:keys [user personal other org-id summary] :as fixture} (forged-default-team-fixture)
+        before (select-keys (th/db-get :team {:id (:id other)}) [:name :is-default :deleted-at])
+        calls  (atom [])
+        mock   (nitrate-call-mock summary)]
+    (with-redefs [nitrate/call (fn [cfg method params]
+                                 (swap! calls conj method)
+                                 (mock cfg method params))]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id user)
+                              :id org-id
+                              :name "Acme Org"
+                              :default-team-id (:id other)
+                              :teams-to-delete [(:id personal)]
+                              :teams-to-leave []})]
+        (assert-forged-default-team-rejected fixture out before calls)))))
+
+(t/deftest remove-from-organization-rejects-a-wrong-default-team-with-files
+  (let [{:keys [user other org-id summary] :as fixture} (forged-default-team-fixture)
+        before (select-keys (th/db-get :team {:id (:id other)}) [:name :is-default :deleted-at])
+        calls  (atom [])
+        mock   (nitrate-call-mock summary)]
+    (with-redefs [nitrate/call (fn [cfg method params]
+                                 (swap! calls conj method)
+                                 (mock cfg method params))
+                  mbus/pub! (constantly nil)]
+      (let [out (th/management-command! {::th/type :remove-from-organization
+                                         ::rpc/profile-id uuid/zero
+                                         :profile-id (:id user)
+                                         :organization-id org-id
+                                         :organization-name "Acme Org"
+                                         :default-team-id (:id other)
+                                         :validated-membership {:is-member true
+                                                                :default-team-id (:id other)}})]
+        (assert-forged-default-team-rejected fixture out before calls)))))
+
+(t/deftest remove-from-organization-retains-the-validated-membership-snapshot
+  (let [{:keys [user personal org-id summary]} (forged-default-team-fixture)
+        summary (assoc summary :teams [{:id (:id personal) :is-your-penpot true}])
+        revoked (atom false)
+        calls   (atom 0)
+        mock    (nitrate-call-mock summary)
+        leave   cnit/leave-organization]
+    (with-redefs [nitrate/call (fn [cfg method params]
+                                 (if (= method :get-organization-membership)
+                                   (do
+                                     (swap! calls inc)
+                                     (assoc (mock cfg method params) :is-member (not @revoked)))
+                                   (mock cfg method params)))
+                  cnit/leave-organization (fn [cfg params membership]
+                                            (reset! revoked true)
+                                            (leave cfg params membership))
+                  mbus/pub! (constantly nil)]
+      (let [out (th/management-command! {::th/type :remove-from-organization
+                                         ::rpc/profile-id uuid/zero
+                                         :profile-id (:id user)
+                                         :organization-id org-id
+                                         :organization-name "Acme Org"
+                                         :default-team-id (:id personal)})]
+        (t/is @revoked)
+        (t/is (= 1 @calls))
+        (t/is (th/success? out))
+        (t/is (some? (:deleted-at (th/db-get :team {:id (:id personal)}
+                                             {::db/remove-deleted false}))))))))
 
 (t/deftest remove-from-organization-deletes-sole-owner-team
   ;; When the user is the sole member of an organization team it should be deleted.

@@ -11,6 +11,7 @@
   (:require
    [app.common.uuid :as uuid]
    [app.main.data.fonts :as df]
+   [app.main.errors :as errors]
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.dashboard.fonts :as fonts]
@@ -33,6 +34,9 @@
 
 (def ^:private download-font
   @#'fonts/download-font)
+
+(def ^:private download-font-with-error-handling
+  @#'fonts/download-font-with-error-handling)
 
 (defn- font-item
   [font-family]
@@ -102,3 +106,40 @@
         variant  (font-variant font-id 400)
         requests (await (download-requests (uuid/next) font-id [variant]))]
     (t/is (= [[:download-font {:id (:id variant)}]] requests))))
+
+(t/deftest ^:async font-download-sends-the-original-sso-error-to-global-handler
+  (let [body    {:type :authentication :code :nitrate-sso-required
+                 :team-id (uuid/next) :organization-id (uuid/next)}
+        handled (atom [])
+        emitted (atom [])
+        font-id (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd!        (mock/stub (fn [_ _] (rp/handle-response {:status 403 :body body})))
+              errors/on-error (mock/stub #(swap! handled conj %))
+              st/emit!        (mock/stub (fn [& evts] (swap! emitted into evts)))}
+             (await (async/observe (download-font-with-error-handling (uuid/next) font-id [(font-variant font-id 400)])))))
+    (t/is (= 1 (count @handled)))
+    (t/is (= body (select-keys (ex-data (first @handled)) (keys body))))
+    (t/is (empty? @emitted))))
+
+(t/deftest ^:async font-download-keeps-the-generic-error-notice
+  (let [handled (atom [])
+        emitted (atom [])
+        font-id (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd!        (mock/stub (fn [_ _] (rp/handle-response {:status 400 :body {:type :validation}})))
+              errors/on-error (mock/stub #(swap! handled conj %))
+              st/emit!        (mock/stub (fn [& evts] (swap! emitted into evts)))}
+             (await (async/observe (download-font-with-error-handling (uuid/next) font-id [(font-variant font-id 400)])))))
+    (t/is (empty? @handled))
+    (t/is (= [:app.main.data.notifications/show] (map ptk/type @emitted)))))
+
+(t/deftest ^:async font-download-emits-the-file-on-success
+  (let [font-id (uuid/next)
+        results (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd!    (mock/stub (fn [_ _] (rx/of {:name "Sample.zip" :uri "http://localhost/sample"})))
+              http/send! (mock/stub (fn [_] (rx/of {:body "blob"})))}
+             (await (async/observe (download-font-with-error-handling (uuid/next) font-id [(font-variant font-id 400)])
+                                   :on-next #(swap! results conj %)))))
+    (t/is (= [["Sample.zip" "blob"]] @results))))

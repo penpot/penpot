@@ -388,16 +388,19 @@
   reference per distinct file. An empty list has no reference."
   [cfg {:keys [::rpc/profile-id object-ids] :as params}]
   (if (seq object-ids)
-    (let [pairs    (check-object-thumbnails-access cfg profile-id object-ids)
+    (let [pairs    (distinct (map (juxt thc/get-file-id identity) object-ids))
           file-ids (distinct (map first pairs))
-          team-ids (perms/get-team-ids-for-files cfg file-ids :include-deleted? true)]
+          refs     (mapv (fn [file-id]
+                           (let [{:keys [team-id]}
+                                 (perms/authorize cfg profile-id
+                                                  {:resource [:file file-id]
+                                                   :access :edit
+                                                   :include-deleted? true})]
+                             {:type :file :id file-id :team-id team-id}))
+                         file-ids)]
       {:params   params
        :context  nil
-       :sso-refs (mapv (fn [file-id]
-                         {:type    :file
-                          :id      file-id
-                          :team-id (get team-ids file-id)})
-                       file-ids)})
+       :sso-refs refs})
     {:params   params
      :context  nil
      :sso-refs []}))
