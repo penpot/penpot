@@ -34,3 +34,37 @@ The app hosts the existing Penpot web application, preserving the full capabilit
   - The override survives navigation and reloads. `?mcp=default` clears it.
 - Local mode bypasses the profile’s MCP settings and requires no hosted MCP token. Other tabs and profile preferences remain unchanged.
   - The editor’s connection controls apply to the local connection.
+
+## Testing with devenv: Running the local MCP server with the desktop app
+
+Run one of the following scripts on the host machine from the repository’s `mcp/` directory.
+
+These settings let the local MCP server and desktop app run alongside a full agentic devenv. The app loads Penpot from `http://localhost:3450`. The host server uses separate ports for MCP requests (`4411`) and the plugin WebSocket (`4412`).
+
+**Linux and macOS**
+
+```sh
+#!/bin/sh
+set -eu
+
+export PENPOT_MCP_DESKTOP_URL=http://localhost:3450
+export PENPOT_MCP_SERVER_HOST=127.0.0.1
+export PENPOT_MCP_SERVER_PORT=4411
+export PENPOT_MCP_WEBSOCKET_PORT=4412
+
+exec pnpm run bootstrap --desktop
+```
+
+**Windows (`.bat`)**
+
+```bat
+@echo off
+setlocal
+
+set "PENPOT_MCP_DESKTOP_URL=http://localhost:3450"
+set "PENPOT_MCP_SERVER_HOST=127.0.0.1"
+set "PENPOT_MCP_SERVER_PORT=4411"
+set "PENPOT_MCP_WEBSOCKET_PORT=4412"
+
+call pnpm run bootstrap --desktop
+```
