@@ -582,3 +582,81 @@ test("The layout container options change the flex and grid layouts", async ({
     await expect(stretch).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+test("The grid cell coordinates round a typed decimal", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-9042.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace({
+    fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+    pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+  });
+
+  await workspacePage.clickLeafLayer("Board");
+  await page
+    .getByTestId("inspect-layout")
+    .getByRole("button", { name: "Edit grid" })
+    .click();
+  const cell = page.locator("g.cell-editor > rect").first();
+  const box = await cell.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+  const sidebar = workspacePage.rightSidebar;
+  await sidebar.getByText("Manual", { exact: true }).click();
+  const columnEnd = sidebar.getByRole("textbox", { name: "Column end" });
+  await columnEnd.fill("2.6");
+  await columnEnd.press("Enter");
+
+  await expect(columnEnd).toHaveValue("3");
+  await expect(
+    sidebar.getByRole("textbox", { name: "Column start" }),
+  ).toHaveValue("1");
+});
+
+test("The grid area name is saved on the cell", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-9042.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace({
+    fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+    pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+  });
+
+  await workspacePage.clickLeafLayer("Board");
+  await page
+    .getByTestId("inspect-layout")
+    .getByRole("button", { name: "Edit grid" })
+    .click();
+  const cells = page.locator("g.cell-editor > rect");
+  const clickCell = async (index) => {
+    const box = await cells.nth(index).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  await clickCell(0);
+
+  const sidebar = workspacePage.rightSidebar;
+  await sidebar.getByText("Area", { exact: true }).click();
+  await sidebar.getByRole("textbox", { name: "Area name" }).fill("header");
+
+  await clickCell(1);
+  await clickCell(0);
+  await expect(sidebar.getByRole("textbox", { name: "Area name" })).toHaveValue(
+    "header",
+  );
+});
