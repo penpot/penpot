@@ -90,6 +90,15 @@
     (get-in state [:workspace-review-local :tool] :comment)
     :move))
 
+(defn area-tool?
+  "Whether the pointer draws an area to comment on: the area tool is in
+  use where the toolbar offers it, in a branch review or in the compare
+  mode. Outside them the tool chosen there is kept but does not apply."
+  [state]
+  (and (or (reviewing? state)
+           (some? (:workspace-compare state)))
+       (= :comment-area (get-tool state))))
+
 ;; --- Panel
 
 (defn set-panel-tab
@@ -182,17 +191,19 @@
 
 (defn create-area-draft
   "The pointer drew `area` (canvas coordinates) with the area tool: start
-  a thread on it. The thread sits at the top right corner of the area,
-  just inside it so it belongs to the board the area is on."
+  a thread on it, of the branch review open now if there is one. The
+  thread sits at the top right corner of the area, just inside it so it
+  belongs to the board the area is on."
   [{:keys [x y width] :as area}]
   (ptk/reify ::create-area-draft
     ptk/WatchEvent
     (watch [_ state _]
-      (let [position {:x (- (+ x width) 1) :y (+ y 1)}]
+      (let [position {:x (- (+ x width) 1) :y (+ y 1)}
+            pr-id    (review-id state)]
         (rx/of (dcmt/create-draft
-                (-> (draft-params state (gpt/point position))
-                    (assoc :review-id (review-id state))
-                    (assoc :anchor {:type :area :area area}))))))))
+                (cond-> (-> (draft-params state (gpt/point position))
+                            (assoc :anchor {:type :area :area area}))
+                  (some? pr-id) (assoc :review-id pr-id))))))))
 
 ;; --- Activity
 

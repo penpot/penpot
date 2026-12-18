@@ -323,9 +323,11 @@
 
 (mf/defc review-markers*
   "The marks of the page `page-id`: the threads the review layer draws
-  (`threads`) and the open tasks, the area of the open thread or draft,
-  and the form of the new task. An open task shows as its thread."
-  [{:keys [threads page-id zoom open-id draft expanded]}]
+  (`threads`) and the open tasks, the area of the open thread
+  (`open-thread`, any thread, as the area tool also works outside a
+  review) or of the draft, and the form of the new task. An open task
+  shows as its thread."
+  [{:keys [threads page-id zoom open-id open-thread draft expanded]}]
   (let [objects     (mf/deref refs/workspace-page-objects)
         tasks       (mf/deref refs/tasks)
         tasks-local (mf/deref refs/tasks-local)
@@ -343,13 +345,12 @@
                          (->> (vals tasks)
                               (remove dwtk/history?)
                               (remove dwtk/closed?)
-                              (filter #(= page-id (:page-id %))))))
-
-        open-thread (some #(when (= open-id (:id %)) %) threads)]
+                              (filter #(= page-id (:page-id %))))))]
 
     [:*
      ;; the area of the thread open now, or of the draft being written
-     (when (= :area (:anchor-type open-thread))
+     (when (and (= :area (:anchor-type open-thread))
+                (= page-id (:page-id open-thread)))
        [:> area-box* {:area (:area open-thread) :zoom zoom}])
      (when (= :area (get-in draft [:anchor :type]))
        [:> area-box* {:area (get-in draft [:anchor :area]) :zoom zoom}])
@@ -394,8 +395,8 @@
                                                        0))}]))]))
 
 (mf/defc area-layer*
-  "The area tool of the review mode, over the whole comments layer: drag on
-  the canvas to comment on a rectangle."
+  "The area tool of a branch review and of the compare mode, over the
+  whole comments layer: drag on the canvas to comment on a rectangle."
   [{:keys [vbox zoom]}]
   (let [start*  (mf/use-state nil)
         start   (deref start*)

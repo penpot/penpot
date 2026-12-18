@@ -6,12 +6,41 @@
 
 (ns frontend-tests.data.workspace-comments-test
   (:require
+   [app.common.geom.point :as gpt]
+   [app.common.uuid :as uuid]
    [app.main.data.comments :as dcmt]
    [app.main.data.workspace.comments :as dwcm]
    [app.main.data.workspace.edition :as dwe]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as hva]
    [potok.v2.core :as ptk]))
+
+(def ^:private handle-comment-layer-click @#'dwcm/handle-comment-layer-click)
+
+(def ^:private area-tool-chosen
+  "The comments tool in use, with the area tool chosen in the toolbar of
+  a read-only mode."
+  {:current-file-id (uuid/custom 3 1)
+   :current-page-id (uuid/custom 3 2)
+   :workspace-drawing {:tool :comments}
+   :workspace-review-local {:tool :comment-area}})
+
+(defn- ^:async click-events
+  "What a click on the comments layer emits with `state`."
+  [state]
+  (let [seen (atom [])]
+    (await (hva/observe (ptk/watch (handle-comment-layer-click (gpt/point 10 20)) state (rx/empty))
+                        {:on-next #(swap! seen conj (ptk/type %))}))
+    @seen))
+
+(t/deftest ^:async a-click-with-the-area-tool-in-the-compare-mode-starts-nothing
+  (t/is (= [] (await (click-events (assoc area-tool-chosen :workspace-compare {:phase :compare}))))
+        "the area tool draws with the pointer; a click is no comment"))
+
+(t/deftest ^:async a-click-out-of-the-modes-of-the-area-tool-starts-a-comment
+  (t/is (= [::dcmt/create-draft] (await (click-events area-tool-chosen)))
+        "the area tool chosen in a mode left behind does not apply"))
 
 (t/deftest test-handle-interrupt-draft
   (t/async
