@@ -4,6 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+// Only for %new-scrollbar: it also styles the scrollbars and selection of
+// every legacy dialog inside the wrapper. It goes with the last modal.
 @use "refactor/common-refactor.scss" as deprecated;
 
 :global(:root) {
@@ -12,4 +14,10 @@
 
 .modal-wrapper {
   @extend %new-scrollbar;
+}
+
+// Holds the test id of a DS dialog; its children lay out as if it were
+// not there.
+.dialog-body {
+  display: contents;
 }
