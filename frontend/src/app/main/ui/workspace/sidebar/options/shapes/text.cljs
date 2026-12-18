@@ -192,7 +192,7 @@
        :file-id file-id
        :typographies typographies}]
 
-     (when (and (or (some? (:text-path shape)) (contains? cf/flags :text-on-path))
+     (when (and (or (some? (:text-path shape)) (contains? cf/flags :feature-text-path))
                 (features/active-feature? @st/state "render-wasm/v1"))
        [:> text-path-menu* {:shape shape}])
 

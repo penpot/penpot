@@ -9,16 +9,23 @@
    [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
    [app.common.geom.point :as gpt]
+   [app.common.test-helpers.compositions :as cthc]
    [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
+   [app.common.types.text :as txt]
    [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
+   [app.main.data.workspace.path.state :as path.state]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.text-path :as dwtp]
+   [app.main.data.workspace.texts :as dwt]
+   [app.render-wasm.api :as wasm.api]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.logic.path-test-helpers :as pth]
    [potok.v2.core :as ptk]))
 
@@ -87,7 +94,10 @@
 
 (defn- text-on-path-file
   []
-  (let [attrs (-> (text) (ctxp/attach arc) (dissoc :id :parent-id :frame-id))]
+  (let [attrs (-> (text)
+                  (update :content txt/change-text "Hello")
+                  (ctxp/attach arc)
+                  (dissoc :id :parent-id :frame-id))]
     (cths/add-sample-shape (cthf/sample-file :file1) :text1 attrs)))
 
 (t/deftest edit-curve-opens-a-path-copy-of-the-curve
@@ -126,6 +136,26 @@
                     (dissoc (:text-path text') :content)))
            (t/is (nil? (get-in state [:workspace-drawing :object])))))))))
 
+(def ^:private edges
+  [{:command :move-to :params {:x 10.0 :y 20.0}}
+   {:command :line-to :params {:x 90.0 :y 20.0}}
+   {:command :move-to :params {:x 10.0 :y 50.0}}
+   {:command :line-to :params {:x 90.0 :y 50.0}}])
+
+(t/deftest edit-leaving-an-envelope-one-edge-keeps-the-old-curve
+  (t/async
+    done
+    (let [attrs (-> (text) (ctxp/attach edges :envelope) (dissoc :id :parent-id :frame-id))
+          file  (cths/add-sample-shape (cthf/sample-file :file1) :text1 attrs)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done (into (pth/start-path-edition-events (:id text))
+                        [#(path.state/set-content % (path/content (take 2 edges))) :interrupt])
+       (fn [state]
+         (t/is (= (:text-path text)
+                  (:text-path (cths/get-shape (ths/get-file-from-state state) :text1)))))))))
+
 (t/deftest unchanged-curve-leaves-the-text-alone
   (t/async
     done
@@ -136,6 +166,24 @@
        store done (conj (pth/start-path-edition-events (:id text)) :interrupt)
        (fn [state]
          (t/is (= text (cths/get-shape (ths/get-file-from-state state) :text1))))))))
+
+(t/deftest font-change-refits-the-box-of-a-text-on-a-curve
+  (t/async
+    done
+    (let [file        (text-on-path-file)
+          text        (cths/get-shape file :text1)
+          warp-bounds wasm.api/get-text-warp-bounds
+          store       (ths/setup-store file)]
+      (thw/setup-wasm-mocks!)
+      (set! wasm.api/get-text-warp-bounds (constantly {:x -20 :y -40 :width 300 :height 120}))
+      (ths/run-store
+       store done [(dwt/update-attrs (:id text) {:font-size "40"})]
+       (fn [state]
+         (set! wasm.api/get-text-warp-bounds warp-bounds)
+         (thw/teardown-wasm-mocks!)
+         (let [text' (cths/get-shape (ths/get-file-from-state state) :text1)]
+           (t/is (= 300 (get-in text' [:selrect :width])))
+           (t/is (= 120 (get-in text' [:selrect :height])))))))))
 
 (t/deftest put-text-on-line-lays-it-on-an-arc-and-edits-it
   (t/async
@@ -199,6 +247,46 @@
          (let [file' (ths/get-file-from-state state)]
            (t/is (not (ctxp/has-text-path? (cths/get-shape file' :text1))))
            (t/is (some? (cths/get-shape file' :shape1)))))))))
+
+(defn- attach-to
+  "Attach text `:text1` of `file` to the shape labelled `target`, then
+  check the resulting file with `check`."
+  [file target check]
+  (t/async
+    done
+    (let [store (ths/setup-store file)]
+      (ths/run-store
+       store done [(dws/select-shapes (d/ordered-set (cthi/id :text1) (cthi/id target)))
+                   (dwtp/attach-text-to-path)]
+       (fn [state]
+         (check (ths/get-file-from-state state)))))))
+
+(defn- add-text-and-curve
+  "Add text `:text1` and a path labelled `label` with `attrs` to `file`."
+  [file label & {:as attrs}]
+  (-> file
+      (cths/add-sample-shape :text1 :type :text :x 10 :y 20 :width 80 :height 30)
+      (cths/add-sample-shape label (merge {:type :path :content (path/content arc)} attrs))))
+
+(t/deftest attach-to-a-main-child-removes-it-from-the-copies
+  (let [file (-> (cthf/sample-file :file1)
+                 (cthc/add-simple-component-with-copy :component1 :main1 :main-child :copy1
+                                                      :main-child-params {:type :path
+                                                                          :content (path/content arc)})
+                 (cths/add-sample-shape :text1 :type :text :x 10 :y 20 :width 80 :height 30))]
+    (attach-to file :main-child
+               (fn [file']
+                 (t/is (nil? (cths/get-shape file' :main-child)))
+                 (t/is (empty? (:shapes (cths/get-shape file' :copy1))))))))
+
+(t/deftest attach-to-the-only-child-of-a-group-removes-the-group
+  (let [file (-> (cthf/sample-file :file1)
+                 (cthc/add-group :group1)
+                 (add-text-and-curve :shape1 :parent-label :group1))]
+    (attach-to file :shape1
+               (fn [file']
+                 (t/is (nil? (cths/get-shape file' :shape1)))
+                 (t/is (nil? (cths/get-shape file' :group1)))))))
 
 (t/deftest distort-stretches-the-text-between-its-box-edges
   (t/async

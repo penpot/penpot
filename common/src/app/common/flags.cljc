@@ -205,7 +205,7 @@
     :text-editor-wasm-v1-lists
     ;; Shows the actions to lay a text on a curve (WASM renderer only),
     ;; and marks files with the "text/path" feature.
-    :text-on-path
+    :feature-text-path
 
     :custom-shortcuts
     :remote-media-processing
@@ -256,7 +256,7 @@
    :enable-stroke-path
    :enable-stroke-per-side
    ;; TODO: on by default only to test it in staging; remove before merge.
-   :enable-text-on-path
+   :enable-feature-text-path
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync

@@ -674,10 +674,10 @@
          (fn []
            (.removeEventListener node "beforeinput" on-before-input)))))
 
-    ;; Focus contenteditable on mount
     (mf/with-effect [offset-shift]
       (mf/set-ref-val! offset-shift-ref offset-shift))
 
+    ;; Focus contenteditable on mount
     (with-wasm-effect [contenteditable-ref]
       ;; Group the whole editing session (edits, reflow resizes, finalize) into a single
       ;; undo entry. Nested transactions (e.g. style shortcuts) are ref-counted and fold in.

@@ -188,5 +188,5 @@
                 (path/content (conj arc-content {:command :close-path :params {}}))))))
 
 (t/deftest text-on-path-flag-marks-files-with-its-feature
-  (t/is (contains? (cfeat/get-enabled-features #{:text-on-path}) "text/path"))
+  (t/is (contains? (cfeat/get-enabled-features #{:feature-text-path}) "text/path"))
   (t/is (contains? cfeat/no-migration-features "text/path")))

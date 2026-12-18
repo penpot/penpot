@@ -137,7 +137,7 @@
     :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"
     :feature-variants "variants/v1"
-    :text-on-path "text/path"
+    :feature-text-path "text/path"
     :feature-token-input "tokens/numeric-input"
     nil))
 

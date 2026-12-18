@@ -12,6 +12,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.shapes :as gsh]
+   [app.common.logic.shapes :as cls]
    [app.common.types.container :as ctn]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
@@ -81,16 +82,17 @@
    (ptk/reify ::attach-text-to-path
      ptk/WatchEvent
      (watch [it state _]
-       (let [page-id (:current-page-id state)
-             objects (dsh/lookup-page-objects state)
+       (let [fdata   (dsh/lookup-file-data state)
+             page    (dsh/get-page fdata (:current-page-id state))
+             objects (:objects page)
              shapes  (->> (dsh/lookup-selected state) (map objects))]
          (when-let [[text target] (get-attach-pair objects shapes)]
            (when (or (not= mode :envelope) (can-fill-with-text? target))
-             (let [curve   (get-curve target)
-                   changes (-> (pcb/empty-changes it page-id)
-                               (pcb/with-objects objects)
-                               (pcb/update-shapes [(:id text)] #(ctxp/attach % curve mode))
-                               (pcb/remove-objects #{(:id target)}))]
+             (let [curve       (get-curve target)
+                   [_ changes] (-> (pcb/empty-changes it (:id page))
+                                   (pcb/with-objects objects)
+                                   (pcb/update-shapes [(:id text)] #(ctxp/attach % curve mode))
+                                   (cls/generate-delete-shapes fdata page objects #{(:id target)} {}))]
                (rx/concat
                 (with-fit [(:id text)] (dch/commit-changes changes))
                 (rx/of (dws/select-shapes (d/ordered-set (:id text)))))))))))))

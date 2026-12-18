@@ -560,7 +560,7 @@
         do-transform-to-path #(st/emit! (dw/convert-selected-to-path))
         do-strokes-to-path   #(st/emit! (dw/convert-selected-strokes-to-path))
 
-        text-on-path?        (and (contains? cf/flags :text-on-path)
+        text-on-path?        (and (contains? cf/flags :feature-text-path)
                                   (features/active-feature? @st/state "render-wasm/v1"))
         attach-pair          (when (and text-on-path? (some? objects))
                                (dwtp/get-attach-pair objects shapes))

@@ -1,6 +1,6 @@
 import { expect } from '../framework/expect';
 import { describe, test } from '../framework/registry';
-import type { Text } from '@penpot/plugin-types';
+import type { Board, Text } from '@penpot/plugin-types';
 import type { TestContext } from '../framework/types';
 
 // Text laid on a curve (Text.textPath). Needs the `text/path` file feature.
@@ -67,5 +67,44 @@ describe('Text / Path', () => {
     expect(() => {
       t.textPath = { d: 'not a path' };
     }).toThrow();
+  });
+
+  test('textPath rejects path data that is not a string', (ctx) => {
+    const t = text(ctx);
+    expect(() => {
+      t.textPath = { d: 42 as unknown as string };
+    }).toThrow("'d' must be valid SVG path data");
+    expect(t.textPath).toBeNull();
+  });
+
+  test('textPath rejects an unknown mode', (ctx) => {
+    const t = text(ctx);
+    expect(() => {
+      t.textPath = { d: arc, mode: 'spiral' as 'follow' };
+    }).toThrow('mode');
+    expect(t.textPath).toBeNull();
+  });
+
+  test('textPath rejects a flip that is not a boolean', (ctx) => {
+    const t = text(ctx);
+    expect(() => {
+      t.textPath = { d: arc, flip: 'yes' as unknown as boolean };
+    }).toThrow('flip');
+    expect(t.textPath).toBeNull();
+  });
+
+  test('textPath rejects a text inside a component copy', (ctx) => {
+    const board = ctx.penpot.createBoard();
+    ctx.board.appendChild(board);
+    board.appendChild(text(ctx));
+    const source = ctx.penpot.library.local.createComponent([board]);
+    const copy = source.instance() as Board;
+    ctx.board.appendChild(copy);
+    const copyText = copy.children[0] as Text;
+    expect(copyText).toBeDefined();
+    expect(() => {
+      copyText.textPath = { d: arc };
+    }).toThrow('component copy');
+    expect(copyText.textPath).toBeNull();
   });
 });

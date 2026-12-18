@@ -193,12 +193,12 @@
 ;; }
 (defn parse-text-path
   "Parses a text path from the plugin API. `:content` is the parsed `d`
-  as path segments, or `d` itself when it is not a string."
+  as path segments, nil when `d` is not a string."
   [^js text-path]
   (when (some? text-path)
     (let [d (obj/get text-path "d")]
       (d/without-nils
-       {:content (if (string? d) (svg.path/parse d) d)
+       {:content (when (string? d) (svg.path/parse d))
         :mode (-> (obj/get text-path "mode") parse-keyword)
         :start-offset (obj/get text-path "startOffset")
         :flip (obj/get text-path "flip")}))))

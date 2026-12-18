@@ -46,9 +46,12 @@
               (= (path/close-loops old-content) new-content))
           (rx/empty)
 
-          ;; The curve of a text on path: an empty curve keeps the old one.
+          ;; The curve of a text on path: an empty curve, or an envelope
+          ;; left without its two edges, keeps the old one.
           (ctxp/has-text-path? shape)
-          (if (empty? new-content)
+          (if (or (empty? new-content)
+                  (and (ctxp/envelope? shape)
+                       (not (ctxp/envelope-curve? new-content))))
             (rx/empty)
             (let [undo-id (js/Symbol)]
               (rx/of (dwu/start-undo-transaction undo-id)
