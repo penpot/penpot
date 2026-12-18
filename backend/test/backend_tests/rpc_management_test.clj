@@ -596,6 +596,98 @@
                                 :ids #{(:id file)}})))
     (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id file)}))))))
 
+(t/deftest direct-move-files-rejects-a-project-already-marked-for-deletion
+  (let [profile (th/create-profile* 1 {:is-active true})
+        source  (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target  (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source)})]
+    (th/db-update! :project {:deleted-at (ct/inst "2099-01-01T00:00:00Z")} {:id (:id target)})
+    (let [error (try
+                  (db/tx-run! th/*system* management/move-files
+                              {:profile-id (:id profile) :project-id (:id target) :ids #{(:id file)}})
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (th/ex-of-type? error :not-found))
+      (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id file)})))))))
+
+(defn- move-files-rejects-marked-file
+  [direct deleted-at]
+  (let [profile (th/create-profile* 1 {:is-active true})
+        source (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        library (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        events (atom [])
+        notices (atom [])
+        policies (atom [])]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at deleted-at} {:id (:id library)})
+    (let [ids #{(:id library) (:id consumer)}
+          timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
+                           [(:id source) (:id target)])
+          relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
+      (th/with-audit-config (conj cf/flags :nexus :admin-console)
+        (with-redefs [audit/submit (fn [_ event] (swap! events conj event))
+                      notifications/notify-team-permissions-changed
+                      (fn [_ team-id] (db/after-commit #(swap! notices conj team-id)))
+                      nitrate/get-sso-policy
+                      (fn [& _] (swap! policies conj true) {:active false :organization-id (uuid/random)})]
+          (let [methods (#'rpc/resolve-methods th/*system*)]
+            (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+              (if direct
+                (let [error (try
+                              (db/tx-run! th/*system* management/move-files
+                                          {:profile-id (:id profile) :project-id (:id target) :ids ids})
+                              nil
+                              (catch clojure.lang.ExceptionInfo cause cause))]
+                  (t/is (th/ex-of-type? error :not-found)))
+                (let [out (th/command! {::th/type :move-files ::rpc/profile-id (:id profile)
+                                        :project-id (:id target) :ids ids})]
+                  (t/is (th/ex-of-type? (:error out) :not-found))))))))
+      (t/is (empty? @policies))
+      (t/is (= [(:id source) (:id source)]
+               (mapv #(-> (th/db-exec-one! ["SELECT project_id FROM file WHERE id = ?" %]) :project-id)
+                     [(:id library) (:id consumer)])))
+      (t/is (= timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
+                                [(:id source) (:id target)])))
+      (t/is (= 1 (count relations)))
+      (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+      (t/is (empty? @notices))
+      (t/is (not-any? #(= "move-files" (:name %)) @events)))))
+
+(t/deftest rpc-rejects-future-deleted-file-before-sso
+  (move-files-rejects-marked-file false (ct/inst "2099-01-01T00:00:00Z")))
+
+(t/deftest rpc-rejects-past-deleted-file-before-sso
+  (move-files-rejects-marked-file false (ct/inst "2020-01-01T00:00:00Z")))
+
+(t/deftest direct-move-files-rejects-a-deleted-file-in-a-batch
+  (move-files-rejects-marked-file true (ct/inst "2099-01-01T00:00:00Z")))
+
+(t/deftest move-files-lock-statements-are-bounded-and-ordered
+  (let [profile (th/create-profile* 1 {:is-active true})
+        source  (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target  (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        files   (mapv #(th/create-file* % {:profile-id (:id profile) :project-id (:id source)}) (range 1 21))
+        locks   (atom [])
+        exec    db/exec!
+        exec-one db/exec-one!
+        record  (fn [sql]
+                  (when (re-find #"(?i)for no key update" (first sql))
+                    (swap! locks conj (first sql))))]
+    (with-redefs [db/exec! (fn [conn sql & [opts]]
+                             (record sql)
+                             (exec conn sql opts))
+                  db/exec-one! (fn [conn sql & [opts]]
+                                 (record sql)
+                                 (exec-one conn sql opts))]
+      (db/tx-run! th/*system* management/move-files
+                  {:profile-id (:id profile) :project-id (:id target) :ids (set (map :id files))}))
+    (t/is (= 2 (count @locks)))
+    (t/is (re-find #"(?i)from project.*order by id.*for no key update" (first @locks)))
+    (t/is (re-find #"(?i)from file.*order by id.*for no key update" (second @locks)))
+    (t/is (every? #(= (:id target) (:project-id (th/db-get :file {:id (:id %)}))) files))))
+
 (defn- start-move-worker
   [f]
   (let [done (CountDownLatch. 1)
@@ -667,8 +759,10 @@
             (case change
               :file (th/db-update! :file {:project-id (:id other)} {:id (:id file)})
               :source (th/db-update! :project {:team-id (:id team)} {:id (:id source)})
-              :destination (th/db-update! :project {:team-id (:id team)} {:id (:id target)}))
-            (let [timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+              :destination (th/db-update! :project {:team-id (:id team)} {:id (:id target)})
+              :source-deleted (th/db-update! :project {:deleted-at (ct/inst "2099-01-01T00:00:00Z")} {:id (:id source)})
+              :destination-deleted (th/db-update! :project {:deleted-at (ct/inst "2020-01-01T00:00:00Z")} {:id (:id target)}))
+            (let [timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
                                    [(:id source) (:id target)])
                   relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
               (t/is (= 1 (count relations)))
@@ -678,7 +772,7 @@
                 (t/is (= :not-found (:type (ex-data result)))))
               (t/is (= (if (= change :file) (:id other) (:id source))
                        (:project-id (th/db-get :file {:id (:id file)}))))
-              (t/is (= timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+              (t/is (= timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
                                         [(:id source) (:id target)])))
               (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
               (t/is (empty? @checks))
@@ -696,10 +790,152 @@
 (t/deftest move-files-rejects-destination-team-changed-during-lock-acquisition
   (move-files-while-ownership-changes :destination))
 
+(t/deftest move-files-rejects-source-deleted-during-lock-acquisition
+  (move-files-while-ownership-changes :source-deleted))
+
+(t/deftest move-files-rejects-destination-deleted-during-lock-acquisition
+  (move-files-while-ownership-changes :destination-deleted))
+
+(defn- move-files-while-project-deletion-holds-lock
+  [delete-source]
+  (let [profile (th/create-profile* 1 {:is-active true})
+        source (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        library (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        locked (promise)
+        attempting (promise)
+        move-pid (promise)
+        release (promise)
+        exec db/exec!
+        notices (atom [])
+        events (atom [])]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (with-redefs [db/exec! (fn [conn sql & [opts]]
+                             (when (re-find #"(?i)from project.*order by id.*for no key update" (first sql))
+                               (deliver attempting true))
+                             (exec conn sql opts))
+                  notifications/notify-team-permissions-changed
+                  (fn [_ id] (db/after-commit #(swap! notices conj id)))
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (let [deletion (start-move-worker
+                      #(run-direct-move
+                        (fn [cfg]
+                          (db/update! cfg :project {:deleted-at (ct/inst "2099-01-01T00:00:00Z")}
+                                      {:id (:id (if delete-source source target))})
+                          (deliver locked true)
+                          (when (= ::timeout (deref release 10000 ::timeout))
+                            (throw (ex-info "test barrier timed out" {})))
+                          :deleted)))
+            move (atom nil)]
+        (try
+          (t/is (= true (deref locked 10000 ::timeout)))
+          (reset! move (start-move-worker
+                        #(run-direct-move
+                          (fn [cfg]
+                            (deliver move-pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))
+                            (management/move-files cfg {:profile-id (:id profile) :project-id (:id target)
+                                                        :ids #{(:id library)}})))))
+          (t/is (= true (deref attempting 10000 ::timeout)))
+          (let [pid (deref move-pid 10000 ::timeout)
+                deadline (+ (System/nanoTime) (* 5 1000000000))]
+            (t/is (loop []
+                    (cond
+                      (= ::timeout pid) false
+                      (:blocked (th/db-exec-one! ["SELECT cardinality(pg_blocking_pids(?)) > 0 AS blocked" pid])) true
+                      (< (System/nanoTime) deadline) (recur)
+                      :else false))))
+          (let [timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at) [(:id source) (:id target)])
+                relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
+            (deliver release true)
+            (t/is (= :deleted (deref (:task deletion) 10000 ::timeout)))
+            (t/is (th/ex-of-type? (deref (:task @move) 10000 ::timeout) :not-found))
+            (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id library)}))))
+            (t/is (= timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at) [(:id source) (:id target)])))
+            (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+            (t/is (empty? @events))
+            (t/is (empty? @notices)))
+          (finally
+            (finish-move-workers release (cond-> [deletion] @move (conj @move)))))))))
+
+(t/deftest move-files-rejects-source-deletion-after-waiting-for-project-lock
+  (move-files-while-project-deletion-holds-lock true))
+
+(t/deftest move-files-rejects-destination-deletion-after-waiting-for-project-lock
+  (move-files-while-project-deletion-holds-lock false))
+
+(t/deftest move-files-rejects-file-deletion-after-waiting-for-file-lock
+  (let [profile (th/create-profile* 1 {:is-active true})
+        source (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        target (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        library (th/create-file* 1 {:profile-id (:id profile) :project-id (:id source) :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id source)})
+        locked (promise)
+        attempting (promise)
+        move-pid (promise)
+        release (promise)
+        exec db/exec!
+        notices (atom [])
+        events (atom [])]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (with-redefs [db/exec! (fn [conn sql & [opts]]
+                             (when (re-find #"(?i)from file.*order by id.*for no key update" (first sql))
+                               (deliver attempting true))
+                             (exec conn sql opts))
+                  notifications/notify-team-permissions-changed
+                  (fn [_ id] (db/after-commit #(swap! notices conj id)))
+                  audit/submit (fn [_ event] (swap! events conj event))]
+      (let [deletion (start-move-worker
+                      #(run-direct-move
+                        (fn [cfg]
+                          (db/update! cfg :file {:deleted-at (ct/inst "2020-01-01T00:00:00Z")}
+                                      {:id (:id library)})
+                          (deliver locked true)
+                          (when (= ::timeout (deref release 10000 ::timeout))
+                            (throw (ex-info "test barrier timed out" {})))
+                          :deleted)))
+            move (atom nil)]
+        (try
+          (t/is (= true (deref locked 10000 ::timeout)))
+          (reset! move (start-move-worker
+                        #(run-direct-move
+                          (fn [cfg]
+                            (deliver move-pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))
+                            (management/move-files cfg {:profile-id (:id profile) :project-id (:id target)
+                                                        :ids #{(:id library) (:id consumer)}})))))
+          (t/is (= true (deref attempting 10000 ::timeout)))
+          (let [pid (deref move-pid 10000 ::timeout)
+                deadline (+ (System/nanoTime) (* 5 1000000000))]
+            (t/is (loop []
+                    (cond
+                      (= ::timeout pid) false
+                      (:blocked (th/db-exec-one! ["SELECT cardinality(pg_blocking_pids(?)) > 0 AS blocked" pid])) true
+                      (< (System/nanoTime) deadline) (recur)
+                      :else false))))
+          (let [timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
+                                 [(:id source) (:id target)])
+                relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
+            (deliver release true)
+            (t/is (= :deleted (deref (:task deletion) 10000 ::timeout)))
+            (t/is (th/ex-of-type? (deref (:task @move) 10000 ::timeout) :not-found))
+            (t/is (= [(:id source) (:id source)]
+                     (mapv #(-> (th/db-exec-one! ["SELECT project_id FROM file WHERE id = ?" %]) :project-id)
+                           [(:id library) (:id consumer)])))
+            (t/is (= timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
+                                      [(:id source) (:id target)])))
+            (t/is (= 1 (count relations)))
+            (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
+            (t/is (empty? @events))
+            (t/is (empty? @notices)))
+          (finally
+            (finish-move-workers release (cond-> [deletion] @move (conj @move)))))))))
+
 (t/deftest inverse-file-moves-lock-projects-in-the-same-order
   (let [profile (th/create-profile* 1 {:is-active true})
-        p1      (th/create-project* 1 {:team-id (:default-team-id profile) :profile-id (:id profile)})
-        p2      (th/create-project* 2 {:team-id (:default-team-id profile) :profile-id (:id profile)})
+        low     (parse-uuid "00000000-0000-0000-0000-000000000001")
+        high    (parse-uuid "ffffffff-ffff-ffff-ffff-ffffffffffff")
+        p1      (th/create-project* 1 {:id low :team-id (:default-team-id profile) :profile-id (:id profile)})
+        p2      (th/create-project* 2 {:id high :team-id (:default-team-id profile) :profile-id (:id profile)})
         f1      (th/create-file* 1 {:profile-id (:id profile) :project-id (:id p1)})
         f2      (th/create-file* 2 {:profile-id (:id profile) :project-id (:id p2)})
         captured (atom #{})
@@ -713,6 +949,7 @@
                         (management/move-files cfg {:profile-id (:id profile) :project-id (:id target)
                                                     :ids #{(:id file)}})
                         :success))))]
+    (t/is (pos? (compare low high)))
     (with-redefs-fn
       {#'management/get-move-files-state
        (fn [conn ids project-id]
@@ -930,7 +1167,8 @@
                             #(th/command! {::th/type :move-files
                                            ::rpc/profile-id (:id profile)
                                            :project-id (:id target)
-                                           :ids #{(:id library)}}))]
+                                           :ids (cond-> #{(:id library)}
+                                                  (= change :file-deleted) (conj (:id consumer)))}))]
                 (try
                   (t/is (= true (deref ready 10000 ::timeout)))
                   (t/is (= [[nil (:default-team-id profile) (:id profile) nil]] @policies))
@@ -938,9 +1176,12 @@
                     :file (th/db-update! :file {:project-id (:id other)} {:id (:id library)})
                     :source (th/db-update! :project {:team-id (:id team)} {:id (:id source)})
                     :destination (th/db-update! :project {:team-id (:id team)} {:id (:id target)})
+                    :file-deleted (th/db-update! :file {:deleted-at (ct/inst "2099-01-01T00:00:00Z")} {:id (:id library)})
+                    :source-deleted (th/db-update! :project {:deleted-at (ct/inst "2099-01-01T00:00:00Z")} {:id (:id source)})
+                    :destination-deleted (th/db-update! :project {:deleted-at (ct/inst "2020-01-01T00:00:00Z")} {:id (:id target)})
                     :compatibility (th/db-exec! ["UPDATE team SET features = ARRAY['ephimeral/migration']::text[] WHERE id = ?"
                                                  (:default-team-id profile)]))
-                  (let [timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                  (let [timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
                                          [(:id source) (:id target)])
                         relations (th/db-query :file-library-rel {:file-id (:id consumer)})]
                     (t/is (= 1 (count relations)))
@@ -951,11 +1192,12 @@
                           (t/is (th/ex-of-type? (:error out) :restriction))
                           (t/is (th/ex-of-code? (:error out) :migration-in-progress)))
                         (t/is (th/ex-of-type? (:error out) :not-found))))
-                    (t/is (= timestamps (mapv #(-> (th/db-get :project {:id %}) :modified-at)
+                    (t/is (= timestamps (mapv #(-> (th/db-exec-one! ["SELECT modified_at FROM project WHERE id = ?" %]) :modified-at)
                                               [(:id source) (:id target)])))
                     (t/is (= relations (th/db-query :file-library-rel {:file-id (:id consumer)})))
                     (t/is (= (if (= change :file) (:id other) (:id source))
-                             (:project-id (th/db-get :file {:id (:id library)}))))
+                             (:project-id (th/db-exec-one! ["SELECT project_id FROM file WHERE id = ?" (:id library)]))))
+                    (t/is (= (:id source) (:project-id (th/db-get :file {:id (:id consumer)}))))
                     (if (= change :compatibility)
                       (t/is (= [[(:default-team-id profile) (:default-team-id profile)]] @checks))
                       (t/is (empty? @checks)))
@@ -971,6 +1213,15 @@
 
 (t/deftest rpc-rejects-destination-team-moved-after-preparation-without-side-effects
   (rpc-rejects-ownership-change-after-preparation :destination))
+
+(t/deftest rpc-rejects-source-deleted-after-preparation-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :source-deleted))
+
+(t/deftest rpc-rejects-destination-deleted-after-preparation-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :destination-deleted))
+
+(t/deftest rpc-rejects-file-deleted-after-preparation-without-side-effects
+  (rpc-rejects-ownership-change-after-preparation :file-deleted))
 
 (t/deftest rpc-checks-current-team-compatibility-without-side-effects
   (rpc-rejects-ownership-change-after-preparation :compatibility))

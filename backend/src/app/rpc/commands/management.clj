@@ -376,9 +376,10 @@
   [conn ids project-id]
   (let [rows (db/exec! conn ["SELECT f.id AS file_id, p.id AS project_id, p.team_id
                                 FROM file f JOIN project p ON p.id = f.project_id
-                               WHERE f.id = ANY(?)
+                               WHERE f.id = ANY(?) AND f.deleted_at IS NULL AND p.deleted_at IS NULL
                               UNION ALL
-                              SELECT NULL::uuid, p.id, p.team_id FROM project p WHERE p.id = ?"
+                              SELECT NULL::uuid, p.id, p.team_id FROM project p
+                               WHERE p.id = ? AND p.deleted_at IS NULL"
                              (db/create-array conn "uuid" ids) project-id])]
     {:files (into {} (keep (fn [{:keys [file-id project-id]}]
                              (when file-id [file-id project-id]))) rows)
@@ -395,12 +396,16 @@
   [conn ids project-id]
   (let [candidate (get-move-files-state conn ids project-id)]
     (check-move-files-state ids project-id candidate)
-    ;; All moves lock projects first, in UUID order, followed by file rows.
-    (doseq [id (sort (keys (:projects candidate)))]
-      (proj/get-project-for-update conn id))
-    (doseq [id (sort ids)]
-      (db/exec-one! conn ["SELECT id FROM file WHERE id = ? FOR NO KEY UPDATE" id]))
-    (let [locked (get-move-files-state conn ids project-id)]
+    ;; PostgreSQL's UUID order, not Java's signed UUID order, governs both batches.
+    (let [project-ids (set (keys (:projects candidate)))
+          projects (db/exec! conn ["SELECT id FROM project WHERE id = ANY(?) ORDER BY id FOR NO KEY UPDATE"
+                                   (db/create-array conn "uuid" project-ids)])
+          files (db/exec! conn ["SELECT id FROM file WHERE id = ANY(?) ORDER BY id FOR NO KEY UPDATE"
+                                (db/create-array conn "uuid" ids)])
+          locked (get-move-files-state conn ids project-id)]
+      (when-not (and (= project-ids (into #{} (map :id) projects))
+                     (= (set ids) (into #{} (map :id) files)))
+        (ex/raise :type :not-found :code :object-not-found :hint "not found"))
       (check-move-files-state ids project-id locked)
       (when-not (= candidate locked)
         (ex/raise :type :not-found :code :object-not-found :hint "move ownership changed"))
@@ -479,7 +484,8 @@
 (def ^:private sql:prepare-move-files
   "WITH refs AS (
      SELECT f.id AS file_id, p.id AS project_id, p.team_id, p.deleted_at
-       FROM file f JOIN project p ON p.id = f.project_id WHERE f.id = ANY(?)
+       FROM file f JOIN project p ON p.id = f.project_id
+      WHERE f.id = ANY(?) AND f.deleted_at IS NULL
      UNION ALL
      SELECT NULL::uuid, p.id, p.team_id, p.deleted_at FROM project p WHERE p.id = ?
    )
