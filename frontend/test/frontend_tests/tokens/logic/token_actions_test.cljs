@@ -1352,6 +1352,38 @@
                (t/is (pos? (thw/call-count :get-text-dimensions))))))
          debounce-text-stop)))))
 
+(t/deftest test-apply-font-family-builtin-display-name
+  (t/testing "resolves the built-in font by its display name"
+    (t/async
+      done
+      (let [font-family-token {:name "body-font"
+                               :value ["Source Sans Pro"]
+                               :type :font-family}
+            file (-> (setup-file-with-tokens)
+                     (update-in [:data :tokens-lib]
+                                #(ctob/add-token % (cthi/id :set-a)
+                                                 (ctob/make-token font-family-token))))
+            store (ths/setup-store file)
+            text-1 (cths/get-shape file :text-1)
+            events [(dwta/apply-token {:shape-ids [(:id text-1)]
+                                       :attributes #{:font-family}
+                                       :token (toht/get-token file "body-font")
+                                       :on-update-shape dwta/update-font-family})]]
+        (tohs/run-store-async
+         store done events
+         (fn [new-state]
+           (let [file' (ths/get-file-from-state new-state)
+                 text-1' (cths/get-shape file' :text-1)
+                 styles (->> (:content text-1')
+                             (txt/content->text+styles)
+                             (remove (fn [[_ text]] (str/empty? (str/trim text))))
+                             (map first))]
+             (t/is (seq styles))
+             (doseq [style styles]
+               (t/is (= "sourcesanspro" (:font-id style)))
+               (t/is (= "sourcesanspro" (:font-family style))))))
+         debounce-text-stop)))))
+
 (t/deftest test-apply-text-case
   (t/testing "applies text-case token and updates the text transform"
     (t/async
