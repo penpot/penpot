@@ -26,8 +26,7 @@ export function allowLocalSocket(policy: string, webSocketUrl: string): string {
             } else {
                 directives[index] = allowed;
             }
-            // An HTTP loopback socket cannot answer a forced TLS upgrade.
-            return directives.filter((value) => !/^upgrade-insecure-requests$/i.test(value)).join("; ");
+            return directives.join("; ");
         })
         .join(", ");
 }

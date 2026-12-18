@@ -39,8 +39,6 @@ export class DesktopTab {
                 sandbox: true,
                 nodeIntegration: false,
                 backgroundThrottling: false,
-                // Scoped to the native Penpot view; webSecurity and TLS validation remain enabled.
-                allowRunningInsecureContent: true,
             },
         });
         const contents = this.view.webContents;

@@ -33,7 +33,7 @@
 ## Security boundaries
 
 - Only the bundled shell’s main frame may control tabs. Accept status reports only from each Penpot view’s main frame at the configured origin.
-- Scope local network permissions and Content Security Policy changes to the configured Penpot origin. Keep mixed-content support limited to the Penpot view and retain TLS certificate validation.
+- Scope local network permissions and Content Security Policy changes to the configured Penpot origin. Keep Chromium’s mixed-content checks, TLS certificate validation and the site’s `upgrade-insecure-requests` directive intact.
 
 ## Tab readiness and session selection
 

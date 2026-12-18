@@ -16,7 +16,7 @@ test("local socket permission preserves script and other connection sources", ()
             "default-src 'self'; connect-src 'self' https://assets.example; script-src 'none'; upgrade-insecure-requests",
             "ws://localhost:4412"
         ),
-        "default-src 'self'; connect-src 'self' https://assets.example ws://localhost:4412; script-src 'none'"
+        "default-src 'self'; connect-src 'self' https://assets.example ws://localhost:4412; script-src 'none'; upgrade-insecure-requests"
     );
     assert.equal(
         allowLocalSocket("default-src 'none'", "ws://localhost:4412"),
