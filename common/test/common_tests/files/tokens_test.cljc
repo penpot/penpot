@@ -134,6 +134,29 @@
   (t/testing "doesnt accept invalid double"
     (t/is (nil? (cfo/parse-token-value ".3")))))
 
+(def ^:private shadow-value-schema
+  (cfo/make-token-value-schema :shadow))
+
+(defn- shadow-value
+  [overrides]
+  [(merge {:offset-x "0px"
+           :offset-y "4px"
+           :blur "6px"
+           :spread "0px"
+           :color "#0000001a"
+           :inset false}
+          overrides)])
+
+(t/deftest shadow-token-value-accepts-negative-spread
+  (t/is (true? (sm/validate shadow-value-schema
+                            (shadow-value {:spread "-1"}))))
+  (t/is (true? (sm/validate shadow-value-schema
+                            (shadow-value {:spread "-1px"})))))
+
+(t/deftest shadow-token-value-rejects-negative-blur
+  (t/is (false? (sm/validate shadow-value-schema
+                             (shadow-value {:blur "-1"})))))
+
 (t/deftest convert-dtcg-token-test
   (t/testing "keeps string scalar values untouched"
     (t/is (= {:name "spacing.16" :type :spacing :value "16"}

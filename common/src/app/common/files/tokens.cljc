@@ -113,13 +113,7 @@
        (fn [blur]
          (let [n (d/parse-double blur)]
            (or (nil? n) (not (< n 0)))))]]]
-    [:spread
-     [:and
-      :string
-      [:fn {:error/fn #(tr "workspace.tokens.shadow-token-spread-value-error")}
-       (fn [spread]
-         (let [n (d/parse-double spread)]
-           (or (nil? n) (not (< n 0)))))]]]
+    [:spread :string]
     [:color :string]
     [:inset {:optional true} :boolean]]])
 
