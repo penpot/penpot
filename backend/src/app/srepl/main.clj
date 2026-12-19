@@ -485,7 +485,7 @@
 ;; SNAPSHOTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(defn take-file-snapshot!
+(defn take-file-snapshot
   "An internal helper that persist the file snapshot using non-gc
   collectable file-changes entry."
   [& {:keys [file-id label]}]

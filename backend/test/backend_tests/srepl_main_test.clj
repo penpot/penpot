@@ -111,7 +111,7 @@
           file-id (create-snapshot-test-file profile 1)
           label   "Shared label"
           change  (save-page-name profile file-id "Administrative copy")
-          admin   (srepl/take-file-snapshot! :file-id file-id :label label)
+          admin   (srepl/take-file-snapshot :file-id file-id :label label)
           _       (save-page-name profile file-id "Manual version")
           manual  (snapshot-rpc :create-file-snapshot profile file-id :label label)
           _       (save-page-name profile file-id "Automatic version")
@@ -212,7 +212,7 @@
           legacy   (create-snapshot file-id {:label "Legacy administrative backup"
                                              :created-by "admin"})
           _        (save-page-name profile file-id "After legacy")
-          operator (srepl/take-file-snapshot! :file-id file-id :label "Operator backup")
+          operator (srepl/take-file-snapshot :file-id file-id :label "Operator backup")
           _        (save-page-name profile file-id "Manual version")
           manual   (snapshot-rpc :create-file-snapshot profile file-id :label "User version")
           _        (save-page-name profile file-id "Automatic version")
@@ -244,8 +244,8 @@
   (with-redefs [sys/system th/*system*]
     (let [profile (th/create-profile* 1)
           file-id (create-snapshot-test-file profile 1)
-          first   (srepl/take-file-snapshot! :file-id file-id :label "Before maintenance")
-          second  (srepl/take-file-snapshot! :file-id file-id :label "Before maintenance")]
+          first   (srepl/take-file-snapshot :file-id file-id :label "Before maintenance")
+          second  (srepl/take-file-snapshot :file-id file-id :label "Before maintenance")]
       (t/is (= :created (:snapshot-result first)))
       (t/is (= :existing (:snapshot-result second)))
       (t/is (= (:id first) (:id second)))
@@ -261,7 +261,7 @@
           _         (th/db-insert! :file-branch {:file-id file-id :id branch-id :name "draft"
                                                  :revn 0 :vern 0 :created-at (ct/now)})
           _         (th/db-update! :file-change {:branch-id branch-id} row-key)
-          backup    (srepl/take-file-snapshot! :file-id file-id :label "Main backup")
+          backup    (srepl/take-file-snapshot :file-id file-id :label "Main backup")
           output    (with-out-str (srepl/list-file-snapshots! file-id))
           before    (get-file-head th/*system* file-id)]
       (t/is (= :created (:snapshot-result backup)))
