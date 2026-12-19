@@ -56,12 +56,12 @@
                            WHERE conrelid = 'file_change'::regclass AND contype = 'c'"))))
 
 (t/deftest file-change-has-the-canonical-indexes
-  (t/is (= ["file_change__deleted_at__idx"
+  (t/is (= ["file_change__active_user_snapshots__idx"
+            "file_change__deleted_at__idx"
             "file_change__file_id__branch_id__kind__revn__idx"
             "file_change__file_id__revn__idx"
             "file_change__locked_by__idx"
             "file_change__profile_id__idx"
-            "file_change__user_snapshots__idx"
             "file_change_pkey"]
            (->> (db/exec! th/*pool* ["SELECT indexname AS name
                                        FROM pg_indexes
@@ -69,6 +69,19 @@
                                         AND schemaname = current_schema()
                                       ORDER BY indexname"])
                 (mapv :name)))))
+
+(t/deftest active-user-snapshot-index-covers-the-parent-and-every-leaf
+  (t/is (= 17
+           (query "SELECT count(*)
+                     FROM pg_partition_tree('file_change__active_user_snapshots__idx') AS t
+                     JOIN pg_index AS i ON i.indexrelid = t.relid
+                    WHERE i.indisvalid AND i.indisready AND i.indislive
+                      AND NOT i.indisunique AND i.indnkeyatts = 1
+                      AND pg_get_indexdef(i.indexrelid, 1, true) = 'file_id'
+                      AND pg_get_expr(i.indpred, i.indrelid) LIKE '%(kind = 1)%'
+                      AND pg_get_expr(i.indpred, i.indrelid) LIKE '%(created_by = ''user''%'
+                      AND pg_get_expr(i.indpred, i.indrelid) LIKE '%(deleted_at IS NULL)%'
+                      AND pg_get_expr(i.indpred, i.indrelid) NOT LIKE '%label%'"))))
 
 (t/deftest file-change-keeps-the-data-column-and-a-kind-column
   ;; The `data` column is kept: the `legacy-db` backend reads old payloads
