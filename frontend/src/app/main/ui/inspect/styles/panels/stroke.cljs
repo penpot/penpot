@@ -110,7 +110,7 @@
                color-image (:image stroke-type)
                value (cond
                        color-value (dm/str "border: " stroke-width "px " (d/name stroke-style) " " formatted-color-value ";")
-                       color-gradient (dm/str "border-image: " (uc/gradient->css color-gradient (:size stroke-type)) " 100 / " stroke-width "px;")
+                       color-gradient (dm/str "border: " stroke-width "px " (d/name stroke-style) " transparent; border-image: " (uc/gradient->css color-gradient (:size stroke-type)) " 1;")
                        color-image (dm/str "border-image: url(" (cfg/resolve-file-media color-image) ") 100 / " stroke-width "px;")
                        :else "")
                value (if-let [[top right bottom left] (cssv/stroke-per-side-widths stroke)]

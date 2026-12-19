@@ -41,7 +41,9 @@
     (some? token)      (:name token)
     (some? color-name) color-name
     (:color color)     (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
-    (:gradient color)  (dm/str css-term ": " (uc/color->background (assoc color :size gradient-size)) ";")
+    (:gradient color)  (if (= "border-color" css-term)
+                         (dm/str "border-image: " (uc/color->background (assoc color :size gradient-size)) " 1;")
+                         (dm/str css-term ": " (uc/color->background (assoc color :size gradient-size)) ";"))
     (:image color)     (dm/str css-term ": url(" image-url ") no-repeat center center / cover;")
     :else              "none"))
 

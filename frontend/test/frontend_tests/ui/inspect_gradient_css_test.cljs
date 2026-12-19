@@ -42,5 +42,12 @@
                           :stroke-style :solid
                           :stroke-alignment :inner
                           :stroke-color-gradient (linear-gradient [0 0.5] [1 0.5])}]}]
-    (t/is (= "border-image: linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%) 100 / 2px;"
+    (t/is (= "border: 2px solid transparent; border-image: linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%) 1;"
              (stroke/generate-stroke-shorthand [shape] "hex")))))
+
+(t/deftest copied-gradient-border-color-is-a-border-image
+  (t/is (= "border-image: linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%) 1;"
+           (row/clipboard-value {:color {:gradient (linear-gradient [0 0.5] [1 0.5])}
+                                 :css-term "border-color"
+                                 :format "hex"
+                                 :gradient-size {:width 100 :height 100}}))))
