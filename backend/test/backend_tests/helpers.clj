@@ -26,7 +26,7 @@
    [app.main :as main]
    [app.media]
    [app.media :as-alias mtx]
-   [app.metrics :as-alias metrics]
+   [app.metrics :as metrics]
    [app.migrations]
    [app.msgbus :as-alias mbus]
    [app.rpc :as-alias rpc]
@@ -34,11 +34,12 @@
    [app.rpc.commands.auth :as cmd.auth]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.files-create :as files.create]
-   [app.rpc.commands.files-update :as files.update]
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
+   [app.tasks.file-gc :as fgc]
+   [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
    [app.worker.runner]
@@ -57,6 +58,9 @@
    [yetti.request :as yreq]
    [yetti.response :as yres])
   (:import
+   io.prometheus.client.Collector$MetricFamilySamples
+   io.prometheus.client.Collector$MetricFamilySamples$Sample
+   io.prometheus.client.CollectorRegistry
    java.io.PipedInputStream
    java.io.PipedOutputStream
    java.nio.file.attribute.PosixFilePermissions
@@ -111,6 +115,18 @@
     (fs/create-dir dir)
     (with-redefs [tmp/default-tmp-dir (str dir)]
       (next))))
+
+(defn get-counter-total
+  "Sum every series with this exact Prometheus sample name."
+  [sample-name]
+  (let [^CollectorRegistry registry (metrics/get-registry (::metrics/metrics *system*))]
+    (->> (.metricFamilySamples registry)
+         (enumeration-seq)
+         (mapcat (fn [^Collector$MetricFamilySamples family] (.-samples family)))
+         (keep (fn [^Collector$MetricFamilySamples$Sample sample]
+                 (when (= sample-name (.-name sample))
+                   (.-value sample))))
+         (reduce + 0.0))))
 
 (defmacro with-audit-config
   "Rebind the flags and the values derived from them at boot. An optional
@@ -251,6 +267,27 @@
                              (doseq [table result]
                                (db/exec! conn [(str "delete from " table ";")])))))
     (next)))
+
+(defn history-before-payload-fk
+  "Exercise a historical migration or the paused collector with the schema
+  it ran against. Restore the current constraint before the next test."
+  [next]
+  (let [sql     "ALTER TABLE file_change %s CONSTRAINT file_change_payload_fkey%s"
+        {:keys [definition]}
+        (db/exec-one! *pool* ["SELECT pg_get_constraintdef(oid) AS definition
+                               FROM pg_constraint
+                              WHERE conrelid = 'file_change'::regclass
+                                AND conname = 'file_change_payload_fkey'"])]
+    (db/exec-one! *pool* [(format sql "DROP" "")])
+    (try
+      (next)
+      (finally
+        (database-reset #(db/exec-one! *pool* [(format sql "ADD" (str " " definition))]))))))
+
+(defmacro deftest-before-payload-fk
+  [name & body]
+  `(t/deftest ~name
+     (history-before-payload-fk (fn [] ~@body))))
 
 (defn clean-storage
   [next]
@@ -435,24 +472,6 @@
                                            :profile-id profile-id
                                            :role role}))))
 
-(defn update-file*
-  ([params] (update-file* *system* params))
-  ([system {:keys [file-id changes session-id profile-id revn]
-            :or {session-id (uuid/next) revn 0}}]
-   (-> system
-       (assoc ::files.update/timestamp (ct/now))
-       (db/tx-run! (fn [system]
-                     (let [file (files.update/get-file system file-id)]
-                       (#'files.update/update-file* system
-                                                    {:id file-id
-                                                     :revn revn
-                                                     :vern 0
-                                                     :file file
-                                                     :features (:features file)
-                                                     :changes changes
-                                                     :session-id session-id
-                                                     :profile-id profile-id})))))))
-
 (defn add-rect-change
   "A change that adds a 10x10 rect `id` to the root of `page-id`."
   [page-id id]
@@ -468,20 +487,33 @@
                           :parent-id uuid/zero
                           :frame-id uuid/zero})})
 
+(defn editor-commit
+  "Builds an `update-file-v2` request entry."
+  ([changes] (editor-commit changes 0))
+  ([changes base-revn]
+   {:commit-id (uuid/next)
+    :base-revn base-revn
+    :undo-group nil
+    :tags []
+    :changes (vec changes)}))
+
 (declare command!)
 
-(defn update-file! [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [features (cfeat/get-enabled-features cf/flags)
-        params   {::type :update-file
-                  ::rpc/profile-id profile-id
-                  :id file-id
-                  :session-id (uuid/random)
-                  :revn revn
-                  :vern 0
-                  :features features
-                  :changes changes}
-        out      (command! params)]
+(defn update-file!
+  "Saves one editor commit through `update-file-v2` and asserts it was written."
+  [& {:keys [profile-id file-id changes revn features]
+      :or {revn 0 features cfeat/supported-features}}]
+  (let [out (command! {::type :update-file-v2
+                       ::rpc/profile-id profile-id
+                       :id file-id
+                       :session-id (uuid/random)
+                       :revn revn
+                       :vern 0
+                       :features features
+                       :commits [(editor-commit changes revn)]})]
     (t/is (nil? (:error out)))
+    (t/is (nil? (get-in out [:result :rejected])))
+    (t/is (seq (get-in out [:result :written])))
     (:result out)))
 
 
@@ -724,6 +756,16 @@
                     (assoc ::jobs/name name)
                     (assoc ::jobs/params params)))))
 
+(defn run-legacy-file-gc
+  "Exercise the cleanup implementation without invoking the paused worker job."
+  [params]
+  (fgc/execute-file-gc *system* params))
+
+(defn run-legacy-objects-gc
+  "Exercise the physical purge implementation without invoking the paused job."
+  [params]
+  (ogc/execute-objects-gc (assoc *system* ::ogc/chunk-size 100) params))
+
 (def sql:pending-jobs
   "select * from job
     where status = 'new'
@@ -919,6 +961,33 @@
 (defn db-insert!
   [& params]
   (apply db/insert! *pool* params))
+
+(defn revision-payload
+  "Build a canonical revision payload for a fixture with an unknown base."
+  [redo-changes]
+  {:commits [{:id           (uuid/next)
+              :base-revn    nil
+              :undo-group   nil
+              :tags         []
+              :redo-changes redo-changes}]})
+
+(defn insert-history
+  "Insert paired history fixtures. Pass a payload to override the default
+  snapshot or revision payload."
+  ([row]
+   (insert-history row (if (= 1 (:kind row))
+                         {:type "snapshot" :data (or (:data row) (blob/encode {:pages []}))}
+                         {:type "revision"
+                          :data (blob/encode (revision-payload (or (some-> (:changes row) blob/decode) [])))})))
+  ([row payload]
+   (let [id  (or (:id row) (uuid/next))
+         key {:file-id (:file-id row) :id id}]
+     (db/tx-run! *pool*
+                 (fn [{:keys [::db/conn]}]
+                   (let [history (db/insert! conn :file-change (merge row key))]
+                     (db/insert! conn :file-data (merge {:backend "db" :deleted-at (:deleted-at row)}
+                                                        payload key))
+                     history))))))
 
 (defn db-delete!
   [& params]

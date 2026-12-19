@@ -8,7 +8,6 @@
   (:require
    [app.common.files.tokens :as cfo]
    [app.common.types.tokens-lib :as ctob]
-   [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.style-dictionary :as sd]
    [app.main.data.workspace.undo :as dwu]
@@ -65,22 +64,7 @@
     ptk/WatchEvent
     (watch [_ _ stream]
       (let [stopper-s (->> stream (rx/filter (ptk/type? ::watch-undo-stack)))]
-        (->> stream
-             (rx/filter dch/commit?)
-             (rx/map deref)
-             (rx/filter #(= :local (:source %)))
-             (rx/mapcat
-              (fn [{:keys [save-undo? undo-changes redo-changes undo-group tags stack-undo? selected-before translation?]}]
-                (if (and save-undo? (seq undo-changes))
-                  (rx/of (dwu/append-undo
-                          {:undo-changes undo-changes
-                           :redo-changes redo-changes
-                           :undo-group undo-group
-                           :tags tags
-                           :selected-before selected-before
-                           :translation (boolean translation?)}
-                          stack-undo?))
-                  (rx/empty))))
+        (->> (dwu/watch-commits stream)
              (rx/take-until stopper-s))))))
 
 ;; Support for async events in tests

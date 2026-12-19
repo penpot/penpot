@@ -384,18 +384,14 @@
         page-a   (get-in file [:data :pages 0])
         page-b   (uuid/random)
 
-        _        (th/command! {::th/type :update-file
-                               ::rpc/profile-id (:id owner)
-                               :id (:id file)
-                               :session-id (uuid/random)
-                               :revn 0
-                               :vern 0
-                               :changes [{:type :add-page
-                                          :id page-b
-                                          :page {:id page-b
-                                                 :name "Page B"
-                                                 :options {}
-                                                 :objects {}}}]})
+        _        (th/update-file! :profile-id (:id owner)
+                                  :file-id (:id file)
+                                  :changes [{:type :add-page
+                                             :id page-b
+                                             :page {:id page-b
+                                                    :name "Page B"
+                                                    :options {}
+                                                    :objects {}}}])
 
         thread-a (th/command! {::th/type :create-comment-thread
                                ::rpc/profile-id (:id owner)
@@ -475,18 +471,14 @@
         page-a   (get-in file [:data :pages 0])
         page-b   (uuid/random)
 
-        _        (th/command! {::th/type :update-file
-                               ::rpc/profile-id (:id owner)
-                               :id (:id file)
-                               :session-id (uuid/random)
-                               :revn 0
-                               :vern 0
-                               :changes [{:type :add-page
-                                          :id page-b
-                                          :page {:id page-b
-                                                 :name "Page B"
-                                                 :options {}
-                                                 :objects {}}}]})
+        _        (th/update-file! :profile-id (:id owner)
+                                  :file-id (:id file)
+                                  :changes [{:type :add-page
+                                             :id page-b
+                                             :page {:id page-b
+                                                    :name "Page B"
+                                                    :options {}
+                                                    :objects {}}}])
 
         thread-a (th/command! {::th/type :create-comment-thread
                                ::rpc/profile-id (:id owner)

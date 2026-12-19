@@ -11,7 +11,6 @@
    [app.binfile.v1 :as v1]
    [app.binfile.v3 :as v3]
    [app.common.data :as d]
-   [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
@@ -55,20 +54,7 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
 
 (defn- prepare-simple-file
   ([profile] (prepare-simple-file profile 1))
@@ -638,7 +624,12 @@
 
       (t/is (= 1 (count (:file-ids result))))
       (t/is (some? (get-in imported [:metadata :generated-by])))
-      (t/is (= "penpot" (get-in imported [:metadata :referer]))))))
+      (t/is (= "penpot" (get-in imported [:metadata :referer])))
+      (t/is (= "genesis"
+               (get-in (db/decode-json-pgobject
+                        (:metadata (th/db-get :file-data {:file-id (:id imported)
+                                                          :id (:id imported)})))
+                       [:catch-up-boundary :kind]))))))
 
 (t/deftest import-binfile-v3-without-file-version
   (let [profile (th/create-profile* 1)

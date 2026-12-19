@@ -43,24 +43,17 @@
    "differing ids" {:type :add-page :id (uuid/next) :page page}})
 
 (defn- add-page!
-  "Sends `change` alone, or as one commit group when `commit-id` is given,
-  which is how the editor sends its changes."
   ([profile file change]
-   (add-page! profile file change nil))
+   (add-page! profile file change (uuid/next)))
   ([profile file change commit-id]
-   (th/command! (cond-> {::th/type :update-file
-                         ::rpc/profile-id (:id profile)
-                         :id (:id file)
-                         :session-id (uuid/next)
-                         :revn 0
-                         :vern 0
-                         :features cfeat/supported-features}
-                  (nil? commit-id)
-                  (assoc :changes [change])
-
-                  (some? commit-id)
-                  (assoc :changes-with-metadata
-                         [{:commit-id commit-id :changes [change]}])))))
+   (th/command! {::th/type :update-file-v2
+                 ::rpc/profile-id (:id profile)
+                 :id (:id file)
+                 :session-id (uuid/next)
+                 :revn 0
+                 :vern 0
+                 :features cfeat/supported-features
+                 :commits [(assoc (th/editor-commit [change]) :commit-id commit-id)]})))
 
 (defn- stored-page
   [profile file page-id]
@@ -88,10 +81,10 @@
              (let [out (add-page! profile file change)]
                (if refused?
                  (do
-                   (t/is (th/ex-of-code? (:error out) :referential-integrity))
+                   (t/is (= :referential-integrity (get-in out [:result :rejected :error :code])))
                    (t/is (nil? (stored-page profile file page-id))))
                  (do
-                   (t/is (nil? (:error out)))
+                   (t/is (seq (get-in out [:result :written])))
                    (t/is (some? (stored-page profile file page-id)))))))))))))
 
 (t/deftest update-file-rejects-the-commit-of-an-invalid-whole-page-add-page
@@ -107,6 +100,6 @@
       (let [out      (add-page! profile file change commit-id)
             rejected (get-in out [:result :rejected])]
         (t/is (nil? (:error out)))
-        (t/is (= commit-id (:failed-commit-id rejected)))
+        (t/is (= [commit-id] (:commit-ids rejected)))
         (t/is (= :referential-integrity (get-in rejected [:error :code])))
         (t/is (nil? (stored-page profile file page-id)))))))

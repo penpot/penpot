@@ -283,7 +283,7 @@
              (->> (dwm/upload-media-url name file-id url)
                   (rx/take 1)
                   ;; Saves may have failed while the upload ran
-                  (rx/tap (fn [_] (r/check-writable)))
+                  (rx/tap (fn [_] (r/check-writable file-id)))
                   (rx/map format/format-image)
                   (rx/tap #(st/emit! (se/event plugin-id "add-media")))
                   (rx/subs! resolve reject)))))))
@@ -319,7 +319,7 @@
                   :on-svg identity})
                 (rx/take 1)
                 ;; Saves may have failed while the upload ran
-                (rx/tap (fn [_] (r/check-writable)))
+                (rx/tap (fn [_] (r/check-writable file-id)))
                 (rx/map format/format-image)
                 (rx/tap #(st/emit! (se/event plugin-id "add-media")))
                 (rx/subs! resolve reject))))))

@@ -49,7 +49,7 @@
        :set
        (fn [value]
          (cond
-           (not (r/check-permission plugin-id "content:write"))
+           (not (r/check-file-permission plugin-id "content:write" file-id))
            (u/not-valid plugin-id :label "Plugin doesn't have 'content:write' permission")
 
            (or (not (string? value)) (empty? value))
@@ -79,7 +79,7 @@
         (js/Promise.
          (fn [resolve reject]
            (cond
-             (not (r/check-permission plugin-id "content:write"))
+             (not (r/check-version-restore-permission plugin-id))
              (u/reject-not-valid reject :restore "Plugin doesn't have 'content:write' permission")
 
              :else
@@ -93,7 +93,7 @@
         (js/Promise.
          (fn [resolve reject]
            (cond
-             (not (r/check-permission plugin-id "content:write"))
+             (not (r/check-file-permission plugin-id "content:write" file-id))
              (u/reject-not-valid reject :remove "Plugin doesn't have 'content:write' permission")
 
              :else
@@ -107,7 +107,7 @@
         (js/Promise.
          (fn [resolve reject]
            (cond
-             (not (r/check-permission plugin-id "content:write"))
+             (not (r/check-file-permission plugin-id "content:write" file-id))
              (u/reject-not-valid reject :pin "Plugin doesn't have 'content:write' permission")
 
              (not= "system" (:created-by @data))
@@ -217,7 +217,7 @@
         (not (string? value))
         (u/not-valid plugin-id :setPluginData-value value)
 
-        (not (r/check-permission plugin-id "content:write"))
+        (not (r/check-file-permission plugin-id "content:write" id))
         (u/not-valid plugin-id :setPluginData "Plugin doesn't have 'content:write' permission")
 
         :else
@@ -253,7 +253,7 @@
         (not (string? value))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
-        (not (r/check-permission plugin-id "content:write"))
+        (not (r/check-file-permission plugin-id "content:write" id))
         (u/not-valid plugin-id :setSharedPluginData "Plugin doesn't have 'content:write' permission")
 
         :else
@@ -380,12 +380,12 @@
             (js/Promise.
              (fn [resolve reject]
                (cond
-                 (not (r/check-permission plugin-id "content:write"))
+                 (not (r/check-file-permission plugin-id "content:write" id))
                  (u/reject-not-valid reject :saveVersion "Plugin doesn't have 'content:write' permission")
 
                  :else
                  (st/emit!
-                  (dwv/create-version-from-plugins id label resolve reject)
+                  (dwv/create-version-from-plugins id label #(r/check-writable id) resolve reject)
                   (se/event plugin-id "create-version" :file-id id)))))]
         (-> (js/Promise.all #js [users-promise create-version-promise])
             (.then
