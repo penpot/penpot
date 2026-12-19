@@ -218,7 +218,6 @@
   ([revn vern]
    {:revn revn
     :vern vern
-    :saved-revn (inc revn)
     :written [{:id (uuid/next) :revn (inc revn) :kind :edit}]
     :edit-matches-request true
     :recovery {:mode :none}}))

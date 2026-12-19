@@ -1512,7 +1512,7 @@
                                                            (:minimum rebase 0)
                                                            (:minimum library-restore 0)
                                                            (if transfer (:minimum demand 0) 0)
-                                                           (or (:saved-revn answer) (:revn answer) 0) latest)
+                                                           (or (porder/get-saved-revn answer) (:revn answer) 0) latest)
                                              :repairs (cond-> (into (or (:repairs known) #{}) (concat repairs (:repairs rebase)))
                                                         repair (conj repair))
                                              :compensation-skipped (or (:compensation-skipped known)
@@ -1897,7 +1897,8 @@
      (watch [_ state stream]
        (let [{:keys [file-id file-vern] :as entry} (get-in state [:persistence :index entry-id])
              {:keys [answer request-id sent-revn load-id] :as save} (::save-result entry)
-             {:keys [revn saved-revn repair]} answer
+             {:keys [revn repair]} answer
+             saved-revn (porder/get-saved-revn answer)
              repairs    (when-let [row (get-save-repair answer)] #{row})
              minimum    (or saved-revn revn)
              reconcile  #(reconcile-file file-id {:minimum minimum :entry-id entry-id :repairs repairs})]
@@ -2619,7 +2620,7 @@
 (defn- rejection-base-proven?
   [state {:keys [file-id file-vern] :as entry} {:keys [answer sent-revn] :as save}]
   (let [order     (get-file-order state file-id)
-        revisions (if (:saved-revn answer)
+        revisions (if (porder/get-saved-revn answer)
                     (porder/save-revisions sent-revn answer)
                     (porder/rejected-base sent-revn answer))]
     (and (= :apply (save-decision state entry save revisions order))
@@ -2667,7 +2668,7 @@
                                                    (concat compensate kept-saved))}))
            (apply-rollback-plan it state stream plan
                                 {:entry-id id :saved-file-id file-id
-                                 :minimum (or (:saved-revn answer) (:revn answer))}))
+                                 :minimum (or (porder/get-saved-revn answer) (:revn answer))}))
           (rx/empty)))
 
       ptk/EffectEvent

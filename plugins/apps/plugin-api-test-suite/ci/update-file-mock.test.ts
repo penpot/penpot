@@ -42,7 +42,7 @@ describe('mocked persistence', () => {
     ] as const) {
       assert.equal(answer['~:revn'], revn);
       assert.equal(answer['~:vern'], 3);
-      assert.equal(answer['~:saved-revn'], revn + 1);
+      assert.ok(!('~:saved-revn' in answer));
       assert.deepEqual(answer['~:recovery'], { '~:mode': '~:none' });
       assert.equal(answer['~:edit-matches-request'], true);
       assert.equal(answer['~:written'][0]['~:kind'], '~:edit');
@@ -70,6 +70,6 @@ describe('mocked persistence', () => {
     });
     const answer = JSON.parse(createUpdateFileV2Response(request));
     assert.equal(answer['~:vern'], file['~:vern']);
-    assert.equal(answer['~:saved-revn'], file['~:revn'] + 1);
+    assert.equal(answer['~:written'][0]['~:revn'], file['~:revn'] + 1);
   });
 });

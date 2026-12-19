@@ -241,7 +241,7 @@
                   :required [(select-keys predecessor [:id :revn])]}
                  (:recovery result)))
         (t/is (= 1 (count rows)))
-        (t/is (= (inc n) (:saved-revn result) (:revn (stored-file file-id))))
+        (t/is (= (inc n) (-> result :written peek :revn) (:revn (stored-file file-id))))
         (t/is (= {:id (:id row) :revn (inc n) :changes repair-redo :position :before-edit}
                  (:repair result)))
         (t/is (= [{:id (:id row) :revn (inc n) :kind :edit}]
@@ -271,9 +271,9 @@
                                               ::rpc/profile-id (:id profile)
                                               :file-id file-id :vern 0
                                               :since since :until since
-                                              :confirm-revn (:saved-revn saved)
-                                              :confirm-id (-> saved :written first :id)})))]
-          (t/is (= (inc n) (:saved-revn saved)))
+                                              :confirm-revn (-> saved :written peek :revn)
+                                              :confirm-id (-> saved :written peek :id)})))]
+          (t/is (= (inc n) (-> saved :written peek :revn)))
           (t/is (= {:head (+ n 2) :vern 0 :reload true} (check n saved)))
           (t/is (= (-> next :written first (select-keys [:id :revn]))
                    (:confirmed-row (check (inc n) next)))))))))
@@ -437,7 +437,7 @@
                   stored (stored-file file-id)
                   row    (last (change-rows file-id))]
               (t/is (= [(:commit-id bad-edit)] (get-in result [:rejected :commit-ids])))
-              (t/is (= (inc n) (:saved-revn result)))
+              (t/is (= (inc n) (-> result :written peek :revn)))
               (t/is (not (contains? result :repair)))
               (t/is (= [{:id (:id row) :revn (inc n) :kind :edit}]
                        (:written result)))
@@ -479,7 +479,7 @@
               stored (stored-file file-id)]
           (t/is (th/success? out))
           (t/is (= 1 @orders) "only the original data is repaired")
-          (t/is (= (inc n) (:saved-revn result)))
+          (t/is (= (inc n) (-> result :written peek :revn)))
           (t/is (= :before-edit (get-in result [:repair :position])))
           (t/is (= [[:edit (inc n)]]
                    (mapv (juxt :kind :revn) (:written result))))
@@ -548,6 +548,20 @@
         (t/is (= "application/transit+json" (-> response .headers (.firstValue "content-type") (.orElse nil))))
         [(.statusCode response) (transit/decode-str (.body response))]))))
 
+(t/deftest transit-v2-reports-the-written-revision-without-saved-revn
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id page-id revn]} (setup-file)
+            token   (make-session-token profile)
+            entry   (th/editor-commit [{:type :mod-page :id page-id :name "Renamed page"}] revn)
+            params  {:session-id (uuid/next) :revn revn :vern 0 :features cfeat/supported-features
+                     :commits [entry]}
+            [status result] (http-file-request origin token file-id :update-file-v2 params)]
+        (t/is (= 200 status))
+        (t/is (= revn (:revn result)))
+        (t/is (= (inc revn) (-> result :written peek :revn)))
+        (t/is (not (contains? result :saved-revn)))))))
+
 (defn- assert-clean-params-error
   [status error hint]
   (t/is (= 400 status))
@@ -566,7 +580,7 @@
                                               (assoc params :commits [entry]))]
         (assert-clean-params-error status error "invalid params for update-file-v2 (tags)")
         (t/is (= 200 saved))
-        (t/is (= (inc revn) (:saved-revn result)))))))
+        (t/is (= (inc revn) (-> result :written peek :revn)))))))
 
 (t/deftest transit-v2-does-not-echo-unknown-keys-in-the-hint
   (with-http-router
@@ -601,7 +615,7 @@
         (t/is (= history (mapv :id (change-rows file-id))))
         (let [[saved result] (http-file-request origin token file-id :update-file-v2 params)]
           (t/is (= 200 saved))
-          (t/is (= (inc revn) (:saved-revn result)))
+          (t/is (= (inc revn) (-> result :written peek :revn)))
           (t/is (= "Renamed page" (get-in (stored-file file-id) [:data :pages-index page-id :name]))))))))
 
 (t/deftest transit-v2-rejects-enabling-the-validation-override
@@ -745,7 +759,7 @@
              refs      (th/db-query :file-media-object {:file-id file-id})
              linked-id (:id (first refs))]
          (t/is (= 200 status get-status))
-         (t/is (= {:revn n :vern 0 :saved-revn (inc n) :media-relinked true :recovery {:mode :none}
+         (t/is (= {:revn n :vern 0 :media-relinked true :recovery {:mode :none}
                    :written [{:id (:id row) :revn (inc n) :kind :edit}]
                    :repair {:id (:id row) :revn (inc n) :position :before-edit :changes repair-redo}}
                   result))
@@ -784,7 +798,7 @@
              edit     (last (change-rows file-id))
              [fix :as commits] (:commits (get-payload edit))]
          (t/is (= 200 status))
-         (t/is (= {:revn n :vern 0 :saved-revn (inc n) :recovery {:mode :none}
+         (t/is (= {:revn n :vern 0 :recovery {:mode :none}
                    :written [{:id (:id edit) :revn (inc n) :kind :edit}]
                    :repair {:id (:id edit) :revn (inc n) :position :before-edit :changes (:redo-changes fix)}}
                   result))
@@ -922,7 +936,7 @@
              repair-redo (:redo-changes fix)]
          (t/is (= 200 status get-status))
          (t/is (= [(inc n)] (mapv :revn rows)))
-         (t/is (= (inc n) (:saved-revn result) (:revn recovered)))
+         (t/is (= (inc n) (-> result :written peek :revn) (:revn recovered)))
          (t/is (= (mapv :id rows) (mapv :id (:written result))))
          (t/is (= {:id (:id row) :revn (inc n) :position :before-edit :changes repair-redo}
                   (:repair result)))
@@ -952,7 +966,7 @@
              [get-status recovered] (http-file-request origin token file-id :get-file nil)
              row     (last (change-rows file-id))]
          (t/is (= 200 status get-status))
-         (t/is (= (inc revn) (:saved-revn result) (:revn recovered)))
+         (t/is (= (inc revn) (-> result :written peek :revn) (:revn recovered)))
          (t/is (not (contains? result :repair)))
          (t/is (not (contains? result :media-relinked)))
          (t/is (= [(:commit-id rejected)] (get-in result [:rejected :commit-ids])))
@@ -1321,7 +1335,7 @@
           rows   (filter #(= n (:revn %)) (label-rows file-id))
           snap   (fsnap/get-snapshot th/*system* file-id (:id (first rows)))]
       (t/is (th/success? out))
-      (t/is (= (inc n) (get-in out [:result :saved-revn])))
+      (t/is (= (inc n) (-> out :result :written peek :revn)))
       (t/is (= [(str "internal/snapshot/" n)] (mapv :label rows)))
       (t/is (= (:data broken)
                (:data (fdata/realize th/*system* (assoc snap :id file-id))))))))

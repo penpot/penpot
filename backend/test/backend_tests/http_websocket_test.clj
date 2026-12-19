@@ -368,7 +368,7 @@
         peer       (open-registered-connection owner-id)
         session-id (get-in caller [:wsp ::ws/session-id])]
     (t/is (th/success? snapshot))
-    (t/is (= 1 (get-in saved [:result :saved-revn])))
+    (t/is (= 1 (-> saved :result :written peek :revn)))
     (try
       (let [call nitrate/call]
         (with-redefs [nitrate/call (fn [cfg method params]
@@ -554,7 +554,7 @@
               file-msg   (poll-msg! (:output peer) :file-change delivery-timeout-ms)
               lib-msg    (poll-msg! (:output library) :library-change delivery-timeout-ms)]
           (t/is (th/success? out))
-          (t/is (= (inc revn) (:saved-revn result) (:revn file-msg) (:revn lib-msg)))
+          (t/is (= (inc revn) (-> result :written peek :revn) (:revn file-msg) (:revn lib-msg)))
           (t/is (true? (:library-change file-msg)))
           (t/is (= (mapv :id (:written result)) (:revision-ids file-msg)))
           (t/is (= (into (get-in result [:repair :changes])
@@ -659,8 +659,9 @@
                              (blob/decode (:changes row))))
               linked-id  (get-in stored [:data :pages-index page-id :objects shape :fills 0 :fill-image :id])]
           (t/is (th/success? out))
-          (t/is (= {:revn revn :vern 0 :saved-revn (inc revn) :media-relinked true :recovery {:mode :none}}
+          (t/is (= {:revn revn :vern 0 :media-relinked true :recovery {:mode :none}}
                    (dissoc result :written :repair)))
+          (t/is (= (inc revn) (:revn row)))
           (t/is (= :before-edit (get-in result [:repair :position])))
           (t/is (uuid? linked-id))
           (t/is (not= (:id image) linked-id))
@@ -701,7 +702,7 @@
           (t/is (= [(inc revn)]
                    (mapv :revn (get-in second-save [:result :recovery :required]))))
           (t/is (= [(+ revn 2)] (mapv :revn (get-in second-save [:result :written]))))
-          (t/is (= (+ revn 2) (get-in second-save [:result :saved-revn]) (:revn ordinary)))
+          (t/is (= (+ revn 2) (-> second-save :result :written peek :revn) (:revn ordinary)))
           (t/is (= [(get-in second-save [:result :written 0 :id])] (:revision-ids ordinary)))
           (@callback)
           (let [aggregate (poll-msg! (:output peer) :file-change delivery-timeout-ms)]

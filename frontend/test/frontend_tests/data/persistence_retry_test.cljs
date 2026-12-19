@@ -89,9 +89,7 @@
   (await (check-failed-save-response (rx/of (thp/save-response 0 1)))))
 
 (t/deftest ^:async a-save-acknowledgment-must-have-consecutive-written-rows
-  (let [answer (-> (thp/save-response 0)
-                   (assoc :saved-revn 2)
-                   (assoc-in [:written 0 :revn] 2))]
+  (let [answer (assoc-in (thp/save-response 0) [:written 0 :revn] 2)]
     (await (check-failed-save-response (rx/of answer)))))
 
 (t/deftest ^:async an-ordinary-save-acknowledgment-must-include-edit-equality
@@ -925,16 +923,16 @@
                               :total (assoc (thp/rejection (:id @first-edit) (:id @last-edit))
                                             :revn 1 :recovery recovery)
                               :partial (assoc (thp/rejection (:id @last-edit))
-                                              :revn 1 :saved-revn 2 :recovery recovery
+                                              :revn 1 :recovery recovery
                                               :written [(thp/written-row :edit retried)])
-                              :repaired {:revn 1 :vern 0 :saved-revn 3 :recovery recovery
+                              :repaired {:revn 1 :vern 0 :recovery recovery
                                          :written [(thp/written-row :edit retried)
                                                    (thp/written-row :repair repair)]
                                          :repair (select-keys repair [:id :revn :changes])}
                               :late-first (assoc (thp/save-response 0) :written [(thp/written-row :edit retried)])
                               (assoc (thp/save-response 1) :written [(thp/written-row :edit retried)]
                                      :recovery recovery))
-                 read-revn  (inc (or (:saved-revn answer) (:revn answer)))
+                 read-revn  (inc (or (:revn (peek (:written answer))) (:revn answer)))
                  batch      (mapv (fn [edit]
                                     {:commit-id (:id @edit) :base-revn 0 :undo-group group :tags []
                                      :changes (:redo-changes @edit)})
@@ -959,7 +957,7 @@
              (t/is (= [batch batch] (sent-commits requests)) "retry keeps each ID and its forward changes")
 
              (t/is (= (:revn answer) (:revn @server)) "the retry reports the base it read")
-             (when (:saved-revn answer) (write-row retried))
+             (when (seq (:written answer)) (write-row retried))
              (when (:repair answer) (write-row repair))
              ;; This later peer value must win over every visible save and repair.
              (write-row {:changes [(thp/rename page-id shape-id "Peer edit")]})

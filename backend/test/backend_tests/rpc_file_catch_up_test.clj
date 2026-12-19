@@ -75,7 +75,7 @@
 (defn- add-shape
   [{:keys [shape-id page-id] :as ctx}]
   (let [out (save ctx 0 [(th/add-rect-change page-id shape-id)])]
-    (t/is (= 1 (get-in out [:result :saved-revn])))))
+    (t/is (= 1 (-> out :result :written peek :revn)))))
 
 (defn- get-file
   [{:keys [file-id profile-id]}]
@@ -101,7 +101,7 @@
 (defn- save-rename
   [ctx revn name]
   (let [out (save ctx revn (rename-shape ctx name))]
-    (t/is (= (inc revn) (get-in out [:result :saved-revn])))
+    (t/is (= (inc revn) (-> out :result :written peek :revn)))
     (-> out :result :written first :id)))
 
 (t/deftest replays-exactly-the-file-data-at-through
@@ -113,7 +113,7 @@
         after (get-file ctx)
         later (save ctx 2 (rename-shape ctx "Later"))
         out   (th/command-raw! (catch-up-params ctx 1 {:until 2}))]
-    (t/is (= 3 (get-in later [:result :saved-revn])))
+    (t/is (= 3 (-> later :result :written peek :revn)))
     (t/is (= {:head 3 :vern 0 :through 2
               :rows [{:id (-> saved :result :written first :id)
                       :revn 2 :session-id (:session-id ctx) :changes redo}]}
@@ -259,7 +259,7 @@
 (t/deftest a-marker-with-an-extra-key-cannot-authorize-catch-up
   (let [{:keys [file-id page-id] :as ctx} (create-file)
         rename (fn [name] [{:type :mod-page :id page-id :name name}])]
-    (t/is (= 1 (get-in (save ctx 0 (rename "First")) [:result :saved-revn])))
+    (t/is (= 1 (-> (save ctx 0 (rename "First")) :result :written peek :revn)))
     (db/exec! th/*system*
               ["UPDATE file_data
                    SET metadata = jsonb_set(metadata, '{catch-up-boundary,extra}', 'true')
@@ -267,7 +267,7 @@
                file-id file-id])
     (t/is (= {:head 1 :vern 0 :reload true} (:result (catch-up ctx 1))))
     (let [out (save ctx 0 (rename "Second"))]
-      (t/is (= 2 (get-in out [:result :saved-revn])))
+      (t/is (= 2 (-> out :result :written peek :revn)))
       (t/is (= :reload (get-in out [:result :recovery :mode]))))))
 
 (t/deftest a-new-file-cannot-persist-a-negative-boundary-revision
@@ -316,7 +316,7 @@
   (let [ctx   (create-file :is-shared true)
         _     (add-shape ctx)
         saved (save ctx 1 (rename-shape ctx "Shared rename"))]
-    (t/is (= 2 (get-in saved [:result :saved-revn])))
+    (t/is (= 2 (-> saved :result :written peek :revn)))
     (t/is (= {:head 2 :vern 0 :reload true}
              (:result (catch-up ctx 1))))))
 

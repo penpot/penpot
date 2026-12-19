@@ -418,7 +418,7 @@
                accepted     (rename "Saved")
                repair-row   {:id (uuid/next) :revn 2
                              :changes [(thp/set-attr page-id shape-id :opacity 0.7)]}
-               answer       {:revn 0 :vern 0 :saved-revn 2
+               answer       {:revn 0 :vern 0
                              :repair repair-row
                              :written [{:id (uuid/next) :revn 1 :kind :edit}
                                        (thp/written-row :repair repair-row)]

@@ -204,7 +204,7 @@
   "Check that the written rows match the accepted prefix. Validate their count,
   identities, and consecutive revisions, and keep old two-row repair replies
   distinct from inline repairs."
-  [commits {:keys [revn written saved-revn rejected repair media-relinked edit-matches-request] :as answer}]
+  [commits {:keys [revn written rejected repair media-relinked edit-matches-request] :as answer}]
   (when (and (vector? written) (<= (count written) 2))
     (let [accepted (if rejected
                      (subvec commits 0 (- (count commits) (count (:commit-ids rejected))))
@@ -216,9 +216,6 @@
            (= (count written) (count (into #{} (map :id) written)))
            (= (map :revn written) (range (inc revn) (+ revn 1 (count written))))
            (or (not (contains? answer :media-relinked)) (boolean? media-relinked))
-           (if saved?
-             (= saved-revn (:revn (peek written)))
-             (not (contains? answer :saved-revn)))
            (case kinds
              [:edit]
              (if (contains? answer :repair)
@@ -242,6 +239,11 @@
            (if (and (= [:edit] kinds) (not (or repair rejected media-relinked)))
              (boolean? edit-matches-request)
              (not (contains? answer :edit-matches-request)))))))
+
+(defn get-saved-revn
+  "Read the last revision written by a validated save response."
+  [{:keys [written]}]
+  (:revn (peek written)))
 
 (defn valid-save-response?
   "Check a save acknowledgement against the submitted POST, including its

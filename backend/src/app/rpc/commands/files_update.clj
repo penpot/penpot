@@ -188,8 +188,6 @@
       [:revn {:min 0} ::sm/int]
       [:kind [::sm/one-of #{:edit}]]]]]
    [:recovery schema:save-recovery]
-   ;; Present only when the request wrote a revision
-   [:saved-revn {:optional true :min 0} ::sm/int]
    [:edit-matches-request {:optional true} ::sm/boolean]
    [:media-relinked {:optional true} ::sm/boolean]
    [:repair {:optional true}
@@ -692,7 +690,6 @@
              :vern vern
              :written written
              :recovery (get-save-recovery cfg params revn matches?)}
-      (seq written) (assoc :saved-revn (:revn (peek written)))
       ordinary? (assoc :edit-matches-request matches?))))
 
 (defn- update-file*

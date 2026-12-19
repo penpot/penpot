@@ -495,7 +495,7 @@
                                                          :name name}]
                                                        revn)]})]
     (t/is (th/success? out))
-    (t/is (= (inc revn) (get-in out [:result :saved-revn])))))
+    (t/is (= (inc revn) (-> out :result :written peek :revn)))))
 
 (defn- check-snapshot-ok
   "Save a version of the file and check that it was created."

@@ -309,7 +309,7 @@
           (t/is (= [(:changes good)] (mapv :changes (:lagged result))))
           (do
             (t/is (not (contains? result :lagged)))
-            (t/is (= 1 (:saved-revn result)))
+            (t/is (= 1 (-> result :written peek :revn)))
             (t/is (= (mapv :id rows) (mapv :id (:written result))))))
         (t/is (= (inc partial) (refused "changes" "data-validation" "partial")))
         (t/is (= whole (refused "changes" "data-validation" "refused")))
@@ -437,12 +437,12 @@
                                               REFERENCES save_test_parent (id) DEFERRABLE INITIALLY DEFERRED)
                                              ON COMMIT DROP"])
                         (db/exec-one! conn ["INSERT INTO save_test_child (parent_id) VALUES (1)"])
-                        (reset! prepared [(:saved-revn result)
+                        (reset! prepared [(-> result :written peek :revn)
                                           (get-in result [:rejected :commit-ids])
                                           (:revn (db/get* conn :file {:id file-id}))]))))
                    nil
                    (catch SQLException cause cause))]
-    (t/is (= 1 (get-in initial [:result :saved-revn])))
+    (t/is (= 1 (-> initial :result :written peek :revn)))
     (t/is (= 1 (count old-rows)))
     (t/is (= [2 [(:commit-id bad)] 2] @prepared))
     (t/is (= "23503" (some-> ^SQLException failure .getSQLState)))

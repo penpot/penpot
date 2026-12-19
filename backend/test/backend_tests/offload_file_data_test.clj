@@ -446,7 +446,7 @@
                           :vern 0
                           :commits [commit]}))]
       (t/is (nil? error))
-      (t/is (= 2 (:saved-revn result)))
+      (t/is (= 2 (-> result :written peek :revn)))
       (let [key     {:file-id file-id :id (get-in result [:written 0 :id])}
             before  (th/db-get :file-data key)
             changes (:changes (th/db-get :file-change key))]

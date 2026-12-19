@@ -26,7 +26,6 @@ export function createUpdateFileV2Response(body: string): string {
   return JSON.stringify({
     '~:revn': revn,
     '~:vern': vern,
-    '~:saved-revn': savedRevn,
     '~:written': [
       { '~:id': `~u${randomUUID()}`, '~:revn': savedRevn, '~:kind': '~:edit' },
     ],

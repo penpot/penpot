@@ -1909,7 +1909,7 @@
             answer   (cond-> (-> answer
                                  (assoc :rejected rejected :recovery (assoc (:recovery answer) :mode :reload))
                                  (dissoc :edit-matches-request))
-                       (not partial?) (-> (assoc :written []) (dissoc :saved-revn)))
+                       (not partial?) (assoc :written []))
             data     (if partial? (cpc/process-changes stored (:changes row-9) false) server)]
         (remote row-7)
         (when partial? (remote row-9))
@@ -3383,7 +3383,6 @@
    (let [row {:id (uuid/next) :revn (inc revn)}]
      {:revn revn
       :vern 0
-      :saved-revn (inc revn)
       :repair (assoc row :position position :changes repair)
       :written [(thp/written-row :edit row)]
       :recovery (if (seq prior) (thp/recovery :wait 0 prior) {:mode :none})})))
@@ -3392,7 +3391,6 @@
   [repair]
   {:revn 0
    :vern 0
-   :saved-revn 2
    :written [(thp/written-row :repair repair)
              {:id (uuid/next) :revn 2 :kind :edit}]
    :recovery {:mode :none}})

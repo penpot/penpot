@@ -69,7 +69,6 @@ export class BasePage {
             ...response,
             "~:vern": vern,
             "~:revn": revn,
-            "~:saved-revn": savedRevn,
             "~:written": [
               {
                 "~:id": `~u${randomUUID()}`,

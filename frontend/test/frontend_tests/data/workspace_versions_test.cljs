@@ -1105,7 +1105,7 @@
                    request  (get-in @store [:workspace-versions :restore-read])
                    history  (:workspace-undo @store)
                    answer   (thp/save-response (:revn live) (:vern live))
-                   recovery (assoc live :revn (:saved-revn answer))]
+                   recovery (assoc live :revn (:revn (peek (:written answer))))]
                (rx/push! save answer)
                (await (async/wait-for #(= 4 (:get-file (counts))) "normal save recovery has its own GET"))
                (rx/push! save-read recovery)

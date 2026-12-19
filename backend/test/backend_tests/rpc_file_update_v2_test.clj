@@ -156,7 +156,7 @@
                        :main-instance-page page-id}]
         saved        (save ctx {:commits [(th/editor-commit initial)]})
         modify       {:type :mod-obj :page-id page-id :id shape-id}]
-    (t/is (= 1 (get-in saved [:result :saved-revn])))
+    (t/is (= 1 (-> saved :result :written peek :revn)))
     ;; Check the shape schema without the separate referential check.
     (with-redefs [cf/flags (disj cf/flags :file-validation)]
       (let [edit (assoc modify :operations [{:type :set :attr :component-file :val nil}])
@@ -169,7 +169,7 @@
           out   (save ctx {:revn 1 :commits [(th/editor-commit [edit] 1)]})
           file  (bfc/get-file th/*system* file-id :realize? true)
           shape (get-in file [:data :pages-index page-id :objects shape-id])]
-      (t/is (= 2 (get-in out [:result :saved-revn])))
+      (t/is (= 2 (-> out :result :written peek :revn)))
       (t/is (true? (:blocked shape)))
       (t/is (= link (select-keys shape [:component-id :component-file]))))))
 
@@ -301,7 +301,6 @@
     (t/is (= {:revn 0 :vern 0
               :written [{:revn 1 :kind :edit :id (:id row)}]
               :recovery {:mode :none}
-              :saved-revn 1
               :edit-matches-request true}
              (:result out)))
     (t/is (uuid? (:id row)))
@@ -380,7 +379,7 @@
           (t/is (nil? (:error out)))
           (t/is (= {:mode :catch-up :since 1 :until 2 :required [second-row]}
                    (get-in out [:result :recovery])))
-          (t/is (= 3 (get-in out [:result :saved-revn])))
+          (t/is (= 3 (-> out :result :written peek :revn)))
           (t/is (not (contains? (:result out) :lagged))))))))
 
 (t/deftest save-recovery-requires-the-catch-up-boundary
@@ -390,7 +389,7 @@
     (delete-boundary file-id)
     (binding [cf/flags (conj cf/flags :file-catch-up)]
       (let [out (save ctx {:commits [(group "Second")]})]
-        (t/is (= 2 (get-in out [:result :saved-revn])))
+        (t/is (= 2 (-> out :result :written peek :revn)))
         (t/is (= :reload (get-in out [:result :recovery :mode])))))))
 
 (t/deftest save-recovery-rejects-a-boundary-from-another-vern
@@ -400,7 +399,7 @@
     (th/db-update! :file {:vern 11} {:id file-id})
     (binding [cf/flags (conj cf/flags :file-catch-up)]
       (let [out (save ctx {:vern 11 :commits [(group "Second")]})]
-        (t/is (= 2 (get-in out [:result :saved-revn])))
+        (t/is (= 2 (-> out :result :written peek :revn)))
         (t/is (= :reload (get-in out [:result :recovery :mode])))))))
 
 (t/deftest identifies-all-predecessors-even-when-one-is-too-old-for-catch-up
@@ -425,7 +424,7 @@
             (t/is (= {:mode :reload :since 0 :until 3
                       :required (mapv #(select-keys % [:id :revn]) [a b c])}
                      (get-in out [:result :recovery])))
-            (t/is (= 4 (get-in out [:result :saved-revn])))))))))
+            (t/is (= 4 (-> out :result :written peek :revn)))))))))
 
 (t/deftest save-recovery-uses-kind-to-distinguish-revisions-from-snapshots
   (let [{:keys [file-id page-id] :as ctx} (create-file)
@@ -438,12 +437,12 @@
         (let [out (save ctx {:commits [(group "Second")]})]
           (t/is (= {:mode :wait :since 0 :until 1 :required [(select-keys revision [:id :revn])]}
                    (get-in out [:result :recovery])))
-          (t/is (= 2 (get-in out [:result :saved-revn])))))
+          (t/is (= 2 (-> out :result :written peek :revn)))))
       (th/db-delete! :file-change {:file-id file-id :id (:id revision)})
       (t/testing "neither the snapshot nor a later revision fills the gap"
         (let [out (save ctx {:commits [(group "Third")]})]
           (t/is (= {:mode :reload} (get-in out [:result :recovery])))
-          (t/is (= 3 (get-in out [:result :saved-revn]))))))))
+          (t/is (= 3 (-> out :result :written peek :revn))))))))
 
 (t/deftest save-recovery-proves-only-default-branch-predecessors
   (let [{:keys [file-id page-id] :as ctx} (create-file)
@@ -451,7 +450,7 @@
         branch-id (uuid/next)
         first-out (save ctx {:commits [(commit "First edit")]})
         revision  (-> first-out :result :written peek (select-keys [:id :revn]))]
-    (t/is (= 1 (get-in first-out [:result :saved-revn])))
+    (t/is (= 1 (:revn revision)))
     (th/db-insert! :file-branch {:file-id file-id :id branch-id :name "Other" :revn 1 :vern 0})
     (th/insert-history {:file-id file-id :branch-id branch-id
                         :revn 1 :kind fchanges/revision-kind})
@@ -459,7 +458,7 @@
                 (save ctx {:commits [(commit "Second edit")]}))]
       (t/is (= {:mode :wait :since 0 :until 1 :required [revision]}
                (get-in out [:result :recovery])))
-      (t/is (= 2 (get-in out [:result :saved-revn]))))))
+      (t/is (= 2 (-> out :result :written peek :revn))))))
 
 (t/deftest save-recovery-does-not-fill-a-default-branch-gap-with-another-branch
   (let [{:keys [file-id page-id] :as ctx} (create-file)
@@ -467,13 +466,13 @@
         branch-id (uuid/next)
         first-out (save ctx {:commits [(commit "First edit")]})
         revision  (-> first-out :result :written peek)]
-    (t/is (= 1 (get-in first-out [:result :saved-revn])))
+    (t/is (= 1 (:revn revision)))
     (th/db-insert! :file-branch {:file-id file-id :id branch-id :name "Other" :revn 1 :vern 0})
     (th/db-update! :file-change {:branch-id branch-id} {:file-id file-id :id (:id revision)})
     (let [out (binding [cf/flags (disj cf/flags :file-catch-up)]
                 (save ctx {:commits [(commit "Second edit")]}))]
       (t/is (= {:mode :reload} (get-in out [:result :recovery])))
-      (t/is (= 2 (get-in out [:result :saved-revn]))))))
+      (t/is (= 2 (-> out :result :written peek :revn))))))
 
 (t/deftest oversized-backlog-does-not-read-history-in-v2-but-v1-still-returns-it
   (let [{:keys [file-id page-id] :as ctx} (create-file)
@@ -521,7 +520,7 @@
             v2     (:result v2-out)]
         (t/is (nil? (:error v2-out)))
         (t/is (= {:mode :reload} (:recovery v2)))
-        (t/is (= (inc total) (:saved-revn v2)))
+        (t/is (= (inc total) (-> v2 :written peek :revn)))
         (t/is (not (contains? v2 :lagged)))
 
         (let [out  (binding [ct/*clock* (ct/fixed-clock (ct/plus now 1))]
@@ -551,7 +550,7 @@
     (let [out (binding [cf/flags (conj cf/flags :file-catch-up)]
                 (save ctx {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Saved"}])]}))
           recovery (get-in out [:result :recovery])]
-      (t/is (= 129 (get-in out [:result :saved-revn])))
+      (t/is (= 129 (-> out :result :written peek :revn)))
       (t/is (= {:mode :reload :since 0 :until 128} (dissoc recovery :required)))
       (t/is (= (range 1 129) (map :revn (:required recovery))))
       (t/is (every? uuid? (map :id (:required recovery)))))))
@@ -577,7 +576,7 @@
     (t/testing "the change log holds the accepted commit only"
       (let [rows (get-file-changes ctx)]
         (t/is (= 1 (count rows)))
-        (t/is (= {:revn 0 :vern 0 :saved-revn 1 :recovery {:mode :none}
+        (t/is (= {:revn 0 :vern 0 :recovery {:mode :none}
                   :written [{:id (:id (first rows)) :revn 1 :kind :edit}]}
                  (dissoc (:result out) :rejected)))
         (t/is (= 1 (:revn (first rows))))
