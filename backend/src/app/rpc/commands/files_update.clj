@@ -47,7 +47,6 @@
    [clojure.set :as set]
    [cuerdas.core :as str]))
 
-(declare ^:private get-lagged-changes)
 (declare ^:private send-notifications)
 (declare ^:private update-file)
 (declare ^:private update-file*)
@@ -67,23 +66,6 @@
 (def ^:private catch-up-window (ct/duration "24h"))
 
 ;; --- SCHEMA
-
-(def ^:private
-  schema:update-file
-  [:map {:title "update-file"}
-   [:id ::sm/uuid]
-   [:session-id ::sm/uuid]
-   [:revn {:min 0} ::sm/int]
-   [:vern {:min 0} ::sm/int]
-   [:features {:optional true} ::cfeat/features]
-   [:changes {:optional true} [:vector cpc/schema:change]]
-   [:changes-with-metadata {:optional true}
-    [:vector [:map
-              [:changes [:vector cpc/schema:change]]
-              [:commit-id {:optional true} ::sm/uuid]
-              [:hint-origin {:optional true} :keyword]
-              [:hint-events {:optional true} [:vector [:string {:max 250}]]]]]]
-   [:skip-validate {:optional true} ::sm/boolean]])
 
 (def ^:private
   schema:editor-tags
@@ -135,7 +117,6 @@
 (def ^:private schema:rejected-commits
   [:map
    [:commit-ids [:vector ::sm/uuid]]
-   [:failed-commit-id ::sm/uuid]
    ;; The data the failed commit touches was invalid before it
    [:preexisting-damage {:optional true} :boolean]
    [:error
@@ -144,22 +125,6 @@
      [:code {:optional true} [:maybe :keyword]]
      [:hint {:optional true} [:maybe :string]]
      [:details {:optional true} [:vector schema:rejection-detail]]]]])
-
-(def ^:private schema:update-file-result
-  [:map {:title "update-file-result"}
-   ;; The revision the file had before this update
-   [:revn {:min 0} ::sm/int]
-   ;; Every change stored after the incoming revision, this one included
-   [:lagged
-    [:vector
-     [:map
-      [:changes [:vector cpc/schema:change]]
-      [:file-id ::sm/uuid]
-      [:id ::sm/uuid]
-      [:revn {:min 0} ::sm/int]
-      [:session-id ::sm/uuid]]]]
-   ;; Commits not saved: the first one that failed and every later one
-   [:rejected {:optional true} schema:rejected-commits]])
 
 (def ^:private schema:confirmed-row
   [:map {:closed true}
@@ -195,7 +160,7 @@
      [:revn {:min 0} ::sm/int]
      [:position [::sm/one-of #{:before-edit}]]
      [:changes [:vector cpc/schema:change]]]]
-   [:rejected {:optional true} (sm/dissoc-key schema:rejected-commits :failed-commit-id)]])
+   [:rejected {:optional true} schema:rejected-commits]])
 
 (def ^:private schema:get-file-changes
   [:map {:title "get-file-changes" :closed true}
@@ -265,11 +230,6 @@
       (contains? token-change-types type)
       (contains? file-change-types type)))
 
-;; Not a real editor session: file-change messages with this id are
-;; delivered to every connected session, including the saver.
-(def repair-session-id
-  #uuid "a11c0de5-0000-4000-8000-000000000001")
-
 (defn- referential-integrity-error?
   [cause]
   (= :referential-integrity (:code (ex-data cause))))
@@ -337,25 +297,6 @@
   [commits]
   (into [] (mapcat :redo-changes) commits))
 
-(defn- legacy-params
-  "Normalizes the params of `update-file`: the flat list and the groups of
-  `:changes-with-metadata` are the forward changes of the save. The command
-  keeps its old contract and carries no inverse."
-  [{:keys [changes changes-with-metadata] :as params}]
-  (let [groups (when (some? changes-with-metadata)
-                 (mapv (fn [{:keys [commit-id] :as group}]
-                         {:commit-id commit-id
-                          :redo-changes (vec (:changes group))})
-                       changes-with-metadata))
-        redo-changes (if (some? groups)
-                       (flatten-redo-changes groups)
-                       (vec changes))]
-    (assoc params
-           :redo-changes redo-changes
-           ;; Saved commit by commit only when every group names its commit
-           :commits (when (and (seq groups) (every? :commit-id groups))
-                      groups))))
-
 (defn- commit-params
   "Normalizes `update-file-v2` commits and flattens their changes in edit order."
   [{:keys [commits] :as params}]
@@ -367,12 +308,9 @@
            :commits groups)))
 
 (defn- update-file
-  "The body of the `update-file` and `update-file-v2` commands. `params`
-  carries the changes already normalized: the forward list in
-  `:redo-changes` and the per-commit groups, when present, in `:commits`."
+  "Save the normalized forward changes and commit groups of `update-file-v2`."
   [{:keys [::mtx/metrics ::db/conn] :as cfg}
-   {:keys [::rpc/profile-id id redo-changes] :as params}
-   response-version]
+   {:keys [::rpc/profile-id id redo-changes] :as params}]
 
   (files/check-edition-permissions! conn profile-id id)
   (db/xact-lock! conn id)
@@ -415,8 +353,7 @@
                 :context {:incoming-revn (:revn params)
                           :stored-revn (:revn file)}))
 
-    (when (and (= :v2 response-version)
-               (some #(> (:base-revn %) (:revn file)) (:commits params)))
+    (when (some #(> (:base-revn %) (:revn file)) (:commits params))
       (ex/raise :type :validation
                 :code :base-revn-conflict
                 :hint "A commit base revision is ahead of the stored revision."))
@@ -444,7 +381,7 @@
 
         (mtx/run! metrics {:id :update-file-changes :inc (count redo-changes)})
 
-        (-> (update-file* cfg params response-version)
+        (-> (update-file* cfg params)
             (rph/with-defer #(let [elapsed (tpoint)
                                    timings @(::validation-timings cfg)]
                                (l/dbg :hint "update-file"
@@ -483,21 +420,13 @@
           (throw cause))))))
 
 (sv/defmethod ::update-file
-  {::rpc/id-type :file
-   ::climit/id [[:update-file/by-profile ::rpc/profile-id]
-                [:update-file/global]]
-
-   ::webhooks/event? true
-   ::webhooks/batch-timeout (ct/duration "2m")
-   ::webhooks/batch-key (webhooks/key-fn ::rpc/profile-id :id)
-
-   ::sm/params schema:update-file
-   ::sm/result schema:update-file-result
-   ::doc/module :files
-   ::doc/added "1.17"
-   ::db/transaction true}
-  [cfg params]
-  (update-file cfg (legacy-params params) :v1))
+  "Tell a compatibility client to send its pending edits through update-file-v2."
+  {::doc/module :files
+   ::doc/added "1.17"}
+  [_cfg _params]
+  (ex/raise :type :validation
+            :code :update-file-v2-required
+            :hint "update-file-v2 required; no edit was saved"))
 
 (sv/defmethod ::update-file-v2
   {::rpc/id-type :file
@@ -522,7 +451,7 @@
   [cfg params]
   ;; The audit log, the webhooks and the telemetry keep the name of the
   ;; command this one replaces.
-  (-> (update-file cfg (commit-params params) :v2)
+  (-> (update-file cfg (commit-params params))
       (rph/with-meta {::audit/name "update-file"})))
 
 (defn- encode-revision
@@ -600,23 +529,6 @@
                             :session-id session-id :revn (inc revn)}
                            commits)))
 
-(defn- build-legacy-save-revisions
-  [file-change-id session-id revn redo-changes commits repair]
-  (let [fix     (when repair (generated-commit revn [:derived/repair] (:changes repair)))
-        commits (if (some? commits)
-                  (mapv revision-commit commits)
-                  ;; A legacy request without complete IDs is all-or-nothing.
-                  [(generated-commit nil [] (vec redo-changes))])
-        edit    (revision-with-commits {:id file-change-id :kind :edit
-                                        :session-id session-id :revn (+ revn (if fix 2 1))}
-                                       commits)]
-    (if fix
-      [(revision-with-commits {:id (uuid/next) :kind :repair
-                               :session-id repair-session-id :revn (inc revn)}
-                              [fix])
-       edit]
-      [edit])))
-
 (def ^:private sql:revisions-for-save-recovery
   "Reads the IDs and retention metadata for revisions between the client's
    cursor (exclusive) and the locked file's pre-save revision (inclusive).
@@ -681,9 +593,9 @@
         {:mode :reload}))))
 
 (defn- get-update-file-v2-result
-  [cfg {:keys [vern] :as params} revn revisions repair rejected media-relinked]
-  (let [written   (mapv #(select-keys % [:id :revn :kind]) revisions)
-        ordinary? (and (seq written) (nil? repair) (nil? rejected) (not media-relinked))]
+  [cfg {:keys [vern] :as params} revn revision repair rejected media-relinked]
+  (let [written   (if revision [(select-keys revision [:id :revn :kind])] [])
+        ordinary? (and revision (nil? repair) (nil? rejected) (not media-relinked))]
     {:revn revn
      :vern vern
      :written written
@@ -698,8 +610,7 @@
 
   Only intended for internal use on this module."
   [{:keys [::timestamp] :as cfg}
-   {:keys [profile-id file team features redo-changes commits session-id skip-validate] :as params}
-   response-version]
+   {:keys [profile-id file team features redo-changes commits session-id] :as params}]
 
   (fdata/with-tracked-pointers cfg
 
@@ -718,14 +629,12 @@
           file
           (binding [cfeat/*current*  features
                     cfeat/*previous* (:features file)]
-            (update-file-data! (assoc cfg ::save-version response-version
-                                      ::classify-catch-up can-classify?)
+            (update-file-data! (assoc cfg ::classify-catch-up can-classify?)
                                file
                                process-changes-and-validate
-                               redo-changes commits skip-validate))
+                               redo-changes commits false))
 
           ;; Only the accepted changes are stored and broadcast
-          redo-changes         (::redo-changes file)
           accepted-commits     (::accepted-commits file)
           rejected             (::rejected file)
           repair               (::repair file)
@@ -736,8 +645,7 @@
                                        ::repair ::media-relink-changes ::catch-up-vern)
 
           ;; A request whose first commit is rejected leaves the file as is
-          v2?      (= :v2 response-version)
-          saved?   (if v2? (seq accepted-commits) (or (nil? rejected) (seq redo-changes)))
+          saved?   (seq accepted-commits)
           snapshot (when saved? (::snapshot file))
 
           ;; The id of the change row (xlog) goes to the audit event
@@ -746,21 +654,18 @@
           file-change-id
           (uuid/next)
 
-          revisions
+          revision
           (when saved?
-            (if v2?
-              [(build-save-revision file-change-id session-id revn accepted-commits
-                                    repair media-relink-changes)]
-              (build-legacy-save-revisions file-change-id session-id revn redo-changes
-                                           accepted-commits repair)))
+            (build-save-revision file-change-id session-id revn accepted-commits
+                                 repair media-relink-changes))
 
           file
           (cond-> file
-            saved? (assoc :revn (:revn (peek revisions))))
+            saved? (assoc :revn (:revn revision)))
 
           response-repair
-          (when (and v2? saved? repair)
-            (let [{:keys [id revn]} (peek revisions)]
+          (when (and saved? repair)
+            (let [{:keys [id revn]} revision]
               {:id id :revn revn :changes (:changes repair) :position :before-edit}))]
 
       (when snapshot
@@ -781,19 +686,13 @@
                  :change-count (count (:changes repair)))
           (record-repair-outcome cfg :repaired))
 
-        (let [[first-revision legacy-edit] revisions]
-          (letfn [(persist-revision [row created-at]
-                    (write-revision cfg
-                                    (assoc row
-                                           :profile-id profile-id
-                                           :created-at created-at
-                                           :file-id (:id file)
-                                           :version (:version file)
-                                           :catch-up-vern catch-up-vern)))]
-            (persist-revision first-revision timestamp)
-            ;; Keep the edit after the repair in the timestamp-ordered v1 :lagged.
-            (when legacy-edit
-              (persist-revision legacy-edit (ct/plus timestamp (ct/duration {:millis 1}))))))
+        (write-revision cfg
+                        (assoc revision
+                               :profile-id profile-id
+                               :created-at timestamp
+                               :file-id (:id file)
+                               :version (:version file)
+                               :catch-up-vern catch-up-vern))
 
         (persist-file! cfg file)
 
@@ -804,20 +703,18 @@
         ;; response fails after the transaction has committed.
         (db/after-commit
          (fn []
-           (doseq [{:keys [id kind session-id revn redo-changes]} revisions]
+           (let [{:keys [id session-id revn redo-changes]} revision]
              (send-notifications cfg params file
-                                 (cond-> {:session-id session-id :revn revn :changes redo-changes}
-                                   (or (= :repair kind) response-repair) (assoc :repaired true)
-                                   v2? (assoc :revision-ids [id])))))))
+                                 (cond-> {:session-id session-id :revn revn :changes redo-changes
+                                          :revision-ids [id]}
+                                   response-repair (assoc :repaired true)))))))
 
       ;; A rejection result is counted only if this transaction commits,
       ;; even when the accepted prefix wrote no revision.
       (when (some? rejected)
         (db/after-commit #(record-rejection cfg rejected (count commits))))
 
-      (with-meta (cond-> (if v2?
-                           (get-update-file-v2-result cfg params revn revisions repair rejected media-relinked)
-                           {:revn revn :lagged (get-lagged-changes cfg params)})
+      (with-meta (cond-> (get-update-file-v2-result cfg params revn revision repair rejected media-relinked)
                    media-relinked
                    (assoc :media-relinked true)
 
@@ -825,7 +722,7 @@
                    (assoc :repair response-repair)
 
                    (some? rejected)
-                   (assoc :rejected (if v2? (dissoc rejected :failed-commit-id) rejected)))
+                   (assoc :rejected rejected))
         {::audit/replace-props
          (cond-> {:id          (:id file)
                   :name        (:name file)
@@ -1162,7 +1059,6 @@
   [commits cause damaged]
   (let [data (ex-data cause)]
     (cond-> {:commit-ids       (mapv :commit-id commits)
-             :failed-commit-id (:commit-id (first commits))
              ;; An ex-info without a type reports like any unexpected exception
              :error            (if (:type data)
                                  (cond-> {:type (:type data)
@@ -1436,7 +1332,7 @@
   [cfg file media-refs]
   (let [relinked (bfc/update-media-references! cfg file media-refs)
         repair   (::repair file)
-        changes  (when (and (= :v2 (::save-version cfg)) repair)
+        changes  (when repair
                    (get-media-relink-changes file relinked media-refs))]
     (cond-> relinked
       (seq changes) (assoc ::media-relink-changes changes))))
@@ -1513,27 +1409,6 @@
           (zero? (mod revn freq))
           (> (inst-ms (ct/diff modified-at (ct/now)))
              (inst-ms timeout))))))
-
-(def ^:private sql:lagged-changes
-  "select s.id, s.revn, s.file_id,
-          s.session_id, s.changes
-     from file_change as s
-    where s.file_id = ?
-      and s.branch_id = ?
-      and s.revn > ?
-    order by s.created_at asc")
-
-(defn- get-lagged-changes
-  [cfg {:keys [id revn] :as params}]
-  (let [rows (->> (db/exec! cfg [sql:lagged-changes id uuid/zero revn])
-                  (filter :changes)
-                  (vec))]
-    (when (seq rows)
-      (record-metric cfg {:id :update-file-lagged-bytes
-                          :val (double (transduce (map (comp alength :changes)) + 0 rows))}))
-    (mapv (fn [row]
-            (update row :changes blob/decode))
-          rows)))
 
 (def ^:private catch-up-redo-limit (* 4 1024 1024))
 (def ^:private catch-up-decoded-limit (* 16 1024 1024))

@@ -23,7 +23,6 @@
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
-   [app.rpc.commands.files-update :as files-update]
    [app.rpc.commands.teams :as teams]
    [app.rpc.notifications :as ntf]
    [app.util.blob :as blob]
@@ -312,12 +311,14 @@
                                     :is-shared true})
         page-id (first (get-in file [:data :pages]))
         shape   (uuid/next)
-        out     (th/command! (assoc (save-params profile file (uuid/next) 0)
-                                    ::th/type :update-file
-                                    :skip-validate true
-                                    :changes [(th/add-rect-change page-id shape)
-                                              (set-shape-attr page-id shape :frame-id (uuid/next))]))]
+        changes [(th/add-rect-change page-id shape)
+                 (set-shape-attr page-id shape :frame-id (uuid/next))]
+        out     (with-redefs [cf/flags (disj cf/flags :file-validation :file-schema-validation)]
+                  (th/command! (assoc (save-params profile file (uuid/next) 0)
+                                      ::th/type :update-file-v2
+                                      :commits [(th/editor-commit changes)])))]
     (t/is (th/success? out))
+    (t/is (= 1 (-> out :result :written peek :revn)))
     {:file file :profile profile :page-id page-id :shape shape :revn 1}))
 
 (defn- save-v2
@@ -438,26 +439,18 @@
                                          :id file-id
                                          :is-shared true})
                            [:result :is-shared])))
-      (doseq [[revn method] [[0 :update-file] [1 :update-file-v2]]]
-        (t/testing (name method)
-          (let [rect     (th/add-rect-change page-id (uuid/next))
-                changes  [{:type :mod-page :id page-id :name (str "Page " revn)} rect]
-                params   (cond-> (assoc (save-params profile file session-id revn) ::th/type method)
-                           (= :update-file method)
-                           (assoc :changes changes)
-
-                           (= :update-file-v2 method)
-                           (assoc :commits [(th/editor-commit changes revn)]))
-                out      (th/command! params)
-                file-msg (poll-msg! (:output peer) :file-change delivery-timeout-ms)
-                team-msg (poll-msg! (:output library) :library-change delivery-timeout-ms)]
-            (t/is (th/success? out))
-            (t/is (= (inc revn) (:revn file-msg) (:revn team-msg)))
-            (t/is (= session-id (:session-id file-msg) (:session-id team-msg)))
-            (t/is (true? (:library-change file-msg)))
-            (t/is (= changes (:changes file-msg)))
-            (t/is (= [rect] (:changes team-msg)))
-            (t/is (not (contains? team-msg :library-change))))))
+      (let [rect     (th/add-rect-change page-id (uuid/next))
+            changes  [{:type :mod-page :id page-id :name "Renamed"} rect]
+            out      (save-v2 {:profile profile :file file} session-id 0 changes)
+            file-msg (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+            team-msg (poll-msg! (:output library) :library-change delivery-timeout-ms)]
+        (t/is (th/success? out))
+        (t/is (= 1 (:revn file-msg) (:revn team-msg)))
+        (t/is (= session-id (:session-id file-msg) (:session-id team-msg)))
+        (t/is (true? (:library-change file-msg)))
+        (t/is (= changes (:changes file-msg)))
+        (t/is (= [rect] (:changes team-msg)))
+        (t/is (not (contains? team-msg :library-change))))
       (t/is (nil? (poll-msg! (:output saver) :file-change revocation-timeout-ms)))
       (finally
         (close-save-subscriptions saver)
@@ -593,38 +586,6 @@
           (t/is (= (conj (:changes repair) rename) (:changes msg)))
           (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms))))
         (finally
-          (close-save-subscriptions library))))))
-
-(t/deftest legacy-v1-saver-still-receives-the-repair
-  (with-redefs [cf/flags (conj cf/flags :file-validation)]
-    (let [{:keys [profile file page-id shape revn]} (get-broken-file-fixture 1)
-          team-id (:default-team-id profile)
-          saver   (subscribe (open-registered-connection (:id profile)) :subscribe-file {:file-id (:id file)})
-          library (subscribe (open-registered-connection (:id profile)) :subscribe-team {:team-id team-id})]
-      (try
-        (await-topic saver (:id file))
-        (await-topic library team-id)
-        (let [changes [(set-shape-attr page-id shape :name "legacy edit")]
-              params  (assoc (save-params profile file (get-in saver [:wsp ::ws/session-id]) revn)
-                             ::th/type :update-file)
-              out     (th/command! (assoc params :changes changes))
-              msg         (poll-msg! (:output saver) :file-change delivery-timeout-ms)
-              library-fix (poll-msg! (:output library) :library-change delivery-timeout-ms)]
-          (t/is (th/success? out))
-          (t/is (= #{:revn :lagged} (set (keys (:result out)))))
-          (t/is (= files-update/repair-session-id (:session-id msg)))
-          (t/is (= (inc revn) (:revn msg)))
-          (t/is (true? (:repaired msg)))
-          (t/is (= #{:type :file-id :profile-id :session-id :revn :vern :changes :repaired :library-change :topic}
-                   (set (keys msg))))
-          (t/is (true? (:library-change msg)))
-          (t/is (= (inc revn) (:revn library-fix)))
-          (t/is (= (:session-id params) (:session-id library-fix)))
-          (t/is (= #{:type :file-id :profile-id :session-id :revn :modified-at :changes :topic}
-                   (set (keys library-fix))))
-          (t/is (nil? (poll-msg! (:output saver) :file-change revocation-timeout-ms))))
-        (finally
-          (close-save-subscriptions saver)
           (close-save-subscriptions library))))))
 
 (t/deftest v2-fallback-publishes-repair-with-the-persisted-media-redo

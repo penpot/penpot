@@ -208,32 +208,34 @@
         uploaded (:result out)
         page-id (first (get-in file [:data :pages]))
         shape-id (uuid/random)
-        upd     (th/command! {::th/type :update-file
+        upd     (th/command! {::th/type :update-file-v2
                               ::rpc/profile-id (:id profile)
                               :id (:id file)
                               :session-id (uuid/random)
                               :revn 0
                               :vern 0
                               :features cfeat/supported-features
-                              :changes
-                              [{:type :add-obj
-                                :page-id page-id
-                                :id shape-id
-                                :parent-id uuid/zero
-                                :frame-id uuid/zero
-                                :components-v2 true
-                                :obj (cts/setup-shape
-                                      {:id shape-id
-                                       :name "image"
-                                       :frame-id uuid/zero
-                                       :parent-id uuid/zero
-                                       :type :rect
-                                       :fills [{:fill-opacity 1
-                                                :fill-image {:id (:id uploaded)
-                                                             :width (:width uploaded)
-                                                             :height (:height uploaded)
-                                                             :mtype "image/svg+xml"}}]})}]})]
+                              :commits
+                              [(th/editor-commit
+                                [{:type :add-obj
+                                  :page-id page-id
+                                  :id shape-id
+                                  :parent-id uuid/zero
+                                  :frame-id uuid/zero
+                                  :components-v2 true
+                                  :obj (cts/setup-shape
+                                        {:id shape-id
+                                         :name "image"
+                                         :frame-id uuid/zero
+                                         :parent-id uuid/zero
+                                         :type :rect
+                                         :fills [{:fill-opacity 1
+                                                  :fill-image {:id (:id uploaded)
+                                                               :width (:width uploaded)
+                                                               :height (:height uploaded)
+                                                               :mtype "image/svg+xml"}}]})}])]})]
     (t/is (nil? (:error upd)) (str "update-file failed: " (pr-str (:error upd))))
+    (t/is (nil? (get-in upd [:result :rejected])))
     (t/is (uuid? (:media-id uploaded)))
     [file uploaded]))
 
@@ -330,32 +332,34 @@
                                    :mtype content-type})
         page-id    (first (get-in file [:data :pages]))
         shape-id   (uuid/random)
-        upd        (th/command! {::th/type :update-file
+        upd        (th/command! {::th/type :update-file-v2
                                  ::rpc/profile-id (:id profile)
                                  :id (:id file)
                                  :session-id (uuid/random)
                                  :revn 0
                                  :vern 0
                                  :features cfeat/supported-features
-                                 :changes
-                                 [{:type :add-obj
-                                   :page-id page-id
-                                   :id shape-id
-                                   :parent-id uuid/zero
-                                   :frame-id uuid/zero
-                                   :components-v2 true
-                                   :obj (cts/setup-shape
-                                         {:id shape-id
-                                          :name "image"
-                                          :frame-id uuid/zero
-                                          :parent-id uuid/zero
-                                          :type :rect
-                                          :fills [{:fill-opacity 1
-                                                   :fill-image {:id fmo-id
-                                                                :width 64
-                                                                :height 64
-                                                                :mtype "image/svg+xml"}}]})}]})]
+                                 :commits
+                                 [(th/editor-commit
+                                   [{:type :add-obj
+                                     :page-id page-id
+                                     :id shape-id
+                                     :parent-id uuid/zero
+                                     :frame-id uuid/zero
+                                     :components-v2 true
+                                     :obj (cts/setup-shape
+                                           {:id shape-id
+                                            :name "image"
+                                            :frame-id uuid/zero
+                                            :parent-id uuid/zero
+                                            :type :rect
+                                            :fills [{:fill-opacity 1
+                                                     :fill-image {:id fmo-id
+                                                                  :width 64
+                                                                  :height 64
+                                                                  :mtype "image/svg+xml"}}]})}])]})]
     (t/is (nil? (:error upd)) (str "update-file failed: " (pr-str (:error upd))))
+    (t/is (nil? (get-in upd [:result :rejected])))
     [file (:id sobj)]))
 
 (defn- export-v1

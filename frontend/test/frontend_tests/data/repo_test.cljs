@@ -245,22 +245,13 @@
   (await
    (with-captured-requests
      (^:async fn [requests]
-       (let [params (make-save-params)
-             legacy {:id (:id params) :changes (get-in params [:commits 0 :changes])}]
+       (let [params (make-save-params)]
          (try
            (dbg/failNextSave #js {:fault "validation" :commit 1 :fileId (str (:id params))})
-           (await (async/observe (repo/cmd! :update-file legacy)))
-           (t/testing "legacy flat saves keep their query and body even with a fault armed"
-             (t/is (= [{:path "/api/main/methods/update-file"
-                        :query {"id" (str (:id params))}
-                        :method "POST"
-                        :cache nil
-                        :content-type "application/transit+json"
-                        :body legacy}]
-                      @requests)))
+           (await (async/observe (repo/cmd! :get-comment-threads {:file-id (:id params)})))
 
            (await (async/observe (repo/cmd! :update-file-v2 params)))
-           (t/testing "only the second commit's changes are marked"
+           (t/testing "another RPC does not consume the fault; only the second commit is marked"
              (t/is (= (update-in params [:commits 1 :changes] conj
                                  {:type :set-plugin-data
                                   :object-type :file
@@ -280,7 +271,6 @@
    (with-captured-requests
      (^:async fn [requests]
        (let [params   (make-save-params)
-             legacy   {:id (:id params) :changes []}
              original (get-method repo/cmd! :default)
              answers  (atom [])]
          (-add-method repo/cmd! :update-file-v2 original)
@@ -289,10 +279,8 @@
            (let [held (async/observe (repo/cmd! :update-file-v2 params)
                                      {:on-next #(swap! answers conj %)})]
              (try
-               (await (async/observe (repo/cmd! :update-file legacy)))
                (await (async/observe (repo/cmd! :get-comment-threads {:file-id (:id params)})))
                (t/is (= ["/api/main/methods/update-file-v2"
-                         "/api/main/methods/update-file"
                          "/api/main/methods/get-comment-threads"]
                         (mapv :path @requests))
                      "the held save reached the transport and other calls completed")

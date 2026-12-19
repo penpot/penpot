@@ -17,7 +17,6 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
-   [app.features.file-changes :as fchanges]
    [app.http.errors :as errors]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
@@ -49,10 +48,6 @@
 (defn- add-page-commit
   [page-id name]
   (th/editor-commit [{:type :add-page :id page-id :name name}]))
-
-(defn- legacy-group
-  [{:keys [commit-id changes]}]
-  {:commit-id commit-id :changes changes :hint-origin :workspace/rename})
 
 (defn- stored-commit
   [{:keys [commit-id base-revn undo-group tags changes] :or {tags []}}]
@@ -132,10 +127,10 @@
                  (::yres/body response)))))
     (t/is (empty? @messages))
     (assert-no-revision file-id)))
-
 (t/deftest stores-the-original-bases-and-commit-metadata-without-an-inverse
   (let [[profile file] (create-file)
-        _              (update-file :update-file (:id profile) (:id file) {:changes []})
+        _              (update-file :update-file-v2 (:id profile) (:id file)
+                                    {:commits [(add-page-commit (uuid/next) "initial")]})
         commit-1       (assoc (add-page-commit (uuid/next) "one")
                               :undo-group (uuid/next) :tags rc/editor-tags)
         ;; The string is coerced as usual for RPC integers; this base is
@@ -220,98 +215,4 @@
     (t/is (= [(:commit-id commit-1) (:commit-id commit-2)] (:commit-ids rejected)))
     (t/is (= :referential-integrity (get-in rejected [:error :code])))
     (t/is (empty? @messages))
-    (assert-no-revision file-id)))
-
-(defn- assert-legacy-synthetic-commit
-  [row redo]
-  (let [payload (get-payload row)
-        id      (-> payload :commits first :id)]
-    (t/is (uuid? id))
-    (t/is (not= (:id row) id))
-    (t/is (= {:commits [(stored-commit {:commit-id id :changes redo})]} payload))
-    (assert-projection row redo)
-    id))
-
-(t/deftest v1-flat-save-uses-one-synthetic-commit-without-an-inverse
-  (let [[profile file] (create-file)
-        page-id        (uuid/next)
-        redo           [{:type :add-page :id page-id :name "page"}]
-        out            (update-file :update-file (:id profile) (:id file)
-                                    {:changes redo
-                                     :undo-changes [{:type :del-page :id page-id}]})]
-    (t/is (th/success? out))
-    (assert-legacy-synthetic-commit (revision-row (:id file) 1) redo)))
-
-(t/deftest v1-lagged-returns-only-default-branch-revisions
-  (let [[profile file] (create-file)
-        file-id        (:id file)
-        profile-id     (:id profile)
-        branch-id      (uuid/next)
-        first-redo     (:changes (add-page-commit (uuid/next) "First edit"))
-        next-redo      (:changes (add-page-commit (uuid/next) "Next edit"))
-        branch-redo    (:changes (add-page-commit (uuid/next) "Other branch"))]
-    (th/db-insert! :file-branch {:file-id file-id :id branch-id :name "Other" :revn 0 :vern 0})
-    (th/insert-history {:file-id file-id :branch-id branch-id
-                        :revn 1 :kind fchanges/revision-kind
-                        :changes (blob/encode branch-redo)})
-    (let [first-out (update-file :update-file profile-id file-id {:changes first-redo})
-          next-out  (update-file :update-file profile-id file-id {:changes next-redo})
-          rows      (get-in next-out [:result :lagged])]
-      (t/is (= 0 (get-in first-out [:result :revn])))
-      (t/is (= 1 (get-in next-out [:result :revn])))
-      (t/is (= [[1 first-redo] [2 next-redo]]
-               (mapv (juxt :revn :changes) (sort-by :revn rows))))
-      (t/is (not-any? #(contains? % :branch-id) rows)))))
-
-(t/deftest v1-grouped-save-stores-the-ids-of-its-accepted-prefix
-  (let [[profile file] (create-file)
-        file-id        (:id file)
-        page-id        (first (get-in file [:data :pages]))
-        shape-id       (uuid/next)
-        first-group    (legacy-group (th/editor-commit [(th/add-rect-change page-id shape-id)]))
-        second-group   (legacy-group (add-page-commit (uuid/next) "second"))
-        rejected-group (legacy-group (th/editor-commit [(set-parent page-id shape-id (uuid/next))]))
-        out            (update-file :update-file (:id profile) file-id
-                                    {:changes-with-metadata [first-group second-group rejected-group]})
-        row            (revision-row file-id 1)
-        redo           (into (:changes first-group) (:changes second-group))]
-    (t/is (th/success? out))
-    (t/is (= [(:commit-id rejected-group)] (get-in out [:result :rejected :commit-ids])))
-    (t/is (= {:commits (mapv stored-commit [first-group second-group])} (get-payload row)))
-    (t/is (= [redo] (mapv :changes (get-in out [:result :lagged]))))
-    (assert-projection row redo)))
-
-(t/deftest v1-groups-with-an-absent-id-use-one-synthetic-commit
-  (let [[profile file] (create-file)
-        file-id        (:id file)
-        first-group    (legacy-group (add-page-commit (uuid/next) "first"))
-        second-group   (dissoc (legacy-group (add-page-commit (uuid/next) "second")) :commit-id)
-        out            (update-file :update-file (:id profile) file-id
-                                    {:changes-with-metadata [first-group second-group]})
-        redo           (into (:changes first-group) (:changes second-group))]
-    (t/is (th/success? out))
-    (t/is (not= (:commit-id first-group)
-                (assert-legacy-synthetic-commit (revision-row file-id 1) redo)))))
-
-(t/deftest v1-complete-empty-save-writes-one-synthetic-commit
-  (let [[profile file] (create-file)
-        file-id        (:id file)
-        out            (update-file :update-file (:id profile) file-id {:changes []})]
-    (t/is (th/success? out))
-    (t/is (= [[]] (mapv :changes (get-in out [:result :lagged]))))
-    (assert-legacy-synthetic-commit (revision-row file-id 1) [])))
-
-(t/deftest v1-partial-save-with-no-accepted-redo-does-not-write
-  (let [[profile file] (create-file)
-        file-id        (:id file)
-        page-id        (first (get-in file [:data :pages]))
-        shape-id       (uuid/next)
-        empty-group    (legacy-group (th/editor-commit []))
-        rejected-group (legacy-group (th/editor-commit [(th/add-rect-change page-id shape-id)
-                                                        (set-parent page-id shape-id (uuid/next))]))
-        out            (update-file :update-file (:id profile) file-id
-                                    {:changes-with-metadata [empty-group rejected-group]})]
-    (t/is (th/success? out))
-    (t/is (= [] (get-in out [:result :lagged])))
-    (t/is (= [(:commit-id rejected-group)] (get-in out [:result :rejected :commit-ids])))
     (assert-no-revision file-id)))

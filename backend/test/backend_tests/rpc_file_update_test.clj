@@ -58,19 +58,20 @@
    :page {:id (uuid/next) :name "page" :objects {}}})
 
 (defn- update-file
-  [{:keys [profile-id file-id]} params]
-  (th/command! (merge {::th/type :update-file
+  [{:keys [profile-id file-id]} {:keys [changes revn] :or {revn 0} :as params}]
+  (th/command! (merge {::th/type :update-file-v2
                        ::rpc/profile-id profile-id
                        :id file-id
                        :session-id (uuid/next)
                        :revn 0
                        :vern 0
                        :features cfeat/supported-features}
-                      params)))
+                      (cond-> (dissoc params :changes)
+                        changes (assoc :commits [(th/editor-commit changes revn)])))))
 
 (defn- commit
   [& changes]
-  {:commit-id (uuid/next) :changes (vec changes)})
+  (th/editor-commit changes))
 
 (defn- get-file-data
   [{:keys [profile-id file-id]}]
@@ -167,14 +168,13 @@
 
         {:keys [out messages]}
         (capture-messages
-         #(update-file ctx {:changes-with-metadata [commit1 commit2 commit3]}))]
+         #(update-file ctx {:commits [commit1 commit2 commit3]}))]
 
     (t/is (nil? (:error out)))
 
     (t/testing "the response names the rejected commits and the failure"
       (let [rejected (-> out :result :rejected)]
         (t/is (= [(:commit-id commit2) (:commit-id commit3)] (:commit-ids rejected)))
-        (t/is (= (:commit-id commit2) (:failed-commit-id rejected)))
         (t/is (= :validation (-> rejected :error :type)))
         (t/is (= :referential-integrity (-> rejected :error :code)))
         (t/is (nil? (:preexisting-damage rejected)))))
@@ -210,7 +210,7 @@
 
         {:keys [out messages]}
         (capture-messages
-         #(update-file ctx {:changes-with-metadata [commit]}))]
+         #(update-file ctx {:commits [commit]}))]
 
     (t/is (nil? (:error out)))
 
@@ -233,7 +233,7 @@
 
         {:keys [out messages]}
         (capture-messages
-         #(update-file ctx {:revn 1 :changes-with-metadata [commit1 commit2]}))]
+         #(update-file ctx {:revn 1 :commits [commit1 commit2]}))]
 
     (t/is (nil? (:error out)))
     (t/is (= [(:commit-id commit1) (:commit-id commit2)]
@@ -251,7 +251,7 @@
   (let [{:keys [profile-id file-id page-id] :as ctx} (create-file)
         shape (uuid/next)
         save! (fn [params]
-                (th/command-raw! (merge {::th/type :update-file
+                (th/command-raw! (merge {::th/type :update-file-v2
                                          ::rpc/profile-id profile-id
                                          :id file-id
                                          :session-id (uuid/next)
@@ -262,7 +262,7 @@
 
     (t/testing "a save that writes the revision carries its id"
       (let [out (save! {:revn 0
-                        :changes [(th/add-rect-change page-id shape)]})
+                        :commits [(commit (th/add-rect-change page-id shape))]})
             id  (:file-change-id (props out))]
         (t/is (uuid? id))
         (t/is (= [id] (mapv :id (th/db-query :file-change {:id id}))))
@@ -273,7 +273,7 @@
       (let [commit1 (commit (break-parent page-id shape))
             commit2 (commit (th/add-rect-change page-id (uuid/next)))
             out     (save! {:revn 1
-                            :changes-with-metadata [commit1 commit2]})]
+                            :commits [commit1 commit2]})]
         (t/is (some? (:rejected out)))
         (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
         (t/is (= 1 (count (get-file-changes ctx))))
@@ -287,7 +287,7 @@
       (let [commit1 (commit (th/add-rect-change page-id (uuid/next)))
             commit2 (commit (conflicting-page-change))
             out     (save! {:revn 1
-                            :changes-with-metadata [commit1 commit2]})
+                            :commits [commit1 commit2]})
             row     (th/db-get :file {:id file-id})]
         (t/is (some? (:rejected out)))
         (t/is (= "partial" (:outcome (props out))))
@@ -300,7 +300,7 @@
         shape-a (uuid/next)
         commit1 (commit (th/add-rect-change page-id shape-a))
         commit2 (commit (conflicting-page-change))
-        out     (update-file ctx {:changes-with-metadata [commit1 commit2]})]
+        out     (update-file ctx {:commits [commit1 commit2]})]
 
     (t/is (nil? (:error out)))
     (t/is (= [(:commit-id commit2)] (-> out :result :rejected :commit-ids)))
@@ -326,7 +326,7 @@
                                           (get-in file [:data :pages-index page-id :objects shape-a :name]))
                                    (ex/raise :type :validation :code :schema-validation :hint "schema"))
                                  (validate file changes))]
-                   (update-file ctx {:changes-with-metadata [commit1 commit2 commit3]}))
+                   (update-file ctx {:commits [commit1 commit2 commit3]}))
         objects  (-> (get-file-data ctx) :pages-index (get page-id) :objects)]
 
     (t/is (nil? (:error out)))
@@ -356,7 +356,7 @@
                                           (get-in file [:data :pages-index page-id :objects shape-a :name]))
                                    (ex/raise :type :validation :code :schema-validation :hint "schema"))
                                  (validate file changes))]
-                   (update-file ctx {:revn 1 :changes-with-metadata [commit1]}))
+                   (update-file ctx {:revn 1 :commits [commit1]}))
         rejected (-> out :result :rejected)]
 
     (t/is (nil? (:error out)))
@@ -366,27 +366,18 @@
 
 (t/deftest saves-every-commit-when-all-are-valid
   (let [{:keys [page-id] :as ctx} (create-file)
-        out (update-file ctx {:changes-with-metadata [(commit (th/add-rect-change page-id (uuid/next)))
-                                                      (commit (th/add-rect-change page-id (uuid/next)))]})]
+        out (update-file ctx {:commits [(commit (th/add-rect-change page-id (uuid/next)))
+                                        (commit (th/add-rect-change page-id (uuid/next)))]})]
     (t/is (nil? (:error out)))
     (t/is (nil? (-> out :result :rejected)))
     (t/is (= 1 (:revn (th/db-get :file {:id (:file-id ctx)}))))))
 
-(t/deftest flat-changes-stay-all-or-nothing
+(t/deftest changes-within-a-commit-stay-all-or-nothing
   (let [{:keys [page-id] :as ctx} (create-file)
         shape-a (uuid/next)
         out     (update-file ctx {:changes [(th/add-rect-change page-id shape-a)
                                             (break-parent page-id shape-a)]})]
-    (t/is (= :validation (th/ex-type (:error out))))
-    (t/is (= 0 (:revn (th/db-get :file {:id (:file-id ctx)}))))))
-
-(t/deftest groups-without-commit-ids-stay-all-or-nothing
-  (let [{:keys [page-id] :as ctx} (create-file)
-        shape-a (uuid/next)
-        out     (update-file ctx {:changes-with-metadata
-                                  [{:changes [(th/add-rect-change page-id shape-a)]}
-                                   {:changes [(break-parent page-id shape-a)]}]})]
-    (t/is (= :validation (th/ex-type (:error out))))
+    (t/is (= :referential-integrity (get-in out [:result :rejected :error :code])))
     (t/is (= 0 (:revn (th/db-get :file {:id (:file-id ctx)}))))))
 
 (t/deftest database-failures-fail-the-whole-request
@@ -402,7 +393,7 @@
                                             (not-any? #{conflict} changes))
                                    (throw (java.sql.SQLException. "connection lost")))
                                  (apply process data changes args))]
-                   (update-file ctx {:changes-with-metadata
+                   (update-file ctx {:commits
                                      [(commit (th/add-rect-change page-id (uuid/next)))
                                       (commit conflict)]}))]
     (t/is (instance? java.sql.SQLException (:error out)))
@@ -456,13 +447,11 @@
                       (range 16))
 
         {:keys [out rejected]}
-        (update-file-logged ctx {:revn 1 :changes-with-metadata commits})]
+        (update-file-logged ctx {:revn 1 :commits commits})]
 
     (t/is (nil? (:error out)))
     (t/is (= (mapv :commit-id (subvec commits 5))
              (-> out :result :rejected :commit-ids)))
-    (t/is (= (:commit-id (nth commits 5))
-             (-> out :result :rejected :failed-commit-id)))
     (t/is (= :referential-integrity (-> out :result :rejected :error :code)))
 
     (t/testing "the search takes log2 of the commits attempts"
@@ -480,7 +469,7 @@
         commit1 (commit (break-parent page-id shape-a))
 
         {:keys [out rejected]}
-        (update-file-logged ctx {:revn 1 :changes-with-metadata [commit1]})]
+        (update-file-logged ctx {:revn 1 :commits [commit1]})]
 
     (t/is (nil? (:error out)))
     (t/is (= [(:commit-id commit1)] (-> out :result :rejected :commit-ids)))
@@ -503,7 +492,7 @@
         invalid (commit (break-parent page-id shape-a))
 
         {:keys [out rejected]}
-        (update-file-logged ctx {:revn 1 :changes-with-metadata (conj renames invalid)})]
+        (update-file-logged ctx {:revn 1 :commits (conj renames invalid)})]
 
     (t/is (nil? (:error out)))
     (t/is (= [(:commit-id invalid)] (-> out :result :rejected :commit-ids)))
@@ -535,7 +524,7 @@
                          :operations [{:type :set :attr :parent-id :val uuid/zero}]})
         commit3 (commit (th/add-rect-change page-id shape-c))
         commit4 (commit (break-parent page-id shape-c))
-        out     (update-file ctx {:revn 1 :changes-with-metadata [commit1 commit2 commit3 commit4]})
+        out     (update-file ctx {:revn 1 :commits [commit1 commit2 commit3 commit4]})
         objects (-> (get-file-data ctx) :pages-index (get page-id) :objects)]
 
     (t/is (nil? (:error out)))
@@ -564,7 +553,7 @@
         commit2 (commit (debug-fault "runtime"))
         commit3 (commit (th/add-rect-change page-id (uuid/next)))
         out     (with-debug-faults
-                  #(update-file ctx {:changes-with-metadata [commit1 commit2 commit3]}))
+                  #(update-file ctx {:commits [commit1 commit2 commit3]}))
         objects (-> (get-file-data ctx) :pages-index (get page-id) :objects)]
 
     (t/is (nil? (:error out)))
@@ -576,7 +565,7 @@
 (t/deftest a-debug-validation-fault-rejects-like-a-validation-error
   (let [{:keys [page-id] :as ctx} (create-file)
         out (with-debug-faults
-              #(update-file ctx {:changes-with-metadata
+              #(update-file ctx {:commits
                                  [(commit (th/add-rect-change page-id (uuid/next)))
                                   (commit (debug-fault "validation"))]}))]
     (t/is (= :validation (-> out :result :rejected :error :type)))))
@@ -584,7 +573,7 @@
 (t/deftest a-debug-infrastructure-fault-fails-the-whole-request
   (let [{:keys [page-id] :as ctx} (create-file)
         out (with-debug-faults
-              #(update-file ctx {:changes-with-metadata
+              #(update-file ctx {:commits
                                  [(commit (th/add-rect-change page-id (uuid/next)))
                                   (commit (debug-fault "sql"))]}))]
     (t/is (instance? java.sql.SQLException (:error out)))
@@ -592,7 +581,7 @@
 
 (t/deftest debug-faults-need-the-flag
   (let [{:keys [page-id] :as ctx} (create-file)
-        out (update-file ctx {:changes-with-metadata
+        out (update-file ctx {:commits
                               [(commit (th/add-rect-change page-id (uuid/next)))
                                (commit (debug-fault "runtime"))]})]
     (t/is (nil? (:error out)))
@@ -603,7 +592,7 @@
 (t/deftest a-rejection-without-an-error-type-reports-an-internal-error
   (let [{:keys [page-id] :as ctx} (create-file)
         out (with-debug-faults
-              #(update-file ctx {:changes-with-metadata
+              #(update-file ctx {:commits
                                  [(commit (th/add-rect-change page-id (uuid/next)))
                                   (commit (debug-fault "ex-info"))]}))
         error (-> out :result :rejected :error)]
@@ -648,7 +637,7 @@
         commit1 (commit (th/add-rect-change page-id shape-a))
         commit2 (commit (add-image-rect page-id shape-b mobj)
                         (break-parent page-id shape-a))
-        out     (update-file ctx {:changes-with-metadata [commit1 commit2]})]
+        out     (update-file ctx {:commits [commit1 commit2]})]
 
     (t/is (nil? (:error out)))
     (t/is (= [(:commit-id commit2)] (-> out :result :rejected :commit-ids)))
@@ -658,7 +647,7 @@
 
     (t/testing "the same image in an accepted commit does"
       (let [out (update-file ctx {:revn 1
-                                  :changes-with-metadata [(commit (add-image-rect page-id shape-b mobj))]})]
+                                  :commits [(commit (add-image-rect page-id shape-b mobj))]})]
         (t/is (nil? (:error out)))
         (t/is (nil? (-> out :result :rejected)))
         (t/is (= 1 (count (th/db-query :file-media-object {:file-id file-id}))))))))
@@ -679,7 +668,7 @@
         commit2 (commit (rename-rect page-id shape-a "renamed")
                         (move-to page-id (uuid/next) shape-a))
         commit3 (commit (th/add-rect-change page-id shape-b))
-        out     (update-file ctx {:changes-with-metadata [commit1 commit2 commit3]})
+        out     (update-file ctx {:commits [commit1 commit2 commit3]})
         objects (-> (get-file-data ctx) :pages-index (get page-id) :objects)
         details (-> out :result :rejected :error :details)]
 
@@ -703,16 +692,16 @@
                    (-> (th/add-rect-change page-id id)
                        (assoc :parent-id frame-id :frame-id frame-id)
                        (update :obj assoc :parent-id frame-id :frame-id frame-id)))
-        _        (update-file ctx {:changes [(-> (th/add-rect-change page-id frame-id)
-                                                 (assoc-in [:obj :shape-ref] (uuid/next)))
-                                             (in-frame child-a)
-                                             (in-frame child-b)]
-                                   :skip-validate true})
+        flags    (disj cf/flags :file-validation :file-schema-validation)
+        _        (with-redefs [cf/flags flags]
+                   (update-file ctx {:changes [(-> (th/add-rect-change page-id frame-id)
+                                                   (assoc-in [:obj :shape-ref] (uuid/next)))
+                                               (in-frame child-a)
+                                               (in-frame child-b)]}))
         before   (-> (get-file-data ctx) :pages-index (get page-id) :objects (get frame-id) :shapes)
         commit1  (commit (move-to page-id frame-id (last before)))
-        out      (update-file ctx {:revn 1
-                                   :changes-with-metadata [commit1]
-                                   :skip-validate true})
+        out      (with-redefs [cf/flags flags]
+                   (update-file ctx {:revn 1 :commits [commit1]}))
         after    (-> (get-file-data ctx) :pages-index (get page-id) :objects (get frame-id) :shapes)]
 
     (t/is (nil? (:error out)))

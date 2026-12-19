@@ -117,21 +117,19 @@
                 (#'files/restore-files conn [file-id]))))
 
 (defn- save-file
-  [command profile file]
+  [profile file]
   (let [changes [(th/add-rect-change (first (get-in file [:data :pages])) (uuid/next))]
-        params  {::th/type command
+        params  {::th/type :update-file-v2
                  ::rpc/profile-id (:id profile)
                  :id (:id file)
                  :session-id (uuid/next)
                  :revn (:revn file)
                  :vern (:vern file)
-                 :features (:features file)}
-        params  (if (= :update-file command)
-                  (assoc params :changes changes)
-                  (assoc params :commits [(th/editor-commit changes (:revn file))]))
+                 :features (:features file)
+                 :commits [(th/editor-commit changes (:revn file))]}
         result  (th/command! params)]
     (t/is (nil? (:error result)))
-    (-> result :result (get (if (= :update-file command) :lagged :written)) peek :id)))
+    (-> result :result :written peek :id)))
 
 (defn- request-delete
   [profile file]
@@ -206,12 +204,10 @@
 (th/deftest-before-payload-fk new-revisions-are-not-dated-and-existing-expiry-still-applies
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ old-file]       (create-file 1)
-          [v1-owner v1-file] (create-file 2)
-          [v2-owner v2-file] (create-file 3)
+          [owner file]       (create-file 2)
           old-file-id        (:id old-file)
           expiring-id        (insert-revision old-file-id test-now)
-          v1-id              (save-file :update-file v1-owner v1-file)
-          v2-id              (save-file :update-file-v2 v2-owner v2-file)
+          id                 (save-file owner file)
           expires-at         (ct/plus test-now revision-lifetime)]
       (t/is (= expires-at (:deleted-at (find-change expiring-id))))
       (t/is (= expires-at (:deleted-at (find-file-data old-file-id expiring-id))))
@@ -219,22 +215,21 @@
         (th/run-legacy-objects-gc {}))
       (t/is (nil? (find-change expiring-id)))
       (t/is (nil? (find-file-data old-file-id expiring-id)))
-      (doseq [[file id] [[v1-file v1-id] [v2-file v2-id]]]
-        (let [row     (find-change id)
-              payload (find-file-data (:id file) id)
-              commits (some-> payload :data blob/decode :commits)]
-          (t/is (nil? (:deleted-at row)))
-          (t/is (nil? (:deleted-at payload)))
-          (t/is (nil? (:retained (fdata/decode-metadata (:metadata payload))))
-                "the payload carries no retention marker")
-          (t/is (seq commits))
-          (t/is (= (blob/decode (:changes row)) (into [] (mapcat :redo-changes) commits))))))))
+      (let [row     (find-change id)
+            payload (find-file-data (:id file) id)
+            commits (some-> payload :data blob/decode :commits)]
+        (t/is (nil? (:deleted-at row)))
+        (t/is (nil? (:deleted-at payload)))
+        (t/is (nil? (:retained (fdata/decode-metadata (:metadata payload))))
+              "the payload carries no retention marker")
+        (t/is (seq commits))
+        (t/is (= (blob/decode (:changes row)) (into [] (mapcat :redo-changes) commits)))))))
 
 (t/deftest a-restored-file-keeps-its-offloaded-revision
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (save-file :update-file profile file)
+          revision-id    (save-file profile file)
           payload        (blob/decode (:data (find-file-data file-id revision-id)))]
       (t/is (pos? (:offloaded (th/run-task! :offload-file-data {:file-id file-id}))))
       (let [offloaded (find-file-data file-id revision-id)]
@@ -280,7 +275,7 @@
           [_ control]     (create-file 2)
           file-id         (:id file)
           control-id      (:id control)
-          revision-id     (save-file :update-file profile file)
+          revision-id     (save-file profile file)
           payload         (blob/decode (:data (find-file-data file-id revision-id)))]
       ;; The control file is expired in the same pass. The collector must
       ;; delete its undated main row, which proves that the `file_data` chunk
@@ -308,7 +303,7 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (save-file :update-file-v2 profile file)
+          revision-id    (save-file profile file)
           current        (bfc/get-file th/*system* file-id)
           document       (:data (bfc/get-file th/*system* file-id :realize? true))
           fragments      (fdata/get-used-pointer-ids (:data current))
@@ -349,7 +344,7 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (save-file :update-file profile file)
+          revision-id    (save-file profile file)
           purge-files    @#'objects-gc/delete-files-chunk
           rows-deleted   (promise)
           release        (promise)]
@@ -381,7 +376,7 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (save-file :update-file profile file)]
+          revision-id    (save-file profile file)]
       (th/run-task! :offload-file-data {:file-id file-id})
       (let [storage-id (:storage-object-id (find-file-data file-id revision-id))]
         (t/is (uuid? storage-id))

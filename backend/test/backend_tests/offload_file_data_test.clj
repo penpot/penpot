@@ -338,19 +338,7 @@
         (t/is (every? #(= "db" (:backend %)) rows))
         (t/is (every? some? (map :data rows)))))))
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
 
 (defn- add-page-with-rect
   [profile file page-id shape-id]

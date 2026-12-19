@@ -7,7 +7,6 @@
 (ns backend-tests.rpc-management-test
   (:require
    [app.binfile.common :as bfc]
-   [app.common.features :as cfeat]
    [app.common.pprint :as pp]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -30,20 +29,7 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
 
 (t/deftest upload-tempfile-returns-fresh-object-for-same-content
   (let [profile (th/create-profile* 1 {:is-active true})

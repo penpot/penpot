@@ -41,20 +41,7 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
 
 (t/deftest files-crud
   (let [prof    (th/create-profile* 1 {:is-active true})
@@ -1272,12 +1259,7 @@
                            :name "test-shape2"
                            :type :rect})}]]
     ;; Update the file
-    (th/update-file* {:file-id (:id file)
-                      :profile-id (:id prof)
-                      :revn 0
-                      :vern 0
-                      :components-v2 true
-                      :changes changes})
+    (th/update-file! :file-id (:id file) :profile-id (:id prof) :changes changes)
 
     (t/testing "RPC page query (rendering purposes)"
 
@@ -1418,31 +1400,29 @@
                                  :file-id (:id file)
                                  :features cfeat/supported-features}))]
 
-    (th/update-file* {:file-id (:id file)
-                      :profile-id (:id prof)
-                      :revn 0
-                      :vern 0
-                      :changes [{:type :add-obj
-                                 :page-id page1-id
-                                 :id rect-id
-                                 :parent-id uuid/zero
-                                 :frame-id uuid/zero
-                                 :obj (cts/setup-shape
-                                       {:id rect-id
-                                        :name "rect"
-                                        :type :rect})}
-                                {:type :add-page
-                                 :id page2-id
-                                 :name "page 2"}
-                                {:type :add-obj
-                                 :page-id page2-id
-                                 :id frame-id
-                                 :parent-id uuid/zero
-                                 :frame-id uuid/zero
-                                 :obj (cts/setup-shape
-                                       {:id frame-id
-                                        :name "frame"
-                                        :type :frame})}]})
+    (th/update-file! :file-id (:id file)
+                     :profile-id (:id prof)
+                     :changes [{:type :add-obj
+                                :page-id page1-id
+                                :id rect-id
+                                :parent-id uuid/zero
+                                :frame-id uuid/zero
+                                :obj (cts/setup-shape
+                                      {:id rect-id
+                                       :name "rect"
+                                       :type :rect})}
+                               {:type :add-page
+                                :id page2-id
+                                :name "page 2"}
+                               {:type :add-obj
+                                :page-id page2-id
+                                :id frame-id
+                                :parent-id uuid/zero
+                                :frame-id uuid/zero
+                                :obj (cts/setup-shape
+                                      {:id frame-id
+                                       :name "frame"
+                                       :type :frame})}])
 
     (t/testing "no marked frame falls back to the first page"
       (let [{:keys [error result]} (get-data)]
@@ -1451,16 +1431,15 @@
         (t/is (nil? (get-in result [:page :thumbnail-frame-id])))
         (t/is (contains? (get-in result [:page :objects]) rect-id))))
 
-    (th/update-file* {:file-id (:id file)
-                      :profile-id (:id prof)
-                      :revn 1
-                      :vern 0
-                      :changes [{:type :mod-obj
-                                 :page-id page2-id
-                                 :id frame-id
-                                 :operations [{:type :set
-                                               :attr :use-for-thumbnail
-                                               :val true}]}]})
+    (th/update-file! :file-id (:id file)
+                     :profile-id (:id prof)
+                     :revn 1
+                     :changes [{:type :mod-obj
+                                :page-id page2-id
+                                :id frame-id
+                                :operations [{:type :set
+                                              :attr :use-for-thumbnail
+                                              :val true}]}])
 
     (t/testing "marked frame on another page is used"
       (let [{:keys [error result]} (get-data)]
@@ -3231,18 +3210,14 @@
         page-b  (uuid/random)
 
         ;; Add a second page to the file
-        _       (th/command! {::th/type :update-file
-                              ::rpc/profile-id (:id owner)
-                              :id (:id file)
-                              :session-id (uuid/random)
-                              :revn 0
-                              :vern 0
-                              :changes [{:type :add-page
-                                         :id page-b
-                                         :page {:id page-b
-                                                :name "Page B"
-                                                :options {}
-                                                :objects {}}}]})
+        _       (th/update-file! :profile-id (:id owner)
+                                 :file-id (:id file)
+                                 :changes [{:type :add-page
+                                            :id page-b
+                                            :page {:id page-b
+                                                   :name "Page B"
+                                                   :options {}
+                                                   :objects {}}}])
 
         ;; Create share-link scoped to page A only
         share   (th/command! {::th/type :create-share-link
@@ -3711,12 +3686,13 @@
         result     (update-file! :file-id (:id file)
                                  :profile-id (:id profile)
                                  :revn 0
-                                 :changes [])
+                                 :changes [{:type :mod-page
+                                            :id (-> file :data :pages first)
+                                            :name "Renamed"}])
         props      (get-in (meta result) [:app.loggers.audit/replace-props])
         change-id  (:file-change-id props)
         rows       (th/db-query :file-change {:file-id (:id file)})
-        ;; The save writes two change rows: the change itself (no
-        ;; label) and the snapshot of the previous state (with one).
+        ;; A periodic snapshot may accompany the revision.
         changes    (remove :label rows)]
     ;; The event points at the change row of this save.
     (t/is (= 1 (count changes)))
@@ -3864,15 +3840,15 @@
         page     (-> (ctp/make-empty-page {:id page-id :name "Copy"})
                      (assoc-in [:objects shape-id] shape)
                      (update-in [:objects uuid/zero :shapes] (fnil conj []) shape-id))
-        out      (th/command! {::th/type :update-file
+        out      (th/command! {::th/type :update-file-v2
                                ::rpc/profile-id (:id profile)
                                :id (:id file)
                                :session-id (uuid/random)
                                :revn 0
                                :vern 0
                                :features cfeat/supported-features
-                               :changes [{:type :add-page :id page-id :page page}]})
+                               :commits [(th/editor-commit [{:type :add-page :id page-id :page page}])]})
         stored   (bfc/get-file th/*system* (:id file) :migrate? false :realize? true)]
-    (t/is (th/ex-of-type? (:error out) :assertion))
-    (t/is (th/ex-of-code? (:error out) :data-validation))
+    (t/is (th/success? out))
+    (t/is (= :data-validation (get-in out [:result :rejected :error :code])))
     (t/is (not (contains? (get-in stored [:data :pages-index]) page-id)))))

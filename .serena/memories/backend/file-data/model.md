@@ -57,7 +57,7 @@ The payload FK is `DEFERRABLE INITIALLY DEFERRED` so the target can write histor
 |---|---|---|
 | Envelope | Closed map with `id`, `session-id`, `revn`, `vern`, `commits`, and optional `features`. | Closed map containing `commits`. |
 | Commit | `commit-id`, `base-revn`, `undo-group`, `tags`, `changes`. | `id`, `base-revn`, `undo-group`, `tags`, `redo-changes`. |
-| Rules | At least one commit, each with at least one change. The server checks each declared base against the live revision under the file lock. `:skip-validate` is rejected with HTTP 400. | At least one commit. The format also admits commits that the server generates, and supports unknown bases and empty redo in legacy saves. |
+| Rules | At least one commit, each with at least one change. The server checks each declared base against the live revision under the file lock. `:skip-validate` is rejected with HTTP 400. | At least one commit. The format also admits commits that the server generates, as well as unknown bases and empty redo when reading existing payloads. |
 
 Both commit maps are closed and require the `undo-group` key even when its value is `nil`. An editor commit ID identifies the submitted edit; it is not the revision row ID and does not deduplicate requests.
 

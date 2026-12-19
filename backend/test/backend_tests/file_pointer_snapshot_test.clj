@@ -30,21 +30,7 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn features]
-      :or {revn 0
-           features cfeat/supported-features}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features features
-                :changes changes}
-        out    (th/command! params)]
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
 
 (defn- fragment-rows
   [file-id]

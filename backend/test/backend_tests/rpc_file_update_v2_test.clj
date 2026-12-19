@@ -49,8 +49,8 @@
       :page-id    (-> file :data :pages first)})))
 
 (defn- params
-  [{:keys [profile-id file-id]} type values]
-  (merge {::th/type type
+  [{:keys [profile-id file-id]} values]
+  (merge {::th/type :update-file-v2
           ::rpc/profile-id profile-id
           :id file-id
           :session-id (uuid/next)
@@ -60,9 +60,8 @@
          values))
 
 (defn- save
-  ([ctx values] (save ctx :update-file-v2 values))
-  ([ctx type values]
-   (th/command! (params ctx type values))))
+  [ctx values]
+  (th/command! (params ctx values)))
 
 (defn- break-parent
   "A change that leaves the shape pointing to a parent that does not exist."
@@ -292,9 +291,7 @@
         out    (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
                                         (when (= sql @#'files-update/sql:revisions-for-save-recovery)
                                           (throw (ex-info "Unexpected predecessor query" {})))
-                                        (apply exec conn query opts))
-                             files-update/get-lagged-changes
-                             (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
+                                        (apply exec conn query opts))]
                  (save ctx {:commits [group]}))
         row    (first (get-file-changes ctx))]
     (t/is (nil? (:error out)))
@@ -349,21 +346,44 @@
         recent  {:since 0 :until 1 :required [row]}]
     (th/insert-history {:file-id file-id :revn 1 :kind fchanges/snapshot-kind :label "Snapshot"})
     (th/db-update! :file-change {:changes (byte-array 10)} {:file-id file-id :id (:id row)})
-    (with-redefs [files-update/get-lagged-changes
-                  (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
-      (let [out (binding [cf/flags (disj cf/flags :file-catch-up)]
-                  (save ctx {:commits [(group "Second")]}))]
+    (let [out (binding [cf/flags (disj cf/flags :file-catch-up)]
+                (save ctx {:commits [(group "Second")]}))]
+      (t/is (nil? (:error out)))
+      (t/is (= (assoc recent :mode :wait) (get-in out [:result :recovery])))
+      (t/is (not (contains? (:result out) :lagged)))
+      (let [second-row (-> out :result :written peek (select-keys [:id :revn]))
+            out        (binding [cf/flags (conj cf/flags :file-catch-up)]
+                         (save ctx {:revn 1 :commits [(group "Third")]}))]
         (t/is (nil? (:error out)))
-        (t/is (= (assoc recent :mode :wait) (get-in out [:result :recovery])))
-        (t/is (not (contains? (:result out) :lagged)))
-        (let [second-row (-> out :result :written peek (select-keys [:id :revn]))
-              out        (binding [cf/flags (conj cf/flags :file-catch-up)]
-                           (save ctx {:revn 1 :commits [(group "Third")]}))]
-          (t/is (nil? (:error out)))
-          (t/is (= {:mode :catch-up :since 1 :until 2 :required [second-row]}
-                   (get-in out [:result :recovery])))
-          (t/is (= 3 (-> out :result :written peek :revn)))
-          (t/is (not (contains? (:result out) :lagged))))))))
+        (t/is (= {:mode :catch-up :since 1 :until 2 :required [second-row]}
+                 (get-in out [:result :recovery])))
+        (t/is (= 3 (-> out :result :written peek :revn)))
+        (t/is (not (contains? (:result out) :lagged)))))))
+
+(t/deftest stale-grouped-save-keeps-the-peer-edit-and-its-own-commits
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        peer-id  (uuid/next)
+        own-id   (uuid/next)
+        peer     (th/editor-commit [(th/add-rect-change page-id peer-id)])
+        rename   (th/editor-commit [{:type :mod-page :id page-id :name "Renamed"}])
+        add      (th/editor-commit [(th/add-rect-change page-id own-id)])
+        previous (:result (save ctx {:commits [peer]}))
+        out      (binding [cf/flags (disj cf/flags :file-catch-up)]
+                   (save ctx {:commits [rename add]}))
+        rows     (get-file-changes ctx)
+        stored   (bfc/get-file th/*system* file-id :realize? true)
+        page     (get-in stored [:data :pages-index page-id])]
+    (t/is (th/success? out))
+    (t/is (= {:mode :wait :since 0 :until 1
+              :required [(select-keys (first (:written previous)) [:id :revn])]}
+             (get-in out [:result :recovery])))
+    (t/is (= [(:changes peer) (into (:changes rename) (:changes add))]
+             (mapv :changes rows)))
+    (t/is (= [{:id (:id (peek rows)) :revn 2 :kind :edit}]
+             (get-in out [:result :written])))
+    (t/is (= "Renamed" (:name page)))
+    (t/is (contains? (:objects page) peer-id))
+    (t/is (contains? (:objects page) own-id))))
 
 (t/deftest save-recovery-requires-the-catch-up-boundary
   (let [{:keys [file-id page-id] :as ctx} (create-file)
@@ -457,67 +477,34 @@
       (t/is (= {:mode :reload} (get-in out [:result :recovery])))
       (t/is (= 2 (-> out :result :written peek :revn))))))
 
-(t/deftest oversized-backlog-does-not-read-history-in-v2-but-v1-still-returns-it
+(t/deftest oversized-backlog-does-not-read-history
   (let [{:keys [file-id page-id] :as ctx} (create-file)
         rename-page (fn [name] [{:type :mod-page :id page-id :name name}])
-        old-first   (rename-page "Historical first revision")
-        old-second  (rename-page "Historical second revision")
         old         (rename-page "Historical")
         v2-redo     (rename-page "Saved by v2")
-        v1-redo     (rename-page "Saved by v1")
         total       600
-        now         (ct/now)
-        exec        db/exec!
-        ;; Revision 2 predates revision 1; the rest follow revision order.
-        history     (th/db-exec!
-                     ["WITH history AS (
-                          INSERT INTO file_change (file_id, session_id, revn, created_at, kind, changes)
-                       SELECT ?, ?, n, now() - interval '48 hours'
-                                      + (CASE n WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE n END) * interval '1 millisecond',
-                              ?, CASE n WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
-                         FROM generate_series(1, ?) AS n
-                        RETURNING file_id, id, revn
-                       ), payload AS (
-                         INSERT INTO file_data (file_id, id, type, backend, data)
-                         SELECT file_id, id, 'revision', 'db',
-                                CASE revn WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
-                           FROM history
-                       )
-                       SELECT id, revn FROM history"
-                      file-id (uuid/next) fchanges/revision-kind
-                      (blob/encode old-first) (blob/encode old-second) (blob/encode old) total
-                      (blob/encode (th/revision-payload old-first))
-                      (blob/encode (th/revision-payload old-second))
-                      (blob/encode (th/revision-payload old))])
-        history-ids (into {} (map (juxt :revn :id)) history)]
+        exec        db/exec!]
+    (th/db-exec! ["WITH history AS (
+                     INSERT INTO file_change (file_id, session_id, revn, kind, changes)
+                     SELECT ?, ?, n, ?, ? FROM generate_series(1, ?) AS n
+                     RETURNING file_id, id
+                   )
+                   INSERT INTO file_data (file_id, id, type, backend, data)
+                   SELECT file_id, id, 'revision', 'db', ? FROM history"
+                  file-id (uuid/next) fchanges/revision-kind (blob/encode old)
+                  total (blob/encode (th/revision-payload old))])
     (th/db-update! :file {:revn total} {:id file-id})
     (binding [cf/flags (disj cf/flags :file-catch-up)]
-      (let [v2-out (binding [ct/*clock* (ct/fixed-clock now)]
-                     (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
-                                              (when (= sql @#'files-update/sql:revisions-for-save-recovery)
-                                                (throw (ex-info "Unexpected predecessor query" {})))
-                                              (apply exec conn query opts))
-                                   files-update/get-lagged-changes
-                                   (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
-                       (save ctx {:revn 0 :commits [(th/editor-commit v2-redo)]})))
+      (let [v2-out (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
+                                            (when (= sql @#'files-update/sql:revisions-for-save-recovery)
+                                              (throw (ex-info "Unexpected predecessor query" {})))
+                                            (apply exec conn query opts))]
+                     (save ctx {:revn 0 :commits [(th/editor-commit v2-redo)]}))
             v2     (:result v2-out)]
         (t/is (nil? (:error v2-out)))
         (t/is (= {:mode :reload} (:recovery v2)))
         (t/is (= (inc total) (-> v2 :written peek :revn)))
-        (t/is (not (contains? v2 :lagged)))
-
-        (let [out  (binding [ct/*clock* (ct/fixed-clock (ct/plus now 1))]
-                     (save ctx :update-file {:revn 0 :changes v1-redo}))
-              rows (get-in out [:result :lagged])]
-          (t/is (nil? (:error out)))
-          (t/is (= #{:revn :lagged} (set (keys (:result out)))))
-          (t/is (= (concat [2 1] (range 3 (+ total 3))) (map :revn rows)))
-          (t/is (= [[(history-ids 2) old-second] [(history-ids 1) old-first]]
-                   (mapv (juxt :id :changes) (take 2 rows))))
-          (t/is (= (repeat (- total 2) old) (map :changes (take (- total 2) (drop 2 rows)))))
-          (t/is (= [v2-redo v1-redo] (mapv :changes (drop total rows))))
-          (t/is (= [{:id (get-in rows [total :id]) :revn (inc total) :kind :edit}]
-                   (:written v2))))))))
+        (t/is (not (contains? v2 :lagged)))))))
 
 (t/deftest with-128-predecessors-the-post-proves-the-range-but-does-not-offer-catch-up
   (let [{:keys [file-id page-id] :as ctx} (create-file)]
@@ -579,8 +566,7 @@
   (let [{:keys [page-id] :as ctx} (create-file)
         redo   [(th/add-rect-change page-id (uuid/next))]
         result (th/command-raw!
-                (params ctx :update-file-v2
-                        {:commits [(th/editor-commit redo)]}))]
+                (params ctx {:commits [(th/editor-commit redo)]}))]
 
     (t/testing "the audit log, the webhooks and the telemetry see one event"
       (t/is (= "update-file" (::audit/name (meta result)))))
@@ -588,9 +574,9 @@
     (t/testing "the event keeps the props the command replaces"
       (t/is (some? (::audit/replace-props (meta result)))))))
 
-(t/deftest declares-the-same-limits-as-the-old-command
-  (t/testing "the concurrency limiter is shared, so both commands queue together"
-    (t/is (= (::climit/id (mdata-of :update-file))
+(t/deftest keeps-the-existing-save-limits
+  (t/testing "the concurrency limiter uses the existing profile and global queues"
+    (t/is (= [[:update-file/by-profile ::rpc/profile-id] [:update-file/global]]
              (::climit/id (mdata-of :update-file-v2)))))
 
   (t/testing "the rate limiter keeps one bucket and one counter per profile"

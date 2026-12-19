@@ -41,14 +41,6 @@
                        (into-array String label-values))
       0.0))
 
-(defn- histogram-sum
-  [metrics id]
-  (or (.getSampleValue ^CollectorRegistry (mtx/get-registry metrics)
-                       ^String (str "penpot_rpc_update_file_" id "_sum")
-                       (into-array String [])
-                       (into-array String []))
-      0.0))
-
 (defn- refused
   [stage code outcome]
   (counter (::mtx/metrics th/*system*) "refused"
@@ -93,14 +85,8 @@
          values))
 
 (defn- save
-  [ctx command values]
-  (th/command! (assoc (params ctx values) ::th/type command)))
-
-(defn- grouped
-  [command commits]
-  (if (= command :update-file)
-    {:changes-with-metadata (mapv #(select-keys % [:commit-id :changes]) commits)}
-    {:commits commits}))
+  [ctx values]
+  (th/command! (assoc (params ctx values) ::th/type :update-file-v2)))
 
 (defn- commit
   [& changes]
@@ -224,23 +210,11 @@
     (t/is (= 1.0 (soft-failures metrics "affected" "child-not-found")))
     (t/is (= 1.0 (soft-failures metrics "schema" "unknown")))))
 
-(t/deftest lagged-response-records-the-bytes-it-returns
-  (let [{:keys [file-id page-id] :as ctx} (create-file)
-        metrics (::mtx/metrics th/*system*)]
-    (t/is (nil? (:error (save ctx :update-file {:changes [(rename-page page-id "First")]}))))
-    (t/is (nil? (:error (save ctx :update-file {:changes [(rename-page page-id "Second")]}))))
-    (let [before   (histogram-sum metrics "lagged_bytes")
-          out      (save ctx :update-file {:changes [(rename-page page-id "Third")]})
-          after    (histogram-sum metrics "lagged_bytes")
-          expected (transduce (map (comp alength :changes)) + 0 (revisions file-id))]
-      (t/is (nil? (:error out)))
-      (t/is (= (double expected) (- after before))))))
-
 (t/deftest hard-failures-count-the-stage-and-code
   (let [{:keys [page-id] :as ctx} (create-file)
         before (refused "changes" "data-validation" "refused")
-        out    (save ctx :update-file {:changes [(invalid-type page-id)]})]
-    (t/is (= :data-validation (-> out :error ex-data :code)))
+        out    (save ctx {:commits [(commit (invalid-type page-id))]})]
+    (t/is (= :data-validation (get-in out [:result :rejected :error :code])))
     (t/is (= (inc before) (refused "changes" "data-validation" "refused"))))
 
   (binding [cf/flags (conj cf/flags :file-schema-validation)]
@@ -248,8 +222,8 @@
           before (refused "schema" "validation" "refused")
           cause  (ex-info "schema failed" {:type :validation})
           out    (with-redefs [val/validate-file-schema-affected! (fn [_ _] (throw cause))]
-                   (save ctx :update-file {:changes [(rename-page page-id "Rejected")]}))]
-      (t/is (identical? cause (:error out)))
+                   (save ctx {:commits [(commit (rename-page page-id "Rejected"))]}))]
+      (t/is (= :validation (get-in out [:result :rejected :error :type])))
       (t/is (= (inc before) (refused "schema" "validation" "refused"))))))
 
 (t/deftest failed-repair-does-not-overwrite-the-first-failure-stage
@@ -257,20 +231,20 @@
     (let [{:keys [page-id] :as ctx} (create-file)
           a          (uuid/next)
           b          (uuid/next)
-          initial    (save ctx :update-file {:changes [(th/add-rect-change page-id a)
-                                                       (th/add-rect-change page-id b)]})
-          damaged    (save ctx :update-file {:revn 1 :skip-validate true
-                                             :changes [(set-attr page-id a :frame-id (uuid/next))]})
+          initial    (save ctx {:commits [(commit (th/add-rect-change page-id a)
+                                                  (th/add-rect-change page-id b))]})
+          damaged    (binding [cf/flags (disj cf/flags :file-validation :file-schema-validation)]
+                       (save ctx {:revn 1 :commits [(commit (set-attr page-id a :frame-id (uuid/next)))]}))
           before     (refused "referential" "referential-integrity" "refused")
           schema     (refused "schema" "referential-integrity" "refused")
           unrepaired #(counter (::mtx/metrics th/*system*) "repair" ["outcome"] ["unrepaired"])
           repair     (unrepaired)
           out        (with-redefs [val/validate-file-schema!
                                    (fn [_] (throw (ex-info "schema failed" {:type :validation})))]
-                       (save ctx :update-file {:revn 2 :changes [(set-attr page-id b :name "Edited")]}))]
-      (t/is (th/success? initial))
-      (t/is (th/success? damaged))
-      (t/is (= :referential-integrity (-> out :error ex-data :code)))
+                       (save ctx {:revn 2 :commits [(commit (set-attr page-id b :name "Edited"))]}))]
+      (t/is (seq (get-in initial [:result :written])))
+      (t/is (seq (get-in damaged [:result :written])))
+      (t/is (= :referential-integrity (get-in out [:result :rejected :error :code])))
       (t/is (= (inc repair) (unrepaired)))
       (t/is (= (inc before) (refused "referential" "referential-integrity" "refused")))
       (t/is (= schema (refused "schema" "referential-integrity" "refused"))))))
@@ -280,68 +254,56 @@
     (let [ctx        (create-file)
           refused-db (refused "pre-changes" "infrastructure" "refused")
           refused-ex (refused "pre-changes" "unexpected-error" "refused")
-          db-out     (save ctx :update-file {:changes [(debug-fault "sql")]})
-          flat-out   (save ctx :update-file {:changes [(debug-fault "runtime")]})
-          group-out  (save ctx :update-file-v2 {:commits [(commit (debug-fault "runtime"))]})]
+          db-out     (save ctx {:commits [(commit (debug-fault "sql"))]})
+          group-out  (save ctx {:commits [(commit (debug-fault "runtime"))]})]
       (t/is (instance? SQLException (:error db-out)))
-      (t/is (instance? RuntimeException (:error flat-out)))
       (t/is (= :unexpected-error (get-in group-out [:result :rejected :error :code])))
       (t/is (= (inc refused-db) (refused "pre-changes" "infrastructure" "refused")))
-      (t/is (= (+ 2 refused-ex) (refused "pre-changes" "unexpected-error" "refused"))))))
+      (t/is (= (inc refused-ex) (refused "pre-changes" "unexpected-error" "refused"))))))
 
-(t/deftest partial-saves-count-the-rejected-suffix-in-both-protocols
-  (doseq [command [:update-file :update-file-v2]]
-    (t/testing (name command)
-      (let [{:keys [page-id file-id] :as ctx} (create-file)
-            good    (commit (rename-page page-id "Accepted"))
-            bad     (commit (invalid-type page-id))
-            later   (commit (rename-page page-id "Rejected"))
-            partial (refused "changes" "data-validation" "partial")
-            whole   (refused "changes" "data-validation" "refused")
-            n       (rejected-commits "data-validation")
-            out     (save ctx command (grouped command [good bad later]))
-            result  (:result out)
-            rows    (revisions file-id)]
-        (t/is (th/success? out))
-        (t/is (= (mapv :commit-id [bad later]) (get-in result [:rejected :commit-ids])))
-        (t/is (= [(:changes good)] (mapv (comp blob/decode :changes) rows)))
-        (if (= command :update-file)
-          (t/is (= [(:changes good)] (mapv :changes (:lagged result))))
-          (do
-            (t/is (not (contains? result :lagged)))
-            (t/is (= 1 (-> result :written peek :revn)))
-            (t/is (= (mapv :id rows) (mapv :id (:written result))))))
-        (t/is (= (inc partial) (refused "changes" "data-validation" "partial")))
-        (t/is (= whole (refused "changes" "data-validation" "refused")))
-        (t/is (= (+ 2 n) (rejected-commits "data-validation")))))))
+(t/deftest partial-saves-count-the-rejected-suffix
+  (let [{:keys [page-id file-id] :as ctx} (create-file)
+        good    (commit (rename-page page-id "Accepted"))
+        bad     (commit (invalid-type page-id))
+        later   (commit (rename-page page-id "Rejected"))
+        partial (refused "changes" "data-validation" "partial")
+        whole   (refused "changes" "data-validation" "refused")
+        n       (rejected-commits "data-validation")
+        result  (:result (save ctx {:commits [good bad later]}))
+        rows    (revisions file-id)]
+    (t/is (= (mapv :commit-id [bad later]) (get-in result [:rejected :commit-ids])))
+    (t/is (= [(:changes good)] (mapv (comp blob/decode :changes) rows)))
+    (t/is (= 1 (-> result :written peek :revn)))
+    (t/is (= (mapv :id rows) (mapv :id (:written result))))
+    (t/is (= (inc partial) (refused "changes" "data-validation" "partial")))
+    (t/is (= whole (refused "changes" "data-validation" "refused")))
+    (t/is (= (+ 2 n) (rejected-commits "data-validation")))))
 
 (t/deftest an-admitted-stale-revision-counts-even-if-all-commits-are-rejected
-  (doseq [command [:update-file :update-file-v2]]
-    (t/testing (name command)
-      (let [{:keys [page-id file-id] :as ctx} (create-file)
-            before  (lagged)
-            initial (save ctx command (grouped command [(commit (rename-page page-id "First"))]))
-            whole   (refused "changes" "data-validation" "refused")
-            n       (rejected-commits "data-validation")
-            bad     (commit (invalid-type page-id))
-            grouped (grouped command [bad])
-            future  (refused "pre-changes" "revn-conflict" "refused")
-            version (refused "pre-changes" "vern-conflict" "refused")]
-        (t/is (th/success? initial))
-        (t/is (= before (lagged)))
-        (t/is (= :revn-conflict (-> (save ctx command (assoc grouped :revn 2)) :error ex-data :code)))
-        (t/is (= :vern-conflict (-> (save ctx command (assoc grouped :vern 1)) :error ex-data :code)))
-        (t/is (= before (lagged)))
-        (t/is (= future (refused "pre-changes" "revn-conflict" "refused")))
-        (t/is (= version (refused "pre-changes" "vern-conflict" "refused")))
-        (let [out (save ctx command grouped)]
-          (t/is (th/success? out))
-          (t/is (= [(:commit-id bad)] (get-in out [:result :rejected :commit-ids])))
-          (t/is (= (inc before) (lagged)))
-          (t/is (= (inc whole) (refused "changes" "data-validation" "refused")))
-          (t/is (= (inc n) (rejected-commits "data-validation")))
-          (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
-          (t/is (= 1 (count (revisions file-id)))))))))
+  (let [{:keys [page-id file-id] :as ctx} (create-file)
+        before  (lagged)
+        initial (save ctx {:commits [(commit (rename-page page-id "First"))]})
+        whole   (refused "changes" "data-validation" "refused")
+        n       (rejected-commits "data-validation")
+        bad     (commit (invalid-type page-id))
+        grouped {:commits [bad]}
+        future  (refused "pre-changes" "revn-conflict" "refused")
+        version (refused "pre-changes" "vern-conflict" "refused")]
+    (t/is (seq (get-in initial [:result :written])))
+    (t/is (= before (lagged)))
+    (t/is (= :revn-conflict (-> (save ctx (assoc grouped :revn 2)) :error ex-data :code)))
+    (t/is (= :vern-conflict (-> (save ctx (assoc grouped :vern 1)) :error ex-data :code)))
+    (t/is (= before (lagged)))
+    (t/is (= future (refused "pre-changes" "revn-conflict" "refused")))
+    (t/is (= version (refused "pre-changes" "vern-conflict" "refused")))
+    (let [out (save ctx grouped)]
+      (t/is (th/success? out))
+      (t/is (= [(:commit-id bad)] (get-in out [:result :rejected :commit-ids])))
+      (t/is (= (inc before) (lagged)))
+      (t/is (= (inc whole) (refused "changes" "data-validation" "refused")))
+      (t/is (= (inc n) (rejected-commits "data-validation")))
+      (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
+      (t/is (= 1 (count (revisions file-id)))))))
 
 (t/deftest failure-to-store-team-features-counts-as-an-infrastructure-refusal
   (let [{:keys [team-id file-id page-id] :as ctx} (create-file)
@@ -366,11 +328,11 @@
                         (swap! writes conj (set (:features changes)))
                         (throw cause))
                       (apply update-row conn table changes criteria opts)))]
-      (let [out (save ctx :update-file-v2 (update params :features disj feature))]
+      (let [out (save ctx (update params :features disj feature))]
         (t/is (= :feature-not-supported (-> out :error ex-data :code)))
         (t/is (empty? @writes))
         (t/is (= before (refusal-totals))))
-      (t/is (identical? cause (:error (save ctx :update-file-v2 params)))))
+      (t/is (identical? cause (:error (save ctx params)))))
     (t/is (= 1 (count @writes)))
     (t/is (contains? (first @writes) feature))
     (t/is (= remaining (db/decode-pgarray (:features (th/db-get :team where)) #{})))
@@ -387,7 +349,7 @@
         n       (rejected-commits "data-validation")
         cause   (SQLException. "write failed")
         out     (with-redefs [files-update/persist-file! (fn [_ _] (throw cause))]
-                  (save ctx :update-file-v2 {:commits commits}))]
+                  (save ctx {:commits commits}))]
     (t/is (identical? cause (:error out)))
     (t/is (empty? (revisions file-id)))
     (t/is (= partial (refused "changes" "data-validation" "partial")))
@@ -417,7 +379,7 @@
 
 (t/deftest a-failed-commit-does-not-count-a-prepared-partial-save
   (let [{:keys [page-id file-id] :as ctx} (create-file)
-        initial  (save ctx :update-file-v2 {:commits [(commit (rename-page page-id "Initial"))]})
+        initial  (save ctx {:commits [(commit (rename-page page-id "Initial"))]})
         bad      (commit (invalid-type page-id))
         values   {:commits [(commit (rename-page page-id "Not committed")) bad]}
         old-rows (mapv :id (revisions file-id))

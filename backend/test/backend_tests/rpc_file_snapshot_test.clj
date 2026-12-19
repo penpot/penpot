@@ -57,20 +57,7 @@
                            ::session/profile-id profile-id))]
     (handler request)))
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
 
 (defn- create-non-default-snapshot
   []
@@ -1391,7 +1378,9 @@
                   :revn 1
                   :changes [{:type :add-page :name "b" :id (uuid/random)}])
 
-    (let [snapshot    (th/db-get :file-change {:file-id file-id :kind 1 :revn 1})
+    ;; Automatic snapshots carry an expiry even while they are visible.
+    (let [snapshot    (th/db-get :file-change {:file-id file-id :kind 1 :revn 1}
+                                 {::db/remove-deleted false})
           snapshot-id (:id snapshot)
           stored      (fdata/realize th/*system*
                                      (assoc (fsnap/get-snapshot th/*system* file-id snapshot-id)
@@ -1432,7 +1421,8 @@
                        "0031-migrate-stroke-width-token-attr")))
 
     ;; Nothing was persisted by the preview.
-    (let [snapshot-id (:id (th/db-get :file-change {:file-id file-id :kind 1 :revn 1}))
+    (let [snapshot-id (:id (th/db-get :file-change {:file-id file-id :kind 1 :revn 1}
+                                      {::db/remove-deleted false}))
           stored      (fdata/realize th/*system*
                                      (assoc (fsnap/get-snapshot th/*system* file-id snapshot-id)
                                             :id file-id))]

@@ -34,7 +34,6 @@
    [app.rpc.commands.auth :as cmd.auth]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.files-create :as files.create]
-   [app.rpc.commands.files-update :as files.update]
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
@@ -473,25 +472,6 @@
                                            :profile-id profile-id
                                            :role role}))))
 
-(defn update-file*
-  ([params] (update-file* *system* params))
-  ([system {:keys [file-id changes session-id profile-id revn]
-            :or {session-id (uuid/next) revn 0}}]
-   (-> system
-       (assoc ::files.update/timestamp (ct/now))
-       (db/tx-run! (fn [system]
-                     (let [file (files.update/get-file system file-id)]
-                       (#'files.update/update-file* system
-                                                    {:id file-id
-                                                     :revn revn
-                                                     :vern 0
-                                                     :file file
-                                                     :features (:features file)
-                                                     :redo-changes changes
-                                                     :session-id session-id
-                                                     :profile-id profile-id}
-                                                    :v1)))))))
-
 (defn add-rect-change
   "A change that adds a 10x10 rect `id` to the root of `page-id`."
   [page-id id]
@@ -519,18 +499,21 @@
 
 (declare command!)
 
-(defn update-file! [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [features (cfeat/get-enabled-features cf/flags)
-        params   {::type :update-file
-                  ::rpc/profile-id profile-id
-                  :id file-id
-                  :session-id (uuid/random)
-                  :revn revn
-                  :vern 0
-                  :features features
-                  :changes changes}
-        out      (command! params)]
+(defn update-file!
+  "Saves one editor commit through `update-file-v2` and asserts it was written."
+  [& {:keys [profile-id file-id changes revn features]
+      :or {revn 0 features cfeat/supported-features}}]
+  (let [out (command! {::type :update-file-v2
+                       ::rpc/profile-id profile-id
+                       :id file-id
+                       :session-id (uuid/random)
+                       :revn revn
+                       :vern 0
+                       :features features
+                       :commits [(editor-commit changes revn)]})]
     (t/is (nil? (:error out)))
+    (t/is (nil? (get-in out [:result :rejected])))
+    (t/is (seq (get-in out [:result :written])))
     (:result out)))
 
 

@@ -11,7 +11,6 @@
    [app.common.exceptions :as ex]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
-   [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
    [app.common.json :as json]
    [app.common.logging :as l]
@@ -567,38 +566,6 @@
     (catch :default cause
       (ex/print-throwable cause))))
 
-(defn ^:export repair
-  [reload?]
-  (st/emit!
-   (ptk/reify ::repair-current-file
-     ptk/EffectEvent
-     (effect [_ state _]
-       (let [features (:features state)
-             sid      (:session-id state)
-
-             file     (dsh/lookup-file state)
-             libs     (refs/select-libraries (:files state) (:id file))
-
-             errors   (cfv/validate-file file libs)
-             _        (l/dbg :hint "repair current file" :errors (count errors))
-
-             changes  (cfr/repair-file file libs errors)
-
-             params    {:id (:id file)
-                        :revn (:revn file)
-                        :vern (:vern file)
-                        :session-id sid
-                        :changes changes
-                        :features features
-                        :skip-validate true}]
-
-         (->> (rp/cmd! :update-file params)
-              (rx/subs! (fn [_]
-                          (when reload?
-                            (dom/reload-current-window)))
-                        (fn [cause]
-                          (ex/print-throwable cause)))))))))
-
 (defn ^:export fix-orphan-shapes
   []
   (st/emit! (dw/fix-orphan-shapes)))
@@ -957,62 +924,6 @@
                       (rx/map (constantly ::dps/force-persist))))))))
          (str "committed " (+ before 1 after) " changes on '" (:name shape)
               "'; commit " (inc before) " should fail with " (or fault (name code))))))))
-
-(defn- broken-component-change
-  "A change that points the component of `shape`, or the first one of the
-  file, to a main instance that does not exist."
-  [data shape]
-  (when-let [component-id (or (:component-id shape)
-                              (:id (first (ctkl/components-seq data))))]
-    {:type :mod-component
-     :id component-id
-     :main-instance-id (uuid/next)}))
-
-(defn ^:export saveBrokenData
-  "Saves, skipping backend validation, data that fails it: the kinds of
-  `debug.commitInvalidChange` on the selected shape or the first one of the
-  page, or 'component' (the component of the selected shape, or the first
-  of the file, points to a missing main instance). Then reloads the tab so
-  it opens the broken file. Undo with `debug.repair()`.
-
-  debug.saveBrokenData({kind: 'child'})
-  debug.saveBrokenData({kind: 'component'})"
-  ([] (saveBrokenData nil))
-  ([options]
-   (let [{:keys [kind] :or {kind "parent"}} (js->clj options :keywordize-keys true)
-         state    @st/state
-         file     (dsh/lookup-file state)
-         page-id  (:current-page-id state)
-         objects  (dsh/lookup-page-objects state)
-         shape    (get objects (or (first (dm/get-in state [:workspace-local :selected]))
-                                   (first (dm/get-in objects [uuid/zero :shapes]))))
-         break    (get-in invalid-change-kinds [kind :break])
-         changes  (cond
-                    (= "component" kind)
-                    (some-> (broken-component-change (:data file) shape) vector)
-
-                    (and (some? break) (some? shape))
-                    (:redo-changes (objects-changes nil page-id objects (break objects shape))))]
-     (cond
-       (not (:clean (get-persistence-summary state)))
-       "wait until every change is saved"
-
-       (empty? changes)
-       (str "nothing to break: kinds are " (str/join ", " (keys invalid-change-kinds))
-            " and component, and they need a shape or a component")
-
-       :else
-       (do
-         (->> (rp/cmd! :update-file {:id (:id file)
-                                     :revn (:revn file)
-                                     :vern (:vern file)
-                                     :session-id (:session-id state)
-                                     :features (:features state)
-                                     :changes changes
-                                     :skip-validate true})
-              (rx/subs! (fn [_] (dom/reload-current-window))
-                        (fn [cause] (ex/print-throwable cause))))
-         (str "saving broken " kind " data, then reloading"))))))
 
 (defn ^:export network-averages
   []
