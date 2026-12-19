@@ -7,17 +7,21 @@
 (ns app.jobs.gc
   "A maintenance cron task for the unified `job` table:
 
-  - expiration: deletes rows with `expires_at` in the past (any status,
-    user or internal). Expiration is the mechanism for user-facing jobs
-    and for jobs carrying volatile resources.
-  - retention: deletes internal terminal rows (no profile, status in
+  - expiration: deletes terminal jobs with `expires_at` in the past.
+  - retention: deletes internal terminal rows (is_user_job is false, status in
     completed/failed/cancelled/aborted) older than the `:jobs-retention` delay.
     The dormant legacy `task` table is cleaned by the parallel legacy
     version until the next release, which is what allows PRE and HOURLY to
     run side by side on the same database and the deploy to roll back.
-    User-facing terminal rows (profile_id NOT NULL) are
+    User-facing terminal rows (including those whose profile was deleted) are
     NOT swept by retention: they are governed by `expires_at` (or stay
     as ledger history).
+  - legacy abandonment: closes inactive Valkey deliveries after their
+    legacy timeout, without replay. A later pass purges their history.
+
+  Older GC binaries use profile_id instead of is_user_job and can delete
+  orphaned user jobs early. Replace them before allowing profile deletion
+  to detach jobs; rollback to those binaries is unsafe after detachment.
 
   Rows carrying a `resource_id` touch their storage object (touched_at
   set in the same transaction, mirroring `sto/touch-object!`) so
@@ -52,21 +56,24 @@
 
 (def ^:private gc-batch-size 1000)
 
+(def ^:private sql:expired-job
+  "expires_at < now()
+     AND status IN ('completed', 'failed', 'cancelled', 'aborted')")
+
 (def ^:private sql:delete-expired-jobs
-  "DELETE FROM job
-     WHERE id IN (SELECT id
-                    FROM job
-                   WHERE expires_at < now()
-                     AND status NOT IN ('running', 'retry')
-                   LIMIT ?)
-   RETURNING resource_id")
+  ;; Recheck on the target row: a claim can change its status after the
+  ;; subquery selects it and before the DELETE locks it.
+  (str "DELETE FROM job
+         WHERE id IN (SELECT id FROM job WHERE " sql:expired-job " LIMIT ?)
+           AND " sql:expired-job "
+       RETURNING resource_id"))
 
 (def ^:private sql:delete-retained-jobs
   "DELETE FROM job
      WHERE id IN (SELECT id
                     FROM job
                    WHERE status IN ('completed', 'failed', 'cancelled', 'aborted')
-                     AND profile_id IS NULL
+                     AND NOT is_user_job
                      AND modified_at < now() - ?::interval
                    LIMIT ?)
    RETURNING resource_id")
@@ -85,7 +92,9 @@
          touched 0]
     (let [[rows touched-now]
           (db/tx-run! cfg
-                      (fn [{:keys [::db/conn]}]
+                      (fn [{:keys [::db/conn] :as tx-cfg}]
+                        (when jobs/*job-id*
+                          (jobs/protect-attempt tx-cfg jobs/*job-id*))
                         (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                         (let [rows         (db/exec! conn (conj (into [sql] params)
                                                                 gc-batch-size))
@@ -104,6 +113,22 @@
         [deleted' touched']
         (do (jobs/heartbeat cfg)
             (recur deleted' touched'))))))
+
+(defn- close-abandoned-legacy
+  [cfg tenant]
+  (let [batch-size 64
+        at         (:at (db/exec-one! cfg ["SELECT clock_timestamp() AS at"]))]
+    (loop [after-id nil]
+      (let [page (jobs/get-abandoned-legacy-page cfg tenant at after-id batch-size)]
+        (doseq [{:keys [id]} page]
+          (db/tx-run! cfg
+                      (fn [tx-cfg]
+                        (when jobs/*job-id*
+                          (jobs/protect-attempt tx-cfg jobs/*job-id*))
+                        (jobs/abort-abandoned-legacy tx-cfg tenant id))))
+        (when (= batch-size (count page))
+          (jobs/heartbeat cfg)
+          (recur (:id (peek page))))))))
 
 (declare execute-jobs-gc)
 
@@ -150,6 +175,7 @@
         (delete-jobs cfg :retained sql:delete-retained-jobs
                      (db/interval min-age))]
 
+    (close-abandoned-legacy cfg (cf/get :tenant))
     (metrics/record-gc-duration cfg :expired (inst-ms (expired-tpoint)))
     (metrics/record-gc-duration cfg :retained (inst-ms (retained-tpoint)))
     (l/dbg :hint "finished"

@@ -7,10 +7,13 @@
 (ns backend-tests.rpc-viewer-test
   (:require
    [app.binfile.common :as bfc]
+   [app.common.time :as ct]
+   [app.common.transit :as tr]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.http.content-negotiation :as cnegot]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.viewer :as viewer]
    [app.util.pointer-map :as pmap]
@@ -62,6 +65,170 @@
   (t/is (= "****@****" (viewer/obfuscate-email "")))
   (t/is (= "r***@****" (viewer/obfuscate-email "root")))       ; no `@`, count > 3
   (t/is (= "****@****" (viewer/obfuscate-email "bob"))))       ; no `@`, count <= 3
+
+(defn- assert-share-link-rejects-marked-path
+  [marked-table]
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner) :project-id (:default-project-id owner)})
+        link     (:result (th/command! {::th/type :create-share-link
+                                        ::rpc/profile-id (:id owner)
+                                        :file-id (:id file)
+                                        :pages #{(first (get-in file [:data :pages]))}
+                                        :who-comment "all" :who-inspect "all"}))
+        query    {::th/type :get-font-variants ::rpc/profile-id (:id stranger)
+                  :file-id (:id file) :share-id (:id link)}
+        comments (assoc query ::th/type :get-comment-threads)
+        marked-id (case marked-table
+                    :file (:id file)
+                    :project (:default-project-id owner)
+                    :team (:default-team-id owner))]
+    (t/is (= :share-link (:type (bfc/get-file-permissions th/*pool* nil (:id file) (:id link)))))
+    (t/is (nil? (:error (th/command! query))))
+    (t/is (nil? (:error (th/command! comments))))
+    (th/db-update! marked-table {:deleted-at (ct/now)} {:id marked-id})
+    (t/is (nil? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link))))
+    (t/is (th/ex-of-type? (:error (th/command! query)) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! comments)) :not-found))))
+
+(t/deftest share-link-rejects-marked-file
+  (assert-share-link-rejects-marked-path :file))
+
+(t/deftest share-link-rejects-marked-project
+  (assert-share-link-rejects-marked-path :project))
+
+(t/deftest share-link-rejects-marked-team
+  (assert-share-link-rejects-marked-path :team))
+
+(defn- assert-profile-root-file-permissions
+  [shared?]
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        member  (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id owner)
+        file    (th/create-file* 1 {:profile-id (:id owner) :project-id (:default-project-id owner)})
+        link    (:result (th/command! {::th/type :create-share-link
+                                       ::rpc/profile-id (:id owner)
+                                       :file-id (:id file)
+                                       :pages #{(first (get-in file [:data :pages]))}
+                                       :who-comment "all" :who-inspect "all"}))]
+    (when shared?
+      (th/create-team-role* {:team-id team-id :profile-id (:id member) :role :editor}))
+    (t/is (some? (bfc/get-file-permissions th/*pool* (:id owner) (:id file))))
+    (t/is (some? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link))))
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id owner)})
+    (t/is (= shared? (some? (bfc/get-file-permissions th/*pool* (:id owner) (:id file)))))
+    (t/is (= shared? (some? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link)))))))
+
+(t/deftest file-permissions-reject-sole-owner-profile-root
+  (assert-profile-root-file-permissions false))
+
+(t/deftest file-permissions-preserve-shared-team-after-profile-root
+  (assert-profile-root-file-permissions true))
+
+(t/deftest legacy-share-link-bundle-rejects-marked-project
+  (let [owner (th/create-profile* 1 {:is-active true})
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})
+        link (:result (th/command! {::th/type :create-share-link
+                                    ::rpc/profile-id (:id owner)
+                                    :file-id (:id file)
+                                    :pages #{(get-in file [:data :pages 0])}
+                                    :who-comment "team" :who-inspect "all"}))
+        query {::th/type :get-view-only-bundle
+               :file-id (:id file) :share-id (:id link)}]
+    (t/is (nil? (:error (th/command! query))))
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:default-project-id owner)})
+    (t/is (th/ex-of-type? (:error (th/command! query)) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query :include-deleted-libraries false))) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query :include-deleted-libraries true))) :not-found))))
+
+(defn- legacy-cross-team-fixture
+  []
+  (let [owner (th/create-profile* 1 {:is-active true})
+        source (th/create-file* 1 {:profile-id (:id owner)
+                                   :project-id (:default-project-id owner)})
+        team (th/create-team* 2 {:profile-id (:id owner)})
+        project (th/create-project* 2 {:profile-id (:id owner) :team-id (:id team)})
+        foreign (th/create-file* 2 {:profile-id (:id owner) :project-id (:id project) :is-shared true})
+        local (th/create-file* 3 {:profile-id (:id owner) :project-id (:default-project-id owner) :is-shared true})
+        link (:result (th/command! {::th/type :create-share-link
+                                    ::rpc/profile-id (:id owner)
+                                    :file-id (:id source)
+                                    :pages #{(first (get-in source [:data :pages]))}
+                                    :who-comment "team" :who-inspect "all"}))
+        query {::th/type :get-view-only-bundle :file-id (:id source) :share-id (:id link)}]
+    {:owner owner :source source :foreign foreign :local local :query query}))
+
+(t/deftest legacy-viewer-rejects-direct-cross-team-library
+  (let [{:keys [source foreign query]} (legacy-cross-team-fixture)]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id foreign)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:libraries result))))))
+
+(t/deftest legacy-viewer-rejects-cross-team-route-that-returns
+  (let [{:keys [source foreign local query]} (legacy-cross-team-fixture)]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id foreign)})
+    (th/db-insert! :file-library-rel {:file-id (:id foreign) :library-file-id (:id local)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:libraries result))))))
+
+(t/deftest legacy-viewer-migration-resolver-rejects-cross-team-route
+  (let [{:keys [source foreign local]} (legacy-cross-team-fixture)]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id foreign)})
+    (th/db-insert! :file-library-rel {:file-id (:id foreign) :library-file-id (:id local)})
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [libs (bfc/get-resolved-file-libraries (assoc cfg ::bfc/legacy-viewer-read true) source)]
+                    (t/is (nil? (get libs (:id foreign))))
+                    (t/is (nil? (get libs (:id local)))))))))
+
+(t/deftest legacy-viewer-traverses-marked-library-but-omits-it
+  (let [{:keys [owner source local query]} (legacy-cross-team-fixture)
+        bridge (th/create-file* 4 {:profile-id (:id owner)
+                                   :project-id (:project-id source) :is-shared true})]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id bridge)})
+    (th/db-insert! :file-library-rel {:file-id (:id bridge) :library-file-id (:id local)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id bridge)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (= #{(:id local)} (set (map :id (:libraries result))))))))
+
+(t/deftest legacy-viewer-keeps-unmarked-library-in-marked-project
+  (let [{:keys [owner source query]} (legacy-cross-team-fixture)
+        project (th/create-project* 3 {:profile-id (:id owner) :team-id (:default-team-id owner)})
+        library (th/create-file* 4 {:profile-id (:id owner) :project-id (:id project) :is-shared true})]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (= #{(:id library)} (set (map :id (:libraries result))))))))
+
+(t/deftest legacy-viewer-uses-one-snapshot-when-library-moves
+  (let [{:keys [source foreign local query]} (legacy-cross-team-fixture)
+        reached (promise)
+        resume (promise)
+        get-libraries bfc/get-legacy-viewer-libraries]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id local)})
+    (with-redefs-fn {#'bfc/get-legacy-viewer-libraries
+                     (fn [& args]
+                       (let [result (apply get-libraries args)]
+                         (deliver reached true)
+                         (deref resume 10000 nil)
+                         result))}
+      (fn []
+        (let [result (future (th/command! query))]
+          (try
+            (t/is (= true (deref reached 10000 nil)))
+            (th/db-update! :file {:project-id (:project-id foreign)} {:id (:id local)})
+            (finally (deliver resume true)))
+          (let [{:keys [error result]} (deref result 10000 nil)]
+            (t/is (nil? error))
+            (t/is (= #{(:id local)} (set (map :id (:libraries result)))))))))
+    (let [{:keys [error result]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:libraries result))))))
 
 (t/deftest retrieve-bundle
   (let [prof     (th/create-profile* 1 {:is-active true})
@@ -516,9 +683,16 @@
                                 :who-inspect "all"})
             out   (th/command! {::th/type :get-view-only-bundle
                                 :share-id (get-in link [:result :id])
-                                :file-id (:id plain)})]
+                                :file-id (:id plain)
+                                :include-deleted-libraries true})
+            member (th/command! {::th/type :get-view-only-bundle
+                                 ::rpc/profile-id (:id owner)
+                                 :file-id (:id plain)
+                                 :include-deleted-libraries true})]
         (t/is (nil? (:error out)))
-        (t/is (= [] (:libraries (:result out))))))))
+        (t/is (= [] (:libraries (:result out))))
+        (t/is (nil? (:error member)))
+        (t/is (= [] (get-in member [:result :libraries])))))))
 
 (t/deftest share-link-bundle-keeps-used-library-components
   (let [owner    (th/create-profile* 1 {:is-active true})
@@ -662,16 +836,61 @@
     (t/testing "anonymous bundle keeps referenced components and drops the rest"
       (let [out    (th/command! {::th/type :get-view-only-bundle
                                  :share-id slink-id
-                                 :file-id (:id file)})
+                                 :file-id (:id file)
+                                 :include-deleted-libraries true})
             result (:result out)
             libs   (:libraries result)]
         (t/is (nil? (:error out)))
         (t/is (= 1 (count libs)))
         (t/is (= #{c-used c-nested}
                  (set (keys (get-in (first libs) [:data :components])))))
-        (t/is (= [] (get-in (first libs) [:data :pages])))))))
+        (t/is (= [] (get-in (first libs) [:data :pages])))))
 
-(t/deftest share-link-bundle-drops-components-from-disallowed-pages
+    (t/testing "member bundle includes the active library with the opt-in"
+      (let [out (th/command! {::th/type :get-view-only-bundle
+                              ::rpc/profile-id (:id owner)
+                              :file-id (:id file)
+                              :include-deleted-libraries true})
+            library (first (get-in out [:result :libraries]))]
+        (t/is (nil? (:error out)))
+        (t/is (= (:id lib) (:id library)))
+        (fdata/with-pointers th/*system* (:id lib)
+          (t/is (= #{c-used c-nested c-unused}
+                   (set (keys (get-in library [:data :components]))))))
+        (t/is (= [lib-page] (get-in library [:data :pages])))))
+
+    (t/testing "the scoped bundle retains the same references after soft deletion"
+      (th/db-update! :file {:deleted-at (ct/now)} {:id (:id lib)})
+      (let [out (th/command! {::th/type :get-view-only-bundle
+                              :share-id slink-id
+                              :file-id (:id file)
+                              :include-deleted-libraries true})
+            lib (first (get-in out [:result :libraries]))]
+        (t/is (nil? (:error out)))
+        (t/is (= 1 (count (get-in out [:result :libraries]))))
+        (t/is (= #{c-used c-nested} (set (keys (get-in lib [:data :components])))))
+        (t/is (= [] (get-in lib [:data :pages])))
+        (t/is (= {} (get-in lib [:data :pages-index])))))
+
+    (t/testing "member opt-in retains the full marked library"
+      (let [query {::th/type :get-view-only-bundle
+                   ::rpc/profile-id (:id owner)
+                   :file-id (:id file)}
+            without (th/command! query)
+            out     (th/command! (assoc query :include-deleted-libraries true))
+            library (first (get-in out [:result :libraries]))]
+        (t/is (nil? (:error without)))
+        (t/is (= [] (get-in without [:result :libraries])))
+        (t/is (nil? (:error out)))
+        (t/is (= 1 (count (get-in out [:result :libraries]))))
+        (t/is (= (:id lib) (:id library)))
+        (fdata/with-pointers th/*system* (:id lib)
+          (t/is (= #{c-used c-nested c-unused}
+                   (set (keys (get-in library [:data :components]))))))
+        (t/is (= [lib-page] (get-in library [:data :pages])))))))
+
+(defn- create-page-scoped-library-share
+  [& {:keys [allow-reference retire-component]}]
   (let [owner   (th/create-profile* 1 {:is-active true})
         proj-id (:default-project-id owner)
 
@@ -752,23 +971,75 @@
         _       (th/link-file-to-library* {:file-id (:id file)
                                            :library-id (:id lib)})
 
+        _       (when retire-component
+                  (update-file! :profile-id (:id owner)
+                                :file-id (:id lib)
+                                :changes [{:type :del-component :id comp}]))
+
         slink   (th/command! {::th/type :create-share-link
                               ::rpc/profile-id (:id owner)
                               :file-id (:id file)
-                              :pages #{page-a}
+                              :pages (if allow-reference #{page-a page-b} #{page-a})
                               :who-comment "team"
                               :who-inspect "all"})]
 
-    (t/testing "references from disallowed pages seed nothing"
-      (let [out    (th/command! {::th/type :get-view-only-bundle
-                                 :share-id (get-in slink [:result :id])
-                                 :file-id (:id file)})
-            result (:result out)
-            libs   (:libraries result)]
-        (t/is (nil? (:error out)))
-        (t/is (= 1 (count libs)))
-        (t/is (= {} (get-in (first libs) [:data :components])))
-        (t/is (= [] (get-in (first libs) [:data :pages])))))))
+    {:file-id (:id file)
+     :library-id (:id lib)
+     :share-id (get-in slink [:result :id])}))
+
+(t/deftest share-link-bundle-drops-components-from-disallowed-pages
+  (let [{:keys [file-id share-id]} (create-page-scoped-library-share)
+        out  (th/command! {::th/type :get-view-only-bundle
+                           :share-id share-id
+                           :file-id file-id})
+        libs (get-in out [:result :libraries])]
+    (t/is (nil? (:error out)))
+    (t/is (= 1 (count libs)))
+    (t/is (= {} (get-in (first libs) [:data :components])))
+    (t/is (= [] (get-in (first libs) [:data :pages])))))
+
+(t/deftest share-link-bundle-trims-a-deleted-library
+  (let [{:keys [file-id library-id share-id]} (create-page-scoped-library-share)
+        query {::th/type :get-view-only-bundle :file-id file-id :share-id share-id}]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+    (t/is (= [] (get-in (th/command! query) [:result :libraries])))
+    (let [out (th/command! (assoc query :include-deleted-libraries true))
+          lib (first (get-in out [:result :libraries]))]
+      (t/is (nil? (:error out)))
+      (t/is (= library-id (:id lib)))
+      (t/is (some? (:deleted-at lib)))
+      (t/is (= {} (get-in lib [:data :components])))
+      (t/is (= {} (get-in lib [:data :pages-index])))
+      (t/is (= [] (get-in lib [:data :pages]))))))
+
+(t/deftest share-link-bundle-omits-a-retired-component-from-a-deleted-library
+  (let [{:keys [file-id library-id share-id]}
+        (create-page-scoped-library-share :allow-reference true :retire-component true)]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+    (let [out (th/command! {::th/type :get-view-only-bundle
+                            :file-id file-id
+                            :share-id share-id
+                            :include-deleted-libraries true})
+          lib (first (get-in out [:result :libraries]))]
+      (t/is (nil? (:error out)))
+      (t/is (= library-id (:id lib)))
+      (t/is (= {} (get-in lib [:data :components]))))))
+
+(t/deftest share-link-does-not-authorize-a-full-linked-library-read
+  (let [{:keys [file-id library-id share-id]} (create-page-scoped-library-share)
+        viewer (th/create-profile* 2)
+        query  {::rpc/profile-id (:id viewer)
+                :file-id file-id
+                :library-id library-id}
+        frag   (first (th/db-query :file-data {:file-id library-id :type "fragment"}))]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query ::th/type :get-linked-library)))
+                          :not-found))
+    (t/is (th/ex-of-code? (:error (th/command! (assoc query
+                                                      ::th/type :get-linked-library-fragment
+                                                      :share-id share-id
+                                                      :fragment-id (:id frag))))
+                          :params-validation))))
 
 (t/deftest share-link-bundle-keeps-cross-library-nested-components
   (let [owner   (th/create-profile* 1 {:is-active true})
@@ -2098,6 +2369,146 @@
                               :fragment-id comp-ptr-id})]
         (t/is (nil? (:error out)))
         (t/is (= comp-ptr-id (get-in out [:result :id])))))))
+
+(defn- create-viewer-pointer-library
+  [owner project-id n]
+  (let [file    (th/create-file* n {:profile-id (:id owner)
+                                    :project-id project-id
+                                    :is-shared true})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))
+        shape   (uuid/random)
+        comp    (uuid/random)
+        name    (str "Library component " n)]
+    (update-file! :profile-id (:id owner)
+                  :file-id file-id
+                  :changes [{:type :add-obj
+                             :page-id page-id
+                             :id shape
+                             :parent-id uuid/zero
+                             :frame-id uuid/zero
+                             :components-v2 true
+                             :obj (cts/setup-shape
+                                   {:id shape :name name :type :frame
+                                    :frame-id uuid/zero :parent-id uuid/zero
+                                    :main-instance true :component-root true
+                                    :component-file file-id :component-id comp})}
+                            {:type :add-component
+                             :path "" :name name :id comp
+                             :main-instance-id shape :main-instance-page page-id
+                             :anotation nil}])
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (fdata/with-tracked-pointers cfg file-id
+                    (bfc/update-file! cfg (fdata/enable-pointer-map
+                                           (bfc/get-file cfg file-id))))))
+    {:id file-id :page-id page-id :shape shape :component comp :name name}))
+
+(defn- assert-viewer-library-fragments
+  [owner-id source-id library bundle-library]
+  (let [{:keys [id page-id shape component name]} library
+        page-pointer (get-in bundle-library [:data :pages-index page-id])
+        comp-pointer (get-in bundle-library [:data :components])]
+    (t/is (tr/pointer? page-pointer))
+    (t/is (tr/pointer? comp-pointer))
+    (when (and (tr/pointer? page-pointer) (tr/pointer? comp-pointer))
+      (let [query {::th/type :get-linked-library-fragment
+                   ::rpc/profile-id owner-id
+                   :file-id source-id
+                   :library-id id}
+            page  (th/command! (assoc query :fragment-id @page-pointer))
+            comps (th/command! (assoc query :fragment-id @comp-pointer))
+            decode (fn [response]
+                     (tr/decode-str ((cnegot/resolve-encoder :transit) (:result response))))]
+        (t/is (nil? (:error page)))
+        (t/is (nil? (:error comps)))
+        (when (and (nil? (:error page)) (nil? (:error comps)))
+          (let [page-data (decode page)
+                comp-data (decode comps)]
+            (t/is (= @page-pointer (:id page-data)))
+            (t/is (= id (:file-id page-data)))
+            (t/is (= name (get-in page-data [:data :objects shape :name])))
+            (t/is (= @comp-pointer (:id comp-data)))
+            (t/is (= id (:file-id comp-data)))
+            (t/is (= name (get-in comp-data [:data component :name])))))))))
+
+(defn- assert-viewer-fragment-access-restrictions
+  [owner-id stranger-id source-id other-id library-id bundle-library share-id]
+  (let [ptr   (get-in bundle-library [:data :components])
+        query {::th/type :get-linked-library-fragment
+               ::rpc/profile-id owner-id
+               :file-id source-id :library-id library-id
+               :fragment-id (when (tr/pointer? ptr) @ptr)}]
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query :file-id other-id)))
+                          :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query ::rpc/profile-id stranger-id)))
+                          :not-found))
+    (t/is (th/ex-of-code? (:error (th/command! (assoc query
+                                                      ::rpc/profile-id stranger-id
+                                                      :share-id share-id)))
+                          :params-validation))))
+
+(t/deftest membership-viewer-linked-library-fragments-round-trip
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        owner-id (:id owner)
+        proj-id  (:default-project-id owner)
+        source   (th/create-file* 1 {:profile-id owner-id :project-id proj-id})
+        other    (th/create-file* 2 {:profile-id owner-id :project-id proj-id})
+        active   (create-viewer-pointer-library owner proj-id 3)
+        marked   (create-viewer-pointer-library owner proj-id 4)
+        source-id (:id source)
+        _        (th/link-file-to-library* {:file-id source-id :library-id (:id active)})
+        _        (th/link-file-to-library* {:file-id source-id :library-id (:id marked)})
+        _        (th/db-update! :file {:deleted-at (ct/now)} {:id (:id marked)})
+        _        (th/db-update! :file-data {:deleted-at (ct/now)} {:file-id (:id marked)})
+        share    (th/command! {::th/type :create-share-link
+                               ::rpc/profile-id owner-id
+                               :file-id source-id
+                               :pages #{(first (get-in source [:data :pages]))}
+                               :who-comment "team" :who-inspect "all"})
+        share-id (get-in share [:result :id])
+        out      (th/command! {::th/type :get-view-only-bundle
+                               ::rpc/profile-id owner-id
+                               :file-id source-id
+                               :include-deleted-libraries true})
+        bundle   (when-not (:error out)
+                   (tr/decode-str ((cnegot/resolve-encoder :transit) (:result out))))
+        libs     (into {} (map (juxt :id identity)) (:libraries bundle))]
+    (t/is (nil? (:error share)))
+    (t/is (nil? (:error out)))
+    (t/is (= :membership (get-in bundle [:permissions :type])))
+    (t/is (= #{(:id active) (:id marked)} (set (keys libs))))
+    (t/is (nil? (:deleted-at (get libs (:id active)))))
+    (t/is (some? (:deleted-at (get libs (:id marked)))))
+    (t/testing "active library"
+      (assert-viewer-library-fragments owner-id source-id active (get libs (:id active))))
+    (t/testing "marked library"
+      (assert-viewer-library-fragments owner-id source-id marked (get libs (:id marked))))
+    (t/testing "active library fragment access remains scoped"
+      (assert-viewer-fragment-access-restrictions owner-id (:id stranger) source-id (:id other)
+                                                  (:id active) (get libs (:id active)) share-id))
+    (t/testing "marked library fragment access remains scoped"
+      (assert-viewer-fragment-access-restrictions owner-id (:id stranger) source-id (:id other)
+                                                  (:id marked) (get libs (:id marked)) share-id))
+    (t/testing "share-link bundle does not expose library pages or unreferenced components"
+      (let [out (th/command! {::th/type :get-view-only-bundle
+                              :file-id source-id :share-id share-id
+                              :include-deleted-libraries true})
+            libraries (get-in out [:result :libraries])]
+        (t/is (nil? (:error out)))
+        (t/is (= #{(:id active) (:id marked)} (set (map :id libraries))))
+        (t/is (every? #(= [] (get-in % [:data :pages])) libraries))
+        (t/is (every? #(= {} (get-in % [:data :pages-index])) libraries))
+        (t/is (every? #(= {} (get-in % [:data :components])) libraries))))
+    (let [ptr   (get-in libs [(:id marked) :data :components])
+          fragment-id (when (tr/pointer? ptr) @ptr)]
+      (t/testing "direct access to the marked fragment remains denied"
+        (t/is (th/ex-of-type? (:error (th/command! {::th/type :get-file-fragment
+                                                    ::rpc/profile-id owner-id
+                                                    :file-id (:id marked)
+                                                    :fragment-id fragment-id}))
+                              :not-found))))))
 
 (t/deftest same-file-component-ref-legacy-shapes
   ;; Legacy files omit `:component-file` on same-file references; the

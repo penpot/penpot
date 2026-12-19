@@ -11,12 +11,17 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
-   [app.http :as http]
+   [app.http.client :as http.client]
    [app.jobs :as jobs]
-   [app.storage :as sto]
+   [app.loggers.webhooks :as webhooks]
    [backend-tests.helpers :as th]
+   [backend-tests.job-attempt-fixture :as attempt]
    [clojure.test :as t]
-   [mockery.core :refer [with-mocks]]))
+   [mockery.core :refer [with-mocks]])
+  (:import
+   java.io.InputStream
+   java.io.IOException
+   java.sql.SQLException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -197,4 +202,167 @@
         (t/is (uuid? (get-in event [:props :comment-id])))
         (t/is (inst? (:created-at event)))
         (t/is (inst? (:tracked-at event)))))))
+
+(defn- create-delivery-fixture
+  []
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team-id (:default-team-id profile)
+        webhook (th/create-webhook* {:team-id team-id :mtype "application/transit+json"})
+        event   {:id (uuid/next)
+                 :type "command"
+                 :name "create-project"
+                 :profile-id (:id profile)
+                 :created-at (ct/inst "2025-10-31T00:00:00Z")
+                 :props {:team-id team-id :ids #{(uuid/next)}}}]
+    {:webhook webhook :event event :blob (transit/encode-str event)}))
+
+(defn- get-trigger-audit
+  []
+  (mapv decode-row (th/db-query :audit-log {:name "webhook" :type "trigger"})))
+
+(defn- get-delivery-jobs
+  []
+  (th/db-query :job {:name "run-webhook"}))
+
+(t/deftest revoked-webhook-event-rolls-back-delivery-jobs-and-audit
+  (let [{:keys [blob]} (create-delivery-fixture)
+        params         {:event-blob blob}
+        job-id         (attempt/submit-and-claim :process-webhook-event :webhooks params)
+        submit         jobs/submit]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [cause (attempt/run-with-revocation
+                   job-id
+                   (fn [pause]
+                     (with-redefs [jobs/submit (fn [cfg options]
+                                                 (let [id (submit cfg options)]
+                                                   (when (= :run-webhook (::jobs/name options))
+                                                     (pause))
+                                                   id))]
+                       (th/run-claimed-handler th/*system* job-id params))))]
+        (t/is (= :job-interrupted (:code (ex-data cause))))
+        (t/is (empty? (get-delivery-jobs)))
+        (t/is (empty? (get-trigger-audit)))
+        (t/is (= "cancelled" (:status (jobs/get-job th/*system* job-id))))))))
+
+(t/deftest active-webhook-event-commits-typed-delivery-and-audit
+  (let [{:keys [event blob webhook]} (create-delivery-fixture)
+        params                      {:event-blob blob}
+        job-id                      (attempt/submit-and-claim :process-webhook-event :webhooks params)
+        unrelated                   (th/create-profile* 2 {:is-active true})]
+    (th/create-webhook* {:team-id (:default-team-id unrelated)})
+    (th/with-audit-config (conj cf/flags :nexus)
+      (th/run-claimed-handler th/*system* job-id params))
+    (let [rows   (get-delivery-jobs)
+          job    (some->> rows first :id (jobs/get-job th/*system*))
+          audits (get-trigger-audit)]
+      (t/is (= 1 (count rows)))
+      (t/is (= "webhooks" (:queue job)))
+      (t/is (= (update (select-keys webhook [:id :uri :mtype]) :id str)
+               (get-in job [:params :config])))
+      (t/is (= event (some-> job :params :event transit/decode-str)))
+      (t/is (= 1 (count audits)))
+      (t/is (= {:name (:name event) :event-id (:id event) :total-affected 1}
+               (:props (first audits)))))))
+
+(defn- submit-delivery
+  []
+  (let [{:keys [webhook blob]} (create-delivery-fixture)
+        params                {:event blob :config (select-keys webhook [:id :uri :mtype])}
+        id                    (:id webhook)
+        job-id                (attempt/submit-and-claim :run-webhook :webhooks params)]
+    (th/db-update! :webhook {:error-count 2 :error-code "old-error"} {:id id})
+    {:params params :job-id job-id :webhook-id id}))
+
+(t/deftest revoked-webhook-delivery-does-not-record-the-http-response
+  (let [{:keys [params job-id webhook-id]} (submit-delivery)
+        webhook                          (th/db-get :webhook {:id webhook-id})
+        calls                            (atom 0)
+        interpret-response               webhooks/interpret-response
+        run-handler                      (fn [pause]
+                                           (with-redefs [http.client/req (fn [& _]
+                                                                           (swap! calls inc)
+                                                                           {:status 400})
+                                                         webhooks/interpret-response
+                                                         (fn [rsp]
+                                                           ;; The HTTP call has returned.
+                                                           (pause)
+                                                           (interpret-response rsp))]
+                                             (th/run-claimed-handler th/*system* job-id params)))
+        cause                            (attempt/run-with-revocation job-id run-handler)]
+    (t/is (= :job-interrupted (:code (ex-data cause))))
+    (t/is (= 1 @calls))
+    (t/is (empty? (th/db-query :webhook-delivery {:webhook-id webhook-id})))
+    (t/is (= webhook (th/db-get :webhook {:id webhook-id})))
+    (t/is (= "cancelled" (:status (jobs/get-job th/*system* job-id))))))
+
+(t/deftest active-webhook-delivery-records-failure-and-deactivates
+  (let [{:keys [params job-id webhook-id]} (submit-delivery)]
+    (with-mocks [http-mock {:target 'app.http.client/req :return {:status 400}}]
+      (th/run-claimed-handler th/*system* job-id params)
+      (t/is (= 1 (:call-count @http-mock))))
+    (let [rows    (th/db-query :webhook-delivery {:webhook-id webhook-id})
+          webhook (th/db-get :webhook {:id webhook-id})]
+      (t/is (= ["unexpected-status:400"] (mapv :error-code rows)))
+      (t/is (= "unexpected-status:400" (:error-code webhook)))
+      (t/is (= 3 (:error-count webhook)))
+      (t/is (false? (:is-active webhook))))))
+
+(defn- check-streamed-delivery
+  [status close-fails?]
+  (let [{:keys [params job-id webhook-id]} (submit-delivery)
+        reads                            (atom 0)
+        closes                           (atom 0)
+        body                             (proxy [InputStream] []
+                                           (read []
+                                             (swap! reads inc)
+                                             -1)
+                                           (close []
+                                             (swap! closes inc)
+                                             (when close-fails?
+                                               (throw (IOException. "response close failed")))))
+        response                         {:status status :body body :headers {"content-type" ["text/plain"]}}]
+    (with-mocks [http-mock {:target 'app.http.client/req :return response}]
+      (th/run-claimed-handler th/*system* job-id params)
+      (t/is (= 1 (:call-count @http-mock))))
+    (t/is (= 0 @reads))
+    (t/is (= 1 @closes))
+    (let [[delivery :as deliveries] (th/db-query :webhook-delivery {:webhook-id webhook-id})]
+      (t/is (= 1 (count deliveries)))
+      (t/is (= {:status status} (some-> (:rsp-data delivery) db/decode-transit-pgobject)))
+      [delivery (th/db-get :webhook {:id webhook-id})])))
+
+(t/deftest streamed-webhook-success-records-only-the-status
+  (let [[delivery webhook] (check-streamed-delivery 200 false)]
+    (t/is (nil? (:error-code delivery)))
+    (t/is (nil? (:error-code webhook)))
+    (t/is (= 0 (:error-count webhook)))))
+
+(t/deftest streamed-webhook-error-records-the-status-and-updates-the-counter
+  (let [[delivery webhook] (check-streamed-delivery 400 false)]
+    (t/is (= "unexpected-status:400" (:error-code delivery)))
+    (t/is (= "unexpected-status:400" (:error-code webhook)))
+    (t/is (= 3 (:error-count webhook)))
+    (t/is (false? (:is-active webhook)))))
+
+(t/deftest webhook-keeps-the-known-status-when-closing-the-stream-fails
+  (let [[delivery webhook] (check-streamed-delivery 204 true)]
+    (t/is (nil? (:error-code delivery)))
+    (t/is (= 0 (:error-count webhook)))))
+
+(t/deftest webhook-local-write-failure-rolls-back-delivery-and-does-not-repeat-it
+  (let [{:keys [params job-id webhook-id]} (submit-delivery)
+        webhook                          (th/db-get :webhook {:id webhook-id})
+        update-row                       db/update!]
+    (with-mocks [http-mock {:target 'app.http.client/req :return {:status 400}}]
+      (with-redefs [db/update! (fn [conn table changes & args]
+                                 (if (and (= :webhook table) (= false (:is-active changes)))
+                                   ;; Fail the last write after delivery insertion
+                                   ;; and incrementing the webhook's error count.
+                                   (db/exec-one! conn ["SELECT 1 / 0"])
+                                   (apply update-row conn table changes args)))]
+        (t/is (thrown-with-msg? SQLException #"division by zero"
+                                (th/run-claimed-handler th/*system* job-id params))))
+      (t/is (= 1 (:call-count @http-mock))))
+    (t/is (empty? (th/db-query :webhook-delivery {:webhook-id webhook-id})))
+    (t/is (= webhook (th/db-get :webhook {:id webhook-id})))))
 

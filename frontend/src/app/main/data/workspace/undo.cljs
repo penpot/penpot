@@ -12,6 +12,8 @@
 
    Undo entries:
      - Consist of `:undo-changes`, `:redo-changes`, `:undo-group`, `:tags`, `:translation`
+     - Preserve ordered, destination-scoped `:contributions` for replay and
+       each commit's `[file-id vern undo-group]` in `:origins` for restore
      - Can be:
        - `added`: pushes a new entry on top of the undo stack
        - `stacked`: appends undo/redo changes to the last undo item under
@@ -42,14 +44,15 @@
       propagates and the texts resized once their fonts are loaded.
     - Identified by an undo group, registered with `start-action` until
       `finish-action`.
-    - Its commits (with its undo group) are added to its history entry
-      even when other edits were made since, and never join an open
-      transaction. See also `app.main.data.changes/action-undo-group`.
+     - Its commits join its history entry only if they can cross intervening
+       actions safely. See also `app.main.data.changes/action-undo-group`.
     - Undo and redo wait until no action is pending.
     - An action that waits too long is ended as late (`finish-action`
-      with `:late?`): undo and redo no longer wait for it. Its late
-      commits are added to its history entry while it is the current one
-      (nothing was done since), and make an entry of their own otherwise.
+       with `:late?`): undo and redo no longer wait for it. Later commits
+       without an explicit origin join while that action is current or
+       get their own entry after an intervening edit.
+    - A contribution with an explicit origin cannot create a fragment
+       when its original action is no longer applied.
    "
   (:require
    [app.common.data :as d]
@@ -63,8 +66,12 @@
    [app.main.data.changes :as dch]
    [app.main.data.common :as dcm]
    [app.main.data.helpers :as dsh]
+   [app.main.data.persistence :as-alias dps]
    [app.main.data.persistence.lock :as plk]
+   [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.versions :as-alias dwv]
    [beicon.v2.core :as rx]
+   [clojure.set :as set]
    [potok.v2.core :as ptk]))
 
 ;; Change this to :info :debug or :trace to debug this module
@@ -81,6 +88,9 @@
    [:undo-group ::sm/uuid]
    ;; Undo groups of every commit the entry holds
    [:undo-groups {:optional true} [:set ::sm/uuid]]
+   ;; File, version and undo group of each commit the entry holds
+   [:origins {:optional true} [:set [:tuple ::sm/uuid :int ::sm/uuid]]]
+   [:contributions {:optional true} [:vector :any]]
    [:tags [:set :keyword]]
    [:selected-before {:optional true} [:maybe [:set ::sm/uuid]]]
    [:selected-after {:optional true} [:maybe [:set ::sm/uuid]]]
@@ -100,23 +110,65 @@
 
 (def MAX-UNDO-SIZE 50)
 
+(defn- get-undo-entry
+  "Builds an undo entry from one local commit; the flat changes describe the
+   entry to History, while contributions retain the replay destinations."
+  [{:keys [source save-undo? undo-changes redo-changes undo-group tags stack-undo?
+           selected-before translation? file-id file-vern]
+    :as commit}]
+  (when (and (= :local source) save-undo? (seq undo-changes))
+    (let [contribution (select-keys commit [:file-id :file-vern :undo-group :undo-changes
+                                            :redo-changes ::dch/undo-footprint])]
+      {:entry (assoc (select-keys commit [::dch/undo-origin ::dch/mixed-undo-origins])
+                     :undo-changes undo-changes
+                     :redo-changes redo-changes
+                     :undo-group undo-group
+                     :origins (if (and file-id (some? file-vern)) #{[file-id file-vern undo-group]} #{})
+                     :contributions [contribution]
+                     :tags tags
+                     :selected-before selected-before
+                     :translation (boolean translation?))
+       :stack stack-undo?})))
+
+(defn- get-entry-groups
+  [{:keys [undo-group undo-groups]}]
+  (cond-> (or undo-groups #{}) undo-group (conj undo-group)))
+
+(defn- get-action-range
+  "Gets the consecutive [start end] rows of the action containing `row`."
+  [items row]
+  (when (get items row)
+    (loop [start 0, end 0, groups (get-entry-groups (first items))]
+      (let [next-groups (get-entry-groups (get items (inc end)))]
+        (cond
+          (some groups next-groups) (recur start (inc end) (into groups next-groups))
+          (<= start row end) [start end]
+          :else (recur (inc end) (inc end) next-groups))))))
+
+(defn- get-provenance-groups
+  [entry]
+  (into (get-entry-groups entry) (map #(nth % 2)) (:origins entry)))
+
+(defn- invalidate-groups
+  [undo groups]
+  (cond-> undo
+    (seq groups)
+    (-> (update :actions #(set/difference % groups))
+        (update :late-actions #(set/difference % groups))
+        (update :invalidated-groups (fnil into #{}) groups))))
+
 (defn- conj-undo-entry
   [undo data]
   (let [undo (conj undo data)
         cnt  (count undo)]
-    (if (> cnt MAX-UNDO-SIZE)
-      (subvec undo (- cnt MAX-UNDO-SIZE))
-      undo)))
+    (if-let [[_ end] (get-action-range undo (- cnt MAX-UNDO-SIZE 1))]
+      [(subvec undo (inc end)) (subvec undo 0 (inc end))]
+      [undo nil])))
 
-(defn materialize-undo
-  "Updates the state to point to a specific index in the undo stack.
-   Used to materialize the undo stack when the user selects an entry
-   in the undo history."
-  [_changes index]
-  (ptk/reify ::materialize-undo
-    ptk/UpdateEvent
-    (update [_ state]
-      (update state :workspace-undo assoc :index index))))
+(defn- blocked?
+  [state]
+  (or (plk/locked? state)
+      (dch/restore-edit-blocked? state (:current-file-id state))))
 
 (defn- profile-display-name
   "Best-effort display name for the current profile. Prefers the full
@@ -135,6 +187,7 @@
   their original creation time and attribution. Issue #7660."
   [state entry]
   (cond-> entry
+    (nil? (:history-id entry)) (assoc :history-id (uuid/next))
     (nil? (:timestamp entry)) (assoc :timestamp (ct/now))
     (nil? (:by entry))        (assoc :by (profile-display-name state))))
 
@@ -143,32 +196,49 @@
   (if (and entry
            (not-empty (:undo-changes entry))
            (not-empty (:redo-changes entry)))
-    (let [index (get-in state [:workspace-undo :index] -1)
-          items (get-in state [:workspace-undo :items] [])
+    (let [{:keys [items index]} (:workspace-undo state)
+          index (or index (dec (count items)))
           items (->> items (take (inc index)) (into []))
-          items (conj-undo-entry items (stamp-entry state entry))]
-      (-> state
-          (update :workspace-undo assoc :items items
-                  :index (min (inc index)
-                              (dec MAX-UNDO-SIZE)))))
+          [kept cut] (conj-undo-entry items (stamp-entry state entry))]
+      (update state :workspace-undo
+              (fn [undo]
+                (let [active (into (:actions undo #{}) (:late-actions undo))
+                      groups (into #{} (comp (mapcat get-provenance-groups) (filter active)) cut)]
+                  (-> undo
+                      (invalidate-groups groups)
+                      (assoc :items kept
+                             :history-generation (or (:history-generation undo) (uuid/next))
+                             :index (dec (count kept))))))))
     state))
+
+(defn- get-contributions
+  [entry]
+  (or (:contributions entry)
+      ;; Keep a missing destination visible if an old entry is combined with
+      ;; a known one, rather than replaying just the known half of the action.
+      (when (or (seq (:redo-changes entry)) (seq (:undo-changes entry))) [nil])))
+
+(defn- combine-entry
+  [item {:keys [undo-changes redo-changes undo-group origins selected-after translation] :as entry}]
+  (-> item
+      (update :undo-changes #(into undo-changes %))
+      (update :redo-changes #(into % redo-changes))
+      (assoc :contributions (into (vec (get-contributions item)) (get-contributions entry)))
+      (update :undo-groups (fnil conj #{}) undo-group)
+      (update :origins (fnil into #{}) origins)
+      (update :translation #(and % translation))
+      (assoc :selected-after selected-after)))
 
 (defn- stack-undo-entry
   "Extends the current undo entry in the workspace with new changes if it
    exists, or creates a new entry if it doesn't. When stacking onto an
    existing entry, the entry's original timestamp is preserved so the
    history panel keeps showing when the action originated. Issue #7660."
-  [state {:keys [undo-changes redo-changes undo-group selected-after translation] :as entry}]
-  (let [index (get-in state [:workspace-undo :index] -1)]
+  [state entry]
+  (let [{:keys [items index]} (:workspace-undo state)
+        index (or index (dec (count items)))]
     (if (>= index 0)
-      (update-in state [:workspace-undo :items index]
-                 (fn [item]
-                   (-> item
-                       (update :undo-changes #(into undo-changes %))
-                       (update :redo-changes #(into % redo-changes))
-                       (update :undo-groups (fnil conj #{}) undo-group)
-                       (update :translation #(and % translation))
-                       (assoc :selected-after selected-after))))
+      (update-in state [:workspace-undo :items index] combine-entry entry)
       (add-undo-entry state entry))))
 
 (defn- set-operations?
@@ -253,51 +323,33 @@
 (defn- accumulate-undo-entry
   "Extends the current undo transaction with new changes, merging them
    into the previous ones when both only set attributes of the same object."
-  [state {:keys [undo-changes redo-changes undo-group tags selected-before selected-after translation]}]
-  (-> state
-      (update-in [:workspace-undo :transaction]
-                 (fn [tx]
-                   (if-let [merged (merge-transaction-changes tx undo-changes redo-changes)]
-                     (merge tx merged)
-                     (-> tx
-                         (update :undo-changes #(into undo-changes %))
-                         (update :redo-changes #(into % redo-changes))))))
-      (update-in [:workspace-undo :transaction :translation]
-                 #(and % translation))
-      (cond-> (nil? (get-in state [:workspace-undo :transaction :undo-group]))
-        (assoc-in [:workspace-undo :transaction :undo-group] undo-group))
-      (update-in [:workspace-undo :transaction :undo-groups] (fnil conj #{}) undo-group)
-      (cond-> (nil? (get-in state [:workspace-undo :transaction :selected-before]))
-        (assoc-in [:workspace-undo :transaction :selected-before] selected-before))
-      (assoc-in [:workspace-undo :transaction :selected-after] selected-after)
-      (assoc-in [:workspace-undo :transaction :tags] tags)))
-
-(defn- late-action?
-  [state undo-group]
-  (contains? (get-in state [:workspace-undo :late-actions]) undo-group))
-
-(defn- action-entry-index
-  "Index of the applied history entry of the pending or late undo action
-   `undo-group`, if any."
-  [state undo-group]
-  (let [{:keys [items index actions late-actions]} (:workspace-undo state)]
-    (when (or (contains? actions undo-group)
-              (contains? late-actions undo-group))
-      (let [items (or items [])
-            index (or index (dec (count items)))]
-        (d/index-of-pred (subvec items 0 (max 0 (inc index)))
-                         #(contains? (:undo-groups %) undo-group))))))
-
-(defn- add-to-action-entry
-  "Adds the changes of `entry` to the history entry at `entry-index`, as
-   the last ones made by its action."
-  [state entry-index {:keys [undo-changes redo-changes translation]}]
-  (update-in state [:workspace-undo :items entry-index]
-             (fn [item]
-               (-> item
-                   (update :undo-changes #(into undo-changes %))
-                   (update :redo-changes #(into % redo-changes))
-                   (update :translation #(and % translation))))))
+  [state {:keys [undo-changes redo-changes undo-group selected-before tags] :as entry}]
+  (update-in state [:workspace-undo :transaction]
+             (fn [tx]
+               (let [older    (peek (:contributions tx))
+                     newer    (when (= 1 (count (:contributions entry)))
+                                (first (:contributions entry)))
+                     same-destination? (and (:file-id older) (some? (:file-vern older))
+                                            (= (select-keys older [:file-id :file-vern])
+                                               (select-keys newer [:file-id :file-vern])))
+                     merged    (when same-destination?
+                                 (merge-transaction-changes older undo-changes redo-changes))
+                     combined  (-> (combine-entry tx entry)
+                                   (assoc :tags tags
+                                          :undo-group (or (:undo-group tx) undo-group)
+                                          :selected-before (or (:selected-before tx) selected-before)))]
+                 (if merged
+                   (let [contribution (-> (merge older merged)
+                                          (update :undo-groups (fnil into #{(:undo-group older)})
+                                                  (or (:undo-groups newer) #{(:undo-group newer)}))
+                                          (update ::dch/undo-footprint
+                                                  (fn [footprint]
+                                                    (when (and footprint (::dch/undo-footprint newer))
+                                                      (merge-with into footprint (::dch/undo-footprint newer))))))]
+                     (-> combined
+                         (merge (merge-transaction-changes tx undo-changes redo-changes))
+                         (assoc :contributions (conj (pop (:contributions tx)) contribution))))
+                   combined)))))
 
 (defn start-action
   "Registers the undo action `undo-group` as pending (see the namespace
@@ -306,7 +358,9 @@
   (ptk/reify ::start-action
     ptk/UpdateEvent
     (update [_ state]
-      (update-in state [:workspace-undo :actions] (fnil conj #{}) undo-group))))
+      (if (contains? (get-in state [:workspace-undo :invalidated-groups]) undo-group)
+        state
+        (update-in state [:workspace-undo :actions] (fnil conj #{}) undo-group)))))
 
 (defn finish-action
   "Ends the undo action `undo-group`: later commits are recorded as usual.
@@ -335,11 +389,19 @@
   "`event` once no undo action is pending: right away if none is, else
    at the end of one (`event` checks again)."
   [state stream event]
-  (when (pending-action? state)
+  (when (and (not (dch/restore-edit-blocked? state (:current-file-id state)))
+             (pending-action? state))
     (->> stream
-         (rx/filter (ptk/type? ::finish-action))
+         (rx/filter #(or (ptk/type? ::finish-action %)
+                         (ptk/type? ::dps/reconciliation-result %)))
          (rx/take 1)
+         (rx/take-until (rx/filter #(or (ptk/type? ::dwv/restore-version %)
+                                        (ptk/type? ::dw/initialize-workspace %)
+                                        (ptk/type? ::dw/finalize-workspace %))
+                                   stream))
          (rx/map (constantly event)))))
+
+(declare append-derived-entry drop-unsafe-derived-actions)
 
 (defn append-undo
   "UpdateEvent to add an entry to the undo stack, or extend the current undo transaction
@@ -347,8 +409,8 @@
    - If `stack?` is true, it will stack the entry on top of the current undo entry.
    - If `stack?` is false, it will add a new entry to the undo stack.
    - If there is an open transaction, it will accumulate the changes in that transaction.
-   - The entry of a pending undo action goes to the action's history entry,
-     or starts it."
+    - A derived entry goes to its original action, never to an unrelated one.
+      A pending action may create its first entry."
   [entry stack?]
 
   (assert (check-undo-entry entry))
@@ -357,39 +419,47 @@
   (ptk/reify ::append-undo
     ptk/UpdateEvent
     (update [_ state]
-      (let [selected-after (dm/get-in state [:workspace-local :selected])
+      (let [{:keys [actions late-actions invalidated-groups transaction items index]} (:workspace-undo state)
+            group          (:undo-group entry)
+            origin         (::dch/undo-origin entry)
+            mixed-origins  (::dch/mixed-undo-origins entry)
+            selected-after (dm/get-in state [:workspace-local :selected])
             entry          (assoc entry
                                   :selected-after selected-after
-                                  :undo-groups #{(:undo-group entry)})]
+                                  :undo-groups #{group})]
         (cond
-          (contains? (get-in state [:workspace-undo :actions]) (:undo-group entry))
-          (if-let [entry-index (action-entry-index state (:undo-group entry))]
-            (add-to-action-entry state entry-index entry)
-            (add-undo-entry state entry))
+          (seq mixed-origins)
+          (drop-unsafe-derived-actions state entry mixed-origins)
 
-          ;; A late commit joins its action only if nothing was done since,
-          ;; else it is undone alone, apart from the edits made meanwhile.
-          ;; The action is then over: what derives from that commit stacks
-          ;; onto its entry as usual
-          (late-action? state (:undo-group entry))
-          (let [entry-index (action-entry-index state (:undo-group entry))
-                {:keys [items index transaction]} (:workspace-undo state)]
-            (if (and (some? entry-index)
-                     (= entry-index (or index (dec (count items))))
+          origin
+          (append-derived-entry state entry origin false)
+
+          (contains? invalidated-groups group)
+          state
+
+          (contains? actions group)
+          (append-derived-entry state entry group true)
+
+          ;; Without an explicit origin, work that timed out still has its
+          ;; existing contract: it joins only the current action or starts
+          ;; its own history entry after an intervening edit.
+          (contains? late-actions group)
+          (let [index (or index (dec (count items)))]
+            (if (and (contains? (get-entry-groups (get items index)) group)
                      (empty? (:undo-changes transaction))
                      (empty? (:redo-changes transaction)))
-              (add-to-action-entry state entry-index entry)
-              (let [undo-group (uuid/next)]
+              (append-derived-entry state entry group false)
+              (let [separate-group (uuid/next)]
                 (-> state
-                    (update-in [:workspace-undo :late-actions] disj (:undo-group entry))
-                    (add-undo-entry (assoc entry
-                                           :undo-group undo-group
-                                           :undo-groups #{undo-group}))))))
+                    (update-in [:workspace-undo :late-actions] disj group)
+                    (add-undo-entry (assoc entry :undo-group separate-group
+                                           :undo-groups #{separate-group}))))))
 
-          (and (get-in state [:workspace-undo :transaction])
+          (and transaction
+               (not (:invalidated transaction))
                (or (not stack?)
-                   (d/not-empty? (get-in state [:workspace-undo :transaction :undo-changes]))
-                   (d/not-empty? (get-in state [:workspace-undo :transaction :redo-changes]))))
+                   (d/not-empty? (:undo-changes transaction))
+                   (d/not-empty? (:redo-changes transaction))))
           (accumulate-undo-entry state entry)
 
           stack?
@@ -397,6 +467,17 @@
 
           :else
           (add-undo-entry state entry))))))
+
+(defn watch-commits
+  "Records the same undo entries in the workspace and in focused event stores."
+  [stream]
+  (->> stream
+       (rx/filter dch/commit?)
+       (rx/map deref)
+       (rx/mapcat (fn [commit]
+                    (if-let [{:keys [entry stack]} (get-undo-entry commit)]
+                      (rx/of (append-undo entry stack))
+                      (rx/empty))))))
 
 (def empty-tx
   {:undo-changes [] :redo-changes [] :translation true})
@@ -413,7 +494,9 @@
 
       (update state :workspace-undo
               (fn [undo-state]
-                (-> undo-state
+                (-> (cond-> undo-state
+                      (get-in undo-state [:transaction :invalidated])
+                      (dissoc :transaction :transactions-pending))
                     ;; Commits made while it is open without an undo group of
                     ;; their own get this one
                     (update :transaction #(d/nilv % (assoc empty-tx :commit-group (uuid/next))))
@@ -452,6 +535,18 @@
           (update :workspace-undo dissoc :transaction))
       state)))
 
+(defn- get-rollback-index
+  [{:keys [items history-generation]} cursor]
+  (if (map? cursor)
+    (let [{:keys [applied entries generation]} cursor
+          ids    (mapv :history-id items)
+          prefix (count (take-while applied ids))]
+      (when (and (= generation history-generation)
+                 (or (empty? items) (some entries ids))
+                 (not-any? applied (subvec ids prefix)))
+        (dec prefix)))
+    cursor))
+
 (defn commit-undo-transaction
   [id]
   (ptk/reify ::commit-undo-transaction
@@ -466,16 +561,17 @@
   "Drops the undo history from the first entry holding a commit of
   `undo-groups` on, and empties the open transaction when the history is
   cut or it holds one of them; its later commits keep the undo group of
-  its earlier ones. `undo-index`, when not nil, is the index the oldest
-  reverted undo or redo commit moved away from: the history points there
-  again."
+  its earlier ones. `undo-index` identifies the former boundary of the oldest
+  reverted undo or redo commit: restore it only if it still belongs to this
+  stack."
   [undo-groups undo-index]
   (ptk/reify ::forget-undo-groups
     ptk/UpdateEvent
     (update [_ state]
       (update state :workspace-undo
               (fn [{:keys [items index transaction] :as undo}]
-                (let [reverted?   #(some undo-groups (:undo-groups %))
+                (let [undo-index  (get-rollback-index undo undo-index)
+                      reverted?   #(some undo-groups (:undo-groups %))
                       first-index (d/index-of-pred items reverted?)
                       last-index  (dec (count items))
                       index       (if (some? undo-index)
@@ -486,11 +582,185 @@
                     (assoc :items (subvec items 0 first-index)
                            :index (min index (dec first-index)))
 
-                    (and (some? transaction)
+                    (and (some? transaction) (not (:invalidated transaction))
                          (or (some? first-index) (reverted? transaction)))
                     (assoc :transaction
                            (assoc empty-tx :commit-group (or (:undo-group transaction)
                                                              (:commit-group transaction)))))))))))
+
+(defn- get-entry-footprint
+  [entry]
+  (reduce (fn [paths contribution]
+            (let [target (:file-id contribution)]
+              (if-let [footprint (::dch/undo-footprint contribution)]
+                (merge-with into paths footprint)
+                (let [scope (if target [target] [])]
+                  (-> paths
+                      (update :reads conj scope)
+                      (update :writes conj scope)
+                      (update :unproved conj target))))))
+          {:reads #{} :writes #{} :unproved #{}}
+          (get-contributions entry)))
+
+(defn- get-restore-footprint
+  [file-id vern {:keys [origins] :as entry}]
+  (let [groups    (get-provenance-groups entry)
+        obsolete? #(and (= file-id (first %)) (not= vern (second %)))
+        paths     (get-entry-footprint entry)
+        relevant  (fn [path] (= file-id (first path)))]
+    (assoc paths
+           :groups groups
+           :affected (or (some obsolete? origins)
+                         (some (fn [{id :file-id version :file-vern}]
+                                 (obsolete? [id version]))
+                               (get-contributions entry))
+                         (contains? (:unproved paths) nil)
+                         (and (seq (:unproved paths))
+                              (some #(not= file-id %) (:unproved paths)))
+                         (and (not-every? #(= file-id (first %)) origins)
+                              (some relevant (:reads paths))))
+           ;; The obsolete library's data is gone, unlike the effects on
+           ;; consumers. Never treat those old writes as installed-version edits.
+           :reads (into #{} (remove relevant) (:reads paths))
+           :writes (into #{} (remove relevant) (:writes paths)))))
+
+(defn- get-path-prefixes
+  [path]
+  (map #(subvec path 0 %) (range (inc (count path)))))
+
+(defn- add-paths
+  [index paths]
+  (-> index
+      (update :paths into paths)
+      (update :prefixes into (mapcat get-path-prefixes) paths)))
+
+(defn- overlaps?
+  [{:keys [paths prefixes]} others]
+  (some #(or (contains? prefixes %) (some paths (get-path-prefixes %))) others))
+
+(defn- conflicts?
+  [reads writes other]
+  (or (overlaps? writes (:reads other))
+      (overlaps? writes (:writes other))
+      (overlaps? reads (:writes other))))
+
+(defn- get-dependent-entries
+  [footprints seed]
+  (loop [remaining (into [] (map-indexed vector) footprints)
+         removed   #{}
+         groups    (or (:groups seed) #{})
+         reads     (add-paths {:paths #{} :prefixes #{}} (:reads seed))
+         writes    (add-paths {:paths #{} :prefixes #{}} (:writes seed))]
+    (let [affected (filterv (fn [[_ held]]
+                              (or (:affected held)
+                                  (some groups (:groups held))
+                                  (conflicts? reads writes held)))
+                            remaining)]
+      (if (empty? affected)
+        removed
+        (let [newly-removed (into #{} (map first) affected)]
+          (recur (filterv #(not (contains? newly-removed (first %))) remaining)
+                 (into removed newly-removed)
+                 (into groups (mapcat (comp :groups second)) affected)
+                 (add-paths reads (mapcat (comp :reads second) affected))
+                 (add-paths writes (mapcat (comp :writes second) affected))))))))
+
+(defn get-obsolete-undo-entries
+  "Indices of the entries that cannot survive replacing a linked library.
+   Follow both directions of the affected actions' reads/writes and shared
+   groups. The open transaction, if present, is the last entry."
+  [entries file-id vern]
+  (get-dependent-entries (map #(get-restore-footprint file-id vern %) entries) nil))
+
+(defn- get-entries-with-transaction
+  [{:keys [items transaction]}]
+  (cond-> (or items [])
+    (seq (:redo-changes transaction)) (conj transaction)))
+
+(defn- remove-undo-entries
+  "Removes whole actions without replaying them, preserving the applied prefix."
+  [state entries removed]
+  (if (seq removed)
+    (let [{:keys [items index transaction] :as undo} (:workspace-undo state)
+          end    (count items)
+          index  (or index (dec end))
+          groups (into #{} (comp (map entries) (mapcat get-provenance-groups)) removed)
+          keep?  (fn [i] (not (contains? removed i)))
+          tx?    (contains? removed end)
+          group  (or (:undo-group transaction) (:commit-group transaction))
+          groups (cond-> groups
+                   (and tx? (:commit-group transaction)) (conj (:commit-group transaction))
+                   (and tx? group) (conj group))]
+      (assoc state :workspace-undo
+             (cond-> (-> undo
+                         (assoc :items (into [] (keep-indexed #(when (keep? %1) %2)) items)
+                                :index (dec (count (filter keep? (range (inc index))))))
+                         (invalidate-groups groups))
+               tx? (assoc :transaction (assoc empty-tx :commit-group group :invalidated true)))))
+    state))
+
+(defn- get-order-footprint
+  [entry]
+  (let [{:keys [order-uncertain order-writes] :as paths} (get-entry-footprint entry)]
+    (-> paths
+        (update :reads into order-uncertain)
+        (update :writes into order-uncertain)
+        (update :writes into order-writes)
+        (assoc :groups (get-provenance-groups entry)))))
+
+(defn- drop-unsafe-derived-actions
+  [state entry origins]
+  (let [entries   (get-entries-with-transaction (:workspace-undo state))
+        footprint (update (get-order-footprint entry) :groups into origins)]
+    (remove-undo-entries state entries
+                         (get-dependent-entries (map get-order-footprint entries) footprint))))
+
+(defn- append-derived-entry
+  [state entry origin pending]
+  (let [{:keys [items index transaction invalidated-groups] :as undo} (:workspace-undo state)
+        items   (or items [])
+        index   (or index (dec (count items)))
+        applied (subvec items 0 (inc index))
+        row     (d/index-of-pred applied #(contains? (get-entry-groups %) origin))
+        end     (when (some? row) (second (get-action-range items row)))
+        suffix  (inc index)
+        entries (get-entries-with-transaction undo)
+        held?   (not (contains? invalidated-groups origin))]
+    (cond
+      (and held? (not (:invalidated transaction))
+           (contains? (get-entry-groups transaction) origin))
+      (accumulate-undo-entry state entry)
+
+      (and pending (nil? row) (not-any? #(contains? (get-entry-groups %) origin) (subvec items suffix)))
+      (add-undo-entry state entry)
+
+      :else
+      (let [footprint (get-order-footprint entry)
+            reads     (add-paths {:paths #{} :prefixes #{}} (:reads footprint))
+            writes    (add-paths {:paths #{} :prefixes #{}} (:writes footprint))
+            crosses?  #(conflicts? reads writes (get-order-footprint %))
+            tx?       (seq (:redo-changes transaction))]
+        (if (and held? (some? end) (<= end index)
+                 (not-any? crosses? (subvec applied (inc end)))
+                 (not (and tx? (crosses? transaction))))
+          (let [redo    (subvec items suffix)
+                removed (get-dependent-entries (map get-order-footprint redo) (dissoc footprint :groups))
+                state   (remove-undo-entries state entries (into #{} (map #(+ suffix %)) removed))]
+            (update-in state [:workspace-undo :items end]
+                       (fn [item]
+                         (combine-entry item (cond-> entry
+                                               (or (< end index) tx?)
+                                               (assoc :selected-after (:selected-after item)))))))
+          ;; The model and queue already have the contribution. Drop the
+          ;; original action and dependent actions rather than reordering
+          ;; their inverses or adding a fragment at the current cursor.
+          (drop-unsafe-derived-actions state entry #{origin}))))))
+
+(defn forget-other-file-versions
+  "Drops whole actions invalidated by a linked library replacement."
+  [state file-id vern]
+  (let [entries (get-entries-with-transaction (:workspace-undo state))]
+    (remove-undo-entries state entries (get-obsolete-undo-entries entries file-id vern))))
 
 (def reinitialize-undo
   "Clears the undo stack, removing all entries and transactions."
@@ -514,160 +784,6 @@
              (rx/map first)
              (rx/map commit-undo-transaction))))))
 
-(defn- restore-selection
-  "Restores the selection state from an undo entry."
-  [selected-ids]
-  (ptk/reify ::restore-selection
-    ptk/UpdateEvent
-    (update [_ state]
-      (if (some? selected-ids)
-        (assoc-in state [:workspace-local :selected] selected-ids)
-        state))))
-
-(defn undo-to-index
-  "Repeat undoing or redoing until dest-index is reached."
-  [dest-index]
-  (ptk/reify ::undo-to-index
-    ptk/WatchEvent
-    (watch [it state stream]
-      (or
-       (after-actions state stream it)
-       (let [objects (dsh/lookup-page-objects state)
-             edition (get-in state [:workspace-local :edition])
-             drawing (get state :workspace-drawing)]
-         ;; While saves fail the history stays still: its commit would be
-         ;; refused after the index moved
-         (when-not (or (plk/locked? state)
-                       (and (or (some? edition) (some? (:object drawing)))
-                            (not (ctl/grid-layout? objects edition))))
-           (let [undo  (:workspace-undo state)
-                 items (:items undo)
-                 index (or (:index undo) (dec (count items)))]
-             (when (and (some? items)
-                        (<= -1 dest-index (dec (count items))))
-               (let [[redo-changes undo-changes]
-                     (cond
-                       (< dest-index index)
-                       (let [entries (subvec items (inc dest-index) (inc index))]
-                         [(into [] (mapcat :undo-changes) (reverse entries))
-                          (into [] (mapcat :redo-changes) entries)])
-
-                       (> dest-index index)
-                       (let [entries (subvec items (inc index) (inc dest-index))]
-                         [(into [] (mapcat :redo-changes) entries)
-                          (into [] (mapcat :undo-changes) (reverse entries))])
-
-                       :else
-                       [[] []])
-
-                     translation (->> (subvec items
-                                              (inc (min dest-index index))
-                                              (inc (max dest-index index)))
-                                      (every? :translation))]
-                 (when (seq redo-changes)
-                   (rx/of (materialize-undo redo-changes dest-index)
-                          ;; Undoable by a rollback, which also puts the index back
-                          (dch/commit-changes {:redo-changes redo-changes
-                                               :undo-changes undo-changes
-                                               :undo-index index
-                                               :origin it
-                                               :save-undo? false
-                                               :translation? translation}))))))))))))
-
-(declare ^:private assure-valid-current-page)
-
-(def undo
-  "Undo the last action, or the last action in a group.
-   If there is an open transaction, it will undo to the last transaction
-   index. While an undo action is pending, waits for it to end, so its
-   history entry is complete (see the namespace docstring)."
-  (ptk/reify ::undo
-    ptk/WatchEvent
-    (watch [it state stream]
-      (or
-       (after-actions state stream it)
-       (let [objects (dsh/lookup-page-objects state)
-             edition (get-in state [:workspace-local :edition])
-             drawing (get state :workspace-drawing)]
-
-         ;; Editors handle their own undo's; nothing is undone while saves fail
-         (when (and (not (plk/locked? state))
-                    (or (and (nil? edition) (nil? (:object drawing)))
-                        (ctl/grid-layout? objects edition)))
-           (let [undo  (:workspace-undo state)
-                 items (:items undo)
-                 index (or (:index undo) (dec (count items)))]
-             (when-not (or (empty? items) (= index -1))
-               (let [item (get items index)
-                     changes (:undo-changes item)
-                     undo-group (:undo-group item)
-
-                     find-first-group-idx
-                     (fn [index]
-                       (if (= (dm/get-in items [index :undo-group]) undo-group)
-                         (recur (dec index))
-                         (inc index)))
-
-                     undo-group-index
-                     (when undo-group
-                       (find-first-group-idx index))]
-
-                 (if undo-group
-                   (let [first-item (get items undo-group-index)]
-                     (rx/of (undo-to-index (dec undo-group-index))
-                            (restore-selection (:selected-before first-item))))
-                   (rx/of (materialize-undo changes (dec index))
-                          (dch/commit-changes {:redo-changes changes
-                                               :undo-changes (:redo-changes item)
-                                               :undo-index index
-                                               :save-undo? false
-                                               :translation? (:translation item)
-                                               :origin it})
-                          (restore-selection (:selected-before item))
-                          (assure-valid-current-page))))))))))))
-
-(def redo
-  (ptk/reify ::redo
-    ptk/WatchEvent
-    (watch [it state stream]
-      (or
-       (after-actions state stream it)
-       (let [objects (dsh/lookup-page-objects state)
-             edition (get-in state [:workspace-local :edition])
-             drawing (get state :workspace-drawing)]
-
-         ;; Editors handle their own undo's; nothing is undone while saves fail
-         (when (and (not (plk/locked? state))
-                    (or (and (nil? edition) (nil? (:object drawing)))
-                        (ctl/grid-layout? objects edition)))
-           (let [undo  (:workspace-undo state)
-                 items (:items undo)
-                 index (or (:index undo) (dec (count items)))]
-             (when-not (or (empty? items) (= index (dec (count items))))
-               (let [item (get items (inc index))
-                     changes (:redo-changes item)
-                     undo-group (:undo-group item)
-                     find-last-group-idx (fn flgidx [index]
-                                           (let [item (get items index)]
-                                             (if (= (:undo-group item) undo-group)
-                                               (flgidx (inc index))
-                                               (dec index))))
-
-                     redo-group-index (when undo-group
-                                        (find-last-group-idx (inc index)))]
-                 (if undo-group
-                   (let [last-item (get items redo-group-index)]
-                     (rx/of (undo-to-index redo-group-index)
-                            (restore-selection (:selected-after last-item))))
-                   (rx/of (materialize-undo changes (inc index))
-                          (dch/commit-changes {:redo-changes changes
-                                               :undo-changes (:undo-changes item)
-                                               :undo-index index
-                                               :origin it
-                                               :save-undo? false
-                                               :translation? (:translation item)})
-                          (restore-selection (:selected-after item)))))))))))))
-
 (defn- assure-valid-current-page
   []
   (ptk/reify ::assure-valid-current-page
@@ -676,6 +792,105 @@
       (let [page-id (:current-page-id state)
             pages   (-> (dsh/lookup-file-data state)
                         (get :pages))]
-        (if (contains? pages page-id)
+        (if (some #{page-id} pages)
           (rx/empty)
           (rx/of (dcm/go-to-workspace :page-id (first pages))))))))
+
+(defn- replay-allowed?
+  [state]
+  (let [edition (get-in state [:workspace-local :edition])
+        drawing (get-in state [:workspace-drawing :object])]
+    (and (not (blocked? state))
+         (or (and (nil? edition) (nil? drawing))
+             (ctl/grid-layout? (dsh/lookup-page-objects state) edition)))))
+
+(defn- get-replay-steps
+  [entries undo?]
+  (let [contributions (into [] (mapcat get-contributions) entries)
+        forward       (if undo? :undo-changes :redo-changes)
+        inverse       (if undo? :redo-changes :undo-changes)]
+    (when (and (seq contributions)
+               (every? #(and (:file-id %) (some? (:file-vern %))
+                             (seq (:undo-changes %)) (seq (:redo-changes %)))
+                       contributions))
+      (->> (if undo? (rseq contributions) contributions)
+           (partition-by (juxt :file-id :file-vern))
+           (mapv (fn [[first-step :as steps]]
+                   (assoc (select-keys first-step [:file-id :file-vern])
+                          :redo-changes (into [] (mapcat forward) steps)
+                          :undo-changes (into [] (mapcat inverse) (reverse steps)))))))))
+
+(defn- get-opening
+  [state]
+  (select-keys state [:current-file-id :workspace-load-id]))
+
+(defn- replay-to-index
+  [state origin dest-index selection]
+  (let [{:keys [items index history-generation] :as undo} (:workspace-undo state)
+        index   (or index (dec (count items)))
+        opening (get-opening state)]
+    (when (and (not= index dest-index) (replay-allowed? state))
+      (let [entries (subvec items (inc (min dest-index index)) (inc (max dest-index index)))]
+        (when-let [steps (get-replay-steps entries (< dest-index index))]
+          (rx/of (dch/replay-undo
+                  state steps
+                  #(and (= opening (get-opening %)) (identical? undo (:workspace-undo %))
+                        (replay-allowed? %))
+                  #(cond-> (assoc-in % [:workspace-undo :index] dest-index)
+                     (some? selection) (assoc-in [:workspace-local :selected] selection))
+                  {:origin origin
+                   :undo-group (uuid/next)
+                   :translation (every? :translation entries)
+                   :after (assure-valid-current-page)
+                   :undo-index {:generation history-generation
+                                :applied (into #{} (map :history-id) (take (inc index) items))
+                                :entries (into #{} (map :history-id) items)}})))))))
+
+(defn- replay-to-entry
+  [origin opening entry-id]
+  (ptk/reify ::replay-to-entry
+    ptk/WatchEvent
+    (watch [it state stream]
+      (when (= opening (get-opening state))
+        (let [items (get-in state [:workspace-undo :items])
+              index (if (= :start entry-id)
+                      -1
+                      (d/index-of-pred items #(= entry-id (:history-id %))))]
+          (when (some? index)
+            (or (after-actions state stream it)
+                (replay-to-index state origin
+                                 (if (= -1 index) -1 (second (get-action-range items index)))
+                                 nil))))))))
+
+(defn undo-to-index
+  "Moves History to the boundary after the row's entire action."
+  ([index] (undo-to-index index nil))
+  ([index entry-id]
+   (ptk/reify ::undo-to-index
+     ptk/WatchEvent
+     (watch [it state _]
+       (let [entry-id (if (= -1 index)
+                        :start
+                        (or entry-id (get-in state [:workspace-undo :items index :history-id])))]
+         (when entry-id
+           (rx/of (replay-to-entry it (get-opening state) entry-id))))))))
+
+(def undo
+  (ptk/reify ::undo
+    ptk/WatchEvent
+    (watch [it state stream]
+      (or (after-actions state stream it)
+          (let [{:keys [items index]} (:workspace-undo state)
+                index (or index (dec (count items)))]
+            (when-let [[start _] (and (<= 0 index) (get-action-range items index))]
+              (replay-to-index state it (dec start) (get-in items [start :selected-before]))))))))
+
+(def redo
+  (ptk/reify ::redo
+    ptk/WatchEvent
+    (watch [it state stream]
+      (or (after-actions state stream it)
+          (let [{:keys [items index]} (:workspace-undo state)
+                index (or index (dec (count items)))]
+            (when-let [[_ end] (get-action-range items (inc index))]
+              (replay-to-index state it end (get-in items [end :selected-after]))))))))

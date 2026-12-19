@@ -28,7 +28,7 @@
     (-> (cf/logging-context)
         (assoc :request/path (:path request))
         (assoc :request/method (:method request))
-        (assoc :request/params (:params request))
+        (assoc :request/params (dissoc (:params request) :attempt-token))
         (assoc :request/user-agent (yreq/get-header request "user-agent"))
         (assoc :request/ip-addr (inet/parse-request request))
         (assoc :request/profile-id (get claims :uid))
@@ -68,13 +68,12 @@
                     (dissoc ::sm/explain)
                     (cond-> explain (assoc :explain explain)))]
 
-    (if (= code :method-not-allowed)
-      {::yres/status 405
-       ::yres/body data}
+    (case code
+      :method-not-allowed
+      {::yres/status 405 ::yres/body data}
 
       (binding [l/*context* (request->context request)]
-        {::yres/status 400
-         ::yres/body data}))))
+        {::yres/status 400 ::yres/body data}))))
 
 (defmethod handle-error :rate-limit
   [err _ _]
@@ -109,7 +108,7 @@
                            (dissoc ::s/problems ::s/value ::s/spec ::sm/explain)
                            (cond-> explain (assoc :explain explain)))})
 
-      (= code :vern-conflict)
+      (contains? #{:vern-conflict :file-modified :snapshot-version-conflict} code)
       {::yres/status 409 ;; 409 - Conflict
        ::yres/body data}
 

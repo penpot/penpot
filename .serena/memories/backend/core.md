@@ -12,9 +12,12 @@ JVM Clojure backend. Start in `app.main` for Integrant wiring, `app.rpc.commands
 - RPC concurrency limit declarations, acquisition order and queue diagnosis: `mem:backend/rpc-concurrency`.
 - Injected component schemas and startup assertion failures: `mem:backend/integrant-schemas`.
 - Read-time migrations, fragments and snapshots: `mem:backend/file-data/reads-and-versions`. Partial save and failure handling: `mem:backend/file-data/save`.
+- Locking and revalidation for file writes during logical deletion: `mem:backend/file-write-lifecycle`.
+- Deletion deadlines, current-state purge authorization and legacy compatibility: `mem:backend/deletion-lifecycle`.
 - Job definitions, submission and lifecycle transaction boundaries, dispatch/recovery, user-facing jobs, and metrics: `mem:backend/jobs`.
 - File import/export format compatibility, jobs, permissions and cancellation: `mem:backend/binfile`.
 - Storage bucket rules, object lifecycle, deduplication, access and GC: `mem:backend/storage`.
+- File persistence model, save and revision schemas, and which layer enforces their invariants: `mem:backend/file-data/model`.
 - File-data blob references, offload and partition-aware lookups: `mem:backend/file-data-storage`.
 - Graph projection parity, debug sessions, access and native resource ownership: `mem:backend/graph-experiment`.
 - Session lifetime, token `:exp` and session GC: `mem:backend/session-expiration`.

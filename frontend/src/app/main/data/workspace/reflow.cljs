@@ -258,6 +258,16 @@
   [pending kind]
   (boolean (some (fn [[_ kinds]] (contains? kinds kind)) pending)))
 
+(defn pending?
+  []
+  (boolean (seq @pending*)))
+
+(defn pending-s
+  []
+  (->> pending-shapes
+       (rx/map (comp boolean seq))
+       (rx/pipe (rxo/distinct-contiguous))))
+
 (defn layout-worker-pending?
   "True when any `:layout-worker` task is open (other-page WASM layout)."
   []

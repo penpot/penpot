@@ -597,13 +597,13 @@
 (t/deftest missing-snapshot-data-aborts-retirement
   (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)]
     (th/db-exec! ["UPDATE file_change c SET data = d.data FROM file_data d WHERE c.file_id = ? AND c.id = ? AND d.file_id = c.file_id AND d.id = c.id" file-id snapshot-id])
-    (th/db-delete! :file-data {:file-id file-id :id snapshot-id})
+    (th/db-update! :file-data {:type "legacy-revision"} {:file-id file-id :id snapshot-id})
     (let [error (try
                   (maintenance/retire-pointer-maps th/*system*)
                   (catch clojure.lang.ExceptionInfo cause cause))]
       (t/is (= :snapshot-data-missing (:code (ex-data error))))
       (t/is (contains? (:features (get-file file-id)) "fdata/pointer-map"))
-      (t/is (nil? (th/db-get :file-data {:file-id file-id :id snapshot-id}))))))
+      (t/is (= "legacy-revision" (:type (th/db-get :file-data {:file-id file-id :id snapshot-id})))))))
 
 (t/deftest missing-fragment-rolls-back-the-entire-pass
   (let [ids (mapv :id (th/db-exec! ["SELECT id FROM file WHERE id IN (?, ?) ORDER BY id"

@@ -11,6 +11,7 @@
    [app.binfile.common :as bfc]
    [app.binfile.jobs :as bfj]
    [app.binfile.v3 :as bf.v3]
+   [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.db :as db]
    [app.jobs :as jobs]
@@ -19,8 +20,10 @@
    [app.rpc.commands.files :as files]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.worker :as-alias wrk]
    [datoteka.fs :as fs]
-   [integrant.core :as ig]))
+   [integrant.core :as ig])
+  (:import java.sql.SQLException))
 
 (def schema:params
   "Business params of an export: the files to export, frozen when the job
@@ -58,6 +61,24 @@
                :type :validation
                :code :invalid-result))
 
+(defn- lock-job-owner
+  [{:keys [::db/conn]} {:keys [id profile-id]}]
+  (when-not (uuid? profile-id)
+    (ex/raise :type :not-found :code :job-owner-unavailable
+              ::wrk/non-retryable true))
+  (let [profile (try
+                  (db/exec-one! conn ["SELECT id FROM profile WHERE id = ? FOR KEY SHARE NOWAIT" profile-id])
+                  (catch SQLException cause
+                    (if (= "55P03" (.getSQLState cause))
+                      (throw (ex-info "job owner is busy"
+                                      {:type ::wrk/retry :strategy ::wrk/noop :code :job-owner-busy}
+                                      cause))
+                      (throw cause))))
+        job     (db/exec-one! conn ["SELECT profile_id FROM job WHERE id = ?" id])]
+    (when-not (and profile (= profile-id (:profile-id job)))
+      (ex/raise :type :not-found :code :job-owner-unavailable
+                ::wrk/non-retryable true))))
+
 (defn execute-export
   "Plain handler, importable and testable without integrant.
 
@@ -70,16 +91,19 @@
   (let [profile-id (:profile-id context)
         file-ids   (:file-ids params)]
 
+    (db/tx-run! cfg lock-job-owner context)
     (doseq [file-id file-ids]
       (files/check-read-permissions! cfg profile-id file-id))
 
     (let [output (tmp/tempfile* :suffix ".penpot")
           cfg    (bfc/export-cfg cfg {:file-ids    file-ids
                                       :export-type (:export-type params)
+                                      :profile-id  profile-id
                                       :output      output})]
       (try
         (bfj/check-active cfg context)
         (bfj/run cfg context bf.v3/export-files!)
+        (db/tx-run! cfg lock-job-owner context)
         (let [resource (->> (assoc artifact
                                    :content    (sto/content output)
                                    :public-uri (:public-uri params))
