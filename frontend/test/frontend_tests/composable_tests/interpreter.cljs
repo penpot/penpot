@@ -42,6 +42,7 @@
    [app.common.test-helpers.shapes :as cths]
    [app.main.data.changes :as dch]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.thumbnails :as dwth]
    [app.main.data.workspace.transforms :as dwt]
@@ -393,23 +394,10 @@
   (ptk/reify ::watch-undo-stack
     ptk/WatchEvent
     (watch [_ _ stream]
-      (let [stopper-s (->> stream (rx/filter (ptk/type? ::watch-undo-stack)))]
-        (->> stream
-             (rx/filter dch/commit?)
-             (rx/map deref)
-             (rx/filter #(= :local (:source %)))
-             (rx/mapcat
-              (fn [{:keys [save-undo? undo-changes redo-changes undo-group tags stack-undo? selected-before translation?]}]
-                (if (and save-undo? (seq undo-changes))
-                  (rx/of (dwu/append-undo
-                          {:undo-changes undo-changes
-                           :redo-changes redo-changes
-                           :undo-group undo-group
-                           :tags tags
-                           :selected-before selected-before
-                           :translation (boolean translation?)}
-                          stack-undo?))
-                  (rx/empty))))
+      (let [stopper-s (->> stream
+                           (rx/filter #(or (ptk/type? ::watch-undo-stack %)
+                                           (ptk/type? ::dwpg/finalize-page %))))]
+        (->> (dwu/watch-commits stream)
              (rx/take-until stopper-s))))))
 
 (defonce ^:private original-store
@@ -475,7 +463,11 @@
        (let [variants (tm/enumerate operation)]
          (letfn [(run-next [vs]
                    (if (empty? vs)
-                     (inner-done)
+                     (do
+                       ;; Stop the final variant's watchers before the
+                       ;; thumbnail stub is restored by the test fixture.
+                       (st/emit! (ptk/data-event ::dwpg/finalize-page nil))
+                       (inner-done))
                      (run-variant
                       setup
                       ;; a variant is a composed operation; flatten to its ordered leaf

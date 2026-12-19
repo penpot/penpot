@@ -166,7 +166,12 @@
           (t/is (= (:media-id item) (:id sobject)))
 
           ;; The response carries the file metadata only
-          (t/is (not (contains? result :data))))
+          (t/is (not (contains? result :data)))
+          (t/is (= "genesis"
+                   (get-in (db/decode-json-pgobject
+                            (:metadata (th/db-get :file-data {:file-id (:id result)
+                                                              :id (:id result)})))
+                           [:catch-up-boundary :kind]))))
 
         ;; Check the total number of files
         (let [rows (th/db-query :file {:project-id (:id project)})]

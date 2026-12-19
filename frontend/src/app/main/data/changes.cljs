@@ -10,9 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
-   ;; Loading the namespace app.common.files.validate registers the `:validate-shapes`
-   ;; method of `app.common.files.changes/process-change`, used when a commit is
-   ;; applied locally.
+   ;; Registers the frontend :validate-shapes change.
    ^{:clj-kondo/ignore [:unused-namespace]}
    [app.common.files.validate]
    [app.common.logging :as log]
@@ -24,6 +22,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.commits :as pcm]
    [app.main.data.persistence.lock :as plk]
+   [app.main.data.persistence.replay :as replay]
    [app.main.data.workspace :as-alias dw]
    [app.main.features :as features]
    [app.main.worker :as mw]
@@ -59,23 +58,24 @@
   [commit attr]
   (ptk/reify ::update-indexes
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [changes (->> (get commit attr)
-                         (map fix-page-id)
-                         (filter :page-id)
-                         (group-by :page-id))]
+    (watch [_ state _]
+      (when (= (:file-id commit) (:current-file-id state))
+        (let [changes (->> (get commit attr)
+                           (map fix-page-id)
+                           (filter :page-id)
+                           (group-by :page-id))]
 
-        (->> (rx/from changes)
-             (rx/merge-map (fn [[page-id changes]]
-                             (log/debug :hint "update-indexes" :page-id page-id :changes (count changes))
-                             (mw/ask! {:cmd :index/update
-                                       :page-id page-id
-                                       :changes changes})))
-             (rx/catch (fn [cause]
-                         (log/warn :hint "unable to update index"
-                                   :cause cause)
-                         (rx/empty)))
-             (rx/ignore))))))
+          (->> (rx/from changes)
+               (rx/merge-map (fn [[page-id changes]]
+                               (log/debug :hint "update-indexes" :page-id page-id :changes (count changes))
+                               (mw/ask! {:cmd :index/update
+                                         :page-id page-id
+                                         :changes changes})))
+               (rx/catch (fn [cause]
+                           (log/warn :hint "unable to update index"
+                                     :cause cause)
+                           (rx/empty)))
+               (rx/ignore)))))))
 
 (def ^:private xf:map-page-id
   ;; Component-only changes have no :page-id; keep drops those nils so
@@ -90,11 +90,13 @@
   (some #(contains? wasm-structural-change-types (:type %)) redo-changes))
 
 (defn- sync-wasm-structural-changes
-  [{:keys [redo-changes]}]
+  [{:keys [file-id page-id redo-changes]}]
   (ptk/reify ::sync-wasm-structural-changes
     ptk/EffectEvent
     (effect [_ state _]
-      (when (wasm.api/initialized?)
+      (when (and (= file-id (:current-file-id state))
+                 (= page-id (:current-page-id state))
+                 (wasm.api/initialized?))
         (let [objects (dsh/lookup-page-objects state)
               shapes
               (into []
@@ -112,109 +114,290 @@
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
 (defn- wasm-object-sync
-  "The event that re-syncs the WASM model after `commit`'s structural
-  changes, or nil when it needs none."
-  [state {:keys [redo-changes ignore-wasm?]}]
-  (when (and (not ignore-wasm?)
+  [state {:keys [file-id redo-changes ignore-wasm?]}]
+  (when (and (= file-id (:current-file-id state))
+             (not ignore-wasm?)
              (features/active-feature? state "render-wasm/v1")
              (redo-changes-need-wasm-object-sync? redo-changes))
-    (sync-wasm-structural-changes {:redo-changes redo-changes})))
+    (let [page-id (:current-page-id state)
+          changes (filterv #(= (:page-id %) page-id) redo-changes)]
+      (when (redo-changes-need-wasm-object-sync? changes)
+        (sync-wasm-structural-changes
+         {:file-id file-id :page-id page-id :redo-changes changes})))))
+
+(defn- apply-change-steps
+  [data steps observe-step libraries]
+  (let [data (reduce-kv (fn [data index changes]
+                          (let [updated (cpc/process-changes data changes false libraries)]
+                            (when observe-step
+                              (observe-step index data updated))
+                            updated))
+                        data steps)
+        pids (into #{} (comp cat xf:map-page-id) steps)]
+    (reduce ctst/update-object-indices data pids)))
+
+(defn- apply-model-changes
+  [state {:keys [file-id ignore-wasm? observe-step]} steps libraries]
+  (let [path [:files file-id :data]]
+    (if (and (= file-id (:current-file-id state))
+             (not ignore-wasm?)
+             (features/active-feature? state "render-wasm/v1"))
+      (let [shape-changes (js/Map.)
+            state         (binding [cts/*shape-changes* shape-changes]
+                            (update-in state path apply-change-steps steps observe-step libraries))
+            objects       (dsh/lookup-page-objects state)]
+        (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes)))
+        state)
+      (update-in state path apply-change-steps steps observe-step libraries))))
+
+(declare get-undo-footprint)
 
 (defn- apply-changes-locally
-  "Applies `commit-event` to the local file data. Only when it succeeds does
-  it emit the `::commit` event that persistence and undo watch; when it
-  raises, the commit is never emitted, so a rejected edit is not saved or
-  undone."
-  [commit-event]
-  (ptk/reify ::apply-changes-locally
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [commit    (deref commit-event)
-            libraries (dsh/lookup-libraries state)
-            {:keys [file-id redo-changes ignore-wasm? source]} commit
-            pending   (when (= :remote source)
-                        (not-empty (pcm/pending-commits (:persistence state) file-id)))
+  "Apply a commit before publishing it to persistence and undo."
+  [{:keys [file-id source redo-changes undo-changes save-undo?] :as commit}
+   {:keys [::compensation-replay ::on-committed ::undo-dependencies]}]
+  (let [pending  (volatile! [])
+        evidence (volatile! nil)]
+    (ptk/reify ::apply-changes-locally
+      IDeref
+      (-deref [_] commit)
 
-            undo-changes
-            (if pending
-              (->> pending
-                   (map :undo-changes)
-                   (reverse)
-                   (mapcat identity)
-                   (vec))
-              nil)
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (= :local source)
+          (let [base    (get-in state [:persistence :file-order file-id :base-id])
+                data    (dsh/lookup-file-data state file-id)
+                targets (when (or base save-undo?) (replay/capture data commit))
+                changes (if compensation-replay
+                          (vec (cpc/skip-validate-changes redo-changes))
+                          redo-changes)]
+            (vreset! evidence
+                     (cond-> {}
+                       (and base targets)
+                       (assoc :replay-base base :replay-targets targets)
 
-            redo-changes
-            (if pending
-              (into redo-changes
-                    (mapcat :redo-changes)
-                    pending)
-              redo-changes)
+                       (and save-undo? (seq undo-changes))
+                       (assoc ::undo-footprint (get-undo-footprint data commit undo-dependencies targets))))
+            (apply-model-changes state commit [changes] (dsh/lookup-libraries state)))
+          (let [edits (pcm/pending-commits (:persistence state) file-id)
+                undo  (->> edits reverse (mapcat :undo-changes) cpc/skip-validate-changes vec)
+                redo  (->> edits (mapcat :redo-changes) (into redo-changes) cpc/skip-validate-changes vec)]
+            (vreset! pending (vec edits))
+            (apply-model-changes state commit [undo redo] nil))))
 
-            ;; Only a local commit validates: it is the one that can break the
-            ;; references, with the libraries and the changes in state. Remote
-            ;; changes and pending replays run against other libraries or with
-            ;; commits not applied yet, so their `:validate-shapes` changes
-            ;; would reject valid data and drop the remote change.
-            redo-changes
-            (if (= :local source)
-              redo-changes
-              (vec (cpc/skip-validate-changes redo-changes)))
+      ptk/WatchEvent
+      (watch [_ state _]
+        (let [applied (merge commit @evidence)]
+          (rx/concat
+           (if-let [event (wasm-object-sync state commit)]
+             (rx/of event)
+             (rx/empty))
+           (rx/of (ptk/data-event ::commit applied))
+           (if on-committed
+             (rx/defer (fn []
+                         (on-committed applied)
+                         (rx/empty)))
+             (rx/empty))
+           (->> (rx/from (reverse @pending))
+                (rx/map #(update-indexes % :undo-changes)))
+           (rx/of (update-indexes commit :redo-changes))
+           (->> (rx/from @pending)
+                (rx/map #(update-indexes % :redo-changes)))))))))
 
-            apply-changes
-            (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false libraries)
-                    fdata (cpc/process-changes fdata redo-changes false libraries)
-                    pids (into #{} xf:map-page-id redo-changes)]
-                (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
+(defn- get-container-scope
+  [file-id {:keys [page-id component-id]}]
+  (cond page-id [file-id :page page-id]
+        component-id [file-id :component component-id]
+        :else [file-id]))
 
-        (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
-          ;; Update the wasm model
-          (let [shape-changes (js/Map.)
+(defn- get-change-container
+  [data {:keys [page-id component-id]}]
+  (if page-id
+    (get-in data [:pages-index page-id])
+    (get-in data [:components component-id])))
 
-                state
-                (binding [cts/*shape-changes* shape-changes]
-                  (update-in state [:files file-id :data] apply-changes))]
+(defn- get-shape-path
+  "Collects only the ancestors of a changed shape, bounded for corrupt trees."
+  [objects id]
+  (loop [id id, path [], seen #{}]
+    (when (and id (< (count path) 128) (not (contains? seen id)))
+      (when-let [shape (get objects id)]
+        (let [path (conj path shape)]
+          (if (= uuid/zero id)
+            path
+            (recur (:parent-id shape) path (conj seen id))))))))
 
-            (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
-              (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
+(defn- get-component-reads
+  [shapes file-id]
+  (into #{}
+        (keep (fn [{:keys [component-id component-file]}]
+                (when component-id [(or component-file file-id) :component component-id])))
+        shapes))
 
-            state)
+(defn- get-page-asset-reads
+  [file-id page]
+  (let [objects (:objects page)
+        limit   8192]
+    (when (and (contains? objects uuid/zero) (<= (count objects) 2048)
+               (not (:background-token page)))
+      (let [shapes    (vals objects)
+            roots     (mapcat (fn [shape]
+                                (cond-> ((juxt :fills :strokes :shadow :grids) shape)
+                                  (= :text (:type shape)) (conj (:content shape))))
+                              shapes)
+            nodes     (into [] (comp (mapcat #(tree-seq coll? seq %))
+                                     (take (inc limit))) roots)
+            resolves? (fn [shape]
+                        (and (not (seq (:applied-tokens shape)))
+                             (if (:shape-ref shape)
+                               (when-let [path (get-shape-path objects (:id shape))]
+                                 (some #(and (:component-id %) (:component-file %)) path))
+                               true)))]
+        ;; A detached reference or an asset with unknown provenance is not
+        ;; proof that the page is independent of an external file.
+        (when (and (<= (count nodes) limit) (every? resolves? shapes))
+          (into (get-component-reads shapes file-id)
+                (comp (filter map?)
+                      (mapcat (fn [node]
+                                (keep (fn [key]
+                                        (when-let [id (get node key)] [id]))
+                                      [:fill-color-ref-file :stroke-color-ref-file
+                                       :typography-ref-file :ref-file]))))
+                nodes))))))
 
-          ;; wasm renderer deactivated
-          (update-in state [:files file-id :data] apply-changes))))
+(defn- get-page-footprint
+  [data file-id changes]
+  (let [by-page (->> changes
+                     (filter #(#{:add-page :del-page} (:type %)))
+                     (group-by #(or (:id %) (get-in % [:page :id]))))]
+    (reduce-kv
+     (fn [footprint page-id edits]
+       (let [previous (get-in data [:pages-index page-id])
+             pages    (cond-> (into [] (keep :page) edits)
+                        previous (conj previous))
+             reads    (mapv #(get-page-asset-reads file-id %) pages)
+             empty-page (some #(and (= :add-page (:type %)) (string? (:name %))) edits)]
+         (if (and (or (seq pages) empty-page) (every? some? reads))
+           (update footprint :reads #(into % cat reads))
+           (-> footprint
+               (update :unproved conj file-id)
+               (update :order-uncertain conj [file-id :page page-id])))))
+     {:reads #{} :unproved #{} :order-uncertain #{}}
+     by-page)))
 
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [commit  (deref commit-event)
-            {:keys [file-id source]} commit
-            pending (when (= :remote source)
-                      (not-empty (pcm/pending-commits (:persistence state) file-id)))]
+(defn- get-change-footprint
+  [data file-id renames {:keys [type id page-id operations obj parent-id shapes] :as change}]
+  (let [scope       (get-container-scope file-id change)
+        objects     (:objects (get-change-container data change))
+        shape-scope (conj scope :object id)
+        shape-route (fn [id] (get-shape-path objects id))
+        same-leaf   (contains? renames [page-id id])
+        ;; Order lives separately from the paths of the existing children.
+        ;; Inserting an unrelated sibling need not invalidate a leaf rename.
+        tree-reads  (fn [path] (into #{} (map #(conj scope :object (:id %) :tree)) path))
+        container   (conj scope :exists)]
+    (cond
+      same-leaf
+      {:reads (conj (tree-reads (shape-route id)) container)
+       :writes #{(conj shape-scope :attr :name)}}
 
-        (rx/concat
-         ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
-         ;; Emit only for structural commits, after file data is in state.
-         (when-let [event (wasm-object-sync state commit)]
-           (rx/of event))
+      (= type :mod-page)
+      {:reads #{[file-id :page id :exists]}
+       :writes (into #{} (map #(vector file-id :page id %)) (disj (set (keys change)) :id :type))
+       :unproved (if (contains? change :background-token) #{file-id} #{})}
 
-         ;; The commit reaches persistence and undo only now, once the local
-         ;; application above has succeeded; the watch does not run otherwise.
-         (rx/of commit-event)
+      (= type :mod-obj)
+      (let [path             (shape-route id)
+            component-reads  (get-component-reads path file-id)
+            unresolved?      (and (empty? component-reads) (some :shape-ref path))
+            simple?          (every? (fn [{:keys [type attr val]}]
+                                       (or (= type :set-touched)
+                                           (and (= type :set)
+                                                (#{:name :opacity :hidden :blocked} attr)
+                                                (not (coll? val)))))
+                                     operations)
+            writes           (into #{}
+                                   (map (fn [{:keys [type attr]}]
+                                          (cond
+                                            (= type :set-touched) (conj shape-scope :attr :touched)
+                                            (and (= type :set) (#{:name :opacity :hidden :blocked} attr))
+                                            (conj shape-scope :attr attr)
+                                            :else shape-scope)))
+                                   operations)]
+        {:reads (into (conj (tree-reads path) container (conj shape-scope :tree)) component-reads)
+         :writes (cond-> writes (seq component-reads) (conj (conj shape-scope :attr :touched)))
+         :order-writes (into #{}
+                             (keep #(when (:main-instance %) [file-id :component (:component-id %)]))
+                             path)
+         :order-uncertain (if (and path (not unresolved?)) #{} #{(conj scope :object)})
+         :unproved (if (and path simple? (not unresolved?)) #{} #{file-id})})
 
-         (if pending
-           (rx/concat
-            (->> (rx/from (reverse pending))
-                 (rx/map (fn [pending-commit] (update-indexes pending-commit :undo-changes))))
-            (rx/of (update-indexes commit :redo-changes))
-            (->> (rx/from pending)
-                 (rx/map (fn [pending-commit] (update-indexes pending-commit :redo-changes)))))
-           (rx/of (update-indexes commit :redo-changes))))))))
+      (#{:add-obj :del-obj :mov-objects :reorder-children} type)
+      (let [ids     (case type
+                      :mov-objects shapes
+                      :reorder-children []
+                      [id])
+            paths   (map shape-route ids)
+            parents (into (if parent-id #{parent-id} #{})
+                          (keep #(or (:parent-id (get objects %)) (:parent-id obj)))
+                          ids)
+            routes  (into (vec paths) (map shape-route) parents)]
+        {:reads (-> (into #{container} (mapcat tree-reads) routes)
+                    (into (get-component-reads (into [obj] cat routes) file-id)))
+         :writes (-> (into #{} (map #(conj scope :object % :children)) parents)
+                     (into (map #(cond-> (conj scope :object %)
+                                   (= type :mov-objects) (conj :tree))) ids))
+         :order-uncertain #{(conj scope :object)}
+         ;; Structural edits can consult copy rules/resources not spelled out
+         ;; by their flat change records. Keep the known local write scope.
+         :unproved #{file-id}})
 
-(defn commit*
-  "Create a commit event instance"
+      (= type :reg-objects)
+      (let [routes (mapv shape-route shapes)
+            path   (distinct (mapcat identity routes))
+            groups (filter #(#{:group :bool} (:type %)) path)
+            reads  (into (conj (tree-reads path) container) (get-component-reads path file-id))]
+        {:reads (-> reads
+                    (into (map #(conj scope :object (:id %) :children)) groups)
+                    (into (map #(conj scope :object % :attr :geometry)) (mapcat :shapes groups)))
+         :writes (into #{} (map #(conj scope :object (:id %) :attr :geometry)) groups)
+         :order-uncertain (if (some nil? routes) #{(conj scope :object)} #{})
+         :unproved #{file-id}})
+
+      (#{:add-page :del-page} type)
+      {:reads #{[file-id :page-order]} :writes #{[file-id :page-order] [file-id :page (or id (get-in change [:page :id]))]}}
+
+      (= type :mov-page)
+      {:reads #{[file-id :page id :exists]} :writes #{[file-id :page-order]}}
+
+      (#{:add-component :mod-component :del-component :restore-component :purge-component} type)
+      {:reads #{[file-id :component id]}
+       :writes #{[file-id :component id]}
+       :unproved #{file-id}}
+
+      :else
+      ;; Unsupported operations may affect more than the explicit argument.
+      ;; Use their container if known, never an empty footprint.
+      {:reads #{scope} :writes #{scope} :unproved #{file-id}})))
+
+(defn- get-undo-footprint
+  [data {:keys [file-id undo-changes redo-changes]} dependencies renames]
+  (when (and file-id data)
+    (let [changes (cpc/skip-validate-changes (concat undo-changes redo-changes))]
+      (reduce (fn [footprint change]
+                (merge-with into footprint (get-change-footprint data file-id renames change)))
+              (-> (get-page-footprint data file-id changes)
+                  (update :reads into (map vector) dependencies)
+                  (assoc :writes #{}))
+              changes))))
+
+(defn- make-commit
+  "Build the payload of a commit."
   [{:keys [commit-id redo-changes undo-changes origin save-undo? features
-           file-id file-revn file-vern undo-group tags stack-undo? source ignore-wasm?
-           selected-before translation? skip-component-sync? undo-index]}]
+           file-id file-revn base-revn file-vern undo-group tags revision-tags
+           stack-undo? source ignore-wasm? selected-before translation? skip-component-sync? undo-index]
+    :or {revision-tags #{}}
+    :as params}]
 
   (assert (cpc/check-changes redo-changes)
           "expect valid vector of changes for redo-changes")
@@ -230,89 +413,130 @@
         ;; equivalent and much smaller. It runs here so every commit is already
         ;; fused on its way to the store, the undo stack and the save queue,
         ;; redo and undo alike.
-        redo-changes (mch/merge-reg-objects redo-changes)
-        undo-changes (mch/merge-reg-objects undo-changes)
-        commit    {:id commit-id
-                   :created-at (ct/now)
-                   :source source
-                   :origin (ptk/type origin)
-                   :features features
-                   :file-id file-id
-                   :file-revn file-revn
-                   :file-vern file-vern
-                   :changes redo-changes
-                   :redo-changes redo-changes
-                   :undo-changes undo-changes
-                   :save-undo? save-undo?
-                   :undo-group undo-group
-                   :tags tags
-                   :stack-undo? stack-undo?
-                   :ignore-wasm? ignore-wasm?
-                   :selected-before selected-before
-                   :translation? translation?
-                   :skip-component-sync? skip-component-sync?
-                   ;; Undo history index an undo or redo commit moved away from
-                   :undo-index undo-index}]
+        redo-changes (if (::applied params) redo-changes (mch/merge-reg-objects redo-changes))
+        undo-changes (if (::applied params) undo-changes (mch/merge-reg-objects undo-changes))
+        commit    (cond-> {:id commit-id
+                           :created-at (ct/now)
+                           :source source
+                           :origin (ptk/type origin)
+                           :features features
+                           :file-id file-id
+                           :file-revn file-revn
+                           :base-revn base-revn
+                           :file-vern file-vern
+                           :changes redo-changes
+                           :redo-changes redo-changes
+                           :undo-changes undo-changes
+                           :save-undo? save-undo?
+                           :undo-group undo-group
+                           :tags tags
+                           :revision-tags revision-tags
+                           :stack-undo? stack-undo?
+                           :ignore-wasm? ignore-wasm?
+                           :selected-before selected-before
+                           :translation? translation?
+                           :skip-component-sync? skip-component-sync?
+                           ;; Undo history index an undo or redo commit moved away from
+                           :undo-index undo-index}
+                    (contains? params ::context)
+                    (assoc ::context (::context params))
 
-    (ptk/reify ::commit
-      cljs.core/IDeref
-      (-deref [_] commit))))
+                    (::undo-origin params)
+                    (assoc ::undo-origin (::undo-origin params))
+
+                    (::mixed-undo-origins params)
+                    (assoc ::mixed-undo-origins (::mixed-undo-origins params))
+
+                    (contains? params :revision-undo-group)
+                    (assoc :revision-undo-group (:revision-undo-group params)))]
+    commit))
 
 (defn commit
-  "Applies a commit locally and, only when it succeeds, emits the `::commit`
-  event that persistence and undo watch. A failure aborts before the commit
-  is emitted, so a rejected edit is not saved or undone."
+  "Apply a commit locally. Emit ::commit only if the application succeeds."
   [params]
-  (apply-changes-locally (commit* params)))
+  (let [commit (make-commit params)]
+    (if (::applied params)
+      (ptk/reify ::commit
+        IDeref
+        (-deref [_] (merge commit (::prepared-evidence params)))
+        ptk/WatchEvent
+        (watch [_ _ _]
+          (rx/of (update-indexes commit :redo-changes))))
+      (apply-changes-locally commit params))))
 
 (defn rebase-commits
-  "Undoes `undo`, applies `remote` and redoes `redo` on the local data of
-  `file-id`, commits oldest first. Nothing is saved or added to the undo
-  history; if the changes fail to apply, the file is reloaded.
-
-  Not a commit, so commit watchers miss it: once it has run, its deref
-  gives `{:file-id :changes :failed}` (`:failed` true when the file
-  reloads instead)."
-  [file-id {:keys [undo remote redo]}]
-  (let [commit  {:file-id file-id
-                 :redo-changes (-> []
-                                   (into (mapcat :undo-changes) (reverse undo))
-                                   (into remote)
-                                   (into (mapcat :redo-changes) redo))}
-        event   (apply-changes-locally (ptk/data-event ::commit commit))
-        failed? (volatile! false)]
+  "Undoes `undo`, applies `remote` and redoes `redo` without saving or
+  adding undo history. A guarded rebase can supply `prepare`, checked in
+  the model update itself, and `on-applied` to record success atomically.
+  `after` receives the final state and outcome instead of the default
+  reload on failure. `separate-steps` preserves touched passes and worker
+  ordering at the undo/remote/redo boundaries. An `observe-remote-step`
+  callback receives the data before and after each separate remote step;
+  publish any evidence it collects only in `on-applied`. `before` can
+  record observations even if the target data has not been loaded."
+  [file-id {:keys [before prepare after on-skipped] :as plan}]
+  (let [applied (volatile! nil)
+        outcome (volatile! :skipped)]
     (ptk/reify ::rebase-commits
       IDeref
       (-deref [_]
         {:file-id file-id
-         :changes (:redo-changes commit)
-         :failed  @failed?})
+         :changes (:redo-changes @applied)
+         :failed  (= :failed @outcome)})
 
       ptk/UpdateEvent
       (update [_ state]
-        (if (dsh/lookup-file-data state file-id)
-          (try
-            (ptk/update event state)
-            (catch :default cause
-              (log/error :hint "unable to rebase commits" :file-id (str file-id) :cause cause)
-              (vreset! failed? true)
-              state))
-          state))
+        (let [state (cond-> state before before)]
+          (if (dsh/lookup-file-data state file-id)
+            (if-let [{:keys [undo remote remote-steps redo on-applied separate-steps observe-remote-step]}
+                     (if prepare (prepare state) plan)]
+              (let [remote-steps (or remote-steps [(vec remote)])
+                    start        (count undo)
+                    end          (+ start (count remote-steps))
+                    steps        (if separate-steps
+                                   (-> (mapv :undo-changes (reverse undo))
+                                       (into remote-steps)
+                                       (into (map :redo-changes) redo))
+                                   [(into [] (mapcat :undo-changes) (reverse undo))
+                                    (vec remote)
+                                    (into [] (mapcat :redo-changes) redo)])
+                    steps        (mapv (comp vec cpc/skip-validate-changes) steps)
+                    changes      (into [] cat steps)
+                    commit       (cond-> {:file-id file-id
+                                          :redo-changes changes
+                                          :change-steps (if separate-steps steps [changes])}
+                                   (and separate-steps observe-remote-step)
+                                   (assoc :observe-step (fn [index before after]
+                                                          (when (<= start index (dec end))
+                                                            (observe-remote-step before after)))))]
+                (try
+                  (let [updated (cond-> (apply-model-changes state commit (:change-steps commit) nil)
+                                  on-applied on-applied)]
+                    (vreset! applied commit)
+                    (vreset! outcome :applied)
+                    updated)
+                  (catch :default cause
+                    (log/error :hint "unable to rebase commits" :file-id (str file-id) :cause cause)
+                    (vreset! outcome :failed)
+                    state)))
+              (if on-skipped (on-skipped state) state))
+            state)))
 
       ptk/WatchEvent
       (watch [_ state _]
-        (cond
-          @failed?
-          (rx/of (ptk/event ::dw/reload-current-file))
-
-          (dsh/lookup-file-data state file-id)
-          (rx/concat
-           (when-let [event (wasm-object-sync state commit)]
-             (rx/of event))
-           (rx/of (update-indexes commit :redo-changes)))
-
-          :else
-          (rx/empty))))))
+        (rx/concat
+         (if-let [commit @applied]
+           (rx/concat
+            (if-let [event (wasm-object-sync state commit)]
+              (rx/of event)
+              (rx/empty))
+            (->> (rx/from (:change-steps commit))
+                 (rx/map #(update-indexes (assoc commit :redo-changes %) :redo-changes))))
+           (rx/empty))
+         (cond
+           after (after state @outcome)
+           (= :failed @outcome) (rx/of (ptk/event ::dw/reload-current-file))
+           :else (rx/empty)))))))
 
 (defn- resolve-file-revn
   [state file-id]
@@ -322,6 +546,213 @@
   [state file-id]
   (:vern (dsh/lookup-file state file-id)))
 
+(defn get-commit-context
+  "Identifies the opening and the live base a derived edit was computed from."
+  [state file-id]
+  {:opening (select-keys state [:current-file-id :workspace-load-id])
+   :file-id file-id
+   :vern (resolve-file-vern state file-id)
+   :base-id (get-in state [:persistence :file-order file-id :base-id])})
+
+(defn get-active-restore
+  [state]
+  (when-let [restore (get-in state [:workspace-versions :restore])]
+    (when (= (:opening restore) (select-keys state [:current-file-id :workspace-load-id]))
+      restore)))
+
+(defn restore-edit-blocked?
+  [state file-id]
+  (and (= file-id (:current-file-id state))
+       (contains? #{:draining :restoring :loading} (:phase (get-active-restore state)))))
+
+(defn restore-allows-commit?
+  "Only work derived from an accepted edit on the same base may join the drain."
+  [state file-id derived-from]
+  (and (or (nil? derived-from)
+           (= derived-from (get-commit-context state file-id)))
+       (or (not (restore-edit-blocked? state file-id))
+           (and (some? derived-from)
+                (= :draining (:phase (get-active-restore state)))))))
+
+(defn- local-edit-allowed?
+  [state file-id {:keys [ignore-save-lock] :as params}]
+  (and (get-in state [:permissions :can-edit])
+       (not (get-in state [:workspace-global :preview-id]))
+       (or ignore-save-lock (not (plk/locked? state)))
+       (restore-allows-commit? state file-id (::derived-from params))))
+
+(defn- get-undo-base
+  [state {:keys [file-id file-vern]}]
+  (let [consumer (:current-file-id state)
+        file     (dsh/lookup-file state file-id)
+        demand   (get-in state [:persistence :library-restores file-id])
+        linked?  (and (some? consumer) (= consumer (:library-of file)))]
+    (when (and file-id (some? file-vern) (= file-vern (:vern file)) (:data file)
+               (or (= file-id consumer)
+                   (and linked? (not (false? (get-in file [:permissions :can-edit])))))
+               (not (and linked?
+                         (= consumer (:library-consumer demand))
+                         (= (:workspace-load-id state) (:load-id demand))
+                         (= (:library-link-id file) (:library-link-id demand))))
+               (local-edit-allowed? state file-id nil))
+      {:context (get-commit-context state file-id)
+       :data (:data file)
+       :revn (:revn file)
+       :link-id (:library-link-id file)})))
+
+(defn- satisfied-copy-move?
+  [data objects {:keys [parent-id shapes] :as change}]
+  (let [parent   (get objects parent-id)
+        children (set (:shapes parent))]
+    (and (some? parent)
+         (every? (fn [id]
+                   (and (= parent-id (get-in objects [id :parent-id]))
+                        (contains? children id)
+                        (cpc/valid-move? objects parent-id id :allow-altering-copies true)))
+                 shapes)
+         ;; Prove the exact order and frame links without changing the replay
+         ;; or recording any renderer effects for this hypothetical move.
+         (binding [cts/*shape-changes* nil]
+           (= data (cpc/process-change data (assoc change :allow-altering-copies true)))))))
+
+(defn- valid-replay-target?
+  [data {:keys [type id parent-id frame-id shapes allow-altering-copies syncing] :as change}]
+  (case type
+    :mod-page (some? (get-in data [:pages-index id]))
+    :mod-obj  (some? (get-in (get-change-container data change) [:objects id]))
+    :mov-objects
+    (let [objects (:objects (get-change-container data change))]
+      (or (every? #(cpc/valid-move? objects parent-id %
+                                    :allow-altering-copies allow-altering-copies
+                                    :syncing syncing)
+                  shapes)
+          (satisfied-copy-move? data objects change)))
+    :add-obj
+    (when-let [container (get-change-container data change)]
+      (let [objects (:objects container)
+            exists? #(or (= uuid/zero %) (contains? objects %))]
+        (and (exists? (or parent-id frame-id)) (exists? frame-id))))
+    true))
+
+(defn- apply-checked-replay
+  "Checks each target against the candidate left by the preceding change.
+   The normal processor still runs one touched pass and one index update
+   per replay step, even when it represents multiple contributions."
+  [data changes]
+  (let [changes (cpc/skip-validate-changes changes)
+        valid   (volatile! true)
+        checked (reify cljs.core/IReduce
+                  (-reduce [_ step initial]
+                    (reduce (fn [candidate change]
+                              (if (valid-replay-target? candidate change)
+                                (step candidate change)
+                                (do (vreset! valid false)
+                                    (reduced candidate))))
+                            initial changes)))
+        updated (cpc/process-changes data checked false)]
+    (when @valid
+      (reduce ctst/update-object-indices updated (into #{} xf:map-page-id changes)))))
+
+(defn- prepare-undo-replay
+  [state steps bases {:keys [origin undo-group undo-index translation]}]
+  (let [page-id       (:current-page-id state)
+        current-file  (:current-file-id state)
+        shape-changes (when (features/active-feature? state "render-wasm/v1") (js/Map.))
+        result        (reduce (fn [{:keys [data] :as result} {:keys [file-id file-vern redo-changes] :as step}]
+                                (let [{:keys [context revn]} (get bases file-id)
+                                      before  (get data file-id (:data (get bases file-id)))
+                                      redo-changes (mch/merge-reg-objects redo-changes)
+                                      undo-changes (mch/merge-reg-objects (:undo-changes step))
+                                      step    (assoc step :redo-changes redo-changes :undo-changes undo-changes)
+                                      targets (when (:base-id context) (replay/capture before step))
+                                      updated (binding [cts/*shape-changes* (when (= file-id current-file)
+                                                                              shape-changes)]
+                                                (apply-checked-replay before redo-changes))]
+                                  (if updated
+                                    (let [event (commit (assoc step
+                                                               ::applied true
+                                                               ::context context
+                                                               ::prepared-evidence
+                                                               (when targets
+                                                                 {:replay-base (:base-id context)
+                                                                  :replay-targets targets})
+                                                               :file-revn revn :base-revn revn :file-vern file-vern
+                                                               :features (:features state)
+                                                               :origin origin :tags #{} :undo-group undo-group
+                                                               :undo-index undo-index
+                                                               :save-undo? false :translation? translation))]
+                                      (-> result
+                                          (assoc-in [:data file-id] updated)
+                                          (update :commits conj event)))
+                                    (reduced nil))))
+                              {:data {} :commits []}
+                              steps)
+        structural    (into []
+                            (comp
+                             (filter #(= current-file (:file-id %)))
+                             (mapcat :redo-changes)
+                             (filter #(and (= page-id (:page-id %))
+                                           (contains? wasm-structural-change-types (:type %)))))
+                            steps)]
+    (when result
+      (assoc result :shape-changes shape-changes :structural structural))))
+
+(defn replay-undo
+  "Prepares all destinations without effects. Installs all candidate data and
+   moves the history cursor in one store update, then publishes local commits
+   that persistence and derived consumers can observe without applying again."
+  [state steps ready? finish {:keys [after] :as options}]
+  (let [bases    (into {} (map (fn [step] [(:file-id step) (get-undo-base state step)])) steps)
+        result   (when (and (seq steps) (every? some? (vals bases)))
+                   (try
+                     (prepare-undo-replay state steps bases options)
+                     (catch :default cause
+                       (log/warn :hint "unable to prepare undo replay" :cause cause)
+                       nil)))
+        accepted (volatile! false)
+        page-id  (:current-page-id state)
+        file-id  (:current-file-id state)]
+    (ptk/reify ::replay-undo
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (and result (ready? state)
+                 (every? (fn [step]
+                           (let [base (get bases (:file-id step))
+                                 live (get-undo-base state step)]
+                             (and (identical? (:data live) (:data base))
+                                  (= live base))))
+                         steps))
+          (let [updated (-> (reduce-kv (fn [state file-id data]
+                                         (assoc-in state [:files file-id :data] data))
+                                       state (:data result))
+                            (finish))]
+            (vreset! accepted true)
+            updated)
+          state))
+
+      ptk/EffectEvent
+      (effect [_ state _]
+        (let [^js shape-changes (:shape-changes result)]
+          (when (and @accepted shape-changes (pos? (.-size shape-changes))
+                     (= page-id (:current-page-id state))
+                     (= file-id (:current-file-id state)))
+            (wasm.shape/process-shape-changes!
+             (dsh/lookup-page-objects state)
+             (es6-iterator-seq (.entries shape-changes))))))
+
+      ptk/WatchEvent
+      (watch [_ state _]
+        (when @accepted
+          (let [structural (:structural result)]
+            (rx/concat
+             (rx/from (:commits result))
+             (if (and (:shape-changes result) (seq structural)
+                      (= page-id (:current-page-id state)))
+               (rx/of (sync-wasm-structural-changes
+                       {:file-id file-id :page-id page-id :redo-changes structural}))
+               (rx/empty))
+             (if after (rx/of after) (rx/empty)))))))))
+
 (defn- get-stacked-undo-group
   "The undo group of the history entry that a `stack-undo?` commit is
    added to: the entry at the current undo index, unless an open undo
@@ -329,7 +760,8 @@
    transaction instead). Mirrors `app.main.data.workspace.undo/append-undo`."
   [state]
   (let [{:keys [items index transaction]} (:workspace-undo state)]
-    (when (and (empty? (:undo-changes transaction))
+    (when (and (not (:invalidated transaction))
+               (empty? (:undo-changes transaction))
                (empty? (:redo-changes transaction))
                (some? index)
                (>= index 0))
@@ -378,14 +810,29 @@
                  it, a `stack-undo?` commit that records undo takes the group of
                  the pending undo action it derives from (see
                  `action-undo-group`) or of the history entry it is added to, a
-                 commit made while an undo transaction is open joins the
-                 transaction's group, and any other gets a new one.
+                  commit made while an undo transaction is open joins the
+                  transaction's group, and any other gets a new one.
+   - revision-tags: set of editor tags for the saved revision, not local control tags.
+   - revision-undo-group: override the revision's undo group without changing local undo.
+                          An explicit nil means the causal group is not known.
+   - ::resolve-revision-undo-group: internal alternative to the override. Called
+     with the file ID and vern that the commit will carry.
+   - ::on-committed: internal callback after a successful application has
+     published its commit event.
+   - ::compensation-replay: skip inherited shape validation when applying a
+     saved commit's inverse locally. Does not affect admission or the payload.
+    - ::derived-from: the captured context of work already accepted on this
+      base. Required to commit derived data during the pre-restore drain.
+     - ::undo-dependencies: library IDs read by the producer but not necessarily
+       named in its changes. A replacement can invalidate the entire action.
+     - ::undo-origin: local group of an existing action whose work produced
+       these changes. Applies only to history, not commit admission or saving.
    - ignore-save-lock: commit even while the save-failure lock holds. Only for
                  commits that are not user edits: the undo of rolled-back
                  commits and data derived from commits already made.
    "
   [{:keys [redo-changes undo-changes save-undo? undo-group tags stack-undo? file-id
-           translation? skip-component-sync? ignore-save-lock]
+           translation? skip-component-sync?]
     :or {save-undo? true
          stack-undo? false
          tags #{}}
@@ -398,20 +845,20 @@
       (let [file-id     (or file-id (:current-file-id state))
             uchg        (vec undo-changes)
             rchg        (vec redo-changes)
-            features    (get state :features)
-            permissions (get state :permissions)]
+            features    (get state :features)]
 
         ;; Historical previews must not create edits to the live file. Check
         ;; this when creating commits so previously queued edits can still save.
         ;; While saves fail, a user edit would queue behind the failed save.
         ;; Refusals answer with an empty stream (never nil) so callers can
         ;; uniformly subscribe and observe termination.
-        (if (and (:can-edit permissions)
-                 (not (dm/get-in state [:workspace-global :preview-id]))
-                 (or ignore-save-lock (not (plk/locked? state))))
+        (if (local-edit-allowed? state file-id params)
           (do
             (log/trace :hint "commit-changes" :redo-changes redo-changes)
-            (let [selected   (dm/get-in state [:workspace-local :selected])
+            (let [file-revn  (resolve-file-revn state file-id)
+                  file-vern  (resolve-file-vern state file-id)
+                  get-group  (::resolve-revision-undo-group params)
+                  selected   (dm/get-in state [:workspace-local :selected])
                   tx         (dm/get-in state [:workspace-undo :transaction])
                   ;; A stacked commit that records undo belongs to the action
                   ;; of the entry it is added to, and so do the commits it
@@ -427,18 +874,22 @@
                                  (:undo-group tx)
                                  (:commit-group tx)
                                  (uuid/next))]
-              (rx/of (commit (-> params
-                                 (assoc :undo-group undo-group)
-                                 (assoc :features features)
-                                 (assoc :tags tags)
-                                 (assoc :stack-undo? stack-undo?)
-                                 (assoc :save-undo? save-undo?)
-                                 (assoc :file-id file-id)
-                                 (assoc :file-revn (resolve-file-revn state file-id))
-                                 (assoc :file-vern (resolve-file-vern state file-id))
-                                 (assoc :undo-changes uchg)
-                                 (assoc :redo-changes rchg)
-                                 (assoc :selected-before selected)
-                                 (assoc :translation? translation?)
-                                 (assoc :skip-component-sync? skip-component-sync?))))))
+              (rx/of (-> (dissoc params ::resolve-revision-undo-group ::derived-from)
+                         (assoc ::context (get-commit-context state file-id))
+                         (cond-> get-group
+                           (assoc :revision-undo-group (get-group file-id file-vern)))
+                         (assoc :undo-group undo-group)
+                         (assoc :features features)
+                         (assoc :tags tags)
+                         (assoc :stack-undo? stack-undo?)
+                         (assoc :save-undo? save-undo?)
+                         (assoc :file-id file-id)
+                         (assoc :file-revn file-revn :base-revn file-revn)
+                         (assoc :file-vern file-vern)
+                         (assoc :undo-changes uchg)
+                         (assoc :redo-changes rchg)
+                         (assoc :selected-before selected)
+                         (assoc :translation? translation?)
+                         (assoc :skip-component-sync? skip-component-sync?)
+                         (commit)))))
           (rx/empty))))))
