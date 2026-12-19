@@ -198,7 +198,7 @@
      [:revn {:min 0} ::sm/int]
      [:position [:enum :before-edit]]
      [:changes [:vector cpc/schema:change]]]]
-   [:rejected {:optional true} schema:rejected-commits]])
+   [:rejected {:optional true} (sm/dissoc-key schema:rejected-commits :failed-commit-id)]])
 
 (def ^:private schema:get-file-changes
   [:map {:title "get-file-changes" :closed true}
@@ -831,7 +831,7 @@
                    (assoc :repair response-repair)
 
                    (some? rejected)
-                   (assoc :rejected rejected))
+                   (assoc :rejected (if v2? (dissoc rejected :failed-commit-id) rejected)))
         {::audit/replace-props
          (cond-> {:id          (:id file)
                   :name        (:name file)

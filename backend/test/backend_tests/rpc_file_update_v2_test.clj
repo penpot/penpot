@@ -570,7 +570,7 @@
     (t/testing "the response names the rejected commits and the failure"
       (let [rejected (-> out :result :rejected)]
         (t/is (= [(:commit-id commit-2) (:commit-id commit-3)] (:commit-ids rejected)))
-        (t/is (= (:commit-id commit-2) (:failed-commit-id rejected)))
+        (t/is (not (contains? rejected :failed-commit-id)))
         (t/is (= :validation (-> rejected :error :type)))
         (t/is (= :referential-integrity (-> rejected :error :code)))))
 

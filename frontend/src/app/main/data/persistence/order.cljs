@@ -185,12 +185,10 @@
 
 (defn- rejected-suffix?
   "Check that a rejection names a nonempty suffix of the submitted commit
-  vector, starting at the reported failed commit."
-  [commits {:keys [commit-ids failed-commit-id error]}]
+  vector. Its first ID identifies the failed commit."
+  [commits {:keys [commit-ids error]}]
   (and (vector? commit-ids)
        (<= 1 (count commit-ids) (count commits))
-       (uuid? failed-commit-id)
-       (= failed-commit-id (first commit-ids))
        (= commit-ids (mapv :commit-id (subvec commits (- (count commits) (count commit-ids)))))
        (keyword? (:type error))))
 

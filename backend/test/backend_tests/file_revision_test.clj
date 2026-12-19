@@ -181,7 +181,6 @@
         redo           (into (:changes commit-1) (:changes commit-2))]
     (t/is (th/success? out))
     (t/is (= [(:commit-id commit-3) (:commit-id commit-4)] (:commit-ids rejected)))
-    (t/is (= (:commit-id commit-3) (:failed-commit-id rejected)))
     (t/is (= :referential-integrity (get-in rejected [:error :code])))
     (t/is (= {:commits (mapv stored-commit [commit-1 commit-2])} (get-payload revision)))
     (assert-projection revision redo)
@@ -219,7 +218,6 @@
         rejected       (-> out :result :rejected)]
     (t/is (th/success? out))
     (t/is (= [(:commit-id commit-1) (:commit-id commit-2)] (:commit-ids rejected)))
-    (t/is (= (:commit-id commit-1) (:failed-commit-id rejected)))
     (t/is (= :referential-integrity (get-in rejected [:error :code])))
     (t/is (empty? @messages))
     (assert-no-revision file-id)))

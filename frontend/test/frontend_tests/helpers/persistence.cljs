@@ -244,7 +244,6 @@
    :written []
    :recovery {:mode :none}
    :rejected {:commit-ids (vec commit-ids)
-              :failed-commit-id (first commit-ids)
               :error {:type :validation :code :referential-integrity}}})
 
 (defn partial-rejection

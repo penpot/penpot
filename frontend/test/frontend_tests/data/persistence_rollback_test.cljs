@@ -132,7 +132,7 @@
             (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "Local"))
                        edit ::dps/force-persist)
             (await (async/wait-for #(seq @requests) "the edit is sent" {:signal requests$}))
-            (rx/push! response (assoc-in (thp/rejection (:id @edit)) [:rejected :failed-commit-id] (uuid/next)))
+            (rx/push! response (thp/rejection (uuid/next)))
             (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
                                          "an invalid answer follows the unknown-outcome path"))
             (t/is (= [(:id @edit)] (vec (get-in @store [:persistence :queue]))))
