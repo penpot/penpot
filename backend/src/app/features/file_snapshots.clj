@@ -249,7 +249,7 @@
    [:session-id {:optional true} ::sm/uuid]
    [:modified-at {:optional true} ::ct/inst]
    [:deleted-at {:optional true} ::ct/inst]
-   [:keep? {:optional true} ::sm/boolean]])
+   [:keep {:optional true} ::sm/boolean]])
 
 (def ^:private check-create-params
   (sm/check-fn schema:create-params))
@@ -428,12 +428,12 @@
 (defn create
   "Save a snapshot of a decoded file on the default branch, or reuse its existing snapshot.
   Callers read the state under the file row lock in the same transaction."
-  [cfg file & {:keys [created-by skip-existing check-quota keep?]
+  [cfg file & {:keys [created-by skip-existing check-quota keep]
                :or {created-by "system" check-quota (constantly nil)}
                :as params}]
   (let [params (check-create-params
                 (cond-> (d/without-nils (assoc params :created-by created-by :check-quota check-quota))
-                  (and (= "system" created-by) (nil? (:deleted-at params)) (not keep?))
+                  (and (= "system" created-by) (nil? (:deleted-at params)) (not keep))
                   (assoc :deleted-at (ct/in-future (cf/get-deletion-delay)))))
         file   (check-decoded-file file)]
     (db/tx-run! cfg
