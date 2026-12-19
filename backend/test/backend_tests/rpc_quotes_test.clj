@@ -477,6 +477,11 @@
 
 ;; --- SNAPSHOTS (VERSIONS) QUOTES
 
+(defn- advance-file-revision
+  [file]
+  (th/db-update! :file {:revn (inc (:revn (th/db-get :file {:id (:id file)})))}
+                 {:id (:id file)}))
+
 (defn- check-snapshot-ok
   "Save a version of the file and check that it was created."
   [profile file label]
@@ -518,7 +523,9 @@
                                       :is-shared false})]
 
       (check-snapshot-ok profile file "version1")
+      (advance-file-revision file)
       (check-snapshot-ok profile file "version2")
+      (advance-file-revision file)
       (check-snapshot-ko profile file "version3" "snapshots-per-file"))))
 
 (t/deftest snapshots-per-team-quote
@@ -540,7 +547,9 @@
       ;; the quota adds up the versions of every file of the team
       (check-snapshot-ok profile file-1 "version1")
       (check-snapshot-ok profile file-2 "version2")
+      (advance-file-revision file-1)
       (check-snapshot-ok profile file-1 "version3")
+      (advance-file-revision file-2)
       (check-snapshot-ko profile file-2 "version4" "snapshots-per-team"))))
 
 (t/deftest snapshots-quote-freed-on-delete
@@ -557,7 +566,9 @@
                                        :is-shared false})
           snapshot (:result (check-snapshot-ok profile file "version1"))]
 
+      (advance-file-revision file)
       (check-snapshot-ok profile file "version2")
+      (advance-file-revision file)
       (check-snapshot-ko profile file "version3" "snapshots-per-file")
 
       ;; deleting a version takes it out of the count right away

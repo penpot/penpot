@@ -73,6 +73,10 @@ into the application. All of them follow the pattern:
 Where <code class="language-text">N</code> is a number from 0 to 5 on the default fixture parameters.
 
 
+## File codec compatibility ##
+
+The compatibility reader accepts `ObjectsMap` entries written with the Fressian tag `penpot/objects-map/v3` and converts the UTF-8 Transit bytes to strings. This backend still writes the previous Fressian tag, `penpot/objects-map/v2`, and does not change the Transit format sent to clients. This only covers the `ObjectsMap` encoding: it does not make newer file migrations, features, or RPCs compatible with an older release.
+
 ## Migrations ##
 
 The database migrations are located in two directories:

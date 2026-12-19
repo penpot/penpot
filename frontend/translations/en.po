@@ -6798,6 +6798,14 @@ msgstr ""
 msgid "workspace.file-restored.title"
 msgstr "This file was restored"
 
+#: src/app/main/ui/reload_required.cljs:35
+msgid "workspace.reload-required.title"
+msgstr "Reload the page to continue"
+
+#: src/app/main/ui/reload_required.cljs:39
+msgid "workspace.reload-required.message"
+msgstr "The server requires a page reload before you can continue editing. Changes that have not been saved may be lost."
+
 #: src/app/main/ui/workspace/file_restored_modal.cljs:55
 msgid "workspace.file-restored.unsaved-changes"
 msgstr ""
@@ -9983,7 +9991,11 @@ msgstr "Restore version"
 msgid "workspace.versions.button.save"
 msgstr "Save version"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:99
+msgid "workspace.versions.create-failed-conflict"
+msgstr "A version already exists for this revision and cannot be reused."
+
+#: src/app/main/data/workspace/versions.cljs:95
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "The version was not created because your changes could not be saved."
 
@@ -10027,9 +10039,9 @@ msgstr "Unnamed version"
 msgid "workspace.versions.repair.version"
 msgstr "Before automatic repair, %s"
 
-#: src/app/main/data/workspace/versions.cljs:253
+#: src/app/main/data/workspace/versions.cljs:266
 msgid "workspace.versions.restore-warning"
-msgstr "Do you want to restore this version?"
+msgstr "Restoring this version does not save the current state. To keep it, cancel and try saving a version first."
 
 #: src/app/main/ui/workspace/sidebar.cljs:258
 msgid "workspace.versions.tab.actions"

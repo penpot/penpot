@@ -89,9 +89,17 @@
               ;; A version of the file without the unsaved changes would
               ;; lose them, so none is made and the user is told why
               (rx/catch (fn [cause]
-                          (if (= :persistence (:type (ex-data cause)))
-                            (rx/of (ntf/warn (tr "workspace.versions.create-failed-unsaved")))
-                            (rx/throw cause))))))))))
+                          (let [{:keys [type code]} (ex-data cause)]
+                            (cond
+                              (= :persistence type)
+                              (rx/of (ntf/warn (tr "workspace.versions.create-failed-unsaved")))
+
+                              (and (= :validation type)
+                                   (= :snapshot-version-conflict code))
+                              (rx/of (ntf/warn (tr "workspace.versions.create-failed-conflict")))
+
+                              :else
+                              (rx/throw cause)))))))))))
 
 (defn rename-version
   [id label]

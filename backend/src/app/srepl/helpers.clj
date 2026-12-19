@@ -92,26 +92,10 @@
                             {:id id}))))
 
 
-(def ^:private sql:snapshots-with-file
-  "WITH files AS (
-     SELECT f.id AS file_id,
-            (SELECT fc.id
-               FROM file_change AS fc
-              WHERE fc.label = ?
-                AND fc.file_id = f.id
-              ORDER BY fc.created_at DESC
-              LIMIT 1) AS id
-       FROM file AS f
-   ) SELECT * FROM files
-      WHERE file_id = ANY(?)
-        AND id IS NOT NULL")
-
 (defn search-file-snapshots
-  "Get a seq parirs of file-id and snapshot-id for a set of files
-   and specified label"
+  "Return file IDs and snapshot IDs matching the requested label."
   [conn file-ids label]
-  (db/exec! conn [sql:snapshots-with-file label
-                  (db/create-array conn "uuid" file-ids)]))
+  (fsnap/get-snapshots-by-label conn file-ids label))
 
 (defn take-team-snapshot!
   [system team-id label]
@@ -138,7 +122,7 @@
       (throw (RuntimeException. "no uniform snapshot available")))
 
     (reduce (fn [result {:keys [file-id id]}]
-              (fsnap/restore! system file-id id)
+              (fsnap/restore! system file-id id :operator true)
               (inc result))
             0
             snap)))

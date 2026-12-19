@@ -915,6 +915,8 @@ PENPOT_AUTO_FILE_SNAPSHOT_TIMEOUT: "1h"       # How often is an automatic save f
 
 Setting custom values for auto-file-snapshot does not change the behaviour for manual versions.
 
+If a revision already has a snapshot, automatic saving skips it. **Save version** reuses an equivalent user version without changing its name or owner. If Penpot cannot reuse or promote the snapshot, it reports a conflict instead of replacing it. Restoring a version does not save the current state first; save it manually before restoring if you want to keep it.
+
 ### ImageMagick Resource Limits
 
 Penpot uses ImageMagick for image processing (thumbnail generation, MIME detection, dimension extraction).

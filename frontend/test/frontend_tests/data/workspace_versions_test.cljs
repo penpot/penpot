@@ -69,6 +69,56 @@
   (t/is (not (versions/repair-snapshot? {:label "My version" :created-by "user"})))
   (t/is (not (versions/repair-snapshot? {:created-by "user"}))))
 
+(defn- collect-version-events
+  [event state]
+  (js/Promise.
+   (fn [resolve reject]
+     (->> (ptk/watch event state (rx/empty))
+          (rx/reduce conj [])
+          (rx/subs! resolve reject)))))
+
+(t/deftest ^:async snapshot-conflict-keeps-history-open
+  (let [file-id (uuid/next)
+        state   {:current-file-id file-id}
+        cause   (ex-info "Snapshot slot is occupied"
+                         {:type :validation :code :snapshot-version-conflict})
+        rpc     (mock/stub
+                 (fn [command _]
+                   (t/is (= :create-file-snapshot command))
+                   (->> (rx/throw cause)
+                        (rx/observe-on :async))))]
+    (await
+     (mock/with-mocks*
+       {refs/persistence (atom {:status :saved})
+        rp/cmd! rpc}
+       (let [events (await (collect-version-events (versions/create-version) state))
+             notice (-> (last events) (ptk/update {}) :notification)]
+         (t/is (not-any? #{::versions/update-versions-state ::versions/fetch-versions}
+                         (map ptk/type events)))
+         (t/is (= "workspace.versions.create-failed-conflict" (:content notice)))
+         (t/is (= :warning (:level notice))))
+       (let [resolved (atom [])
+             rejected (atom [])
+             event    (versions/create-version-from-plugins
+                       file-id "Version"
+                       #(swap! resolved conj %) #(swap! rejected conj %))]
+         (await (collect-version-events event state))
+         (t/is (= [cause] @rejected))
+         (t/is (empty? @resolved)))))))
+
+(t/deftest ^:async other-snapshot-errors-still-propagate
+  (let [state {:current-file-id (uuid/next)}
+        cause (ex-info "Server error" {:type :server-error})]
+    (await
+     (mock/with-mocks*
+       {refs/persistence (atom {:status :saved})
+        rp/cmd! (mock/stub (fn [_ _] (rx/observe-on :async (rx/throw cause))))}
+       (try
+         (await (collect-version-events (versions/create-version) state))
+         (t/is false "Unexpected snapshot errors must not be swallowed")
+         (catch :default error
+           (t/is (identical? cause error))))))))
+
 ;; Scenario: on one day the backend kept two autosaves and the copy from
 ;; before a repair. Proves: the history shows the repair copy as its own
 ;; entry, above the day's autosaves, so it can be found by its label.

@@ -564,7 +564,8 @@
          ;; The terminal toast replaces the reconnect notice, hidden by tag.
          (rx/of (ptk/data-event ::error cause)
                 (ntf/hide :tag reconnecting-tag))
-         (if (notify-failure? pstate)
+         (if (and (not= :reload-required (get-in pstate [:error :code]))
+                  (notify-failure? pstate))
            (rx/of (queue-failed-event pstate))
            (rx/empty))
          ;; A transport failure that outlasts the backoff can still pass, so
@@ -579,7 +580,8 @@
       ;; Notifies without the global handlers, which may reload the file or
       ;; navigate away and lose the retained changes.
       (let [pstate (:persistence state)]
-        (when (notify-failure? pstate)
+        (when (and (not= :reload-required (get-in pstate [:error :code]))
+                   (notify-failure? pstate))
           (errors/flash-persistence cause
                                     :retrying (slow-retry-pending? pstate)
                                     :busy (busy-server-error? (ex-data cause))))))))
@@ -982,8 +984,16 @@
          ;; A response that carries no revision, including one that never
          ;; arrived, is treated as a failed save rather than a saved file.
          (rx/if-empty nil)
-         (rx/mapcat (fn [{:keys [revn rejected lagged]}]
-                      (if (and (int? revn) (<= 0 revn))
+         (rx/mapcat (fn [{:keys [revn rejected lagged reload]}]
+                      (cond
+                        (true? reload)
+                        (rx/of (persistence-failed id
+                                                   (ex-info "The server requires a page reload"
+                                                            {:type :persistence
+                                                             :code :reload-required
+                                                             :file-id file-id})))
+
+                        (and (int? revn) (<= 0 revn))
                         (rx/concat
                          (rx/of (update-file-revn file-id revn))
                          ;; Reverts the rejected commits before the queue moves on
@@ -991,6 +1001,8 @@
                            (rx/of (rollback-rejected commit rejected))
                            (rx/empty))
                          (rx/of (settle-saved-commit commit lagged)))
+
+                        :else
                         (rx/throw (ex-info "The save response has no valid revision"
                                            {:type :persistence
                                             :code :invalid-save-response
@@ -1091,12 +1103,14 @@
      (update [_ state]
        (update state :persistence
                (fn [pstate]
-                 (-> pstate
-                     (dissoc :error :attempts :retry-token :retry-for)
-                     (assoc :run-id (uuid/next)
-                            :status :saving
-                            :recovering recovering)
-                     (update :last-progress-at d/nilv (inst-ms (ct/now)))))))
+                 (if (= :reload-required (get-in pstate [:error :code]))
+                   pstate
+                   (-> pstate
+                       (dissoc :error :attempts :retry-token :retry-for)
+                       (assoc :run-id (uuid/next)
+                              :status :saving
+                              :recovering recovering)
+                       (update :last-progress-at d/nilv (inst-ms (ct/now))))))))
      ptk/WatchEvent
      (watch [_ _ _]
        (rx/of (run-persistence-task))))))
@@ -1293,6 +1307,9 @@
            (rx/of (restore-retries))
            (rx/empty))
          (cond
+           (= :reload-required (get-in state [:persistence :error :code]))
+           (rx/empty)
+
            ;; A live retry episode owns its recovery through the backoff
            ;; scheduler; resuming here would bypass the attempt budget.
            ;; A suspended one has no scheduler left.

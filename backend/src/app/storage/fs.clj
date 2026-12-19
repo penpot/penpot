@@ -25,6 +25,7 @@
    java.nio.file.Files
    java.nio.file.LinkOption
    java.nio.file.NoSuchFileException
+   java.nio.file.OpenOption
    java.nio.file.Path
    java.nio.file.StandardCopyOption))
 
@@ -124,16 +125,21 @@
         false))))
 
 (defmethod impl/get-object-data :fs
-  [backend {:keys [id] :as object}]
+  [backend {:keys [id]}]
   (assert (valid-backend? backend) "expected a valid backend instance")
   (let [^Path base (fs/path (::directory backend))
         ^Path path (fs/path (impl/id->path id))
         ^Path full (fs/normalize (fs/join base path))]
-    (when-not (fs/exists? full)
-      (ex/raise :type :internal
-                :code :filesystem-object-does-not-exists
-                :path (str full)))
-    (io/input-stream full)))
+    (try
+      (Files/newInputStream full (make-array OpenOption 0))
+      (catch NoSuchFileException cause
+        ;; Confirm the storage root is reachable before reporting a missing blob.
+        (let [^"[Ljava.nio.file.LinkOption;" options (make-array LinkOption 0)]
+          (Files/readAttributes base BasicFileAttributes options))
+        (ex/raise :type :internal
+                  :code :filesystem-object-does-not-exists
+                  :path (str full)
+                  :cause cause)))))
 
 (defmethod impl/get-object-bytes :fs
   [backend object]
