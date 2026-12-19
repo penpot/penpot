@@ -91,7 +91,7 @@
    ;; Keep the wire type: the RPC collection transformer would otherwise
    ;; coerce a Transit set or list to a vector.
    {:decode/json (fn [tags] (when (vector? tags) tags))}
-   [:vector {:max (count rc/editor-tags)} (into [:enum] rc/editor-tags)]
+   [:vector {:max (count rc/editor-tags)} [::sm/one-of rc/editor-tags]]
    ;; The explainer can run this predicate even if the vector schema fails.
    [:fn (fn [tags]
           (and (vector? tags)
@@ -169,9 +169,9 @@
 (def ^:private schema:save-recovery
   [:or
    [:map {:closed true}
-    [:mode [:enum :none :reload]]]
+    [:mode [::sm/one-of #{:none :reload}]]]
    [:map {:closed true}
-    [:mode [:enum :wait :catch-up :reload]]
+    [:mode [::sm/one-of #{:wait :catch-up :reload}]]
     [:since [::sm/int {:min 0}]]
     [:until [::sm/int {:min 0}]]
     [:required [:vector {:min 1 :max catch-up-row-limit} schema:confirmed-row]]]])
@@ -186,7 +186,7 @@
      [:map {:closed true}
       [:id ::sm/uuid]
       [:revn {:min 0} ::sm/int]
-      [:kind [:enum :edit]]]]]
+      [:kind [::sm/one-of #{:edit}]]]]]
    [:recovery schema:save-recovery]
    ;; Present only when the request wrote a revision
    [:saved-revn {:optional true :min 0} ::sm/int]
@@ -196,7 +196,7 @@
     [:map {:closed true}
      [:id ::sm/uuid]
      [:revn {:min 0} ::sm/int]
-     [:position [:enum :before-edit]]
+     [:position [::sm/one-of #{:before-edit}]]
      [:changes [:vector cpc/schema:change]]]]
    [:rejected {:optional true} (sm/dissoc-key schema:rejected-commits :failed-commit-id)]])
 
