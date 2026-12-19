@@ -88,12 +88,12 @@
 (defn- snapshots-by-revn
   [file-id revn]
   (th/db-exec! ["select id, label, revn from file_change
-                  where file_id = ? and label is not null and revn = ?"
+                  where file_id = ? and kind = 1 and revn = ?"
                 file-id revn]))
 
 (defn- delete-snapshot-rows
   [file-id]
-  (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" file-id])
+  (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND kind = 1" file-id])
   (th/db-delete! :file-data {:file-id file-id :type "snapshot"}))
 
 (t/deftest legacy-pointers-load-and-save-220

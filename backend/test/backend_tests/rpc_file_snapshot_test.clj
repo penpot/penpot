@@ -126,9 +126,30 @@
     (t/is (= [(get-in created [:result :id])] (mapv :id (:result listed))))
     (t/is (not (contains? (first (:result listed)) :branch-id)))))
 
+(t/deftest history-uses-kind-to-create-list-and-reuse-snapshots
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        file-id     (:id file)
+        params      {::rpc/profile-id (:id profile) :file-id file-id}
+        save        (assoc params ::th/type :create-file-snapshot :label "Version")
+        _           (th/insert-history {:file-id file-id :kind 2 :revn (:revn file)
+                                        :label "Not a snapshot"})
+        created     (th/command! save)
+        snapshot-id (get-in created [:result :id])]
+    (t/is (th/success? created))
+    (t/is (= :created (get-in created [:result :snapshot-result])))
+    (th/db-update! :file-change {:label nil} {:file-id file-id :id snapshot-id})
+    (let [listed (th/command! (assoc params ::th/type :get-file-snapshots))
+          reused (th/command! save)]
+      (t/is (= [snapshot-id] (mapv :id (:result listed))))
+      (t/is (= {:id snapshot-id :snapshot-result :existing}
+               (select-keys (:result reused) [:id :snapshot-result]))))))
+
 (defn- check-non-default-snapshot-counts-toward-quota
   [config-key target]
-  (let [{:keys [profile-id file-id]} (create-non-default-snapshot)
+  (let [{:keys [profile-id file-id snapshot]} (create-non-default-snapshot)
+        _ (th/db-update! :file-change {:label nil} {:file-id file-id :id (:id snapshot)})
         out (binding [cf/config (assoc cf/config config-key 1)]
               (th/command! {::th/type :create-file-snapshot
                             ::rpc/profile-id profile-id
@@ -137,10 +158,10 @@
     (t/is (= :max-quote-reached (th/ex-code (:error out))))
     (t/is (= target (:target (ex-data (:error out)))))))
 
-(t/deftest non-default-snapshots-count-toward-the-file-quota
+(t/deftest unlabelled-non-default-snapshots-count-toward-the-file-quota
   (check-non-default-snapshot-counts-toward-quota :quotes-snapshots-per-file "snapshots-per-file"))
 
-(t/deftest non-default-snapshots-count-toward-the-team-quota
+(t/deftest unlabelled-non-default-snapshots-count-toward-the-team-quota
   (check-non-default-snapshot-counts-toward-quota :quotes-snapshots-per-team "snapshots-per-team"))
 
 (defn- check-non-default-snapshot-not-found
@@ -742,10 +763,9 @@
                                     :parent-id uuid/zero
                                     :type :rect})}])
 
-    ;; Single labeled snapshot here, but order explicitly so a
+    ;; Single snapshot here, but order explicitly so a
     ;; future edit adding more snapshots cannot pick the wrong one.
-    (let [snap-id (->> (th/db-query :file-change {:file-id file-id} {:order-by [:created-at]})
-                       (filter #(some? (:label %)))
+    (let [snap-id (->> (th/db-query :file-change {:file-id file-id :kind 1} {:order-by [:created-at]})
                        (first)
                        (:id))
           _       (t/is (uuid? snap-id))
@@ -1371,10 +1391,7 @@
                   :revn 1
                   :changes [{:type :add-page :name "b" :id (uuid/random)}])
 
-    (let [snapshot (->> (th/db-query :file-change {:file-id file-id})
-                        (filter #(and (some? (:label %))
-                                      (= 1 (:revn %))))
-                        (first))
+    (let [snapshot    (th/db-get :file-change {:file-id file-id :kind 1 :revn 1})
           snapshot-id (:id snapshot)
           stored      (fdata/realize th/*system*
                                      (assoc (fsnap/get-snapshot th/*system* file-id snapshot-id)
@@ -1415,10 +1432,7 @@
                        "0031-migrate-stroke-width-token-attr")))
 
     ;; Nothing was persisted by the preview.
-    (let [snapshot-id (:id (->> (th/db-query :file-change {:file-id file-id})
-                                (filter #(and (some? (:label %))
-                                              (= 1 (:revn %))))
-                                (first)))
+    (let [snapshot-id (:id (th/db-get :file-change {:file-id file-id :kind 1 :revn 1}))
           stored      (fdata/realize th/*system*
                                      (assoc (fsnap/get-snapshot th/*system* file-id snapshot-id)
                                             :id file-id))]
@@ -1730,8 +1744,7 @@
        :id page-id}])
 
     (t/testing "the revision carries the changes and not the features"
-      (let [rows     (th/db-query :file-change {:file-id (:id file)})
-            revision (first (filter #(nil? (:label %)) rows))]
+      (let [revision (th/db-get :file-change {:file-id (:id file) :kind 2})]
 
         (t/is (some? revision))
         (t/is (nil? (:deleted-at revision)))
@@ -1777,8 +1790,7 @@
        :id page-id}])
 
     (t/testing "the revision is a revision"
-      (let [rows     (th/db-query :file-change {:file-id (:id file)})
-            revision (first (filter #(nil? (:label %)) rows))]
+      (let [revision (th/db-get :file-change {:file-id (:id file) :kind 2})]
 
         (t/is (some? revision))
         (t/is (= 2 (:kind revision)))))

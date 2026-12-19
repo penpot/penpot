@@ -180,6 +180,7 @@
           trash-at       (ct/in-future {:days 30})
           snapshot-at    (ct/in-future {:days 7})
           snapshot-id    (insert-change file-id {:label "Automatic" :deleted-at snapshot-at})]
+      (th/db-update! :file-change {:label nil} {:file-id file-id :id snapshot-id})
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
       (th/db-update! :file-data {:deleted-at trash-at} {:file-id file-id :id snapshot-id})
       (restore-file file-id)
@@ -194,6 +195,7 @@
           other-at    (ct/in-future {:days 7})
           retained-id (insert-change file-id {:deleted-at trash-at})
           distinct-id (insert-change file-id {:deleted-at other-at :revn 2})]
+      (th/db-update! :file-change {:label "Not a version"} {:file-id file-id :id distinct-id})
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
       (restore-file file-id)
       (t/is (nil? (:deleted-at (find-change retained-id))))
@@ -446,19 +448,13 @@
         (t/is (nil? (:deleted-at (find-file-data file-id manual-id))))
         (t/is (nil? (:deleted-at (find-file-data file-id main-id))))))))
 
-(t/deftest updating-a-snapshot-cannot-reach-a-revision
-  ;; The snapshot paths clear the deletion mark of the row they touch, which is
-  ;; only legitimate for durable history. They reach a row through
-  ;; `sql:snapshots`, which filters `label IS NOT NULL`, and a revision never
-  ;; carries one. This test pins that: the row has to keep the date it was born
-  ;; with, and the RPC has to reject the id. If a future change loosens that
-  ;; read filter, this goes red instead of the revision losing its date in
-  ;; silence.
+(t/deftest updating-a-snapshot-cannot-reach-a-labelled-revision
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (insert-revision file-id (ct/in-past {:hours 2}))
+          revision-id    (insert-revision file-id test-now)
           revision-at    (:deleted-at (find-change revision-id))
+          _              (th/db-update! :file-change {:label "Not a version"} {:file-id file-id :id revision-id})
 
           out (th/command! {::th/type :update-file-snapshot
                             ::rpc/profile-id (:id profile)

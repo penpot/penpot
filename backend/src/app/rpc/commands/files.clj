@@ -1488,11 +1488,8 @@
     WHERE f.id = ANY(?::uuid[])
       AND fc.file_id = f.id
       AND fc.deleted_at IS NOT NULL
-      AND (fc.label IS NOT NULL
-           OR (fc.deleted_at = f.deleted_at
-               AND EXISTS (SELECT 1 FROM file_data AS fd
-                            WHERE fd.file_id = fc.file_id AND fd.id = fc.id
-                              AND fd.type = 'revision')))")
+      AND (fc.kind = 1
+           OR (fc.kind = 2 AND fc.deleted_at = f.deleted_at))")
 
 (def ^:private sql:restore-file-data
   "UPDATE file_data AS fd

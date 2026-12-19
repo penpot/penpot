@@ -66,10 +66,8 @@
    :operations [{:type :set :attr :parent-id :val parent-id}]})
 
 (defn- revision-rows
-  "The unlabeled rows are revisions, not snapshots."
   [file-id]
-  (->> (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
-       (filter #(nil? (:label %)))))
+  (th/db-query :file-change {:file-id file-id :kind 2} {::db/remove-deleted false}))
 
 (defn- revision-row
   [file-id revn]

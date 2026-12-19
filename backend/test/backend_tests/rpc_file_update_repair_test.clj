@@ -118,10 +118,8 @@
 
 (defn- change-rows
   [file-id]
-  (->> (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
-       (filter (fn [row]
-                 (and (some? (:changes row))
-                      (nil? (:label row)))))
+  (->> (th/db-query :file-change {:file-id file-id :kind 2} {::db/remove-deleted false})
+       (filter #(some? (:changes %)))
        (sort-by :created-at)
        (vec)))
 

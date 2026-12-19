@@ -86,7 +86,7 @@
      FROM file_change
     WHERE file_id = ?
       AND branch_id = ?
-      AND label IS NOT NULL
+      AND kind = 1
       AND created_by = 'admin'
       AND (deleted_at IS NULL OR deleted_at >= ?::timestamptz)
     ORDER BY created_at DESC")

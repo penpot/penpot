@@ -50,7 +50,7 @@
      LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id
                                    AND fd.id = c.id
                                    AND fd.type = 'snapshot')
-    WHERE c.label IS NOT NULL")
+    WHERE c.kind = 1")
 
 (def ^:private sql:file-snapshots
   (str sql:snapshots " AND c.file_id = ?"))
@@ -309,10 +309,10 @@
     (assoc snapshot :snapshot-result :created)))
 
 (def ^:private sql:revision-snapshots
-  "SELECT id, kind, label
+  "SELECT id
      FROM file_change
     WHERE file_id = ? AND branch_id = ? AND revn = ?
-      AND (kind = 1 OR label IS NOT NULL)
+      AND kind = 1
     ORDER BY id
     LIMIT 2
       FOR UPDATE")
@@ -396,14 +396,10 @@
       (and required (ct/is-after-or-equal? actual required))))
 
 (defn- reuse-snapshot
-  [cfg file candidate {:keys [created-by label deleted-at profile-id check-quota]}]
-  (let [{:keys [id kind]} candidate
-        file-id (:id file)
+  [cfg file {:keys [id]} {:keys [created-by label deleted-at profile-id check-quota]}]
+  (let [file-id (:id file)
         now     (ct/now)]
-    (when-not (and (:label candidate) (or (nil? kind) (= fchanges/snapshot-kind kind)))
-      (snapshot-conflict file))
     ;; Lock metadata before payload. Snapshot deletion takes the same order.
-    ;; A legacy snapshot can have its data in file_change and no payload row.
     (let [payload  (db/exec-one! cfg [sql:lock-snapshot-payload file-id id])
           snapshot (when (deadline-covers? (:deleted-at payload) now)
                      (get-equivalent-snapshot cfg file id now))]

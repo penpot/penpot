@@ -31,6 +31,8 @@ file_data.storage_object_id           ── FK ──► storage_object.id
 
 `file_branch`, `file_change`, and `file_data` use 16 hash partitions on `file_id`. A snapshot is a `file_change` row plus content, not a separate table. The live content row is keyed by `(file_id, file_id)`, not by branch ID. P7.1 writes only to `main`; it does not keep separate live content for other branches.
 
+After `0160`, history readers use `file_change.kind` to distinguish snapshots from revisions. `label` remains display metadata. The migration uses the old label and inline snapshot bytes only to classify rows whose `kind` is still null.
+
 | Invariant | Enforcement | Limit |
 |---|---|---|
 | History belongs to a branch of the same file. | PostgreSQL: FK on `(file_id, branch_id)` to `file_branch(file_id, id)`. | The zero UUID is the default branch ID within each file, not a global branch ID. |

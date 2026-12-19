@@ -150,3 +150,9 @@ ALTER TABLE file_change ADD CONSTRAINT file_change_payload_fkey
 -- entry. Expired rows still occupy their slots until physically removed.
 CREATE UNIQUE INDEX file_change__file_id__branch_id__kind__revn__idx
   ON file_change (file_id, branch_id, kind, revn);
+
+CREATE INDEX file_change__active_user_snapshots__idx
+  ON file_change (file_id)
+  WHERE kind = 1 AND created_by = 'user' AND deleted_at IS NULL;
+
+DROP INDEX file_change__user_snapshots__idx;

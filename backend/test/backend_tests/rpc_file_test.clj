@@ -192,7 +192,7 @@
     ;; Snapshots share fragment rows with the live file; drop them so
     ;; this GC-mechanics test asserts only on unreferenced fragments
     ;; (snapshot retention itself is covered in file-pointer-snapshot-test).
-    (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
+    (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND kind = 1" (:id file)])
     (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
@@ -238,7 +238,7 @@
 
     ;; Same snapshot cleanup as above: isolate GC mechanics from
     ;; snapshot retention.
-    (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
+    (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND kind = 1" (:id file)])
     (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
@@ -370,7 +370,7 @@
 
       ;; Delete all snapshots
       (th/db-exec! ["update file_data set deleted_at = now() where file_id = ? and type = 'snapshot'" (:id file)])
-      (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and label is not null" (:id file)])
+      (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and kind = 1" (:id file)])
 
       (let [res (th/run-legacy-objects-gc {})]
         ;; this will remove the file change and file data entries for two snapshots
@@ -560,7 +560,7 @@
         (t/is (= 0 (:processed res))))
 
       ;; Drop the snapshots so only revision history names the media.
-      (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
+      (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND kind = 1" (:id file)])
       (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
       (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
