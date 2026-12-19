@@ -90,13 +90,7 @@
     ;; on the database (server-error-report) and notified to mattermost
     ;; (only when the webhook url is also configured).
     :error-reporting
-    ;; Disabled by default. When enabled, file-gc skips its media clean-up,
-    ;; which does not read revision rows, and the revision writer keeps
-    ;; revision rows with no expiry (penpot#13187). Enable it only where
-    ;; both are deployed.
-    :file-change-retention
-    ;; Runs the file-gc scheduler by default. Disable it to stop scheduling
-    ;; new file-gc jobs; the jobs already queued still run.
+    ;; Still recognized while the legacy scheduler is paused.
     :file-gc-scheduler
     ;; Activates the schema validation during update file.
     :file-schema-validation

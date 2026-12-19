@@ -10,8 +10,8 @@ test.beforeEach(async ({ page }) => {
   // Opening a wasm workspace backfills :position-data for text shapes, persisting the file.
   await WasmWorkspacePage.mockRPC(
     page,
-    "update-file?id=*",
-    "text-editor/update-file.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 });
 

@@ -35,3 +35,4 @@
 - RPC helpers `command!` and `management-command!` split qualified keys into server params and unqualified keys into the request body. Pass request-level context in `:app.http/request` metadata; non-map request stubs fall back to a dummy request.
 - `metrics-stub` provides no-op collectors. Use `with-climit` or explicitly halt the limiter created by `init-climit`: it starts a republisher thread.
 - Do not assert log lines, hints or props. Logs are not test contracts; assert the returned value, event or metric that must remain stable instead.
+- Use `th/insert-history` for history fixtures that do not exercise a real save or snapshot; it writes the payload and history in one transaction. Use the pre-FK fixture only for tests that specifically run the paused physical collector or cover the earlier schema. It restores `file_change_payload_fkey` before other tests run. See `mem:backend/file-data/model` for the current constraints.

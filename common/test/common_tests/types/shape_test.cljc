@@ -10,6 +10,7 @@
    [app.common.schema :as sm]
    [app.common.schema.generators :as sg]
    [app.common.types.shape :as tsh :refer [schema:shape]]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 ;; Shape schema hardening for https://github.com/penpot/penpot/issues/11947.
@@ -107,3 +108,68 @@
                    (json/encode :key-fn json/write-camel-key)
                    (json/decode :key-fn json/read-kebab-key))]
     (t/is (= attrs (:svg-attrs data)))))
+
+(t/deftest complete-shape-accepts-no-component-link
+  (t/is (tsh/valid-shape? (tsh/setup-shape {:type :rect}))))
+
+(t/deftest complete-shape-accepts-both-component-uuids
+  (let [shape (tsh/setup-shape {:type :rect
+                                :component-id (uuid/custom 1)
+                                :component-file (uuid/custom 2)})]
+    (t/is (tsh/valid-shape? shape))))
+
+(t/deftest complete-shape-rejects-component-id-without-file
+  (let [shape (tsh/setup-shape {:type :rect :component-id (uuid/custom 1)})]
+    (t/is (not (tsh/valid-shape? shape)))))
+
+(t/deftest complete-shape-rejects-component-file-without-id
+  (let [shape (tsh/setup-shape {:type :rect :component-file (uuid/custom 2)})]
+    (t/is (not (tsh/valid-shape? shape)))))
+
+(t/deftest complete-shape-rejects-nil-component-id
+  (let [shape (-> (tsh/setup-shape {:type :rect :component-file (uuid/custom 2)})
+                  (assoc :component-id nil))]
+    (t/is (not (tsh/valid-shape? shape)))))
+
+(t/deftest complete-shape-rejects-nil-component-file
+  (let [shape (-> (tsh/setup-shape {:type :rect :component-id (uuid/custom 1)})
+                  (assoc :component-file nil))]
+    (t/is (not (tsh/valid-shape? shape)))))
+
+(t/deftest complete-shape-rejects-non-uuid-component-id
+  (let [shape (tsh/setup-shape {:type :rect
+                                :component-id (str (uuid/custom 1))
+                                :component-file (uuid/custom 2)})]
+    (t/is (not (tsh/valid-shape? shape)))))
+
+(t/deftest complete-shape-rejects-non-uuid-component-file
+  (let [shape (tsh/setup-shape {:type :rect
+                                :component-id (uuid/custom 1)
+                                :component-file (str (uuid/custom 2))})]
+    (t/is (not (tsh/valid-shape? shape)))))
+
+(t/deftest complete-shape-explains-scalar-input
+  (t/is (seq (:errors (tsh/explain-shape 42)))))
+
+(t/deftest partial-shape-attrs-accept-component-id-without-file
+  (let [attrs {:component-id (uuid/custom 1)}]
+    (t/is (= attrs (tsh/check-shape-generic-attrs attrs)))))
+
+(t/deftest partial-shape-attrs-accept-component-file-without-id
+  (let [attrs {:component-file (uuid/custom 2)}]
+    (t/is (= attrs (tsh/check-shape-generic-attrs attrs)))))
+
+(t/deftest generated-shapes-include-linked-and-unlinked-shapes
+  (let [shapes (sg/sample (sg/generator schema:shape) {:size 40 :seed 42})
+        links  (mapv #(select-keys % [:component-id :component-file]) shapes)]
+    (t/is (every? tsh/valid-shape? shapes))
+    (t/is (every? #{0 2} (map count links)) "every generated component link is complete")
+    (t/is (some #(and (uuid? (:component-id %)) (uuid? (:component-file %))) links))
+    (t/is (some empty? links))))
+
+(t/deftest generated-component-links-are-seeded
+  (let [gen      (sg/generator schema:shape)
+        opts     {:size 20 :seed 42}
+        get-link #(select-keys % [:component-id :component-file])]
+    (t/is (= (mapv get-link (sg/sample gen opts))
+             (mapv get-link (sg/sample gen opts))))))

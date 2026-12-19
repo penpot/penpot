@@ -1025,6 +1025,47 @@
       (dissoc :metadata)
       (dissoc :migrations)))
 
+(def ^:private schema:catch-up-boundary
+  [:multi {:dispatch :kind}
+   ["genesis"
+    [:map {:closed true}
+     [:kind [:= "genesis"]]
+     [:vern [::sm/int {:min 0 :max 0}]]
+     [:revn [::sm/int {:min 0}]]]]
+   ["restore"
+    [:map {:closed true}
+     [:kind [:= "restore"]]
+     [:vern [::sm/int {:min 0}]]
+     [:revn [::sm/int {:min 1}]]]]])
+
+(def catch-up-boundary?
+  (sm/lazy-validator schema:catch-up-boundary))
+
+(defn with-catch-up-boundary
+  "Store `boundary` in the main `file_data` metadata, replacing any inherited
+  boundary in either key form. Catch-up requires this marker to match the live
+  file's `vern` and refuses requests starting before the marked revision.
+
+  The map requires three keys:
+  - `:kind`: string, either \"genesis\" for a new file (including import or
+    duplicate) or \"restore\" for a snapshot restore.
+  - `:vern`: non-negative integer file version at the boundary. Zero for
+    genesis; the new version assigned by restore (which can also be zero).
+  - `:revn`: integer file revision at the boundary. Non-negative for genesis
+    (not necessarily zero); the positive live revision written by restore,
+    not the snapshot's revision.
+
+  Rejects an invalid boundary rather than writing an unproven marker."
+  [file boundary]
+  (when-not (catch-up-boundary? boundary)
+    (ex/raise :type :internal
+              :code :invalid-catch-up-boundary
+              :hint "Invalid catch-up boundary"))
+  (update file :metadata
+          (fn [metadata]
+            (assoc (dissoc metadata "catch-up-boundary" :catch-up-boundary)
+                   :catch-up-boundary boundary))))
+
 (defn file->response
   "Strip the internal keys of a file map before it leaves the backend in a
   response. The file data storage pointer is bookkeeping for the write path:
@@ -1033,9 +1074,13 @@
   the old pointer is stripped too: a row the migration does not backfill keeps
   it, and the metadata schema is open, so it would travel in the response."
   [file]
-  (-> file
-      (dissoc :storage-object-id)
-      (d/update-when :metadata #(dissoc % :storage-ref-id))))
+  (let [metadata (some-> (:metadata file)
+                         (dissoc :storage-ref-id
+                                 :catch-up-boundary
+                                 "catch-up-boundary"))]
+    (cond-> (dissoc file :storage-object-id)
+      (some? (:metadata file)) (assoc :metadata metadata)
+      (and (contains? file :metadata) (empty? metadata)) (dissoc :metadata))))
 
 (defn- file->file-data-params
   [{:keys [id] :as file}]
@@ -1062,7 +1107,11 @@
   (when (:migrations file)
     (fmigr/upsert-migrations! conn file))
 
-  (let [file (encode-file cfg file)]
+  (let [file (encode-file cfg (with-catch-up-boundary
+                                file
+                                {:kind "genesis"
+                                 :vern 0
+                                 :revn (long (or (:revn file) 0))}))]
     (try
       (db/insert! conn :file
                   (file->params file)
