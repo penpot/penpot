@@ -6870,6 +6870,14 @@ msgstr ""
 msgid "workspace.file-restored.title"
 msgstr "Se ha restaurado este archivo"
 
+#: src/app/main/ui/reload_required.cljs:35
+msgid "workspace.reload-required.title"
+msgstr "Recarga la página para continuar"
+
+#: src/app/main/ui/reload_required.cljs:39
+msgid "workspace.reload-required.message"
+msgstr "El servidor requiere que recargues la página para seguir editando. Es posible que pierdas los cambios que no se hayan guardado."
+
 #: src/app/main/ui/workspace/file_restored_modal.cljs:55
 msgid "workspace.file-restored.unsaved-changes"
 msgstr ""
@@ -10077,7 +10085,11 @@ msgstr "Restaurar versión"
 msgid "workspace.versions.button.save"
 msgstr "Guardar versión"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:99
+msgid "workspace.versions.create-failed-conflict"
+msgstr "Ya existe una versión para esta revisión y no se puede reutilizar."
+
+#: src/app/main/data/workspace/versions.cljs:95
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "No se ha creado la versión porque tus cambios no se han podido guardar."
 
@@ -10121,9 +10133,9 @@ msgstr "Versión sin nombre"
 msgid "workspace.versions.repair.version"
 msgstr "Antes de la reparación automática, %s"
 
-#: src/app/main/data/workspace/versions.cljs:253
+#: src/app/main/data/workspace/versions.cljs:266
 msgid "workspace.versions.restore-warning"
-msgstr "¿Quieres restaurar esta versión?"
+msgstr "Al restaurar esta versión no se guarda el estado actual. Para conservarlo, cancela e intenta guardar primero una versión."
 
 #: src/app/main/ui/workspace/sidebar.cljs:258
 msgid "workspace.versions.tab.actions"

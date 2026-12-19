@@ -42,6 +42,14 @@
   [id]
   (bfc/get-file th/*system* id :migrate? false :include-deleted? true))
 
+(defn- create-snapshot
+  [file-id opts]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (fsnap/create! cfg
+                               (bfc/get-file cfg file-id :migrate? false :lock-for-update? true)
+                               opts))))
+
 (defn- materialize-file
   [id]
   (db/tx-run! th/*system*
@@ -59,8 +67,7 @@
                                       (bfc/get-file % id :migrate? false))))
     {:file-id id
      :profile-id (:id profile)
-     :snapshot-id (:id (fsnap/create! th/*system* (get-file id)
-                                      {:profile-id (:id profile) :created-by "user"}))}))
+     :snapshot-id (:id (create-snapshot id {:profile-id (:id profile) :created-by "user"}))}))
 
 (defn- get-snapshot-data
   [file-id snapshot-id]
@@ -433,7 +440,7 @@
     (th/db-exec! ["UPDATE team SET features = ARRAY['fdata/pointer-map'] WHERE id = ?" team-id])
     (let [original  (get-file id)
           expected  (:data (fdata/realize-pointers th/*system* original))
-          snapshot  (fsnap/create! th/*system* original {:profile-id (:id profile)})
+          snapshot  (create-snapshot id {:profile-id (:id profile)})
           snap-id   (:id snapshot)
           pointers  (fdata/get-used-pointer-ids (:data (fsnap/get-snapshot th/*system* id snap-id)))]
       (t/is (seq pointers))
@@ -471,7 +478,7 @@
         _        (db/tx-run! th/*system*
                              #(bfc/update-file! % (fdata/enable-pointer-map
                                                    (bfc/get-file % id :migrate? false))))
-        snapshot (fsnap/create! th/*system* (get-file id) {:profile-id (:id profile)})
+        snapshot (create-snapshot id {:profile-id (:id profile)})
         snap-id  (:id snapshot)
         read     (promise)
         release  (promise)

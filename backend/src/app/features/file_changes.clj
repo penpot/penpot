@@ -10,7 +10,14 @@
   A snapshot is the state of a file at a point: it has a label and its
   data lives in `file_data` (old `legacy-db` payloads live in
   `file_change.data`). A revision is the delta of a save: it has
-  no label and it holds the changes.")
+  no label and it holds the changes."
+  (:require
+   [app.config :as cf]))
+
+(defn writes-paused?
+  "Whether the compatibility backend must stop creating history rows."
+  []
+  (contains? cf/flags :pause-file-history))
 
 (def snapshot-kind
   "The kind of a snapshot row."

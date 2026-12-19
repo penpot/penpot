@@ -72,6 +72,9 @@
 (def persistence
   (l/derived :persistence st/state))
 
+(def reload-required?
+  (l/derived #(= :reload-required (get-in % [:error :code])) persistence))
+
 (def projects
   (l/derived :projects st/state))
 

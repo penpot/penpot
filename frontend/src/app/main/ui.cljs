@@ -26,6 +26,7 @@
    [app.main.ui.onboarding.questions :refer [questions-modal]]
    [app.main.ui.onboarding.team-choice :refer [onboarding-team-modal*]]
    [app.main.ui.releases :refer [release-notes-modal]]
+   [app.main.ui.reload-required :refer [reload-required*]]
    [app.main.ui.static :as static]
    [app.util.dom :as dom]
    [app.util.modules :as mod]
@@ -237,9 +238,10 @@
 
 (mf/defc app
   []
-  (let [route   (mf/deref refs/route)
-        edata   (mf/deref refs/exception)
-        profile (mf/deref refs/profile)]
+  (let [route           (mf/deref refs/route)
+        edata           (mf/deref refs/exception)
+        profile         (mf/deref refs/profile)
+        reload-required (mf/deref refs/reload-required?)]
 
     ;; initialize themes
     (theme/use-initialize profile)
@@ -248,8 +250,14 @@
 
     [:& (mf/provider ctx/current-route) {:value route}
      [:& (mf/provider ctx/current-profile) {:value profile}
-      (if edata
+      (cond
+        reload-required
+        [:> reload-required*]
+
+        edata
         [:> static/exception-page* {:data edata :route route}]
+
+        :else
         [:> error-boundary* {:fallback static/exception-page*}
          [:> notifications/current-notification*]
          (when route

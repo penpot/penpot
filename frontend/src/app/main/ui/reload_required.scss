@@ -1,0 +1,21 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+@use "ds/_borders" as *;
+@use "ds/_sizes" as *;
+
+.dialog {
+  max-inline-size: $sz-400;
+  padding: var(--sp-xl);
+  border: 0;
+  border-radius: $br-8;
+  background: var(--color-background-primary);
+  color: var(--color-foreground-primary);
+
+  &::backdrop {
+    background: var(--color-overlay-default);
+  }
+}

@@ -81,7 +81,7 @@
   [:map {:title "update-file-result"}
    ;; The revision the file had before this update
    [:revn {:min 0} ::sm/int]
-   ;; Every change stored after the incoming revision, this one included
+   ;; Every change recorded in history after the incoming revision
    [:lagged
     [:vector
      [:map
@@ -336,6 +336,7 @@
           ;; A request whose first commit is rejected leaves the file as is
           saved?   (or (nil? rejected) (seq changes))
           snapshot (when saved? (::snapshot file))
+          history-enabled? (not (fchanges/writes-paused?))
 
           deleted-at
           (ct/plus timestamp (ct/duration {:hours 1}))
@@ -344,7 +345,8 @@
           ;; too: a consumer that reads the event needs to know what the
           ;; save changed, and that row is the only place with it.
           file-change-id
-          (uuid/next)
+          (when (and saved? history-enabled?)
+            (uuid/next))
 
           repair
           (::repair file)
@@ -357,38 +359,42 @@
             repair
             (ct/plus (ct/duration {:millis 1})))]
 
-      (if repair
-        (let [snapshot-file (or snapshot
-                                (fdata/realize cfg (:original repair)))]
-          (fsnap/create! cfg snapshot-file
-                         {:label (str "internal/repair/" revn)
-                          :created-by "system"
-                          :deleted-at snapshot-deleted-at
-                          :profile-id profile-id
-                          :session-id repair-session-id}))
-        (when snapshot
-          (fsnap/create! cfg snapshot
-                         {:label (str "internal/snapshot/" revn)
-                          :created-by "system"
-                          :deleted-at snapshot-deleted-at
-                          :profile-id profile-id
-                          :session-id session-id})))
+      (when history-enabled?
+        (if repair
+          (let [snapshot-file (or snapshot
+                                  (fdata/realize cfg (:original repair)))]
+            (fsnap/create! cfg snapshot-file
+                           {:label (str "internal/repair/" revn)
+                            :created-by "system"
+                            :deleted-at snapshot-deleted-at
+                            :profile-id profile-id
+                            :session-id repair-session-id
+                            :skip-existing true}))
+          (when snapshot
+            (fsnap/create! cfg snapshot
+                           {:label (str "internal/snapshot/" revn)
+                            :created-by "system"
+                            :deleted-at snapshot-deleted-at
+                            :profile-id profile-id
+                            :session-id session-id
+                            :skip-existing true}))))
 
       (when saved?
         (when repair
-          (db/insert! conn :file-change
-                      {:id (uuid/next)
-                       :kind fchanges/revision-kind
-                       :session-id repair-session-id
-                       :profile-id profile-id
-                       :created-at timestamp
-                       :updated-at timestamp
-                       :deleted-at deleted-at
-                       :file-id (:id file)
-                       :revn (:revn repair)
-                       :version (:version file)
-                       :changes (blob/encode (:changes repair))}
-                      {::db/return-keys false})
+          (when file-change-id
+            (db/insert! conn :file-change
+                        {:id (uuid/next)
+                         :kind fchanges/revision-kind
+                         :session-id repair-session-id
+                         :profile-id profile-id
+                         :created-at timestamp
+                         :updated-at timestamp
+                         :deleted-at deleted-at
+                         :file-id (:id file)
+                         :revn (:revn repair)
+                         :version (:version file)
+                         :changes (blob/encode (:changes repair))}
+                        {::db/return-keys false}))
           (l/wrn :hint "file auto-repaired"
                  :file-id (str (:id file))
                  :error-codes (error-codes (:errors repair))
@@ -402,19 +408,20 @@
         ;; The revision carries only the delta of the save: the features of the
         ;; file are not repeated here (nobody reads them from a revision, and
         ;; they are duplicated on every save).
-        (db/insert! conn :file-change
-                    {:id file-change-id
-                     :kind fchanges/revision-kind
-                     :session-id session-id
-                     :profile-id profile-id
-                     :created-at change-created-at
-                     :updated-at change-created-at
-                     :deleted-at deleted-at
-                     :file-id (:id file)
-                     :revn (:revn file)
-                     :version (:version file)
-                     :changes (blob/encode changes)}
-                    {::db/return-keys false})
+        (when file-change-id
+          (db/insert! conn :file-change
+                      {:id file-change-id
+                       :kind fchanges/revision-kind
+                       :session-id session-id
+                       :profile-id profile-id
+                       :created-at change-created-at
+                       :updated-at change-created-at
+                       :deleted-at deleted-at
+                       :file-id (:id file)
+                       :revn (:revn file)
+                       :version (:version file)
+                       :changes (blob/encode changes)}
+                      {::db/return-keys false}))
 
         (persist-file! cfg (dissoc file ::repair))
 
@@ -453,11 +460,8 @@
                                  (or timestamp (ct/now))
                                  (:modified-at file))}
 
-           ;; The id of the change row inserted above: what the save
-           ;; changed lives in that row, not in the event. A fully rejected
-           ;; save writes no row, and an id that resolves to nothing cannot
-           ;; be told apart from one the GC already purged.
-           saved?
+           ;; Omit the reference when no revision was recorded.
+           file-change-id
            (assoc :file-change-id file-change-id))}))))
 
 (defn get-file
@@ -964,7 +968,8 @@
 (defn- take-snapshot?
   "Defines the rule when file `data` snapshot should be saved."
   [{:keys [revn modified-at] :as file}]
-  (when (contains? cf/flags :auto-file-snapshot)
+  (when (and (contains? cf/flags :auto-file-snapshot)
+             (not (fchanges/writes-paused?)))
     (let [freq    (or (cf/get :auto-file-snapshot-every) 20)
           timeout (or (cf/get :auto-file-snapshot-timeout)
                       (ct/duration {:hours 1}))]
