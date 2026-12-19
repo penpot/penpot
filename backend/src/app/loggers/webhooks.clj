@@ -21,7 +21,10 @@
    [app.loggers.audit :as audit]
    [clojure.data.json :as json]
    [cuerdas.core :as str]
-   [integrant.core :as ig]))
+   [integrant.core :as ig])
+  (:import
+   java.io.InputStream
+   java.io.IOException))
 
 ;; --- HELPERS
 
@@ -80,18 +83,21 @@
                        :event-id (get props :id)
                        :total-affected (count items)}}]
 
-    (audit/insert cfg event)
-
     (when items
-      (l/trc :hint "webhooks found for event" :total (count items))
-      (db/tx-run! cfg (fn [cfg]
-                        (doseq [item items]
-                          (jobs/submit cfg
-                                       {::jobs/name :run-webhook
-                                        ::jobs/queue :webhooks
-                                        ::jobs/max-retries 3
-                                        ::jobs/params {:event event-blob
-                                                       :config (select-keys item [:id :uri :mtype])}})))))))
+      (l/trc :hint "webhooks found for event" :total (count items)))
+    (db/tx-run! cfg
+                (fn [cfg]
+                  (audit/insert cfg event)
+                  (doseq [item items]
+                    (jobs/submit cfg
+                                 {::jobs/name :run-webhook
+                                  ::jobs/queue :webhooks
+                                  ::jobs/max-retries 3
+                                  ::jobs/params {:event event-blob
+                                                 :config (select-keys item [:id :uri :mtype])}}))
+                  (when jobs/*job-id*
+                    (jobs/protect-attempt cfg jobs/*job-id*))
+                  nil))))
 
 
 (def schema:process-webhook-event-params
@@ -127,68 +133,84 @@
   [k v]
   {k (merge {::max-errors 3} (d/without-nils v))})
 
-(defn run-webhook-impl
-  [{:keys [::db/pool ::max-errors] :as cfg} props]
-  (letfn [(update-webhook! [whook err]
-            (if err
-              (let [sql [(str "update webhook "
-                              "   set error_code=?, "
-                              "       error_count=error_count+1 "
-                              " where id=?")
-                         err
-                         (:id whook)]
-                    res (db/exec-one! pool sql {::db/return-keys true})]
-                (when (>= (:error-count res) max-errors)
-                  (db/update! pool :webhook
-                              {:is-active false}
-                              {:id (:id whook)})))
+(defn- update-webhook
+  [{:keys [::db/conn ::max-errors]} webhook-id err]
+  (if err
+    (let [sql [(str "update webhook "
+                    "   set error_code=?, "
+                    "       error_count=error_count+1 "
+                    " where id=?")
+               err
+               webhook-id]
+          res (db/exec-one! conn sql {::db/return-keys true})]
+      (when (>= (:error-count res) max-errors)
+        (db/update! conn :webhook
+                    {:is-active false}
+                    {:id webhook-id})))
 
-              (db/update! pool :webhook
-                          {:updated-at (ct/now)
-                           :error-code nil
-                           :error-count 0}
-                          {:id (:id whook)})))
+    (db/update! conn :webhook
+                {:updated-at (ct/now)
+                 :error-code nil
+                 :error-count 0}
+                {:id webhook-id})))
 
-          (report-delivery! [whook req rsp err]
-            (db/insert! pool :webhook-delivery
-                        {:webhook-id (:id whook)
-                         :created-at (ct/now)
-                         :error-code err
-                         :req-data (db/tjson req)
-                         :rsp-data (db/tjson rsp)}))]
-
-    (let [event (t/decode-str (:event props))
-          whook (:config props)
-
-          body  (case (:mtype whook)
-                  "application/json" (json/write-str event json-write-opts)
-                  "application/transit+json" (t/encode-str event)
-                  "application/x-www-form-urlencoded" (uri/map->query-string event))]
-
-      (l/dbg :hint "run webhook"
-             :event-name (:name event)
-             :webhook-id (str (:id whook))
-             :webhook-uri (:uri whook)
-             :webhook-mtype (:mtype whook))
-
-      (let [req {:uri (:uri whook)
-                 :headers {"content-type" (:mtype whook)
-                           "user-agent" (str/ffmt "penpot/%" (:main cf/version))}
-                 :timeout (ct/duration "4s")
-                 :method :post
-                 :body body}]
+(defn- send-webhook
+  [cfg req]
+  (try
+    (let [{:keys [status body]} (http/req cfg req {:response-type :input-stream :sync? true})
+          response              {:status status}]
+      (when (some? body)
         (try
-          (let [rsp (http/req cfg req {:response-type :input-stream :sync? true})
-                err (interpret-response rsp)]
-            (report-delivery! whook req rsp err)
-            (update-webhook! whook err))
-          (catch Throwable cause
-            (let [err (interpret-exception cause)]
-              (report-delivery! whook req nil err)
-              (update-webhook! whook err)
-              (when (= err "unknown")
-                (l/err :hint "unknown error on webhook request"
-                       :cause cause)))))))))
+          (.close ^InputStream body)
+          (catch IOException cause
+            ;; The recipient has already responded. Keep that outcome.
+            (l/wrn :hint "unable to close webhook response body" :cause cause))))
+      [response (interpret-response response)])
+    (catch InterruptedException cause
+      (throw cause))
+    (catch Exception cause
+      (let [err (interpret-exception cause)]
+        (when (= err "unknown")
+          (l/err :hint "unknown error on webhook request"
+                 :cause cause))
+        [nil err]))))
+
+(defn run-webhook-impl
+  [cfg props]
+  (let [event (t/decode-str (:event props))
+        whook (:config props)
+        body  (case (:mtype whook)
+                "application/json" (json/write-str event json-write-opts)
+                "application/transit+json" (t/encode-str event)
+                "application/x-www-form-urlencoded" (uri/map->query-string event))]
+
+    (l/dbg :hint "run webhook"
+           :event-name (:name event)
+           :webhook-id (str (:id whook))
+           :webhook-uri (:uri whook)
+           :webhook-mtype (:mtype whook))
+
+    (let [req       {:uri (:uri whook)
+                     :headers {"content-type" (:mtype whook)
+                               "user-agent" (str/ffmt "penpot/%" (:main cf/version))}
+                     :timeout (ct/duration "4s")
+                     :method :post
+                     :body body}
+          [rsp err] (send-webhook cfg req)
+          id        (:id whook)]
+      ;; A failure to record the result is not a failure of the HTTP request.
+      (db/tx-run! cfg
+                  (fn [{:keys [::db/conn] :as cfg}]
+                    (db/insert! conn :webhook-delivery
+                                {:webhook-id id
+                                 :created-at (ct/now)
+                                 :error-code err
+                                 :req-data (db/tjson req)
+                                 :rsp-data (db/tjson rsp)})
+                    (let [result (update-webhook cfg id err)]
+                      (when jobs/*job-id*
+                        (jobs/protect-attempt cfg jobs/*job-id*))
+                      (when rsp result)))))))
 
 
 (def schema:run-webhook-config

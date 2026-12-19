@@ -186,7 +186,7 @@
                                       (ptk/type? ::initialize-workspace %))
                                  stream)]
         (->> (rx/concat
-              (->> (rp/cmd! :get-file-libraries {:file-id file-id})
+              (->> (dwl/get-library-dependencies file-id)
                    (rx/mapcat
                     (fn [libraries]
                       (let [libraries (mapv #(assoc % :library-link-id [load-id (uuid/next)]) libraries)
@@ -198,20 +198,29 @@
                          (rx/merge
                           (->> (rx/from libraries)
                                (rx/merge-map
-                                (fn [{:keys [id] :as library}]
-                                  (->> (rp/cmd! :get-file {:id id :features features})
-                                       (rx/mapcat resolve-file)
-                                       (rx/map (partial dps/linked-library-loaded (scope library)))
-                                       (rx/catch #(rx/of (dwl/library-load-failed file-id library % (scope library))))))))
+                                (fn [{:keys [is-indirect] :as library}]
+                                  (let [scope (scope library)]
+                                    (->> (dwl/get-library-file file-id library features)
+                                         (rx/map (fn [file]
+                                                   (assoc file
+                                                          :library-of file-id
+                                                          :is-indirect is-indirect)))
+                                         (rx/map (partial dps/linked-library-loaded scope))
+                                         (rx/catch (fn [cause]
+                                                     (if (or (dwl/marked-library-unavailable? library cause)
+                                                             (dwl/broken-library-error? cause))
+                                                       (rx/of (dwl/library-load-failed file-id library cause scope))
+                                                       (rx/throw cause)))))))))
                           (->> (rx/from libraries)
-                               (rx/mapcat (fn [{:keys [id] :as library}]
-                                            (->> (rp/cmd! :get-file-object-thumbnails {:file-id id :tag "component"})
-                                                 (rx/map (fn [thumbnails]
-                                                           (fn [state]
-                                                             (if (dps/library-link-current? state id (scope library))
-                                                               (ptk/update (dwl/library-thumbnails-fetched thumbnails) state)
-                                                               state)))))))))
-                         (rx/of (check-libraries-synchronization file-id libraries)))))))
+                               (rx/merge-map
+                                (fn [{:keys [id] :as library}]
+                                  (->> (dwl/get-library-thumbnails library)
+                                       (rx/map (fn [thumbnails]
+                                                 (fn [state]
+                                                   (if (dps/library-link-current? state id (scope library))
+                                                     (ptk/update (dwl/library-thumbnails-fetched thumbnails) state)
+                                                     state))))))))
+                          (rx/of (check-libraries-synchronization file-id libraries))))))))
 
               ;; This events marks that all the libraries have been resolved
               (rx/of (ptk/data-event ::all-libraries-resolved {:file-id file-id})))
@@ -833,6 +842,7 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
+      (cf/set-current-media-file-id :workspace file-id)
       (let [name (dm/str "workspace-" file-id)]
         (unchecked-set ug/global "name" name)))))
 
@@ -870,7 +880,10 @@
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
-               (ntf/hide))))))
+               (ntf/hide))))
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (cf/clear-current-media-file-id :workspace file-id))))
 
 (defn- reload-current-file
   []

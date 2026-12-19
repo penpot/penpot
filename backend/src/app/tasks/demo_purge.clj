@@ -35,8 +35,7 @@
    ::jobs/validator (sm/validator schema:demo-purge-params)})
 
 (defn execute-demo-purge
-  "Plain job handler: mark the demo profile as deleted and submit the
-  corresponding delete-object job."
+  "Mark the demo profile for deletion without extending an existing deadline."
   [cfg params]
   (let [profile-id (:profile-id params)
         now        (ct/now)]
@@ -44,12 +43,13 @@
 
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn] :as cfg}]
-                  (db/update! conn :profile
-                              {:deleted-at now}
-                              {:id profile-id}
-                              {::db/return-keys false})
-                  (jobs/submit cfg
-                               {::jobs/name :delete-object
-                                ::jobs/params {:object :profile
-                                               :deleted-at now
-                                               :id profile-id}})))))
+                  (when-let [profile (db/get* conn :profile {:id profile-id}
+                                              {::db/for-update true ::db/remove-deleted false})]
+                    (let [deleted-at (or (:deleted-at profile) now)]
+                      (db/update! conn :profile
+                                  {:deleted-at deleted-at}
+                                  {:id profile-id}
+                                  {::db/return-keys false})
+                      (when jobs/*job-id*
+                        (jobs/protect-attempt cfg jobs/*job-id*))
+                      nil))))))

@@ -5,31 +5,23 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.tasks.binfile-jobs-integration-test
-  "The whole chain of a binfile job, without a full end-to-end: the
-  command creates the job, the dispatcher sends it to its own queue, the
-  runner of that queue executes it and the artifact it produced (or
-  consumed) ends up where the ledger says."
+  "The command creates the job, the runner claims it from its PostgreSQL
+  queue, and the ledger records what the runner produced or consumed."
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.jobs :as bfj]
    [app.binfile.v3 :as v3]
-   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.jobs :as jobs]
    [app.jobs.storage :as js]
    [app.loggers.audit :as audit]
-   [app.metrics :as-alias mtx]
-   [app.msgbus :as-alias mbus]
-   [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.media :as media]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.import-binfile :as import-binfile]
-   [app.worker :as wrk]
-   [app.worker.dispatcher :as wdisp]
    [app.worker.runner :as wrkr]
    [backend-tests.helpers :as th]
    [clojure.java.io :as jio]
@@ -43,11 +35,6 @@
 (def ^:private fixture
   "A real penpot export, the same fixture the binfile tests read."
   "backend_tests/test_files/svg-attrs-camel-case.penpot")
-
-(def ^:private fast-timeout
-  "A runner of an empty queue must not make the test wait for the default
-  timeout of the production loop."
-  (ct/duration {:millis 200}))
 
 (defn- get-storage
   []
@@ -83,33 +70,20 @@
     (t/is (nil? (:error out)))
     session-id))
 
-(defn- dispatcher-cfg
-  []
-  {::db/pool     th/*pool*
-   ::rds/client  (get th/*system* :app.redis/client)
-   ::mtx/metrics (get th/*system* :app.metrics/metrics)
-   ::wrk/tenant  (cf/get :tenant)
-   ::wdisp/lease (cf/get-jobs-lease)
-   ::wdisp/timeout (ct/duration "10s")})
-
 (defn- runner-cfg
-  "The cfg the runner loop needs, with the real job-defs of the system:
-  the handler closes over the component of its own job-def."
   [queue]
-  {::db/pool      th/*pool*
-   ::rds/conn     (rds/connect {::rds/client  (get th/*system* :app.redis/client)
-                                ::mtx/metrics (get th/*system* :app.metrics/metrics)})
-   ::jobs/defs    (::jobs/defs th/*system*)
-   ::mtx/metrics  (get th/*system* :app.metrics/metrics)
-   ::mbus/msgbus  (get th/*system* :app.msgbus/msgbus)
-   ::wrkr/id      "test-runner"
-   ::wrkr/queue   queue
-   ::wrk/tenant   (cf/get :tenant)
-   ::wrkr/timeout fast-timeout})
+  (assoc th/*system* ::wrkr/queue queue))
 
 (defn- run-one
   [cfg]
-  (@#'wrkr/run-worker-loop cfg))
+  (when-let [job (jobs/claim-next cfg {:tenant (cf/get :tenant) :queue (::wrkr/queue cfg)})]
+    (#'wrkr/run-job cfg job)))
+
+(defn- claim-binfile
+  [job-id]
+  (let [job (th/claim-job th/*system* job-id)]
+    (assert (= job-id (:id job)) "expected to claim the binfile job")
+    job))
 
 (defn- job-row
   [job-id]
@@ -160,7 +134,6 @@
                    {:headers {"x-penpot-origin" "https://alt.example.com"}}))
         job-id  (get-in out [:result :id])]
     (t/is (th/success? out))
-    (wdisp/run-batch (dispatcher-cfg))
     (binding [cf/config (assoc cf/config :public-uri "https://worker.example.com/another-path")]
       (run-one (runner-cfg "binfile")))
     (let [row (job-row job-id)]
@@ -214,7 +187,6 @@
         job-id  (get-in out [:result :id])
         before  (count (th/db-exec! ["SELECT id FROM storage_object"]))]
     (t/is (th/success? out))
-    (wdisp/run-batch (dispatcher-cfg))
     (with-redefs [bfc/get-file-media (fn [& _] [row])
                   sto/get-object-by-hash (fn [& _] object)
                   sto/readable-object? (fn [& _] (throw (java.io.IOException. "probe failed")))]
@@ -238,13 +210,12 @@
 
     (t/is (th/success? out))
 
-    (wdisp/run-batch (dispatcher-cfg))
-    (t/testing "the dispatcher schedules it, and it waits for its queue"
-      (t/is (= "scheduled" (:status (jobs/get-job th/*system* job-id)))))
+    (t/testing "the job waits to be claimed from its queue"
+      (t/is (= "new" (:status (jobs/get-job th/*system* job-id)))))
 
     (t/testing "a runner of another queue does not take it"
       (run-one (runner-cfg "default"))
-      (t/is (= "scheduled" (:status (jobs/get-job th/*system* job-id)))))
+      (t/is (= "new" (:status (jobs/get-job th/*system* job-id)))))
 
     (t/testing "the runner of its queue does"
       (run-one (runner-cfg "binfile"))
@@ -286,7 +257,6 @@
 
     (t/is (th/success? out))
 
-    (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
 
     (let [row (job-row job-id)
@@ -322,8 +292,7 @@
         (let [out    (create-import-binfile-job profile project-id)
               job-id (:id (:result out))]
           (t/is (th/success? out))
-          (wdisp/run-batch (dispatcher-cfg))
-          (t/is (= "scheduled" (:status (jobs/get-job th/*system* job-id))))
+          (t/is (= "new" (:status (jobs/get-job th/*system* job-id))))
 
           ;; Preparation reads the manifest with its own defaults.
           (binding [cf/config (assoc cf/config key 1)]
@@ -347,7 +316,6 @@
         job-id   (:id (:result out))
         manifest v3/get-manifest]
     (t/is (th/success? out))
-    (wdisp/run-batch (dispatcher-cfg))
     (with-redefs [v3/get-manifest (fn [cfg path]
                                     (manifest (assoc cfg ::bfc/import-max-text-entry-size 1) path))]
       (run-one (runner-cfg "binfile")))
@@ -369,7 +337,6 @@
         project-id (:default-project-id profile)
         upload-id  (upload-chunked! profile)
         job-id     (submit-upload-import profile upload-id)]
-    (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (let [row (job-row job-id)]
       (t/is (= "completed" (:status row)))
@@ -377,6 +344,68 @@
       (t/is (seq (project-files project-id)))
       (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload-id}
                                            {::db/remove-deleted false})))))))
+
+(t/deftest locked-owner-retries-without-consuming-upload
+  (let [profile (th/create-profile* 1)
+        upload  (upload-chunked! profile)
+        job-id  (submit-upload-import profile upload)
+        row     (job-row job-id)
+        session (th/db-get :upload-session {:id upload})
+        chunks  (th/db-query :upload-session-chunk {:session-id upload})
+        retry   (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (db/exec-one! cfg ["SELECT id FROM profile WHERE id = ? FOR UPDATE" (:id profile)])
+                              (th/execute-job th/*system* row)))]
+    (t/is (= "retry" (:status retry)))
+    (t/is (= 1 (:attempt-no retry)))
+    (t/is (= :job-owner-busy (get-in retry [:error :code])))
+    (t/is (= 0 (:retry-num retry)))
+    (t/is (= session (th/db-get :upload-session {:id upload})))
+    (t/is (= chunks (th/db-query :upload-session-chunk {:session-id upload})))
+    (t/is (empty? (project-files (:default-project-id profile))))
+    ;; Make the scheduled retry eligible without changing its lifecycle state.
+    (th/db-exec! ["UPDATE job SET scheduled_at = clock_timestamp() WHERE id = ?" job-id])
+    (let [completed (th/execute-job th/*system* retry)]
+      (t/is (= "completed" (:status completed)))
+      (t/is (= 2 (:attempt-no completed)))
+      (t/is (= 0 (:retry-num completed)))
+      (t/is (= 1 (count (project-files (:default-project-id profile)))))
+      (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload}
+                                           {::db/remove-deleted false})))))))
+
+(t/deftest upload-preparation-holds-owner-lock-through-import
+  (let [profile    (th/create-profile* 1)
+        upload     (upload-chunked! profile)
+        job-id     (submit-upload-import profile upload)
+        manifest   v3/get-manifest
+        import     v3/import-files!
+        lock-errors (atom [])
+        check-lock (fn []
+                     (swap! lock-errors conj
+                            (try
+                              (db/tx-run! th/*system*
+                                          (fn [tx-cfg]
+                                            (db/exec-one! tx-cfg
+                                                          ["SELECT id FROM profile WHERE id = ? FOR UPDATE NOWAIT"
+                                                           (:id profile)])))
+                              nil
+                              (catch java.sql.SQLException cause cause))))
+        consumed   (atom false)]
+    (with-redefs [v3/get-manifest
+                  (fn [cfg path]
+                    (reset! consumed
+                            (some? (:deleted-at (th/db-get :upload-session {:id upload}
+                                                           {::db/remove-deleted false}))))
+                    (check-lock)
+                    (manifest cfg path))
+                  v3/import-files! (fn [cfg]
+                                     (check-lock)
+                                     (import cfg))]
+      (run-one (runner-cfg "binfile")))
+    (t/is @consumed)
+    (t/is (= ["55P03" "55P03"] (mapv #(some-> ^java.sql.SQLException % .getSQLState) @lock-errors)))
+    (t/is (= "completed" (:status (job-row job-id))))
+    (t/is (seq (project-files (:default-project-id profile))))))
 
 (t/deftest legacy-resource-backed-import-still-runs
   (let [profile  (th/create-profile* 1)
@@ -394,7 +423,6 @@
                                               :team-id (:default-team-id profile)
                                               :version 3
                                               :name "legacy"}})]
-    (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (t/is (= "completed" (:status (job-row job-id))))
     (t/is (seq (project-files (:default-project-id profile))))
@@ -406,7 +434,6 @@
         other   (th/create-profile* 2)
         upload  (upload-chunked! owner)
         job-id  (submit-upload-import other upload)]
-    (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (t/is (= "failed" (:status (job-row job-id))))
     (t/is (empty? (project-files (:default-project-id other))))
@@ -417,7 +444,6 @@
         upload  (upload-chunked! profile)]
     (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
     (let [job-id (submit-upload-import profile upload)]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile"))
       (t/is (= "completed" (:status (job-row job-id)))))))
 
@@ -426,8 +452,7 @@
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)]
     (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-    (th/run-legacy-objects-gc {})
-    (wdisp/run-batch (dispatcher-cfg))
+    (th/run-task! :upload-sessions-gc {})
     (run-one (runner-cfg "binfile"))
     (t/is (= "failed" (:status (job-row job-id))))
     (t/is (empty? (project-files (:default-project-id profile))))))
@@ -446,7 +471,7 @@
       (let [assembly (future (db/tx-run! th/*system* media/assemble-chunks (:id profile) upload))]
         (try
           (await-value entered)
-          (th/run-legacy-objects-gc {})
+          (th/run-task! :upload-sessions-gc {})
           (t/is (some? (th/db-get :upload-session {:id upload})))
           (t/is (= 1 (:count (th/db-exec-one! ["SELECT count(*) AS count FROM upload_session_chunk WHERE session_id = ?" upload]))))
           (finally
@@ -472,7 +497,7 @@
                   media/validate-upload-session (fn [cfg & args]
                                                   (deliver pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))
                                                   (apply validate cfg args))]
-      (let [gc (future (th/run-legacy-objects-gc {}))]
+      (let [gc (future (th/run-task! :upload-sessions-gc {}))]
         (try
           (await-value entered)
           (let [assembly (future (try
@@ -498,7 +523,6 @@
         upload  (upload-chunked! profile)
         first-id  (submit-upload-import profile upload)
         second-id (submit-upload-import profile upload)]
-    (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (run-one (runner-cfg "binfile"))
     (t/is (= #{"completed" "failed"}
@@ -519,7 +543,6 @@
         second-out (submit (:id project))]
     (t/is (th/success? first-out))
     (t/is (th/success? second-out))
-    (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (run-one (runner-cfg "binfile"))
     (t/is (= #{"completed" "failed"}
@@ -534,7 +557,6 @@
         job-id  (submit-upload-import profile upload)
         events  (atom [])]
     (with-redefs [audit/submit (fn [_ event] (swap! events conj event))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
           event    (first outcomes)]
@@ -554,7 +576,6 @@
     (with-redefs [v3/get-manifest (fn [_ _] {:generated-by (apply str (repeat 251 "x"))
                                              :refer "legacy-tool"})
                   audit/submit (fn [_ event] (swap! events conj event))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
           props    (:props (first outcomes))]
@@ -567,10 +588,11 @@
   (let [profile (th/create-profile* 1)
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)
-        context (jobs/make-context (jobs/get-job th/*system* job-id))]
+        context (jobs/make-context (claim-binfile job-id))
+        cfg     (th/get-attempt-cfg th/*system* job-id)]
     (jobs/cancel th/*system* job-id)
     (t/is (thrown? Exception
-                   (#'import-binfile/persist-preparation th/*system* context
+                   (#'import-binfile/persist-preparation cfg context
                                                          {:version 3 :generated-by "late"})))
     (let [params (:params (jobs/get-job th/*system* job-id))]
       (t/is (nil? (:version params)))
@@ -580,7 +602,8 @@
   (let [profile (th/create-profile* 1)
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)
-        context (jobs/make-context (jobs/get-job th/*system* job-id))
+        context (jobs/make-context (claim-binfile job-id))
+        cfg     (th/get-attempt-cfg th/*system* job-id)
         created (atom nil)
         tempfile tmp/tempfile
         update db/update!]
@@ -592,7 +615,8 @@
                                (if (= table :upload-session)
                                  (throw (ex-info "session update failed" {}))
                                  (apply update conn table args)))]
-      (t/is (thrown? Exception (#'import-binfile/prepare-upload th/*system* context {:upload-id upload})))
+      (t/is (thrown-with-msg? Exception #"session update failed"
+                              (#'import-binfile/prepare-upload cfg context {:upload-id upload})))
       (t/is (some? @created))
       (t/is (not (fs/exists? @created))))))
 
@@ -600,7 +624,8 @@
   (let [profile (th/create-profile* 1)
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)
-        context (jobs/make-context (jobs/get-job th/*system* job-id))
+        context (jobs/make-context (claim-binfile job-id))
+        cfg     (th/get-attempt-cfg th/*system* job-id)
         created (atom nil)
         tempfile tmp/tempfile
         update db/update!]
@@ -615,7 +640,7 @@
                                    (db/exec! conn ["INSERT INTO upload_session_chunk (session_id, chunk_index, object_id) VALUES (?, ?, ?)"
                                                    upload 999 (uuid/next)]))
                                  result))]
-      (t/is (thrown? Exception (#'import-binfile/prepare-upload th/*system* context {:upload-id upload})))
+      (t/is (thrown? Exception (#'import-binfile/prepare-upload cfg context {:upload-id upload})))
       (t/is (some? @created))
       (t/is (not (fs/exists? @created)))
       (t/is (nil? (:deleted-at (th/db-get :upload-session {:id upload})))))))
@@ -625,85 +650,112 @@
   (let [profile (th/create-profile* 1)
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)
+        context (jobs/make-context (claim-binfile job-id))
+        cfg     (th/get-attempt-cfg th/*system* job-id)
         entered (promise)
         release (promise)
         pid     (promise)
         events  (atom [])
-        execute db/exec-one!]
-    (th/db-update! :job {:status "running"} {:id job-id})
-    (let [context (jobs/make-context (jobs/get-job th/*system* job-id))]
-      (#'import-binfile/persist-preparation th/*system* context {:version 3 :referer "committed"})
-      (with-redefs [db/exec-one! (fn [conn query & opts]
-                                   (if (.startsWith ^String (first query) "UPDATE job SET params = params")
-                                     (db/run! th/*system*
-                                              (fn [{:keys [::db/conn]}]
-                                                (deliver pid (:pid (execute conn ["SELECT pg_backend_pid() AS pid"] nil)))
-                                                (execute conn query (first opts))))
-                                     (execute conn query (first opts))))
-                    audit/submit (fn [_ event]
-                                   (swap! events conj event)
-                                   (deliver entered true)
-                                   (await-value release))]
-        (let [terminal (future (transition job-id))]
-          (try
-            (await-value entered)
-            (let [writer (future (try
-                                   (#'import-binfile/persist-preparation th/*system* context
-                                                                         {:generated-by "late"})
-                                   (catch Throwable cause cause)))]
-              (try
-                (t/is (true? (await-blocked (await-value pid))))
-                (deliver release true)
-                (t/is (pos? (await-value terminal)))
-                (t/is (= :interrupt (:type (ex-data (await-value writer)))))
-                (finally
-                  (deliver release true)
-                  (await-value writer))))
-            (finally
+        protect jobs/protect-attempt]
+    (#'import-binfile/persist-preparation cfg context {:version 3 :referer "committed"})
+    ;; Capture the writer's connection without replacing the attempt lock.
+    (with-redefs [jobs/protect-attempt (fn [tx-cfg id]
+                                         (deliver pid (:pid (db/exec-one! tx-cfg ["SELECT pg_backend_pid() AS pid"])))
+                                         (protect tx-cfg id))
+                  audit/submit (fn [_ event]
+                                 (swap! events conj event)
+                                 (deliver entered true)
+                                 (await-value release))]
+      (let [terminal (future (transition cfg job-id))]
+        (try
+          (await-value entered)
+          (let [writer (future (try
+                                 (#'import-binfile/persist-preparation cfg context {:generated-by "late"})
+                                 (catch Throwable cause cause)))]
+            (try
+              (t/is (true? (await-blocked (await-value pid))))
               (deliver release true)
-              (await-value terminal)))))
-      (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
-            props    (:props (first outcomes))
-            params   (:params (jobs/get-job th/*system* job-id))]
-        (t/is (= 1 (count outcomes)))
-        (t/is (= (:id profile) (:profile-id (first outcomes))))
-        (t/is (= job-id (:job-id props)))
-        (t/is (= (:default-team-id profile) (:team-id props)))
-        (t/is (= expected-status (:status props)))
-        (t/is (= 3 (:version props)))
-        (t/is (= "committed" (:referer props)))
-        (t/is (nil? (:generated-by props)))
-        (t/is (nil? (:generated-by params)))))))
+              (t/is (pos? (await-value terminal)))
+              (t/is (= :interrupt (:type (ex-data (await-value writer)))))
+              (finally
+                (deliver release true)
+                (await-value writer))))
+          (finally
+            (deliver release true)
+            (await-value terminal)))))
+    (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
+          props    (:props (first outcomes))
+          params   (:params (jobs/get-job th/*system* job-id))]
+      (t/is (= 1 (count outcomes)))
+      (t/is (= (:id profile) (:profile-id (first outcomes))))
+      (t/is (= job-id (:job-id props)))
+      (t/is (= (:default-team-id profile) (:team-id props)))
+      (t/is (= expected-status (:status props)))
+      (t/is (= 3 (:version props)))
+      (t/is (= "committed" (:referer props)))
+      (t/is (nil? (:generated-by props)))
+      (t/is (nil? (:generated-by params))))))
 
 (t/deftest cancelled-transition-wins-against-late-metadata
-  (check-terminal-metadata-race #(jobs/cancel th/*system* %) "cancelled"))
+  (check-terminal-metadata-race jobs/cancel "cancelled"))
 
 (t/deftest failed-transition-wins-against-late-metadata
-  (check-terminal-metadata-race #(jobs/fail th/*system* % {:type :validation :code :invalid-binfile
-                                                           :hint "invalid package"})
-                                "failed"))
+  (check-terminal-metadata-race
+   (fn [cfg id]
+     (jobs/fail cfg id {:type :validation :code :invalid-binfile :hint "invalid package"}))
+   "failed"))
 
 (t/deftest completed-transition-wins-against-late-metadata
-  (check-terminal-metadata-race #(jobs/complete th/*system* :job-id %
-                                                :result {:name "imported" :version 3 :file-ids []})
-                                "completed"))
+  (check-terminal-metadata-race
+   (fn [cfg id]
+     (jobs/complete cfg :job-id id :result {:name "imported" :version 3 :file-ids []}))
+   "completed"))
 
 (t/deftest cancellation-during-assembly-does-not-import
   (let [profile   (th/create-profile* 1)
         upload    (upload-chunked! profile)
         job-id    (submit-upload-import profile upload)
+        reading   (promise)
+        release   (promise)
+        cancelled (promise)
+        pid       (promise)
         get-bytes sto/get-object-bytes
+        lock      @#'jobs/get-locked-terminal-job
+        persist   @#'import-binfile/persist-preparation
         events    (atom [])]
-    (with-redefs [sto/get-object-bytes (fn [storage object & args]
-                                         (jobs/cancel th/*system* job-id)
-                                         (apply get-bytes storage object args))
-                  audit/submit (fn [_ event] (swap! events conj event))]
-      (wdisp/run-batch (dispatcher-cfg))
-      (run-one (runner-cfg "binfile")))
+    (with-redefs-fn
+      {#'sto/get-object-bytes (fn [storage object]
+                                (deliver reading true)
+                                (await-value release)
+                                (get-bytes storage object))
+       #'jobs/get-locked-terminal-job (fn [cfg & args]
+                                        (deliver pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))
+                                        (apply lock cfg args))
+       #'import-binfile/persist-preparation (fn [& args]
+                                              ;; Consumption can commit first, but cancellation
+                                              ;; must win before the metadata or file writes.
+                                              (await-value cancelled)
+                                              (apply persist args))
+       #'audit/submit (fn [_ event] (swap! events conj event))}
+      (fn []
+        (let [runner (future (run-one (runner-cfg "binfile")))
+              cancel (future
+                       (await-value reading)
+                       (let [n (jobs/cancel th/*system* job-id)]
+                         (deliver cancelled true)
+                         n))]
+          (try
+            (t/is (true? (await-blocked (await-value pid))))
+            (finally
+              (deliver release true)
+              (t/is (= 1 (await-value cancel)))
+              (await-value runner))))))
     (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
           props    (:props (first outcomes))]
       (t/is (= "cancelled" (:status (job-row job-id))))
       (t/is (empty? (project-files (:default-project-id profile))))
+      (t/is (nil? (th/db-exec-one!
+                   ["SELECT id FROM upload_session WHERE id = ?" upload])))
       (t/is (= 1 (count outcomes)))
       (t/is (= job-id (:job-id props)))
       (t/is (nil? (:version props)))
@@ -718,7 +770,6 @@
                                     (jobs/cancel th/*system* job-id)
                                     {:generated-by "late tool"})
                   audit/submit (fn [_ event] (swap! events conj event))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
           props    (:props (first outcomes))
@@ -738,7 +789,6 @@
     (with-redefs-fn {#'import-binfile/import-files (fn [& _] (throw (ex-info "import failed" {})))
                      #'audit/submit (fn [_ event] (swap! events conj event))}
       (fn []
-        (wdisp/run-batch (dispatcher-cfg))
         (run-one (runner-cfg "binfile"))))
     (let [outcomes (filter #(= "import-binfile" (:name %)) @events)
           props    (:props (first outcomes))]
@@ -769,7 +819,6 @@
                                       (th/db-exec! ["DELETE FROM team_profile_rel WHERE team_id = ? AND profile_id = ?"
                                                     (:default-team-id owner) (:id actor)])
                                       result))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (t/is (= "failed" (:status (job-row job-id))))
     (t/is (empty? (project-files (:id project))))))
@@ -785,7 +834,6 @@
                                     (let [result (manifest cfg path)]
                                       (th/db-update! :project {:team-id (:id destination)} {:id project-id})
                                       result))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (t/is (= "failed" (:status (job-row job-id))))
     (t/is (= :import-team-changed (get-in (job-row job-id) [:error :code])))
@@ -802,7 +850,6 @@
                   audit/submit-file-created-event (fn [& args]
                                                     (jobs/cancel th/*system* job-id)
                                                     (apply submit args))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (t/is (= "cancelled" (:status (job-row job-id))))
     (t/is (= 1 (count (project-files (:default-project-id profile)))))
@@ -826,7 +873,6 @@
         events  (atom [])]
     (t/is (nil? (:error chunk)))
     (with-redefs [audit/submit (fn [_ event] (swap! events conj event))]
-      (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))
     (let [row      (job-row job-id)
           outcomes (filter #(= "import-binfile" (:name %)) @events)]
@@ -840,29 +886,16 @@
 (t/deftest the-adapter-reports-progress-through-heartbeat
   (let [profile (th/create-profile* 1)
         file-id (first (:file-ids (import-fixture! profile)))
-        job-id  (uuid/next)
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
         calls   (atom [])]
-
-    (th/db-insert! :job {:id           job-id
-                         :name         "export-binfile"
-                         :tenant       (cf/get :tenant)
-                         :queue        "binfile"
-                         :params       (db/json {})
-                         :priority     100
-                         :max-retries  0
-                         :retry-num    0
-                         :status       "running"
-                         :profile-id   (:id profile)
-                         :scheduled-at (ct/now)
-                         :created-at   (ct/now)
-                         :modified-at  (ct/now)})
 
     (with-redefs [jobs/heartbeat (fn [_cfg & {:as options}]
                                    (swap! calls conj options)
                                    1)]
-      (let [cfg (bfc/export-cfg th/*system*
+      (let [cfg (bfc/export-cfg (th/get-attempt-cfg th/*system* job-id)
                                 {:file-ids    #{file-id}
                                  :export-type :detach-libraries
+                                 :profile-id  (:id profile)
                                  :output      (tmp/tempfile* :suffix ".penpot")})
             context (jobs/make-context (jobs/get-job th/*system* job-id))]
         (bfj/check-active cfg context)

@@ -5,112 +5,124 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.rpc.management.jobs
-  "Generic job management API for external workers (media and future
-  subsystems). External workers never touch the database: this API is
-  the ledger. The methods are family-agnostic (they operate on any row
-  of the `job` table) and use the plain JSON schemas of `app.jobs`.
-
-  Auth: these endpoints take no profile, so every method declares
-  ::rpc/auth false. The route applies mw/shared-key-auth
-  (app.http.middleware) to authenticate the `<id> <secret>` header, and
-  wrap-management applies wrap-shared-key-authorization (app.rpc) to
-  check the key id against ::rpc/allowed-shared-keys. If the route
-  middleware or wrap-management changes, revisit these methods."
+  "Durable job management for the external exporter worker. The management
+  route authenticates the exporter shared key. The server selects the jobs
+  that key can claim, and each write requires proof of the active attempt."
   (:require
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
-   [app.common.time :as ct]
+   [app.config :as cf]
+   [app.db :as db]
    [app.jobs :as jobs]
+   [app.loggers.audit :as-alias audit]
    [app.rpc :as-alias rpc]
    [app.rpc.doc :as doc]
+   [app.storage.schema :as stsch]
    [app.util.services :as sv]))
 
 (def ^:private allowed-shared-key-ids
   "Only the exporter worker claims and settles durable jobs today."
   #{:exporter})
 
+(defn- get-exporter-scope
+  []
+  {:tenant (cf/get :tenant)
+   :queue :exporter
+   :names #{"export-assets"}})
+
+(defn- with-exporter-scope
+  [cfg]
+  (assoc cfg ::jobs/attempt-scope (get-exporter-scope)))
+
+(def ^:private schema:mutation-result
+  [:map {:title "job-mutation-result" :closed true}
+   [:action [:enum :run :skip]]])
+
+(defn- mutation-result
+  [writes]
+  (if (pos? writes)
+    {:action :run}
+    {:action :skip}))
+
+;; Job transitions record their own durable events. Do not add RPC audit
+;; events that would capture attempt tokens from request params.
+
 ;; ---- RPC METHOD: CLAIM-JOB
 
 (def ^:private schema:claim-job-params
-  [:map {:title "claim-job-params"}
-   [:job-id ::sm/uuid]
-   [:scheduled-at ::ct/inst]])
+  [:map {:title "claim-job-params" :closed true}])
 
 (def ^:private schema:claim-job-result
-  [:map {:title "claim-job-result"}
-   [:action [:enum :run :skip]]
-   [:name {:optional true} ::sm/text]
-   ;; Opaque per-job params blob; intentionally untyped.
-   [:params {:optional true} :any]])
+  [:or {:title "claim-job-result"}
+   [:map {:closed true}
+    [:action [:enum :skip]]]
+   [:map {:closed true}
+    [:action [:enum :run]]
+    [:job-id ::sm/uuid]
+    [:name ::sm/text]
+    [:params :any]
+    [:attempt-no ::sm/int]
+    [:attempt-token ::sm/uuid]]])
 
 (sv/defmethod ::claim-job
+  "Claim the next job for this worker, or return :skip if none is ready.
+  Keep the returned attempt-token private and use it to renew or settle the
+  claimed attempt. If the response is lost, a later claim does not recover
+  its token. The params are plain JSON, not decoded by the job-def."
   {::doc/added "2.20"
    ::sm/params schema:claim-job-params
    ::sm/result schema:claim-job-result
+   ::audit/skip true
    ::rpc/auth false
+   ::rpc/schema-only-validation-error true
    ::rpc/allowed-shared-keys allowed-shared-key-ids}
-  [cfg {:keys [job-id scheduled-at]}]
-  (let [row (jobs/get-job cfg job-id)]
-    ;; Race condition: if the job is claimed between get-job and claim! by
-    ;; another worker, claim! returns 0 and we return :skip. The conditional
-    ;; claim (UPDATE ... WHERE status IN ('new','scheduled','retry') AND
-    ;; scheduled_at=?) handles this correctly: only a pending row with an
-    ;; exact scheduled-at match is claimed, a stale payload is skipped.
-    (if (and row (pos? (jobs/claim cfg job-id scheduled-at)))
-      {:action :run
-       :name   (:name row)
-       :params (:params row)}
-      {:action :skip})))
+  [cfg _]
+  (if-let [{:keys [id name params attempt-no attempt-token]}
+           (jobs/claim-next cfg (get-exporter-scope))]
+    {:action :run
+     :job-id id
+     :name name
+     :params (cond-> params (db/pgobject? params) db/decode-json-pgobject)
+     :attempt-no attempt-no
+     :attempt-token attempt-token}
+    {:action :skip}))
 
 ;; ---- RPC METHOD: REPORT-JOB-PROGRESS
 
 (def ^:private schema:report-job-progress-params
-  [:map {:title "report-job-progress-params"}
-   ;; The progress schema is the same one the jobs substrate validates:
-   ;; `:stage` is mandatory (a keyword of the worker vocabulary) and
-   ;; `:counters` is an optional map of `scope -> {:current :total?}`.
+  [:map {:title "report-job-progress-params" :closed true}
    [:job-id ::sm/uuid]
-   [:progress jobs/schema:progress]])
-
-(def ^:private schema:report-job-progress-result
-  [:map {:title "report-job-progress-result"}
-   [:action [:enum :run :skip]]])
+   [:attempt-token ::sm/uuid]
+   [:progress {:optional true} jobs/schema:progress]])
 
 (sv/defmethod ::report-job-progress
+  "Renew the lease for a claimed attempt and optionally report progress.
+  Return :skip if the attempt no longer owns the job."
   {::doc/added "2.20"
    ::sm/params schema:report-job-progress-params
-   ::sm/result schema:report-job-progress-result
+   ::sm/result schema:mutation-result
+   ::audit/skip true
    ::rpc/auth false
+   ::rpc/schema-only-validation-error true
    ::rpc/allowed-shared-keys allowed-shared-key-ids}
-  [cfg {:keys [job-id progress]}]
-  ;; A lost race (row already terminal) reports :skip so the worker
-  ;; stops retrying a report that can never land, mirroring claim-job.
-  ;; The forced route propagates database errors: the external worker
-  ;; must be able to retry a report it was not sure about. The interrupt
-  ;; the beat raises when the job is no longer active is caught here for
-  ;; the same reason, and it never reaches the HTTP error mapping: it is
-  ;; an internal signal, not a failure of the request.
-  (let [result (ex/try! (jobs/heartbeat cfg
-                                        :job-id job-id
-                                        :progress progress
-                                        ::jobs/force? true))]
-    (cond
-      (ex/exception? result)
-      (if (= :interrupt (:type (ex-data result)))
+  [cfg {:keys [job-id attempt-token progress]}]
+  (try
+    (mutation-result (jobs/heartbeat (with-exporter-scope cfg)
+                                     :job-id job-id
+                                     :attempt-token attempt-token
+                                     :progress progress
+                                     ::jobs/force? true))
+    (catch clojure.lang.ExceptionInfo cause
+      (if (= :interrupt (:type (ex-data cause)))
         {:action :skip}
-        (throw result))
-
-      (pos? result)
-      {:action :run}
-
-      :else
-      {:action :skip})))
+        (throw cause)))))
 
 ;; ---- RPC METHOD: COMPLETE-JOB
 
 (def ^:private schema:complete-job-params
-  [:map {:title "complete-job-params"}
+  [:map {:title "complete-job-params" :closed true}
    [:job-id ::sm/uuid]
+   [:attempt-token ::sm/uuid]
    ;; Per-job result: any JSON-encodable value, nil when the job returns
    ;; nothing. Nested maps and vectors are allowed; unserializable
    ;; values are dropped to nil by jobs/encode-result with a warning. A
@@ -118,55 +130,64 @@
    ;; against it: one that does not conform is rejected and the job is
    ;; not completed.
    [:result [:maybe :any]]
-   ;; Storage object the worker produced for this job. A resource is only
+   ;; A valid job-resource owned by the job's profile. A resource is only
    ;; set, never replaced: a job that already has one is rejected.
    [:resource-id {:optional true} ::sm/uuid]])
 
-(def ^:private schema:complete-job-result
-  [:map {:title "complete-job-result"}
-   [:action [:enum :run :skip]]])
+(defn- validate-resource
+  [cfg {:keys [profile-id]} resource-id]
+  (let [row (when profile-id
+              (db/exec-one! cfg ["SELECT metadata FROM storage_object
+                                  WHERE id = ? AND status = 'valid' AND deleted_at IS NULL
+                                  FOR UPDATE" resource-id]))
+        mdata (some-> (:metadata row) stsch/decode-metadata)]
+    (when-not (and (= stsch/job-resource-bucket (:bucket mdata))
+                   (= profile-id (:profile-id mdata)))
+      (ex/raise :type :validation
+                :code :invalid-resource-id
+                :hint "resource is not available to this job"))))
 
 (sv/defmethod ::complete-job
-  "Complete a job on behalf of the worker that ran it, with the result it
-  produced and, when it wrote one, the resource it stores.
+  "Complete a claimed attempt with its result and optional resource.
 
-  The result of a job whose job-def declares a result schema is validated
-  against it before it is stored: one that does not conform is rejected and
-  the job is not completed. A job that is no longer completable is skipped,
-  and nothing is validated for it."
+  If the job-def declares a result schema, validate the result before
+  storing it. A resource must be a live job-resource owned by the job's
+  profile. Return :skip if the attempt no longer owns the job."
   {::doc/added "2.20"
    ::sm/params schema:complete-job-params
-   ::sm/result schema:complete-job-result
+   ::sm/result schema:mutation-result
+   ::audit/skip true
    ::rpc/auth false
+   ::rpc/schema-only-validation-error true
    ::rpc/allowed-shared-keys allowed-shared-key-ids}
-  [cfg {:keys [job-id result resource-id]}]
-  (if (pos? (jobs/complete cfg
-                           :job-id job-id
-                           :result result
-                           :resource-id resource-id))
-    {:action :run}
-    {:action :skip}))
+  [cfg {:keys [job-id attempt-token result resource-id]}]
+  (mutation-result (jobs/complete (with-exporter-scope cfg)
+                                  :job-id job-id
+                                  :attempt-token attempt-token
+                                  :result result
+                                  :resource-id resource-id
+                                  :resource-validator validate-resource)))
 
 ;; ---- RPC METHOD: FAIL-JOB
 
 (def ^:private schema:fail-job-params
-  [:map {:title "fail-job-params"}
+  [:map {:title "fail-job-params" :closed true}
    [:job-id ::sm/uuid]
+   [:attempt-token ::sm/uuid]
    ;; Rich error report: type/code/hint are required, the map stays
    ;; open to worker-defined details (see jobs/fail).
    [:error jobs/schema:job-error]])
 
-(def ^:private schema:fail-job-result
-  [:map {:title "fail-job-result"}
-   [:action [:enum :run :skip]]])
-
 (sv/defmethod ::fail-job
+  "Fail a claimed attempt with a structured error, or return :skip if the
+  attempt no longer owns the job."
   {::doc/added "2.20"
    ::sm/params schema:fail-job-params
-   ::sm/result schema:fail-job-result
+   ::sm/result schema:mutation-result
+   ::audit/skip true
    ::rpc/auth false
+   ::rpc/schema-only-validation-error true
    ::rpc/allowed-shared-keys allowed-shared-key-ids}
-  [cfg {:keys [job-id error]}]
-  (if (pos? (jobs/fail cfg job-id error))
-    {:action :run}
-    {:action :skip}))
+  [cfg {:keys [job-id attempt-token error]}]
+  (let [cfg (assoc (with-exporter-scope cfg) ::jobs/attempt-token attempt-token)]
+    (mutation-result (jobs/fail cfg job-id error))))

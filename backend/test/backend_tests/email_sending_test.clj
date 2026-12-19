@@ -11,6 +11,7 @@
    [app.email :as emails]
    [app.jobs :as jobs]
    [app.metrics :as-alias mtx]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -201,6 +202,43 @@
    :token "test-token"
    :organization {:name "Acme Inc"
                   :sso-active false}})
+
+(defn- assert-send-is-not-replayed
+  [submit name]
+  (let [sends   (atom 0)
+        pending (atom nil)
+        smtp    (fn [_ _]
+                  (swap! sends inc)
+                  ;; SMTP accepted it, but the worker lost its lease before
+                  ;; writing the result.
+                  (db/exec-one! th/*system*
+                                ["UPDATE job SET lease_until = now() - interval '1 second'
+                                  WHERE id = ?" @pending]))
+        cfg     (assoc th/*system* ::jobs/defs
+                       {name (if (= name :sendmail)
+                               (ig/init-key ::emails/job-def {::emails/sendmail smtp})
+                               (templated-job-def smtp))})
+        scope   {:tenant (cf/get :tenant) :queue :default}
+        id      (submit cfg)
+        job     (jobs/claim-next cfg scope)]
+    (reset! pending id)
+    (t/is (= id (:id job)))
+    (t/is (false? (:replay-safe job)))
+    (#'runner/run-job cfg job)
+    (jobs/reconcile-expired cfg (:tenant scope))
+    (t/is (= 1 @sends))
+    (t/is (= "aborted" (:status (jobs/get-job cfg id))))
+    (t/is (nil? (jobs/claim-next cfg scope)))))
+
+(t/deftest raw-email-with-uncertain-result-is-not-sent-again
+  (assert-send-is-not-replayed
+   #(emails/send % {:to "a@example.com" :subject "hello" :body "message"})
+   :sendmail))
+
+(t/deftest templated-email-with-uncertain-result-is-not-sent-again
+  (assert-send-is-not-replayed
+   #(emails/send-template % (assoc invite-to-team-recipe ::emails/template "invite-to-team"))
+   :send-templated-mail))
 
 (t/deftest templated-registry-covers-all-factories
   (t/is (= #{"feedback" "register" "password-recovery" "password-changed"

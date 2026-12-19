@@ -15,6 +15,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
    [app.main :as-alias main]
@@ -113,6 +114,12 @@
    [:file-id ::sm/uuid]
    [:label {:optional true} :string]])
 
+(defn- lock-editable-file-path
+  [cfg profile-id file-id]
+  (let [path (lifecycle/lock-live-file-path cfg file-id)]
+    (files/check-edition-permissions! cfg profile-id file-id)
+    path))
+
 (sv/defmethod ::create-file-snapshot
   {::doc/added "1.20"
    ::sm/params schema:create-file-snapshot
@@ -136,15 +143,15 @@
   ;; re-read the same row with FOR UPDATE; holding a shared lock while
   ;; asking for the exclusive one deadlocks two concurrent readers.
   (let [file        (bfc/get-file cfg file-id :lock-for-update? true)
+        {:keys [team-id project-id]} (lock-editable-file-path cfg profile-id file-id)
         check-quota (fn []
-                      (let [project (db/get-by-id cfg :project (:project-id file))]
-                        (-> cfg
-                            (assoc ::quotes/profile-id profile-id)
-                            (assoc ::quotes/project-id (:id project))
-                            (assoc ::quotes/team-id (:team-id project))
-                            (assoc ::quotes/file-id (:id file))
-                            (quotes/check! {::quotes/id ::quotes/snapshots-per-file}
-                                           {::quotes/id ::quotes/snapshots-per-team}))))]
+                      (-> cfg
+                          (assoc ::quotes/profile-id profile-id)
+                          (assoc ::quotes/project-id project-id)
+                          (assoc ::quotes/team-id team-id)
+                          (assoc ::quotes/file-id (:id file))
+                          (quotes/check! {::quotes/id ::quotes/snapshots-per-file}
+                                         {::quotes/id ::quotes/snapshots-per-team})))]
     (fsnap/create! cfg file
                    {:label label
                     :profile-id profile-id
@@ -167,6 +174,13 @@
   (let [expected-revn (:revn (bfc/get-minimal-file pool file-id))]
     (db/tx-run! cfg
                 (fn [cfg]
+                  ;; Keep the restore's nonblocking file lock before locking
+                  ;; the parents and rechecking permissions.
+                  (when-not (db/exec-one! cfg ["SELECT id FROM file WHERE id = ? FOR UPDATE SKIP LOCKED" file-id])
+                    (ex/raise :type :conflict
+                              :code :file-locked
+                              :hint "the file is currently locked by another operation, retry later"))
+                  (lock-editable-file-path cfg profile-id file-id)
                   (let [snapshot (fsnap/get-minimal-snapshot cfg file-id id)
                         vern     (fsnap/restore! cfg file-id id :expected-revn expected-revn)]
                     ;; Peers name the restored version by its label when a

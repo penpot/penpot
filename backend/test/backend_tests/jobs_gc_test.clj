@@ -16,6 +16,8 @@
    [app.main :as main]
    [app.metrics :as-alias mtx]
    [app.metrics.definition :as-alias mdef]
+   [app.msgbus :as mbus]
+   [app.rpc :as-alias rpc]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :refer [configure-storage-backend]]
@@ -53,24 +55,25 @@
                               :content-type "text/plain"})))
 
 (defn- mk-job
-  [{:keys [status profile-id resource-id expires-at modified-at]
+  [{:keys [status profile-id resource-id expires-at modified-at delivery-mode]
     :or   {status "new"}}]
   (let [id (uuid/next)]
-    (th/db-insert! :job {:id           id
-                         :name         "test-job"
-                         :tenant       (cf/get :tenant)
-                         :queue        "default"
-                         :params       (db/json {})
-                         :priority     100
-                         :max-retries  3
-                         :retry-num    0
-                         :status       status
-                         :profile-id   profile-id
-                         :resource-id  resource-id
-                         :expires-at   expires-at
-                         :scheduled-at (ct/now)
-                         :created-at   (ct/now)
-                         :modified-at  (or modified-at (ct/now))})
+    (th/db-insert! :job {:id            id
+                         :name          "test-job"
+                         :tenant        (cf/get :tenant)
+                         :queue         (if (= "postgres" delivery-mode) "postgres/default" "default")
+                         :delivery-mode delivery-mode
+                         :params        (db/json {})
+                         :priority      100
+                         :max-retries   3
+                         :retry-num     0
+                         :status        status
+                         :profile-id    profile-id
+                         :resource-id   resource-id
+                         :expires-at    expires-at
+                         :scheduled-at  (ct/now)
+                         :created-at    (ct/now)
+                         :modified-at   (or modified-at (ct/now))})
     id))
 
 (t/deftest gc-records-deleted-rows
@@ -94,7 +97,7 @@
     (t/is (= 1.0 (counter-value metrics ["expired" "deleted"])))))
 
 (t/deftest job-rows-are-protected-against-unintended-deletes
-  (let [job-id (mk-job {:expires-at (ct/in-past {:minutes 5})})]
+  (let [job-id (mk-job {:status "completed" :expires-at (ct/in-past {:minutes 5})})]
     (t/testing "a stray DELETE is blocked by the deletion protection trigger"
       (t/is (thrown-with-msg? Exception #"unable to proceed to delete row"
                               (th/db-exec! ["DELETE FROM job WHERE id = ?" job-id])))
@@ -156,13 +159,90 @@
                          :priority     100
                          :max-retries  3
                          :retry-num    0
-                         :status       "new"
+                         :status       "completed"
                          :expires-at   (ct/in-past {:minutes 5})
                          :scheduled-at (ct/now)
                          :created-at   (ct/now)
                          :modified-at  (ct/now)})
     (th/run-task! :jobs-gc {})
     (t/is (nil? (th/db-get :job {:id expired-id} :id :status)))))
+
+(t/deftest gc-keeps-recent-legacy-jobs-even-if-their-expiry-has-passed
+  (let [expires-at (ct/in-past "1m")
+        queued     (mk-job {:status "new" :expires-at expires-at})
+        scheduled  (mk-job {:status "scheduled" :expires-at expires-at})]
+    (th/run-task! :jobs-gc {})
+    (t/is (= "new" (:status (th/db-get :job {:id queued}))))
+    (t/is (= "scheduled" (:status (th/db-get :job {:id scheduled}))))))
+
+(t/deftest gc-aborts-abandoned-legacy-jobs-without-replaying-them
+  (let [profile-id (:id (th/create-profile* 1))
+        job-id     (mk-job {:status "scheduled" :profile-id profile-id :expires-at (ct/in-past "1m")})
+        future-id  (mk-job {:status "retry" :profile-id profile-id})
+        tenant-id  (mk-job {:status "scheduled" :profile-id profile-id})]
+    (th/db-exec! ["UPDATE job SET modified_at = now() - interval '25 hours' WHERE id IN (?, ?, ?)"
+                  job-id future-id tenant-id])
+    (th/db-exec! ["UPDATE job SET scheduled_at = now() + interval '1 hour' WHERE id = ?" future-id])
+    (th/db-update! :job {:tenant (str (cf/get :tenant) "-other")} {:id tenant-id})
+    (th/run-task! :jobs-gc {})
+    (let [job (jobs/get-job th/*system* job-id)]
+      (t/is (= "aborted" (:status job)))
+      (t/is (= :legacy-delivery-abandoned (some-> (:error job) jobs/decode-job-error :code)))
+      (t/is (ct/is-after? (:expires-at job) (ct/now)))
+      (t/is (nil? (:delivery-mode job))))
+    (th/run-task! :jobs-gc {})
+    (t/is (= ["end"] (mapv :kind (th/db-exec! ["SELECT kind FROM job_event WHERE job_id = ?" job-id]))))
+    (t/is (= "retry" (:status (th/db-get :job {:id future-id}))))
+    (t/is (= "scheduled" (:status (th/db-get :job {:id tenant-id}))))
+    (th/db-exec! ["UPDATE job SET expires_at = now() - interval '1 second' WHERE id = ?" job-id])
+    (th/run-task! :jobs-gc {})
+    (t/is (nil? (th/db-get :job {:id job-id})))))
+
+(t/deftest gc-publishes-a-profile-job-abort-after-the-commit
+  (let [profile-id (:id (th/create-profile* 1))
+        job-id     (mk-job {:status "running" :profile-id profile-id
+                            :modified-at (ct/in-past "2h")})
+        seen       (atom nil)
+        publish    mbus/pub!]
+    (with-redefs [mbus/pub! (fn [bus & {:keys [topic message] :as args}]
+                              (when (= job-id (:job-id message))
+                                (reset! seen [topic (:kind message)
+                                              (:status (th/db-get :job {:id job-id}))]))
+                              (apply publish bus (mapcat identity args)))]
+      (th/run-task! :jobs-gc {}))
+    (t/is (= [profile-id "end" "aborted"] @seen))
+    (let [out (th/command! {::th/type :get-job ::rpc/profile-id profile-id :id job-id})]
+      (t/is (th/success? out))
+      (t/is (= "failed" (get-in out [:result :status])))
+      (t/is (= :legacy-delivery-abandoned (get-in out [:result :error :code]))))))
+
+(t/deftest gc-rechecks-the-legacy-heartbeat-after-selection
+  (let [job-id   (mk-job {:status "running" :modified-at (ct/in-past "2h")})
+        original jobs/abort-abandoned-legacy]
+    (with-redefs [jobs/abort-abandoned-legacy
+                  (fn [cfg tenant id]
+                    (when (= job-id id)
+                      (th/db-exec! ["UPDATE job SET modified_at = clock_timestamp() WHERE id = ?" id]))
+                    (original cfg tenant id))]
+      (th/run-task! :jobs-gc {}))
+    (t/is (= "running" (:status (th/db-get :job {:id job-id}))))
+    (t/is (empty? (th/db-query :job-event {:job-id job-id})))))
+
+(t/deftest gc-advances-past-a-page-of-locked-legacy-jobs
+  (dotimes [_ 65]
+    (mk-job {:status "scheduled" :modified-at (ct/in-past "25h")}))
+  (let [ids    (mapv :id (th/db-exec! ["SELECT id FROM job ORDER BY id"]))
+        locked (subvec ids 0 64)
+        later  (peek ids)]
+    (db/tx-run! th/*system*
+                (fn [{:keys [::db/conn]}]
+                  (db/exec! conn ["SELECT id FROM job WHERE id = ANY(?) FOR UPDATE"
+                                  (db/create-array conn "uuid" locked)])
+                  (th/run-task! :jobs-gc {})
+                  (t/is (= "aborted" (:status (th/db-get :job {:id later}))))
+                  (t/is (every? #(= "scheduled" (:status (th/db-get :job {:id %}))) locked))))
+    (th/run-task! :jobs-gc {})
+    (t/is (every? #(= "aborted" (:status (th/db-get :job {:id %}))) locked))))
 
 (t/deftest gc-params-accept-string-min-age
   (t/testing "duration strings validate like durations and millis"
@@ -359,3 +439,39 @@
     (t/testing "active rows survive expiration"
       (t/is (some? (th/db-get :job {:id running-id} :id :status)))
       (t/is (some? (th/db-get :job {:id retry-id} :id :status))))))
+
+(t/deftest gc-preserves-postgres-jobs-with-stale-expiry-while-active
+  (let [object    (mk-storage-object)
+        options   {:expires-at (ct/in-past {:minutes 5}) :delivery-mode "postgres"}
+        queued-id (mk-job (assoc options :resource-id (:id object)))
+        handoff   (mk-job (assoc options :status "scheduled"))
+        running   (mk-job (assoc options :status "running"))
+        retrying  (mk-job (assoc options :status "retry"))]
+    (t/is (zero? (:deleted-expired (th/run-task! :jobs-gc {}))))
+    (t/is (= "new" (:status (th/db-get :job {:id queued-id}))))
+    (t/is (= "scheduled" (:status (th/db-get :job {:id handoff}))))
+    (t/is (= "running" (:status (th/db-get :job {:id running}))))
+    (t/is (= "retry" (:status (th/db-get :job {:id retrying}))))
+    (t/is (nil? (:touched-at (th/db-get :storage-object {:id (:id object)}))))))
+
+(t/deftest gc-expires-terminal-postgres-user-jobs-and-touches-resources
+  (let [profile-id (:id (th/create-profile* 1))
+        object     (mk-storage-object)
+        options    {:profile-id profile-id :delivery-mode "postgres" :status "completed"}
+        expired-id (mk-job (assoc options :expires-at (ct/in-past {:minutes 5})
+                                  :resource-id (:id object)))
+        recent-id  (mk-job (assoc options :expires-at (ct/in-future {:minutes 5})
+                                  :modified-at (ct/in-past {:days 10})))]
+    (t/is (= 1 (:deleted-expired (th/run-task! :jobs-gc {}))))
+    (t/is (nil? (th/db-get :job {:id expired-id})))
+    (t/is (some? (th/db-get :job {:id recent-id})))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id object)}))))))
+
+(t/deftest gc-retains-its-age-based-policy-for-internal-postgres-terminal-jobs
+  (let [job-id (mk-job {:delivery-mode "postgres"
+                        :status        "failed"
+                        :modified-at   (ct/in-past {:days 10})})
+        result (th/run-task! :jobs-gc {})]
+    (t/is (zero? (:deleted-expired result)))
+    (t/is (= 1 (:deleted-retained result)))
+    (t/is (nil? (th/db-get :job {:id job-id})))))

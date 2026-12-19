@@ -331,7 +331,9 @@
                    reuse-conn (assoc ::db/conn (::db/conn cfg)))
                  {::jobs/name :sendmail
                   ::jobs/delay 0
-                  ::jobs/max-retries 4
+                  ;; A lost acknowledgement cannot prove that SMTP did not send it.
+                  ::jobs/replay-safe false
+                  ::jobs/max-retries 0
                   ::jobs/priority 200
                   ::jobs/params email})))
 
@@ -701,7 +703,8 @@
                    reuse-conn (assoc ::db/conn (::db/conn cfg)))
                  {::jobs/name :send-templated-mail
                   ::jobs/delay 0
-                  ::jobs/max-retries 4
+                  ::jobs/replay-safe false
+                  ::jobs/max-retries 0
                   ::jobs/priority 200
                   ::jobs/params (cond-> (assoc recipe :template template)
                                   ;; `:public-uri` arrives as a URI record

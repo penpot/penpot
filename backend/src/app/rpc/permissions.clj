@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.nitrate :as nitrate]))
 
 (def schema:permissions
@@ -151,7 +152,8 @@
                                (some? project-id) (get-team-id-for-project cfg project-id)
                                (some? file-id)    (get-team-id-for-file cfg file-id))]
     (when (and resolved-team-id
-               (some? (db/get* cfg :team {:id resolved-team-id})))
+               (some? (db/get* cfg :team {:id resolved-team-id}))
+               (not (deletion-model/profile-root-hidden-team? cfg resolved-team-id)))
       resolved-team-id)))
 
 (defn get-organization-owner-permissions

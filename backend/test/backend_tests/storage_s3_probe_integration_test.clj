@@ -15,7 +15,6 @@
    [app.storage.s3 :as s3]
    [app.storage.tmp :as tmp]
    [app.tasks.export-binfile :as export]
-   [app.worker.dispatcher :as dispatcher]
    [backend-tests.binfile-test :as bt]
    [backend-tests.helpers :as th]
    [backend-tests.tasks.binfile-jobs-integration-test :as job-test]
@@ -209,7 +208,6 @@
             handler    (fn [context params] (export/execute-export cfg context params))
             runner     (assoc-in runner [::jobs/defs :export-binfile ::jobs/handler] handler)]
         (t/is (th/success? out))
-        (dispatcher/run-batch (#'job-test/dispatcher-cfg))
         (#'job-test/run-one runner)
         (let [row (#'job-test/job-row job-id)]
           (t/is (= "failed" (:status row)))

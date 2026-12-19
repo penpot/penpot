@@ -57,9 +57,7 @@ representing that the object may be being used in other files.
 
 ## Serving objects
 
-Stored objects are always served by Penpot (even if they have a public URL,
-like when <code class="language-clojure">:s3</code> storage are used). We have an endpoint <code class="language-text">/assets</code> with three
-variants:
+The `/assets` endpoint has three variants:
 
 ```bash
 /assets/by-id/<uuid>
@@ -67,12 +65,13 @@ variants:
 /assets/by-file-media-id/<uuid>/thumbnail
 ```
 
-They take an object and retrieve its data to the user. For <code class="language-clojure">:db</code> backend, the
-data is extracted from the database and served by the app. For the other ones,
-we calculate the real url of the object, and pass it to our **nginx** server,
-via special HTTP headers, for it to retrieve the data and serve it to the user.
+The `by-id` route takes a storage object ID. The file-media routes take a file-media-object ID and check access to its file. A share link grants access only to media referenced by its filtered viewer scope, including media owned by the shared file. The `file-media-object` and `file-object-thumbnail` storage buckets remain publicly accessible through `by-id` when the storage object ID is known; the file-media route is not a restriction on that separate route.
 
-This is the same in all environments (devenv, production or on premise).
+An authenticated reader can pass the live consumer's `file-id` query parameter to access a media object referenced in a marked linked library. The handler checks the consumer permission, current same-team dependency path, and reference in the library's current payload in one snapshot. A consumer share link can instead authorize media from a live or marked dependency when its filtered viewer scope references the media; the handler recalculates that scope for each request in the same snapshot. Excluded pages, unreferenced or deleted components, and a marked library's own share link do not grant access. The same rules apply to the thumbnail route. Successful responses from both file-media routes carry `Cache-Control: no-store`.
+
+Share-link media authorization loads the consumer and its current dependency graph, realizes their pointer data and runs the viewer's component traversal on every request. Its cost grows with file and library size and the number of images; it has not been benchmarked at production scale. Do not cache the authorization result without a design that revalidates share-link, page, content and dependency changes.
+
+For filesystem storage the handler returns an `X-Accel-Redirect` header for nginx. For S3 storage it returns a redirect to a signed URL. New requests recheck access, but a signed URL already issued stays usable until it expires.
 
 ## Object buckets
 

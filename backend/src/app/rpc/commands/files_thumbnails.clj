@@ -21,6 +21,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
@@ -240,10 +241,10 @@
       FOR UPDATE")
 
 (def sql:create-file-object-thumbnail
-  "INSERT INTO file_tagged_object_thumbnail (file_id, object_id, tag, media_id)
-   VALUES (?, ?, ?, ?)
+  "INSERT INTO file_tagged_object_thumbnail (file_id, object_id, tag, media_id, deleted_at)
+   VALUES (?, ?, ?, ?, NULL)
        ON CONFLICT (file_id, object_id, tag)
-       DO UPDATE SET updated_at=?, media_id=?, deleted_at=?
+       DO UPDATE SET updated_at=?, media_id=excluded.media_id, deleted_at=excluded.deleted_at
    RETURNING *")
 
 (defn- persist-thumbnail!
@@ -256,23 +257,23 @@
     (sto/put-object! storage
                      {::sto/content data
                       ::sto/deduplicate? true
+                      ::sto/touch true
                       ::sto/touched-at created-at
                       :content-type mtype
                       :bucket "file-object-thumbnail"})))
 
 (defn- create-file-object-thumbnail!
-  [{:keys [::sto/storage] :as cfg} file object-id media tag]
-  (let [file-id   (:id file)
-        timestamp (ct/now)
+  [{:keys [::sto/storage] :as cfg} profile-id file-id object-id media tag]
+  (let [timestamp (ct/now)
         media     (persist-thumbnail! storage media timestamp)
         [th1 th2] (db/tx-run! cfg (fn [{:keys [::db/conn]}]
+                                    (lifecycle/lock-live-file-path conn file-id)
+                                    (files/check-edition-permissions! conn profile-id file-id)
                                     (let [th1 (db/exec-one! conn [sql:get-file-object-thumbnail file-id object-id tag])
                                           th2 (db/exec-one! conn [sql:create-file-object-thumbnail
                                                                   file-id object-id tag
                                                                   (:id media)
-                                                                  timestamp
-                                                                  (:id media)
-                                                                  (:deleted-at file)])]
+                                                                  timestamp])]
                                       [th1 th2])))]
 
     (when (and (some? th1)
@@ -307,8 +308,7 @@
   (media.v/check-media-size media)
 
   (db/run! cfg files/check-edition-permissions! profile-id file-id)
-  (when-let [file (files/get-minimal-file cfg file-id {::db/check-deleted false})]
-    (create-file-object-thumbnail! cfg file object-id media (or tag "frame"))))
+  (create-file-object-thumbnail! cfg profile-id file-id object-id media (or tag "frame")))
 
 ;; --- MUTATION COMMAND: delete-file-object-thumbnail
 
@@ -413,7 +413,6 @@
 
   (when-not (db/read-only? (::db/pool cfg))
     (let [storage (::sto/storage cfg)
-          file    (bfc/get-file cfg file-id :include-deleted? true :load-data? false)
           props   (db/tjson (or (:props params) {}))
           {:keys [path mtype]} (svg/sanitize-svg-upload (:media params))
           hash    (sto/calculate-hash path)
@@ -424,6 +423,7 @@
           media   (sto/put-object! storage
                                    {::sto/content data
                                     ::sto/deduplicate? true
+                                    ::sto/touch true
                                     ::sto/touched-at tnow
                                     :content-type mtype
                                     :bucket "file-thumbnail"})
@@ -432,6 +432,8 @@
 
           result  (db/tx-run! cfg
                               (fn [{:keys [::db/conn]}]
+                                (lifecycle/lock-live-file-path conn file-id)
+                                (files/check-edition-permissions! conn profile-id file-id)
                                 (let [thumb (db/get* conn :file-thumbnail
                                                      {:file-id file-id :revn revn}
                                                      {::db/remove-deleted false
@@ -442,7 +444,7 @@
                                         (sto/touch-object! storage (:media-id thumb)))
                                       (db/update! conn :file-thumbnail
                                                   {:media-id (:id media)
-                                                   :deleted-at (:deleted-at file)
+                                                   :deleted-at nil
                                                    :updated-at tnow
                                                    :props props}
                                                   {:file-id file-id :revn revn}))
@@ -451,7 +453,7 @@
                                                  :revn revn
                                                  :created-at tnow
                                                  :updated-at tnow
-                                                 :deleted-at (:deleted-at file)
+                                                 :deleted-at nil
                                                  :props props
                                                  :media-id (:id media)}))
                                   media)))]

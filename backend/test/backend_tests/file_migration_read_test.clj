@@ -332,7 +332,7 @@
   ;; A cfg marked `::db/read-only` migrates in memory too: `db/tx-run!` opens
   ;; the transaction read-only, `get-file*` sees the connection read-only and
   ;; takes the no-persist branch. The config flag that fills this key is
-  ;; legacy, but the key is set by hand (objects-gc, the REPL), so the read
+  ;; legacy, but the key is set by hand (GC jobs, the REPL), so the read
   ;; must keep working under it.
   (with-redefs [cf/get (th/config-get-mock {:file-data-backend "storage"})]
     (let [{:keys [file-id page-id]} (create-file!)

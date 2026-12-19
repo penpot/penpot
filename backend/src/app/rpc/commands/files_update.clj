@@ -25,9 +25,11 @@
    [app.features.fdata :as fdata]
    [app.features.file-branches :as fbranches]
    [app.features.file-changes :as fchanges]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
+   [app.features.project-modified :as project-modified]
    [app.http.errors :as errors]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
@@ -46,7 +48,9 @@
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
    [clojure.set :as set]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str])
+  (:import
+   java.sql.SQLTransientException))
 
 (declare ^:private get-lagged-changes)
 (declare ^:private send-notifications)
@@ -58,6 +62,7 @@
 (declare ^:private infrastructure-error?)
 (declare ^:private sql:catch-up-head)
 (declare ^:private valid-catch-up-boundary?)
+(declare ^:private relink-media)
 
 ;; PUBLIC API; intended to be used outside of this module
 (declare update-file-data!)
@@ -390,10 +395,16 @@
                      (cfeat/check-client-features! (:features params))
                      (cfeat/check-file-features! (:features file)))
 
+        team-features-to-add (-> features
+                                 (set/difference (:features team))
+                                 (set/difference cfeat/no-team-inheritable-features)
+                                 (not-empty))
+
         params   (-> params
                      (assoc :profile-id profile-id)
                      (assoc :features (set/difference features cfeat/frontend-only-features))
                      (assoc :team team)
+                     (assoc :team-features-to-add team-features-to-add)
                      (assoc :file file))
 
         cfg      (assoc cfg ::timestamp (ct/now)
@@ -432,20 +443,6 @@
                                   (get :app.http/request)
                                   (errors/request->context))]
       (try
-        ;; Persist newly inherited features as part of the admitted save.
-        (when-let [features (-> features
-                                (set/difference (:features team))
-                                (set/difference cfeat/no-team-inheritable-features)
-                                (not-empty))]
-          (let [features (-> features
-                             (set/union (:features team))
-                             (set/difference cfeat/no-team-inheritable-features)
-                             (into-array))]
-            (db/update! conn :team
-                        {:features features}
-                        {:id (:id team)}
-                        {::db/return-keys false})))
-
         (mtx/run! metrics {:id :update-file-changes :inc (count redo-changes)})
 
         (-> (update-file* cfg params response-version)
@@ -695,6 +692,16 @@
              :recovery (get-save-recovery cfg params revn matches?)}
       (seq written) (assoc :saved-revn (:revn (peek written)))
       ordinary? (assoc :edit-matches-request matches?))))
+(defn- lock-save-path
+  [conn profile-id {:keys [id project-id team-id]} team-features-to-add]
+  (let [mode (if team-features-to-add :save-with-team-update :save)
+        path (lifecycle/lock-live-file-path conn id mode)]
+    ;; The project may have moved while we applied changes using its team.
+    (when (or (not= (:team-id path) team-id)
+              (not= (:project-id path) project-id))
+      (throw (SQLTransientException. "File hierarchy changed during save")))
+    (when-not (:can-edit (bfc/get-file-permissions-for-path conn profile-id id project-id team-id))
+      (ex/raise :type :not-found :code :object-not-found :hint "not found"))))
 
 (defn- update-file*
   "Internal function, part of the update-file process, that encapsulates
@@ -704,8 +711,8 @@
   Follow the inner implementation to `update-file-data!` function.
 
   Only intended for internal use on this module."
-  [{:keys [::timestamp] :as cfg}
-   {:keys [profile-id file team features redo-changes commits session-id skip-validate] :as params}
+  [{:keys [::db/conn ::timestamp] :as cfg}
+   {:keys [profile-id file team features redo-changes commits session-id skip-validate team-features-to-add] :as params}
    response-version]
 
   (fdata/with-tracked-pointers cfg
@@ -730,6 +737,14 @@
                                file
                                process-changes-and-validate
                                redo-changes commits skip-validate))
+
+          ;; Lock the hierarchy before relinking media or persisting any data.
+          _ (lock-save-path conn profile-id file team-features-to-add)
+          media-refs (::media-refs file)
+          file (dissoc file ::media-refs)
+          file (if (seq media-refs)
+                 (relink-media (assoc cfg ::save-version response-version) file media-refs)
+                 file)
 
           ;; Only the accepted changes are stored and broadcast
           redo-changes         (::redo-changes file)
@@ -769,6 +784,22 @@
           (when (and v2? saved? repair)
             (let [{:keys [id revn]} (peek revisions)]
               {:id id :revn revn :changes (:changes repair) :position :before-edit}))]
+
+      (when (and saved? team-features-to-add)
+        (let [current  (teams/get-team conn :profile-id profile-id :team-id (:team-id file))
+              features (-> team-features-to-add
+                           (set/union (:features current))
+                           (set/difference cfeat/no-team-inheritable-features)
+                           (into-array))]
+          (try
+            (db/update! conn :team
+                        {:features features}
+                        {:id (:id current)}
+                        {::db/return-keys false})
+            (catch Throwable cause
+              (when-let [timings (::validation-timings cfg)]
+                (swap! timings assoc ::failed-stage "pre-changes"))
+              (throw cause)))))
 
       (when snapshot
         (fsnap/create! cfg snapshot
@@ -879,7 +910,7 @@
   "Function responsible of persisting already encoded file. Should be
   used together with `get-file` and `update-file-data!`.
 
-  It also updates the project modified-at attr."
+  It records a durable request to update the project modified-at attr."
   [{:keys [::db/conn ::timestamp] :as cfg} file]
   (let [;; The timestamp can be nil because this function is also
         ;; intended to be used outside of this module
@@ -892,12 +923,9 @@
             (assoc :modified-at modified-at)
             (assoc :has-media-trimmed false))]
 
-    (db/update! conn :project
-                {:modified-at modified-at}
-                {:id (:project-id file)}
-                {::db/return-keys false})
+    (project-modified/register cfg (:project-id file) modified-at)
 
-    (bfc/update-file! cfg file)))
+    (bfc/update-file! cfg file ::bfc/preserve-project? true)))
 
 (defn- invalidate-caches!
   [cfg {:keys [id] :as file}]
@@ -1499,7 +1527,7 @@
               (repair-or-reject cfg original file libs changes commits skip-validate tracked cause))))]
 
     (if-let [media-refs (-> @state :media-refs not-empty)]
-      (relink-media cfg file media-refs)
+      (assoc file ::media-refs media-refs)
       (cond-> file
         (and (::classify-catch-up cfg)
              (not (::file-migrated cfg))
