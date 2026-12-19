@@ -149,6 +149,8 @@
    [:map {:title "config"}
     [:flags {:optional true} [::sm/set :string]]
     [:admins {:optional true} [::sm/set ::sm/email]]
+    [:superusers {:optional true} [::sm/set ::sm/email]]
+    [:jfr-local-dir {:optional true} :string]
     [:secret-key {:optional true} :string]
     [:secret-key-file {:optional true} :string]
 

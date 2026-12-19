@@ -6,6 +6,7 @@
 
 (ns app.rpc
   (:require
+   [app.auth :as-alias auth]
    [app.auth.ldap :as-alias ldap]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
@@ -16,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.jfr :as-alias jfr]
    [app.http :as-alias http]
    [app.http.access-token :as actoken]
    [app.http.client :as-alias http.client]
@@ -28,6 +30,7 @@
    [app.msgbus :as-alias mbus]
    [app.nitrate :as nitrate]
    [app.redis :as rds]
+   [app.rpc.admin.perms :as admin.perms]
    [app.rpc.climit :as climit]
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as cond]
@@ -429,6 +432,36 @@
           (f cfg params))))
     f))
 
+(defn- wrap-admin-authentication
+  [_ f mdata]
+  (let [session-only? (::admin.perms/session-only mdata)
+        required      (admin.perms/method-perm mdata)]
+    (fn [cfg {:keys [::profile-id ::auth-type ::token-type ::token-perms] :as params}]
+      (cond
+        (not (uuid? profile-id))
+        (ex/raise :type :authentication
+                  :code :authentication-required
+                  :hint "authentication required for this endpoint")
+
+        (and (= auth-type :session)
+             (contains? (::auth/superusers cfg) profile-id))
+        (f cfg params)
+
+        (and (not session-only?)
+             (= auth-type :token)
+             (= token-type "admin"))
+        (if (contains? (set token-perms) required)
+          (f cfg params)
+          (ex/raise :type :authorization
+                    :code :missing-perms
+                    :hint "missing required permissions"
+                    :required #{required}))
+
+        :else
+        (ex/raise :type :authorization
+                  :code :superuser-required
+                  :hint "superuser session required for this endpoint")))))
+
 (defn- wrap
   [cfg f mdata]
   (as-> f $
@@ -441,7 +474,9 @@
     (wrap-audit cfg $ mdata)
     (wrap-nitrate-sso cfg $ mdata)
     (wrap-params-validation cfg $ mdata)
-    (wrap-authentication cfg $ mdata)))
+    (if (= (::module cfg) "admin")
+      (wrap-admin-authentication cfg $ mdata)
+      (wrap-authentication cfg $ mdata))))
 
 (defn- wrap-shared-key-authorization
   "Authorizes a shared-key caller against the method's `::allowed-shared-keys`.
@@ -588,6 +623,31 @@
     (resolve-management-methods cfg)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; ADMIN METHODS
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defmethod ig/assert-key ::admin-methods
+  [_ params]
+  (assert (sm/check [:map
+                     [::auth/superusers [:set ::sm/uuid]]
+                     ::db/pool
+                     ::mtx/metrics
+                     ::setup/props]
+                    params)))
+
+(defmethod ig/init-key ::admin-methods
+  [_ cfg]
+  (let [mods    (cond-> ['app.rpc.admin.team 'app.rpc.admin.tokens]
+                  (some? (::jfr/service cfg)) (conj 'app.rpc.admin.jfr))
+        methods (apply sv/scan-ns mods)
+        cfg     (assoc cfg
+                       ::module "admin"
+                       ::type "command"
+                       ::metrics-id :rpc-admin-timing
+                       ::admin.perms/grantable (admin.perms/grantable-perms (map second methods)))]
+    (into {} (map (partial process-method cfg wrap)) methods)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; ROUTES
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -611,10 +671,11 @@
   (assert (db/pool? (::db/pool params)) "expect valid database pool")
   (assert (session/manager? (::session/manager params)) "expect valid session manager")
   (assert (valid-methods? (::methods params)) "expect valid methods map")
-  (assert (valid-methods? (::management-methods params)) "expect valid methods map"))
+  (assert (valid-methods? (::management-methods params)) "expect valid methods map")
+  (assert (valid-methods? (::admin-methods params)) "expect valid methods map"))
 
 (defmethod ig/init-key ::routes
-  [_ {:keys [::methods ::management-methods ::setup/shared-keys] :as cfg}]
+  [_ {:keys [::methods ::management-methods ::admin-methods ::setup/shared-keys] :as cfg}]
   ["/api"
    ["/management"
     ["/methods/:method-name"
@@ -639,6 +700,13 @@
                 :label "main"
                 :base-uri (cf/get-public-uri "api/main")
                 :description "MAIN API")]
+
+   ["/admin"
+    ["/methods/:method-name"
+     {:middleware [[sec/client-header-check]
+                   [session/authz cfg]
+                   [actoken/authz (assoc cfg ::actoken/allow-admin true)]]
+      :handler (make-rpc-handler admin-methods)}]]
 
    ;; BACKWARD COMPATIBILITY
    ["/_doc" {:handler (redirect (cf/get-public-uri "api/main/doc"))}]

@@ -844,6 +844,32 @@ For each key, a present direct variable takes priority over its `_FILE` variable
 
 The backend, exporter, and media processor remove Unicode whitespace and the byte order mark `U+FEFF` from key file contents. This covers `U+0009–U+000D`, `U+0020`, `U+0085`, `U+00A0`, `U+1680`, `U+2000–U+200A`, `U+2028`, `U+2029`, `U+202F`, `U+205F`, and `U+3000`. They apply this rule to file contents, not direct environment variables. For Admin Console and Nexus, configure the same key without whitespace on both sides; do not assume the consumer normalizes files in the same way.
 
+### Admin API
+
+Set `PENPOT_SUPERUSERS` on the backend to a comma-separated list of email addresses for existing Penpot profiles. The list is empty by default. To issue or use Admin API tokens, include `enable-access-tokens` in the backend's `PENPOT_FLAGS`.
+
+```yaml
+# Backend environment
+PENPOT_SUPERUSERS: "operator@example.com,backup-operator@example.com"
+```
+
+Each backend resolves these addresses to profile IDs at startup, after database migrations. Email matching is case-insensitive. Restart all backends after changing the list or creating a configured profile that did not exist at the last startup. `PENPOT_ADMINS` keeps its existing behavior and does not grant access to the Admin API.
+
+Removing a profile from `PENPOT_SUPERUSERS` removes its session access after restart but does not revoke existing tokens. Use the [Admin API guide](/technical-guide/integration/#admin-api) to issue, use, and revoke tokens.
+
+#### Java Flight Recorder
+
+Admin API recording is off by default. To enable it, add `enable-admin-jfr` to `PENPOT_FLAGS` on the selected backend replica and set `PENPOT_JFR_LOCAL_DIR` to the absolute path of its protected local recording directory. Keep `enable-access-tokens` if operators will use Admin API tokens. The replica must persist full audit events. This follows the `nexus` or `admin-console` backend flag, not `enable-audit-log` or telemetry.
+
+Before enabling it:
+
+1. Check that the exact backend image you intend to run includes the `jdk.jfr` module. Use the Java executable in that image to check `java --list-modules`.
+2. Give the replica a dedicated, ephemeral local disk volume with an enforced hard limit of 512 MiB to start. Use a bounded volume or a host-enforced quota, not `tmpfs`. Keep `PENPOT_JFR_LOCAL_DIR` exclusive to this replica and accessible only to the backend account. Do not use a shared mount, the shared temporary directory, or a storage bucket. The shared temporary-file cleaner only receives deletion requests for completed recordings; the recording files stay in the private local directory.
+3. Configure the JVM's temporary JFR repository at JVM startup with `-XX:FlightRecorderOptions=repository=<path>`, using a private directory on that same volume, separate from `PENPOT_JFR_LOCAL_DIR`. Verify the option and the effective paths with the target image. The Admin API does not move the JVM repository. The hard limit must count both the temporary JFR chunks and local exports, including the partial file created while finalizing. The 64 MiB retention target and 128 MiB export limit do not enforce a disk quota.
+4. Run the [sandbox smoke check](/technical-guide/integration/#sandbox-smoke-check) with the target image and volume setup before enabling this in production. A passing build or API test does not verify the hard disk limit.
+
+Restart the selected replica with the settings in place. When the flag is off, the backend does not initialize the JFR service, create its recording directory, or publish its methods or permissions. If the recorder, local directory, or required audit configuration is invalid, check the backend startup diagnostics; that replica must not expose the JFR methods or permissions.
+
 ### Session expiration
 
 __Since version 2.19.0__
