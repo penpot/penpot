@@ -24,6 +24,7 @@
    [app.common.uri :as u]
    [app.config :as cf]
    [app.db :as db]
+   [app.jobs :as jobs]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]))
 
@@ -110,6 +111,15 @@
                 :job-id (:id context)
                 :resource-id resource-id))))
 
+(defn- remove-resource
+  [cfg resource-id job-id]
+  (let [storage (sto/resolve cfg ::db/reuse-conn true)
+        deleted (sto/del-object! storage resource-id)]
+    (when job-id
+      (db/update! cfg :job {:resource-id nil :modified-at (ct/now)} {:id job-id}
+                  {::db/return-keys false}))
+    (or deleted (some? job-id))))
+
 (defn release-resource
   "Release a job resource.
 
@@ -120,10 +130,10 @@
   package of a creation that never submitted) is released with a nil
   job id, and then no row is touched at all.
 
-  Best effort: a failure is logged and never changes the terminal state
-  of the job, and releasing without a resource is a no-op. Returns true
-  when the object was marked as deleted or a stale reference was
-  cleared."
+  A job's attempt must still own the job when it releases its input.
+  Best effort: a stale attempt changes nothing, other failures are
+  logged, and releasing without a resource is a no-op. Returns true
+  when the object was marked as deleted or its reference was cleared."
   ([cfg resource-id]
    (release-resource cfg resource-id nil))
   ([cfg resource-id job-id]
@@ -132,24 +142,34 @@
        (db/tx-run!
         cfg
         (fn [tx-cfg]
-          (let [storage  (sto/resolve tx-cfg ::db/reuse-conn true)
-                deleted? (sto/del-object! storage resource-id)
-                ;; the job no longer owns the package: the pointer goes with
-                ;; it, so clearing it does not depend on the object being
-                ;; physically deleted later
-                cleared? (when (some? job-id)
-                           (db/update! tx-cfg :job
-                                       {:resource-id nil :modified-at (ct/now)}
-                                       ["id = ? AND resource_id = ?"
-                                        job-id resource-id]
-                                       {::db/return-keys [:id]}))]
-            (or deleted? (some? cleared?)))))
+          (when (some? job-id)
+            (jobs/protect-attempt tx-cfg job-id))
+          (let [attached (when job-id
+                           (db/get* tx-cfg :job {:id job-id :resource-id resource-id}))]
+            (if (or (nil? job-id) attached)
+              (remove-resource tx-cfg resource-id job-id)
+              false))))
        (catch Throwable cause
-         (l/wrn :hint "unable to release the input of a job"
-                :job-id (str job-id)
-                :resource-id (str resource-id)
-                :cause cause)
+         (when-not (= :interrupt (:type (ex-data cause)))
+           (l/wrn :hint "unable to release the input of a job"
+                  :job-id (str job-id)
+                  :resource-id (str resource-id)
+                  :cause cause))
          false)))))
+
+(defn release-terminal-input
+  "Release the still-attached package of a detached import in its terminal
+  hook's transaction. A failure rolls back the cleanup and the transition."
+  [cfg {:keys [id resource-id]}]
+  (assert (db/connection-map? cfg) "expected the terminal transaction")
+  (when (and resource-id
+             (db/exec-one! cfg ["SELECT id FROM job
+                                 WHERE id = ? AND resource_id = ?
+                                   AND name = 'import-binfile'
+                                   AND status IN ('completed', 'failed', 'cancelled')
+                                   AND is_user_job AND profile_id IS NULL
+                                 FOR UPDATE" id resource-id]))
+    (remove-resource cfg resource-id id)))
 
 (defn release-input
   "Release the package a job consumed.

@@ -73,6 +73,20 @@ into the application. All of them follow the pattern:
 Where <code class="language-text">N</code> is a number from 0 to 5 on the default fixture parameters.
 
 
+## Durable jobs
+
+`app.jobs/submit` inserts durable work into PostgreSQL. An internal runner calls `app.jobs/claim-next` only when it can start another job. A worker using `app.rpc.management.jobs` calls `claim-job` for the same operation. The backend sets which tenant, queue and job types the worker can claim. External workers do not connect to the database.
+
+`scheduled_at` controls when a job becomes eligible. Waiting does not use an attempt or cause a job to expire. A producer can set `start_before` if the work becomes invalid after a known time. A running attempt has a lease, a time limit the worker renews as it makes progress. Only the current attempt can report progress or record a result. The management methods `report-job-progress`, `complete-job` and `fail-job` require the token returned by `claim-job`. `report-job-progress` can renew the lease without a progress payload. `complete-job` accepts an optional `resource-id` for a valid storage object in the `job-resource` bucket, owned by the job's profile and not marked for deletion. This checks access and availability, not which attempt produced the object.
+
+The reconciler checks expired leases and deadlines independently of runner capacity. It can replay a lost attempt only if the producer declared the job safe to repeat. For example, if the worker cannot tell whether it sent an email, the system does not send it again automatically. An import or export that reports `:job-owner-busy` before consuming its input or publishing its result can reschedule without spending its retry budget. That does not allow replay if the attempt loses its lease.
+
+Purge and restore jobs commit their result with their business writes. If the attempt is no longer current, the transaction rolls back. The retention period for a user job's result starts when the job becomes terminal, not when it enters the queue. If a PostgreSQL import terminates without consuming its upload, it releases that upload and its quota slot only when no active import still needs it.
+
+During an upgrade from a version that delivers durable jobs through Valkey, the previous binary still serves its own queue. The new binary neither consumes those deliveries nor moves pending jobs to PostgreSQL. The previous dispatcher does not understand `delivery_mode` and can still change a PostgreSQL row during the overlap. Some jobs may be lost during the change. The old storage collector can also mark a newly attached output for deletion during this interval. `:jobs-gc` closes abandoned Valkey jobs without replay and keeps their history until retention expires. The upgrade runbook covers optional cleanup of verified Valkey import uploads after old workers stop; traffic does not wait for this cleanup. Valkey still serves unrelated paths such as Pub/Sub and `app.jobs/request`.
+
+Use `penpot_jobs_claim_wait_ms` to measure time from eligibility to claim, and `penpot_jobs_reconciled_total` to distinguish lease recovery, missed deadlines and attempts with an unknown result. When inspecting backlog in SQL, filter by tenant and physical queue (`postgres/` followed by the logical queue name). Separate ready rows from future rows by `scheduled_at` and exclude expired `start_before` deadlines from ready counts.
+
 ## Migrations ##
 
 The database migrations are located in two directories:

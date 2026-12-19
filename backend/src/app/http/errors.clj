@@ -28,7 +28,7 @@
     (-> (cf/logging-context)
         (assoc :request/path (:path request))
         (assoc :request/method (:method request))
-        (assoc :request/params (:params request))
+        (assoc :request/params (dissoc (:params request) :attempt-token))
         (assoc :request/user-agent (yreq/get-header request "user-agent"))
         (assoc :request/ip-addr (inet/parse-request request))
         (assoc :request/profile-id (get claims :uid))

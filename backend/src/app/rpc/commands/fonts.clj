@@ -16,6 +16,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
    [app.http :as-alias http]
    [app.loggers.audit :as-alias audit]
@@ -25,7 +26,7 @@
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.files :as files]
-   [app.rpc.commands.media :refer [assemble-chunks]]
+   [app.rpc.commands.media :as media-cmd]
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
@@ -116,25 +117,20 @@
    [:uploads [:map-of ::sm/text ::sm/uuid]]])
 
 (defn- prepare-font-data-from-uploads
-  "Assembles each chunked-upload session in `uploads` (a `{mtype →
-  session-id}` map) into a temp file, validates the media type and
-  size of every entry, and returns a `{mtype → path}` data map. Sessions
-  are consumed in UUID order so concurrent requests take locks in the
-  same order, regardless of map order or the associated media type."
-  [cfg {:keys [::rpc/profile-id uploads] :as params}]
+  "Assemble and validate uploads without consuming their sessions."
+  [cfg {:keys [::rpc/profile-id uploads] :as params} paths]
   (let [data (reduce
               (fn [acc [mtype session-id]]
-                (let [assembled (assemble-chunks cfg profile-id session-id)]
+                (let [assembled (media-cmd/get-upload-session-content
+                                 cfg profile-id session-id (constantly nil)
+                                 #(swap! paths conj %))]
                   (-> {:mtype mtype :size (:size assembled) :path (:path assembled)}
                       (media.v/check-media-type cm/font-types)
                       (media.v/check-font-size))
                   (assoc acc mtype (:path assembled))))
               {}
               (sort-by (juxt val key) uploads))]
-
-    (-> params
-        (assoc :data data)
-        (dissoc :uploads))))
+    (assoc params :data data)))
 
 (sv/defmethod ::create-font-variant
   "Upload a font variant. Font data must be provided as an `:uploads`
@@ -154,11 +150,15 @@
   (quotes/check! cfg {::quotes/id ::quotes/font-variants-per-team
                       ::quotes/profile-id profile-id
                       ::quotes/team-id team-id})
-  (let [params (db/tx-run! cfg prepare-font-data-from-uploads params)]
-    (create-font-variant cfg (assoc params :profile-id profile-id))))
+  (let [paths (atom [])]
+    (try
+      (let [params (db/tx-run! cfg prepare-font-data-from-uploads params paths)]
+        (create-font-variant cfg (assoc params :profile-id profile-id)))
+      (finally
+        (doseq [path @paths] (fs/delete path))))))
 
 (defn create-font-variant
-  [{:keys [::sto/storage] :as cfg} {:keys [data] :as params}]
+  [{:keys [::sto/storage] :as cfg} {:keys [data profile-id team-id font-id uploads] :as params}]
   (letfn [(generate-missing [data]
             (let [data (media/run cfg {:cmd :generate-fonts :input data})]
               (when (and (not (contains? data "font/otf"))
@@ -177,7 +177,7 @@
                     content (-> (sto/content resource)
                                 (sto/wrap-with-hash hash))]
                 {::sto/content content
-                 ::sto/touched-at (ct/now)
+                 ::sto/touch true
                  ::sto/deduplicate? true
                  :content-type mtype
                  :bucket "team-font-variant"})))
@@ -192,10 +192,16 @@
                    [:woff2 "font/woff2"]]))
 
           (insert-font-variant! [conn {:keys [woff1 woff2 otf ttf]}]
+            ;; Use the same order when requests share more than one session.
+            (doseq [session-id (sort (vals uploads))]
+              (media-cmd/consume-upload-session conn profile-id session-id))
+            (lifecycle/lock-live-team conn team-id)
+            (teams/check-edition-permissions! conn profile-id team-id)
+            (check-font-team-ownership! conn team-id font-id)
             (db/insert! conn :team-font-variant
                         {:id (uuid/next)
-                         :team-id (:team-id params)
-                         :font-id (:font-id params)
+                         :team-id team-id
+                         :font-id font-id
                          :font-family (:font-family params)
                          :font-weight (:font-weight params)
                          :font-style (:font-style params)
@@ -234,7 +240,9 @@
                :size        total-size
                :elapsed     (ct/format-duration elapsed))
 
-        (vary-meta result assoc ::audit/replace-props (update params :data (comp vec keys)))))))
+        (vary-meta result assoc ::audit/replace-props (-> params
+                                                          (dissoc :uploads)
+                                                          (update :data (comp vec keys))))))))
 
 ;; --- UPDATE FONT FAMILY
 

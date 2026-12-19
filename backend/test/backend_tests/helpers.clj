@@ -40,10 +40,9 @@
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
    [app.tasks.file-gc :as fgc]
-   [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
-   [app.worker.runner]
+   [app.worker.runner :as runner]
    [clojure.java.io :as io]
    [clojure.spec.alpha :as s]
    [clojure.test :as t]
@@ -192,13 +191,9 @@
 (defn- remove-job-runners
   "Drops every `[<profile> :app.worker/runner]` from the system.
 
-  The tests drive the runner loop by hand (`wdisp/run-batch` plus
-  `run-worker-loop` over a system they build themselves), so a live runner
-  of any queue races them: it takes the job the test just dispatched and
-  completes it behind the test's back. Matching the key by shape, instead
-  of listing the known queues by hand, keeps a new queue from silently
-  bringing that race back (which is what happened to the `binfile` runner
-  this key list was missing)."
+   The tests drive PostgreSQL claims and runner execution by hand. A live
+   runner could claim a test job first. Match keys by shape so adding a queue
+   cannot reintroduce that race."
   [system]
   (apply dissoc system
          (filter #(and (vector? %)
@@ -237,7 +232,7 @@
                            :app.loggers.database/reporter
                            :app.loggers.metrics/reporter
                            :app.worker/cron
-                           :app.worker/dispatcher
+                           :app.worker/reconciler
                            :app.loggers.audit.consumers.nexus/consumer
                            :app.loggers.audit.consumers.admin-console/consumer
                            :app.loggers.audit.consumers.telemetry/consumer)
@@ -377,7 +372,11 @@
     (db/insert! *pool* :job {:id           id
                              :name         (name job-name)
                              :tenant       (cf/get :tenant)
-                             :queue        "binfile"
+                             :queue        "postgres/binfile"
+                             :delivery-mode "postgres"
+                             :attempt-no   1
+                             :attempt-token (uuid/random)
+                             :lease-until  (ct/plus (ct/now) (cf/get-jobs-lease))
                              :params       (db/json {})
                              :priority     100
                              :max-retries  0
@@ -389,6 +388,21 @@
                              :created-at   (ct/now)
                              :modified-at  (ct/now)})
     id))
+
+(defn get-attempt-cfg
+  "Add the execution token of a claimed test job to cfg."
+  [cfg job-id]
+  (assoc cfg ::jobs/attempt-token (:attempt-token (db/get* cfg :job {:id job-id}))))
+
+(defn run-claimed-handler
+  "Invoke the registered handler for an already-claimed fixture without settling it."
+  [cfg job-id params]
+  (let [row        (db/get* cfg :job {:id job-id})
+        definition (jobs/get-job-def (jobs/get-defs cfg) (:name row))]
+    (binding [jobs/*job-id* job-id
+              jobs/*attempt-token* (:attempt-token row)]
+      ((::jobs/handler definition) (jobs/make-context row)
+                                   (jobs/decode-params definition params)))))
 
 (defn mark-file-deleted*
   ([params]
@@ -762,10 +776,63 @@
   [params]
   (fgc/execute-file-gc *system* params))
 
-(defn run-legacy-objects-gc
-  "Exercise the physical purge implementation without invoking the paused job."
-  [params]
-  (ogc/execute-objects-gc (assoc *system* ::ogc/chunk-size 100) params))
+(defn claim-job
+  "Claim the specified ready job without executing its neighbors."
+  [cfg job-id]
+  (let [{:keys [tenant queue name delivery-mode]} (db/get* cfg :job {:id job-id})]
+    (when (= "postgres" delivery-mode)
+      (db/tx-run! (db/own-transaction cfg)
+                  (fn [tx-cfg]
+                    ;; Simulate other workers holding the neighboring rows.
+                    ;; The real claim still decides whether the target is ready.
+                    (db/exec! tx-cfg ["SELECT id FROM job
+                                       WHERE tenant = ? AND queue = ? AND name = ? AND id <> ?
+                                         AND delivery_mode = 'postgres' AND status IN ('new', 'retry')
+                                       FOR UPDATE SKIP LOCKED" tenant queue name job-id])
+                    (let [job (jobs/claim-next cfg {:tenant tenant
+                                                    :queue (subs queue (count "postgres/"))
+                                                    :names [name]})]
+                      (assert (or (nil? job) (= job-id (:id job))) "expected to claim the selected job")
+                      job))))))
+
+(defn execute-job
+  "Claim and settle a test job, returning its decoded ledger state."
+  [cfg {:keys [id]}]
+  (let [job (or (claim-job cfg id)
+                (throw (ex-info "Expected a ready test job" {:job-id id})))
+        cfg (assoc cfg ::jobs/attempt-token (:attempt-token job))]
+    (try
+      (let [outcome (#'runner/execute-job cfg job)]
+        (#'runner/save-outcome cfg job outcome)
+        (let [row (update (jobs/get-job cfg id) :error jobs/decode-job-error)]
+          (cond-> row
+            (= :interrupted (:status outcome)) (assoc :status "interrupted"))))
+      (finally
+        (jobs/cleanup-throttle id (:attempt-token job))))))
+
+(defn run-legacy-purge
+  "Run one job through the durable path formerly owned by the legacy collector."
+  [object id]
+  (let [[job key] (case object
+                    :file [:purge-file :file-id]
+                    :project [:purge-project :project-id]
+                    :team [:purge-team :team-id]
+                    :profile [:purge-profile :profile-id])
+        job-id    (jobs/submit *system* {::jobs/name job
+                                         ::jobs/queue :purge
+                                         ::jobs/replay-safe true
+                                         ::jobs/params {key id :legacy true}})
+        row       (jobs/get-job *system* job-id)]
+    (:result (execute-job *system* row))))
+
+(defn run-pending-restore
+  "Run the pending restore through the PostgreSQL worker."
+  []
+  (let [rows (db/exec! *system* ["select * from job where name = ? and status = 'new'"
+                                 "restore-deleted-team-files"])]
+    (when-not (= 1 (count rows))
+      (throw (ex-info "Expected one pending restore job" {:count (count rows)})))
+    (execute-job *system* (first rows))))
 
 (def sql:pending-jobs
   "select * from job
@@ -773,10 +840,9 @@
     order by priority desc, scheduled_at")
 
 (defn run-pending-jobs
-  "Execute the pending (status='new') `job` rows in-process (simulating
-  the dispatcher + runner for the tests). Each row gets its context and its
-  job-id, so heartbeats and progress reach it exactly like in the runner.
-  Does not touch the row status; only the handler side effects matter."
+  "Exercise handler side effects for pending fixtures, including delayed
+   jobs, without claiming or changing their ledger state. Test the actual
+   runner separately when the lifecycle or schedule is part of the contract."
   []
   (db/tx-run! *system*
               (fn [{:keys [::db/conn]}]
@@ -787,8 +853,7 @@
                                      ;; takes the canonical keyword
                                      (assoc ::jobs/name (keyword (:name row)))
                                      (assoc ::jobs/params (:params row))
-                                     (assoc ::jobs/context (jobs/make-context row))
-                                     (assoc ::jobs/job-id (:id row)))))))))
+                                     (assoc ::jobs/context (jobs/make-context row)))))))))
 
 (defn wait-for
   "Poll `pred` until it holds, up to `timeout` ms (5 s by default). Answers

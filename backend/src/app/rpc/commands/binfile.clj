@@ -15,6 +15,7 @@
    [app.common.uri :as u]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.project-modified :as project-modified]
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
@@ -46,12 +47,13 @@
    [:embed-assets {:optional true} ::sm/boolean]])
 
 (defn- export-binfile
-  [{:keys [::sto/storage] :as cfg} {:keys [file-id] :as params}]
+  [{:keys [::sto/storage] :as cfg} {:keys [file-id ::rpc/profile-id] :as params}]
   (let [output (tmp/tempfile*)]
 
     (try
       (-> (bfc/export-cfg cfg {:file-ids    #{file-id}
                                :export-type (bfc/resolve-export-type params)
+                               :profile-id  profile-id
                                :output      output})
           (bf.v3/export-files!))
 
@@ -84,38 +86,31 @@
 ;; --- Command: import-binfile
 
 (defn- import-binfile
-  [{:keys [::db/pool] :as cfg} {:keys [profile-id project-id version name file upload-id] :as params}]
-  (let [team
-        (teams/get-team pool
-                        :profile-id profile-id
-                        :project-id project-id)
-
-        cfg
-        (bfc/import-cfg cfg {:profile-id profile-id
-                             :project-id project-id
-                             :team team
-                             :name name
-                             :input (:path file)})
-
-        owned? (some? upload-id)
-
-        result
+  [cfg {:keys [profile-id project-id version name file upload-id] :as params}]
+  (let [[result team-id]
         (try
-          (case (int version)
-            1 (bf.v1/import-files! cfg)
-            3 (bf.v3/import-files! cfg)
-            (throw (ex-info (str "Unsupported binfile version: " version)
-                            {:type :validation
-                             :code :unsupported-version
-                             :version version})))
+          (db/tx-run! cfg
+                      (fn [cfg]
+                        (let [{:keys [team-id]} (projects/get-project-for-update cfg project-id)
+                              _      (projects/check-edition-permissions! cfg profile-id project-id)
+                              team   (teams/get-team cfg :profile-id profile-id :team-id team-id)
+                              cfg    (bfc/import-cfg cfg {:profile-id profile-id
+                                                          :project-id project-id
+                                                          :team team
+                                                          :name name
+                                                          :input (:path file)})
+                              result (case (int version)
+                                       1 (bf.v1/import-files! cfg)
+                                       3 (bf.v3/import-files! cfg)
+                                       (throw (ex-info (str "Unsupported binfile version: " version)
+                                                       {:type :validation
+                                                        :code :unsupported-version
+                                                        :version version})))]
+                          (project-modified/advance cfg project-id (ct/now))
+                          [result team-id])))
           (finally
-            (when owned?
+            (when (some? upload-id)
               (fs/delete (:path file)))))]
-
-    (db/update! pool :project
-                {:modified-at (ct/now)}
-                {:id project-id}
-                {::db/return-keys false})
 
     ;; The imported files get no event from their own command, so emit one per
     ;; file inside a single transaction.
@@ -123,7 +118,7 @@
                 (fn [cfg]
                   (doseq [file-id (:file-ids result)]
                     (audit/submit-file-created-event cfg params file-id
-                                                     {:team-id (:id team)}))))
+                                                     {:team-id team-id}))))
 
     result))
 

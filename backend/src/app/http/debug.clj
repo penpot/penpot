@@ -362,6 +362,7 @@
       (with-open [^java.io.OutputStream output (io/output-stream path)]
         (-> cfg
             (assoc ::bfc/file-ids file-ids)
+            (assoc ::bfc/profile-id profile-id)
             (assoc ::bfc/embed-assets embed?)
             (assoc ::bfc/include-libraries libs?)
             (assoc ::bfc/output output)

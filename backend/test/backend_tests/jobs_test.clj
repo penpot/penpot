@@ -6,7 +6,6 @@
 
 (ns backend-tests.jobs-test
   (:require
-   [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -15,6 +14,7 @@
    [app.jobs :as jobs]
    [app.metrics :as-alias mtx]
    [app.msgbus :as mbus]
+   [app.worker :as-alias wrk]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -122,6 +122,44 @@
    :id        (uuid/next)
    :file-id   (uuid/next)})
 
+(defn- claim-next
+  ([cfg]
+   (claim-next cfg {}))
+  ([cfg options]
+   (jobs/claim-next cfg (merge {:tenant (cf/get :tenant) :queue :default} options))))
+
+(defn- claim-attempt
+  [cfg job-id]
+  (let [queue   (:queue (jobs/get-job cfg job-id))
+        attempt (claim-next cfg {:queue queue})]
+    (t/is (= job-id (:id attempt)))
+    (assoc cfg ::jobs/attempt-token (:attempt-token attempt))))
+
+(defn- mk-running
+  "Submit and claim a job in its own queue. Return the token-bearing cfg and ID."
+  ([cfg] (mk-running cfg {}))
+  ([cfg options]
+   (let [job-id (jobs/submit cfg (merge {::jobs/name :echo
+                                         ::jobs/queue (str "test-" (uuid/next))
+                                         ::jobs/params (make-params)}
+                                        options))]
+     [(claim-attempt cfg job-id) job-id])))
+
+(t/deftest submit-persists-postgres-delivery-and-policy
+  (let [cfg      (make-cfg (get-job-defs))
+        deadline (ct/truncate (ct/plus (ct/now) (ct/duration "1h")) :millisecond)
+        id       (jobs/submit cfg {::jobs/name :echo
+                                   ::jobs/queue :test
+                                   ::jobs/params (make-params)
+                                   ::jobs/start-before deadline
+                                   ::jobs/replay-safe true})
+        row      (jobs/get-job cfg id)]
+    (t/is (= "postgres" (:delivery-mode row)))
+    (t/is (= deadline (:start-before row)))
+    (t/is (true? (:replay-safe row)))
+    (t/is (zero? (:attempt-no row)))
+    (t/is (nil? (:lease-until row)))))
+
 (def ^:private test-error
   {:type :internal
    :code :boom
@@ -153,6 +191,11 @@
   [job-id]
   (mapv :kind (get-events job-id)))
 
+(defn- get-job-columns
+  "The raw ledger state, including the attempt token for rollback checks."
+  [job-id]
+  (th/db-get :job {:id job-id}))
+
 (defn- fake-msgbus
   "A minimal msgbus that records every publication on the atom."
   [messages]
@@ -179,18 +222,19 @@
           cfg    (make-cfg defs)
           params (make-params)
           id     (jobs/submit cfg {::jobs/name :echo ::jobs/params params})]
-      (th/db-exec! ["UPDATE job SET status = ? WHERE id = ?" status id])
-      (t/is (= 1 (transition cfg id)))
-      (t/is (= 0 (transition cfg id)))
-      (t/is (= 1 (count @seen)))
-      (t/is (= id (:id (first @seen))))
-      (t/is (= params (:params (first @seen))))
-      (t/is (= terminal-status (:status (first @seen))))
-      (t/is (= result (:result (first @seen))))
-      (t/is (= error (:error (first @seen))))
-      (t/is (= (= terminal-status "completed") (contains? (first @seen) :result)))
-      (t/is (= (= terminal-status "failed") (contains? (first @seen) :error)))
-      (t/is (= "hook-ran" (:label (jobs/get-job cfg id)))))))
+      (let [cfg (if (= status "running") (claim-attempt cfg id) cfg)]
+        (t/is (= 1 (transition cfg id)))
+        (t/is (= 0 (transition cfg id)))
+        (t/is (= 1 (count @seen)))
+        (t/is (= id (:id (first @seen))))
+        (t/is (= params (:params (first @seen))))
+        (t/is (= terminal-status (:status (first @seen))))
+        (t/is (= result (:result (first @seen))))
+        (t/is (= error (:error (first @seen))))
+        (t/is (= (= terminal-status "completed") (contains? (first @seen) :result)))
+        (t/is (= (= terminal-status "failed") (contains? (first @seen) :error)))
+        (t/is (not (contains? (first @seen) :attempt-token)))
+        (t/is (= "hook-ran" (:label (jobs/get-job cfg id))))))))
 
 (t/deftest terminal-hook-failure-rolls-back-transition-and-writes
   (doseq [[status transition]
@@ -204,11 +248,68 @@
                            (throw (ex-info "hook failed" {}))))
           cfg  (make-cfg defs)
           id   (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})]
-      (th/db-exec! ["UPDATE job SET status = ? WHERE id = ?" status id])
-      (t/is (some? (raised #(transition cfg id))))
-      (t/is (= status (:status (jobs/get-job cfg id))))
-      (t/is (not= "rolled-back" (:label (jobs/get-job cfg id))))
-      (t/is (empty? (get-outcomes id))))))
+      (let [cfg (if (= status "running") (claim-attempt cfg id) cfg)]
+        (t/is (some? (raised #(transition cfg id))))
+        (t/is (= status (:status (jobs/get-job cfg id))))
+        (t/is (not= "rolled-back" (:label (jobs/get-job cfg id))))
+        (t/is (empty? (get-outcomes id)))))))
+
+(t/deftest job-completion-rolls-back-with-the-business-write
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        profile      (th/create-profile* 1)
+        project-id   (:default-project-id profile)
+        rollback     (ex-info "Roll back the write" {})]
+    (t/is (identical? rollback
+                      (raised #(db/tx-run! cfg
+                                           (fn [tx-cfg]
+                                             (db/update! tx-cfg :project {:name "Uncommitted"} {:id project-id})
+                                             (jobs/complete-with-write tx-cfg job-id {:project-id project-id})
+                                             (throw rollback))))))
+    (t/is (= "running" (:status (jobs/get-job cfg job-id))))
+    (t/is (empty? (get-outcomes job-id)))
+    (t/is (not= "Uncommitted" (:name (th/db-get :project {:id project-id}))))))
+
+(t/deftest current-attempt-commits-the-result-with-the-business-write
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        profile      (th/create-profile* 1)
+        project-id   (:default-project-id profile)
+        result       {:ok true}]
+    (db/tx-run! cfg
+                (fn [tx-cfg]
+                  (db/update! tx-cfg :project {:name "Committed"} {:id project-id})
+                  (t/is (= result (jobs/complete-with-write tx-cfg job-id result)))))
+    (t/is (= "Committed" (:name (th/db-get :project {:id project-id}))))
+    (t/is (= result (:result (jobs/get-job cfg job-id))))
+    (t/is (= 0 (jobs/complete cfg :job-id job-id :result {:ok false})))
+    (t/is (= ["completed"] (get-outcomes job-id)))))
+
+(t/deftest terminal-job-cannot-commit-a-new-business-write
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        profile      (th/create-profile* 1)
+        project-id   (:default-project-id profile)]
+    (jobs/cancel cfg job-id)
+    (let [error (raised #(db/tx-run! cfg
+                                     (fn [tx-cfg]
+                                       (db/update! tx-cfg :project {:name "Uncommitted"} {:id project-id})
+                                       (jobs/complete-with-write tx-cfg job-id {:project-id project-id}))))]
+      (t/is (= :interrupt (:type (ex-data error)))))
+    (t/is (= "cancelled" (:status (jobs/get-job cfg job-id))))
+    (t/is (= ["cancelled"] (get-outcomes job-id)))
+    (t/is (not= "Uncommitted" (:name (th/db-get :project {:id project-id}))))))
+
+(t/deftest wrong-token-cannot-commit-a-business-write
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        stale        (assoc cfg ::jobs/attempt-token (uuid/random))
+        profile      (th/create-profile* 1)
+        project-id   (:default-project-id profile)]
+    (let [error (raised #(db/tx-run! stale
+                                     (fn [tx-cfg]
+                                       (db/update! tx-cfg :project {:name "Uncommitted"} {:id project-id})
+                                       (jobs/complete-with-write tx-cfg job-id {:ok true}))))]
+      (t/is (= :interrupt (th/ex-type error))))
+    (t/is (= "running" (:status (jobs/get-job cfg job-id))))
+    (t/is (empty? (get-outcomes job-id)))
+    (t/is (not= "Uncommitted" (:name (th/db-get :project {:id project-id}))))))
 
 (t/deftest terminal-transitions-allow-a-missing-definition-or-hook
   (doseq [remove-definition [false true]]
@@ -265,37 +366,31 @@
     (t/testing "no job row was created by the rejected submits"
       (t/is (= 0 (:cnt (th/db-exec-one! ["SELECT count(*) AS cnt FROM job"])))))))
 
-(t/deftest submit-persists-an-expiry-date
-  (let [cfg        (make-cfg (get-job-defs))
-        expires-at (ct/plus (ct/now) (ct/duration {:days 7}))]
+(t/deftest result-retention-starts-at-completion
+  (let [ttl          (ct/duration {:days 7})
+        [cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/result-ttl ttl})]
+    (t/is (nil? (:expires-at (jobs/get-job cfg job-id))))
+    (t/is (= 1 (jobs/complete cfg :job-id job-id)))
+    (let [{:keys [completed-at expires-at]} (jobs/get-job cfg job-id)]
+      (t/is (= (ct/plus completed-at ttl) expires-at)))))
 
-    (t/testing "an explicit expiry is persisted as the retention of the job"
-      (let [job-id (jobs/submit cfg {::jobs/name       :echo
-                                     ::jobs/params     (make-params)
-                                     ::jobs/expires-at expires-at})
-            row    (jobs/get-job cfg job-id)]
-        (t/is (= (inst-ms expires-at) (inst-ms (:expires-at row))))))
+(t/deftest a-job-without-result-retention-keeps-a-null-expiry-date
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
+    (t/is (= 1 (jobs/complete cfg :job-id job-id)))
+    (t/is (nil? (:expires-at (jobs/get-job cfg job-id))))))
 
-    (t/testing "without the option the column stays nil, as before"
-      (let [job-id (jobs/submit cfg {::jobs/name   :echo
-                                     ::jobs/params (make-params)})
-            row    (jobs/get-job cfg job-id)]
-        (t/is (nil? (:expires-at row)))))))
-
-(t/deftest submit-rejects-an-invalid-expiry-date
+(t/deftest submit-rejects-an-invalid-result-ttl
   (let [cfg (make-cfg (get-job-defs))]
-    (t/testing "a value that is not an instant is rejected before the insert"
+    (t/testing "a value that is not a duration is rejected before the insert"
       (t/is (thrown? Exception
-                     (jobs/submit cfg {::jobs/name       :echo
-                                       ::jobs/params     (make-params)
-                                       ::jobs/expires-at "not-an-instant"}))))
+                     (jobs/submit cfg {::jobs/name :echo
+                                       ::jobs/params (make-params)
+                                       ::jobs/result-ttl "not-a-duration"}))))
     (t/testing "no job row was created by the rejected submit"
       (t/is (= 0 (:cnt (th/db-exec-one! ["SELECT count(*) AS cnt FROM job"])))))))
 
 (t/deftest progress-report-validates-its-payload
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
 
     (t/testing "stage is mandatory"
       (t/is (thrown? Exception
@@ -346,9 +441,8 @@
       (t/is (= 2 (jobs/heartbeat cfg :job-id job-id :progress {:stage :relations}))))
 
     (t/testing "a milestone with counters is accepted and stored as it is"
-      (swap! jobs/progresses dissoc job-id)
-      (swap! jobs/heartbeats dissoc job-id)
       (t/is (= 2 (jobs/heartbeat cfg :job-id job-id
+                                 ::jobs/force? true
                                  :progress {:stage :pages
                                             :counters {:files {:current 2 :total 5}
                                                        :pages {:current 3 :total 8}}})))
@@ -368,7 +462,9 @@
         job-cfg    (assoc cfg ::mbus/msgbus (fake-msgbus messages))
         job-id     (jobs/submit job-cfg {::jobs/name       :echo
                                          ::jobs/params     (make-params)
-                                         ::jobs/profile-id profile-id})]
+                                         ::jobs/profile-id profile-id})
+        job-cfg    (claim-attempt job-cfg job-id)]
+    (reset! messages [])
     (t/is (pos? (jobs/heartbeat job-cfg :job-id job-id
                                 :progress {:stage :pages
                                            :counters {:files {:current 3 :total 7}}})))
@@ -390,34 +486,24 @@
   (let [cfg      (make-cfg (get-job-defs))
         messages (atom [])
         job-cfg  (assoc cfg ::mbus/msgbus (fake-msgbus messages))
-        job-id   (jobs/submit job-cfg {::jobs/name   :echo
-                                       ::jobs/params (make-params)})]
+        [job-cfg job-id] (mk-running job-cfg)]
     (t/is (pos? (jobs/heartbeat job-cfg :job-id job-id :progress {:stage :work})))
     (t/testing "the event is stored but nothing is published"
       (t/is (= 1 (count (get-progresss job-id))))
       (t/is (= [] @messages)))))
 
 (t/deftest progress-event-of-profile-job-requires-msgbus
-  (let [cfg        (make-cfg (get-job-defs))
-        profile-id (:id (th/create-profile* 1))
-        job-id     (jobs/submit cfg {::jobs/name       :echo
-                                     ::jobs/params     (make-params)
-                                     ::jobs/profile-id profile-id})]
-    (t/testing "the forced route propagates the missing msgbus"
-      (t/is (thrown-with-msg? Exception #"require ::mbus/msgbus"
-                              (jobs/heartbeat cfg
-                                              :job-id job-id
-                                              :progress {:stage :work}
-                                              ::jobs/force? true)))
-      (t/is (= [] (get-progresss job-id))
-            "the event must not be stored without its notification"))
-
-    (t/testing "the handler route logs the failure and keeps the job alive"
-      (th/db-update! :job {:modified-at (ct/in-past {:minutes 5})} {:id job-id})
-      (swap! jobs/heartbeats dissoc job-id)
-      (t/is (= 1 (jobs/heartbeat cfg :job-id job-id
-                                 :progress {:stage :work})))
-      (t/is (= [] (get-progresss job-id))))))
+  (let [cfg          (assoc (make-cfg (get-job-defs)) ::mbus/msgbus (fake-msgbus (atom [])))
+        profile-id   (:id (th/create-profile* 1))
+        [cfg job-id] (mk-running cfg {::jobs/profile-id profile-id})
+        cfg          (dissoc cfg ::mbus/msgbus)
+        before       (jobs/get-job cfg job-id)]
+    (t/is (thrown-with-msg? Exception #"require ::mbus/msgbus"
+                            (jobs/heartbeat cfg :job-id job-id
+                                            :progress {:stage :work}
+                                            ::jobs/force? true)))
+    (t/is (= (:lease-until before) (:lease-until (jobs/get-job cfg job-id))))
+    (t/is (empty? (get-progresss job-id)))))
 
 (t/deftest submit-validates-params-with-job-schema
   (let [cfg (make-cfg (get-job-defs))]
@@ -461,16 +547,15 @@
     (t/is (= "echo" (:name row)))
     (t/is (= (cf/get :tenant) (:tenant row)))
     (t/is (= "test" (:queue row)))
+    (t/is (= "postgres/test" (:queue (th/db-get :job {:id job-id}))))
     (t/is (= "test-label" (:label row)))
     (t/is (= 200 (:priority row)))
     (t/is (= 5 (:max-retries row)))
     (t/is (= "new" (:status row)))
 
     (t/testing "scheduled_at respects the submitted delay"
-      (let [delay (ct/duration {:seconds 1})]
-        (t/is (pos? (- (inst-ms (:scheduled-at row)) (inst-ms (ct/now))))
-              (str "scheduled-at should be in the future: "
-                   (pr-str (:scheduled-at row))))))
+      (t/is (= 1000 (- (inst-ms (:scheduled-at row))
+                       (inst-ms (:created-at row))))))
 
     (t/testing "the row exposes params and no legacy columns"
       (t/is (some? (:params row)))
@@ -570,7 +655,8 @@
     (th/db-insert! :job {:id           foreign-id
                          :name         "echo"
                          :tenant       "other-tenant"
-                         :queue        "default"
+                         :queue        "postgres/default"
+                         :delivery-mode "postgres"
                          :label        label
                          :params       (db/json params)
                          :status       "new"
@@ -816,7 +902,8 @@
                                  ::jobs/skip-if-active true})
         row    {:name         "echo"
                 :tenant       (cf/get :tenant)
-                :queue        "default"
+                :queue        "postgres/default"
+                :delivery-mode "postgres"
                 :label        label
                 :params       (db/json params)
                 :priority     100
@@ -881,9 +968,9 @@
         prev @@#'jobs/defs-registry]
     (try
       (reset! @#'jobs/defs-registry defs)
-      (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                              (jobs/submit th/*pool* {::jobs/name   :echo
-                                                      ::jobs/params (make-params)})))
+      (t/is (= :missing-metrics
+               (th/ex-code (raised #(jobs/submit th/*pool* {::jobs/name :echo
+                                                            ::jobs/params (make-params)})))))
       (finally
         (reset! @#'jobs/defs-registry prev)))))
 
@@ -891,13 +978,13 @@
   (let [params (make-params)]
     (t/is (= params (echo-handler {} params))))
 
-  (let [cfg    (make-cfg (get-job-defs))
-        params (make-params)
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params params})]
-    (t/testing "handler receives cfg with job-id context for heartbeats"
+  (let [params       (make-params)
+        [cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/params params})]
+    (t/testing "the handler can report progress for a claimed attempt"
       (t/is (= params (echo-handler (assoc cfg ::jobs/job-id job-id)
-                                    params))))))
+                                    params)))
+      (t/is (= [{:stage :half :counters {:work {:current 1 :total 2}}}]
+               (get-progresss job-id))))))
 
 (t/deftest submit-strips-rollback-testing-flag-from-params
   (let [cfg    (make-cfg (get-job-defs))
@@ -908,38 +995,31 @@
       (t/is (nil? (:rollback? (:params (jobs/get-job cfg job-id))))))))
 
 (t/deftest heartbeat-respects-throttle
-  (let [cfg   (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
+    (binding [ct/*clock* (ct/fixed-clock (ct/now))]
+      (t/testing "first heartbeat writes"
+        ;; Backdate modified-at so the beat is unambiguous: the assertion
+        ;; compares against the value we set, not against created-at, which
+        ;; can land on the same millisecond.
+        (let [backdated (ct/in-past {:seconds 5})]
+          (th/db-update! :job {:modified-at backdated} {:id job-id})
+          (t/is (= 1 (jobs/heartbeat cfg :job-id job-id)))
+          (let [row (jobs/get-job cfg job-id)]
+            (t/is (> (inst-ms (:modified-at row)) (inst-ms backdated))))))
 
-    (t/testing "first heartbeat writes"
-      ;; Backdate modified-at so the beat is unambiguous: the assertion
-      ;; compares against the value we set, not against created-at, which
-      ;; can land on the same millisecond.
-      (let [backdated (ct/in-past {:seconds 5})]
-        (th/db-update! :job {:modified-at backdated} {:id job-id})
-        (t/is (= 1 (jobs/heartbeat cfg :job-id job-id)))
-        (let [row (jobs/get-job cfg job-id)]
-          (t/is (> (inst-ms (:modified-at row)) (inst-ms backdated))))))
-
-    (t/testing "immediate second heartbeat does not write (throttled)"
-      (let [row1 (jobs/get-job cfg job-id)
-            _    (jobs/heartbeat cfg :job-id job-id)
-            row2 (jobs/get-job cfg job-id)]
-        (t/is (= (inst-ms (:modified-at row1))
-                 (inst-ms (:modified-at row2))))))))
+      (t/testing "immediate second heartbeat does not write (throttled)"
+        (let [row1 (jobs/get-job cfg job-id)
+              _    (jobs/heartbeat cfg :job-id job-id)
+              row2 (jobs/get-job cfg job-id)]
+          (t/is (= (inst-ms (:modified-at row1))
+                   (inst-ms (:modified-at row2)))))))))
 
 (t/deftest heartbeat-interrupts-on-terminal-states
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/testing "a terminal state raises the interrupt instead of touching the row"
-      (th/db-update! :job {:status "completed"
-                           :modified-at (ct/in-past {:days 10})}
-                     {:id job-id})
-      (swap! @#'jobs/heartbeats dissoc job-id)
+      (t/is (= 1 (jobs/complete cfg :job-id job-id)))
       (let [before (jobs/get-job cfg job-id)
-            cause  (raised #(jobs/heartbeat cfg :job-id job-id))]
+            cause  (raised #(jobs/heartbeat cfg :job-id job-id ::jobs/force? true))]
         (t/is (= :interrupt (th/ex-type cause)))
         (t/is (= :job-interrupted (th/ex-code cause)))
         (t/is (= job-id (:job-id (ex-data cause))))
@@ -948,102 +1028,65 @@
                  (inst-ms (:modified-at (jobs/get-job cfg job-id)))))))))
 
 (t/deftest heartbeat-interrupts-when-the-row-is-gone
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (th/db-force-delete :job {:id job-id})
     (let [cause (raised #(jobs/heartbeat cfg :job-id job-id))]
       (t/is (= :interrupt (th/ex-type cause)))
       (t/is (= :job-interrupted (th/ex-code cause)))
       (t/is (= "gone" (:status (ex-data cause)))))))
 
-(t/deftest a-transient-progress-failure-is-not-an-interrupt
-  "The handler path logs and ignores a progress insert that fails, but an
-  interrupt must not be swallowed with it: only an interrupt means the job
-  is gone."
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
-    (swap! jobs/progresses dissoc job-id)
-    (swap! jobs/heartbeats dissoc job-id)
-    ;; the insert is the boundary that fails: the job itself is active, so
-    ;; the beat answers with the touch it did write instead of raising
-    (with-redefs-fn {#'jobs/report-progress (fn [& _] (throw (ex-info "boom" {})))}
-      #(t/is (= 1 (jobs/heartbeat cfg :job-id job-id :progress {:stage :work}))))
-    (t/is (= [] (get-progresss job-id)))))
+(t/deftest progress-events-respect-throttle
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        key          [job-id (::jobs/attempt-token cfg)]]
+    (binding [ct/*clock* (ct/fixed-clock (ct/now))]
 
-(t/deftest progress-events-respect-throttle-and-interrupt-on-terminal-states
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+      (t/testing "first progress report appends a progress event"
+        (t/is (= 2 (jobs/heartbeat cfg :job-id job-id
+                                   :progress {:stage :pages
+                                              :counters {:pages {:current 1 :total 10}}})))
+        (t/is (= [{:stage :pages :counters {:pages {:current 1 :total 10}}}]
+                 (get-progresss job-id))))
 
-    (t/testing "first progress report appends a progress event"
-      (t/is (= 2 (jobs/heartbeat cfg :job-id job-id
-                                 :progress {:stage :pages
-                                            :counters {:pages {:current 1 :total 10}}})))
-      (t/is (= [{:stage :pages :counters {:pages {:current 1 :total 10}}}]
-               (get-progresss job-id))))
+      (t/testing "immediate second progress report is throttled"
+        (t/is (= 0 (jobs/heartbeat cfg :job-id job-id
+                                   :progress {:stage :pages
+                                              :counters {:pages {:current 2 :total 10}}})))
+        (t/is (= [{:stage :pages :counters {:pages {:current 1 :total 10}}}]
+                 (get-progresss job-id)))
 
-    (t/testing "immediate second progress report is throttled"
-      (t/is (= 0 (jobs/heartbeat cfg :job-id job-id
-                                 :progress {:stage :pages
-                                            :counters {:pages {:current 2 :total 10}}})))
-      (t/is (= [{:stage :pages :counters {:pages {:current 1 :total 10}}}]
-               (get-progresss job-id)))
-
-      (t/testing "after the throttle window elapses it appends again"
-        (swap! @#'jobs/progresses
-               (fn [m]
-                 (update-in m [job-id]
-                            #(ct/minus %
-                                       (ct/duration {:seconds 2})))))
-        (jobs/heartbeat cfg :job-id job-id
-                        :progress {:stage :pages
-                                   :counters {:pages {:current 3 :total 10}}})
-        (t/is (= [{:stage :pages :counters {:pages {:current 1 :total 10}}}
-                  {:stage :pages :counters {:pages {:current 3 :total 10}}}]
-                 (get-progresss job-id))))))
-
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
-    (t/testing "terminal states never get a progress event"
-      (th/db-update! :job {:status "completed"} {:id job-id})
-      (swap! @#'jobs/progresses dissoc job-id)
-      (swap! @#'jobs/heartbeats dissoc job-id)
-      (let [cause (raised #(jobs/heartbeat cfg :job-id job-id
-                                           :progress {:stage :work}))]
-        (t/is (= :interrupt (th/ex-type cause)))
-        (t/is (= [] (get-progresss job-id)))))))
+        (t/testing "after the throttle window elapses it appends again"
+          (swap! @#'jobs/progresses
+                 (fn [m]
+                   (update-in m [key]
+                              #(ct/minus %
+                                         (ct/duration {:seconds 2})))))
+          (jobs/heartbeat cfg :job-id job-id
+                          :progress {:stage :pages
+                                     :counters {:pages {:current 3 :total 10}}})
+          (t/is (= [{:stage :pages :counters {:pages {:current 1 :total 10}}}
+                    {:stage :pages :counters {:pages {:current 3 :total 10}}}]
+                   (get-progresss job-id))))))))
 
 (t/deftest throttle-prune-removes-stale-entries-keeps-fresh
   "When the throttle map exceeds prune-threshold, stale entries (older than
   prune-window) are removed and fresh entries are kept."
   (let [cfg        (make-cfg (get-job-defs))
-        job-id-1   (jobs/submit cfg {::jobs/name   :echo
-                                     ::jobs/params (make-params)})
-        job-id-2   (jobs/submit cfg {::jobs/name   :echo
-                                     ::jobs/params (make-params)})
+        stale-key  [(uuid/next) (uuid/random)]
+        fresh-key  [(uuid/next) (uuid/random)]
         now        (ct/now)
         stale-time (ct/minus now (ct/duration {:hours 2}))  ;; older than 1h window
         fresh-time (ct/minus now (ct/duration {:minutes 30}))] ;; within 1h window
 
     ;; Fill the heartbeats map past the threshold with one stale and one fresh entry
-    (with-redefs [jobs/prune-threshold 0]  ;; force prune on next call
-      (reset! @#'jobs/heartbeats
-              {job-id-1 stale-time
-               job-id-2 fresh-time})
-
-      ;; Trigger a heartbeat for a new job (should trigger prune)
-      (let [job-id-3 (jobs/submit cfg {::jobs/name   :echo
-                                       ::jobs/params (make-params)})]
-        (jobs/heartbeat cfg :job-id job-id-3)
-
-        ;; After prune: stale entry (job-id-1) should be gone, fresh (job-id-2) should remain
+    (with-redefs [jobs/prune-threshold 0
+                  jobs/heartbeats (atom {stale-key stale-time fresh-key fresh-time})]
+      (let [[cfg job-id] (mk-running cfg)
+            key          [job-id (::jobs/attempt-token cfg)]]
+        (jobs/heartbeat cfg :job-id job-id)
         (let [state @jobs/heartbeats]
-          (t/is (not (contains? state job-id-1)) "stale entry removed")
-          (t/is (contains? state job-id-2) "fresh entry kept")
-          (t/is (contains? state job-id-3) "new entry added"))))))
+          (t/is (not (contains? state stale-key)) "stale entry removed")
+          (t/is (contains? state fresh-key) "fresh entry kept")
+          (t/is (contains? state key) "new entry added"))))))
 
 (t/deftest cancel-skips-terminal-jobs
   (let [cfg    (make-cfg (get-job-defs))
@@ -1219,14 +1262,12 @@
   (let [cfg (make-cfg (get-job-defs))]
     (doseq [status ["completed" "failed" "cancelled" "aborted"]]
       (t/testing (str "progress interrupts on " status " status")
-        (let [job-id (jobs/submit cfg {::jobs/name   :echo
-                                       ::jobs/params (make-params)})]
+        (let [[attempt-cfg job-id] (mk-running cfg)]
           (th/db-update! :job {:status status} {:id job-id})
-          ;; reset the throttles so should-write? would allow the writes
-          (swap! jobs/progresses dissoc job-id)
-          (swap! jobs/heartbeats dissoc job-id)
-          (binding [jobs/*job-id* job-id]
-            (let [cause (raised #(jobs/heartbeat cfg :progress {:stage :work}))]
+          (binding [jobs/*job-id* job-id
+                    jobs/*attempt-token* (::jobs/attempt-token attempt-cfg)]
+            (let [cause (raised #(jobs/heartbeat cfg :progress {:stage :work}
+                                                 ::jobs/force? true))]
               (t/is (= :interrupt (th/ex-type cause)))
               (t/is (= status (:status (ex-data cause))))))
           (t/is (= [] (get-progresss job-id))))))))
@@ -1243,24 +1284,20 @@
         (reset! @#'jobs/defs-registry prev)))))
 
 (t/deftest heartbeat-bypasses-caller-transaction
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        backdated    (ct/in-past {:minutes 5})]
     ;; backdate so the beat is strictly greater (no same-millis flake)
-    (th/db-update! :job {:modified-at (ct/in-past {:minutes 5})} {:id job-id})
+    (th/db-update! :job {:modified-at backdated} {:id job-id})
     ;; beat inside a transaction that is rolled back: the beat must
     ;; still be visible (it went through the pool, not the tx)
     (db/tx-run! (assoc cfg ::db/rollback true)
                 (fn [{:keys [::db/conn]}]
                   (jobs/heartbeat (assoc cfg ::db/conn conn) :job-id job-id)))
     (let [row (jobs/get-job cfg job-id)]
-      (t/is (> (inst-ms (:modified-at row))
-               (inst-ms (ct/in-past {:minutes 5})))))))
+      (t/is (ct/is-after? (:modified-at row) backdated)))))
 
 (t/deftest progress-bypasses-caller-transaction
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (db/tx-run! (assoc cfg ::db/rollback true)
                 (fn [{:keys [::db/conn]}]
                   (jobs/heartbeat (assoc cfg ::db/conn conn)
@@ -1269,13 +1306,12 @@
     (t/is (= [{:stage :work}] (get-progresss job-id)))))
 
 (t/deftest progress-notification-survives-a-rolled-back-caller
-  (let [cfg        (make-cfg (get-job-defs))
-        profile-id (:id (th/create-profile* 1))
-        messages   (atom [])
-        job-cfg    (assoc cfg ::mbus/msgbus (fake-msgbus messages))
-        job-id     (jobs/submit job-cfg {::jobs/name       :echo
-                                         ::jobs/params     (make-params)
-                                         ::jobs/profile-id profile-id})]
+  (let [cfg              (make-cfg (get-job-defs))
+        profile-id       (:id (th/create-profile* 1))
+        messages         (atom [])
+        [job-cfg job-id] (mk-running (assoc cfg ::mbus/msgbus (fake-msgbus messages))
+                                     {::jobs/profile-id profile-id})]
+    (reset! messages [])
     ;; the report owns its transaction, so it commits and publishes even
     ;; though the transaction that triggered it rolls back
     (db/tx-run! (assoc job-cfg ::db/rollback true)
@@ -1290,13 +1326,12 @@
       (t/is (= "progress" (:kind (:message (first @messages))))))))
 
 (t/deftest heartbeat-requires-a-cfg-map
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/testing "a bare pool is a caller error, not something to accommodate"
       (t/is (thrown? Exception
                      (jobs/heartbeat th/*pool*
                                      :job-id job-id
+                                     :attempt-token (::jobs/attempt-token cfg)
                                      :progress {:stage :work}))))))
 
 
@@ -1423,44 +1458,34 @@
                                          (assoc (jobs/make-context (mk-row {}))
                                                 :params {}))))))))
 
-(t/deftest invoke-job-id-is-independent-from-the-context
+(t/deftest invoke-refuses-to-run-for-a-durable-job
   (reset! received-contexts [])
   (let [cfg    (make-cfg (capture-defs))
         params (make-params)
         job-id (jobs/submit cfg {::jobs/name   :echo
                                  ::jobs/params params})]
-    (jobs/invoke (assoc cfg ::jobs/name :echo
-                        ::jobs/params params
-                        ::jobs/job-id job-id))
-    (t/is (= [nil] @received-contexts)
-          "a job-id without a context still delivers a nil context")
-    (t/testing "the job-id is what makes the durable writes reach the row"
-      (t/is (pos? (jobs/heartbeat cfg :job-id job-id
-                                  :progress {:stage :work})))
-      (t/is (= [{:stage :work}] (get-progresss job-id))))))
+    (let [cause (raised #(jobs/invoke (assoc cfg ::jobs/name :echo
+                                             ::jobs/params params
+                                             ::jobs/job-id job-id)))]
+      (t/is (= :durable-job-requires-claim (th/ex-code cause)))
+      (t/is (empty? @received-contexts))
+      (t/is (= "new" (:status (jobs/get-job cfg job-id))))
+      (t/is (empty? (get-events job-id))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; LIFECYCLE EVENTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-(defn- mk-running
-  "A job already claimed by a worker, ready for a terminal transition."
-  ([cfg] (mk-running cfg :echo))
-  ([cfg name]
-   (let [job-id (jobs/submit cfg {::jobs/name   name
-                                  ::jobs/params (make-params)})]
-     (jobs/claim cfg job-id (:scheduled-at (jobs/get-job cfg job-id)))
-     job-id)))
 
 (t/deftest lifecycle-writers-require-metrics
   ;; Every one of the six writers must check the metrics instance before
   ;; it writes. Their metric lands inside a `db/after-commit` callback,
   ;; and those swallow exceptions, so without the check a miswired cfg
   ;; persists the row and loses the count with nothing but a log line.
-  (let [cfg   (make-cfg (get-job-defs))
-        bare  (dissoc cfg ::mtx/metrics)
+  (let [cfg        (make-cfg (get-job-defs))
+        bare       (dissoc cfg ::mtx/metrics)
         count-jobs (fn [] (:cnt (th/db-exec-one! ["SELECT count(*) AS cnt FROM job"])))
-        state (fn [id] (:status (jobs/get-job cfg id)))]
+        state      (fn [id] (:status (jobs/get-job cfg id)))
+        rejected?  (fn [f] (= :missing-metrics (th/ex-code (raised f))))]
     (t/testing "the guards exist at all"
       ;; They are `clojure.core/assert` forms, and those are elided when
       ;; *assert* is false at compile time. Without the flag the checks
@@ -1471,46 +1496,39 @@
 
     (t/testing "submit never reaches the insert, and writes no row"
       (let [before (count-jobs)]
-        (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/submit bare {::jobs/name   :echo
-                                                   ::jobs/params (make-params)})))
+        (t/is (rejected? #(jobs/submit bare {::jobs/name :echo ::jobs/params (make-params)})))
         (t/is (= before (count-jobs)))))
 
     (t/testing "claim leaves the pending job pending"
       (let [id (jobs/submit cfg {::jobs/name   :echo
                                  ::jobs/params (make-params)})]
-        (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/claim bare id (:scheduled-at (jobs/get-job cfg id)))))
+        (t/is (rejected? #(claim-next bare)))
         (t/is (= "new" (state id)))
         (t/is (= [] (get-kinds id)))))
 
     (t/testing "retry-job leaves the running job alone"
-      (let [id (mk-running cfg)]
-        (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/retry-job bare id 1 (ct/in-past {:minutes 1})
-                                                test-error :backoff)))
+      (let [[cfg id] (mk-running cfg {::jobs/replay-safe true})]
+        (t/is (rejected? #(jobs/retry-job (dissoc cfg ::mtx/metrics) id 1 (ct/in-past "1m")
+                                          test-error :backoff)))
         (t/is (= "running" (state id)))
         (t/is (= ["start"] (get-kinds id)))))
 
     (t/testing "complete leaves the running job alone"
-      (let [id (mk-running cfg)]
-        (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/complete bare :job-id id :result {:v 1})))
+      (let [[cfg id] (mk-running cfg)]
+        (t/is (rejected? #(jobs/complete (dissoc cfg ::mtx/metrics) :job-id id :result {:v 1})))
         (t/is (= "running" (state id)))
         (t/is (= ["start"] (get-kinds id)))))
 
     (t/testing "fail leaves the running job alone"
-      (let [id (mk-running cfg)]
-        (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/fail bare id test-error)))
+      (let [[cfg id] (mk-running cfg)]
+        (t/is (rejected? #(jobs/fail (dissoc cfg ::mtx/metrics) id test-error)))
         (t/is (= "running" (state id)))
         (t/is (= ["start"] (get-kinds id)))))
 
     (t/testing "cancel leaves the pending job pending"
       (let [id (jobs/submit cfg {::jobs/name   :echo
                                  ::jobs/params (make-params)})]
-        (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/cancel bare id)))
+        (t/is (rejected? #(jobs/cancel bare id)))
         (t/is (= "new" (state id)))
         (t/is (= [] (get-kinds id)))))))
 
@@ -1521,7 +1539,7 @@
         ;; needs is committed beforehand: an independent connection
         ;; cannot see the uncommitted work of the transaction around it.
         rolled-back
-        (fn [f]
+        (fn [cfg f]
           (db/tx-run! (assoc cfg ::db/rollback true)
                       (fn [{:keys [::db/conn]}]
                         (f (assoc cfg ::db/conn conn)))))
@@ -1531,78 +1549,490 @@
 
     (t/testing "claim starts the job and stores the start event"
       (let [job-id (jobs/submit cfg {::jobs/name   :echo
-                                     ::jobs/params (make-params)})
-            at     (:scheduled-at (jobs/get-job cfg job-id))]
-        (t/is (= 1 (rolled-back #(jobs/claim % job-id at))))
+                                     ::jobs/params (make-params)})]
+        (t/is (= job-id (:id (rolled-back cfg claim-next))))
         (t/is (= {:status "running" :kinds ["start"]} (state job-id)))))
 
     (t/testing "retry-job schedules the next attempt and stores the retry event"
-      (let [job-id (mk-running cfg)]
-        (t/is (= 1 (rolled-back #(jobs/retry-job % job-id 1 (ct/now) test-error :backoff))))
+      (let [[cfg job-id] (mk-running cfg {::jobs/replay-safe true})]
+        (t/is (= 1 (rolled-back cfg #(jobs/retry-job % job-id 1 (ct/now) test-error :backoff))))
         (t/is (= {:status "retry" :kinds ["start" "retry"]} (state job-id)))))
 
     (t/testing "complete stores the end event with its result"
-      (let [job-id (mk-running cfg)]
-        (t/is (= 1 (rolled-back #(jobs/complete % :job-id job-id :result {:v 1}))))
+      (let [[cfg job-id] (mk-running cfg)]
+        (t/is (= 1 (rolled-back cfg #(jobs/complete % :job-id job-id :result {:v 1}))))
         (t/is (= {:status "completed" :kinds ["start" "end"]} (state job-id)))))
 
     (t/testing "fail stores the end event with its error"
-      (let [job-id (mk-running cfg)]
-        (t/is (= 1 (rolled-back #(jobs/fail % job-id test-error))))
+      (let [[cfg job-id] (mk-running cfg)]
+        (t/is (= 1 (rolled-back cfg #(jobs/fail % job-id test-error))))
         (t/is (= {:status "failed" :kinds ["start" "end"]} (state job-id)))))
 
     (t/testing "cancel stores the end event"
       (let [job-id (jobs/submit cfg {::jobs/name   :echo
                                      ::jobs/params (make-params)})]
-        (t/is (= 1 (rolled-back #(jobs/cancel % job-id))))
+        (t/is (= 1 (rolled-back cfg #(jobs/cancel % job-id))))
         (t/is (= {:status "cancelled" :kinds ["end"]} (state job-id)))))))
 
 (t/deftest claim-records-a-start-event-with-the-attempt
-  (let [cfg (make-cfg (get-job-defs))]
-    (t/testing "the first attempt is 1"
-      (let [job-id (jobs/submit cfg {::jobs/name   :echo
-                                     ::jobs/params (make-params)})]
-        (jobs/claim cfg job-id (:scheduled-at (jobs/get-job cfg job-id)))
-        (t/is (= [{:kind "start" :payload {:attempt 1}}] (get-events job-id)))))
-
-    (t/testing "a retried job claims attempt retry-num + 1"
-      (let [job-id (jobs/submit cfg {::jobs/name   :echo
-                                     ::jobs/params (make-params)})]
-        (th/db-update! :job {:retry-num 2} {:id job-id})
-        (jobs/claim cfg job-id (:scheduled-at (jobs/get-job cfg job-id)))
-        (t/is (= [{:kind "start" :payload {:attempt 3}}] (get-events job-id)))))))
+  (let [cfg     (make-cfg (get-job-defs))
+        job-id  (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})
+        attempt (claim-next cfg)
+        row     (jobs/get-job cfg job-id)]
+    (t/is (= job-id (:id attempt)))
+    (t/is (= "running" (:status row)))
+    (t/is (= 1 (:attempt-no attempt) (:attempt-no row)))
+    (t/is (= 0 (:retry-num row)))
+    (t/is (ct/is-after? (:lease-until row) (:started-at row)))
+    (t/is (uuid? (:attempt-token attempt)))
+    (t/is (= (:attempt-token attempt) (:attempt-token (th/db-get :job {:id job-id}))))
+    (t/is (not (contains? row :attempt-token)))
+    (t/is (= [{:kind "start" :payload {:attempt 1}}] (get-events job-id)))))
 
 (t/deftest claim-that-affects-no-row-writes-no-event
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        queue        (:queue (jobs/get-job cfg job-id))]
+    (t/is (nil? (claim-next cfg {:queue queue})))
+    (t/is (= ["start"] (get-kinds job-id)))))
+
+(t/deftest claim-skips-legacy-delivery-even-in-the-physical-postgres-queue
   (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
-    (t/is (= 0 (jobs/claim cfg job-id (:scheduled-at (jobs/get-job cfg job-id)))))
-    (t/testing "only the first claim left a start event"
-      (t/is (= ["start"] (get-kinds job-id))))))
+        job-id (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})]
+    (th/db-update! :job {:delivery-mode nil} {:id job-id})
+    (t/is (nil? (claim-next cfg)))
+    (t/is (= "new" (:status (jobs/get-job cfg job-id))))
+    (t/is (empty? (get-events job-id)))))
+
+(t/deftest claim-is-tenant-scoped
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})
+        tenant (str (cf/get :tenant) "-other")]
+    (th/db-update! :job {:tenant tenant} {:id job-id})
+    (t/is (nil? (claim-next cfg)))
+    (t/is (empty? (get-events job-id)))
+    (t/is (= job-id (:id (claim-next cfg {:tenant tenant}))))))
+
+(t/deftest claim-is-queue-scoped
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params) ::jobs/queue :test})]
+    (t/is (nil? (claim-next cfg)))
+    (t/is (empty? (get-events job-id)))
+    (t/is (= job-id (:id (claim-next cfg {:queue "test"}))))))
+
+(t/deftest claim-honors-the-name-allowlist
+  (let [cfg  (make-cfg (get-job-defs))
+        echo (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params) ::jobs/priority 200})
+        job  (jobs/submit cfg {::jobs/name :typed ::jobs/params (make-params)})]
+    (t/is (nil? (claim-next cfg {:names []})))
+    (t/is (= job (:id (claim-next cfg {:names ["typed"]}))))
+    (t/is (empty? (get-events echo)))
+    (t/is (= echo (:id (claim-next cfg))))))
+
+(t/deftest claim-skips-future-and-expired-work
+  (let [cfg        (make-cfg (get-job-defs))
+        opts       {::jobs/name :echo ::jobs/params (make-params)}
+        future     (jobs/submit cfg (assoc opts ::jobs/delay (ct/duration "1h")
+                                           ::jobs/priority 200))
+        expired    (jobs/submit cfg (assoc opts ::jobs/start-before (ct/in-past "1m")
+                                           ::jobs/priority 200))
+        ready      (jobs/submit cfg (assoc opts ::jobs/start-before (ct/in-future "1h")))]
+    (t/is (= ready (:id (claim-next cfg))))
+    (t/is (nil? (claim-next cfg)))
+    (t/is (empty? (get-events future)))
+    (t/is (empty? (get-events expired)))))
+
+(t/deftest claim-orders-ready-work-by-priority-then-schedule-and-id
+  (let [cfg     (make-cfg (get-job-defs))
+        submit  (fn [priority minutes-ago]
+                  (jobs/submit cfg {::jobs/name :echo
+                                    ::jobs/params (make-params)
+                                    ::jobs/delay (- (* minutes-ago 60000))
+                                    ::jobs/priority priority}))
+        low     (submit 50 10)
+        later   (submit 100 1)
+        first   (submit 100 2)
+        second  (submit 100 2)
+        tied-at (ct/in-past "2m")]
+    (th/db-update! :job {:scheduled-at tied-at} {:id first})
+    (th/db-update! :job {:scheduled-at tied-at} {:id second})
+    (t/is (= (into (vec (sort [first second])) [later low])
+             (mapv (fn [_] (:id (claim-next cfg))) (range 4))))))
+
+(t/deftest claim-returns-the-latest-debounced-payload
+  (let [cfg    (make-cfg (get-job-defs))
+        opts   {::jobs/name :echo ::jobs/label "debounce" ::jobs/debounce true}
+        job-id (jobs/submit cfg (assoc opts ::jobs/params (make-params)
+                                       ::jobs/delay (ct/duration "1h")))
+        fresh  (assoc (make-params) :text "replacement")]
+    (t/is (= job-id (jobs/submit cfg (assoc opts ::jobs/params fresh))))
+    (let [attempt (claim-next cfg)]
+      (t/is (= job-id (:id attempt)))
+      (t/is (= fresh (jobs/decode-params (jobs/get-job-def (get cfg ::jobs/defs) :echo)
+                                         (:params attempt)))))))
+
+(t/deftest claim-skips-a-locked-candidate-and-picks-the-next-job
+  (let [cfg  (make-cfg (get-job-defs))
+        opts {::jobs/name :echo ::jobs/params (make-params)}
+        high (jobs/submit cfg (assoc opts ::jobs/priority 200))
+        low  (jobs/submit cfg opts)]
+    (db/tx-run! cfg (fn [tx-cfg]
+                      (db/exec-one! tx-cfg ["SELECT id FROM job WHERE id = ? FOR UPDATE" high])
+                      (t/is (= low (:id (claim-next tx-cfg))))))
+    (t/is (= high (:id (claim-next cfg))))))
 
 (t/deftest retry-job-records-a-retry-event-per-reason
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})]
+    (t/testing "a backoff increments the retry budget used and records the move from the first attempt"
+      (t/is (= 1 (jobs/retry-job cfg job-id 1 (ct/in-past "1m") test-error :backoff)))
+      (t/is (= {:attempt 1 :reason "backoff"}
+               (:payload (last (get-events job-id))))))
+
+    (t/testing "a noop keeps the retry counter but records the next attempt"
+      (let [next-cfg (claim-attempt cfg job-id)]
+        (t/is (= 2 (:attempt-no (jobs/get-job cfg job-id))))
+        (t/is (= 1 (jobs/retry-job next-cfg job-id 1 (ct/in-past "1m") test-error :noop)))
+        (t/is (= {:attempt 2 :reason "noop"} (:payload (last (get-events job-id)))))
+        (t/is (= 1 (:retry-num (jobs/get-job cfg job-id))))
+        (t/is (= ["start" "retry" "start" "retry"] (get-kinds job-id)))))))
+
+(t/deftest retry-job-refuses-an-attempt-that-is-not-replay-safe
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
+    (t/is (= 0 (jobs/retry-job cfg job-id 1 (ct/now) test-error :backoff)))
+    (t/is (= "running" (:status (jobs/get-job cfg job-id))))
+    (t/is (= ["start"] (get-kinds job-id)))))
+
+(t/deftest retry-job-refuses-an-owner-busy-suspension-for-another-job-kind
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        error        {:type ::wrk/retry :code :job-owner-busy :hint "job owner is busy"}]
+    (t/is (= 0 (jobs/retry-job cfg job-id 0 (ct/now) error :noop)))
+    (t/is (= "running" (:status (jobs/get-job cfg job-id))))
+    (t/is (= ["start"] (get-kinds job-id)))))
+
+(defn- submit-dependent-job
+  [cfg]
+  (jobs/submit cfg {::jobs/name :echo
+                    ::jobs/queue :dependent
+                    ::jobs/params (make-params)}))
+
+(defn- reschedule-after-submitting
+  [cfg job-id]
+  (db/tx-run! cfg
+              (fn [tx-cfg]
+                (submit-dependent-job tx-cfg)
+                (jobs/reschedule-with-write tx-cfg job-id (ct/duration "30s")))))
+
+(t/deftest rescheduling-preserves-the-job-and-clears-the-previous-error
+  (let [on-terminal (atom [])
+        defs        (assoc-in (get-job-defs) [:echo ::jobs/on-terminal]
+                              (fn [_ job] (swap! on-terminal conj job)))
+        [cfg id]    (mk-running (make-cfg defs)
+                                {::jobs/replay-safe true
+                                 ::jobs/max-retries 1
+                                 ::jobs/start-before (ct/in-future "1h")
+                                 ::jobs/result-ttl (ct/duration "24h")
+                                 ::jobs/label "waiting-parent"
+                                 ::jobs/skip-if-active true})
+        delay       (ct/duration "30s")]
+    (jobs/retry-job cfg id 1 (ct/in-past "1m") test-error :backoff)
+    (let [next-cfg (claim-attempt cfg id)
+          before   (get-job-columns id)
+          stable   [:id :name :tenant :queue :label :params :replay-safe :exclusive
+                    :retry-num :max-retries :start-before :attempt-no :result-ttl-ms]]
+      (t/is (= 1 (:retry-num before) (:max-retries before)))
+      (t/is (= test-error (jobs/decode-job-error (:error before))))
+      (binding [ct/*clock* (ct/fixed-clock (ct/in-past "24h"))]
+        (db/tx-run! next-cfg jobs/reschedule-with-write id delay))
+      (let [row (get-job-columns id)]
+        (t/is (= "retry" (:status row)))
+        (t/is (= (select-keys before stable) (select-keys row stable)))
+        (t/is (ct/is-after? (:modified-at row) (:started-at before)))
+        (t/is (= (ct/plus (:modified-at row) delay) (:scheduled-at row)))
+        (t/is (nil? (:attempt-token row)))
+        (t/is (nil? (:lease-until row)))
+        (t/is (nil? (:error row)))
+        (t/is (nil? (:result row)))
+        (t/is (nil? (:completed-at row)))
+        (t/is (nil? (:expires-at row))))
+      (t/is (empty? @on-terminal))
+      (t/is (= ["start" "retry" "start" "retry"] (get-kinds id)))
+      (t/is (= {:attempt 2 :reason "waiting-children"} (:payload (last (get-events id))))))))
+
+(t/deftest rollback-discards-the-reschedule-and-its-children
+  (let [[cfg id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})
+        before   (get-job-columns id)
+        rollback (ex-info "Roll back the write" {})]
+    (t/is (identical? rollback
+                      (raised #(db/tx-run! cfg
+                                           (fn [tx-cfg]
+                                             (submit-dependent-job tx-cfg)
+                                             (jobs/reschedule-with-write tx-cfg id (ct/duration "30s"))
+                                             (throw rollback))))))
+    (t/is (= before (get-job-columns id)))
+    (t/is (nil? (claim-next cfg {:queue :dependent})))
+    (t/is (= ["start"] (get-kinds id)))))
+
+(t/deftest stale-token-cannot-reschedule-or-submit-children
+  (let [[cfg id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})]
+    (jobs/retry-job cfg id 1 (ct/in-past "1m") test-error :backoff)
+    (claim-attempt cfg id)
+    (let [before (get-job-columns id)]
+      (t/is (= :interrupt (th/ex-type (raised #(reschedule-after-submitting cfg id)))))
+      (t/is (= before (get-job-columns id)))
+      (t/is (nil? (claim-next cfg {:queue :dependent})))
+      (t/is (= ["start" "retry" "start"] (get-kinds id))))))
+
+(t/deftest rescheduling-rechecks-the-lease-after-waiting-for-the-job-lock
+  (let [[cfg id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})
+        held     (promise)
+        waiting  (promise)
+        pass     (future
+                   (when (deref held 10000 false)
+                     (raised #(db/tx-run! cfg
+                                          (fn [tx-cfg]
+                                            (submit-dependent-job tx-cfg)
+                                            (deliver waiting (:pid (db/exec-one! tx-cfg ["SELECT pg_backend_pid() AS pid"])))
+                                            (jobs/reschedule-with-write tx-cfg id (ct/duration "30s")))))))]
+    (try
+      (db/tx-run! cfg
+                  (fn [tx-cfg]
+                    (let [{:keys [pid]} (db/exec-one! tx-cfg ["SELECT pg_backend_pid() AS pid"])]
+                      (db/exec-one! tx-cfg ["SELECT id FROM job WHERE id = ? FOR UPDATE" id])
+                      (deliver held true)
+                      (let [waiting-pid (deref waiting 10000 nil)]
+                        (t/is (and waiting-pid
+                                   (th/wait-for
+                                    #(:blocked (db/exec-one! tx-cfg
+                                                             ["SELECT ? = ANY(pg_blocking_pids(?)) AS blocked"
+                                                              pid waiting-pid]))))))
+                      ;; Move the deadline to the time the contender is already blocked,
+                      ;; so a clock sampled before taking the lock would see a live lease.
+                      (db/exec-one! tx-cfg ["UPDATE job SET lease_until = clock_timestamp() WHERE id = ?" id]))))
+      (t/is (= :interrupt (th/ex-type (deref pass 10000 ::timeout))))
+      (t/is (= "running" (:status (get-job-columns id))))
+      (t/is (nil? (claim-next cfg {:queue :dependent})))
+      (t/is (= ["start"] (get-kinds id)))
+      (jobs/reconcile-expired cfg (cf/get :tenant))
+      (t/is (= "retry" (:status (get-job-columns id))))
+      (t/is (= {:attempt 1 :reason "lease-recovery"} (:payload (last (get-events id)))))
+      (finally
+        (deliver held false)
+        (future-cancel pass)))))
+
+(t/deftest cancellation-before-rescheduling-rolls-back-the-children
+  (let [[cfg id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})]
+    (t/is (= 1 (jobs/cancel cfg id)))
+    (t/is (= :interrupt (th/ex-type (raised #(reschedule-after-submitting cfg id)))))
+    (t/is (nil? (claim-next cfg {:queue :dependent})))
+    (t/is (= ["start" "end"] (get-kinds id)))
+    (t/is (= ["cancelled"] (get-outcomes id)))))
+
+(t/deftest cancellation-after-rescheduling-keeps-the-committed-children
+  (let [[cfg id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})]
+    (reschedule-after-submitting cfg id)
+    (t/is (= 1 (jobs/cancel cfg id)))
+    (t/is (some? (claim-next cfg {:queue :dependent})))
+    (t/is (= ["start" "retry" "end"] (get-kinds id)))
+    (t/is (= ["cancelled"] (get-outcomes id)))))
+
+(t/deftest rescheduling-requires-explicit-replay-permission
+  (let [[cfg id] (mk-running (make-cfg (get-job-defs)))]
+    (t/is (= :interrupt (th/ex-type (raised #(reschedule-after-submitting cfg id)))))
+    (t/is (= "running" (:status (get-job-columns id))))
+    (t/is (nil? (claim-next cfg {:queue :dependent})))
+    (t/is (= ["start"] (get-kinds id)))))
+
+(t/deftest a-detached-user-job-cannot-reschedule-or-submit-children
+  (let [profile-id (:id (th/db-insert! :profile {:email "detached@example.test" :password "test"}))
+        cfg        (assoc (make-cfg (get-job-defs)) ::mbus/msgbus (fake-msgbus (atom [])))
+        [cfg id]   (mk-running cfg {::jobs/profile-id profile-id ::jobs/replay-safe true})]
+    (th/db-force-delete :profile {:id profile-id})
+    (t/is (= :interrupt (th/ex-type (raised #(reschedule-after-submitting cfg id)))))
+    (t/is (= "running" (:status (get-job-columns id))))
+    (t/is (nil? (claim-next cfg {:queue :dependent})))
+    (t/is (= ["start"] (get-kinds id)))))
+
+(t/deftest progress-refuses-a-job-that-has-not-been-claimed
   (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
-    (t/testing "a backoff increments the counter and reports the new attempt"
-      (jobs/retry-job cfg job-id 1 (ct/now) test-error :backoff)
-      (t/is (= {:attempt 2 :reason "backoff"}
-               (:payload (last (get-events job-id))))))
+        job-id (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})]
+    (t/is (= :interrupt
+             (th/ex-type (raised #(jobs/heartbeat cfg :job-id job-id
+                                                  :attempt-token (uuid/random)
+                                                  :progress {:stage :work}
+                                                  ::jobs/force? true)))))
+    (t/is (= "new" (:status (jobs/get-job cfg job-id))))
+    (t/is (empty? (get-events job-id)))))
 
-    (t/testing "a noop keeps the counter and re-reports the same attempt"
-      (jobs/retry-job cfg job-id 1 (ct/now) test-error :noop)
-      (t/is (= {:attempt 2 :reason "noop"}
-               (:payload (last (get-events job-id))))))
+(t/deftest progress-refuses-a-job-between-attempts
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})]
+    (t/is (= 1 (jobs/retry-job cfg job-id 1 (ct/in-future "1h") test-error :backoff)))
+    (t/is (= :interrupt
+             (th/ex-type (raised #(jobs/heartbeat cfg :job-id job-id
+                                                  :progress {:stage :work}
+                                                  ::jobs/force? true)))))
+    (t/is (= "retry" (:status (jobs/get-job cfg job-id))))
+    (t/is (= ["start" "retry"] (get-kinds job-id)))))
 
-    (t/testing "the counter on the row is the one we asked for"
-      (t/is (= 1 (:retry-num (jobs/get-job cfg job-id)))))
+(t/deftest reconciliation-requeues-a-replay-safe-attempt-without-spending-a-retry
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})
+        before       (jobs/get-job cfg job-id)]
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (let [row (get-job-columns job-id)]
+      (t/is (= "retry" (:status row)))
+      (t/is (= 1 (:attempt-no row)))
+      (t/is (= (:retry-num before) (:retry-num row)))
+      (t/is (ct/is-after? (:scheduled-at row) (:modified-at row)))
+      (t/is (nil? (:attempt-token row)))
+      (t/is (nil? (:lease-until row)))
+      (t/is (= {:kind "retry" :payload {:attempt 1 :reason "lease-recovery"}}
+               (last (get-events job-id)))))
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (t/is (= ["start" "retry"] (get-kinds job-id)))))
 
-    (t/testing "a terminal job gets no retry and no event"
-      (th/db-update! :job {:status "failed"} {:id job-id})
-      (t/is (= 0 (jobs/retry-job cfg job-id 2 (ct/now) test-error :backoff)))
-      (t/is (= ["start" "retry" "retry"] (get-kinds job-id))))))
+(t/deftest reconciliation-aborts-an-expired-attempt-that-cannot-be-replayed
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (let [row (get-job-columns job-id)]
+      (t/is (= "aborted" (:status row)))
+      (t/is (= :attempt-result-unknown (:code (jobs/decode-job-error (:error row)))))
+      (t/is (nil? (:attempt-token row)))
+      (t/is (nil? (:lease-until row))))
+    (t/is (= ["aborted"] (get-outcomes job-id)))))
+
+(t/deftest revoked-token-cannot-write-to-a-reclaimed-job
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})]
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (th/db-update! :job {:scheduled-at (ct/in-past "1m")} {:id job-id})
+    (let [next-cfg (claim-attempt cfg job-id)
+          before   (get-job-columns job-id)
+          events   (get-events job-id)]
+      (t/is (= 2 (:attempt-no before)))
+      (t/is (not= (::jobs/attempt-token cfg) (::jobs/attempt-token next-cfg)))
+      (t/is (= :interrupt
+               (th/ex-type (raised #(jobs/heartbeat cfg :job-id job-id
+                                                    :progress {:stage :work}
+                                                    ::jobs/force? true)))))
+      (t/is (= 0 (jobs/retry-job cfg job-id 1 (ct/now) test-error :backoff)))
+      (t/is (= 0 (jobs/complete cfg :job-id job-id :result {:value 1})))
+      (t/is (= 0 (jobs/fail cfg job-id test-error)))
+      (t/is (= before (get-job-columns job-id)))
+      (t/is (= events (get-events job-id)))
+      (t/is (= 1 (jobs/complete next-cfg :job-id job-id :result {:value 2}))))))
+
+(t/deftest an-expired-token-cannot-renew-a-lease-before-reconciliation
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (let [before (get-job-columns job-id)]
+      (t/is (= :interrupt
+               (th/ex-type (raised #(jobs/heartbeat cfg :job-id job-id ::jobs/force? true)))))
+      (t/is (= 0 (jobs/complete cfg :job-id job-id)))
+      (t/is (= before (get-job-columns job-id)))
+      (t/is (= ["start"] (get-kinds job-id))))))
+
+(t/deftest reconciliation-aborts-a-postgres-row-left-in-scheduled-state
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})]
+    (th/db-update! :job {:status "scheduled"} {:id job-id})
+    (t/is (nil? (claim-next cfg)))
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (let [row (jobs/get-job cfg job-id)]
+      (t/is (= "aborted" (:status row)))
+      (t/is (= :unowned-job-state (:code (jobs/decode-job-error (:error row)))))
+      (t/is (zero? (:attempt-no row))))
+    (t/is (= ["end"] (get-kinds job-id)))
+    (t/is (= ["aborted"] (get-outcomes job-id)))))
+
+(t/deftest reconciliation-cancels-a-pending-job-after-its-start-deadline
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (jobs/submit cfg {::jobs/name :echo
+                                 ::jobs/params (make-params)
+                                 ::jobs/start-before (ct/in-past "1m")
+                                 ::jobs/delay (ct/duration "1h")})]
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (let [row (jobs/get-job cfg job-id)]
+      (t/is (= "cancelled" (:status row)))
+      (t/is (= :start-deadline-exceeded (:code (jobs/decode-job-error (:error row)))))
+      (t/is (zero? (:attempt-no row)))
+      (t/is (zero? (:retry-num row))))
+    (t/is (= ["end"] (get-kinds job-id)))
+    (t/is (= ["cancelled"] (get-outcomes job-id)))))
+
+(defn- submit-expired-job
+  [cfg queue deadline]
+  (jobs/submit cfg {::jobs/name :echo
+                    ::jobs/params (make-params)
+                    ::jobs/queue queue
+                    ::jobs/start-before deadline}))
+
+(t/deftest reconciliation-advances-past-a-page-of-locked-jobs
+  (let [cfg       (make-cfg (get-job-defs))
+        tenant    (cf/get :tenant)
+        deadline  (ct/in-past "3m")
+        blocked   (mapv (fn [_] (submit-expired-job cfg :default deadline)) (range 64))
+        next-job  (submit-expired-job cfg :binfile (ct/in-past "2m"))
+        handoff   (submit-expired-job cfg :default deadline)
+        foreign   (submit-expired-job cfg :default deadline)
+        _         (th/db-update! :job {:status "scheduled"} {:id handoff})
+        _         (th/db-update! :job {:tenant (str tenant "-other")} {:id foreign})
+        [late cursor]
+        (db/tx-run! cfg
+                    (fn [tx-cfg]
+                      (db/exec! tx-cfg ["SELECT id FROM job WHERE id = ANY(?) FOR UPDATE"
+                                        (db/create-array (::db/conn tx-cfg) "uuid" blocked)])
+                      (let [cursor (jobs/reconcile-expired cfg tenant nil)
+                            late   (submit-expired-job cfg :binfile (ct/in-past "4m"))]
+                        (t/is (= ["aborted"] (get-outcomes handoff)))
+                        (t/is (empty? (get-events next-job)))
+                        ;; These jobs sort after the cursor, but were written after
+                        ;; this sweep started. They cannot extend it indefinitely.
+                        (dotimes [_ 64]
+                          (submit-expired-job cfg :default (ct/in-past "1m")))
+                        (let [cursor (jobs/reconcile-expired cfg tenant cursor)]
+                          (t/is (= ["cancelled"] (get-outcomes next-job)))
+                          (t/is (empty? (get-events late)))
+                          (t/is (every? #(empty? (get-events %)) blocked))
+                          [late cursor]))))]
+    (jobs/reconcile-expired cfg tenant cursor)
+    (t/is (= ["cancelled"] (get-outcomes late)))
+    (t/is (= 63 (count (filter #(= ["cancelled"] (get-outcomes %)) blocked))))
+    (t/is (= "new" (:status (get-job-columns foreign))))))
+
+(t/deftest reconciliation-advances-past-a-page-of-rolled-back-transitions
+  (let [reject (atom #{})
+        defs   (assoc-in (get-job-defs) [:echo ::jobs/on-terminal]
+                         (fn [_ job]
+                           (when (contains? @reject (:id job))
+                             (throw (ex-info "terminal hook failed" {})))))
+        cfg    (make-cfg defs)
+        tenant (cf/get :tenant)
+        old    (ct/in-past "2m")
+        ids    (mapv (fn [_] (submit-expired-job cfg :default old)) (range 64))
+        later  (submit-expired-job cfg :binfile (ct/in-past "1m"))]
+    (reset! reject (set ids))
+    (let [first-tick (jobs/reconcile-expired cfg tenant nil)]
+      (t/is (empty? (get-events later)))
+      (let [second-tick (jobs/reconcile-expired cfg tenant first-tick)]
+        (t/is (= ["cancelled"] (get-outcomes later)))
+        (t/is (every? #(empty? (get-events %)) ids))
+        (reset! reject #{})
+        (jobs/reconcile-expired cfg tenant second-tick)
+        (t/is (every? #(= ["cancelled"] (get-outcomes %)) ids))))))
+
+(t/deftest reconciliation-cancels-a-replay-when-its-start-deadline-has-passed
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/replay-safe true})
+        expired      (ct/in-past "1m")]
+    (th/db-update! :job {:lease-until expired :start-before expired} {:id job-id})
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (let [row (jobs/get-job cfg job-id)]
+      (t/is (= "cancelled" (:status row)))
+      (t/is (= :start-deadline-exceeded (:code (jobs/decode-job-error (:error row)))))
+      (t/is (= 1 (:attempt-no row))))
+    (t/is (= ["start" "end"] (get-kinds job-id)))))
 
 (t/deftest complete-records-an-end-event
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/is (= 1 (jobs/complete cfg :job-id job-id :result {:value 1})))
     (t/is (= ["start" "end"] (get-kinds job-id)))
     (t/is (= ["completed"] (get-outcomes job-id)))
@@ -1611,8 +2041,7 @@
       (t/is (= ["completed"] (get-outcomes job-id))))))
 
 (t/deftest fail-records-an-end-event-and-a-structured-error
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/is (= 1 (jobs/fail cfg job-id test-error)))
     (t/is (= ["failed"] (get-outcomes job-id)))
     (t/testing "the error decodes back to the map we passed"
@@ -1638,10 +2067,9 @@
   JSON of the column keywordizes every key and leaves every uuid as text;
   without the substrate compiling the decoder from that schema, the key of
   the uuid map comes back as a keyword and this test fails."
-  (let [cfg     (make-cfg (get-job-defs))
-        job-id  (mk-running cfg :typed)
-        file-id (uuid/next)
-        lib-id  (uuid/next)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/name :typed})
+        file-id      (uuid/next)
+        lib-id       (uuid/next)]
 
     (t/is (= 1 (jobs/complete cfg :job-id job-id
                               :result {:file-ids   [lib-id]
@@ -1656,9 +2084,8 @@
         (t/is (= [lib-id] (:file-ids result)))))))
 
 (t/deftest get-job-leaves-a-result-without-a-schema-untouched
-  (let [cfg     (make-cfg (get-job-defs))
-        job-id  (mk-running cfg)
-        file-id (uuid/next)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        file-id      (uuid/next)]
 
     (t/is (= 1 (jobs/complete cfg :job-id job-id
                               :result {:resolution {file-id {:id file-id}}})))
@@ -1670,18 +2097,17 @@
         (t/is (= (str file-id) (get-in result [:resolution key :id])))))))
 
 (t/deftest get-job-reads-a-row-whose-job-def-is-gone
-  (let [job-id (mk-running (make-cfg (get-job-defs)))
+  (let [[_ job-id] (mk-running (make-cfg (get-job-defs)))
         ;; a registry that no longer knows the kind of the row (a retired
         ;; job-def): reading its result must not raise
-        row    (jobs/get-job (make-cfg {}) job-id)]
+        row        (jobs/get-job (make-cfg {}) job-id)]
     (t/is (some? row))
     (t/is (= "echo" (:name row)))))
 
 (t/deftest complete-refuses-a-result-that-does-not-conform
   "The schema a job-def declares is checked before the result is stored: the
   row keeps no result and the job is not completed."
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg :typed)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/name :typed})]
 
     (t/is (thrown-with-msg? Exception #"invalid result of a job"
                             (jobs/complete cfg :job-id job-id
@@ -1700,8 +2126,7 @@
 (t/deftest a-stored-result-that-does-not-conform-is-read-decode-only
   "A row written by another version may hold a result the schema of today no
   longer accepts: reading it decodes and never raises."
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg :typed)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)) {::jobs/name :typed})]
 
     (th/db-update! :job
                    {:status "completed"
@@ -1727,23 +2152,18 @@
       (t/is (nil? (jobs/decode-result job-def nil))))))
 
 (t/deftest aborted-job-is-terminal-for-all-writers
-  "An aborted job (system-side terminal set by the orphan sweep) cannot be
-  moved by any lifecycle writer: first-terminal-wins, with no event and no
-  second transition."
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)
-        at     (:scheduled-at (jobs/get-job cfg job-id))]
-    (th/db-update! :job {:status "aborted"
-                         :error  (db/json jobs/orphan-error)}
-                   {:id job-id})
-    (t/is (zero? (jobs/claim cfg job-id at)))
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))
+        queue        (:queue (jobs/get-job cfg job-id))]
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (jobs/reconcile-expired cfg (cf/get :tenant))
+    (t/is (nil? (claim-next cfg {:queue queue})))
     (t/is (zero? (jobs/retry-job cfg job-id 1 (ct/now) test-error :backoff)))
     (t/is (zero? (jobs/complete cfg :job-id job-id :result {:v 1})))
     (t/is (zero? (jobs/fail cfg job-id test-error)))
     (t/is (zero? (jobs/cancel cfg job-id)))
     (t/is (= "aborted" (:status (jobs/get-job cfg job-id))))
-    (t/is (= ["start"] (get-kinds job-id))
-          "only the claim start event, no end event from any writer")))
+    (t/is (= ["start" "end"] (get-kinds job-id)))
+    (t/is (= ["aborted"] (get-outcomes job-id)))))
 
 (defn- with-failing-event
   "Run `f` with the event insert forced to fail, the way a database that
@@ -1754,21 +2174,11 @@
                                     (throw (ex-info "event insert failed" {})))]
     (f)))
 
-(defn- job-columns
-  "Every column a transition can move, decoded, so a before/after
-  comparison is a real one."
-  [cfg job-id]
-  (let [row (jobs/get-job cfg job-id)]
-    (cond-> (select-keys row [:status :modified-at :completed-at :retry-num
-                              :scheduled-at :resource-id :result :error])
-      (:error row)  (update :error db/decode-json-pgobject)
-      (:result row) (update :result db/decode-json-pgobject))))
-
 (t/deftest a-failing-event-write-rolls-back-every-writer
   (let [cfg (make-cfg (get-job-defs))
         unchanged
         (fn [job-id before]
-          (t/is (= before (job-columns cfg job-id))
+          (t/is (= before (get-job-columns job-id))
                 "no column the transition touches survived")
           (t/is (not-any? #(= "end" %) (get-kinds job-id))
                 "and no event of the failed transition was left behind"))]
@@ -1776,15 +2186,15 @@
     (t/testing "claim"
       (let [job-id (jobs/submit cfg {::jobs/name   :echo
                                      ::jobs/params (make-params)})
-            at     (:scheduled-at (jobs/get-job cfg job-id))
-            before (job-columns cfg job-id)]
-        (with-failing-event #(t/is (thrown? Exception (jobs/claim cfg job-id at))))
+            before (get-job-columns job-id)]
+        (with-failing-event #(t/is (thrown-with-msg? Exception #"event insert failed" (claim-next cfg))))
         (unchanged job-id before)
-        (t/is (= [] (get-kinds job-id)))))
+        (t/is (= [] (get-kinds job-id)))
+        (t/is (= job-id (:id (claim-next cfg))))))
 
     (t/testing "retry-job"
-      (let [job-id (mk-running cfg)
-            before (job-columns cfg job-id)]
+      (let [[cfg job-id] (mk-running cfg {::jobs/replay-safe true})
+            before       (get-job-columns job-id)]
         (with-failing-event
           #(t/is (thrown? Exception
                           (jobs/retry-job cfg job-id 1 (ct/in-past {:minutes 1})
@@ -1792,9 +2202,20 @@
         (unchanged job-id before)
         (t/is (= ["start"] (get-kinds job-id)))))
 
+    (t/testing "progress failure propagates and rolls back lease renewal"
+      (let [[cfg job-id] (mk-running cfg)
+            before       (get-job-columns job-id)]
+        (with-failing-event
+          #(t/is (thrown-with-msg? Exception #"event insert failed"
+                                   (jobs/heartbeat cfg :job-id job-id
+                                                   :progress {:stage :work}
+                                                   ::jobs/force? true))))
+        (unchanged job-id before)
+        (t/is (= ["start"] (get-kinds job-id)))))
+
     (t/testing "complete"
-      (let [job-id (mk-running cfg)
-            before (job-columns cfg job-id)]
+      (let [[cfg job-id] (mk-running cfg)
+            before       (get-job-columns job-id)]
         (with-failing-event
           #(t/is (thrown? Exception
                           (jobs/complete cfg :job-id job-id :result {:v 1}))))
@@ -1802,8 +2223,8 @@
         (t/is (= ["start"] (get-kinds job-id)))))
 
     (t/testing "fail"
-      (let [job-id (mk-running cfg)
-            before (job-columns cfg job-id)]
+      (let [[cfg job-id] (mk-running cfg)
+            before       (get-job-columns job-id)]
         (with-failing-event #(t/is (thrown? Exception (jobs/fail cfg job-id test-error))))
         (unchanged job-id before)
         (t/is (= ["start"] (get-kinds job-id)))))
@@ -1811,14 +2232,14 @@
     (t/testing "cancel"
       (let [job-id (jobs/submit cfg {::jobs/name   :echo
                                      ::jobs/params (make-params)})
-            before (job-columns cfg job-id)]
+            before (get-job-columns job-id)]
         (with-failing-event #(t/is (thrown? Exception (jobs/cancel cfg job-id))))
         (unchanged job-id before)
         (t/is (= [] (get-kinds job-id)))))
 
     (t/testing "a resource a failed completion associated is undone with it"
-      (let [job-id      (mk-running cfg)
-            resource-id (uuid/next)]
+      (let [[cfg job-id] (mk-running cfg)
+            resource-id  (uuid/next)]
         (th/db-insert! :storage-object {:id resource-id :backend "test"})
         (with-failing-event
           #(t/is (thrown? Exception
@@ -1834,8 +2255,7 @@
   ;; assert-based guard, this only holds with the backend asserts flag.
   (t/is (true? *assert*)
         "run the suite with PENPOT_FLAGS=\"enable-backend-asserts\"")
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/testing "a pool cfg with no transaction raises"
       (t/is (thrown? AssertionError
                      (@#'jobs/insert-event cfg job-id "progress" {:stage :half}))))
@@ -1851,19 +2271,19 @@
     (th/db-insert! :storage-object {:id resource-id :backend "test"})
 
     (t/testing "a job without resource gets one at completion"
-      (let [job-id (mk-running cfg)]
+      (let [[cfg job-id] (mk-running cfg)]
         (t/is (= 1 (jobs/complete cfg :job-id job-id
                                   :result {:v 1}
                                   :resource-id resource-id)))
         (t/is (= resource-id (:resource-id (jobs/get-job cfg job-id))))))
 
     (t/testing "completing without a resource leaves the column untouched"
-      (let [job-id (mk-running cfg)]
+      (let [[cfg job-id] (mk-running cfg)]
         (t/is (= 1 (jobs/complete cfg :job-id job-id :result {:v 1})))
         (t/is (nil? (:resource-id (jobs/get-job cfg job-id))))))
 
     (t/testing "a job that already has a resource refuses a second one"
-      (let [job-id (mk-running cfg)]
+      (let [[cfg job-id] (mk-running cfg)]
         ;; a job that already carries a resource, as submit left it
         (th/db-update! :job {:resource-id resource-id} {:id job-id})
         (t/is (thrown-with-msg? Exception #"already has a resource"
@@ -1875,7 +2295,7 @@
           (t/is (= "running" (:status (jobs/get-job cfg job-id)))))))
 
     (t/testing "a resource that is not a uuid is rejected before any write"
-      (let [job-id (mk-running cfg)]
+      (let [[cfg job-id] (mk-running cfg)]
         (t/is (thrown-with-msg? Exception #"must be a uuid"
                                 (jobs/complete cfg
                                                :job-id job-id
@@ -1902,14 +2322,14 @@
                                     :attempt 3}))))
 
   (t/testing "fail validates before writing"
-    (let [cfg    (make-cfg (get-job-defs))
-          job-id (mk-running cfg)]
+    (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
       (t/is (thrown? Exception (jobs/fail cfg job-id {:code :orphan})))
       (t/is (= "running" (:status (jobs/get-job cfg job-id))))
       (t/is (= ["start"] (get-kinds job-id)))))
 
-  (t/testing "the orphan error is a valid job error"
-    (t/is (= jobs/orphan-error (jobs/check-job-error jobs/orphan-error)))))
+  (t/testing "historical orphan errors still decode"
+    (let [historical-error {:type :internal :code :orphan :hint "job expired"}]
+      (t/is (= historical-error (jobs/decode-job-error (db/json historical-error)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; CONTENTION
@@ -1920,8 +2340,7 @@
 ;; tests below put real threads in front of them.
 
 (t/deftest the-first-terminal-transition-wins
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/testing "a completion and a failure of the same job, at the same time"
       (let [[completed failed] (race #(jobs/complete cfg :job-id job-id :result {:v 1})
                                      #(jobs/fail cfg job-id test-error))]
@@ -1941,28 +2360,27 @@
 (t/deftest the-first-claim-wins
   (let [cfg    (make-cfg (get-job-defs))
         job-id (jobs/submit cfg {::jobs/name   :echo
-                                 ::jobs/params (make-params)})
-        at     (:scheduled-at (jobs/get-job cfg job-id))]
-    (t/testing "two workers claim the same advertised job at the same time"
-      (let [[a b] (race #(jobs/claim cfg job-id at)
-                        #(jobs/claim cfg job-id at))]
-        (t/is (= [0 1] (sort [a b])))
+                                 ::jobs/params (make-params)})]
+    (t/testing "two workers ask for the same queue at the same time"
+      (let [[a b] (race #(claim-next cfg) #(claim-next cfg))]
+        (t/is (= [job-id] (into [] (keep :id) [a b])))
         (t/is (= "running" (:status (jobs/get-job cfg job-id))))
         (t/is (= ["start"] (get-kinds job-id))
               "a job is started once however many workers ask for it")))))
 
 (t/deftest a-report-never-lands-on-a-terminal-job
-  (let [cfg    (make-cfg (get-job-defs))
-        job-id (mk-running cfg)]
+  (let [[cfg job-id] (mk-running (make-cfg (get-job-defs)))]
     (t/testing "a progress report and a completion of the same job, at once"
       ;; the report either lands before the end or loses the race and gets
       ;; the interrupt: a beat on a job that is no longer active raises
       (let [report (fn []
-                     (if (some? (raised #(jobs/heartbeat cfg :job-id job-id
-                                                         :progress {:stage :work}
-                                                         ::jobs/force? true)))
-                       :interrupted
-                       :reported))
+                     (try
+                       (jobs/heartbeat cfg :job-id job-id :progress {:stage :work} ::jobs/force? true)
+                       :reported
+                       (catch clojure.lang.ExceptionInfo cause
+                         (if (= :interrupt (th/ex-type cause))
+                           :interrupted
+                           (throw cause)))))
             [outcome completed] (race report #(jobs/complete cfg :job-id job-id :result {:v 1}))]
         (t/is (contains? #{:interrupted :reported} outcome)
               "the report lands or gets the interrupt, never anything else")
@@ -1988,13 +2406,12 @@
   writers pass the whole cfg, not a rebuilt one. A cfg missing either
   dependency cannot produce a published event, so the publication is
   what proves the cfg arrived intact."
-  (let [cfg        (make-cfg (get-job-defs))
-        profile-id (:id (th/create-profile* 1))
-        messages   (atom [])
-        job-cfg    (assoc cfg ::mbus/msgbus (fake-msgbus messages))
-        job-id     (jobs/submit job-cfg {::jobs/name       :echo
-                                         ::jobs/params     (make-params)
-                                         ::jobs/profile-id profile-id})]
+  (let [cfg              (make-cfg (get-job-defs))
+        profile-id       (:id (th/create-profile* 1))
+        messages         (atom [])
+        [job-cfg job-id] (mk-running (assoc cfg ::mbus/msgbus (fake-msgbus messages))
+                                     {::jobs/profile-id profile-id})]
+    (reset! messages [])
     (t/is (pos? (jobs/heartbeat job-cfg :job-id job-id
                                 :progress {:stage :work})))
     (t/testing "the event was stored"

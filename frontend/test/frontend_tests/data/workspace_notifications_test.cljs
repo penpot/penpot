@@ -1025,13 +1025,21 @@
            (t/is (nil? (get-in @store [:files library-id])))
            (t/is (= file-id (:current-file-id @store)))))
        (fn [cmd _]
-         (if (= cmd :get-file)
+         (case cmd
+           :get-file
            (->> read
                 (rx/take 1)
                 (rx/mapcat #(if (keyword? %)
                               (rx/throw (ex-info "Library read failed" {:type %}))
                               (rx/of %)))
                 (rx/observe-on :async))
+
+           :unlink-file-from-library
+           (rx/of nil)
+
+           :get-file-libraries
+           (rx/of [])
+
            (rx/empty)))))))
 
 (t/deftest ^:async unlink-drops-an-ordinary-library-read-result
@@ -1370,13 +1378,21 @@
                (t/is (= "Restored" (get-color-name store library-id color-id)))
                (t/is (= [library-id library-id] (get-file-reads requests)))))))
        (fn [command _]
-         (if (= :get-file command)
+         (case command
+           :get-file
            (->> (nth reads (dec (swap! calls inc)))
                 (rx/take 1)
                 (rx/mapcat #(if (keyword? %)
                               (rx/throw (ex-info "Obsolete library read failed" {:type %}))
                               (rx/of %)))
                 (rx/observe-on :async))
+
+           :unlink-file-from-library
+           (rx/of nil)
+
+           :get-file-libraries
+           (rx/of [])
+
            (rx/empty)))))))
 
 (t/deftest ^:async an-old-ordinary-read-cannot-install-after-relink

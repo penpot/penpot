@@ -28,15 +28,15 @@
 
 (defn- create-import-job
   [profile & {:keys [team-id]}]
-  (let [id (th/create-job* :import-binfile {:profile-id (:id profile)})]
-    (th/db-update! :job {:status "new"
-                         :params (db/json (cond-> {:project-id (:default-project-id profile)
-                                                   :name "imported"
-                                                   :version 3
-                                                   :generated-by "test"}
-                                            team-id (assoc :team-id team-id)))}
-                   {:id id})
-    id))
+  (jobs/submit th/*system*
+               {::jobs/name       :import-binfile
+                ::jobs/queue      :binfile
+                ::jobs/profile-id (:id profile)
+                ::jobs/params     (cond-> {:project-id   (:default-project-id profile)
+                                           :name         "imported"
+                                           :version      3
+                                           :generated-by "test"}
+                                    team-id (assoc :team-id team-id))}))
 
 (defn- get-import-events
   []
@@ -67,26 +67,22 @@
         (t/is (not (contains? props :file-ids)))
         (t/is (not (contains? props :file-count)))))))
 
-(t/deftest management-terminal-rpcs-run-the-registered-import-hook
+(t/deftest internal-terminal-writers-run-the-registered-import-hook
   (with-redefs [audit/submit real-audit-submit
                 cf/audit-persist? true]
     (let [profile      (th/create-profile* 1)
-          completed-id (create-import-job profile)
-          failed-id    (create-import-job profile)
+          submitted    (set [(create-import-job profile) (create-import-job profile)])
+          claim        #(jobs/claim-next th/*system* {:tenant (cf/get :tenant) :queue :binfile})
+          completed-id (:id (claim))
+          failed-id    (:id (claim))
           result       {:file-ids [] :name "imported" :version 3}
           error        {:type :internal :code :processing-error :hint "failed"}]
-      (doseq [id [completed-id failed-id]]
-        (t/is (pos? (jobs/claim th/*system* id (:scheduled-at (jobs/get-job th/*system* id))))))
-      (let [completed (th/management-command! {::th/type :complete-job
-                                               :job-id completed-id
-                                               :result result})
-            failed    (th/management-command! {::th/type :fail-job
-                                               :job-id failed-id
-                                               :error error})
-            events    (get-import-events)
+      (t/is (= submitted #{completed-id failed-id}))
+      (t/is (= 1 (jobs/complete (th/get-attempt-cfg th/*system* completed-id)
+                                :job-id completed-id :result result)))
+      (t/is (= 1 (jobs/fail (th/get-attempt-cfg th/*system* failed-id) failed-id error)))
+      (let [events    (get-import-events)
             by-job    (into {} (map (juxt #(get-in % [:props :job-id]) identity)) events)]
-        (t/is (nil? (:error completed)))
-        (t/is (nil? (:error failed)))
         (t/is (= "completed" (:status (jobs/get-job th/*system* completed-id))))
         (t/is (= "failed" (:status (jobs/get-job th/*system* failed-id))))
         (t/is (= 2 (count events)))
@@ -159,13 +155,10 @@
                                                :project-id project-id
                                                :team-id (:id destination)}))
       (let [error (try
-                    (jobs/invoke (assoc th/*system*
-                                        ::jobs/name :import-binfile
-                                        ::jobs/params params
-                                        ::jobs/context (jobs/make-context (jobs/get-job th/*system* job-id))))
+                    (th/run-claimed-handler th/*system* job-id params)
                     (catch Throwable cause cause))]
         (t/is (= :import-team-changed (-> error ex-data :code)))
-        (t/is (= 1 (jobs/fail th/*system* job-id
+        (t/is (= 1 (jobs/fail (th/get-attempt-cfg th/*system* job-id) job-id
                               {:type :validation :code :import-team-changed
                                :hint "the destination project changed teams"}))))
       (t/is (= "failed" (:status (jobs/get-job th/*system* job-id))))
@@ -191,7 +184,7 @@
             (t/is (= original-id (get-in payload [:props :team-id])))
             (t/is (= job-id (get-in payload [:props :job-id])))))))))
 
-(t/deftest cancelling-a-legacy-moved-import-uses-the-current-team
+(t/deftest cancelling-a-moved-import-without-a-frozen-team-uses-the-current-team
   (with-redefs [audit/submit real-audit-submit
                 cf/audit-persist? true]
     (let [profile     (th/create-profile* 1)

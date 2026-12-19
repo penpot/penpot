@@ -1993,6 +1993,38 @@
 
 ;; --- Link and unlink Files
 
+(defn get-library-dependencies
+  [file-id]
+  (rp/cmd! :get-file-libraries {:file-id file-id :include-deleted-libraries true}))
+
+(defn get-library-file
+  [file-id {:keys [id deleted-at synced-at]} features]
+  (->> (if (some? deleted-at)
+         (->> (rp/cmd! :get-linked-library {:file-id file-id :library-id id :features features})
+              (rx/mapcat (partial fpmap/resolve-linked-library file-id)))
+         (->> (rp/cmd! :get-file {:id id :features features})
+              (rx/mapcat fpmap/resolve-file)))
+       (rx/map #(assoc % :synced-at synced-at))))
+
+(defn get-library-thumbnails
+  [{:keys [id deleted-at]}]
+  (if (some? deleted-at)
+    (rx/empty)
+    (->> (rp/cmd! :get-file-object-thumbnails {:file-id id :tag "component"})
+         (rx/catch (fn [cause]
+                     ;; A mark may appear after the inventory was fetched.
+                     (if (= :not-found (:type (ex-data cause)))
+                       (rx/empty)
+                       (rx/throw cause)))))))
+
+(defn marked-library-unavailable?
+  "A missing or unreadable marked dependency must not trigger an unlink."
+  [{:keys [deleted-at]} cause]
+  (and (some? deleted-at)
+       (contains? #{:not-found :server-error} (:type (ex-data cause)))))
+
+(declare library-load-failed broken-library-error?)
+
 (defn libraries-fetched
   [file-id load-id libraries]
   (ptk/reify ::libraries-fetched
@@ -2000,56 +2032,78 @@
     (update [_ state]
       (if (and (= file-id (:current-file-id state))
                (= load-id (:workspace-load-id state)))
-        (update state :files
-                (fn [files]
-                  (reduce (fn [files {:keys [id] :as library}]
-                            (let [known (get files id)]
-                              (if (and (= file-id (:library-of known))
-                                       (= load-id (first (:library-link-id known))))
-                                files
-                                (assoc files id (assoc library :library-of file-id)))))
-                          files
-                          libraries)))
+        (let [fresh-ids (into #{} (map :id) libraries)]
+          (update state :files
+                  (fn [files]
+                    (let [files (reduce-kv
+                                 (fn [files id library]
+                                   (if (and (= file-id (:library-of library))
+                                            (not= id file-id)
+                                            (not (contains? fresh-ids id)))
+                                     (dissoc files id)
+                                     files))
+                                 files
+                                 files)]
+                      (reduce
+                       (fn [files {:keys [id] :as library}]
+                         (let [known      (get files id)
+                               same-load? (and (= file-id (:library-of known))
+                                               (= load-id (first (:library-link-id known))))
+                               library    (if same-load?
+                                            (merge known library)
+                                            library)]
+                           (assoc files id (assoc library :library-of file-id))))
+                       files
+                       libraries)))))
         state))))
 
 (defn- load-library-file
-  "Loads a library of `file-id`. `indirect?` tells whether it is there
-  only because another library uses it, like the flag the libraries
-  fetched when the workspace opens carry."
-  [file-id library-id load-id indirect?]
-  (let [link-id  [load-id (uuid/next)]
-        current? #(and (= file-id (:current-file-id %))
-                       (= load-id (:workspace-load-id %)))]
+  "Load one dependency and its thumbnails under the current workspace scope."
+  [file-id library load-id]
+  (let [{:keys [id is-indirect]} library
+        link-id                 [load-id (uuid/next)]
+        current?                #(and (= file-id (:current-file-id %))
+                                      (= load-id (:workspace-load-id %)))]
     (ptk/reify ::load-library-file
       ptk/UpdateEvent
       (update [_ state]
         (if (current? state)
-          (update-in state [:files library-id]
+          (update-in state [:files id]
                      (fn [known]
-                       (let [known (if (and (= file-id (:library-of known))
-                                            (= load-id (first (:library-link-id known))))
-                                     known
-                                     {:id library-id :library-link-id link-id})]
-                         (assoc known :library-of file-id
-                                :is-indirect (and indirect? (not (false? (:is-indirect known))))))))
+                       (let [same-load? (and (= file-id (:library-of known))
+                                             (= load-id (first (:library-link-id known))))
+                             direct?    (and same-load?
+                                             (false? (:is-indirect known)))
+                             known      (if same-load? known {:id id})]
+                         (assoc (merge known library)
+                                :id id
+                                :library-of file-id
+                                :library-link-id (if direct?
+                                                   (:library-link-id known)
+                                                   link-id)
+                                :is-indirect (and is-indirect (not direct?))))))
           state))
       ptk/WatchEvent
       (watch [_ state _]
         (when (current? state)
           (let [features (get state :features)
                 scope    {:library-consumer file-id :load-id load-id
-                          :library-link-id (get-in state [:files library-id :library-link-id])}
-                linked?  #(dps/library-link-current? % library-id scope)]
+                          :library-link-id (get-in state [:files id :library-link-id])}
+                linked?  #(dps/library-link-current? % id scope)]
             (rx/merge
-             (->> (rp/cmd! :get-file {:id library-id :features features})
-                  (rx/merge-map fpmap/resolve-file)
+             (->> (get-library-file file-id library features)
+                  (rx/map #(assoc % :library-of file-id :is-indirect is-indirect))
                   (rx/map (partial dps/linked-library-loaded scope))
-                  (rx/catch (fn [cause]
-                              (rx/of (ptk/reify ::load-linked-library-error
-                                       ptk/WatchEvent
-                                       (watch [_ state _]
-                                         (if (linked? state) (rx/throw cause) (rx/empty))))))))
-             (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
+                  (rx/catch
+                   (fn [cause]
+                     (if (or (marked-library-unavailable? library cause)
+                             (broken-library-error? cause))
+                       (rx/of (library-load-failed file-id library cause scope))
+                       (rx/of (ptk/reify ::load-linked-library-error
+                                ptk/WatchEvent
+                                (watch [_ state _]
+                                  (if (linked? state) (rx/throw cause) (rx/empty)))))))))
+             (->> (get-library-thumbnails library)
                   (rx/map (fn [thumbnails]
                             (fn [state]
                               (if (linked? state)
@@ -2081,11 +2135,14 @@
                                   set)]
         (rx/concat
          (->> (rp/cmd! :link-file-to-library {:file-id file-id :library-id library-id})
-              (rx/merge-map (fn [libraries-to-load]
-                              (as-> libraries-to-load $
-                                (remove loaded-libraries $)
-                                (conj $ library-id)
-                                (map #(load-library-file file-id % load-id (not= % library-id)) $))))
+              (rx/mapcat (fn [dependencies]
+                           (let [ids (into #{library-id} (remove loaded-libraries) dependencies)]
+                             (->> (get-library-dependencies file-id)
+                                  (rx/mapcat (fn [libraries]
+                                               (->> libraries
+                                                    (filter #(contains? ids (:id %)))
+                                                    (map #(load-library-file file-id % load-id))
+                                                    (rx/from))))))))
               (rx/catch (fn [cause]
                           (let [error (ex-data cause)]
                             (if (= (:code error) :circular-library-reference)
@@ -2113,25 +2170,28 @@
                                                    :library-used-in used-in}))))))))))))))
 
 (defn cleanup-unlinked-libraries
-  "Remove libraries from state that are no longer linked to the given file.
-  This is used after unlinking a library to clean up transitive dependencies."
+  "Reconcile loaded libraries against the fresh inventory for this opening."
   [file-id load-id link-ids libraries]
   (ptk/reify ::cleanup-unlinked-libraries
     ptk/UpdateEvent
     (update [_ state]
       (if (and (= file-id (:current-file-id state))
                (= load-id (:workspace-load-id state)))
-        (let [linked-ids (into #{} (map :id) libraries)]
+        (let [linked (d/index-by :id libraries)]
           (update state :files
                   (fn [files]
                     (reduce-kv
                      (fn [acc id file]
                        (if (and (= (:library-of file) file-id)
-                                (not (contains? linked-ids id))
                                 (not= id file-id)
                                 (contains? link-ids id)
                                 (= (get link-ids id) (:library-link-id file)))
-                         (dissoc acc id)
+                         (if-let [link (get linked id)]
+                           (assoc acc id (assoc file
+                                                :is-indirect (:is-indirect link)
+                                                :synced-at (:synced-at link)
+                                                :deleted-at (:deleted-at link)))
+                           (dissoc acc id))
                          acc))
                      files
                      files))))
@@ -2140,36 +2200,25 @@
 
 (defn unlink-file-from-library
   [file-id library-id & [scope]]
-  (let [detached? (volatile! false)]
-    (ptk/reify ::detach-library
-      ev/Event
-      (-data [_]
-        {::ev/name "detach-library"
-         :file-id file-id
-         :library-id library-id})
+  (ptk/reify ::detach-library
+    ev/Event
+    (-data [_]
+      {::ev/name "detach-library"
+       :file-id file-id
+       :library-id library-id})
 
-      ptk/UpdateEvent
-      (update [_ state]
-        (if (or (nil? scope) (dps/library-link-current? state library-id scope))
-          (do (vreset! detached? true)
-              (update state :files dissoc library-id))
-          state))
-
-      ptk/WatchEvent
-      (watch [_ state _]
-        (when @detached?
-          ;; Only remove dependencies that still have the links present
-          ;; when unlink started.
-          (let [load-id  (:workspace-load-id state)
-                link-ids (into {}
-                               (keep (fn [[id file]]
-                                       (when (= file-id (:library-of file))
-                                         [id (:library-link-id file)])))
-                               (:files state))]
-            (->> (rp/cmd! :unlink-file-from-library {:file-id file-id :library-id library-id})
-                 (rx/mapcat (fn [_]
-                              (rp/cmd! :get-file-libraries {:file-id file-id})))
-                 (rx/map (partial cleanup-unlinked-libraries file-id load-id link-ids)))))))))
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (or (nil? scope) (dps/library-link-current? state library-id scope))
+        (let [load-id  (:workspace-load-id state)
+              link-ids (into {}
+                             (keep (fn [[id file]]
+                                     (when (= file-id (:library-of file))
+                                       [id (:library-link-id file)])))
+                             (:files state))]
+          (->> (rp/cmd! :unlink-file-from-library {:file-id file-id :library-id library-id})
+               (rx/mapcat (fn [_] (get-library-dependencies file-id)))
+               (rx/map (partial cleanup-unlinked-libraries file-id load-id link-ids))))))))
 
 (defn broken-library-error?
   "True when `cause` comes from the backend failing to load a library
@@ -2180,22 +2229,24 @@
 
 (defn library-load-failed
   "Handles a library of `file-id` that fails to load, so a single
-  broken library does not break the whole file: a directly connected
-  library is disconnected and the user is told; an indirect one is only
-  dropped from the state."
-  [file-id {:keys [id name is-indirect]} cause & [scope]]
+  broken library does not break the whole file. Only an active direct
+  library is disconnected; marked and indirect libraries are dropped
+  locally without touching the link."
+  [file-id {:keys [id name is-indirect deleted-at]} cause & [scope]]
   (let [current? #(or (nil? scope) (dps/library-link-current? % id scope))]
     (ptk/reify ::library-load-failed
       ptk/WatchEvent
       (watch [_ state _]
         (when (current? state)
-          (if (broken-library-error? cause)
+          (if (or (marked-library-unavailable? {:deleted-at deleted-at} cause)
+                  (broken-library-error? cause))
             (do
-              (log/error :hint "unable to load library"
-                         :file-id (str file-id)
-                         :library-id (str id)
-                         :cause cause)
-              (if is-indirect
+              (when-not (= :not-found (:type (ex-data cause)))
+                (log/error :hint "unable to load library"
+                           :file-id (str file-id)
+                           :library-id (str id)
+                           :cause cause))
+              (if (or is-indirect (some? deleted-at))
                 (rx/of (ptk/reify ::drop-broken-library
                          ptk/UpdateEvent
                          (update [_ state]

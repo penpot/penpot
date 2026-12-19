@@ -31,6 +31,122 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
+(defn- purge-team
+  [team-id]
+  (th/db-update! :team {:deleted-at (ct/in-past "1h")} {:id team-id})
+  (t/is (= {:admitted 1} (th/run-task! :purge-team-scheduler {})))
+  (loop [remaining 20]
+    (when-let [job (th/db-exec-one! ["SELECT * FROM job
+                                     WHERE tenant = ? AND status IN ('new', 'retry')
+                                       AND queue = 'postgres/purge' AND params->'reason'->'root'->>'id' = ?
+                                     ORDER BY scheduled_at, id LIMIT 1" (cf/get :tenant) (str team-id)])]
+      (t/is (pos? remaining) "Team purge must finish")
+      (when (pos? remaining)
+        (when (= "retry" (:status job))
+          (th/db-exec! ["UPDATE job SET scheduled_at = clock_timestamp() WHERE id = ?" (:id job)]))
+        (let [{:keys [status result retry-num]} (th/execute-job th/*system* job)]
+          (t/is (or (and (= "completed" status) (:deleted result))
+                    (and (= "retry" status) (zero? retry-num)))))
+        (recur (dec remaining))))))
+
+(defn- mark-profile-root
+  [profile-id]
+  (th/db-update! :profile {:deleted-at (ct/in-future "24h")} {:id profile-id}))
+
+(t/deftest public-team-info-live
+  (let [owner (th/create-profile* 1)
+        team  (th/create-team* 1 {:profile-id (:id owner)})
+        out   (th/command! {::th/type :get-team-info :id (:id team)})]
+    (t/is (th/success? out))
+    (t/is (= (:id team) (get-in out [:result :id])))
+    (t/is (= #{:id :is-default :features} (set (keys (:result out)))))))
+
+(t/deftest public-team-info-marked-team
+  (let [owner (th/create-profile* 1)
+        team  (th/create-team* 1 {:profile-id (:id owner)})]
+    (th/db-update! :team {:deleted-at (ct/in-future "24h")} {:id (:id team)})
+    (let [out (th/command! {::th/type :get-team-info :id (:id team)})]
+      (t/is (th/success? out))
+      (t/is (nil? (:result out))))))
+
+(t/deftest public-team-info-hidden-profile-root
+  (let [owner (th/create-profile* 1)
+        team  (th/create-team* 1 {:profile-id (:id owner)})]
+    (mark-profile-root (:id owner))
+    (let [out (th/command! {::th/type :get-team-info :id (:id team)})]
+      (t/is (th/success? out))
+      (t/is (nil? (:result out))))))
+
+(t/deftest public-team-info-shared-team-survives-profile-root
+  (let [owner  (th/create-profile* 1)
+        member (th/create-profile* 2)
+        team   (th/create-team* 1 {:profile-id (:id owner)})]
+    (th/create-team-role* {:team-id (:id team) :profile-id (:id member) :role :viewer})
+    (mark-profile-root (:id owner))
+    (let [out (th/command! {::th/type :get-team-info :id (:id team)})]
+      (t/is (th/success? out))
+      (t/is (= (:id team) (get-in out [:result :id]))))))
+
+(t/deftest owned-teams-hide-only-profile-root-scope
+  (let [owner  (th/create-profile* 1)
+        member (th/create-profile* 2)
+        hidden (th/create-team* 1 {:profile-id (:id owner)})
+        shared (th/create-team* 2 {:profile-id (:id owner)})
+        other-owner (th/create-team* 3 {:profile-id (:id owner)})]
+    (th/create-team-role* {:team-id (:id shared) :profile-id (:id member) :role :viewer})
+    (th/create-team-role* {:team-id (:id other-owner) :profile-id (:id member) :role :owner})
+    (mark-profile-root (:id owner))
+    (let [out (th/command! {::th/type :get-owned-teams ::rpc/profile-id (:id owner)})
+          ids (set (map :id (:result out)))]
+      (t/is (th/success? out))
+      (t/is (not (contains? ids (:id hidden))))
+      (t/is (contains? ids (:id shared)))
+      (t/is (contains? ids (:id other-owner))))))
+
+(defn- check-team-file-reads
+  [marked-table organization-owner?]
+  (let [owner    (th/create-profile* 1)
+        reader   (if organization-owner? (th/create-profile* 2) owner)
+        team     (th/create-team* 1 {:profile-id (:id owner)})
+        project  (th/create-project* 1 {:profile-id (:id owner) :team-id (:id team)})
+        file     (th/create-file* 1 {:profile-id (:id owner) :project-id (:id project)})
+        requests [{::th/type :get-team ::rpc/profile-id (:id reader) :file-id (:id file)}
+                  {::th/type :get-team-users ::rpc/profile-id (:id reader) :file-id (:id file)}]]
+    (with-redefs [nitrate/organization-owner-of-team? (fn [_ profile-id team-id]
+                                                        (and organization-owner?
+                                                             (= profile-id (:id reader))
+                                                             (= team-id (:id team))))]
+      (doseq [request requests]
+        (t/is (th/success? (th/command! request))))
+      (th/db-update! marked-table {:deleted-at (ct/in-future "24h")}
+                     {:id (:id (if (= marked-table :file) file project))})
+      (doseq [request requests]
+        (let [out (th/command! request)]
+          (t/is (th/ex-of-type? (:error out) :not-found)))))))
+
+(t/deftest team-file-reads-reject-marked-file-for-member
+  (check-team-file-reads :file false))
+
+(t/deftest team-file-reads-reject-marked-project-for-member
+  (check-team-file-reads :project false))
+
+(t/deftest team-file-reads-reject-marked-file-for-organization-owner
+  (check-team-file-reads :file true))
+
+(t/deftest team-file-reads-reject-marked-project-for-organization-owner
+  (check-team-file-reads :project true))
+
+(t/deftest get-team-by-project-rejects-marked-project
+  (let [owner   (th/create-profile* 1)
+        team    (th/create-team* 1 {:profile-id (:id owner)})
+        project (th/create-project* 1 {:profile-id (:id owner) :team-id (:id team)})
+        get-team (fn [] (teams/get-team th/*pool* :profile-id (:id owner)
+                                        :project-id (:id project)))]
+    (t/is (= (:id team) (:id (get-team))))
+    (th/db-update! :project {:deleted-at (ct/in-future "24h")} {:id (:id project)})
+    (let [error (try (get-team) nil (catch Exception e e))]
+      (t/is (th/ex-of-type? error :not-found)))))
+
 ;; Minimal request stub, so the audit event can be built the way the backend
 ;; builds it: with the client ip in the event context.
 (def ^:private http-request
@@ -1455,8 +1571,7 @@
 
     ;; team is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :purge-team-scheduler)))
 
     ;; query the list of teams
     (let [data {::th/type :get-teams
@@ -1476,6 +1591,9 @@
           out    (th/command! params)]
       (t/is (th/success? out)))
 
+    (t/is (some? (:deleted-at (th/db-get :team {:id (:id team)} {::db/remove-deleted false}))))
+    (t/is (empty? (th/db-query :job {:name "delete-object"})))
+
     ;; query the list of teams after soft deletion
     (let [data {::th/type :get-teams
                 ::rpc/profile-id (:id profile1)}
@@ -1488,9 +1606,8 @@
 
     (th/run-pending-jobs)
 
-    ;; run permanent deletion (should be noop)
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    ;; The team is still within its restore window.
+    (t/is (= {:admitted 0} (th/run-task! :purge-team-scheduler)))
 
     ;; query the list of projects after hard deletion
     (let [data {::th/type :get-projects
@@ -1503,9 +1620,8 @@
         (t/is (= :not-found (:type edata)))))
 
     ;; run permanent deletion
-    (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-legacy-objects-gc {})]
-        (t/is (= 2 (:processed result)))))
+    (purge-team (:id team))
+    (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
 
     ;; query the list of projects of a after hard deletion
     (let [data {::th/type :get-projects
@@ -1560,15 +1676,17 @@
       (t/is (= 1 (count rows)))
       (t/is (ct/inst? (:deleted-at (first rows)))))
 
-    ;; The legacy collector predates the initial history pair.
-    (th/delete-initial-file-base (:id file))
-    (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-legacy-objects-gc {})
-            opts   {::db/remove-deleted false}]
-        (t/is (= 7 (:processed result)))
-        (t/is (nil? (th/db-get :file {:id (:id file)} opts)))
-        (t/is (nil? (th/db-get :project {:id (:id proj)} opts)))
-        (t/is (nil? (th/db-get :team {:id (:id team)} opts)))))))
+    (let [media (first (th/db-query :file-media-object {:file-id (:id file)}
+                                    {::db/remove-deleted false}))]
+      (t/is (some? media))
+      (purge-team (:id team))
+      (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :project {:id (:id proj)} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)} {::db/remove-deleted false})))
+      (t/is (empty? (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
+      (t/is (empty? (th/db-query :file-change {:file-id (:id file)} {::db/remove-deleted false})))
+      (t/is (some? (:touched-at (th/db-get :storage-object {:id (:media-id media)})))))))
 
 (t/deftest delete-team-audit-includes-organization-id
   ;; Assert result metadata directly: wrap-audit is inactive in the

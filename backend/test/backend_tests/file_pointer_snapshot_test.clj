@@ -167,13 +167,10 @@
             snap-ids  (fdata/get-used-pointer-ids snap-data)]
         (t/is (contains? snap-ids orphan))))))
 
-(th/deftest-before-payload-fk snapshot-release-frees-fragments
-  ;; Full pin-release lifecycle through the real paths: the replaced
-  ;; fragment stays alive while the snapshot exists, and the next
-  ;; file-gc after deleting + purging the snapshot marks it.
-  ;; Note: every update takes an automatic snapshot, so besides the
-  ;; manual one there is also an automatic snapshot of the same state;
-  ;; the release phase deletes all of them.
+(t/deftest snapshot-release-frees-fragments
+  ;; The replaced fragment stays alive while the revision 1 snapshot exists.
+  ;; Once history GC removes that snapshot, the legacy marker can mark the
+  ;; fragment. The initial base remains intact throughout.
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -206,25 +203,17 @@
         (t/is (nil? (:deleted-at (first (filter #(= orphan (:id %))
                                                 (fragment-rows file-id))))))
 
-        ;; The legacy collector predates R0 and S0. Leave the ordinary
-        ;; snapshots for the deletion job and the collector to handle.
-        (th/delete-initial-file-base file-id)
-
-        ;; Every update takes an automatic snapshot and each of them may
-        ;; share the orphan, so release all of them through the real
-        ;; path: delete! submits a :delete-object job per snapshot that
-        ;; marks both its file_change and its file_data rows as deleted.
-        (let [snapshots (mapv #(select-keys % [:file-id :id])
-                              (th/db-query :file-change {:file-id file-id :kind 1}))
-              opts      {::db/remove-deleted false}]
-          (t/is (some #(= (:id snap) (:id %)) snapshots))
-          (doseq [key snapshots]
-            (fsnap/delete th/*system* (assoc key :deleted-at (ct/minus (ct/now) {:hours 1}))))
-          (th/run-pending-jobs)
-          (th/run-legacy-objects-gc {})
-          (doseq [key snapshots]
-            (t/is (nil? (th/db-get :file-change key opts)))
-            (t/is (nil? (th/db-get :file-data key opts)))))
+        (let [key      {:file-id file-id :id (:id snap)}
+              opts     {::db/remove-deleted false}
+              base     (th/db-get :file-change {:file-id file-id :kind 2 :revn 0})
+              base-key {:file-id file-id :id (:base-snapshot-id base)}]
+          (t/is (= 1 (:revn (th/db-get :file-change key opts))))
+          (t/is (true? (fsnap/delete th/*system* (assoc key :deleted-at (ct/in-past "1h")))))
+          (t/is (= {:processed 1} (th/run-task! :file-history-gc)))
+          (t/is (nil? (th/db-get :file-change key opts)))
+          (t/is (nil? (th/db-get :file-data key opts)))
+          (t/is (some? (th/db-get :file-change base-key opts)))
+          (t/is (some? (th/db-get :file-data base-key opts))))
 
         (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
         (let [row (first (filter #(= orphan (:id %)) (fragment-rows file-id)))]
@@ -484,8 +473,7 @@
                                           (uuid/random)))
           before  (into {} (map (juxt :id identity))
                         (th/db-query :file-data {:file-id file-id}))
-          ;; System snapshots expire, and offload only moves rows without
-          ;; a deletion date.
+          ;; Snapshot expiration lives on file_change, not on new payloads.
           live-before (into {} (filter (comp nil? :deleted-at val)) before)
           main-before (fdata/get-used-pointer-ids
                        (:data (bfc/get-file th/*system* file-id)))]
@@ -505,14 +493,14 @@
         (t/is (= main-before
                  (fdata/get-used-pointer-ids
                   (:data (bfc/get-file th/*system* file-id)))))
-        (t/is (some? (:data (fsnap/get-snapshot th/*system* file-id (:id snap))))))))
+        (t/is (some? (:data (db/tx-run! th/*system* fsnap/get-snapshot file-id (:id snap))))))))
 
 (t/deftest gc-reattaches-unchanged-pages-and-marks-orphan
   ;; No-churn boundary when content changes: modify exactly one page of
   ;; a two-page file and run file-gc. Unmodified pages must keep their
   ;; fragment ids (reattach), the replaced fragment must be marked, a
-  ;; follow-up objects-gc must purge only that row, and the live file
-  ;; must still resolve fully.
+  ;; marked fragment must remain present, and the live file must still
+  ;; resolve fully.
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -574,10 +562,9 @@
               marked (filter #(some? (:deleted-at %)) rows)]
           (t/is (= 1 (count marked)))
           (t/is (= orphan (:id (first marked)))))
-        ;; objects-gc purges exactly the orphan row.
-        (t/is (= 1 (:processed (th/run-legacy-objects-gc {}))))
+        ;; Marked fragments are retained until their future owner rechecks them.
         (let [rows (fragment-rows file-id)]
-          (t/is (nil? (some #(= orphan (:id %)) rows)))
+          (t/is (some #(= orphan (:id %)) rows))
           (t/is (= #{id-1-after id-2-after} (live-fragment-ids file-id))))
         ;; Live file still resolves fully.
         (let [live (:data (bfc/get-file th/*system* file-id :realize? true))]

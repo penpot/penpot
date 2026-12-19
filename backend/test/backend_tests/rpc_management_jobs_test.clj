@@ -6,445 +6,525 @@
 
 (ns backend-tests.rpc-management-jobs-test
   (:require
-   [app.common.logging :as l]
+   [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.jobs :as jobs]
-   [app.metrics :as-alias mtx]
    [app.rpc :as-alias rpc]
+   [app.storage.gc-touched :as touched]
+   [app.storage.schema :as stsch]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
 (t/use-fixtures :once th/state-init)
 
-(defn- make-cfg []
-  {::db/pool     th/*pool*
-   ::mtx/metrics (get th/*system* :app.metrics/metrics)})
+(def ^:private export-job-def
+  (let [schema [:map [:file-id ::sm/uuid] [:type :keyword]]]
+    {::jobs/name :export-assets
+     ::jobs/schema schema
+     ::jobs/decoder (sm/decoder schema sm/json-transformer)
+     ::jobs/validator (sm/validator schema)}))
 
-(defn- test-fixture [next]
-  (th/database-reset next))
+(def ^:private ^:dynamic *on-export-terminal* nil)
+
+(defn- test-fixture
+  [next]
+  (let [get-defs jobs/get-defs]
+    (with-redefs [jobs/get-defs (fn [cfg]
+                                  (assoc (get-defs cfg) :export-assets
+                                         (cond-> export-job-def
+                                           *on-export-terminal* (assoc ::jobs/on-terminal *on-export-terminal*))))]
+      (th/database-reset next))))
 
 (t/use-fixtures :each test-fixture)
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; HELPERS
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(def ^:private test-error
+  {:type :internal :code "processing-error" :hint "bad image" :detail 3})
 
-(defn- mk-job
-  [{:keys [name status params scheduled-at]
-    :or   {name "media-process"
-           status "new"
-           params {:x 1}
-           scheduled-at (ct/now)}}]
+(def ^:private progress
+  {:stage :pages :counters {:pages {:current 1 :total 2}}})
+
+(defn- insert-resource
+  [profile-id & {:keys [bucket status deleted-at]
+                 :or   {bucket stsch/job-resource-bucket status "valid"}}]
   (let [id (uuid/next)]
-    (th/db-insert! :job {:id            id
-                         :name          name
-                         :tenant        (cf/get :tenant)
-                         :queue         "media"
-                         :params        (db/json params)
-                         :priority      100
-                         :max-retries   3
-                         :retry-num     0
-                         :status        status
-                         :scheduled-at  scheduled-at
-                         :created-at    (ct/now)
-                         :modified-at   (ct/now)})
+    (th/db-insert! :storage-object
+                   {:id         id
+                    :backend    "test"
+                    :status     status
+                    :deleted-at deleted-at
+                    :touched-at (ct/in-past "3h")
+                    :metadata   (stsch/encode-metadata
+                                 {:bucket bucket :profile-id profile-id :content-type "image/svg+xml"})})
     id))
 
+(defn- submit-job
+  ([] (submit-job {}))
+  ([options]
+   (jobs/submit th/*system* (merge {::jobs/name :export-assets
+                                    ::jobs/queue :exporter
+                                    ::jobs/params {:file-id (uuid/next) :type :single}}
+                                   options))))
+
 (defn- get-row
-  [id]
-  (let [row (th/db-get :job {:id id}
-                       :status :result :error
-                       :started-at :completed-at :modified-at)]
-    (reduce (fn [row key]
-              (update row key #(cond-> % (db/pgobject? %) db/decode-json-pgobject)))
-            row
-            [:result :error])))
+  [job-id]
+  (jobs/get-job th/*system* job-id))
 
-(def ^:private test-error
-  {:type :internal
-   :code :boom
-   :hint "boom"})
+(defn- get-events
+  [job-id]
+  (th/db-exec! ["SELECT * FROM job_event WHERE job_id = ? ORDER BY id" job-id]))
 
-(defn- get-progresss
-  "Progress events of a job, oldest first, with decoded payloads."
-  [id]
-  (->> (th/db-exec! ["SELECT payload FROM job_event
-                      WHERE job_id = ? AND kind = 'progress'
-                      ORDER BY created_at ASC, id ASC"
-                     id])
+(defn- get-progress
+  [job-id]
+  (->> (get-events job-id)
+       (filter #(= "progress" (:kind %)))
        (mapv #(jobs/decode-progress (:payload %)))))
 
-(defn- count-job-events
-  [id]
-  (-> (th/db-exec! ["SELECT count(*) AS count FROM job_event WHERE job_id = ?" id])
-      first
-      :count))
-
 (defn- mgmt
-  [type params]
-  (th/management-command! (assoc params ::th/type type)))
+  [method params]
+  (th/management-command! (assoc params ::th/type method)))
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; TESTS
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-(t/deftest claim-job-returns-run-with-name-and-params
-  (let [scheduled-at (ct/now)
-        job-id       (mk-job {:scheduled-at scheduled-at
-                              :params {:command :process :file-id (str (uuid/next))}})
-        out          (mgmt :claim-job {:job-id job-id
-                                       :scheduled-at scheduled-at})]
+(defn- claim
+  []
+  (let [out (mgmt :claim-job {})]
     (t/is (nil? (:error out)))
+    (:result out)))
+
+(defn- attempt-params
+  [{:keys [job-id attempt-token]}]
+  {:job-id job-id :attempt-token attempt-token})
+
+(defn- assert-no-writes
+  [params]
+  (let [job-id (:job-id params)
+        before (get-row job-id)
+        events (get-events job-id)]
+    (t/is (= {:action :skip}
+             (:result (mgmt :report-job-progress (assoc params :progress progress)))))
+    (t/is (= {:action :skip}
+             (:result (mgmt :report-job-progress params))))
+    (t/is (= {:action :skip}
+             (:result (mgmt :complete-job (assoc params :result {:value 1})))))
+    (t/is (= {:action :skip}
+             (:result (mgmt :fail-job (assoc params :error test-error)))))
+    (t/is (= before (get-row job-id)))
+    (t/is (= events (get-events job-id)))))
+
+(t/deftest claim-job-returns-skip-when-no-job-is-available
+  (t/is (= {:action :skip} (claim))))
+
+(t/deftest claim-job-returns-the-id-params-and-proof-of-the-running-attempt
+  (let [file-id (uuid/next)
+        job-id  (submit-job {::jobs/params {:file-id file-id :type :single}})
+        out     (claim)
+        row     (get-row job-id)]
     (t/is (= {:action :run
-              :name   "media-process"
-              :params {:command "process"
-                       :file-id (get-in out [:result :params :file-id])}}
-             (:result out)))
-    (let [row (get-row job-id)]
-      (t/is (= "running" (:status row)))
-      (t/is (some? (:started-at row))))))
+              :job-id job-id
+              :name "export-assets"
+              :params {:file-id (str file-id) :type "single"}
+              :attempt-no 1
+              :attempt-token (:attempt-token (th/db-get :job {:id job-id}))}
+             out))
+    (t/is (uuid? (:attempt-token out)))
+    (t/is (not (contains? row :attempt-token)))
+    (t/is (= "running" (:status row)))
+    (t/is (some? (:started-at row)))))
 
-(t/deftest claim-job-skips-on-stale-scheduled-at
-  (let [job-id (mk-job {})
-        out    (mgmt :claim-job {:job-id      job-id
-                                 :scheduled-at (ct/in-future {:minutes 5})})]
-    (t/is (nil? (:error out)))
-    (t/is (= {:action :skip} (:result out)))
-    (t/is (= "new" (:status (get-row job-id))))))
+(t/deftest claim-job-does-not-return-an-attempt-whose-response-was-lost
+  (let [job-id (submit-job)]
+    (claim)
+    (let [before (get-row job-id)
+          events (get-events job-id)]
+      (t/is (= "running" (:status before)))
+      (t/is (= {:action :skip} (claim)))
+      (t/is (= before (get-row job-id)))
+      (t/is (= events (get-events job-id))))))
 
-(t/deftest claim-job-skips-terminal-and-cancelled-rows
-  (let [completed-id (mk-job {:status "completed"})
-        cancelled-id (mk-job {:status "cancelled"})
-        aborted-id   (mk-job {:status "aborted"})]
-    (t/is (= {:action :skip}
-             (:result (mgmt :claim-job {:job-id completed-id
-                                        :scheduled-at (ct/now)}))))
-    (t/is (= {:action :skip}
-             (:result (mgmt :claim-job {:job-id cancelled-id
-                                        :scheduled-at (ct/now)}))))
-    (t/is (= {:action :skip}
-             (:result (mgmt :claim-job {:job-id aborted-id
-                                        :scheduled-at (ct/now)}))))
-    (t/is (= "completed" (:status (get-row completed-id))))
-    (t/is (= "cancelled" (:status (get-row cancelled-id))))
-    (t/is (= "aborted" (:status (get-row aborted-id))))))
+(t/deftest claim-job-rejects-the-old-request
+  (let [job-id (submit-job)
+        out    (mgmt :claim-job {:job-id job-id :scheduled-at (ct/now)})]
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (= "new" (:status (get-row job-id))))
+    (t/is (empty? (get-events job-id)))))
 
-(t/deftest claim-job-skips-missing-row
-  (t/is (= {:action :skip}
-           (:result (mgmt :claim-job {:job-id      (uuid/next)
-                                      :scheduled-at (ct/now)})))))
+(t/deftest claim-job-rejects-client-supplied-scope
+  (let [job-id (submit-job)
+        out    (mgmt :claim-job {:tenant (cf/get :tenant)
+                                 :queue :exporter
+                                 :names ["export-assets"]})]
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (= "new" (:status (get-row job-id))))
+    (t/is (empty? (get-events job-id)))))
 
-(t/deftest claim-job-validates-params
-  (let [out (mgmt :claim-job {:job-id (uuid/next)})]
-    (t/is (= :validation (th/ex-type (:error out))))))
+(t/deftest claim-job-skips-work-for-another-tenant
+  (let [job-id (submit-job)]
+    (th/db-update! :job {:tenant (str (cf/get :tenant) "-other")} {:id job-id})
+    (t/is (= {:action :skip} (claim)))
+    (t/is (= "new" (:status (get-row job-id))))
+    (t/is (empty? (get-events job-id)))))
+
+(t/deftest claim-job-skips-work-in-a-different-queue
+  (let [job-id (submit-job {::jobs/queue :binfile})]
+    (t/is (= {:action :skip} (claim)))
+    (t/is (= "new" (:status (get-row job-id))))
+    (t/is (empty? (get-events job-id)))))
+
+(t/deftest claim-job-skips-unlisted-work-in-the-exporter-queue
+  (let [job-id (submit-job)]
+    (th/db-update! :job {:name "import-binfile"} {:id job-id})
+    (t/is (= {:action :skip} (claim)))
+    (t/is (= "new" (:status (get-row job-id))))
+    (t/is (empty? (get-events job-id)))))
 
 (t/deftest jobs-methods-reject-a-key-they-do-not-declare
-  (doseq [type [:claim-job :report-job-progress :complete-job :fail-job]]
-    (let [out (mgmt type {::rpc/auth-key-id :nexus})]
-      (t/is (= :authorization (th/ex-type (:error out))) (name type))
-      (t/is (= :shared-key-not-allowed (th/ex-code (:error out))) (name type)))))
+  (let [job-id (submit-job)
+        params {::rpc/auth-key-id :nexus}]
+    (t/is (= :shared-key-not-allowed (th/ex-code (:error (mgmt :claim-job params)))))
+    (t/is (= :shared-key-not-allowed (th/ex-code (:error (mgmt :report-job-progress params)))))
+    (t/is (= :shared-key-not-allowed (th/ex-code (:error (mgmt :complete-job params)))))
+    (t/is (= :shared-key-not-allowed (th/ex-code (:error (mgmt :fail-job params)))))
+    (t/is (= "new" (:status (get-row job-id))))
+    (t/is (empty? (get-events job-id)))))
 
-(t/deftest complete-job-rejects-a-key-it-does-not-declare-without-side-effects
-  (let [job-id         (mk-job {})
-        before         (get-row job-id)
-        events-before  (count-job-events job-id)
-        out            (mgmt :complete-job {::rpc/auth-key-id :nexus
-                                            :job-id job-id
-                                            :result {:x 1}})
-        after          (get-row job-id)]
-    (t/is (= :authorization (th/ex-type (:error out))))
-    (t/is (= :shared-key-not-allowed (th/ex-code (:error out))))
-    (t/is (= (:status before) (:status after)))
-    (t/is (nil? (:completed-at after)))
-    (t/is (= events-before (count-job-events job-id)))))
-
-(t/deftest report-job-progress-appends-a-progress-event
-  (let [job-id (mk-job {})
-        _      (jobs/claim (make-cfg) job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        out    (mgmt :report-job-progress {:job-id  job-id
-                                           :progress {:stage :pages
-                                                      :counters {:pages {:current 50 :total 100}}}})]
-    (t/is (nil? (:error out)))
-    (t/is (= {:action :run} (:result out)))
-    (t/is (= [{:stage :pages :counters {:pages {:current 50 :total 100}}}]
-             (get-progresss job-id)))
-    (t/testing "the job row has no progress column anymore"
-      (t/is (not (contains? (get-row job-id) :progress))))))
-
-(t/deftest report-job-progress-noop-on-terminal-row
-  (let [job-id (mk-job {:status "completed"})
-        out    (mgmt :report-job-progress {:job-id  job-id
-                                           :progress {:stage :pages
-                                                      :counters {:pages {:current 100 :total 100}}}})]
-    (t/is (nil? (:error out)))
-    (t/is (= {:action :skip} (:result out)))
-    (t/is (= [] (get-progresss job-id)))))
+(t/deftest report-job-progress-renews-the-lease-without-writing-a-progress-event
+  (let [job-id (submit-job)
+        params (update (attempt-params (claim)) :attempt-token str)
+        lease  (ct/in-future "1m")]
+    (th/db-update! :job {:lease-until lease} {:id job-id})
+    (let [events (get-events job-id)]
+      (t/is (= {:action :run} (:result (mgmt :report-job-progress params))))
+      (t/is (ct/is-after? (:lease-until (get-row job-id)) lease))
+      (t/is (= events (get-events job-id))))))
 
 (t/deftest report-job-progress-persists-rapid-reports
-  (let [job-id (mk-job {})
-        _      (jobs/claim (make-cfg) job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        _      (mgmt :report-job-progress {:job-id  job-id
-                                           :progress {:stage :pages
-                                                      :counters {:pages {:current 3 :total 10}}}})
-        _      (mgmt :report-job-progress {:job-id  job-id
-                                           :progress {:stage :pages
-                                                      :counters {:pages {:current 4 :total 10}}}})]
-    (t/testing "the second immediate report is not throttled away"
-      (t/is (= [{:stage :pages :counters {:pages {:current 3 :total 10}}}
-                {:stage :pages :counters {:pages {:current 4 :total 10}}}]
-               (get-progresss job-id))))))
+  (let [job-id (submit-job)
+        params (attempt-params (claim))
+        next   (assoc-in progress [:counters :pages :current] 2)]
+    (t/is (= {:action :run}
+             (:result (mgmt :report-job-progress (assoc params :progress progress)))))
+    (t/is (= {:action :run}
+             (:result (mgmt :report-job-progress (assoc params :progress next)))))
+    (t/is (= [progress next] (get-progress job-id)))))
 
 (t/deftest report-job-progress-validates-the-payload
-  (let [job-id (mk-job {})
-        _      (jobs/claim (make-cfg) job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))]
-    (t/testing "stage is mandatory"
-      (t/is (= :validation (th/ex-type (:error (mgmt :report-job-progress
-                                                     {:job-id job-id
-                                                      :progress {:counters {:work {:current 1}}}}))))))
-    (t/testing "no extra key is accepted"
-      (t/is (= :validation (th/ex-type (:error (mgmt :report-job-progress
-                                                     {:job-id job-id
-                                                      :progress {:stage :work
-                                                                 :message "boom"}}))))))
-    (t/is (= [] (get-progresss job-id)))))
+  (let [job-id (submit-job)
+        params (attempt-params (claim))]
+    (t/is (= :params-validation
+             (th/ex-code (:error (mgmt :report-job-progress
+                                       (assoc params :progress {:counters {:pages {:current 1}}}))))))
+    (t/is (= :params-validation
+             (th/ex-code (:error (mgmt :report-job-progress
+                                       (assoc params :progress (assoc progress :message "oops")))))))
+    (t/is (empty? (get-progress job-id)))))
 
-(t/deftest complete-job-marks-completed-with-result
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})
-        _      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        out    (mgmt :complete-job {:job-id job-id
-                                    :result {:value 42}})]
-    (t/is (nil? (:error out)))
-    (t/is (= {:action :run} (:result out)))
+(t/deftest job-mutations-require-an-attempt-token
+  (let [job-id (submit-job)
+        _      (claim)
+        params {:job-id job-id}
+        before (get-row job-id)
+        events (get-events job-id)]
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :report-job-progress params)))))
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :complete-job (assoc params :result nil))))))
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :fail-job (assoc params :error test-error))))))
+    (t/is (= before (get-row job-id)))
+    (t/is (= events (get-events job-id)))))
+
+(t/deftest job-mutations-do-not-echo-invalid-attempt-tokens
+  (let [out (mgmt :report-job-progress {:job-id (uuid/next) :attempt-token "not-a-uuid"})]
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (nil? (::sm/explain (ex-data (:error out)))))))
+
+(t/deftest job-mutations-reject-client-supplied-scope
+  (let [job-id (submit-job)
+        params (assoc (attempt-params (claim))
+                      :tenant (cf/get :tenant) :queue :exporter :names ["export-assets"])
+        before (get-row job-id)
+        events (get-events job-id)]
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :report-job-progress params)))))
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :complete-job (assoc params :result nil))))))
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :fail-job (assoc params :error test-error))))))
+    (t/is (= before (get-row job-id)))
+    (t/is (= events (get-events job-id)))))
+
+(t/deftest job-mutations-reject-an-unknown-attempt-token
+  (let [job-id (submit-job)]
+    (claim)
+    (assert-no-writes {:job-id job-id :attempt-token (uuid/random)})))
+
+(t/deftest job-mutations-reject-an-expired-attempt
+  (let [job-id (submit-job)
+        params (attempt-params (claim))]
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (assert-no-writes params)))
+
+(t/deftest job-mutations-reject-a-revoked-attempt
+  (let [job-id (submit-job)
+        params (attempt-params (claim))]
+    (t/is (= 1 (jobs/cancel th/*system* job-id)))
+    (assert-no-writes params)))
+
+(t/deftest job-mutations-reject-an-attempt-from-another-tenant
+  (let [tenant (str (cf/get :tenant) "-other")
+        job-id (submit-job)]
+    (th/db-update! :job {:tenant tenant} {:id job-id})
+    (let [job (jobs/claim-next th/*system* {:tenant tenant :queue :exporter})]
+      (t/is (= job-id (:id job)))
+      (assert-no-writes {:job-id job-id :attempt-token (:attempt-token job)}))))
+
+(t/deftest job-mutations-reject-an-attempt-from-another-queue
+  (let [job-id (submit-job {::jobs/queue :binfile})
+        job    (jobs/claim-next th/*system* {:tenant (cf/get :tenant) :queue :binfile})]
+    (t/is (= job-id (:id job)))
+    (assert-no-writes {:job-id job-id :attempt-token (:attempt-token job)})))
+
+(t/deftest job-mutations-reject-an-attempt-for-an-unlisted-name
+  (let [job-id (submit-job)]
+    (th/db-update! :job {:name "import-binfile"} {:id job-id})
+    (let [job (jobs/claim-next th/*system* {:tenant (cf/get :tenant) :queue :exporter})]
+      (t/is (= job-id (:id job)))
+      (assert-no-writes {:job-id job-id :attempt-token (:attempt-token job)}))))
+
+(t/deftest complete-job-stores-a-nested-result-and-resource
+  (let [profile-id  (:id (th/create-profile* 1))
+        resource-id (insert-resource profile-id)
+        job-id      (submit-job {::jobs/profile-id profile-id})
+        params      (attempt-params (claim))
+        result      {:value 42 :nested {:items [1 2 {:three 3}] :ok true}}]
+    (t/is (= {:action :run}
+             (:result (mgmt :complete-job (assoc params :result result :resource-id resource-id)))))
     (let [row (get-row job-id)]
       (t/is (= "completed" (:status row)))
-      (t/is (= {:value 42} (:result row)))
+      (t/is (= resource-id (:resource-id row)))
+      (t/is (= result (:result row)))
       (t/is (some? (:completed-at row))))))
 
-(t/deftest complete-job-accepts-nested-result
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})
-        _      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        result {:value 42 :nested {:items [1 2 {:three 3}] :ok true}}
-        out    (mgmt :complete-job {:job-id job-id :result result})]
-    (t/is (nil? (:error out)))
-    (let [row (get-row job-id)]
-      (t/is (= "completed" (:status row)))
-      (t/is (= result (:result row))))))
+(t/deftest complete-job-accepts-a-null-result
+  (let [job-id (submit-job)
+        params (attempt-params (claim))]
+    (t/is (= {:action :run} (:result (mgmt :complete-job (assoc params :result nil)))))
+    (t/is (= "completed" (:status (get-row job-id))))
+    (t/is (nil? (:result (get-row job-id))))))
 
-(t/deftest complete-job-without-result-stores-null
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})
-        _      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        out    (mgmt :complete-job {:job-id job-id :result nil})]
-    (t/is (nil? (:error out)))
-    (let [row (get-row job-id)]
-      (t/is (= "completed" (:status row)))
-      (t/is (nil? (:result row))))))
-
-(t/deftest complete-job-with-unserializable-result-stores-null
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})
-        _      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))]
-    (jobs/complete cfg :job-id job-id :result (Object.))
-    (let [row (get-row job-id)]
-      (t/is (= "completed" (:status row)))
-      (t/is (nil? (:result row))))))
-
-(t/deftest complete-job-with-unserializable-result-logs-job-name
-  (let [cfg      (make-cfg)
-        job-id   (mk-job {:name "media-process"})
-        _        (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        captured (atom nil)]
-    (with-redefs [l/emit-log (fn [props _cause _ctx _logger _level _sync?]
-                               (reset! captured (into {} @props)))]
-      (jobs/complete cfg :job-id job-id :result (Object.)))
-    (let [row (get-row job-id)]
-      (t/is (= "completed" (:status row)))
-      (t/is (nil? (:result row)))
-      (t/testing "the serialization warning carries the job name"
-        (t/is (= "media-process" (:job-name @captured)))))))
-
-(t/deftest complete-and-fail-clean-throttle-state
-  (let [cfg     (make-cfg)
-        job-id1 (mk-job {})
-        job-id2 (mk-job {})]
-    (jobs/claim cfg job-id1 (:scheduled-at (th/db-get :job {:id job-id1} :id :scheduled-at)))
-    (jobs/claim cfg job-id2 (:scheduled-at (th/db-get :job {:id job-id2} :id :scheduled-at)))
-    (jobs/heartbeat cfg :job-id job-id1)
-    (jobs/heartbeat cfg :job-id job-id2 :progress {:stage :work})
-    (jobs/complete cfg :job-id job-id1)
-    (jobs/fail cfg job-id2 test-error)
-    (t/is (not (contains? @@#'jobs/heartbeats job-id1)))
-    (t/is (not (contains? @@#'jobs/progresses job-id2)))))
-
-(t/deftest complete-and-fail-respect-first-terminal-wins
-  (let [cfg        (make-cfg)
-        running-id (mk-job {})
-        orphan-id  (mk-job {:status "aborted"})
-        _          (jobs/claim cfg running-id
-                               (:scheduled-at (th/db-get :job {:id running-id} :id :scheduled-at)))]
-    ;; a running job completes; a later complete/fail on the same row is a no-op
-    (t/is (= 1 (jobs/complete cfg :job-id running-id :result {:value 1})))
-    (t/is (= 0 (jobs/complete cfg :job-id running-id :result {:value 2})))
-    (t/is (= 0 (jobs/fail cfg running-id test-error)))
-    (t/is (= {:value 1} (:result (get-row running-id))))
-
-    ;; an orphan (aborted by the dispatcher) is never overwritten
-    (t/is (= 0 (jobs/complete cfg :job-id orphan-id :result {:value 3})))
-    (t/is (= 0 (jobs/fail cfg orphan-id test-error)))))
-
-(t/deftest fail-job-marks-failed-with-error
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})
-        _      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-        out    (mgmt :fail-job {:job-id job-id
-                                :error  {:type :internal
-                                         :code "processing-error"
-                                         :hint "bad image"}})]
-    (t/is (nil? (:error out)))
-    (let [row (get-row job-id)]
-      (t/is (= "failed" (:status row)))
-      (t/is (= {:type "internal"
-                :code "processing-error"
-                :hint "bad image"}
-               (:error row))))))
-
-(t/deftest fail-job-validates-params
-  (let [job-id (mk-job {})]
-    (t/is (= :validation (th/ex-type (:error (mgmt :fail-job {:job-id job-id})))))))
-
-(t/deftest terminal-writers-report-skip-on-terminal-rows
-  (let [done-id (mk-job {:status "completed"})]
-    (t/testing "complete on a terminal row reports skip"
-      (let [out (mgmt :complete-job {:job-id done-id :result {:x 1}})]
-        (t/is (nil? (:error out)))
-        (t/is (= {:action :skip} (:result out)))))
-    (t/testing "fail on a terminal row reports skip"
-      (let [out (mgmt :fail-job {:job-id done-id
-                                 :error  {:type :internal
-                                          :code "processing-error"
-                                          :hint "bad image"}})]
-        (t/is (nil? (:error out)))
-        (t/is (= {:action :skip} (:result out)))))
-    (t/testing "progress on a terminal row reports skip"
-      (let [out (mgmt :report-job-progress {:job-id  done-id
-                                            :progress {:stage :pages :counters {:pages {:current 4 :total 10}}}})]
-        (t/is (nil? (:error out)))
-        (t/is (= {:action :skip} (:result out))))))
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})
-        _      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))]
-    (t/testing "live paths report run"
-      (t/is (= {:action :run}
-               (:result (mgmt :report-job-progress {:job-id  job-id
-                                                    :progress {:stage :pages :counters {:pages {:current 4 :total 10}}}}))))
-      (t/is (= {:action :run}
-               (:result (mgmt :complete-job {:job-id job-id
-                                             :result {:x 1}})))))))
-
-(t/deftest complete-job-associates-a-resource-id
-  (let [cfg         (make-cfg)
-        resource-id (uuid/next)]
-    (th/db-insert! :storage-object {:id resource-id :backend "test"})
-    (let [job-id (mk-job {})]
-      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-      (t/is (nil? (:error (mgmt :complete-job {:job-id job-id
-                                               :result {:v 1}
-                                               :resource-id resource-id}))))
-      (t/is (= resource-id (:resource-id (get-row job-id)))))))
-
-(t/deftest complete-job-refuses-a-second-resource-id
-  (let [cfg    (make-cfg)
-        first  (uuid/next)
-        second (uuid/next)]
-    (doseq [id [first second]]
-      (th/db-insert! :storage-object {:id id :backend "test"}))
-    (let [job-id (mk-job {})]
-      (th/db-update! :job {:resource-id first} {:id job-id})
-      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-      (let [out (mgmt :complete-job {:job-id job-id
-                                     :result {:v 1}
-                                     :resource-id second})]
-        (t/is (= :validation (th/ex-type (:error out)))))
-      (t/testing "the job keeps the resource it had and is still running"
-        (let [row (get-row job-id)]
-          (t/is (= first (:resource-id row)))
-          (t/is (= "running" (:status row))))))))
-
-(t/deftest complete-job-on-a-finished-job-skips-instead-of-refusing-the-resource
-  (let [cfg    (make-cfg)
-        first  (uuid/next)
-        second (uuid/next)]
-    (doseq [id [first second]]
-      (th/db-insert! :storage-object {:id id :backend "test"}))
-    (let [job-id (mk-job {})]
-      (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-      (t/is (= {:action :run}
-               (:result (mgmt :complete-job {:job-id job-id
-                                             :result {:v 1}
-                                             :resource-id first}))))
-
-      (t/testing "the job is already finished, so there is no resource left to refuse"
-        (let [out (mgmt :complete-job {:job-id job-id
-                                       :result {:v 2}
-                                       :resource-id second})]
-          (t/is (nil? (:error out)))
-          (t/is (= {:action :skip} (:result out)))))
-
-      (t/testing "the row keeps the resource it was given and no event is added"
-        (let [row (get-row job-id)]
-          (t/is (= first (:resource-id row)))
-          (t/is (= "completed" (:status row)))
-          (t/is (= 1 (:cnt (th/db-exec-one! ["SELECT count(*) AS cnt FROM job_event
-                                              WHERE job_id = ? AND kind = 'end'"
-                                             job-id])))))))))
+(t/deftest complete-job-does-not-replace-an-existing-resource
+  (let [first-id  (uuid/next)
+        second-id (uuid/next)]
+    (th/db-insert! :storage-object {:id first-id :backend "test"})
+    (th/db-insert! :storage-object {:id second-id :backend "test"})
+    (let [job-id (submit-job {::jobs/resource-id first-id})
+          params (assoc (attempt-params (claim)) :result {:value 1} :resource-id second-id)]
+      (t/is (= :resource-already-associated (th/ex-code (:error (mgmt :complete-job params)))))
+      (t/is (= first-id (:resource-id (get-row job-id))))
+      (t/is (= "running" (:status (get-row job-id)))))))
 
 (t/deftest complete-job-validates-the-resource-id
-  (let [cfg    (make-cfg)
-        job-id (mk-job {})]
-    (jobs/claim cfg job-id (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-    (t/is (= :validation
-             (th/ex-type (:error (mgmt :complete-job {:job-id job-id
-                                                      :result {:v 1}
-                                                      :resource-id "not-a-uuid"})))))))
+  (let [job-id (submit-job)
+        params (assoc (attempt-params (claim)) :result nil :resource-id "not-a-uuid")]
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :complete-job params)))))
+    (t/is (= "running" (:status (get-row job-id))))))
 
-(t/deftest fail-job-validates-the-error-shape
-  (let [cfg (make-cfg)
-        run (fn [error]
-              (let [job-id (mk-job {})]
-                (jobs/claim cfg job-id
-                            (:scheduled-at (th/db-get :job {:id job-id} :id :scheduled-at)))
-                [(mgmt :fail-job {:job-id job-id :error error}) job-id]))]
+(defn- assert-resource-rejected
+  [job-id resource-id]
+  (let [params (assoc (attempt-params (claim)) :result nil :resource-id resource-id)
+        events (get-events job-id)]
+    (t/is (= :invalid-resource-id (th/ex-code (:error (mgmt :complete-job params)))))
+    (t/is (= "running" (:status (get-row job-id))))
+    (t/is (nil? (:resource-id (get-row job-id))))
+    (t/is (= events (get-events job-id)))))
 
-    (t/testing "hint is required"
-      (t/is (= :validation
-               (th/ex-type (:error (first (run {:type :internal
-                                                :code :processing-error})))))))
+(t/deftest complete-job-rejects-a-missing-resource
+  (let [owner (:id (th/create-profile* 1))]
+    (assert-resource-rejected (submit-job {::jobs/profile-id owner}) (uuid/next))))
 
-    (t/testing "a string code over the wire decodes into the keyword"
-      (let [[out job-id] (run {:type    :internal
-                               :code    "processing-error"
-                               :hint    "bad image"})]
-        (t/is (nil? (:error out)))
-        (t/is (= {:type :internal :code :processing-error :hint "bad image"}
-                 (jobs/decode-job-error (:error (get-row job-id)))))))
+(t/deftest complete-job-rejects-another-profiles-resource
+  (let [owner (:id (th/create-profile* 1))
+        other (:id (th/create-profile* 2))]
+    (assert-resource-rejected (submit-job {::jobs/profile-id owner}) (insert-resource other))))
 
-    (t/testing "a keyword error is stored and decodes back untouched"
-      (let [[out job-id] (run {:type :internal
-                               :code :processing-error
-                               :hint "bad image"})]
-        (t/is (nil? (:error out)))
-        (t/is (= {:type :internal :code :processing-error :hint "bad image"}
-                 (jobs/decode-job-error (:error (get-row job-id)))))))
+(t/deftest complete-job-rejects-a-resource-for-a-job-without-an-owner
+  (let [owner (:id (th/create-profile* 1))]
+    (assert-resource-rejected (submit-job) (insert-resource owner))))
 
-    (t/testing "worker-defined extra details are kept"
-      (let [[out job-id] (run {:type    :internal
-                               :code    :processing-error
-                               :hint    "bad image"
-                               :attempt 3})]
-        (t/is (nil? (:error out)))
-        (t/is (= 3 (:attempt (jobs/decode-job-error (:error (get-row job-id))))))))))
+(t/deftest complete-job-rejects-a-resource-in-another-bucket
+  (let [owner (:id (th/create-profile* 1))]
+    (assert-resource-rejected (submit-job {::jobs/profile-id owner})
+                              (insert-resource owner :bucket stsch/tempfile-bucket))))
+
+(t/deftest complete-job-rejects-a-pending-resource
+  (let [owner (:id (th/create-profile* 1))]
+    (assert-resource-rejected (submit-job {::jobs/profile-id owner})
+                              (insert-resource owner :status "pending"))))
+
+(t/deftest complete-job-rejects-a-resource-marked-for-deletion
+  (let [owner (:id (th/create-profile* 1))]
+    (assert-resource-rejected (submit-job {::jobs/profile-id owner})
+                              (insert-resource owner :deleted-at (ct/now)))))
+
+(defn- get-collector-chunk
+  [resource-id]
+  (let [chunk (:chunk (touched/get-chunk th/*pool* (ct/in-past "2h")))]
+    (t/is (= [resource-id] (mapv :id chunk)))
+    chunk))
+
+(defn- claim-with-resource
+  []
+  (let [owner       (:id (th/create-profile* 1))
+        resource-id (insert-resource owner)
+        job-id      (submit-job {::jobs/profile-id owner})
+        attempt     (claim)]
+    (t/is (= job-id (:job-id attempt)))
+    (assoc (attempt-params attempt) :result {:value 42} :resource-id resource-id)))
+
+(defn- get-resource-state
+  [resource-id]
+  (th/db-exec-one! ["SELECT status, deleted_at, touched_at FROM storage_object WHERE id = ?" resource-id]))
+
+(defn- lock-resource
+  [cfg resource-id]
+  (db/exec-one! cfg ["SELECT id FROM storage_object WHERE id = ? FOR UPDATE" resource-id]))
+
+(defn- await-result
+  [operation]
+  (let [result (deref operation 15000 ::timeout)]
+    (when (= ::timeout result)
+      (throw (ex-info "Timed out waiting for the resource race" {})))
+    result))
+
+(defn- run-with-contender
+  "Give the lock holder a function to start the contender. Join it after the holder releases its locks."
+  [hold contend]
+  (let [start     (promise)
+        contender (future (when (await-result start)
+                            (contend)))]
+    (try
+      (let [held (hold #(do (deliver start true) contender))]
+        [held (await-result contender)])
+      (finally
+        (deliver start false)
+        (when-not (realized? contender)
+          (try
+            (await-result contender)
+            (finally
+              (future-cancel contender))))))))
+
+(defn- await-blocked-by
+  [cfg]
+  (let [{:keys [pid]} (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])]
+    (when-not (th/wait-for
+               #(:blocked (th/db-exec-one!
+                           ["SELECT EXISTS (
+                               SELECT 1 FROM pg_stat_activity
+                                WHERE datname = current_database() AND wait_event_type = 'Lock'
+                                  AND ? = ANY(pg_blocking_pids(pid))
+                             ) AS blocked" pid])))
+      (throw (ex-info "No database session waited for the lock holder" {:pid pid})))))
+
+(t/deftest touched-collector-rechecks-a-resource-selected-before-completion
+  (let [{:keys [job-id resource-id] :as params} (claim-with-resource)
+        chunk (get-collector-chunk resource-id)
+        [out counts]
+        (run-with-contender
+         (fn [start]
+           (binding [*on-export-terminal* (fn [cfg _]
+                                            ;; Completion has written the reference but has not committed it.
+                                            (start)
+                                            (await-blocked-by cfg))]
+             (mgmt :complete-job params)))
+         #(db/tx-run! th/*system* touched/process-chunk chunk))]
+    (t/is (= {:action :run} (:result out)))
+    (t/is (= [1 0] counts))
+    (let [{:keys [status deleted-at touched-at]} (get-resource-state resource-id)]
+      (t/is (= "valid" status))
+      (t/is (nil? deleted-at))
+      (t/is (nil? touched-at)))
+    (t/is (= {:status "completed" :resource-id resource-id :result (:result params)}
+             (select-keys (get-row job-id) [:status :resource-id :result])))
+    (t/is (= ["start" "end"] (mapv :kind (get-events job-id))))))
+
+(t/deftest completion-rejects-a-resource-after-the-touched-collector-wins
+  (let [{:keys [job-id resource-id] :as params} (claim-with-resource)
+        chunk  (get-collector-chunk resource-id)
+        before (get-row job-id)
+        events (get-events job-id)
+        [counts out]
+        (run-with-contender
+         (fn [start]
+           (db/tx-run! th/*system*
+                       (fn [cfg]
+                         (let [counts (touched/process-chunk cfg chunk)]
+                           (start)
+                           (await-blocked-by cfg)
+                           counts))))
+         #(mgmt :complete-job params))]
+    (t/is (= [0 1] counts))
+    (t/is (some? (:deleted-at (get-resource-state resource-id))))
+    (t/is (= :invalid-resource-id (th/ex-code (:error out))))
+    (t/is (= before (get-row job-id)))
+    (t/is (= events (get-events job-id)))))
+
+(t/deftest completion-cannot-attach-a-resource-after-the-lease-expires-while-waiting
+  (let [{:keys [job-id resource-id] :as params} (claim-with-resource)
+        events   (get-events job-id)
+        resource (get-resource-state resource-id)
+        [before out]
+        (run-with-contender
+         (fn [start]
+           (db/tx-run! th/*system*
+                       (fn [cfg]
+                         (lock-resource cfg resource-id)
+                         ;; Set the deadline on a separate connection so the RPC sees it.
+                         (th/db-exec-one! ["UPDATE job SET lease_until = clock_timestamp() + interval '5 seconds'
+                                            WHERE id = ?" job-id])
+                         (let [before (get-row job-id)]
+                           (start)
+                           (await-blocked-by cfg)
+                           (t/is (:active (db/exec-one! cfg ["SELECT lease_until > clock_timestamp() AS active
+                                                             FROM job WHERE id = ?" job-id])))
+                           ;; Keep the object locked until PostgreSQL reaches the absolute deadline.
+                           (db/exec-one! cfg ["SELECT pg_sleep_until(lease_until) FROM job WHERE id = ?" job-id])
+                           before))))
+         #(mgmt :complete-job params))]
+    (t/is (= {:action :skip} (:result out)))
+    (t/is (= before (get-row job-id)))
+    (t/is (= events (get-events job-id)))
+    (t/is (= resource (get-resource-state resource-id)))))
+
+(t/deftest completion-rejects-an-invalid-attempt-before-locking-the-resource
+  (let [{:keys [job-id resource-id] :as params} (claim-with-resource)
+        before (get-row job-id)
+        events (get-events job-id)
+        [out]
+        (run-with-contender
+         (fn [start]
+           (db/tx-run! th/*system*
+                       (fn [cfg]
+                         (lock-resource cfg resource-id)
+                         ;; The RPC must return without waiting for this transaction.
+                         (await-result (start)))))
+         #(mgmt :complete-job (assoc params :attempt-token (uuid/random))))]
+    (t/is (= {:action :skip} (:result out)))
+    (t/is (= before (get-row job-id)))
+    (t/is (= events (get-events job-id)))))
+
+(t/deftest complete-job-skips-replayed-writes-after-completion
+  (let [job-id (submit-job)
+        params (attempt-params (claim))]
+    (t/is (= {:action :run}
+             (:result (mgmt :complete-job (assoc params :result {:value 42})))))
+    (assert-no-writes params)
+    (t/is (= {:value 42} (:result (get-row job-id))))))
+
+(t/deftest fail-job-stores-a-structured-error-with-worker-defined-details
+  (let [job-id (submit-job)
+        params (attempt-params (claim))]
+    (t/is (= {:action :run} (:result (mgmt :fail-job (assoc params :error test-error)))))
+    (let [row (get-row job-id)]
+      (t/is (= "failed" (:status row)))
+      (t/is (= (assoc test-error :code :processing-error) (jobs/decode-job-error (:error row)))))))
+
+(t/deftest fail-job-requires-an-error-hint
+  (let [job-id (submit-job)
+        params (assoc (attempt-params (claim)) :error (dissoc test-error :hint))]
+    (t/is (= :params-validation (th/ex-code (:error (mgmt :fail-job params)))))
+    (t/is (= "running" (:status (get-row job-id))))))

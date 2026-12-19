@@ -1,0 +1,21 @@
+[
+  {
+    "~:features": {
+      "~#set": [
+        "layout/grid",
+        "styles/v2",
+        "components/v2",
+        "fdata/shape-data-type"
+      ]
+    },
+    "~:is-indirect": false,
+    "~:name": "Testing library 1",
+    "~:revn": 2,
+    "~:modified-at": "~m1717512948250",
+    "~:vern": 0,
+    "~:id": "~uc1249a66-fce0-8175-8004-7433fe4be8bc",
+    "~:project-id": "~uc7ce0794-0992-8105-8004-38e630f7920b",
+    "~:synced-at": "~m1717512934704",
+    "~:created-at": "~m1717512934704"
+  }
+]

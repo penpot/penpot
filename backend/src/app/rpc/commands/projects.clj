@@ -15,8 +15,10 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.deletion-model :as deletion-model]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
-   [app.jobs :as jobs]
+   [app.features.profile-purge :as profile-purge]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as webhooks]
    [app.rpc :as-alias rpc]
@@ -31,21 +33,29 @@
 ;; --- Check Project Permissions
 
 (def ^:private sql:project-permissions
-  "select tpr.is_owner,
+  "select p.team_id,
+          tpr.is_owner,
           tpr.is_admin,
           tpr.can_edit
      from team_profile_rel as tpr
     inner join project as p on (p.team_id = tpr.team_id)
+    inner join team as t on (t.id = p.team_id)
     where p.id = ?
       and tpr.profile_id = ?
+      and p.deleted_at is null
+      and t.deleted_at is null
    union all
-   select ppr.is_owner,
+   select p.team_id,
+          ppr.is_owner,
           ppr.is_admin,
           ppr.can_edit
      from project_profile_rel as ppr
     inner join project as p on (p.id = ppr.project_id)
+    inner join team as t on (t.id = p.team_id)
     where ppr.project_id = ?
       and ppr.profile_id = ?
+      and p.deleted_at is null
+      and t.deleted_at is null
       and exists (select 1
                     from team_profile_rel as tpr
                    where tpr.team_id = p.team_id
@@ -56,13 +66,18 @@
   (let [rows (db/exec! conn [sql:project-permissions
                              project-id profile-id
                              project-id profile-id])]
-    (when (seq rows)
+    (when (and (seq rows)
+               (not (deletion-model/profile-root-hidden-team? conn (:team-id (first rows)))))
       (assoc (ctt/derive-role-flags rows) :can-read true))))
 
 (defn- get-read-permissions
   [cfg profile-id project-id]
-  (or (get-permissions cfg profile-id project-id)
-      (perms/get-organization-owner-permissions cfg profile-id :project-id project-id)))
+  (when-let [permissions (or (get-permissions cfg profile-id project-id)
+                             (perms/get-organization-owner-permissions cfg profile-id :project-id project-id))]
+    (let [project (db/get* cfg :project {:id project-id})]
+      (when (and project
+                 (not (deletion-model/profile-root-hidden-team? cfg (:team-id project))))
+        permissions))))
 
 (def has-edit-permissions?
   (perms/make-edition-predicate-fn get-permissions))
@@ -83,10 +98,9 @@
   (perms/make-check-fn has-read-permissions?))
 
 (defn get-project-for-update
-  "Lock a project against concurrent updates for the caller's transaction."
+  "Lock a live project and its team for the caller's transaction."
   [cfg project-id]
-  (db/exec-one! cfg ["SELECT id, team_id FROM project WHERE id = ? FOR NO KEY UPDATE"
-                     project-id]))
+  (lifecycle/lock-live-project-for-update cfg project-id))
 
 ;; --- QUERY: Get projects
 
@@ -180,7 +194,10 @@
 
 (defn get-all-projects
   [conn profile-id]
-  (db/exec! conn [sql:all-projects profile-id profile-id]))
+  (let [projects (db/exec! conn [sql:all-projects profile-id profile-id])
+        hidden   (deletion-model/get-profile-root-hidden-team-ids
+                  conn (into #{} (map :team-id) projects))]
+    (filterv #(not (contains? hidden (:team-id %))) projects)))
 
 
 ;; --- QUERY: Get project
@@ -240,7 +257,11 @@
                       ::quotes/team-id team-id})
 
   (let [params  (assoc params :profile-id profile-id)
-        project (db/tx-run! cfg create-project params)]
+        project (db/tx-run! cfg
+                            (fn [{:keys [::db/conn] :as cfg}]
+                              (lifecycle/lock-live-team conn team-id)
+                              (teams/check-edition-permissions! conn profile-id team-id)
+                              (create-project cfg params)))]
     (rph/with-meta project {::audit/props {:id (:id project)}})))
 
 ;; --- MUTATION: Toggle Project Pin
@@ -306,20 +327,15 @@
    RETURNING id, is_default, team_id, name, created_at, modified_at, deleted_at")
 
 (defn- delete-project
-  [{:keys [::db/conn] :as cfg} team project-id]
+  [{:keys [::db/conn]} team project-id]
   (let [delay   (ldel/get-deletion-delay team)
         project (db/exec-one! conn [sql:mark-project-deleted (ct/in-future delay) project-id])]
 
-    (when (:is-default project)
+    (when (or (:is-default project)
+              (profile-purge/default-reference? conn :project project-id))
       (ex/raise :type :validation
                 :code :non-deletable-project
                 :hint "impossible to delete default project"))
-
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :project
-                                 :deleted-at (:deleted-at project)
-                                 :id project-id}})
 
     project))
 
@@ -334,6 +350,8 @@
    ::webhooks/event? true
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
+  (check-delete-permissions conn profile-id id)
+  (lifecycle/lock-live-project-path conn id :write-project)
   (check-delete-permissions conn profile-id id)
   (let [team    (teams/get-team conn
                                 :profile-id profile-id

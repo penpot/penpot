@@ -1,0 +1,2 @@
+ALTER TABLE purge_file_discovery
+  DROP CONSTRAINT purge_file_discovery_object_type_file_id_fkey;

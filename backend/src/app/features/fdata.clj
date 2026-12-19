@@ -297,14 +297,14 @@
   Reads rows that a previous `file-gc` pass marked as deleted on purpose:
   the mark is a hypothesis about liveness that maintenance operations
   refute (a delete, an `absorb-library` or a snapshot restore may still
-  need a pointer that is marked but not purged yet; only `objects-gc`
-  removes the row). The public contract is the opposite one: the
+  need a pointer that is marked but not purged yet). The public contract
+  is the opposite one: the
   `get-file-fragment` RPC serves unmarked rows only, by design. Do not
   align the two."
   [cfg file-id id]
   ;; Keep the include-marked behavior explicit: `db/get*` only filters
   ;; rows by `deleted_at` when that column is selected, and a fragment a
-  ;; previous pass marked must still load until `objects-gc` purges it.
+  ;; previous pass marked must still load until `file-data-gc` purges it.
   (let [fragment (some-> (db/get* cfg :file-data
                                   {:id id :file-id file-id :type "fragment"}
                                   {::sql/columns [:data :backend :file_id :id :metadata :storage_object_id]
