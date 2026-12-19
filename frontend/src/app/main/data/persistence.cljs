@@ -1674,14 +1674,19 @@
          (not (previewing-file? state file-id))
          (not (get-reconciliation state file-id)))))
 
+(defn- catch-up-save-answer?
+  [{:keys [recovery written repair rejected media-relinked]}]
+  (and (= :catch-up (:mode recovery))
+       (= [:edit] (mapv :kind written))
+       (not (or repair rejected media-relinked))))
+
 (defn- get-waiting-range
   [state file-id entry-id]
   (when-let [entry (waiting-save state file-id)]
     (let [{:keys [answer sent-revn request-id] :as save} (::save-result entry)
           order (get-file-order state file-id)]
       (when (and (catch-up-enabled?)
-                 (= :catch-up (get-in answer [:recovery :mode]))
-                 (true? (:edit-matches-request answer))
+                 (catch-up-save-answer? answer)
                  (save-attempt-current? state entry-id request-id)
                  (save-base-current? state save order)
                  (not (::uncertain entry)))
@@ -1709,7 +1714,7 @@
                                  (= request-id (:request-id save))
                                  (save-attempt-current? state entry-id request-id)
                                  (save-base-current? state save order)
-                                 (true? (get-in save [:answer :edit-matches-request]))
+                                 (catch-up-save-answer? (:answer save))
                                  (<= (:revn own) (:head response))
                                  (= own (:confirmed-row response))
                                  (not= :reconcile (porder/save-decision order {:target until :required required}))
@@ -1873,7 +1878,6 @@
           (get-library-restore state file-id)
           (previewing-file? state file-id)
           (:media-relinked answer)
-          (false? (:edit-matches-request answer))
           (::uncertain entry)
           (nil? revisions))
     :reconcile

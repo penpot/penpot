@@ -188,7 +188,6 @@
       [:revn {:min 0} ::sm/int]
       [:kind [::sm/one-of #{:edit}]]]]]
    [:recovery schema:save-recovery]
-   [:edit-matches-request {:optional true} ::sm/boolean]
    [:media-relinked {:optional true} ::sm/boolean]
    [:repair {:optional true}
     [:map {:closed true}
@@ -642,7 +641,7 @@
   (ct/is-after-or-equal? created-at cutoff))
 
 (defn- get-save-recovery
-  [{:keys [::db/conn ::timestamp]} {:keys [id] since :revn} until edit-matches?]
+  [{:keys [::db/conn ::timestamp]} {:keys [id] since :revn} until ordinary?]
   (cond
     (= since until)
     {:mode :none}
@@ -660,7 +659,7 @@
                        (not-every? #(and (:live %) (recent-revision? cutoff %)) rows)
                        :reload
 
-                       (not (and edit-matches? (contains? cf/flags :file-catch-up)))
+                       (not (and ordinary? (contains? cf/flags :file-catch-up)))
                        :wait
 
                        ;; The save must prove the same epoch the GET requires.
@@ -682,15 +681,13 @@
         {:mode :reload}))))
 
 (defn- get-update-file-v2-result
-  [cfg {:keys [vern redo-changes] :as params} revn revisions repair rejected media-relinked]
+  [cfg {:keys [vern] :as params} revn revisions repair rejected media-relinked]
   (let [written   (mapv #(select-keys % [:id :revn :kind]) revisions)
-        ordinary? (and (seq written) (nil? repair) (nil? rejected) (not media-relinked))
-        matches?  (and ordinary? (= redo-changes (:redo-changes (peek revisions))))]
-    (cond-> {:revn revn
-             :vern vern
-             :written written
-             :recovery (get-save-recovery cfg params revn matches?)}
-      ordinary? (assoc :edit-matches-request matches?))))
+        ordinary? (and (seq written) (nil? repair) (nil? rejected) (not media-relinked))]
+    {:revn revn
+     :vern vern
+     :written written
+     :recovery (get-save-recovery cfg params revn ordinary?)}))
 
 (defn- update-file*
   "Internal function, part of the update-file process, that encapsulates

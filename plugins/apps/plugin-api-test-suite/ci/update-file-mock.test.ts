@@ -44,7 +44,6 @@ describe('mocked persistence', () => {
       assert.equal(answer['~:vern'], 3);
       assert.ok(!('~:saved-revn' in answer));
       assert.deepEqual(answer['~:recovery'], { '~:mode': '~:none' });
-      assert.equal(answer['~:edit-matches-request'], true);
       assert.equal(answer['~:written'][0]['~:kind'], '~:edit');
       assert.equal(answer['~:written'][0]['~:revn'], revn + 1);
       assert.match(answer['~:written'][0]['~:id'], /^~u[0-9a-f-]{36}$/);

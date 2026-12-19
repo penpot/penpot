@@ -30,6 +30,5 @@ export function createUpdateFileV2Response(body: string): string {
       { '~:id': `~u${randomUUID()}`, '~:revn': savedRevn, '~:kind': '~:edit' },
     ],
     '~:recovery': { '~:mode': '~:none' },
-    '~:edit-matches-request': true,
   });
 }

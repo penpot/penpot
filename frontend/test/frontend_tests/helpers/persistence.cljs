@@ -219,7 +219,6 @@
    {:revn revn
     :vern vern
     :written [{:id (uuid/next) :revn (inc revn) :kind :edit}]
-    :edit-matches-request true
     :recovery {:mode :none}}))
 
 (defn recovery
@@ -248,5 +247,5 @@
 (defn partial-rejection
   "A save that wrote its accepted prefix and rejected the remaining commits."
   [revn & commit-ids]
-  (merge (dissoc (save-response revn) :edit-matches-request)
+  (merge (save-response revn)
          (select-keys (apply rejection commit-ids) [:rejected])))

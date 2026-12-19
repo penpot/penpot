@@ -1906,9 +1906,7 @@
             revn     (if partial? 9 7)
             row-9    (revision-row file-id 9 peer [(move a 0)])
             rejected (:rejected (thp/rejection (or rejected-id edit-id)))
-            answer   (cond-> (-> answer
-                                 (assoc :rejected rejected :recovery (assoc (:recovery answer) :mode :reload))
-                                 (dissoc :edit-matches-request))
+            answer   (cond-> (assoc answer :rejected rejected :recovery (assoc (:recovery answer) :mode :reload))
                        (not partial?) (assoc :written []))
             data     (if partial? (cpc/process-changes stored (:changes row-9) false) server)]
         (remote row-7)
@@ -2026,7 +2024,7 @@
          (t/is (= 1 (count (get-in @store [:persistence :buffer]))))
          (t/is (= [:get-file] (mapv first @requests))))))))
 
-(t/deftest ^:async a-different-saved-edit-needs-a-fresh-file-even-without-a-gap
+(t/deftest ^:async an-ordinary-save-without-a-gap-settles-without-reading-the-file
   (await
    (with-persistence
      (^:async fn [{:keys [file-id store requests requests$ response]}]
@@ -2037,15 +2035,12 @@
          (ptk/emit! store (dch/commit @edit) ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the edit is sent" {:signal requests$}))
          (t/is (= "Optimistic" (thp/shape-name store file-id page-id shape-id)))
-         (rx/push! response (assoc (thp/save-response 5) :edit-matches-request false))
-         (await (async/wait-for #(= 2 (count @requests)) "the confirmed edit needs a fresh file"
-                                {:signal requests$}))
-         (t/is (= [:update-file-v2 :get-file] (mapv first @requests)))
-         (rx/push! response {:id file-id :vern 0 :revn 6 :data (thp/file-data page-id shape-id "Stored")})
+         (rx/push! response (thp/save-response 5))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
-                                      "the fresh file settles the save"))
-         (t/is (= "Stored" (thp/shape-name store file-id page-id shape-id)))
-         (t/is (= [:update-file-v2 :get-file] (mapv first @requests))))))))
+                                      "the acknowledgement settles the save"))
+         (t/is (= 6 (get-in @store [:files file-id :revn])))
+         (t/is (= "Optimistic" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (= [:update-file-v2] (mapv first @requests))))))))
 
 (t/deftest ^:async reconnect-and-forward-gap-share-a-read
   (await
@@ -3629,9 +3624,6 @@
 
 (t/deftest ^:async a-repair-must-carry-a-vector-of-changes
   (await (check-contradictory-repair-answer #(update-in % [:repair :changes] seq))))
-
-(t/deftest ^:async a-repaired-row-cannot-certify-the-submitted-redo
-  (await (check-contradictory-repair-answer #(assoc % :edit-matches-request true))))
 
 (t/deftest ^:async a-file-change-older-than-an-applied-aggregate-does-not-regress-the-view
   (await

@@ -92,10 +92,6 @@
   (let [answer (assoc-in (thp/save-response 0) [:written 0 :revn] 2)]
     (await (check-failed-save-response (rx/of answer)))))
 
-(t/deftest ^:async an-ordinary-save-acknowledgment-must-include-edit-equality
-  (let [answer (dissoc (thp/save-response 0) :edit-matches-request)]
-    (await (check-failed-save-response (rx/of answer)))))
-
 ;; Retry tests.
 ;;
 ;; Production contract under test: a transient save failure keeps the head

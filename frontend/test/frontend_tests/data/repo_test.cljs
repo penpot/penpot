@@ -301,7 +301,7 @@
                  (dbg/releaseSaves)
                  (await held))))
            (t/is (= [{:revn 3 :vern 0 :written [{:revn 4 :kind :edit}]
-                      :recovery {:mode :none} :edit-matches-request true}]
+                      :recovery {:mode :none}}]
                     (mapv #(update-in % [:written 0] dissoc :id) @answers)))
            (t/is (uuid? (get-in @answers [0 :written 0 :id])))
            (t/is (identical? original (get (methods repo/cmd!) :update-file-v2))

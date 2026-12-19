@@ -300,8 +300,7 @@
     (t/is (nil? (:error out)))
     (t/is (= {:revn 0 :vern 0
               :written [{:revn 1 :kind :edit :id (:id row)}]
-              :recovery {:mode :none}
-              :edit-matches-request true}
+              :recovery {:mode :none}}
              (:result out)))
     (t/is (uuid? (:id row)))
     (t/is (not= (:id row) (:commit-id group)))
@@ -336,27 +335,11 @@
                                  [[topic type] changes])))
                        @events)]
     (t/is (th/success? out))
-    (t/is (true? (get-in out [:result :edit-matches-request])))
     (t/is (= changes (:changes row)))
     (t/is (= changes (get-in (blob/decode (:data payload)) [:commits 0 :redo-changes])))
     (t/is (= {[file-id :file-change] [edit]
               [team-id :library-change] [edit]}
              topics))))
-
-(t/deftest reports-when-the-written-edit-differs-from-the-request
-  (let [{:keys [page-id] :as ctx} (create-file)
-        group   (th/editor-commit [{:type :mod-page :id page-id :name "Requested"}])
-        written [{:type :mod-page :id page-id :name "Normalized by the server"}]
-        process @#'files-update/process-changes-and-validate
-        out     (with-redefs [files-update/process-changes-and-validate
-                              (fn [cfg file _ commits skip-validate]
-                                (process cfg file written (assoc-in commits [0 :redo-changes] written)
-                                         skip-validate))]
-                  (save ctx {:commits [group]}))]
-    (t/is (nil? (:error out)))
-    (t/is (false? (get-in out [:result :edit-matches-request])))
-    (t/is (= {:mode :none} (get-in out [:result :recovery])))
-    (t/is (= written (:changes (first (get-file-changes ctx)))))))
 
 (t/deftest v2-proves-recent-predecessors-without-reading-their-redo
   (let [{:keys [file-id page-id] :as ctx} (create-file)
