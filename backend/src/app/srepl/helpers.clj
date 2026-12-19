@@ -13,9 +13,9 @@
    [app.common.files.migrations :as fmg]
    [app.common.files.validate :as cfv]
    [app.common.time :as ct]
+   [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.fdata :as fdata]
-   [app.features.file-branches :as fbranches]
    [app.features.file-snapshots :as fsnap]
    [app.system :as sys]))
 
@@ -94,7 +94,7 @@
 (defn get-admin-file-snapshots
   "List available administrative backups from the file's default branch."
   [cfg file-id]
-  (db/exec! cfg [sql:available-admin-snapshots file-id fbranches/default-branch-id (ct/now)]))
+  (db/exec! cfg [sql:available-admin-snapshots file-id uuid/zero (ct/now)]))
 
 (defn mark-migrated!
   "A helper that inserts an entry in the file migration table for make
@@ -132,11 +132,11 @@
         (cfv/validate-file-schema! file'))
 
       (when (string? snapshot-label)
-        (fsnap/create! system file
-                       {:label snapshot-label
-                        :profile-id profile-id
-                        :deleted-at (ct/in-future {:days 30})
-                        :created-by "system"}))
+        (fsnap/create system file
+                      {:label snapshot-label
+                       :profile-id profile-id
+                       :deleted-at (ct/in-future {:days 30})
+                       :created-by "system"}))
 
       (let [file' (update file' :revn inc)]
         (bfc/update-file! system file' ::bfc/reset-migrations? (::bfc/reset-migrations? opts))

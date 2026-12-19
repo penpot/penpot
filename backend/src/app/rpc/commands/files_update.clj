@@ -23,7 +23,6 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
-   [app.features.file-branches :as fbranches]
    [app.features.file-changes :as fchanges]
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
@@ -560,7 +559,7 @@
                  :created-at created-at
                  :updated-at created-at
                  :file-id file-id
-                 :branch-id fbranches/default-branch-id
+                 :branch-id uuid/zero
                  :revn revn
                  :version version
                  :changes redo}
@@ -654,7 +653,7 @@
     {:mode :reload}
 
     :else
-    (let [rows (db/exec! conn [sql:revisions-for-save-recovery id fbranches/default-branch-id since until
+    (let [rows (db/exec! conn [sql:revisions-for-save-recovery id uuid/zero since until
                                fchanges/revision-kind (inc catch-up-row-limit)])]
       ;; Age and expiry affect recovery but do not erase a complete identity proof.
       (if (contiguous-revisions? since until rows)
@@ -771,13 +770,13 @@
               {:id id :revn revn :changes (:changes repair) :position :before-edit}))]
 
       (when snapshot
-        (fsnap/create! cfg snapshot
-                       {:label (str "internal/snapshot/" revn)
-                        :created-by "system"
-                        :deleted-at (ct/plus timestamp (ldel/get-deletion-delay team))
-                        :profile-id profile-id
-                        :session-id session-id
-                        :skip-existing true}))
+        (fsnap/create cfg snapshot
+                      {:label (str "internal/snapshot/" revn)
+                       :created-by "system"
+                       :deleted-at (ct/plus timestamp (ldel/get-deletion-delay team))
+                       :profile-id profile-id
+                       :session-id session-id
+                       :skip-existing true}))
 
       (when saved?
         (when repair
@@ -1532,7 +1531,7 @@
 
 (defn- get-lagged-changes
   [cfg {:keys [id revn] :as params}]
-  (let [rows (->> (db/exec! cfg [sql:lagged-changes id fbranches/default-branch-id revn])
+  (let [rows (->> (db/exec! cfg [sql:lagged-changes id uuid/zero revn])
                   (filter :changes)
                   (vec))]
     (when (seq rows)
@@ -1607,7 +1606,7 @@
   (let [end        (or confirm-revn through)
         candidates (if (= since end)
                      []
-                     (db/exec! conn [sql:catch-up-candidates file-id fbranches/default-branch-id since end
+                     (db/exec! conn [sql:catch-up-candidates file-id uuid/zero since end
                                      fchanges/revision-kind (inc catch-up-row-limit) catch-up-redo-limit]))]
     ;; Check the full revision range before rejecting expired or unproved rows.
     (when (and (contiguous-revisions? since end candidates)
@@ -1625,7 +1624,7 @@
     []
     (let [ids   (db/create-array conn "uuid" (map :id candidates))
           blobs (into {} (map (juxt :id :changes))
-                      (db/exec! conn [sql:catch-up-redo file-id fbranches/default-branch-id ids]))]
+                      (db/exec! conn [sql:catch-up-redo file-id uuid/zero ids]))]
       (loop [candidates (seq candidates)
              limit      catch-up-decoded-limit
              result     []]

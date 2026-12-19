@@ -15,7 +15,6 @@
    [app.common.types.file :as ctf]
    [app.common.uuid :as uuid]
    [app.db :as db]
-   [app.features.file-branches :as branches]
    [app.features.file-snapshots :as fsnap]
    [app.migrations :as migrations]
    [app.util.blob :as blob]
@@ -372,9 +371,9 @@
                                  (t/is (= file-id
                                           (:id (db/exec-one! cfg ["SELECT id FROM file WHERE id = ? FOR UPDATE"
                                                                   file-id]))))
-                                 (fsnap/create! cfg file {:created-by "user"
-                                                          :profile-id profile-id
-                                                          :label "Try to save the same state"}))))]
+                                 (fsnap/create cfg file {:created-by "user"
+                                                         :profile-id profile-id
+                                                         :label "Try to save the same state"}))))]
           (check-result ids out))
         (t/is (= before (get-0160-state conn)))))))
 
@@ -439,7 +438,7 @@
             (t/is (= 17 (count (:kind-columns after))))
             (t/is (every? :attnotnull (:kind-columns after)))
             (t/is (= "file_change__file_id__branch_id__kind__revn__idx" (:index after)))
-            (t/is (every? #(= branches/default-branch-id (:branch-id %))
+            (t/is (every? #(= uuid/zero (:branch-id %))
                           (db/exec! conn ["SELECT branch_id FROM file_change"])))
             (t/is (= (conj (:registry before) {:module "main" :step uniqueness-step})
                      (:registry after)))))))))
@@ -461,7 +460,7 @@
           (t/is (= #{active trashed new-id} (set (map :file-id rows))))
           (t/is (= {active [42 17] trashed [9 3] new-id [5 2]}
                    (into {} (map (fn [{:keys [file-id revn vern]}] [file-id [revn vern]])) rows)))
-          (t/is (every? #(and (= branches/default-branch-id (:id %))
+          (t/is (every? #(and (= uuid/zero (:id %))
                               (= "main" (:name %))
                               (= created (:created-at %))
                               (= modified (:modified-at %))
@@ -471,7 +470,7 @@
 (defn- get-main-branch
   [conn file-id]
   (db/exec-one! conn ["SELECT *, ctid::text AS tuple_id FROM file_branch WHERE file_id = ? AND id = ?"
-                      file-id branches/default-branch-id]))
+                      file-id uuid/zero]))
 
 (defn- get-database-clock
   [conn]
@@ -482,7 +481,7 @@
     (fn [conn schema]
       (let [file-id   (uuid/next)
             sibling   {:file-id file-id :id (uuid/next)}
-            main      {:file-id file-id :id branches/default-branch-id}
+            main      {:file-id file-id :id uuid/zero}
             old-clock (ct/inst "2000-01-01T00:00:00Z")]
         (db/insert! conn :file {:id file-id :revn 30 :vern 20 :modified-at old-clock})
         (run-0160 schema)
@@ -578,7 +577,7 @@
           (let [before (nodes)]
             (run-0160-preparation conn)
             (t/is (= before (nodes)))
-            (t/is (= {:branch-id branches/default-branch-id}
+            (t/is (= {:branch-id uuid/zero}
                      (db/exec-one! conn ["SELECT branch_id FROM file_change"])))))))))
 
 (t/deftest branch-origins-protect-history-but-allow-whole-file-deletion
@@ -587,23 +586,21 @@
       (let [file-id   (uuid/next)
             other-id  (uuid/next)
             snap-id   (uuid/next)
-            rev-id    (uuid/next)
             branch-id (uuid/next)]
         (db/insert! conn :file {:id file-id})
         (db/insert! conn :file {:id other-id})
         (db/insert! conn :file-change {:file-id file-id :id snap-id :kind 1
                                        :data (blob/encode {:pages []})})
-        (db/insert! conn :file-change {:file-id file-id :id rev-id :kind 2
-                                       :changes (blob/encode [])})
-        (run-0160 schema)
-        (t/is (= "23503" (rejected-sqlstate
-                          #(db/insert! conn :file-branch
-                                       {:file-id other-id :id branch-id :name "Other"
-                                        :revn 0 :vern 0 :parent-change-id snap-id}))))
-        (db/insert! conn :file-branch {:file-id file-id :id branch-id :name "From snapshot"
-                                       :revn 0 :vern 0 :parent-change-id snap-id})
-        (db/insert! conn :file-branch {:file-id file-id :id (uuid/next) :name "From revision"
-                                       :revn 0 :vern 0 :parent-change-id rev-id})
+        (let [rev-id (seed-change conn file-id {:kind 2})]
+          (run-0160 schema)
+          (t/is (= "23503" (rejected-sqlstate
+                            #(db/insert! conn :file-branch
+                                         {:file-id other-id :id branch-id :name "Other"
+                                          :revn 0 :vern 0 :parent-change-id snap-id}))))
+          (db/insert! conn :file-branch {:file-id file-id :id branch-id :name "From snapshot"
+                                         :revn 0 :vern 0 :parent-change-id snap-id})
+          (db/insert! conn :file-branch {:file-id file-id :id (uuid/next) :name "From revision"
+                                         :revn 0 :vern 0 :parent-change-id rev-id}))
         (t/is (= "23503" (rejected-sqlstate #(db/delete! conn :file-change {:file-id file-id :id snap-id}))))
         (db/tx-run! conn
                     (fn [{:keys [::db/conn]}]
@@ -647,8 +644,8 @@
             data    (blob/encode {:legacy true})]
         (db/insert! conn :file {:id file-id})
         (db/insert! conn :file-change {:file-id file-id :revn 1 :data data})
-        (db/insert! conn :file-change {:file-id file-id :revn 1 :kind 2 :changes (blob/encode [])})
-        (db/insert! conn :file-change {:file-id file-id :revn 2 :data data :kind 2 :changes (blob/encode [])})
+        (seed-change conn file-id {:revn 1 :kind 2})
+        (seed-change conn file-id {:revn 2 :kind 2 :data data})
         (run-0160 schema)
         (let [rows (db/exec! conn ["SELECT revn, kind, label IS NULL AS unlabelled FROM file_change WHERE file_id = ?
                                    ORDER BY revn, kind" file-id])]
@@ -665,20 +662,20 @@
         (let [revision (seed-change conn file-id {})]
           ;; Keep over 64 MiB of uncompressed TOAST data in one partition.
           (db/exec! conn ["ALTER TABLE file_change ALTER COLUMN data SET STORAGE EXTERNAL"])
-          (db/exec! conn ["INSERT INTO file_change (file_id, revn, kind, data, changes)
-                           SELECT ?, revn, 2, decode(repeat('ff', 1024 * 1024), 'hex'), ?
-                             FROM generate_series(2, 66) AS revn" file-id (blob/encode [])])
+          (db/exec! conn ["INSERT INTO file_change (file_id, revn, kind, data)
+                           SELECT ?, revn, 1, decode(repeat('ff', 1024 * 1024), 'hex')
+                             FROM generate_series(2, 66) AS revn" file-id])
           (run-0160 schema)
           (t/is (= 2 (:kind (db/get conn :file-change
                                     {:file-id file-id :id revision}
                                     {::db/remove-deleted false})))))))))
 
-(t/deftest migration-copies-missing-history-payloads-without-changing-their-format-or-expiry
+(t/deftest migration-backfills-snapshots-and-retires-only-unpaired-revisions
   (with-pre-0160-schema
     (fn [conn schema]
       (let [file-id      (uuid/next)
             snapshot-id  (uuid/next)
-            revision-id  (uuid/next)
+            legacy-id    (uuid/next)
             snapshot     (blob/encode {:pages []})
             redo         (blob/encode [{:type :del-page :id (uuid/next)}])
             created-at   (ct/inst "2025-01-01T12:34:56Z")
@@ -691,28 +688,32 @@
                                    {::db/remove-deleted false}))]
         (db/insert! conn :file {:id file-id})
         (db/insert! conn :file-change (assoc common :id snapshot-id :kind 1 :data snapshot))
-        (db/insert! conn :file-change (assoc common :id revision-id :kind 2 :changes redo))
-        (run-0160 schema)
-        (let [snap (get-payload snapshot-id)
-              rev  (get-payload revision-id)]
-          (t/is (= "snapshot" (:type snap)))
-          (t/is (= (vec snapshot) (vec (:data snap))))
-          (t/is (= "legacy-revision" (:type rev)))
-          (t/is (= (vec redo) (vec (:data rev))))
-          (t/is (= {:created-at created-at :modified-at modified-at
-                    :deleted-at deleted-at :backend "db"}
-                   (select-keys rev [:created-at :modified-at :deleted-at :backend])))
-          (t/is (not (contains? rev :metadata))))))))
+        (db/insert! conn :file-change (assoc common :id legacy-id :changes redo))
+        (let [revision-id (seed-change conn file-id {:kind 2})
+              before      (get-payload revision-id)]
+          (run-0160 schema)
+          (let [snap (get-payload snapshot-id)]
+            (t/is (= "snapshot" (:type snap)))
+            (t/is (= (vec snapshot) (vec (:data snap))))
+            (t/is (= {:created-at created-at :modified-at modified-at
+                      :deleted-at deleted-at :backend "db"}
+                     (select-keys snap [:created-at :modified-at :deleted-at :backend]))))
+          (t/is (= (update before :data vec)
+                   (update (get-payload revision-id) :data vec)))
+          (t/is (= [{:id snapshot-id :kind 1} {:id revision-id :kind 2}]
+                   (db/exec! conn ["SELECT id, kind FROM file_change WHERE file_id = ? ORDER BY kind" file-id])))
+          (t/is (= [{:id snapshot-id :type "snapshot"} {:id revision-id :type "revision"}]
+                   (db/exec! conn ["SELECT id, type FROM file_data WHERE file_id = ? ORDER BY type DESC" file-id]))))))))
 
-(t/deftest missing-history-without-source-bytes-rolls-back-migration
+(t/deftest missing-snapshot-without-source-bytes-rolls-back-migration-and-retirement
   (with-pre-0160-schema
     (fn [conn schema]
       (let [file-id (uuid/next)]
         (db/insert! conn :file {:id file-id})
         (seed-change conn file-id {:kind 2 :revn 2})
-        (db/insert! conn :file-change {:file-id file-id :kind 2 :revn 3
+        (db/insert! conn :file-change {:file-id file-id :kind 2 :revn 1
                                        :changes (blob/encode [])})
-        (db/insert! conn :file-change {:file-id file-id :kind 2 :revn 4})
+        (db/insert! conn :file-change {:file-id file-id :kind 1 :revn 4})
         (assert-0160-rejected conn schema "23503")))))
 
 (t/deftest a-matching-key-with-the-wrong-payload-type-rolls-back-migration
@@ -723,6 +724,18 @@
             bytes   (blob/encode {:pages []})]
         (db/insert! conn :file {:id file-id})
         (db/insert! conn :file-change {:file-id file-id :id id :label "Snapshot" :revn 1})
+        (db/insert! conn :file-data {:file-id file-id :id id :type "fragment"
+                                     :backend "db" :data bytes})
+        (assert-0160-rejected conn schema "23514")))))
+
+(t/deftest a-revision-paired-with-the-wrong-type-is-not-retired
+  (with-pre-0160-schema
+    (fn [conn schema]
+      (let [file-id (uuid/next)
+            id      (uuid/next)
+            bytes   (blob/encode [])]
+        (db/insert! conn :file {:id file-id})
+        (db/insert! conn :file-change {:file-id file-id :id id :kind 2 :changes bytes})
         (db/insert! conn :file-data {:file-id file-id :id id :type "fragment"
                                      :backend "db" :data bytes})
         (assert-0160-rejected conn schema "23514")))))

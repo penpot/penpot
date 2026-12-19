@@ -19,7 +19,6 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
-   [app.features.file-branches :as fbranches]
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.msgbus :as mbus]
@@ -59,9 +58,9 @@
 (def ^:private sql:main-snapshots
   (str sql:file-snapshots " AND c.branch_id = ?"))
 
-(defn- main-snapshot-key
+(defn- make-main-snapshot-key
   [file-id id]
-  {:file-id file-id :id id :branch-id fbranches/default-branch-id})
+  {:file-id file-id :id id :branch-id uuid/zero})
 
 ;; `:migrations` is an ordered set everywhere (see `common.types.file`),
 ;; and `need-migration?`/`migrate` use set semantics on it: the pgarray
@@ -130,7 +129,7 @@
   Raises `:snapshot-not-found` when there is no matching snapshot."
   [cfg file-id snapshot-id]
   (let [now (ct/now)]
-    (or (-> (db/get-with-sql cfg [sql:get-snapshot-without-data file-id fbranches/default-branch-id snapshot-id now]
+    (or (-> (db/get-with-sql cfg [sql:get-snapshot-without-data file-id uuid/zero snapshot-id now]
                              {::db/remove-deleted false
                               ::db/throw-if-not-exists false})
             (decode-snapshot))
@@ -149,7 +148,7 @@
 
 (defn- load-snapshot
   [cfg file-id snapshot-id now operator?]
-  (some->> (db/get-with-sql cfg [sql:get-snapshot file-id fbranches/default-branch-id snapshot-id now operator? now]
+  (some->> (db/get-with-sql cfg [sql:get-snapshot file-id uuid/zero snapshot-id now operator? now]
                             {::db/remove-deleted false
                              ::db/throw-if-not-exists false})
            (decode-snapshot)
@@ -200,7 +199,7 @@
   and a separate limit for user and system versions."
   [cfg file-id]
   (let [now (ct/now)]
-    (->> (db/exec! cfg [sql:get-visible-snapshots file-id fbranches/default-branch-id now])
+    (->> (db/exec! cfg [sql:get-visible-snapshots file-id uuid/zero now])
          (mapv decode-snapshot))))
 
 (def ^:private schema:decoded-file
@@ -290,7 +289,7 @@
                 (-> snapshot
                     (update :features into-array)
                     (update :migrations into-array)
-                    (assoc :branch-id fbranches/default-branch-id)
+                    (assoc :branch-id uuid/zero)
                     (assoc :kind fchanges/snapshot-kind)
                     (assoc :updated-at created-at)
                     (assoc :profile-id profile-id)
@@ -377,7 +376,7 @@
                      :deleted-at nil}]
     (db/update! cfg :file-change
                 (assoc version :updated-at modified-at)
-                (main-snapshot-key file-id id)
+                (make-main-snapshot-key file-id id)
                 {::db/return-keys false})
     (db/update! cfg :file-data
                 {:deleted-at nil :modified-at modified-at}
@@ -430,7 +429,7 @@
         :else
         (snapshot-conflict file)))))
 
-(defn create!
+(defn create
   "Save a snapshot of a decoded file on the default branch, or reuse its existing snapshot.
   Callers read the state under the file row lock in the same transaction."
   [cfg file & {:keys [created-by skip-existing check-quota keep?]
@@ -444,7 +443,7 @@
     (db/tx-run! cfg
                 (fn [cfg]
                   (let [[candidate extra] (db/exec! cfg [sql:revision-snapshots
-                                                         (:id file) fbranches/default-branch-id (:revn file)])]
+                                                         (:id file) uuid/zero (:revn file)])]
                     (cond
                       (nil? candidate)
                       (do (check-quota)
@@ -485,7 +484,7 @@
                            ;; The partition runbook uses updated_at as a watermark.
                            :updated-at (ct/now)
                            :deleted-at nil}
-                          (main-snapshot-key file-id id)
+                          (make-main-snapshot-key file-id id)
                           {::db/return-keys false})
               (db/get-update-count)
               (pos?))
@@ -655,7 +654,7 @@
   (when (-> (db/update! cfg :file-change
                         {:deleted-at deleted-at
                          :updated-at (ct/now)}
-                        (main-snapshot-key file-id id)
+                        (make-main-snapshot-key file-id id)
                         {::db/return-keys false})
             (db/get-update-count)
             (pos?))
@@ -675,7 +674,7 @@
   (-> (db/update! conn :file-change
                   {:locked-by profile-id
                    :updated-at (ct/now)}
-                  (main-snapshot-key file-id id)
+                  (make-main-snapshot-key file-id id)
                   {::db/return-keys false})
       (db/get-update-count)
       (pos?)))
@@ -687,7 +686,7 @@
   (-> (db/update! conn :file-change
                   {:locked-by nil
                    :updated-at (ct/now)}
-                  (main-snapshot-key file-id id)
+                  (make-main-snapshot-key file-id id)
                   {::db/return-keys false})
       (db/get-update-count)
       (pos?)))

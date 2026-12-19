@@ -654,8 +654,8 @@
             peer-id      (uuid/next)
             peer-date    (ct/minus (ct/now) (ct/duration "1m"))
             peer-bytes   (blob/encode peer-changes)
+            peer-payload (th/revision-payload peer-changes)
             file         (stored-file file-id)
-            ;; Seed a migrated revision without a canonical commit payload.
             _            (db/tx-run! th/*system*
                                      (fn [{:keys [::db/conn] :as cfg}]
                                        (db/insert! conn :file-change
@@ -663,8 +663,9 @@
                                                     :kind fchanges/revision-kind :session-id peer-session
                                                     :changes peer-bytes :created-at peer-date})
                                        (db/insert! conn :file-data
-                                                   {:file-id file-id :id peer-id :type "legacy-revision"
-                                                    :backend "db" :data peer-bytes :created-at peer-date})
+                                                   {:file-id file-id :id peer-id :type "revision"
+                                                    :backend "db" :data (blob/encode peer-payload)
+                                                    :created-at peer-date})
                                        (fdata/with-tracked-pointers cfg
                                          (bfc/update-file! cfg (-> file
                                                                    (update :revn inc)
@@ -693,7 +694,9 @@
         (t/is (= [file-id file-id] (mapv :file-id lagged)))
         (t/is (every? uuid? (map :id lagged)))
         (t/is (= peer-id (:id (first lagged))))
-        (t/is (= "legacy-revision" (:type (th/db-get :file-data {:file-id file-id :id peer-id}))))
+        (let [payload (th/db-get :file-data {:file-id file-id :id peer-id})]
+          (t/is (= "revision" (:type payload)))
+          (t/is (= peer-payload (blob/decode (:data payload)))))
         (t/is (= (vec peer-bytes)
                  (vec (:changes (th/db-get :file-change {:file-id file-id :id peer-id})))))
         (t/is (= (+ revn 2) (:revn stored)))

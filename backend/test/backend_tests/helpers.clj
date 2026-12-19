@@ -979,13 +979,23 @@
   [& params]
   (apply db/insert! *pool* params))
 
+(defn revision-payload
+  "Build a canonical revision payload for a fixture with an unknown base."
+  [redo-changes]
+  {:commits [{:id           (uuid/next)
+              :base-revn    nil
+              :undo-group   nil
+              :tags         []
+              :redo-changes redo-changes}]})
+
 (defn insert-history
   "Insert paired history fixtures. Pass a payload to override the default
-  inline snapshot or legacy redo used by tests that exercise metadata."
+  snapshot or revision payload."
   ([row]
    (insert-history row (if (= 1 (:kind row))
                          {:type "snapshot" :data (or (:data row) (blob/encode {:pages []}))}
-                         {:type "legacy-revision" :data (or (:changes row) (blob/encode []))})))
+                         {:type "revision"
+                          :data (blob/encode (revision-payload (or (some-> (:changes row) blob/decode) [])))})))
   ([row payload]
    (let [id  (or (:id row) (uuid/next))
          key {:file-id (:file-id row) :id id}]

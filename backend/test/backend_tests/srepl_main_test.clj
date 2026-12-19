@@ -86,7 +86,7 @@
   (db/tx-run! th/*system*
               (fn [cfg]
                 (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
-                  (fsnap/create! cfg file opts)))))
+                  (fsnap/create cfg file opts)))))
 
 (defn- snapshot-rpc
   [method profile file-id & {:as params}]

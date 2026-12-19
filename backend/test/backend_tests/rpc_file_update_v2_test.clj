@@ -17,7 +17,6 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
-   [app.features.file-branches :as fbranches]
    [app.features.file-changes :as fchanges]
    [app.loggers.audit :as audit]
    [app.msgbus :as mbus]
@@ -315,7 +314,7 @@
     (th/db-update! :file {:vern 11} {:id file-id})
     (let [out  (save ctx {:vern 11 :commits [commit]})
           file (th/db-get :file {:id file-id})
-          main (th/db-get :file-branch {:file-id file-id :id fbranches/default-branch-id})]
+          main (th/db-get :file-branch {:file-id file-id :id uuid/zero})]
       (t/is (th/success? out))
       (t/is (= 1 (:revn file)))
       (t/is (= (select-keys file [:revn :vern])
@@ -495,14 +494,19 @@
                                       + (CASE n WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE n END) * interval '1 millisecond',
                               ?, CASE n WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
                          FROM generate_series(1, ?) AS n
-                        RETURNING file_id, id, revn, changes
+                        RETURNING file_id, id, revn
                        ), payload AS (
                          INSERT INTO file_data (file_id, id, type, backend, data)
-                         SELECT file_id, id, 'legacy-revision', 'db', changes FROM history
+                         SELECT file_id, id, 'revision', 'db',
+                                CASE revn WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
+                           FROM history
                        )
                        SELECT id, revn FROM history"
                       file-id (uuid/next) fchanges/revision-kind
-                      (blob/encode old-first) (blob/encode old-second) (blob/encode old) total])
+                      (blob/encode old-first) (blob/encode old-second) (blob/encode old) total
+                      (blob/encode (th/revision-payload old-first))
+                      (blob/encode (th/revision-payload old-second))
+                      (blob/encode (th/revision-payload old))])
         history-ids (into {} (map (juxt :revn :id)) history)]
     (th/db-update! :file {:revn total} {:id file-id})
     (binding [cf/flags (disj cf/flags :file-catch-up)]
@@ -541,8 +545,8 @@
                      RETURNING file_id, id
                    )
                    INSERT INTO file_data (file_id, id, type, backend, data)
-                   SELECT file_id, id, 'legacy-revision', 'db', ? FROM history"
-                  file-id (uuid/next) fchanges/revision-kind (blob/encode [])])
+                   SELECT file_id, id, 'revision', 'db', ? FROM history"
+                  file-id (uuid/next) fchanges/revision-kind (blob/encode (th/revision-payload []))])
     (th/db-update! :file {:revn 128} {:id file-id})
     (let [out (binding [cf/flags (conj cf/flags :file-catch-up)]
                 (save ctx {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Saved"}])]}))

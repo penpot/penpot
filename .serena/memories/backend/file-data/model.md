@@ -21,7 +21,6 @@ file (id)
         main            → live content, with id = file.id
         snapshot        → content captured by a snapshot
         revision        → ordered commits written by a save
-        legacy-revision → flat redo copied from older history
         fragment        → part of the content, resolved by (file_id, id)
 
 file_change.(file_id, id)              ── FK ──► file_data.(file_id, id)
@@ -42,7 +41,7 @@ file_data.storage_object_id           ── FK ──► storage_object.id
 
 `file_branch` stores `revn` (`bigint`) and `vern` (`int`), alongside `name`, `created_at`, and `modified_at`. `description`, `created_by`, `deleted_at`, and `parent_change_id` are nullable. The prefill and new file inserts seed the branch's `modified_at` from the file. Later head changes use the database clock; updates that leave the head unchanged do not touch the branch. Sending the file to the trash does not set `main.deleted_at`. Physical file deletion cascades to the branch rows.
 
-Before adding the FK, `0160` rejects any existing payload whose `type` does not match the history row's `kind`. It copies missing snapshot bytes from `file_change.data` and missing flat redo from `file_change.changes`, keeping the original columns and deletion dates. `legacy-revision` is not the canonical commit format and does not qualify for catch-up. If a history row has neither a payload nor the source bytes for its kind, FK validation fails; the migration does not synthesize content or delete history.
+Before adding the FK, `0160` rejects any existing payload whose `type` does not match the history row's `kind`. It removes revision rows with no matching payload, including their inline redo; it does not convert them into canonical revisions or change the live head. It copies missing snapshot bytes from `file_change.data`, keeping the original column and deletion dates. If a snapshot has neither a payload nor inline bytes, FK validation fails.
 
 The payload FK is `DEFERRABLE INITIALLY DEFERRED` so the target can write history first and its payload second in the same transaction. The 2.20.0 compatibility build pauses history inserts during cutover; it does not turn its inline redo into paired payloads. See `mem:backend/file-data/save` for the compatibility behavior.
 

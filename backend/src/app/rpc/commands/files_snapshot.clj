@@ -145,11 +145,11 @@
                             (assoc ::quotes/file-id (:id file))
                             (quotes/check! {::quotes/id ::quotes/snapshots-per-file}
                                            {::quotes/id ::quotes/snapshots-per-team}))))]
-    (fsnap/create! cfg file
-                   {:label label
-                    :profile-id profile-id
-                    :created-by "user"
-                    :check-quota check-quota})))
+    (fsnap/create cfg file
+                  {:label label
+                   :profile-id profile-id
+                   :created-by "user"
+                   :check-quota check-quota})))
 
 (def ^:private schema:restore-file-snapshot
   [:map {:title "restore-file-snapshot"}

@@ -8,7 +8,6 @@
   (:require
    [app.common.uuid :as uuid]
    [app.db :as db]
-   [app.features.file-branches :as branches]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -164,8 +163,8 @@
         file-id (:id (th/create-file* 1 opts))
         other   (:id (th/create-file* 2 opts))
         id      (uuid/next)]
-    (th/db-insert! :file-data {:file-id other :id id :type "legacy-revision"
-                               :backend "db" :data (blob/encode [])})
+    (th/db-insert! :file-data {:file-id other :id id :type "revision"
+                               :backend "db" :data (blob/encode (th/revision-payload []))})
     (t/is (= "23503" (insert-sqlstate {:file-id file-id :id id :kind 2})))
     (t/is (nil? (th/db-get :file-change {:file-id file-id :id id})))))
 
@@ -177,8 +176,8 @@
     (db/tx-run! th/*pool*
                 (fn [{:keys [::db/conn]}]
                   (db/insert! conn :file-change (assoc key :kind 2))
-                  (db/insert! conn :file-data (assoc key :type "legacy-revision"
-                                                     :backend "db" :data (blob/encode [])))))
+                  (db/insert! conn :file-data (assoc key :type "revision"
+                                                     :backend "db" :data (blob/encode (th/revision-payload []))))))
     (t/is (some? (th/db-get :file-change key)))
     (t/is (some? (th/db-get :file-data key)))
     (t/is (= "23503"
@@ -222,7 +221,7 @@
       (t/is (= "23505" (insert-sqlstate (assoc rev :branch-id branch))))
       (t/is (= 4 (query "SELECT count(*) FROM file_change WHERE file_id = ? AND revn = 42" file-id))))
     (t/testing "the default and explicit branch must belong to the file"
-      (t/is (= branches/default-branch-id
+      (t/is (= uuid/zero
                (query "SELECT branch_id FROM file_change WHERE file_id = ? AND kind = 2" other)))
       (t/is (= "23503" (insert-sqlstate (assoc rev :file-id other :branch-id branch)))))))
 
@@ -237,6 +236,6 @@
                   (db/exec-one! conn ["INSERT INTO public.file (id, project_id, name)
                                        VALUES (?, ?, ?)"
                                       file-id (:project-id source) "Rolled back"])
-                  (t/is (= branches/default-branch-id
+                  (t/is (= uuid/zero
                            (:id (db/exec-one! conn ["SELECT id FROM public.file_branch WHERE file_id = ?" file-id]))))))
     (t/is (zero? (query "SELECT count(*) FROM file_branch WHERE file_id = ?" file-id)))))

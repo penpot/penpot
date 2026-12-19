@@ -22,7 +22,6 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.features.fdata :as fdata]
-   [app.features.file-branches :as fbranches]
    [app.features.file-snapshots :as fsnap]
    [app.http :as http]
    [app.http.errors :as errors]
@@ -82,9 +81,9 @@
         snapshot  (db/tx-run! th/*system*
                               (fn [cfg]
                                 (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
-                                  (fsnap/create! cfg file {:profile-id (:id profile)
-                                                           :created-by "user"
-                                                           :label "Other branch version"}))))
+                                  (fsnap/create cfg file {:profile-id (:id profile)
+                                                          :created-by "user"
+                                                          :label "Other branch version"}))))
         row-key   {:id (:id snapshot) :file-id file-id}]
     ;; Make a real snapshot and payload, then place its history row on the
     ;; synthetic branch. There is no public writer for that branch.
@@ -104,7 +103,7 @@
     (t/is (th/success? created))
     (t/is (= :created (:snapshot-result result)))
     (t/is (not (contains? result :branch-id)))
-    (t/is (= {branch-id (:id snapshot) fbranches/default-branch-id (:id result)}
+    (t/is (= {branch-id (:id snapshot) uuid/zero (:id result)}
              (into {} (map (juxt :branch-id :id)) rows)))))
 
 (t/deftest a-non-default-snapshot-does-not-occupy-the-automatic-snapshot-slot
@@ -114,7 +113,7 @@
                     :changes [{:type :add-page :id (uuid/next) :name "Next revision"}]))
     (let [rows (th/db-query :file-change {:file-id file-id :revn (:revn snapshot) :kind 1}
                             {::db/remove-deleted false})]
-      (t/is (= {branch-id "user" fbranches/default-branch-id "system"}
+      (t/is (= {branch-id "user" uuid/zero "system"}
                (into {} (map (juxt :branch-id :created-by)) rows))))))
 
 (t/deftest history-lists-only-default-branch-snapshots
@@ -229,10 +228,10 @@
         automatic (binding [cf/config (assoc cf/config :file-data-backend "storage")]
                     (db/tx-run! th/*system*
                                 (fn [cfg]
-                                  (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                                 {:profile-id (:id profile)
-                                                  :label "internal/snapshot/0"
-                                                  :created-by "system"}))))
+                                  (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                                {:profile-id (:id profile)
+                                                 :label "internal/snapshot/0"
+                                                 :created-by "system"}))))
         out       (th/command! {::th/type :create-file-snapshot
                                 ::rpc/profile-id (:id profile)
                                 :file-id file-id
@@ -255,10 +254,10 @@
                                          :project-id (:default-project-id profile)}))
         backup  (db/tx-run! th/*system*
                             (fn [cfg]
-                              (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                             {:profile-id (:id profile)
-                                              :label "Before maintenance"
-                                              :created-by "system"})))
+                              (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                            {:profile-id (:id profile)
+                                             :label "Before maintenance"
+                                             :created-by "system"})))
         out     (th/command! {::th/type :create-file-snapshot
                               ::rpc/profile-id (:id profile)
                               :file-id file-id
@@ -274,10 +273,10 @@
                                          :project-id (:default-project-id profile)}))
         backup  (db/tx-run! th/*system*
                             (fn [cfg]
-                              (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                             {:profile-id (:id profile)
-                                              :label "Legacy backup"
-                                              :created-by "admin"})))
+                              (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                            {:profile-id (:id profile)
+                                             :label "Legacy backup"
+                                             :created-by "admin"})))
         out     (th/command! {::th/type :create-file-snapshot
                               ::rpc/profile-id (:id profile)
                               :file-id file-id
@@ -297,10 +296,10 @@
                                          :label "User version"}))
         backup    (db/tx-run! th/*system*
                               (fn [cfg]
-                                (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                               {:profile-id (:id profile)
-                                                :label "Operator version"
-                                                :created-by "system"})))]
+                                (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                              {:profile-id (:id profile)
+                                               :label "Operator version"
+                                               :created-by "system"})))]
     (t/is (= :existing (:snapshot-result backup)))
     (let [row (th/db-get :file-change {:file-id file-id :id (:id user-snap)}
                          {::db/remove-deleted false})]
@@ -314,10 +313,10 @@
         create  (fn [label]
                   (db/tx-run! th/*system*
                               (fn [cfg]
-                                (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                               {:profile-id (:id profile)
-                                                :label label
-                                                :created-by "system"}))))]
+                                (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                              {:profile-id (:id profile)
+                                               :label label
+                                               :created-by "system"}))))]
     (create "First backup")
     (t/is (= :snapshot-version-conflict
              (try
@@ -333,9 +332,9 @@
         file-id     (:id (th/create-file* 1 {:profile-id (:id owner) :project-id (:id project)}))
         automatic   (db/tx-run! th/*system*
                                 (fn [cfg]
-                                  (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                                 {:profile-id (:id owner)
-                                                  :label "internal/snapshot/0"})))
+                                  (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                                {:profile-id (:id owner)
+                                                 :label "internal/snapshot/0"})))
         snapshot-id (:id automatic)
         row-key     {:file-id file-id :id snapshot-id}
         lock        (assoc row-key ::th/type :lock-file-snapshot)]
@@ -366,10 +365,10 @@
                                              :project-id (:default-project-id profile)}))
           automatic (db/tx-run! th/*system*
                                 (fn [cfg]
-                                  (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                                 {:profile-id (:id profile)
-                                                  :label "internal/snapshot/0"
-                                                  :deleted-at (ct/in-future "1h")})))
+                                  (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                                {:profile-id (:id profile)
+                                                 :label "internal/snapshot/0"
+                                                 :deleted-at (ct/in-future "1h")})))
           get-rows  (fn []
                       (th/db-exec! ["SELECT to_jsonb(c)::text AS snapshot, to_jsonb(d)::text AS payload
                                        FROM file_change AS c
@@ -394,9 +393,9 @@
                                          :project-id (:default-project-id profile)}))
         snapshot (db/tx-run! th/*system*
                              (fn [cfg]
-                               (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                              {:label "internal/snapshot/0"
-                                               :deleted-at (ct/in-future {:hours 1})})))
+                               (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                             {:label "internal/snapshot/0"
+                                              :deleted-at (ct/in-future {:hours 1})})))
         load-snapshot @#'fsnap/load-snapshot
         gc-result     (atom nil)
         out           (with-redefs [fsnap/load-snapshot
@@ -472,7 +471,7 @@
         release    (promise)
         save-pid   (promise)
         update-row db/update!
-        create     fsnap/create!
+        create     fsnap/create
         get-pid    (fn [cfg] (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))]
     (with-redefs [db/update!
                   (fn [cfg table params where & opts]
@@ -486,7 +485,7 @@
                         (deliver locked (get-pid cfg))
                         (await-snapshot-race release))
                       result))
-                  fsnap/create!
+                  fsnap/create
                   (fn [cfg file & params]
                     (db/exec! cfg ["SET LOCAL lock_timeout TO '15s'"])
                     (deliver save-pid (get-pid cfg))
@@ -557,7 +556,7 @@
                  :label "Original"}
         saved   (:result (th/command! request))]
     (t/is (uuid? (:id saved)))
-    (th/db-update! :file-data {:type "legacy-revision"} {:file-id file-id :id (:id saved)})
+    (th/db-update! :file-data {:type "revision"} {:file-id file-id :id (:id saved)})
     (t/is (= :snapshot-version-conflict (th/ex-code (:error (th/command! request)))))
     (t/is (= [(:id saved)] (mapv :id (th/db-query :file-change {:file-id file-id}))))))
 
@@ -647,7 +646,7 @@
       (let [automatic (db/tx-run! th/*system*
                                   (fn [cfg]
                                     (let [file (bfc/get-file cfg (:id file) :lock-for-update? true)]
-                                      (fsnap/create! cfg file {:profile-id (:id profile)}))))]
+                                      (fsnap/create cfg file {:profile-id (:id profile)}))))]
 
         (t/testing "delete user created snapshot"
           (let [params {::th/type :delete-file-snapshot
@@ -703,7 +702,7 @@
           out      (th/command! (assoc params ::th/type :restore-file-snapshot :id snapshot-id))
           after    (:ts (th/db-exec-one! ["SELECT clock_timestamp() AS ts"]))
           restored (th/db-get :file {:id file-id})
-          main     (th/db-get :file-branch {:file-id file-id :id fbranches/default-branch-id})]
+          main     (th/db-get :file-branch {:file-id file-id :id uuid/zero})]
       (t/is (th/success? out))
       (t/is (= 2 (:revn restored)))
       (t/is (= (select-keys restored [:revn :vern])
@@ -997,7 +996,7 @@
       ;; without it, it reads pre-GC ids and pins a fragment the pass
       ;; is about to mark.
       (let [orig-reduce      @#'fsnap/reduce-snapshots
-            orig-create      @#'fsnap/create!
+            orig-create      @#'fsnap/create
             scan-started     (promise)
             release-scan     (promise)
             reached-insert   (promise)
@@ -1011,7 +1010,7 @@
                         (deliver scan-started true)
                         @release-scan
                         (orig-reduce cfg file-id xform f init))
-                      fsnap/create!
+                      fsnap/create
                       (fn [& args]
                         (deliver reached-insert true)
                         (apply orig-create args))]
@@ -1447,8 +1446,8 @@
     (let [snapshot (db/tx-run! th/*system*
                                (fn [cfg]
                                  (let [old (bfc/get-file cfg file-id :migrate? false :lock-for-update? true)]
-                                   (fsnap/create! cfg old {:created-by "system"
-                                                           :label "internal/snapshot/1"}))))
+                                   (fsnap/create cfg old {:created-by "system"
+                                                          :label "internal/snapshot/1"}))))
           _        (bfc/get-file th/*system* file-id)
           result   (th/command! {::th/type :create-file-snapshot
                                  ::rpc/profile-id (:id profile)

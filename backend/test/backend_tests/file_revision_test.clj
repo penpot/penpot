@@ -17,7 +17,6 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
-   [app.features.file-branches :as fbranches]
    [app.features.file-changes :as fchanges]
    [app.http.errors :as errors]
    [app.msgbus :as mbus]
@@ -151,7 +150,7 @@
         redo           (into (:changes commit-1) (:changes commit-2))]
 
     (t/is (nil? (:error out)))
-    (t/is (= fbranches/default-branch-id (:branch-id revision)))
+    (t/is (= uuid/zero (:branch-id revision)))
     (t/is (some? payload))
 
     (t/testing "the payload shares the id of the revision and carries no date"

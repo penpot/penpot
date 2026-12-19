@@ -1501,8 +1501,7 @@
     WHERE f.id = ANY(?::uuid[])
       AND fd.file_id = f.id
       AND fd.deleted_at IS NOT NULL
-      AND (fd.type NOT IN ('revision', 'legacy-revision')
-           OR (fd.type = 'revision' AND fd.deleted_at = f.deleted_at))")
+      AND (fd.type <> 'revision' OR fd.deleted_at = f.deleted_at)")
 
 (def ^:private sql:restore-file-media-objects
   "UPDATE file_media_object SET deleted_at = null

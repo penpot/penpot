@@ -107,7 +107,7 @@
         pointer-ids (fdata/get-used-pointer-ids (:data current))
         legacy (fdata/process-pointers (:data current)
                                        #(pmap/create (pmap/get-id %) {}))
-        snapshot (fsnap/create! th/*system* current {:profile-id (:id profile)})]
+        snapshot (fsnap/create th/*system* current {:profile-id (:id profile)})]
     ;; Store the old representation without changing its fragment rows.
     (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'main'"
                   (blob/encode legacy) file-id file-id])
@@ -137,7 +137,7 @@
     (t/is (pos? (count before)))
 
     (let [f0       (bfc/get-file th/*system* file-id)
-          snapshot (fsnap/create! th/*system* f0 {:profile-id (:id profile)})
+          snapshot (fsnap/create th/*system* f0 {:profile-id (:id profile)})
           after    (live-fragment-ids file-id)]
       ;; No new fragment rows: the snapshot reuses the live ones.
       (t/is (= before after))
@@ -158,7 +158,7 @@
         file-id (:id file)
         f0      (bfc/get-file th/*system* file-id)
         page-id (first (:pages (:data f0)))
-        snap    (fsnap/create! th/*system* f0 {:profile-id (:id profile)})
+        snap    (fsnap/create th/*system* f0 {:profile-id (:id profile)})
         old-ids (fdata/get-used-pointer-ids (:data f0))]
 
     ;; Modify the page: its fragment id changes, the old row is now only
@@ -207,7 +207,7 @@
                   :changes (add-rect-change page-id (uuid/random)))
 
     (let [f1   (bfc/get-file th/*system* file-id)
-          snap (fsnap/create! th/*system* f1 {:profile-id (:id profile)})]
+          snap (fsnap/create th/*system* f1 {:profile-id (:id profile)})]
       (t/is (uuid? (:id snap)))
 
       (update-file! :profile-id (:id profile)
@@ -323,7 +323,7 @@
                                     :is-shared false})
         file-id (:id file)
         f0      (bfc/get-file th/*system* file-id)
-        snap    (fsnap/create! th/*system* f0 {:profile-id (:id profile)})]
+        snap    (fsnap/create th/*system* f0 {:profile-id (:id profile)})]
 
     (update-file! :profile-id (:id profile)
                   :file-id file-id
@@ -348,7 +348,7 @@
                                  :project-id (:default-project-id profile)})
         file-id (:id file)
         original (bfc/get-file th/*system* file-id)
-        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        snapshot (fsnap/create th/*system* original {:profile-id (:id profile)})
         expected (:data (fdata/realize-pointers th/*system* original))]
     (t/is (seq (fdata/get-used-pointer-ids (:data original))))
     (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
@@ -368,7 +368,7 @@
                                  :project-id (:default-project-id profile)})
         file-id (:id file)
         original (bfc/get-file th/*system* file-id)
-        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        snapshot (fsnap/create th/*system* original {:profile-id (:id profile)})
         pointer-ids (fdata/get-used-pointer-ids (:data original))]
     (t/is (seq pointer-ids))
     (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
@@ -384,7 +384,7 @@
                                  :project-id (:default-project-id profile)})
         file-id (:id file)
         original (bfc/get-file th/*system* file-id)
-        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        snapshot (fsnap/create th/*system* original {:profile-id (:id profile)})
         pointer-ids (fdata/get-used-pointer-ids (:data original))]
     (t/is (seq pointer-ids))
     (th/db-exec! ["UPDATE team SET features = array_append(array_remove(features, 'fdata/pointer-map'), 'fdata/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
@@ -400,7 +400,7 @@
                                  :project-id (:default-project-id profile)})
         file-id (:id file)
         original (bfc/get-file th/*system* file-id)
-        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        snapshot (fsnap/create th/*system* original {:profile-id (:id profile)})
         fragment-id (first (fdata/get-used-pointer-ids (:data original)))]
     (t/is (some? fragment-id))
     (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
@@ -488,7 +488,7 @@
                                     :is-shared false})
         file-id (:id file)
         f0      (bfc/get-file th/*system* file-id)
-        snap    (fsnap/create! th/*system* f0 {:profile-id (:id profile)})
+        snap    (fsnap/create th/*system* f0 {:profile-id (:id profile)})
         _       (update-file! :profile-id (:id profile)
                               :file-id file-id
                               :revn 0
@@ -605,7 +605,7 @@
                                     :is-shared false})
         file-id (:id file)
         f0      (bfc/get-file th/*system* file-id)
-        snap    (fsnap/create! th/*system* f0 {:profile-id (:id profile)})]
+        snap    (fsnap/create th/*system* f0 {:profile-id (:id profile)})]
     (t/is (uuid? (:id snap)))
     (update-file! :profile-id (:id profile)
                   :file-id file-id
@@ -661,7 +661,7 @@
     ;; Drop every snapshot row so only the manual one below exists.
     (delete-snapshot-rows file-id)
     (let [f1       (bfc/get-file th/*system* file-id)
-          snap     (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
+          snap     (fsnap/create th/*system* f1 {:profile-id (:id profile)})
           snap-id  (:id snap)
           realized (:data (fdata/realize th/*system* {:id file-id :data (:data (fsnap/get-snapshot th/*system* file-id snap-id))}))]
       ;; Convert to the legacy shape: materialize into file_change.data,
@@ -933,7 +933,7 @@
                             (first (add-rect-change page-2 (uuid/random)))])
 
     (let [f1        (bfc/get-file th/*system* file-id)
-          snap      (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
+          snap      (fsnap/create th/*system* f1 {:profile-id (:id profile)})
           page-2-id (get (page-pointer-ids file-id) page-2)]
 
       (update-file! :profile-id (:id profile)

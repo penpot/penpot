@@ -105,7 +105,7 @@ BEGIN
   FROM file_change AS fc
   JOIN file_data AS fd USING (file_id, id)
   WHERE (fc.kind = 1 AND fd.type <> 'snapshot')
-     OR (fc.kind = 2 AND fd.type NOT IN ('revision', 'legacy-revision'))
+     OR (fc.kind = 2 AND fd.type <> 'revision')
   LIMIT 1;
 
   IF FOUND THEN
@@ -116,15 +116,20 @@ BEGIN
 END;
 $$;
 
+-- BEGIN LEGACY REVISION RETIREMENT
+-- Unpaired revisions belong to the old save history. Do not migrate their
+-- inline redo into the new model. A paired row was checked above.
+DELETE FROM file_change AS fc
+WHERE fc.kind = 2
+  AND NOT EXISTS (SELECT 1 FROM file_data AS fd WHERE (fd.file_id, fd.id) = (fc.file_id, fc.id));
+-- END LEGACY REVISION RETIREMENT
+
 -- BEGIN HISTORY PAYLOAD BACKFILL
--- Keep the original bytes for older readers. A flat redo is not an
--- ordered commit payload, and cannot prove eligibility for catch-up.
 INSERT INTO file_data (file_id, id, created_at, modified_at, deleted_at, type, backend, data)
 SELECT fc.file_id, fc.id, fc.created_at, COALESCE(fc.updated_at, fc.created_at), fc.deleted_at,
-       CASE fc.kind WHEN 1 THEN 'snapshot' ELSE 'legacy-revision' END, 'db',
-       CASE fc.kind WHEN 1 THEN fc.data ELSE fc.changes END
+       'snapshot', 'db', fc.data
 FROM file_change AS fc
-WHERE ((fc.kind = 1 AND fc.data IS NOT NULL) OR (fc.kind = 2 AND fc.changes IS NOT NULL))
+WHERE fc.kind = 1 AND fc.data IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM file_data AS fd WHERE (fd.file_id, fd.id) = (fc.file_id, fc.id))
 ON CONFLICT (file_id, id) DO NOTHING;
 -- END HISTORY PAYLOAD BACKFILL
@@ -135,8 +140,7 @@ ALTER TABLE file_change ADD CONSTRAINT file_change_branch_fkey
 -- END BRANCH CONSTRAINT
 
 -- BEGIN HISTORY PAYLOAD CONSTRAINT
--- A row whose original payload is missing and cannot be copied above
--- fails validation. Do not invent a payload or delete history here.
+-- A snapshot with neither a payload nor inline bytes fails validation.
 ALTER TABLE file_change ADD CONSTRAINT file_change_payload_fkey
   FOREIGN KEY (file_id, id) REFERENCES file_data (file_id, id)
   ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED;

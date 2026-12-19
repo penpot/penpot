@@ -500,9 +500,8 @@
 
     (th/db-update! :file-data {:deleted-at (ct/minus (ct/now) (ct/duration "1h"))} where)
     (t/is (= reload (:result (catch-up ctx 1))))
-    ;; Migrated redo bytes do not count as a canonical payload, even if a
-    ;; marker is present.
-    (th/db-update! :file-data {:deleted-at nil :type "legacy-revision"} where)
+    ;; A marker cannot make a payload of the wrong type eligible.
+    (th/db-update! :file-data {:deleted-at nil :type "snapshot"} where)
     (t/is (= reload (:result (catch-up ctx 1))))
     (th/db-update! :file-data {:type "revision" :data nil} where)
     (t/is (= reload (:result (catch-up ctx 1))))))

@@ -530,10 +530,10 @@
   (let [file-id   (:id file)
         automatic (db/tx-run! th/*system*
                               (fn [cfg]
-                                (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
-                                               {:label "internal/snapshot/quota"
-                                                :profile-id (:id profile)
-                                                :deleted-at (ct/in-future "1h")})))
+                                (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                              {:label "internal/snapshot/quota"
+                                               :profile-id (:id profile)
+                                               :deleted-at (ct/in-future "1h")})))
         get-rows  (fn []
                     (th/db-exec-one! ["SELECT to_jsonb(c)::text AS snapshot, to_jsonb(d)::text AS payload,
                                               octet_length(d.data) AS bytes

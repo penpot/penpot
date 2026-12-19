@@ -493,9 +493,9 @@
     (db/tx-run! sys/system
                 (fn [cfg]
                   (let [file (bfc/get-file cfg file-id :realize? true :lock-for-update? true)]
-                    (fsnap/create! cfg file {:label label
-                                             :created-by "system"
-                                             :keep? true}))))))
+                    (fsnap/create cfg file {:label label
+                                            :created-by "system"
+                                            :keep? true}))))))
 
 (defn restore-file-snapshot!
   "Restore an available snapshot by its UUID (`:id`). Find the ID with

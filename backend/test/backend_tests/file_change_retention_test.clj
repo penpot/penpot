@@ -11,7 +11,7 @@
   snapshots and rows deleted on purpose. A revision or a manual version
   without a date follows the file: the trash does not date it, and the
   collector removes it with the expired file.
-  Legacy revisions keep the one-hour schedule they were born with."
+  Revisions with a preexisting expiry keep their own schedule."
   (:require
    [app.binfile.common :as bfc]
    [app.common.time :as ct]
@@ -48,7 +48,7 @@
 
 (defn- insert-change
   "Return the ID of a history fixture with its payload and retention date."
-  [file-id {:keys [label data changes created-at deleted-at created-by revn payload-type]
+  [file-id {:keys [label created-at deleted-at created-by revn]
             :or {revn 1}}]
   (let [created-at (or created-at (ct/now))
         id         (uuid/next)]
@@ -62,19 +62,17 @@
                         :created-by (or created-by "system")
                         :label      label
                         :kind       (if label fchanges/snapshot-kind fchanges/revision-kind)
-                        :data       data
-                        :changes    changes}
-                       {:type        (or payload-type (if label "snapshot" "legacy-revision"))
+                        :changes    (when-not label (blob/encode []))}
+                       {:type        (if label "snapshot" "revision")
                         :created-at  created-at
                         :modified-at created-at
-                        :data        (or data changes (blob/encode {:fixture true}))})
+                        :data        (blob/encode (if label {:fixture true} (th/revision-payload [])))})
     id))
 
 (defn- insert-revision
-  "A migrated revision written under the old one-hour expiry policy."
+  "A revision with a canonical payload and a preexisting one-hour expiry."
   [file-id created-at]
   (insert-change file-id {:created-at created-at
-                          :changes    (blob/encode [])
                           :deleted-at (ct/plus created-at revision-lifetime)}))
 
 (defn- insert-file-data
@@ -188,25 +186,22 @@
       (t/is (nil? (:deleted-at (find-change snapshot-id))))
       (t/is (nil? (:deleted-at (find-file-data file-id snapshot-id)))))))
 
-(t/deftest restore-clears-inherited-dates-only-for-retained-revisions
+(t/deftest restore-clears-only-inherited-revision-dates
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ file]    (create-file 1)
           file-id     (:id file)
           trash-at    (ct/in-future {:days 30})
           other-at    (ct/in-future {:days 7})
-          retained-id (insert-change file-id {:deleted-at trash-at :payload-type "revision"})
-          legacy-id   (insert-change file-id {:deleted-at trash-at :revn 2})
-          distinct-id (insert-change file-id {:deleted-at other-at :revn 3 :payload-type "revision"})]
+          retained-id (insert-change file-id {:deleted-at trash-at})
+          distinct-id (insert-change file-id {:deleted-at other-at :revn 2})]
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
       (restore-file file-id)
       (t/is (nil? (:deleted-at (find-change retained-id))))
       (t/is (nil? (:deleted-at (find-file-data file-id retained-id))))
-      (t/is (= trash-at (:deleted-at (find-change legacy-id))))
-      (t/is (= trash-at (:deleted-at (find-file-data file-id legacy-id))))
       (t/is (= other-at (:deleted-at (find-change distinct-id))))
       (t/is (= other-at (:deleted-at (find-file-data file-id distinct-id)))))))
 
-(th/deftest-before-payload-fk new-revisions-are-not-dated-and-legacy-ones-expire
+(th/deftest-before-payload-fk new-revisions-are-not-dated-and-existing-expiry-still-applies
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ old-file]       (create-file 1)
           [v1-owner v1-file] (create-file 2)
@@ -263,18 +258,19 @@
         (t/is (nil? (:deleted-at restored)))
         (t/is (= payload (get-revision-data restored)))))))
 
-(t/deftest offload-preserves-the-format-of-an-undated-legacy-revision
+(t/deftest offload-preserves-a-revision-with-empty-redo
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ file]    (create-file 1)
           file-id     (:id file)
-          revision-id (insert-change file-id {:changes (blob/encode [])})
-          before      (find-file-data file-id revision-id)]
+          revision-id (insert-change file-id {})
+          before      (blob/decode (:data (find-file-data file-id revision-id)))]
       (t/is (pos? (:offloaded (th/run-task! :offload-file-data {:file-id file-id}))))
       (let [after (find-file-data file-id revision-id)]
         (t/is (= "storage" (:backend after)))
-        (t/is (= "legacy-revision" (:type after)))
-        (t/is (= (:deleted-at before) (:deleted-at after)))
-        (t/is (= (blob/decode (:data before)) (get-revision-data after)))))))
+        (t/is (= "revision" (:type after)))
+        (t/is (nil? (:deleted-at after)))
+        (t/is (= [[]] (mapv :redo-changes (:commits before))))
+        (t/is (= before (get-revision-data after)))))))
 
 (t/deftest a-restore-admitted-before-expiry-keeps-both-rows-during-gc
   (binding [ct/*clock* (ct/fixed-clock test-now)]
@@ -315,9 +311,9 @@
           document       (:data (bfc/get-file th/*system* file-id :realize? true))
           fragments      (fdata/get-used-pointer-ids (:data current))
           trash-at       (ct/in-future {:days 7})
-          snapshot       (fsnap/create! th/*system* current {:label "Manual"
-                                                             :created-by "user"
-                                                             :profile-id (:id profile)})]
+          snapshot       (fsnap/create th/*system* current {:label "Manual"
+                                                            :created-by "user"
+                                                            :profile-id (:id profile)})]
       (t/is (seq fragments))
       ;; Reproduce the old writer's dates without running a data migration.
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
@@ -419,8 +415,8 @@
           old-at    (ct/in-past {:hours 2})
           auto-at   (ct/in-future {:days 2})
 
-          legacy-id (insert-revision file-id old-at)
-          legacy-at (:deleted-at (find-change legacy-id))
+          dated-id  (insert-revision file-id old-at)
+          dated-at  (:deleted-at (find-change dated-id))
 
           auto-id   (insert-change file-id {:created-at old-at
                                             :created-by "system"
@@ -443,7 +439,7 @@
         (t/is (= trash-at (:deleted-at (find-file file-id)))))
 
       (t/testing "no child takes the file's date"
-        (t/is (= legacy-at (:deleted-at (find-change legacy-id))))
+        (t/is (= dated-at (:deleted-at (find-change dated-id))))
         (t/is (= auto-at (:deleted-at (find-change auto-id))))
         (t/is (nil? (:deleted-at (find-change manual-id))))
         (t/is (= auto-at (:deleted-at (find-file-data file-id auto-id))))

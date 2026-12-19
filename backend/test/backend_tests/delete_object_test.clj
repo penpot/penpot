@@ -123,15 +123,15 @@
         file-id  (:id (th/create-file* 1 {:profile-id (:id profile)
                                           :project-id (:id project)}))
         revision {:file-id file-id :id (uuid/next)}
-        legacy   {:file-id file-id :id (uuid/next)}
+        dated    {:file-id file-id :id (uuid/next)}
         snapshot {:file-id file-id :id (uuid/next)}
         manual   {:file-id file-id :id (uuid/next)}
         now      (ct/inst "2025-10-31T00:00:00Z")
         earlier  (ct/plus now (ct/duration {:days 1}))
         old-date (ct/plus now (ct/duration {:hours 1}))
         snap-date (ct/plus now (ct/duration {:days 2}))]
-    (th/insert-history (assoc revision :revn 1 :kind 2 :updated-at now) {:type "revision"})
-    (th/insert-history (assoc legacy :revn 2 :kind 2 :deleted-at old-date))
+    (th/insert-history (assoc revision :revn 1 :kind 2 :updated-at now))
+    (th/insert-history (assoc dated :revn 2 :kind 2 :deleted-at old-date))
     (th/insert-history (assoc snapshot :kind 1 :label "System" :deleted-at snap-date))
     (th/insert-history (assoc manual :kind 1 :label "Manual" :revn 2))
     (th/db-update! :file {:deleted-at earlier} {:id file-id})
@@ -150,8 +150,8 @@
         (t/is (nil? (get-deadline :file-change revision)))
         (t/is (nil? (get-deadline :file-data revision)))
         (t/is (= now (:updated-at (th/db-get :file-change revision {::db/remove-deleted false}))))
-        (t/is (= old-date (get-deadline :file-change legacy)))
-        (t/is (= old-date (get-deadline :file-data legacy)))
+        (t/is (= old-date (get-deadline :file-change dated)))
+        (t/is (= old-date (get-deadline :file-data dated)))
         (t/is (= snap-date (get-deadline :file-change snapshot)))
         (t/is (= snap-date (get-deadline :file-data snapshot)))
         (t/is (nil? (get-deadline :file-change manual)))
