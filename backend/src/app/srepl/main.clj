@@ -497,19 +497,19 @@
                                             :created-by "system"
                                             :keep true}))))))
 
-(defn restore-file-snapshot!
+(defn restore-file-snapshot
   "Restore an available snapshot by its UUID (`:id`). Find the ID with
-  `list-file-snapshots!`; labels and revision IDs are not selectors."
+  `list-file-snapshots`; labels and revision IDs are not selectors."
   [file-id & {:keys [id]}]
   (let [file-id     (h/parse-uuid file-id)
         snapshot-id (h/parse-uuid id)]
     (when-not (uuid? snapshot-id)
       (ex/raise :type :validation
                 :code :invalid-snapshot-id
-                :hint "provide a snapshot UUID as :id; use list-file-snapshots! to find it"))
-    (db/tx-run! sys/system fsnap/restore! file-id snapshot-id :operator true)))
+                :hint "provide a snapshot UUID as :id; use list-file-snapshots to find it"))
+    (db/tx-run! sys/system fsnap/restore file-id snapshot-id :operator true)))
 
-(defn list-file-snapshots!
+(defn list-file-snapshots
   "Print available administrative backups alongside the versions visible
   in the public API. Use the snapshot ID for a single-file restore."
   [file-id & {:as _}]

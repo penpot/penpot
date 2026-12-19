@@ -5,6 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.features.file-snapshots
+  (:refer-clojure :exclude [update])
   (:require
    [app.binfile.common :as bfc]
    [app.common.data :as d]
@@ -78,7 +79,7 @@
               (d/update-when :features db/decode-pgarray #{}))))
 
 (def ^:private sql:get-minimal-file
-  ;; `fd.storage_object_id` is load-bearing: `restore!` hands this map to
+  ;; `fd.storage_object_id` is load-bearing: `restore` hands this map to
   ;; `update-file!` so the previous main object is touched before the row is
   ;; replaced. Removing it would leave the old blob unreclaimed with no error.
   "SELECT f.id,
@@ -287,8 +288,8 @@
 
     (db/insert! cfg :file-change
                 (-> snapshot
-                    (update :features into-array)
-                    (update :migrations into-array)
+                    (clojure.core/update :features into-array)
+                    (clojure.core/update :migrations into-array)
                     (assoc :branch-id uuid/zero)
                     (assoc :kind fchanges/snapshot-kind)
                     (assoc :updated-at created-at)
@@ -464,7 +465,7 @@
 (def ^:private check-update-params
   (sm/check-fn schema:update-params))
 
-(defn update!
+(defn update
   [cfg params]
 
   (let [{:keys [id file-id label modified-at]}
@@ -493,7 +494,7 @@
                   {::db/return-keys false})
       true)))
 
-(defn restore!
+(defn restore
   "Restore a default-branch snapshot in the caller's transaction and return the new vern.
   Register the team invalidation of a live shared library on that commit."
   [{:keys [::db/conn ::mbus/msgbus] :as cfg} file-id snapshot-id & {:keys [operator expected-revn] :or {operator false}}]
@@ -565,8 +566,8 @@
 
             team
             (-> (db/get-with-sql cfg [team-sql file-id])
-                (update :features db/decode-pgarray #{})
-                (update :features cfeat/migrate-legacy-features))
+                (clojure.core/update :features db/decode-pgarray #{})
+                (clojure.core/update :features cfeat/migrate-legacy-features))
 
             ;; 2.20 only: old snapshots can contain pointers even after
             ;; the team has stopped using the feature.
@@ -576,7 +577,7 @@
 
             file
             (-> file
-                (update :revn inc)
+                (clojure.core/update :revn inc)
                 (assoc :migrations migrations)
                 (assoc :data (:data snapshot))
                 (assoc :vern vern)
@@ -589,7 +590,7 @@
             (if pointer-enabled?
               file
               (-> (fdata/realize-pointers cfg file)
-                  (update :features disj "fdata/pointer-map" "storage/pointer-map")))
+                  (clojure.core/update :features disj "fdata/pointer-map" "storage/pointer-map")))
 
             file
             (bfc/with-catch-up-boundary file {:kind "restore"
@@ -641,7 +642,7 @@
 
         vern))))
 
-(defn delete!
+(defn delete
   [cfg & {:keys [id file-id deleted-at]}]
   (assert (uuid? id) "missing id")
   (assert (uuid? file-id) "missing file-id")
@@ -663,7 +664,7 @@
                                  :id id}})
     true))
 
-(defn lock-by!
+(defn lock-by
   [conn file-id id profile-id]
   (assert (uuid? file-id) "missing file-id")
   (assert (uuid? id) "missing id")
@@ -675,7 +676,7 @@
       (db/get-update-count)
       (pos?)))
 
-(defn unlock!
+(defn unlock
   [conn file-id id]
   (assert (uuid? file-id) "missing file-id")
   (assert (uuid? id) "missing id")

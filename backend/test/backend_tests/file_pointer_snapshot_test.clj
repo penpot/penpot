@@ -234,7 +234,7 @@
               opts      {::db/remove-deleted false}]
           (t/is (some #(= (:id snap) (:id %)) snapshots))
           (doseq [key snapshots]
-            (fsnap/delete! th/*system* (assoc key :deleted-at (ct/minus (ct/now) {:hours 1}))))
+            (fsnap/delete th/*system* (assoc key :deleted-at (ct/minus (ct/now) {:hours 1}))))
           (th/run-pending-jobs)
           (th/run-legacy-objects-gc {})
           (doseq [key snapshots]
@@ -333,7 +333,7 @@
                             (uuid/random)))
 
     (db/tx-run! th/*system*
-                (fn [cfg] (fsnap/restore! cfg file-id (:id snap))))
+                (fn [cfg] (fsnap/restore cfg file-id (:id snap))))
 
     (let [snap-data (:data (fsnap/get-snapshot th/*system* file-id (:id snap)))
           snap-content (:data (fdata/realize th/*system*
@@ -354,7 +354,7 @@
     (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
     (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
       (with-redefs [cfeat/get-enabled-features (constantly #{})]
-        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+        (db/tx-run! th/*system* #(fsnap/restore % file-id (:id snapshot)))))
     (let [restored (bfc/get-file th/*system* file-id :migrate? false)]
       (t/is (empty? (fdata/get-used-pointer-ids (:data restored))))
       (t/is (not (contains? (:features restored) "fdata/pointer-map")))
@@ -373,7 +373,7 @@
     (t/is (seq pointer-ids))
     (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
       (with-redefs [cfeat/get-enabled-features (constantly #{"fdata/pointer-map"})]
-        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+        (db/tx-run! th/*system* #(fsnap/restore % file-id (:id snapshot)))))
     (let [restored (bfc/get-file th/*system* file-id :migrate? false)]
       (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data restored))))
       (t/is (contains? (:features restored) "fdata/pointer-map")))))
@@ -390,7 +390,7 @@
     (th/db-exec! ["UPDATE team SET features = array_append(array_remove(features, 'fdata/pointer-map'), 'fdata/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
     (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
       (with-redefs [cfeat/get-enabled-features (constantly #{})]
-        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+        (db/tx-run! th/*system* #(fsnap/restore % file-id (:id snapshot)))))
     (t/is (= pointer-ids
              (fdata/get-used-pointer-ids (:data (bfc/get-file th/*system* file-id :migrate? false)))))))
 
@@ -408,7 +408,7 @@
     (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
       (with-redefs [cfeat/get-enabled-features (constantly #{})]
         (t/is (thrown? clojure.lang.ExceptionInfo
-                       (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))))
+                       (db/tx-run! th/*system* #(fsnap/restore % file-id (:id snapshot)))))))
     (let [current (bfc/get-file th/*system* file-id :migrate? false)]
       (t/is (= (:revn original) (:revn current)))
       (t/is (= (fdata/get-used-pointer-ids (:data original))
@@ -948,7 +948,7 @@
                         (swap! loads inc)
                         (load cfg file-id id))]
           (db/tx-run! th/*system*
-                      (fn [cfg] (fsnap/restore! cfg file-id (:id snap)))))
+                      (fn [cfg] (fsnap/restore cfg file-id (:id snap)))))
 
         (t/is (zero? @loads))
         (t/is (= page-2-id (get (page-pointer-ids file-id) page-2)))))))

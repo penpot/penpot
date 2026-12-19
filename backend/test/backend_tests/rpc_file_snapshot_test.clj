@@ -1075,8 +1075,8 @@
   [restore between-read-and-lock]
   (let [entered (promise)
         release (promise)
-        restore-original fsnap/restore!]
-    (with-redefs [fsnap/restore!
+        restore-original fsnap/restore]
+    (with-redefs [fsnap/restore
                   (fn [& args]
                     (deliver entered true)
                     (when-not (deref release 10000 false)
@@ -1176,14 +1176,14 @@
         snapshot  (th/command! (assoc params ::th/type :create-file-snapshot :label "Shared version"))
         published (atom [])
         pending   (atom nil)
-        restore   fsnap/restore!
+        restore   fsnap/restore
         fault     (ex-info "Roll back the restoration" {})
         out       (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
                                             (swap! published conj message))
-                                fsnap/restore! (fn [cfg & args]
-                                                 (apply restore cfg args)
-                                                 (reset! pending (:revn (db/get cfg :file {:id file-id})))
-                                                 (throw fault))]
+                                fsnap/restore (fn [cfg & args]
+                                                (apply restore cfg args)
+                                                (reset! pending (:revn (db/get cfg :file {:id file-id})))
+                                                (throw fault))]
                     (th/command! (assoc params ::th/type :restore-file-snapshot
                                         :id (get-in snapshot [:result :id]))))]
     (t/is (identical? fault (:error out)))

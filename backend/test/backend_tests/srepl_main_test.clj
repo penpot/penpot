@@ -128,7 +128,7 @@
                               [:invalid-snapshot-id {:label label :id "not-a-uuid"}]
                               [:snapshot-not-found {:label label :id (uuid/next)}]
                               [:snapshot-not-found {:label label :id (:id change)}]]]
-          (t/is (= error (:code (get-restore-error #(srepl/restore-file-snapshot! file-id opts)))))
+          (t/is (= error (:code (get-restore-error #(srepl/restore-file-snapshot file-id opts)))))
           (t/is (= before (get-file-head th/*system* file-id)))))
 
       (t/testing "the exact ID selects any available snapshot even if several share the label"
@@ -136,7 +136,7 @@
                                 [(get-in manual [:result :id]) "Manual version"]
                                 [(:id auto) "Automatic version"]]]
           (let [previous-revn (:revn (get-file-head th/*system* file-id))]
-            (srepl/restore-file-snapshot! (str file-id) :id (str id))
+            (srepl/restore-file-snapshot (str file-id) :id (str id))
             (let [head (get-file-head th/*system* file-id)]
               (t/is (= page-name (:page-name head)))
               (t/is (= (inc previous-revn) (:revn head))))))))))
@@ -152,7 +152,7 @@
     (with-redefs [sys/system th/*system*
                   mbus/pub! (fn [_ & {:keys [topic message]}]
                               (swap! published conj [topic message (get-file-head th/*system* file-id)]))]
-      (let [vern (srepl/restore-file-snapshot! file-id :id (:id snapshot))
+      (let [vern (srepl/restore-file-snapshot file-id :id (:id snapshot))
             head (get-file-head th/*system* file-id)]
         (t/is (= 2 (:revn head)))
         (t/is (= vern (:vern head)))
@@ -167,7 +167,7 @@
     (with-redefs [sys/system th/*system*
                   mbus/pub! (fn [_ & {:keys [message]}]
                               (swap! published conj message))]
-      (let [vern (srepl/restore-file-snapshot! file-id :id (:id snapshot))]
+      (let [vern (srepl/restore-file-snapshot file-id :id (:id snapshot))]
         (t/is (= {:revn 1 :vern vern} (select-keys (get-file-head th/*system* file-id) [:revn :vern])))
         (t/is (empty? @published))))))
 
@@ -180,7 +180,7 @@
     (with-redefs [sys/system th/*system*
                   mbus/pub! (fn [_ & {:keys [message]}]
                               (swap! published conj message))]
-      (let [vern (srepl/restore-file-snapshot! file-id :id (:id snapshot))
+      (let [vern (srepl/restore-file-snapshot file-id :id (:id snapshot))
             row  (th/db-get :file {:id file-id} {::db/remove-deleted false})]
         (t/is (= {:revn 1 :vern vern} (select-keys row [:revn :vern])))
         (t/is (some? (:deleted-at row)))
@@ -199,7 +199,7 @@
       (db/tx-run! cfg
                   (fn [tx]
                     (with-redefs [sys/system tx]
-                      (let [vern (srepl/restore-file-snapshot! file-id :id (:id snapshot))]
+                      (let [vern (srepl/restore-file-snapshot file-id :id (:id snapshot))]
                         (t/is (= {:revn 1 :vern vern} (select-keys (get-file-head tx file-id) [:revn :vern])))
                         (t/is (empty? @published)))))))
     (t/is (= before (get-file-head th/*system* file-id)))
@@ -220,7 +220,7 @@
           _        (save-page-name profile file-id "Current version")
           expired  (create-snapshot file-id {:label "Expired backup" :created-by "admin"
                                              :deleted-at (ct/in-past {:hours 1})})
-          output   (with-out-str (srepl/list-file-snapshots! file-id))
+          output   (with-out-str (srepl/list-file-snapshots file-id))
           listed   (snapshot-rpc :get-file-snapshots profile file-id)
           before   (get-file-head th/*system* file-id)]
       (t/is (th/success? manual))
@@ -237,7 +237,7 @@
         (let [out (snapshot-rpc method profile file-id :id (:id legacy))]
           (t/is (= :snapshot-not-found (th/ex-code (:error out))))))
       (t/is (= :snapshot-not-found
-               (:code (get-restore-error #(srepl/restore-file-snapshot! file-id :id (:id expired))))))
+               (:code (get-restore-error #(srepl/restore-file-snapshot file-id :id (:id expired))))))
       (t/is (= before (get-file-head th/*system* file-id))))))
 
 (t/deftest a-single-file-operator-backup-is-idempotent
@@ -262,13 +262,13 @@
                                                  :revn 0 :vern 0 :created-at (ct/now)})
           _         (th/db-update! :file-change {:branch-id branch-id} row-key)
           backup    (srepl/take-file-snapshot :file-id file-id :label "Main backup")
-          output    (with-out-str (srepl/list-file-snapshots! file-id))
+          output    (with-out-str (srepl/list-file-snapshots file-id))
           before    (get-file-head th/*system* file-id)]
       (t/is (= :created (:snapshot-result backup)))
       (t/is (str/includes? output (str (:id backup))))
       (t/is (not (str/includes? output (str (:id other)))))
       (t/is (= :snapshot-not-found
-               (:code (get-restore-error #(srepl/restore-file-snapshot! file-id :id (:id other))))))
+               (:code (get-restore-error #(srepl/restore-file-snapshot file-id :id (:id other))))))
       (t/is (= before (get-file-head th/*system* file-id))))))
 
 (t/deftest parse-emails

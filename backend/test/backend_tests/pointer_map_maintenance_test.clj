@@ -457,7 +457,7 @@
                         (bfc/update-file! cfg (assoc-in (bfc/get-file cfg id :migrate? false)
                                                         [:data :options :background] "changed"))))
           (t/is (not= expected (:data (get-file id))))
-          (db/tx-run! th/*system* #(fsnap/restore! % id snap-id))
+          (db/tx-run! th/*system* #(fsnap/restore % id snap-id))
           (let [restored (get-file id)]
             (t/is (= expected (:data restored)))
             (t/is (empty? (fdata/get-used-pointer-ids (:data restored))))
@@ -486,7 +486,7 @@
         (let [worker (future (maintenance/retire-pointer-maps th/*system*))]
           (t/is (= true (deref read 10000 nil)))
           (db/tx-run! th/*system*
-                      #(fsnap/update! % {:id snap-id :file-id id :label "Permanent"}))
+                      #(fsnap/update % {:id snap-id :file-id id :label "Permanent"}))
           (deliver release true)
           (t/is (map? (deref worker 10000 ::timeout)))))
       (let [row (db/get th/*pool* :file-data {:file-id id :id snap-id}
@@ -536,9 +536,9 @@
           (let [promotion (future
                             (deliver started true)
                             (db/tx-run! th/*system*
-                                        #(fsnap/update! % {:id snapshot-id
-                                                           :file-id file-id
-                                                           :label "Permanent"})))]
+                                        #(fsnap/update % {:id snapshot-id
+                                                          :file-id file-id
+                                                          :label "Permanent"})))]
             (t/is (= true (deref started 10000 nil)))
             (t/is (= ::waiting (deref promotion 200 ::waiting)))
             (deliver release true)

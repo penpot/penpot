@@ -168,7 +168,7 @@
     (db/tx-run! cfg
                 (fn [cfg]
                   (let [snapshot (fsnap/get-minimal-snapshot cfg file-id id)
-                        vern     (fsnap/restore! cfg file-id id :expected-revn expected-revn)]
+                        vern     (fsnap/restore cfg file-id id :expected-revn expected-revn)]
                     ;; Peers name the restored version by its label when a
                     ;; user named it, else by its date
                     (db/after-commit
@@ -198,7 +198,7 @@
   [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id id label]}]
   (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
     (files/check-edition-permissions! conn profile-id (:file-id snapshot))
-    (fsnap/update! conn (assoc snapshot :label label))))
+    (fsnap/update conn (assoc snapshot :label label))))
 
 (def ^:private schema:remove-file-snapshot
   [:map {:title "remove-file-snapshot"}
@@ -233,7 +233,7 @@
                                 :profile-id profile-id
                                 :file-id (:file-id snapshot))
           delay (ldel/get-deletion-delay team)]
-      (fsnap/delete! cfg (assoc snapshot :deleted-at (ct/in-future delay))))))
+      (fsnap/delete cfg (assoc snapshot :deleted-at (ct/in-future delay))))))
 
 ;;; Lock/unlock version endpoints
 
@@ -276,7 +276,7 @@
                 :profile-id profile-id
                 :locked-by (:locked-by snapshot)))
 
-    (fsnap/lock-by! conn (:file-id snapshot) id profile-id)))
+    (fsnap/lock-by conn (:file-id snapshot) id profile-id)))
 
 (def ^:private schema:unlock-file-snapshot
   [:map {:title "unlock-file-snapshot"}
@@ -316,4 +316,4 @@
                 :snapshot-id id
                 :profile-id profile-id))
 
-    (fsnap/unlock! conn (:file-id snapshot) id)))
+    (fsnap/unlock conn (:file-id snapshot) id)))
