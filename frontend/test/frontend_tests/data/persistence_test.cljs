@@ -2329,7 +2329,7 @@
               (rx/push! timer :tick)
               (await (async/wait-for #(= 2 (count @requests)) "the predecessor read starts" {:signal requests$}))
               (t/is (= [:get-file-changes {:file-id file-id :vern 0 :since sent :until until
-                                           :confirm-revn saved :confirm-id (:id own)}]
+                                           :confirm-id (:id own)}]
                        (second @requests)))
               (->> (ptk/input-stream store)
                    (rx/filter (ptk/type? ::dch/rebase-commits))
@@ -2405,7 +2405,7 @@
               (rx/push! timer :tick)
               (await (async/wait-for #(= 2 (count @requests)) "the bounded read starts" {:signal requests$}))
               (t/is (= [:get-file-changes {:file-id file-id :vern 0 :since 40 :until 43
-                                           :confirm-revn 44 :confirm-id (:id own)}]
+                                           :confirm-id (:id own)}]
                        (second @requests)))
               (when demand-after
                 (ptk/emit! store (dps/request-catch-up file-id load-id demand-after)))

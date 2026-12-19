@@ -271,7 +271,6 @@
                                               ::rpc/profile-id (:id profile)
                                               :file-id file-id :vern 0
                                               :since since :until since
-                                              :confirm-revn (-> saved :written peek :revn)
                                               :confirm-id (-> saved :written peek :id)})))]
           (t/is (= (inc n) (-> saved :written peek :revn)))
           (t/is (= {:head (+ n 2) :vern 0 :reload true} (check n saved)))

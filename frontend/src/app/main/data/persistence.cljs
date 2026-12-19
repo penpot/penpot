@@ -1833,7 +1833,7 @@
             request
             (let [params (cond-> {:file-id file-id :vern vern :since since}
                            until (assoc :until until)
-                           own (assoc :confirm-revn (:revn own) :confirm-id (:id own)))]
+                           own (assoc :confirm-id (:id own)))]
               (->> (rx/defer #(rp/cmd! :get-file-changes params))
                    (rx/timeout unseen-changes-timeout-ms (rx/of nil))
                    (rx/if-empty nil)

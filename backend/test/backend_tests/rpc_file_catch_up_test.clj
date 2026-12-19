@@ -128,14 +128,16 @@
         _       (save ctx 1 (rename-shape ctx "Remote"))
         saved   (save ctx 2 (rename-shape ctx "Own"))
         own-id  (-> saved :result :written first :id)
-        out     (:result (catch-up ctx "1" :until "2" :confirm-revn "3" :confirm-id (str own-id)))]
+        out     (:result (catch-up ctx "1" :until "2" :confirm-id (str own-id)))]
     (t/is (= [2] (mapv :revn (:rows out))))
     (t/is (= {:revn 3 :id own-id} (:confirmed-row out)))
     (t/is (= {:head 3 :vern 0 :reload true}
-             (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id (uuid/next)))))
+             (:result (catch-up ctx 1 :until 2 :confirm-id (uuid/next)))))
     (t/is (= {:head 3 :vern 0 :reload true}
-             (:result (catch-up ctx 1 :until 1 :confirm-revn 3 :confirm-id own-id))))
-    (t/is (th/ex-of-code? (:error (catch-up ctx 1 :until 2 :confirm-revn 3))
+             (:result (catch-up ctx 1 :until 1 :confirm-id own-id))))
+    (t/is (= {:head 3 :vern 0 :reload true}
+             (:result (catch-up ctx 1 :confirm-id own-id))))
+    (t/is (th/ex-of-code? (:error (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id))
                           :params-validation))))
 
 (t/deftest disabled-endpoint-never-answers-up-to-date
@@ -177,12 +179,12 @@
           (t/is (= {:mode :catch-up :since 1 :until 2 :required [{:revn 2 :id remote-id}]}
                    (:recovery out)))
           (t/is (= {:revn 3 :id own-id}
-                   (get-in (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)
+                   (get-in (catch-up ctx 1 :until 2 :confirm-id own-id)
                            [:result :confirmed-row])))
           (binding [ct/*clock* (ct/fixed-clock (ct/plus now 2))]
             (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
               (t/is (= {:head 3 :vern 0 :reload true}
-                       (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))))
+                       (:result (catch-up ctx 1 :until 2 :confirm-id own-id)))))))))))
 
 (t/deftest a-live-confirmation-is-proved-even-if-it-is-older-than-the-missing-deltas
   (let [{:keys [file-id] :as ctx} (create-file)
@@ -196,17 +198,17 @@
             confirmed {:revn 3 :id own-id}
             reload    {:head 3 :vern 0 :reload true}]
         (th/db-update! :file-change {:created-at old} where)
-        (let [out (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id))]
+        (let [out (:result (catch-up ctx 1 :until 2 :confirm-id own-id))]
           (t/is (= [remote-id] (mapv :id (:rows out))))
           (t/is (= confirmed (:confirmed-row out))))
         (t/is (= {:head 3 :vern 0 :through 2 :rows [] :confirmed-row confirmed}
-                 (:result (catch-up ctx 2 :until 2 :confirm-revn 3 :confirm-id own-id))))
+                 (:result (catch-up ctx 2 :until 2 :confirm-id own-id))))
         (t/is (= reload (:result (catch-up ctx 2))))
-        (t/is (= reload (:result (catch-up ctx 2 :until 2 :confirm-revn 3 :confirm-id (uuid/next)))))
+        (t/is (= reload (:result (catch-up ctx 2 :until 2 :confirm-id (uuid/next)))))
 
         (th/db-update! :file-change {:deleted-at old} where)
         (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-          (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))
+          (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-id own-id)))))))))
 
 (t/deftest a-decode-failure-returns-reload-instead-of-a-partial-range
   (let [ctx (create-file)
@@ -227,16 +229,16 @@
   (let [ctx    (create-file)
         _      (add-shape ctx)
         _      (save-rename ctx 1 "First")
-        own-id (save-rename ctx 2 "Second")]
-    (with-redefs [blob/decode-bounded
-                  (let [calls (atom 0)
-                        orig  blob/decode-bounded]
-                    (fn [data limit]
-                      (if (= 2 (swap! calls inc))
-                        (throw (ex-info "blob too large" {:type :blob-too-large}))
-                        (orig data limit))))]
+        own-id (save-rename ctx 2 "Second")
+        calls  (atom 0)
+        decode blob/decode-bounded]
+    (with-redefs [blob/decode-bounded (fn [data limit]
+                                        (if (= 2 (swap! calls inc))
+                                          (throw (ex-info "blob too large" {:type :blob-too-large}))
+                                          (decode data limit)))]
       (t/is (= {:head 3 :vern 0 :reload true}
-               (:result (catch-up ctx 0 :confirm-revn 3 :confirm-id own-id)))))))
+               (:result (catch-up ctx 1 :until 2 :confirm-id own-id))))
+      (t/is (= 2 @calls)))))
 
 (t/deftest a-valid-empty-range-does-not-depend-on-the-age-of-the-file
   (let [{:keys [file-id] :as ctx} (create-file)
@@ -438,7 +440,7 @@
         reload  {:head 3 :vern 0 :reload true}]
     (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
       (t/is (= reload (:result (catch-up ctx 1))))
-      (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id second))))
+      (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-id second))))
       (th/db-delete! :file-change {:file-id file-id :id first})
       (t/is (= reload (:result (catch-up ctx 1)))))))
 
@@ -451,7 +453,7 @@
     (th/insert-history {:file-id file-id :revn 2 :kind fchanges/snapshot-kind})
     (th/insert-history {:file-id file-id :revn 3 :kind fchanges/snapshot-kind :label "Snapshot"})
     (t/is (= {:revn 3 :id own-id}
-             (get-in (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)
+             (get-in (catch-up ctx 1 :until 2 :confirm-id own-id)
                      [:result :confirmed-row])))
     (t/is (= [[2 remote] [3 own-id]]
              (mapv (juxt :revn :id) (get-in (catch-up ctx 1) [:result :rows]))))
@@ -555,7 +557,7 @@
     (th/db-update! :file {:revn 130} {:id file-id})
     (t/is (= 128 (count (get-in (catch-up ctx 1 :until 129) [:result :rows]))))
     (t/is (= {:head 130 :vern 0 :reload true}
-             (:result (catch-up ctx 1 :until 129 :confirm-revn 130 :confirm-id last-id))))
+             (:result (catch-up ctx 1 :until 129 :confirm-id last-id))))
     (t/is (= {:head 130 :vern 0 :reload true} (:result (catch-up ctx 1))))))
 
 (defn- noisy-name
@@ -595,7 +597,7 @@
     (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
       (t/is (= reload (:result (catch-up ctx 1))))
       (t/testing "the confirmation counts even though its delta is not returned"
-        (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id))))))))
+        (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-id own-id))))))))
 
 (t/deftest v5-uncompressed-budget-is-cumulative
   (let [{:keys [file-id] :as ctx} (create-file)
@@ -614,4 +616,4 @@
     (assert-single-rename ctx 3 own-id own-name)
     (t/is (= reload (:result (catch-up ctx 1))))
     (t/testing "the confirmation counts even though its delta is not returned"
-      (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))
+      (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-id own-id)))))))

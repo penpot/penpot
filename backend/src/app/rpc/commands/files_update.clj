@@ -203,7 +203,7 @@
    [:since [::sm/int {:min 0}]]
    [:vern [::sm/int {:min 0}]]
    [:until {:optional true} [::sm/int {:min 0}]]
-   [:confirm-revn {:optional true} [::sm/int {:min 0}]]
+   ;; Confirms the row at until + 1 without returning its redo.
    [:confirm-id {:optional true} ::sm/uuid]])
 
 (def ^:private schema:get-file-changes-result
@@ -1596,9 +1596,8 @@
        (= (str vern) row-vern)))
 
 (defn- get-catch-up-candidates
-  [conn file-id since through vern confirm-revn confirm-id cutoff]
-  (let [end        (or confirm-revn through)
-        candidates (if (= since end)
+  [conn file-id since end vern confirm-id cutoff]
+  (let [candidates (if (= since end)
                      []
                      (db/exec! conn [sql:catch-up-candidates file-id uuid/zero since end
                                      fchanges/revision-kind (inc catch-up-row-limit) catch-up-redo-limit]))]
@@ -1637,29 +1636,28 @@
 
 (defn- get-file-changes*
   [{:keys [::db/conn] :as cfg}
-   {:keys [::rpc/profile-id file-id since until vern confirm-revn confirm-id]}]
+   {:keys [::rpc/profile-id file-id since until vern confirm-id]}]
   (files/check-read-permissions! cfg profile-id file-id)
   (let [{head :revn head-vern :vern :as file}
         (db/get-with-sql conn [sql:catch-up-head file-id])
         through (or until head)
+        end     (if confirm-id
+                  (when (< through head) (inc through))
+                  through)
         result  {:head head :vern head-vern}
         cutoff  (ct/minus (ct/now) catch-up-window)]
     (or (when (and (contains? cf/flags :file-catch-up)
                    (= vern head-vern)
-                   (<= since through head)
-                   (or (nil? confirm-revn)
-                       (and (< through confirm-revn)
-                            (= confirm-revn (inc through))
-                            (<= confirm-revn head)))
-                   (<= (- (or confirm-revn through) since) catch-up-row-limit)
+                   (some? end)
+                   (<= since through end head)
+                   (<= (- end since) catch-up-row-limit)
                    (valid-catch-up-boundary? file since)
                    (not (fmg/need-migration? (fmigr/resolve-applied-migrations cfg file))))
-          (when-let [candidates (get-catch-up-candidates conn file-id since through vern
-                                                         confirm-revn confirm-id cutoff)]
+          (when-let [candidates (get-catch-up-candidates conn file-id since end vern confirm-id cutoff)]
             (when-let [rows (get-catch-up-rows conn file-id candidates)]
               (if confirm-id
                 (assoc result :through through :rows (pop rows)
-                       :confirmed-row {:revn confirm-revn :id confirm-id})
+                       :confirmed-row (select-keys (peek rows) [:revn :id]))
                 (assoc result :through through :rows rows)))))
         (assoc result :reload true))))
 
@@ -1671,11 +1669,7 @@
    ::rpc/id-type :file
    ::sm/params schema:get-file-changes
    ::sm/result schema:get-file-changes-result}
-  [cfg {:keys [confirm-revn confirm-id] :as params}]
-  (when (not= (some? confirm-revn) (some? confirm-id))
-    (ex/raise :type :validation
-              :code :params-validation
-              :hint "confirm-revn and confirm-id must be supplied together"))
+  [cfg params]
   (-> (db/transact! (::db/pool cfg)
                     (fn [conn] (get-file-changes* (assoc cfg ::db/conn conn) params))
                     {:read-only true :isolation :repeatable-read})
