@@ -155,7 +155,7 @@ Run the `refactor-scss` skill on every `.scss` the PR touched (only those), in i
 3. In the group issue's PRs table, fill your row: `| #<n> | <area>: <controls> (<visible changes>) | @<owner> | Draft |`.
 4. Post a QA comment on the group issue: `**#<n>: <area>**`, *Where* (how to reach it), *Expected changes* (every visible change; QA treats anything not listed as a bug), *No other change* (what still works the same).
 
-Do not mark the draft ready or ask for review: the user decides when.
+Do not mark the draft ready: the user decides when. When it goes ready (`gh pr ready <n>`), leave the assignee empty: the review assignment script assigns one DS reviewer from the `DS` label.
 
 ### 6. Review fixes
 
