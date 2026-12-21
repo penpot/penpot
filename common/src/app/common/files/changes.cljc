@@ -61,6 +61,11 @@
      [:val ::sm/any]
      [:ignore-touched {:optional true} :boolean]
      [:ignore-geometry {:optional true} :boolean]]]
+   [:set-token-values
+    [:map {:title "SetTokenValuesOperation"}
+     [:type [:= :set-token-values]]
+     ;; Token attribute to value, nil to mark it stale
+     [:values [:map-of :keyword ::sm/any]]]]
    [:set-touched
     [:map {:title "SetTouchedOperation"}
      [:type [:= :set-touched]]
@@ -510,6 +515,46 @@
         (ctkl/set-component-modified data component-id)
         data))))
 
+(def ^:private valid-flow?
+  (sm/validator ctp/schema:flow))
+
+(defn- get-invalid-flows
+  [page]
+  (let [flows (:flows page)]
+    (if (or (not (contains? page :flows)) (map? flows))
+      (into #{}
+            (keep (fn [[id {:keys [starting-frame] :as flow}]]
+                    (let [board (get-in page [:objects starting-frame])]
+                      (when-not (and (uuid? id)
+                                     (valid-flow? flow)
+                                     (= id (:id flow))
+                                     (not= uuid/zero starting-frame)
+                                     (= :frame (:type board))
+                                     (= starting-frame (:id board)))
+                        [id (:id flow) starting-frame]))))
+            flows)
+      #{[::invalid-flows]})))
+
+(defn- check-flow-destination-changes
+  [before after items]
+  (let [page-ids (into #{}
+                       (keep (fn [{:keys [type page-id id name page]}]
+                               (case type
+                                 (:set-flow :add-obj :del-obj :mod-obj :fix-obj) page-id
+                                 :add-page (if (and (uuid? id) (string? name)) id (:id page))
+                                 nil)))
+                       items)]
+    (doseq [page-id page-ids
+            :let [before-page (get-in before [:pages-index page-id])
+                  after-page  (get-in after [:pages-index page-id])]
+            :when (and after-page
+                       (seq (set/difference (get-invalid-flows after-page)
+                                            (get-invalid-flows before-page))))]
+      (ex/raise :type :validation
+                :code :invalid-flow-data
+                :hint "invalid flow data"
+                :page-id page-id))))
+
 (defn process-changes
   ([data items]
    (process-changes data items true))
@@ -522,6 +567,8 @@
 
    (binding [*touched-changes* (volatile! #{})]
      (let [result (reduce #(or (process-change %1 %2) %1) data items)]
+       (when verify?
+         (check-flow-destination-changes data result items))
        (reduce process-touched-change result @*touched-changes*)))))
 
 (defn- get-frame-descendant-ids
@@ -661,12 +708,37 @@
 
     (update state :media-refs into xform media-refs)))
 
+(def ^:private token-values-kept-attrs
+  "Shape attributes whose writes keep the `:token-values` of the shape."
+  #{:name :applied-tokens :token-values :touched :remote-synced :position-data
+    :selrect :points :transform :transform-inverse})
+
+(defn- mark-token-values-stale
+  "Mark stale every token of `shape` that keeps `:token-values`: the
+  editors that keep them recompute the shape."
+  [shape]
+  (cond-> shape
+    (contains? shape :token-values)
+    (assoc :token-values {})))
+
+(defn- writes-token-attrs?
+  "True when `operations` write a shape attribute that may not match the
+  `:token-values` of the shape."
+  [operations]
+  (some (fn [{:keys [type attr value]}]
+          (case type
+            :set    (not (contains? token-values-kept-attrs attr))
+            :assign (some #(not (contains? token-values-kept-attrs %)) (keys value))
+            false))
+        operations))
+
 (defmethod process-change :add-obj
   [data {:keys [id obj page-id component-id frame-id parent-id index ignore-touched]}]
   ;; NOTE: we only perform hard validation on backend
   #?(:clj (validate-shape obj page-id))
 
-  (let [update-container #(ctst/add-shape id obj % frame-id parent-id index ignore-touched)]
+  (let [obj              (mark-token-values-stale obj)
+        update-container #(ctst/add-shape id obj % frame-id parent-id index ignore-touched)]
 
     (when *state*
       (swap! *state* collect-shape-media-refs obj page-id))
@@ -678,7 +750,9 @@
 (defn- process-operations
   [objects {:keys [page-id id operations] :as change}]
   (if-let [shape (get objects id)]
-    (let [shape    (reduce process-operation shape operations)
+    (let [shape    (cond-> (reduce process-operation shape operations)
+                     (writes-token-attrs? operations)
+                     (mark-token-values-stale))
           touched? (-> shape meta ::ctn/touched)]
       ;; NOTE: processing operation functions can assign
       ;; the ::ctn/touched metadata on shapes, in this case we
@@ -869,7 +943,11 @@
                                         (d/vec-without-nils)))))))
 
           (update-parent-id [objects id]
-            (d/update-when objects id assoc :parent-id parent-id))
+            (d/update-when objects id
+                           (fn [shape]
+                             (cond-> (assoc shape :parent-id parent-id)
+                               (not= (:parent-id shape) parent-id)
+                               (mark-token-values-stale)))))
 
           ;; Updates the frame-id references that might be outdated
           (update-frame-id [frame-id objects id]
@@ -1047,6 +1125,9 @@
 
 (defmethod process-change :mod-component
   [data params]
+  #?(:clj (when (and (map? (:objects params))
+                     (get-in data [:components (:id params)]))
+            (run! cts/check-shape-gradients (vals (:objects params)))))
   (ctkl/mod-component data params))
 
 (defmethod process-change :del-component
@@ -1195,6 +1276,17 @@
                       (:val op)
                       :ignore-touched (:ignore-touched op)
                       :ignore-geometry (:ignore-geometry op)))
+
+(defmethod process-operation :set-token-values
+  [shape {:keys [values]}]
+  (update shape :token-values
+          (fn [token-values]
+            (reduce-kv (fn [token-values attr value]
+                         (if (nil? value)
+                           (dissoc token-values attr)
+                           (assoc token-values attr value)))
+                       (or token-values {})
+                       values))))
 
 (defmethod process-operation :set-touched
   [shape op]

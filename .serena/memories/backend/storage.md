@@ -22,6 +22,15 @@
 - A failed backend write can leave an unreferenced database row.
 - Callers often set `:touched-at` so garbage collection can remove such rows.
 - `get-object` excludes rows with `deleted_at`.
+- `get-object`, `get-object-data`, and `get-object-bytes` accept `{:include-deleted? true}`.
+  `get-object` can return a valid row marked for deletion; the content readers take an
+  already resolved object and bypass its expiration check. Neither guarantees that the
+  backend still has the bytes. File export uses this option to recover referenced content.
+- `get-object-by-hash` returns an alive object by hash and bucket. Pass `:backend` to look
+  in the backend of a known object instead of the storage default.
+- File export probes a same-hash replacement before using it. If its content is confirmed
+  missing, export emits an alias using the original bytes; indeterminate and transient
+  errors propagate. A probe does not prevent deletion before the later read.
 - Existing object values can remain readable until physical deletion.
 - `:expired-at` blocks reads after the expiration time.
 - `del-object!` sets `deleted_at` on live rows only (`deleted_at IS NULL`): a repeated call returns `false`. It does not remove backend content.
@@ -101,6 +110,15 @@ Since `put-object!` uses backend-specific operations (`impl/resolve-backend` + `
 | `job-resource` | Storage objects owned by job rows (`job.resource_id`), written by `app.jobs.storage`. | No | Authentication required, owner-scoped | jobs-GC touch → reference scan. |
 
 - The valid bucket set is `app.storage.schema/metadata-buckets` (derived from `bucket-requirements`, where a new bucket and its required metadata keys are one entry); `app.storage/valid-buckets` aliases it.
+- The bucket is decided by the reference, not by the object. Every reference requires the
+  bucket of its row, and a storage object serves exactly one bucket: if two references of
+  different buckets share an object, the object is split in two, one per bucket.
+- Binfile v3 export keeps the object bucket label for compatibility; import ignores the
+  label, including unknown or malformed values, and assigns buckets from references.
+- A cross-bucket reference is a bug, and the per-bucket gc check does not see it: the
+  object gets marked for deletion and the delete fails on the foreign key.
+- `app.binfile.common/storage-bucket-by-kind` holds the reference table that the importer
+  and the exporter use; `bfc/reference-storage-id` resolves a reference to its object.
 - `file-media-object` is the default bucket for old rows without bucket metadata.
 - Do not assign a new bucket without adding its access and cleanup behavior.
 - The touched-object collector raises an internal error for an unknown bucket.
@@ -122,6 +140,8 @@ Since `put-object!` uses backend-specific operations (`impl/resolve-backend` + `
 
 - `file-data-backend` accepts `legacy-db`, `db`, or `storage`; `legacy-db` is read-only and the default is `db`. The configuration reads `legacy-db` as `db` at startup, with a warning (`normalize-file-data-backend`), so a deployment that kept the variable saves instead of failing on every write.
 - `legacy-db` reads main data from `file.data` and snapshots from `file_change.data`; it no longer writes them (`fdata/upsert!` rejects it).
+- The `file` table keeps `data` for that read-only `legacy-db` path (`sql:files-with-data` selects it as `legacy_data`). Migration `0161-mod-file-table-cleanup` dropped its dead `data_ref_id` and `data_backend` columns and their indexes; nothing reads or writes them since the storage refactor (`file_change` lost them in `0158`).
+- Migration `0161` sets its `fillfactor` back to 100 (the default): a save is never HOT because it writes `modified_at`, covered by the partial index on `modified_at WHERE has_media_trimmed IS FALSE`, and sets `has_media_trimmed = false` in the same update, so a reserve only adds pages. The new value applies to the next page placement, so the table reuses that space without a rewrite; only a rewrite returns the space already allocated. Same trap as `storage_object` (`touched_at` is indexed), which `0162` also resets to 100; the dormant `task` keeps 60. The dead TOAST that `0157` left unreferenced is not reclaimed by the migration; `operations/2.20.1-file-table.md` runs a `VACUUM FULL` with the backend stopped, and that rewrite does not read the dead chunks.
 - `db` stores encoded data in `file_data.data`.
 - `storage` stores encoded data in storage subsystem with `file-data` bucket, keeps `data` nil in `file_data` table, and points at the object with `file_data.storage_object_id`.
 - `file_data.storage_object_id` is a `NO ACTION DEFERRABLE INITIALLY IMMEDIATE` foreign key to `storage_object(id)`: the database refuses to physically delete a referenced object. The `IMMEDIATE` is load-bearing: the RI violation fires inside the `storage-gc-deleted` chunk transaction, so the chunk rolls back, is logged at error level with a generic hint plus the `constraint` and `table` the database reports (any `NO ACTION` foreign key on `storage_object` can block the delete, not only `file_data`'s) and is retried on the next run; with `INITIALLY DEFERRED` the check would fire at commit, outside the catch, and the sweep would never move past the blocked chunk.

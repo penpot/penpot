@@ -38,46 +38,47 @@ Policy: `CONTRIBUTING.md` → "Merging", under "Pull Requests".
 
 ## Description Body
 
-Include concise sections covering:
-- what changed and why;
-- related GitHub issues or Taiga stories (`Closes #NNNN` for issues resolved by the PR, `Relates to #NNNN` for context, `Taiga #NNNN`); use the explicit issue assignment process below for each `Closes` issue;
-- security fixes labelled `pr pt`: the advisory as a markdown link, or its GHSA id on its own line after a short label (`Fixes GHSA-…`, `Security advisory: GHSA-…`); the changelog generator ignores ids mentioned only in passing;
-- screenshots or recordings for UI-visible changes;
-- testing performed and residual risk;
-- breaking changes or migration notes, if any.
+Include concise sections covering the problem, the semantic behavior change, the rationale for the chosen solution, and relevant implications. An issue describes the need and desired outcome from the user or system perspective; the PR explains the implemented change and its decisions. Keep the shared context concise and do not copy implementation rationale into the issue.
 
 PR descriptions follow this structure:
 
 ```markdown
 **Note:** This PR was created with AI assistance.
 
-## What
+## Context and problem
 
-<the problem or feature and its user-facing impact — short bullet items where there is more than one point>
+<how things worked before and the problem, limitation, or risk that motivated the change, focused on its effect for users or the system>
 
-## Why
+## Behavioral change
 
-<root cause or motivation — a short paragraph or bullets>
+<what behavior is removed, added, or changed and how that solves the problem, described semantically rather than as a code or file inventory>
 
-## How
+## Rationale
 
-<high-level approach and key decisions — bullet items, grouped by area (bold lead-ins) for larger PRs>
+<why this approach was chosen and the important reasons, constraints, or alternatives behind it>
+
+## Implications
+
+<relevant effects on users, compatibility, migration, rollout, operations, or future work; clarify out-of-scope areas when useful>
 ```
+
+Use short paragraphs and clear headings rather than long lists. Add a diagram when it explains a flow, relationship, or complex decision more clearly than prose. Do not repeat details visible in the code tab. Also include related GitHub issues (`Closes #NNNN` for issues resolved by the PR, `Relates to #NNNN` for context); use the explicit issue assignment process below for each `Closes` issue. For security fixes labelled `pr pt`, include the advisory as a markdown link or its GHSA id on its own line after a short label (`Fixes GHSA-…`, `Security advisory: GHSA-…`); the changelog generator ignores ids mentioned only in passing. Include screenshots or recordings for UI-visible changes, relevant verification and residual risk, and breaking changes or migration notes when applicable.
 
 The "Note:" line is required at the top. Adjust if this is a manual (non-AI) PR. When the PR requests a regular merge instead of a squash merge, its `**Merge:**` line goes above the `**Note:**` line (see Merge Strategy). For AI-assisted work, include one `AI-assisted-by:` trailer per model that worked on the branch, using the canonical model ID rules in `mem:workflow/creating-commits`. Preserve the attributions when updating a PR.
 
 ## Writing Principles
 
 - **Write for humans.** The diff shows what changed. The description explains why.
-- **Be concise.** Focus on reasoning: What was the problem? Why did it happen? How did you solve it?
-- **Prefer bullets over paragraphs.** Short bullet items, grouped by area with bold lead-ins where helpful, are far easier to digest than prose; keep any remaining paragraph to a few sentences.
+- **Explain the semantic change.** Describe the problem, behavior change, rationale, and relevant implications; do not restate the code diff.
+- **Structure for scanning.** Prefer short paragraphs under clear headings; use compact bullets only when they make several points easier to compare.
+- **Use diagrams when useful.** A flow, relationship, or complex decision may be clearer as a diagram than as prose.
 - **No manual line wraps.** Markdown renders adapting to the viewport; hard-wrapped lines degrade rendering. One line per paragraph or bullet, however long. This applies to PR descriptions and to PR/issue comments and review replies alike.
 - **Skip the obvious.** Don't explain what `git diff` already shows.
 
 ### What NOT to Include
 
 - ❌ List of files changed (visible in diff)
-- ❌ Testing steps (CI handles this)
+- ❌ Step-by-step test instructions already covered by CI; do summarize relevant verification and residual risk
 - ❌ Screenshots unless UI-visible
 - ❌ Migration notes unless breaking changes
 - ❌ Regression fixes introduced during the PR (they're part of the development process, not the feature)
@@ -92,7 +93,7 @@ The "Note:" line is required at the top. Adjust if this is a manual (non-AI) PR.
 
 - Follow `mem:workflow/creating-commits` for commits
 - Run the focused tests/lints appropriate to touched modules.
-- Do not force-push during review unless the maintainer workflow explicitly asks for it.
+- A PR or review request does not authorize a push. Handle a separate explicit push request under the rules in `AGENTS.md`, including the `--force-with-lease` requirement for a remote rewrite.
 - When the user says the code is already pushed, trust that — do not verify remote branch existence via `git ls-remote` or `git fetch`.
 
 ## Creating the PR
@@ -111,4 +112,6 @@ python3 scripts/gh.py create-pr \
 rm -f /tmp/pr-body.md
 ```
 
-Do not pre-check authentication, push state or an existing PR: the command and `gh` report those errors. Never push yourself; ask the user if the command reports that the branch was not pushed.
+If the invocation says `no issue` / `without issue` / `sin issue`, pass no `--issue` and, after creation, add the `no issue required` label with `gh pr edit <NUMBER> --repo penpot/penpot --add-label "no issue required"` — a non-draft PR with neither a linked issue nor that label fails `Require Linked Issue`.
+
+Do not pre-check authentication, push state or an existing PR: the command and `gh` report those errors. If the command reports that the branch was not pushed, report that blocker. Do not infer authorization to push from the PR request.

@@ -3,6 +3,8 @@
 ## Tokens
 
 - `TokensLib` always ensures an internal hidden theme exists and defaults active themes to that hidden theme path. That hidden theme represents the UI state where active sets are controlled without modifying a user-created theme.
+- A theme can reference a set that the library does not have: the theme was written with an outdated view of the library (a set deleted or renamed meanwhile, an import from a library, an old client). `ctob/get-set-ids-by-name` resolves the names of a theme to the ids of the sets that exist and ignores the rest; the tokens status must never carry a nil id, because the `set-tokens-status` change requires UUIDs and the backend rejects the whole batch with a 400 `:params-validation`.
+- `0023-repair-token-themes-with-inexistent-sets-v2` reaches the files that already applied `0023-repair-token-themes-with-inexistent-sets`: it trims from every theme the set names that the library does not have. The old id stays in the persisted `:migrations` of those files, and the repair is idempotent, so running it again is safe.
 - `get-tokens-in-active-sets` merges tokens from sets selected by active themes in set order, so later active sets with the same token name override earlier ones.
 - Activating a real theme in `common.logic.tokens` removes the hidden theme from the active-theme set unless it is the only active theme. Toggling active sets directly copies current active sets into the hidden theme.
 - DTCG import/export deliberately hides the internal hidden theme: exports omit it from `$themes` and activeThemes, while `activeSets` records the hidden/current active sets.

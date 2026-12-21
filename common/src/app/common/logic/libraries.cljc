@@ -2106,8 +2106,10 @@
         ;; :type and :bool-type sync with different groups. The copy keeps
         ;; its own :type when that group is touched, so :bool-type must
         ;; follow the type the copy ends with, not the main: a bool always
-        ;; keeps one, any other type has none.
-        type-group   (ctk/resolve-sync-group (:type origin-shape) :type)
+        ;; keeps one, any other type has none. Neither does :content come
+        ;; from a main of another type: a group keeps the stale path of the
+        ;; bool it was, at the main's position.
+        type-group  (ctk/resolve-sync-group (:type origin-shape) :type)
         synced-type  (if (and omit-touched? (touched type-group))
                        (:type dest-shape)
                        (:type origin-shape))
@@ -2194,6 +2196,10 @@
 
                 [skip-operations? attr-val]
                 (cond
+                  (and (= attr :content)
+                       (not= synced-type (:type origin-shape)))
+                  [true nil]
+
                   (not= attr :bool-type)
                   [skip-operations? attr-val]
 
@@ -3166,17 +3172,18 @@
         has-flow?        (partial ctp/get-frame-flow flows)]
 
     (reduce (fn [changes frame-id]
-              (let [name     (cfh/generate-unique-name "Flow" @unames :immediate-suffix? true)
-                    frame-id (get ids-map frame-id)
-                    flow-id  (uuid/next)
-                    new-flow {:id flow-id
-                              :name name
-                              :starting-frame frame-id}]
+              (if-let [new-frame-id (get ids-map frame-id)]
+                (let [name     (cfh/generate-unique-name "Flow" @unames :immediate-suffix? true)
+                      flow-id  (uuid/next)
+                      new-flow {:id flow-id
+                                :name name
+                                :starting-frame new-frame-id}]
 
-                (vswap! unames conj name)
-                (-> changes
-                    (pcb/with-page page)
-                    (pcb/set-flow flow-id new-flow))))
+                  (vswap! unames conj name)
+                  (-> changes
+                      (pcb/with-page page)
+                      (pcb/set-flow flow-id new-flow)))
+                changes))
 
             changes
             (->> shapes

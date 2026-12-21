@@ -43,6 +43,19 @@
            (rx/take 1)
            (rx/map clear-edition-mode)))))
 
+(defn clear-removed-edition
+  "Leaves edition mode when the edited shape is no longer on the current
+  page, for example after a peer deletes it."
+  []
+  (ptk/reify ::clear-removed-edition
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [id (get-in state [:workspace-local :edition])]
+        (if (and (some? id)
+                 (not (contains? (dsh/lookup-page-objects state) id)))
+          (rx/of (clear-edition-mode))
+          (rx/empty))))))
+
 ;; IMPORTANT: If this event is moved from this namespace to other,
 ;; update namespace reference in the
 ;; app/main/data/workspace/path/undo.cljs file.

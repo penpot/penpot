@@ -91,6 +91,8 @@ Telemetry writes a separate, reduced copy, even when full-row persistence is als
 
 For example, auth events can keep a derived `email-domain`, not the raw email; a full archive row may still contain the email. Context drops request and session identifiers but keeps an allowlisted `:initiator` for counts by application. Event-specific filters allow some values the default filter would drop. Check `filter-telemetry-props` and `filter-telemetry-context` with their tests before changing a field that leaves the instance.
 
+The SaaS deployment does not start the telemetry consumer, so it stores no shadows (no cursor `0`, no `telemetry:%` rows); the reduced copies exist only on on-premise instances with `:telemetry` enabled, and so do the shadow deletion paths.
+
 The telemetry consumer scans the same stream, skips full rows, and ships shadows independently of the full archives. It uses a three-hour pause and larger chunks to avoid flooding the endpoint with small requests. The legacy `:telemetry` job still sends the aggregate report and newsletter data; it does not drain these rows. Its event counters see only the shadows still in the buffer, not a complete day's activity.
 
 ## 4. How the buffer drains
@@ -112,6 +114,8 @@ The Nexus and admin-console consumers pause for one minute after each pass, whet
 The component registers its cursor at `(0, 0)` after configuration succeeds and before its loop starts, so a new consumer replays what remains in the buffer. Consumer ids are stable and never reused: `0` telemetry, `1` Nexus, `2` admin console. A disabled consumer keeps its position until retired. Turning off both full-row consumers stops new full rows; it does not empty the buffer or stop telemetry shadows.
 
 Only the GC deletes. For full rows it deletes through the oldest registered cursor other than `0`; for shadows it deletes through cursor `0`. A missing cursor leaves its cursor-based path idle. A separate seven-day retention path deletes shadows by age regardless of cursors. It can delete unsent shadows; an older shadow can still ship if the consumer reads it before GC removes it.
+
+The GC is a cron job gated by `:audit-log-gc` (every five minutes): when it is off, rows every consumer already passed stay in the buffer and the table grows while the cursors are near the head, so check the `job` table for `audit-log-gc` rows before assuming it runs. A manual drain repeats its delete: a `MATERIALIZED` CTE ordered by `(xid, seq)` up to the oldest full-row cursor, excluding `telemetry:%`, with a bounded `LIMIT` and `FOR UPDATE SKIP LOCKED`, one transaction per batch. Never delete past a cursor: the archives never see those events again. `audit_log` has no deletion-protection trigger (unlike `job`), and a delete returns no disk to the OS: autovacuum reuses the space, `VACUUM FULL`/`pg_repack` reclaims it.
 
 The GC reads cursors again for each batch but does not serialize deletion with registration. A new consumer can miss up to one batch **per concurrent GC execution that read the previous cursor state**. There is no database-wide one-batch limit: cron job exclusivity is scoped by tenant, while the buffer and cursors are shared by the database. For a complete replay of what remains, pause the GC and wait for queued and running GC jobs to finish before registering.
 

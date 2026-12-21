@@ -116,6 +116,16 @@
            {:color "#000000" :opacity 0 :offset 1}]
    :current-color {:color "#000000" :opacity 1 :offset 0}})
 
+(t/deftest removing-a-gradient-stop-keeps-identical-stops-at-other-indices
+  (let [stop      {:color "#000000" :opacity 1 :offset 0}
+        state     {:colorpicker (assoc gradient-colorpicker :stops [stop stop stop])}
+        result    (ptk/update (dwc/remove-gradient-stop 1) state)]
+    (t/is (= [stop stop] (get-in result [:colorpicker :stops])))))
+
+(t/deftest removing-a-gradient-stop-keeps-the-last-two-stops
+  (let [state {:colorpicker gradient-colorpicker}]
+    (t/is (= state (ptk/update (dwc/remove-gradient-stop) state)))))
+
 (t/deftest update-colorpicker-leaves-gradient-tab-on-plain-color
   ;; Regression for https://github.com/penpot/penpot/issues/12463.
   ;; Undoing a gradient with the colorpicker open sends a plain color.

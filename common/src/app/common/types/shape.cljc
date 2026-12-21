@@ -20,7 +20,7 @@
    [app.common.svg :as csvg]
    [app.common.transit :as t]
    [app.common.types.color :as clr]
-   [app.common.types.fills :refer [schema:fills fill->color]]
+   [app.common.types.fills :as ctf]
    [app.common.types.grid :as ctg]
    [app.common.types.path :as path]
    [app.common.types.plugins :as ctpg]
@@ -276,7 +276,7 @@
    [:locked {:optional true} :boolean]
    [:hidden {:optional true} :boolean]
    [:masked-group {:optional true} :boolean]
-   [:fills {:optional true} schema:fills]
+   [:fills {:optional true} ctf/schema:fills]
    [:proportion {:optional true} ::sm/safe-number]
    [:proportion-lock {:optional true} :boolean]
    [:constraints-h {:optional true}
@@ -306,6 +306,12 @@
    [:grow-type {:optional true}
     [::sm/one-of grow-types]]
    [:applied-tokens {:optional true} cto/schema:applied-tokens]
+   ;; The resolved values the shape was set to for its applied tokens.
+   ;; Written by newer versions; this one keeps them as they are.
+   [:token-values {:optional true}
+    [:map-of {:gen/max 3}
+     [:keyword {:gen/elements [:fill :r1 :opacity :font-family :typography]}]
+     [:any {:gen/elements [1 0.5 "#ff0000" "uppercase" ["Inter"] {:font-size 12}]}]]]
    [:plugin-data {:optional true} ctpg/schema:plugin-data]
 
    ;; `rotation`, `flip-x` and `flip-y` are fields of the `Shape` record (see
@@ -814,6 +820,24 @@
           (assoc :transform-inverse (gmt/matrix)))
         (gpr/setup-proportions))))
 
+(defn convert-image-shape
+  "Converts a legacy :image shape into a :rect with its metadata as an image fill."
+  [shape]
+  (if (cfh/image-shape? shape)
+    (let [metadata (:metadata shape)
+          image    (-> (select-keys metadata clr/image-attrs)
+                       (assoc :keep-aspect-ratio false))
+          fill     (when (sm/valid? clr/schema:image image)
+                     {:fill-image image
+                      :fill-opacity 1})]
+      (if (and (some? fill) (sm/valid? ctf/schema:fill fill))
+        (-> shape
+            (assoc :fills (into [fill] (:fills shape)))
+            (dissoc :metadata)
+            (assoc :type :rect))
+        shape))
+    shape))
+
 ;; --- SHAPE SERIALIZATION
 
 (t/add-handlers!
@@ -1103,7 +1127,7 @@
   (let [process-fill (fn [shape [position fill]]
                        (process-fn shape
                                    position
-                                   (fill->color fill)
+                                   (ctf/fill->color fill)
                                    set-fill-color
                                    attach-fill-color
                                    detach-fill-color))
@@ -1154,14 +1178,14 @@
 (defn- get-text-node-colors
   "Get all colors used by a node of a text shape"
   [node]
-  (concat (map fill->color (:fills node))
+  (concat (map ctf/fill->color (:fills node))
           (map clr/stroke->color (:strokes node))))
 
 (defn get-all-colors
   "Get all colors used by a shape, in any section."
   [shape]
   ;; FIXME: all this functions should be really in color?
-  (concat (map fill->color (:fills shape))
+  (concat (map ctf/fill->color (:fills shape))
           (map clr/stroke->color (:strokes shape))
           (map clr/shadow->color (:shadow shape))
           (when (= (:type shape) :frame)
@@ -1171,6 +1195,34 @@
                       (concat colors (get-text-node-colors node)))
                     ()
                     (txt/node-seq (:content shape))))))
+
+(def ^:private check-gradient
+  (sm/check-fn clr/schema:gradient :hint "invalid shape gradient"))
+
+(def ^:private check-gradient-fill
+  (sm/check-fn ctf/schema:fill :hint "invalid shape gradient fill"))
+
+(def ^:private check-gradient-stroke
+  (sm/check-fn schema:stroke :hint "invalid shape gradient stroke"))
+
+(defn check-shape-gradients
+  "Checks the gradients in a shape's fills, strokes and text without
+  requiring the rest of a legacy shape to match the current schema."
+  [shape]
+  (let [text-nodes (when (= :text (:type shape))
+                     (concat (txt/node-seq (:content shape))
+                             (when (seqable? (:position-data shape))
+                               (:position-data shape))))]
+    (doseq [node (cons shape text-nodes)]
+      (when (some? (:fill-color-gradient node))
+        (check-gradient (:fill-color-gradient node)))
+      (when (some? (:stroke-color-gradient node))
+        (check-gradient (:stroke-color-gradient node)))
+      (when (seqable? (:fills node))
+        (run! check-gradient-fill (filter #(and (map? %) (contains? % :fill-color-gradient)) (:fills node))))
+      (when (seqable? (:strokes node))
+        (run! check-gradient-stroke (filter #(and (map? %) (contains? % :stroke-color-gradient)) (:strokes node)))))
+    shape))
 
 (defn uses-library-color?
   "Check if the shape uses the given library color."

@@ -10,6 +10,7 @@
    [app.common.exceptions :as ex]
    [app.common.json :as json]
    [app.common.time :as ct]
+   [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as-alias db]
@@ -21,6 +22,7 @@
    [app.rpc.commands.nitrate]
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
+   [app.tokens :as tokens]
    [backend-tests.helpers :as th]
    [buddy.core.codecs :as bc]
    [clojure.test :as t]
@@ -97,6 +99,101 @@
        :teams []}
 
       nil)))
+
+(def ^:private test-oidc-provider
+  {:id "oidc"
+   :type "oidc"
+   :client-id "client"
+   :auth-uri "https://idp.example.com/authorize"
+   :scopes ["openid"]})
+
+(defn- active-organization-sso-call-mock
+  [organization-id owner-id]
+  (fn [_cfg method _params]
+    (case method
+      :get-organization-membership
+      {:is-member false
+       :organization-id organization-id}
+
+      :get-organization-summary
+      {:id organization-id
+       :owner-id owner-id
+       :teams []}
+
+      :get-organization-sso
+      {:active true
+       :issuer "https://idp.example.com"
+       :organization-id organization-id}
+
+      nil)))
+
+(defn- redirect-state-claims
+  [redirect-uri]
+  (let [state (-> (u/uri redirect-uri)
+                  :query
+                  u/query-string->map
+                  :state)]
+    (tokens/decode th/*system* state)))
+
+(defn- dest-query
+  [claims]
+  (some-> (:dest-url claims)
+          u/uri
+          :query
+          u/query-string->map))
+
+(defn- with-active-sso
+  [team-owner team organization-id config f]
+  (binding [cf/flags (conj cf/flags :admin-console)]
+    (with-redefs [nitrate/call
+                  (active-sso-call-mock (:id team) organization-id (:id team-owner))
+                  oidc/prepare-organization-sso-provider
+                  (constantly test-oidc-provider)
+                  oidc/submit-organization-sso-auth-started-event
+                  (constantly nil)]
+      (binding [cf/config (merge cf/config config)]
+        (f)))))
+
+(defn- with-active-organization-sso
+  [profile organization-id config f]
+  (binding [cf/flags (conj cf/flags :admin-console)]
+    (with-redefs [nitrate/call
+                  (active-organization-sso-call-mock organization-id (:id profile))
+                  oidc/prepare-organization-sso-provider
+                  (constantly test-oidc-provider)
+                  oidc/submit-organization-sso-auth-started-event
+                  (constantly nil)]
+      (binding [cf/config (merge cf/config config)]
+        (f)))))
+
+(defn- url-with-length
+  [length]
+  (let [prefix "https://design.penpot.app/?x="]
+    (str prefix (apply str (repeat (- length (count prefix)) "a")))))
+
+(defn- assert-legacy-url-falls-back
+  [url]
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :url url}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out) url)
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "https://penpot.example.com/" (:dest-url claims)) url))))))))
+
+(defn- assert-params-validation
+  [params]
+  (let [out (th/command! params)]
+    (t/is (not (th/success? out)))
+    (t/is (th/ex-of-code? (:error out) :params-validation))))
 
 (defn- unauthorized-sso-mock
   "Creates a mock for nitrate/sso-session-authorized? that reports an active
@@ -421,6 +518,217 @@
           (t/is (= {:authorized false
                     :redirect-uri redirect-uri}
                    (:result out))))))))
+
+(t/deftest check-nitrate-sso-accepts-the-legacy-url
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :url "https://design.penpot.app/?screen=workspace&team-id=0e5f-1a2b"}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= {:screen "workspace" :team-id "0e5f-1a2b"}
+                       (dest-query claims)))
+              (t/is (= (:id team-owner) (:profile-id claims)))
+              (t/is (= organization-id (:organization-id claims))))))))))
+
+(t/deftest check-nitrate-sso-accepts-a-host-less-absolute-uri
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :url "https:/route?screen=workspace"}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "https://penpot.example.com/?screen=workspace"
+                       (:dest-url claims))))))))))
+
+(t/deftest check-nitrate-sso-preserves-the-legacy-query-params
+  (let [profile         (th/create-profile* 1 {:is-active true})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id profile)
+                         :organization-id organization-id
+                         :url "https://design.penpot.app/?screen=workspace&pending-action-id=abc&name=a%26b"}]
+    (with-active-organization-sso profile organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= {:screen "workspace"
+                        :pending-action-id "abc"
+                        :name "a&b"}
+                       (dest-query claims))))))))))
+
+(t/deftest check-nitrate-sso-prefers-the-modern-query-string
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :query-string "screen=workspace&team-id=modern"
+                         :url "https://design.penpot.app/?screen=workspace&team-id=legacy"}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "modern" (:team-id (dest-query claims)))))))))))
+
+(t/deftest check-nitrate-sso-keeps-an-empty-modern-query-string
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :query-string ""
+                         :url "https://design.penpot.app/?screen=workspace"}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "https://penpot.example.com/" (:dest-url claims))))))))))
+
+(t/deftest check-nitrate-sso-falls-back-without-a-query
+  (assert-legacy-url-falls-back "https://design.penpot.app/"))
+
+(t/deftest check-nitrate-sso-falls-back-with-an-empty-query
+  (assert-legacy-url-falls-back "https://design.penpot.app/?"))
+
+(t/deftest check-nitrate-sso-falls-back-with-a-relative-path
+  (assert-legacy-url-falls-back "/path?screen=workspace"))
+
+(t/deftest check-nitrate-sso-falls-back-with-an-invalid-url
+  (assert-legacy-url-falls-back "https://design penpot.app/?screen=workspace"))
+
+(t/deftest check-nitrate-sso-requires-a-destination
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id profile)})]
+    (assert-params-validation
+     {::th/type :check-nitrate-sso
+      ::rpc/profile-id (:id profile)
+      :team-id (:id team)})))
+
+(t/deftest check-nitrate-sso-requires-a-team-or-organization
+  (let [profile (th/create-profile* 1 {:is-active true})]
+    (assert-params-validation
+     {::th/type :check-nitrate-sso
+      ::rpc/profile-id (:id profile)
+      :url "https://design.penpot.app/?screen=workspace"})))
+
+(t/deftest check-nitrate-sso-accepts-a-url-at-the-limit
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        url             (url-with-length 4096)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :url url}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))
+                  query  (dest-query claims)]
+              (t/is (str/starts-with? (:dest-url claims)
+                                      "https://penpot.example.com/?x="))
+              (t/is (= 4067 (count (:x query)))))))))))
+
+(t/deftest check-nitrate-sso-rejects-a-url-over-the-limit
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id profile)})]
+    (assert-params-validation
+     {::th/type :check-nitrate-sso
+      ::rpc/profile-id (:id profile)
+      :team-id (:id team)
+      :url (url-with-length 4097)})))
+
+(t/deftest check-nitrate-sso-rejects-a-url-over-the-limit-without-sso
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        team       (th/create-team* 1 {:profile-id (:id profile)})
+        sso-called (atom false)
+        base       {::th/type :check-nitrate-sso
+                    ::rpc/profile-id (:id profile)
+                    :team-id (:id team)}]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (with-redefs [nitrate/sso-session-authorized?
+                    (fn [& _]
+                      (reset! sso-called true)
+                      {:authorized true :sso {}})]
+        (let [out (th/command! (assoc base :url "https://design.penpot.app/?screen=workspace"))]
+          (t/is (th/success? out))
+          (t/is (true? @sso-called)))
+        (reset! sso-called false)
+        (assert-params-validation (assoc base :url (url-with-length 4097)))
+        (t/is (false? @sso-called))))))
+
+(t/deftest check-nitrate-sso-keeps-a-foreign-legacy-url-inside-the-public-uri
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          {::th/type :check-nitrate-sso
+                         ::rpc/profile-id (:id team-owner)
+                         :team-id (:id team)
+                         :url "https://evil.example/other?screen=workspace"}]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "https://penpot.example.com/?screen=workspace"
+                       (:dest-url claims)))
+              (t/is (not (str/includes? (:dest-url claims) "evil.example"))))))))))
+
+(t/deftest check-nitrate-sso-ignores-the-request-origin-with-a-legacy-url
+  ;; The destination always comes from public-uri, never from the request
+  ;; origin: a legacy URL cannot move the redirect to another origin.
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        organization-id (uuid/random)
+        params          (with-meta
+                          {::th/type :check-nitrate-sso
+                           ::rpc/profile-id (:id team-owner)
+                           :team-id (:id team)
+                           :url "https://design.penpot.app/?screen=workspace"}
+                          {::http/request {:headers {"origin" "https://alt.example.com"}}})]
+    (with-active-sso team-owner team organization-id
+      {:public-uri "https://penpot.example.com"}
+      (fn []
+        (let [out (th/command! params)]
+          (t/is (th/success? out))
+          (when (th/success? out)
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "https://penpot.example.com/?screen=workspace"
+                       (:dest-url claims)))
+              (t/is (not (str/includes? (:dest-url claims) "alt.example.com"))))))))))
 
 (t/deftest nitrate-sso-required-error-resolves-the-team-from-the-file
   (t/testing "the workspace path, where the file id arrives as :id, still reports the team"

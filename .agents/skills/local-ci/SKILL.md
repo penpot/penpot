@@ -27,8 +27,7 @@ Run from the repo root:
 ./scripts/ci [OPTIONS] [MODULES...]
 ```
 
-Modules: `frontend` `backend` `common` `render-wasm` `exporter` `mcp`
-`plugins` `library` `media-processor`, or `--all` for every module.
+Modules: `frontend` `backend` `common` `render-wasm` `exporter` `mcp` `plugins` `library` `media-processor`, or `--all` for every module.
 
 With no task flags it runs three tasks per module, in order: **lint**, **test**, **fmt** (format check; `--fix` formats files instead). This default full task set is for the end of a plan, an explicit full-CI request, or a `resolve-git-conflicts` step. During implementation, select only the applicable task and module. **build** is opt-in: it compiles the module the way production does and is the slow one, so it never runs unless you ask for it.
 
@@ -51,12 +50,7 @@ With no task flags it runs three tasks per module, in order: **lint**, **test**,
 
 ## Reading failures
 
-Every task writes its full output to `.ci-logs/<module>-<task>.log`. On
-failure the script prints only the last 30 lines. To diagnose a failure,
-**read the log file** — never re-run the command piped through filters
-(repo rule: never pipe; read the log or the harness-saved output file). The
-exit code is 1 when any task failed; the summary lists each failed
-`module:task` and its log path.
+Every task writes its full output to `.ci-logs/<module>-<task>.log`. On failure the script prints only the last 30 lines. To diagnose a failure, **read the log file** — never re-run the command piped through filters (repo rule: never pipe; read the log or the harness-saved output file). The exit code is 1 when any task failed; the summary lists each failed `module:task` and its log path.
 
 ## Typical workflows
 
@@ -100,15 +94,8 @@ exit code is 1 when any task failed; the summary lists each failed
 
 - Run from the repo root.
 - Backend CI uses the configured test environment unless `--isolated` is passed. Follow the isolation rule in `mem:backend/testing`: use `./scripts/ci --test --isolated backend` for a one-shot managed PostgreSQL instance; add `--postgres-version 16` to select 16 instead of 18. Server binaries must be installed and the caller must not be root. See that memory for named reuse, cleanup, and shared Redis and `/tmp/penpot` concurrency limits.
-- Test tasks are long-running (backend runs `clojure -M:dev:test`); give
-  the bash call a generous timeout (10–20 minutes) instead of letting it
-  time out mid-run.
-- `mcp` and `media-processor` have no lint task — they show as skipped,
-  not failed. `common` has no build task for the same reason.
-- Build runs are the slow ones (frontend ~2 min even with warm caches;
-  cold caches roughly double it). Give the shell a generous timeout and
-  do not run two builds at once in the same checkout: `render-wasm` takes
-  a build lock.
-- `--paren-repair` only fixes delimiters; run lint afterwards to catch
-  what remains. See `mem:scripts/paren-repair`.
+- Test tasks are long-running (backend runs `clojure -M:dev:test`); give the bash call a generous timeout (10–20 minutes) instead of letting it time out mid-run.
+- `mcp` and `media-processor` have no lint task — they show as skipped, not failed. `common` has no build task for the same reason.
+- Build runs are the slow ones (frontend ~2 min even with warm caches; cold caches roughly double it). Give the shell a generous timeout and do not run two builds at once in the same checkout: `render-wasm` takes a build lock.
+- `--paren-repair` only fixes delimiters; run lint afterwards to catch what remains. See `mem:scripts/paren-repair`.
 - What to run and how to read test results: `mem:testing`.

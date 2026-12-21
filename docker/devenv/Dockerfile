@@ -575,6 +575,8 @@ COPY --from=setup-caddy /usr/bin/caddy /usr/bin/caddy
 
 COPY files/nginx.conf /etc/nginx/nginx.conf
 COPY files/nginx-mime.types /etc/nginx/mime.types
+COPY files/penpot-checkout.conf /etc/nginx/penpot-checkout.conf
+COPY files/select-worktree /usr/local/bin/select-worktree
 COPY files/phantomjs-mock /usr/bin/phantomjs
 
 COPY files/bashrc         /root/.bashrc
@@ -589,6 +591,7 @@ COPY files/selfsigned.key      /home/
 COPY files/start-tmux.sh       /home/start-tmux.sh
 COPY files/entrypoint.sh       /home/entrypoint.sh
 COPY files/init.sh             /home/init.sh
+RUN chmod 0755 /usr/local/bin/select-worktree
 
 ENTRYPOINT ["/home/entrypoint.sh"]
 CMD ["/home/init.sh"]

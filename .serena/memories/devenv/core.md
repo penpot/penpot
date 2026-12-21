@@ -16,7 +16,7 @@ Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Par
 
 - `docker/devenv/defaults.env`: ws0 baseline — container/volume names, runtime env, published host ports, tmux defaults. `manage.sh` aborts if unreadable.
 - `instance-env-overrides` computes per-workspace overrides (container/volume names, host ports offset `10000·N`, `PENPOT_PUBLIC_URI`, `PENPOT_REDIS_URI`, `PENPOT_TEST_DATABASE_URI`, `PENPOT_TEST_REDIS_URI`) for every workspace and `instance-compose` injects them at compose time. The test DB is `penpot_test` on ws0 and `penpot_test_wsN` on wsN; `ensure-instance-test-database` creates it if absent when starting a workspace, and backend migrations run on first use.
-- `backend/scripts/_env`: backend-internal only — secret keys, `PENPOT_FLAGS` (with `enable-backend-worker` gated on `PENPOT_BACKEND_WORKER`), `JAVA_OPTS`, `setup_s3_bucket()`. Never duplicates `defaults.env`.
+- `backend/scripts/_env`: backend-internal only — secret keys, `PENPOT_FLAGS` (with `enable-backend-worker` gated on `PENPOT_BACKEND_WORKER`), `JAVA_OPTS`, `setup_s3_bucket()`. It also enables `enable-gc-pause-metrics` for local GC pause diagnostics. Never duplicates `defaults.env`.
 - Frontend admin-console is off and demo users are on by default in devenv: `docker-compose.main.yml` sets `PENPOT_DEVENV=true`, which makes `app.config` (`goog-define devenv-mode`) prepend `disable-admin-console` and `enable-demo-users` ahead of the user `config.js` flags; flags parse in order and user flags win, so `enable-admin-console` or `disable-demo-users` in `frontend/resources/public/js/config.js` overrides these defaults. Outside devenv (prod builds) the defaults are unset, so admin-console stays on and demo users stay off, matching `flags/default`. The backend `_env` also adds `disable-admin-console` and `enable-demo-users`, and keeps `enable-nexus` commented out, so both cursor consumers are off in devenv: `cf/audit-persist?` is false and no full audit rows are written (telemetry is disabled there too). Uncomment `enable-nexus` in `_env` when integration testing the consumer.
 - Compose files use pure `${VAR}` substitution; missing var = compose fails.
 
@@ -81,6 +81,7 @@ No `--delete` on the working-tree pass: gitignored caches in the workspace survi
 - `stop-devenv [--ws N] [--all]`: stop instances. Flags mutually exclusive. `--ws N` for N>=1 stops just that workspace and leaves infra running. `--ws 0` or no flag stops ws0; shared infra stops only if no ws1+ instances remain. `--all` stops every ws highest-first then ws0, then infra.
 - `attach-devenv [--ws N]`: pure attach. Fails fast if instance/session missing.
 - `log-devenv [--ws N]`: tail a workspace's Compose logs. `drop-devenv` follows the stop CLI and never removes volumes.
+- `select-worktree NAME` (inside the container): switch the checkout that supplies Nginx static files without switching the backend. Git metadata and path checks gate selection, not frontend build artifacts; compile after selection if needed.
 
 `exporter/scripts/run` and `wait-and-start.sh` source `backend/scripts/_env` then `_env.local` if present.
 

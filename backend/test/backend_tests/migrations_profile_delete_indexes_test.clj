@@ -102,7 +102,10 @@
 
 (t/deftest registered-after-previous-migration
   (let [names (mapv :name migrations/migrations)]
-    (t/is (= ["0159-consumer-generalization" migration-name] (subvec names (- (count names) 2))))
+    (t/is (= ["0159-consumer-generalization" migration-name]
+             (->> names
+                  (drop-while #(not= % "0159-consumer-generalization"))
+                  (take 2))))
     (t/is (some? (io/resource resource-path)))))
 
 (t/deftest failed-migration-is-not-recorded
@@ -110,7 +113,12 @@
     (fn [conn]
       (mg/setup! conn)
       (db/exec! conn ["DROP TABLE team_invitation"])
-      (t/is (thrown? Exception (mg/migrate! conn {:name "test" :steps [(last migrations/migrations)]})))
+      ;; Pin the step instead of taking the last migration: the scratch schema
+      ;; reproduces what `0160` needs, and the assertions below are about it.
+      (t/is (thrown? Exception
+                     (mg/migrate! conn {:name "test"
+                                        :steps [{:name migration-name
+                                                 :fn (mg/resource resource-path)}]})))
       (t/is (empty? (db/exec! conn ["SELECT * FROM migrations WHERE module = 'test' AND step = ?" migration-name])))
       (t/is (empty? (get-indexes conn))))))
 

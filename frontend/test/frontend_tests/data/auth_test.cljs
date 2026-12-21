@@ -46,7 +46,8 @@
     (await
      (mock/with-mocks*
        {rp/cmd! (mock/stub (fn [command params]
-                             (when (= :create-demo-profile command)
+                             ;; Other workspace timers can still use the shared RPC mock.
+                             (when (= command :create-demo-profile)
                                (swap! requests conj params))
                              (rx/empty)))}
        (await (async/observe (ptk/watch (da/create-demo-profile) {} (rx/empty))))

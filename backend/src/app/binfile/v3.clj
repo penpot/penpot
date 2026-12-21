@@ -16,7 +16,7 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
-   [app.common.files.migrations :as-alias fmg]
+   [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
    [app.common.json :as json]
    [app.common.logging :as l]
@@ -49,6 +49,7 @@
    java.io.FilterInputStream
    java.io.InputStream
    java.io.OutputStreamWriter
+   java.io.StringReader
    java.lang.AutoCloseable
    java.util.zip.ZipEntry
    java.util.zip.ZipFile
@@ -83,13 +84,17 @@
       [:slug :string]
       [:used-by {:optional true} [:vector ::sm/uuid]]]]]])
 
-(def ^:private schema:storage-object
+(def ^:private schema:import-storage-object
   [:map {:title "StorageObject"}
    [:id ::sm/uuid]
    [:size ::sm/int]
    [:content-type bfc/schema:content-type]
-   [:bucket [::sm/one-of {:format :string} sto/valid-buckets]]
    [:hash {:optional true} :string]])
+
+(def ^:private schema:storage-object
+  ;; Preserve the bucket label in exports for compatibility. Imports ignore it.
+  (conj schema:import-storage-object
+        [:bucket [::sm/one-of {:format :string} sto/valid-buckets]]))
 
 (def ^:private schema:file-thumbnail
   [:map {:title "FileThumbnail"}
@@ -186,7 +191,7 @@
   (sm/decoder ctpg/schema:plugin-data sm/json-transformer))
 
 (def decode-storage-object
-  (sm/decoder schema:storage-object sm/json-transformer))
+  (sm/decoder schema:import-storage-object sm/json-transformer))
 
 (def decode-file-thumbnail
   (sm/decoder schema:file-thumbnail sm/json-transformer))
@@ -227,7 +232,7 @@
   (sm/check-fn ctpg/schema:plugin-data))
 
 (def validate-storage-object
-  (sm/check-fn schema:storage-object))
+  (sm/check-fn schema:import-storage-object))
 
 (def validate-file-thumbnail
   (sm/check-fn schema:file-thumbnail))
@@ -297,35 +302,68 @@
 (defn- export-storage-objects
   [{:keys [::output] :as cfg}]
   (let [storage (sto/resolve cfg)
+        aliases (-> bfc/*state* deref :storage-aliases)
         ids     (-> bfc/*state* deref :storage-objects not-empty)
         total   (count ids)]
     (doseq [[index id] (d/enumerate ids)]
-      (let [sobject (sto/get-object storage id)
-            smeta   (meta sobject)
-            ext     (cmedia/mtype->extension (:content-type smeta))
-            path    (str "objects/" id ".json")
-            params  (-> (meta sobject)
-                        (assoc :id (:id sobject))
-                        (assoc :size (:size sobject))
-                        (encode-storage-object))]
+      (let [alias   (get aliases id)
+            ;; Aliases are copies of an object that is emitted with the
+            ;; bucket that a reference requires instead of the bucket that
+            ;; the object carries in the database.
+            source  (if alias (:source-id alias) id)
+            sobject (sto/get-object storage source {:include-deleted? true})]
+        (when-not sobject
+          (ex/raise :type :internal
+                    :code :storage-object-not-found
+                    :hint "the file references a storage object that can not be read"
+                    :storage-object-id (str source)))
 
-        (write-entry! output path params)
+        (let [smeta  (meta sobject)
+              ext    (cmedia/mtype->extension (:content-type smeta))
+              path   (str "objects/" id ".json")
+              params (-> smeta
+                         (assoc :id id)
+                         (assoc :size (:size sobject))
+                         (cond-> alias (assoc :bucket (:bucket alias)))
+                         (encode-storage-object))]
 
-        (tap-progress cfg {:section :storage-object :id id
-                           :current (inc index) :total total})
+          (write-entry! output path params)
 
-        (with-open [input (sto/get-object-data storage sobject)]
-          (.putNextEntry ^ZipOutputStream output (ZipEntry. (str "objects/" id ext)))
-          (io/copy input output :size (:size sobject))
-          (.closeEntry ^ZipOutputStream output))))))
+          (tap-progress cfg {:section :storage-object :id id
+                             :current (inc index) :total total})
+
+          (with-open [input (sto/get-object-data storage sobject {:include-deleted? true})]
+            (.putNextEntry ^ZipOutputStream output (ZipEntry. (str "objects/" id ext)))
+            (io/copy input output :size (:size sobject))
+            (.closeEntry ^ZipOutputStream output)))))))
+
+(defn- check-encoded-page-geometry
+  [shape {:keys [transform transform-inverse selrect]}]
+  ;; Check the output, not the source: the encoder turns valid vectors
+  ;; into JSON objects. Do not validate other shape geometry here.
+  (let [text? (= :text (:type shape))]
+    (when (or (and (or text? (cfh/root? shape))
+                   (or (vector? transform) (vector? transform-inverse)))
+              (and text?
+                   (map? selrect)
+                   (or (nil? (:x1 selrect)) (nil? (:y1 selrect))
+                       (nil? (:x2 selrect)) (nil? (:y2 selrect)))))
+      (ex/raise :type :validation
+                :code :binfile-invalid-page-geometry
+                :hint "Cannot export a page shape with invalid geometry."))))
 
 (defn- export-file
   [{:keys [::file-id ::output] :as cfg}]
-  (let [file          (get-file cfg file-id)
+  (let [file         (get-file cfg file-id)
+        storage      (sto/resolve cfg)
 
-        media         (->> (bfc/get-file-media cfg file)
-                           (map (fn [media]
-                                  (dissoc media :file-id))))
+        ;; The bucket of every referenced object is decided by the
+        ;; reference, so the references are resolved here, before they are
+        ;; written, and the objects to emit are collected in the state.
+        media        (->> (bfc/get-file-media cfg file)
+                          (map (fn [media]
+                                 (dissoc media :file-id)))
+                          (bfc/resolve-storage-references storage :media))
 
         data          (:data file)
         typographies  (:typographies data)
@@ -338,7 +376,8 @@
         pages         (:pages data)
         pages-index   (:pages-index data)
 
-        thumbnails    (bfc/get-file-object-thumbnails cfg file-id)]
+        thumbnails   (->> (bfc/get-file-object-thumbnails cfg file-id)
+                          (bfc/resolve-storage-references storage :thumbnail))]
 
     (tap-progress cfg {:section :file :id file-id :name (:name file)})
 
@@ -365,7 +404,7 @@
     (doseq [[index page-id] (d/enumerate pages)]
 
       (let [path    (str "files/" file-id "/pages/" page-id ".json")
-            page    (get pages-index page-id)
+            page    (ctp/check-object-identities (get pages-index page-id) :file-id file-id)
             objects (:objects page)
             page    (-> page
                         (dissoc :objects)
@@ -378,13 +417,10 @@
                            :current (inc index) :total (count pages)})
 
         (doseq [[shape-id shape] objects]
-          (let [path  (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
-                shape (assoc shape :page-id page-id)
-                shape (encode-shape shape)]
-            (write-entry! output path shape)))))
-
-    (vswap! bfc/*state* bfc/collect-storage-objects media)
-    (vswap! bfc/*state* bfc/collect-storage-objects thumbnails)
+          (let [path    (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
+                encoded (encode-shape (assoc shape :page-id page-id))]
+            (check-encoded-page-geometry shape encoded)
+            (write-entry! output path encoded)))))
 
     (doseq [[index {:keys [id] :as item}] (d/enumerate media)]
       (let [path    (str "files/" file-id "/media/" id ".json")
@@ -658,6 +694,32 @@
   `files/<file-id>/<category>/<object-id>.json` shape."
   #{"media" "colors" "components" "typographies"})
 
+(defn- index-page-shape
+  [index file-path page-path basename entry slash-after-basename?]
+  (cond
+    ;; A trailing slash could hide a shape that the old indexer found by UUID.
+    ;; Leave unrelated nested entries alone.
+    (and slash-after-basename? (nil? (parse-uuid basename)))
+    index
+
+    :else
+    (let [file-id (parse-uuid file-path)
+          page-id (parse-uuid page-path)]
+      (cond
+        (and (some? file-id) (some? page-id)
+             (or slash-after-basename?
+                 (not= file-path (str file-id))
+                 (not= page-path (str page-id))))
+        ;; Resolve aliases for diagnostics only, not for content lookups.
+        (update index :noncanonical-shape-paths (fnil conj #{}) [file-id page-id])
+
+        slash-after-basename?
+        index
+
+        :else
+        (update-in index [:shapes file-path page-path] bfc/conj-vec
+                   {:entry entry :page-id page-path :id (uuid/parse* basename)})))))
+
 (defn- index-entry-name
   "Classify a single zip entry by the raw shape of its path and
   accumulate it on the index.
@@ -672,12 +734,18 @@
   [index ^String name entry]
   (if-not (and name (str/ends-with? name ".json"))
     index
-    (let [base  (subs name 0 (- (count name) 5))
-          segs  (str/split base "/")
-          seg-n (count segs)
-          seg-1 (nth segs 0 nil)
-          seg-2 (nth segs 1 nil)
-          seg-3 (nth segs 2 nil)]
+    (let [base            (subs name 0 (- (count name) 5))
+          segs            (str/split base "/")
+          seg-n           (count segs)
+          seg-1           (nth segs 0 nil)
+          seg-2           (nth segs 1 nil)
+          seg-3           (nth segs 2 nil)
+          trailing-slash? (str/ends-with? base "/")
+          page-shape?     (and (= seg-1 "files")
+                               (= seg-3 "pages")
+                               (or (= seg-n 5)
+                                   (and (= seg-n 4) trailing-slash?
+                                        (not (str/ends-with? base "//")))))]
 
       (if-not (and (pos? seg-n) (every? #(pos? (count %)) segs))
         index
@@ -704,17 +772,24 @@
                       :frame-id (parse-uuid (nth segs 5))
                       :file-id seg-2})
 
+          ;; files/<file-id>/pages/<page-id>/<shape-id>.json
+          ;; The special case for an empty basename must precede the page
+          ;; metadata branch, since split discards the trailing segment.
+          page-shape?
+          (index-page-shape index seg-2 (nth segs 3) (nth segs 4 "") entry
+                            (and trailing-slash? (= seg-n 5)))
+
           ;; files/<file-id>/pages/<page-id>.json
           (and (= seg-n 4) (= seg-1 "files") (= seg-3 "pages"))
-          (update-in index [:pages seg-2] bfc/conj-vec
-                     {:entry entry :id (parse-uuid (nth segs 3))})
-
-          ;; files/<file-id>/pages/<page-id>/<shape-id>.json
-          (and (= seg-n 5) (= seg-1 "files") (= seg-3 "pages"))
-          (update-in index [:shapes seg-2 (nth segs 3)] bfc/conj-vec
-                     {:entry entry
-                      :page-id (nth segs 3)
-                      :id (parse-uuid (nth segs 4))})
+          (let [file-id   (parse-uuid seg-2)
+                page-path (nth segs 3)
+                page-id   (parse-uuid page-path)]
+            (if (and file-id
+                     (or (not= seg-2 (str file-id))
+                         (and page-id (not= page-path (str page-id)))))
+              (update index :noncanonical-page-paths (fnil conj #{}) file-id)
+              (update-in index [:pages seg-2] bfc/conj-vec
+                         {:entry entry :id page-id})))
 
           ;; files/<file-id>/<category>/<object-id>.json
           (and (= seg-n 4)
@@ -767,25 +842,34 @@
           (decode-plugin-data)
           (validate-plugin-data)))))
 
+(defn- read-decoded-entry
+  "Read, decode and validate a bundle entry."
+  [cfg entry decode validate]
+  (->> (read-entry cfg (::bfc/input cfg) entry)
+       (decode)
+       (validate)))
+
 (defn- read-file-media
-  [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (->> (get-in entries-index [:media (str file-id)])
-       (reduce (fn [result {:keys [id entry]}]
-                 (let [object (->> (read-entry cfg input entry)
-                                   (decode-media)
-                                   (validate-media))
-                       object (-> object
-                                  (assoc :file-id file-id)
-                                  (update :created-at default-now)
-                                  ;; FIXME: this is set default to true for
-                                  ;; setting a value, this prop is no longer
-                                  ;; relevant;
-                                  (assoc :is-local true))]
-                   (if (= id (:id object))
-                     (conj result object)
-                     result)))
-               [])
-       (not-empty)))
+  [{:keys [::entries-index] :as cfg} file-id]
+  (if (contains? (get-in @bfc/*state* [:input-cache file-id]) :media)
+    (get-in @bfc/*state* [:input-cache file-id :media])
+    (->> (get-in entries-index [:media (str file-id)])
+         (reduce (fn [result {:keys [id entry]}]
+                   (when (::pre-scan cfg)
+                     (tap-progress cfg {:section :manifest}))
+                   (let [object (read-decoded-entry cfg entry decode-media validate-media)
+                         object (-> object
+                                    (assoc :file-id file-id)
+                                    (update :created-at default-now)
+                                    ;; FIXME: this is set default to true for
+                                    ;; setting a value, this prop is no longer
+                                    ;; relevant;
+                                    (assoc :is-local true))]
+                     (if (= id (:id object))
+                       (conj result object)
+                       result)))
+                 [])
+         (not-empty))))
 
 (defn- read-file-colors
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
@@ -810,7 +894,7 @@
           (d/update-when component :objects
                          (fn [objects]
                            (reduce-kv (fn [objects id shape]
-                                        (assoc objects id (bfl/clean-shape-post-decode shape)))
+                                        (assoc objects id (bfl/clean-v3-shape-post-decode shape)))
                                       objects
                                       objects))))
         clean-component-pre-decode
@@ -884,59 +968,208 @@
          (decode-tokens-status)
          (validate-tokens-status))))
 
+(defn- raise-invalid-shape-identity
+  [file-id page-id reason hint]
+  (ex/raise :type :validation
+            :code :binfile-invalid-shape-identity
+            :reason reason
+            :hint hint
+            :file-id file-id
+            :page-id page-id))
+
+(defn- check-shape-entries
+  [entries file-id page-id]
+  (reduce (fn [ids {:keys [id]}]
+            (cond
+              (not (uuid? id))
+              (raise-invalid-shape-identity file-id page-id :invalid-entry-id
+                                            "Corrupt page shape: the entry name must contain a UUID.")
+
+              (contains? ids id)
+              (raise-invalid-shape-identity file-id page-id :duplicate-shape-id
+                                            "Corrupt page shape: the same UUID appears more than once.")
+
+              :else
+              (conj ids id)))
+          #{}
+          entries))
+
+(defn- check-shape-entry-id
+  [file-id page-id id raw-id]
+  (let [shape-id (uuid/coerce raw-id)]
+    (cond
+      (nil? raw-id)
+      (raise-invalid-shape-identity file-id page-id :missing-shape-id
+                                    "Corrupt page shape: the shape is missing its ID.")
+
+      (not (uuid? shape-id))
+      (raise-invalid-shape-identity file-id page-id :invalid-shape-id
+                                    "Corrupt page shape: the shape ID must be a UUID.")
+
+      (not= id shape-id)
+      (raise-invalid-shape-identity file-id page-id :shape-id-mismatch
+                                    "Corrupt page shape: the shape ID does not match the entry name."))))
+
 (defn- read-file-shapes
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id page-id]
-  (->> (get-in entries-index [:shapes (str file-id) (str page-id)])
-       (reduce (fn [result {:keys [id entry]}]
-                 (let [object (->> (read-entry cfg input entry)
-                                   (bfl/clean-shape-pre-decode)
-                                   (decode-shape)
-                                   (bfl/clean-shape-post-decode))]
-                   (if (= id (:id object))
-                     (assoc result id object)
-                     result)))
-               {})
-       (not-empty)))
+  (when (contains? (:noncanonical-shape-paths entries-index) [file-id page-id])
+    (raise-invalid-shape-identity file-id page-id :noncanonical-shape-path
+                                  "Corrupt page shape: the entry path does not match the required format."))
+  (let [entries (get-in entries-index [:shapes (str file-id) (str page-id)])]
+    (check-shape-entries entries file-id page-id)
+    (->> entries
+         (reduce (fn [result {:keys [id entry]}]
+                   (let [raw-object (read-entry cfg input entry)]
+                     (check-shape-entry-id file-id page-id id (:id raw-object))
+                     (when (and (= id uuid/zero) (not= "frame" (:type raw-object)))
+                       (raise-invalid-shape-identity file-id page-id :invalid-root-type
+                                                     "Corrupt page shape: the root must be a frame."))
+                     (assoc result id
+                            (-> raw-object
+                                (bfl/clean-shape-pre-decode)
+                                (decode-shape)
+                                (bfl/repair-v3-page-text-corners)
+                                (bfl/clean-v3-shape-post-decode)))))
+                 {})
+         (not-empty))))
+
+(defn- get-last-raw-field
+  [object field]
+  (-> (reduce-kv (fn [[position :as current] key candidate]
+                   (if (and (= field (json/read-kebab-key key))
+                            (> (first candidate) position))
+                     candidate
+                     current))
+                 [0 nil]
+                 object)
+      (second)))
+
+(defn- check-raw-page-flow-keys
+  [text canonical?]
+  (let [position (volatile! 0)
+        ;; Retain the original keys and mark source fields in textual order
+        ;; so the raw lookup selects the same value as the normal parser.
+        page     (json/read (StringReader. text)
+                            :value-fn (fn [key value]
+                                        (if (#{:flows :options} (json/read-kebab-key key))
+                                          [(vswap! position inc) value]
+                                          value)))
+        source   (if canonical? page (get-last-raw-field page :options))
+        flows    (get-last-raw-field source :flows)]
+    (if (map? flows)
+      ;; Check map identities before the schema decoder can merge UUID aliases.
+      (ctp/decode-flow-map
+       (map (fn [[id flow]]
+              [id (if (map? flow)
+                    (do
+                      (ctp/check-flow-keys (keys flow))
+                      (reduce-kv (fn [result key value]
+                                   (let [key (json/read-kebab-key key)]
+                                     (if (#{:id :name :starting-frame} key)
+                                       (assoc result key value)
+                                       result)))
+                                 {}
+                                 flow))
+                    flow)])
+            flows))
+      (doseq [flow flows
+              :when (map? flow)]
+        (ctp/check-flow-keys (keys flow))))))
+
+(defn- raise-invalid-page-identity
+  [file-id reason hint]
+  (ex/raise :type :validation
+            :code :binfile-invalid-page-identity
+            :reason reason
+            :hint hint
+            :file-id file-id))
+
+(defn- check-page-entries
+  [entries file-id]
+  (when-not (seq entries)
+    (raise-invalid-page-identity file-id :missing-pages "Corrupt file: no page metadata found."))
+  (reduce (fn [ids {:keys [id]}]
+            (cond
+              (not (uuid? id))
+              (raise-invalid-page-identity file-id :invalid-entry-id "Corrupt page: the entry name must contain a UUID.")
+
+              (contains? ids id)
+              (raise-invalid-page-identity file-id :duplicate-page-id "Corrupt page: the same UUID appears more than once.")
+
+              :else (conj ids id)))
+          #{}
+          entries))
+
+(defn- read-page-entry
+  [cfg input entry file-id id recover-legacy?]
+  (let [text           (with-open [^AutoCloseable reader (zip-entry-reader cfg input entry)]
+                         (slurp reader))
+        raw            (json/read (StringReader. text) :key-fn json/read-kebab-key)
+        raw-id         (:id raw)
+        page-id        (uuid/coerce raw-id)
+        _              (cond
+                         (nil? raw-id)
+                         (raise-invalid-page-identity file-id :missing-page-id "Corrupt page: the page is missing its ID.")
+
+                         (not (uuid? page-id))
+                         (raise-invalid-page-identity file-id :invalid-page-id "Corrupt page: the page ID must be a UUID.")
+
+                         (not= id page-id)
+                         (raise-invalid-page-identity file-id :page-id-mismatch "Corrupt page: the page ID does not match the entry name."))
+        decoded        (decode-page raw)
+        page           (dissoc decoded :options)
+        canonical?     (contains? page :flows)
+        options        (:options decoded)
+        legacy-options (when (and recover-legacy? (not canonical?) (map? options))
+                         (select-keys options [:flows]))
+        flows          (if canonical? (:flows page) (:flows legacy-options))]
+    (when (and (or (vector? flows) (map? flows)) (seq flows))
+      (check-raw-page-flow-keys text canonical?))
+    (cond-> page
+      (seq legacy-options) (assoc :options legacy-options))))
 
 (defn- read-file-pages
-  [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
+  [{:keys [::bfc/input ::entries-index] :as cfg} file-id recover-legacy?]
+  (when (contains? (:noncanonical-page-paths entries-index) file-id)
+    (raise-invalid-page-identity file-id :noncanonical-page-path
+                                 "Corrupt page: the entry path does not match the required format."))
   (let [entries (get-in entries-index [:pages (str file-id)])]
+    (check-page-entries entries file-id)
     (->> (d/enumerate entries)
-         (keep (fn [[index {:keys [id entry]}]]
-                 (let [page (->> (read-entry cfg input entry)
-                                 (decode-page))
-                       page (dissoc page :options)]
-                   (tap-progress cfg {:section :page :id id :file-id file-id
-                                      :current (inc index) :total (count entries)})
-                   (when (= id (:id page))
-                     (let [objects (read-file-shapes cfg file-id id)
-                           objects (cond-> objects
-                                     (not (cfh/root? (get objects uuid/zero)))
-                                     (assoc uuid/zero (ctp/make-root-shape objects)))]
-                       (assoc page :objects objects))))))
+         (map (fn [[index {:keys [id entry]}]]
+                (let [page (read-page-entry cfg input entry file-id id recover-legacy?)]
+                  (tap-progress cfg {:section :page :id id :file-id file-id
+                                     :current (inc index) :total (count entries)})
+                  (let [objects (read-file-shapes cfg file-id id)
+                        objects (cond-> objects
+                                  (not (contains? objects uuid/zero))
+                                  (assoc uuid/zero (ctp/make-root-shape objects)))]
+                    (assoc page :objects objects)))))
          (sort-by :index)
          (reduce (fn [result {:keys [id] :as page}]
                    (assoc result id (dissoc page :index)))
                  (d/ordered-map)))))
 
 (defn- read-file-thumbnails
-  [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (->> (get-in entries-index [:thumbnails (str file-id)])
-       (reduce (fn [result {:keys [page-id frame-id tag entry]}]
-                 (let [object (->> (read-entry cfg input entry)
-                                   (decode-file-thumbnail)
-                                   (validate-file-thumbnail))]
+  [{:keys [::entries-index] :as cfg} file-id]
+  (if (contains? (get-in @bfc/*state* [:input-cache file-id]) :thumbnails)
+    (get-in @bfc/*state* [:input-cache file-id :thumbnails])
+    (->> (get-in entries-index [:thumbnails (str file-id)])
+         (reduce (fn [result {:keys [page-id frame-id tag entry]}]
+                   (when (::pre-scan cfg)
+                     (tap-progress cfg {:section :manifest}))
+                   (let [object (read-decoded-entry cfg entry decode-file-thumbnail validate-file-thumbnail)]
 
-                   (if (and (= frame-id (:frame-id object))
-                            (= page-id (:page-id object))
-                            (= tag (:tag object)))
-                     (conj result object)
-                     result)))
-               [])
-       (not-empty)))
+                     (if (and (= frame-id (:frame-id object))
+                              (= page-id (:page-id object))
+                              (= tag (:tag object)))
+                       (conj result object)
+                       result)))
+                 [])
+         (not-empty))))
 
 (defn- read-file-data
-  [cfg file-id tokens-source]
+  [cfg file-id tokens-source recover-legacy?]
   (let [colors               (read-file-colors cfg file-id)
         typographies         (read-file-typographies cfg file-id)
         tokens-lib           (read-file-tokens-lib cfg file-id)
@@ -947,7 +1180,7 @@
         tokens-status        (read-file-tokens-status cfg file-id effective-tokens-lib)
         components           (read-file-components cfg file-id)
         plugin-data          (read-file-plugin-data cfg file-id)
-        pages                (read-file-pages cfg file-id)]
+        pages                (read-file-pages cfg file-id recover-legacy?)]
     {:pages (-> pages keys vec)
      :pages-index (into {} pages)
      :colors colors
@@ -957,15 +1190,36 @@
      :components components
      :plugin-data plugin-data}))
 
+(defn- read-storage-references
+  "Pre-scan the bundle references and return a map that associates every
+  storage object id with the set of buckets that its references require.
+  The bucket of an object is decided by the reference, so an object shared
+  by references of different buckets is stored once per bucket."
+  [{:keys [::manifest] :as cfg}]
+  ;; Keep accepted metadata for the import: duplicate manifest file IDs must
+  ;; reuse it rather than read and charge the same entries again.
+  (reduce (fn [references file-id]
+            (let [cfg        (assoc cfg ::pre-scan true)
+                  media      (read-file-media cfg file-id)
+                  thumbnails (read-file-thumbnails cfg file-id)]
+              (vswap! bfc/*state* assoc-in [:input-cache file-id]
+                      {:media media :thumbnails thumbnails})
+              (-> references
+                  (bfc/collect-storage-references :media media)
+                  (bfc/collect-storage-references :thumbnail thumbnails))))
+          {}
+          (distinct (map :id (:files manifest)))))
+
 (defn- import-file
   [{:keys [::db/conn ::bfc/project-id ::manifest] :as cfg}
    {file-id :id file-name :name}
    position]
-  (let [cfg        (with-outer-counter cfg :files position)
-        file-id'   (bfc/lookup-index file-id)
-        file       (read-file cfg file-id)
-        media      (read-file-media cfg file-id)
-        thumbnails (read-file-thumbnails cfg file-id)]
+  (let [cfg             (with-outer-counter cfg :files position)
+        file-id'        (bfc/lookup-index file-id)
+        file            (read-file cfg file-id)
+        recover-legacy? (fmg/legacy-page-flows-pending? file)
+        media           (read-file-media cfg file-id)
+        thumbnails      (read-file-thumbnails cfg file-id)]
 
     (l/dbg :hint "processing file"
            :id (str file-id')
@@ -982,8 +1236,7 @@
       (let [params (-> item
                        (update :id bfc/lookup-index)
                        (assoc :file-id file-id')
-                       (d/update-when :media-id bfc/lookup-index)
-                       (d/update-when :thumbnail-id bfc/lookup-index))]
+                       (bfc/resolve-storage-row :media))]
 
         (tap-progress cfg {:section :media :id (:id params) :file-id file-id
                            :current (inc index) :total (count media)})
@@ -999,7 +1252,7 @@
         (db/insert! conn :file-media-object params)))
 
     (doseq [[index item] (d/enumerate thumbnails)]
-      (let [media-id  (bfc/lookup-index (:media-id item))
+      (let [media-id  (:media-id (bfc/resolve-storage-row item :thumbnail))
             object-id (-> (assoc item :file-id file-id')
                           (cth/fmt-object-id))
             params    {:file-id file-id'
@@ -1018,7 +1271,7 @@
         (db/insert! conn :file-tagged-object-thumbnail params
                     ::db/on-conflict-do-nothing? true)))
 
-    (let [data (-> (read-file-data cfg file-id (:tokens-source file))
+    (let [data (-> (read-file-data cfg file-id (:tokens-source file) recover-legacy?)
                    (d/without-nils)
                    (assoc :id file-id')
                    (cond-> (:options file)
@@ -1035,9 +1288,15 @@
                                      {:generated-by (get manifest :generated-by)
                                       :referer (or (get manifest :referer) (get manifest :refer))}))
                    (dissoc :options)
-                   (dissoc :tokens-source))
+                   (dissoc :tokens-source)
+                   (bfl/clean-page-flows recover-legacy?))
           file  (bfc/process-file cfg file)
           file  (ctf/check-file file)]
+
+      ;; The file schema checks component objects only as maps.
+      (doseq [component (vals (get-in file [:data :components]))
+              shape (vals (:objects component))]
+        (cts/check-shape-gradients shape))
 
       (bfm/register-pending-migrations! cfg file)
       (bfc/save-file! cfg file)
@@ -1101,17 +1360,27 @@
   ;; we will lose all registry of the pending to reconcile blobs
   ;; what the storage subsystem registers in other parallel
   ;; transaction
-  (let [storage (sto/resolve cfg)
-        entries (:objects entries-index)
-        total   (count entries)]
+  (let [storage    (sto/resolve cfg)
+        ;; Without object entries there is nothing to persist and no
+        ;; reference to resolve: skip the media/thumbnails pre-scan.
+        references (if (seq (:objects entries-index))
+                     (read-storage-references cfg)
+                     {})
+        entries    (filterv #(contains? references (:id %)) (:objects entries-index))
+        total      (count entries)]
 
-    (doseq [[index {:keys [id entry]}] (d/enumerate entries)]
+    (doseq [[index {:keys [id entry]}] (d/enumerate entries)
+            :let [buckets (get references id)]]
+      ;; Only the objects that some reference uses are persisted, and the
+      ;; bucket of each of them is decided by the reference: an object
+      ;; shared by references of different buckets is stored once per
+      ;; bucket.
       (tap-progress cfg {:section :storage-objects
                          :current (inc index) :total total})
       (let [object  (-> (read-entry cfg input entry)
                         (decode-storage-object)
+                        (dissoc :bucket)
                         (d/update-when :content-type bfc/normalize-content-type)
-                        (update :bucket d/nilv sto/default-bucket)
                         (validate-storage-object))
 
             ext     (cmedia/mtype->extension (:content-type object))
@@ -1155,21 +1424,24 @@
               content (if-let [{:keys [bytes hash]} clean]
                         (-> (sto/content bytes)
                             (sto/wrap-with-hash hash))
-                        content)
-              params  (-> object
-                          (dissoc :id :size)
-                          (assoc ::sto/content content)
-                          (assoc ::sto/deduplicate? true)
-                          (assoc ::sto/touched-at timestamp))
-              sobject (sto/put-object! storage params)]
+                        content)]
 
-          (l/dbg :hint "persisted storage object"
-                 :id (str (:id sobject))
-                 :prev-id (str id)
-                 :bucket (:bucket params)
-                 ::l/sync? true)
+          (doseq [bucket buckets]
+            (let [params  (-> object
+                              (dissoc :id :size)
+                              (assoc :bucket bucket)
+                              (assoc ::sto/content content)
+                              (assoc ::sto/deduplicate? true)
+                              (assoc ::sto/touched-at timestamp))
+                  sobject (sto/put-object! storage params)]
 
-          (vswap! bfc/*state* update :index assoc id (:id sobject)))))))
+              (l/dbg :hint "persisted storage object"
+                     :id (str (:id sobject))
+                     :prev-id (str id)
+                     :bucket bucket
+                     ::l/sync? true)
+
+              (vswap! bfc/*state* bfc/assoc-storage-id id bucket (:id sobject)))))))))
 
 (defn- add-to-file
   "Add a resolved library entry to a file in the file-grouped resolution.
@@ -1406,11 +1678,6 @@
         (vreset! cs cause)
         (vreset! ab true)
         (throw cause))
-
-      (catch java.io.IOException _cause
-        ;; Do nothing, EOF means client closes connection abruptly
-        (vreset! ab true)
-        nil)
 
       (catch clojure.lang.ExceptionInfo cause
         (if (= :interrupt (:type (ex-data cause)))

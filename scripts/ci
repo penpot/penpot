@@ -36,8 +36,11 @@ else
   NC=''
 fi
 
+# Section separator for the run configuration, module headers and summary.
+SEPARATOR='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
+
 # Available modules
-ALL_MODULES=("frontend" "backend" "common" "render-wasm" "exporter" "mcp" "plugins" "library" "media-processor")
+ALL_MODULES=("render-wasm" "frontend" "backend" "common" "exporter" "mcp" "plugins" "library" "media-processor")
 
 # Module commands
 declare -A LINT_CMD=(
@@ -60,7 +63,7 @@ declare -A TEST_CMD=(
   [exporter]="pnpm run test:quiet"
   [mcp]="pnpm run test"
   [plugins]="pnpm run test"
-  [library]="pnpm run test"
+  [library]="pnpm run build:lib && pnpm run test"
   [media-processor]="pnpm run test"
 )
 
@@ -89,11 +92,11 @@ declare -A FMT_FIX_CMD=(
 )
 
 declare -A BUILD_CMD=(
-  [frontend]="NODE_ENV=production pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets"
+  [frontend]="NODE_ENV=production pnpm run build:wasm && NODE_ENV=production pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets"
   [backend]="clojure -T:build jar"
   [common]=""
   [render-wasm]="./build"
-  [exporter]="NODE_ENV=production pnpm run build:app"
+  [exporter]="NODE_ENV=production pnpm run build:wasm && NODE_ENV=production pnpm run build:app"
   [mcp]="pnpm run build"
   [plugins]="pnpm run build:runtime && pnpm run build:plugins && pnpm run build:styles-example && pnpm run build:doc"
   [library]="NODE_ENV=production clojure -M:dev:shadow-cljs release library"
@@ -154,9 +157,9 @@ log_header() {
   local current=$2
   local total=$3
   echo ""
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
   echo -e "${CYAN} ${BOLD}[$current/$total] $module${NC}"
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
 }
 
 run_task() {
@@ -257,9 +260,9 @@ run_module() {
 
 print_summary() {
   echo ""
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
   echo -e "${CYAN} ${BOLD}SUMMARY${NC}"
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
 
   local total=0
   local passed=0
@@ -562,7 +565,7 @@ main() {
   # Print configuration
   echo ""
   echo -e "${CYAN}${BOLD}Penpot CI Orchestrator${NC}"
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
   echo -e "  ${BOLD}Modules:${NC}  ${MODULES[*]}"
   echo -e "  ${BOLD}Tasks:${NC}    ${TASKS[*]}"
   echo -e "  ${BOLD}Fix mode:${NC} $FIX_MODE"

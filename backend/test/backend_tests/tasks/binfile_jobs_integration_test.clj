@@ -176,6 +176,33 @@
         (< (System/nanoTime) deadline) (recur)
         :else (throw (ex-info "Database operation did not block" {:pid pid}))))))
 
+(t/deftest export-job-fails-when-the-storage-probe-fails
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        storage (get-storage)
+        source  (jio/file (io/resource "backend_tests/test_files/sample.jpg"))
+        content (sto/wrap-with-hash (sto/content source) (sto/calculate-hash source))
+        object  (sto/put-object! storage {::sto/content content
+                                          :content-type "image/jpeg"
+                                          :bucket "file-object-thumbnail"})
+        row     (th/create-file-media-object* {:file-id file-id :is-local true
+                                               :media-id (:id object)})
+        out     (create-export-binfile-job profile #{file-id})
+        job-id  (get-in out [:result :id])
+        before  (count (th/db-exec! ["SELECT id FROM storage_object"]))]
+    (t/is (th/success? out))
+    (wdisp/run-batch (dispatcher-cfg))
+    (with-redefs [bfc/get-file-media (fn [& _] [row])
+                  sto/get-object-by-hash (fn [& _] object)
+                  sto/readable-object? (fn [& _] (throw (java.io.IOException. "probe failed")))]
+      (run-one (runner-cfg "binfile")))
+    (let [row (job-row job-id)]
+      (t/is (= "failed" (:status row)))
+      (t/is (nil? (:resource-id row)))
+      (t/is (nil? (:result row)))
+      (t/is (= before (count (th/db-exec! ["SELECT id FROM storage_object"])))))
+    (t/is (empty? (seq (.list (jio/file tmp/default-tmp-dir)))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TESTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -389,10 +416,10 @@
         release (promise)
         read-bytes sto/get-object-bytes]
     (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-    (with-redefs [sto/get-object-bytes (fn [storage object]
+    (with-redefs [sto/get-object-bytes (fn [storage object & args]
                                          (deliver entered true)
                                          (await-value release)
-                                         (read-bytes storage object))]
+                                         (apply read-bytes storage object args))]
       (let [assembly (future (db/tx-run! th/*system* media/assemble-chunks (:id profile) upload))]
         (try
           (await-value entered)
@@ -644,9 +671,9 @@
         job-id    (submit-upload-import profile upload)
         get-bytes sto/get-object-bytes
         events    (atom [])]
-    (with-redefs [sto/get-object-bytes (fn [storage object]
+    (with-redefs [sto/get-object-bytes (fn [storage object & args]
                                          (jobs/cancel th/*system* job-id)
-                                         (get-bytes storage object))
+                                         (apply get-bytes storage object args))
                   audit/submit (fn [_ event] (swap! events conj event))]
       (wdisp/run-batch (dispatcher-cfg))
       (run-one (runner-cfg "binfile")))

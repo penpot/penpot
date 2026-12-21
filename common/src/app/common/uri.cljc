@@ -39,6 +39,21 @@
   [s]
   (u/query-string->map s))
 
+#?(:clj
+   (defn raw-query
+     "Return the raw query component of `s` when `s` is a valid absolute URI
+      with a scheme and a query, or nil otherwise. The host is not required.
+      The query keeps its original encoding."
+     [s]
+     (when (string? s)
+       (try
+         (let [uri   (java.net.URI. s)
+               query (.getRawQuery uri)]
+           (when (and (.isAbsolute uri)
+                      (not (str/blank? query)))
+             query))
+         (catch Exception _ nil)))))
+
 (defn default-encode-value
   [v]
   (if (keyword? v) (name v) v))

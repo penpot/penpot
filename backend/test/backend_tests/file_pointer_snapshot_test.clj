@@ -734,6 +734,7 @@
         page-b  (first others)
         guide   (uuid/random)
         flow    (uuid/random)
+        board   (uuid/random)
         thread  (uuid/random)]
 
     (update-file! :profile-id (:id profile)
@@ -771,13 +772,24 @@
                                    :id flow
                                    :params {:id flow
                                             :name "flow"
-                                            :starting-frame uuid/zero}}
+                                            :starting-frame board}}
+                                  {:type :add-obj
+                                   :page-id page-a
+                                   :id board
+                                   :parent-id uuid/zero
+                                   :frame-id uuid/zero
+                                   :components-v2 true
+                                   :obj (cts/setup-shape {:id board
+                                                          :name "board"
+                                                          :frame-id uuid/zero
+                                                          :parent-id uuid/zero
+                                                          :type :frame})}
                                   {:type :set-comment-thread-position
                                    :page-id page-a
                                    :comment-thread-id thread
                                    :frame-id uuid/zero
                                    :position {:x 10 :y 10}}]
-                                 (add-rect-changes page-a 45)))
+                                 (add-rect-changes page-a 44)))
 
     (let [ids-before (page-pointer-ids file-id)
           page       (fdata/with-pointers th/*system*
