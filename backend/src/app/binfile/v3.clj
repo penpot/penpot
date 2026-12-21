@@ -361,7 +361,13 @@
         pages-index   (:pages-index data)
 
         thumbnails   (->> (bfc/get-file-object-thumbnails cfg file-id)
-                          (bfc/resolve-storage-references storage :thumbnail))]
+                          (bfc/resolve-storage-references storage :thumbnail)
+                          (filterv (fn [{:keys [object-id]}]
+                                     (or (cth/valid-object-id? object-id)
+                                         (do (l/wrn :hint "skip thumbnail with malformed object-id"
+                                                    :file-id (str file-id)
+                                                    :object-id object-id)
+                                             false)))))]
 
     (tap-progress cfg {:section :file :id file-id :name (:name file)})
 

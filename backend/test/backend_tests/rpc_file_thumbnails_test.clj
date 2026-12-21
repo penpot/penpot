@@ -73,7 +73,7 @@
         data1   {::th/type :create-file-object-thumbnail
                  ::rpc/profile-id (:id profile)
                  :file-id (:id file)
-                 :object-id "test-key-1"
+                 :object-id (thc/fmt-object-id (:id file) page-id (uuid/random) "frame")
                  :media {:filename "sample.jpg"
                          :size 312043
                          :path (th/tempfile "backend_tests/test_files/sample.jpg")
@@ -273,16 +273,17 @@
       (t/is (some? (sto/get-object storage (:media-id row2)))))))
 
 (t/deftest create-file-object-thumbnail-sanitizes-svg
-  (let [storage (::sto/storage th/*system*)
-        profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)
-                                    :is-shared false})]
+  (let [storage   (::sto/storage th/*system*)
+        profile   (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)
+                                      :is-shared false})
+        object-id (thc/fmt-object-id (:id file) (uuid/random) (uuid/random) "frame")]
     (th/with-temp-file [path evil-svg]
       (let [data {::th/type :create-file-object-thumbnail
                   ::rpc/profile-id (:id profile)
                   :file-id (:id file)
-                  :object-id "test-key-svg"
+                  :object-id object-id
                   :media {:filename "evil.svg"
                           :size (fs/size path)
                           :path path
@@ -385,16 +386,17 @@
                      (th/db-delete! :storage-object {:id (:media-id row1)}))))))
 
 (t/deftest get-file-object-thumbnail
-  (let [storage (::sto/storage th/*system*)
-        profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)
-                                    :is-shared false})
+  (let [storage   (::sto/storage th/*system*)
+        profile   (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)
+                                      :is-shared false})
+        object-id (thc/fmt-object-id (:id file) (uuid/random) (uuid/random) "frame")
 
         data   {::th/type :create-file-object-thumbnail
                 ::rpc/profile-id (:id profile)
                 :file-id (:id file)
-                :object-id "test-key-2"
+                :object-id object-id
                 :media {:filename "sample.jpg"
                         :size 7923
                         :path (th/tempfile "backend_tests/test_files/sample2.jpg")
@@ -421,21 +423,22 @@
       ;; (th/print-result! out)
 
       (let [result (:result out)]
-        (t/is (contains? result "test-key-2"))))))
+        (t/is (contains? result object-id))))))
 
 (t/deftest create-file-object-thumbnail
   (th/db-delete! :task {:name "object-update"})
-  (let [storage (::sto/storage th/*system*)
-        profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)
-                                    :is-shared false})
-        data    {::th/type :create-file-object-thumbnail
-                 ::rpc/profile-id (:id profile)
-                 :file-id (:id file)
-                 :object-id "test-key-2"
-                 :media {:filename "sample.jpg"
-                         :mtype "image/jpeg"}}]
+  (let [storage   (::sto/storage th/*system*)
+        profile   (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)
+                                      :is-shared false})
+        object-id (thc/fmt-object-id (:id file) (uuid/random) (uuid/random) "frame")
+        data      {::th/type :create-file-object-thumbnail
+                   ::rpc/profile-id (:id profile)
+                   :file-id (:id file)
+                   :object-id object-id
+                   :media {:filename "sample.jpg"
+                           :mtype "image/jpeg"}}]
 
     (let [data (update data :media
                        (fn [media]
@@ -454,6 +457,58 @@
           out  (th/multipart-command! data)]
       (t/is (nil? (:error out)))
       (t/is (map? (:result out))))))
+
+(defn- create-with-object-id
+  "Call create-file-object-thumbnail with a real image and the object-id
+  that object-id-fn builds from the file. Returns the file and the RPC
+  output."
+  [profile object-id-fn]
+  (let [file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)
+                                 :is-shared false})
+        out  (th/multipart-command!
+              {::th/type :create-file-object-thumbnail
+               ::rpc/profile-id (:id profile)
+               :file-id (:id file)
+               :object-id (object-id-fn file)
+               :media {:filename "sample.jpg"
+                       :size 312043
+                       :path (th/tempfile "backend_tests/test_files/sample.jpg")
+                       :mtype "image/jpeg"}})]
+    [file out]))
+
+(defn- check-rejected-object-id
+  [object-id-fn]
+  (let [profile    (th/create-profile* 1)
+        before     (count (th/db-exec! ["SELECT id FROM storage_object"]))
+        [file out] (create-with-object-id profile object-id-fn)
+        error      (:error out)]
+    (t/is (nil? (:result out)))
+    (t/is (th/ex-info? error))
+    (t/is (th/ex-of-type? error :validation))
+    (t/is (th/ex-of-code? error :params-validation))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))
+    (t/is (= before (count (th/db-exec! ["SELECT id FROM storage_object"]))))))
+
+(t/deftest create-file-object-thumbnail-rejects-object-id-without-separator
+  (check-rejected-object-id (constantly "test-key-1")))
+
+(t/deftest create-file-object-thumbnail-rejects-object-id-with-two-parts
+  (check-rejected-object-id (fn [file] (str (:id file) "/" (uuid/random)))))
+
+(t/deftest create-file-object-thumbnail-rejects-object-id-with-non-uuid-part
+  (check-rejected-object-id (fn [file] (str (:id file) "/not-a-uuid/" (uuid/random) "/frame"))))
+
+(t/deftest create-file-object-thumbnail-rejects-object-id-with-empty-tag
+  (check-rejected-object-id (fn [file] (str (:id file) "/" (uuid/random) "/" (uuid/random) "/"))))
+
+(t/deftest create-file-object-thumbnail-accepts-formatted-object-id
+  (let [profile    (th/create-profile* 1)
+        [file out] (create-with-object-id
+                    profile
+                    (fn [file] (thc/fmt-object-id (:id file) (uuid/random) (uuid/random) "frame")))]
+    (t/is (nil? (:error out)))
+    (t/is (= 1 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
 
 ;; --- delete-file-object-thumbnails (batch)
 
@@ -1019,7 +1074,7 @@
         data    {::th/type :create-file-object-thumbnail
                  ::rpc/profile-id (:id profile)
                  :file-id (:id file)
-                 :object-id "test-key-forged"
+                 :object-id (thc/fmt-object-id (:id file) (uuid/random) (uuid/random) "frame")
                  :media {:filename "x.png"
                          :size 1
                          :path (fs/path "/etc/passwd")

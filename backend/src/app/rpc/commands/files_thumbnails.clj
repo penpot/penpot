@@ -286,7 +286,7 @@
   schema:create-file-object-thumbnail
   [:map {:title "create-file-object-thumbnail"}
    [:file-id ::sm/uuid]
-   [:object-id [:string {:max 250}]]
+   [:object-id [:and [:string {:max 250}] [:fn thc/valid-object-id?]]]
    [:media media.v/schema:upload]
    [:tag {:optional true} [:string {:max 50}]]])
 

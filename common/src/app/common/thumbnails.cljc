@@ -28,6 +28,18 @@
      :frame-id (parse-uuid frame-id)
      :tag tag}))
 
+(defn valid-object-id?
+  "True when object-id has the file-id/page-id/frame-id/tag shape that
+  fmt-object-id produces."
+  [object-id]
+  (let [[file-id page-id frame-id tag & more] (str/split object-id "/")]
+    (and (some? tag)
+         (not (str/empty? tag))
+         (empty? more)
+         (some? (parse-uuid file-id))
+         (some? (parse-uuid page-id))
+         (some? (parse-uuid frame-id)))))
+
 (defn get-file-id
   [object-id]
   (uuid/uuid (str/slice object-id 0 (str/index-of object-id "/"))))

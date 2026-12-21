@@ -117,6 +117,7 @@
    [common-tests.svg-path-test]
    [common-tests.svg-test]
    [common-tests.text-test]
+   [common-tests.thumbnails-test]
    [common-tests.time-test]
    [common-tests.token-test]
    [common-tests.transit-test]
@@ -260,6 +261,7 @@
    'common-tests.svg-path-test
    'common-tests.svg-test
    'common-tests.text-test
+   'common-tests.thumbnails-test
    'common-tests.time-test
    'common-tests.token-test
    'common-tests.transit-test
