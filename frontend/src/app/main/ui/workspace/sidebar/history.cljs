@@ -282,7 +282,8 @@
           (-> (parse-entry raw-entry)
               ((resolve-shape-types entries objects))
               (select-entry)
-              (assoc :timestamp  (:timestamp  raw-entry)
+              (assoc :history-id (:history-id raw-entry)
+                     :timestamp  (:timestamp  raw-entry)
                      :undo-group (:undo-group raw-entry)
                      :by         (:by         raw-entry))))
         entries))
@@ -339,7 +340,7 @@
                                 :show-detail @show-detail?)
            :on-pointer-enter #(reset! hover? true)
            :on-pointer-leave #(reset! hover? false)
-           :on-click #(st/emit! (dwu/undo-to-index idx-entry))}
+           :on-click #(st/emit! (dwu/undo-to-index idx-entry (:history-id entry)))}
 
      [:div {:class (stl/css :history-entry-summary)}
       [:div {:class (stl/css :history-entry-summary-icon)}
@@ -395,7 +396,7 @@
                           :text (tr "workspace.undo.empty")}]]
        [:ul {:class (stl/css :history-entries)}
         (for [[idx-entry entry] (->> entries (map-indexed vector) reverse)] #_[i (range 0 10)]
-             [:> history-entry* {:key (str "entry-" idx-entry)
+             [:> history-entry* {:key (str (:history-id entry))
                                  :entry entry
                                  :idx-entry idx-entry
                                  :is-current (= idx-entry index)

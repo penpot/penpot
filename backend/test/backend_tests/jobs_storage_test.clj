@@ -12,6 +12,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.jobs :as jobs]
    [app.jobs.storage :as js]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
@@ -28,8 +29,7 @@
 
 (defn- make-cfg
   []
-  {::db/pool th/*pool*
-   ::sto/storage (get-storage)})
+  (assoc th/*system* ::sto/storage (get-storage)))
 
 (defn- get-object-row
   "The `storage_object` row, deleted rows included."
@@ -41,6 +41,17 @@
   (js/put-resource cfg profile-id {:content (sto/content content)
                                    :filename "artifact.penpot"
                                    :mtype "application/zip"}))
+
+(defn- claim-input-job
+  [cfg profile-id resource-id]
+  (let [job-id (jobs/submit cfg {::jobs/name        :import-binfile
+                                 ::jobs/queue       :binfile
+                                 ::jobs/profile-id  profile-id
+                                 ::jobs/resource-id resource-id
+                                 ::jobs/params      {:project-id (uuid/next) :name "package"}})
+        claim  (jobs/claim-next cfg {:tenant (cf/get :tenant) :queue :binfile})]
+    (t/is (= job-id (:id claim)))
+    claim))
 
 (t/deftest put-resource-stores-the-artifact-for-its-owner
   (let [cfg        (make-cfg)
@@ -129,25 +140,22 @@
       (t/is (thrown? Exception (js/load-input cfg (dissoc context :resource-id)))))
 
     (t/testing "an input that was already released cannot be read again"
-      (t/is (true? (js/release-input cfg context)))
+      (t/is (true? (js/release-resource cfg (:resource-id staged))))
       (t/is (thrown? Exception (js/load-input cfg context))))))
 
-(t/deftest release-input-is-idempotent-and-never-throws
-  (let [cfg        (make-cfg)
-        profile-id (:id (th/create-profile* 1))
-        staged     (put-artifact cfg profile-id "package-bytes")
-        context    {:id          (uuid/next)
-                    :resource-id (:resource-id staged)
-                    :profile-id  profile-id}]
+(t/deftest unowned-resource-release-is-idempotent
+  (let [cfg         (make-cfg)
+        profile-id  (:id (th/create-profile* 1))
+        resource-id (:resource-id (put-artifact cfg profile-id "package-bytes"))]
 
-    (t/is (true? (js/release-input cfg context)))
-    (t/is (some? (:deleted-at (get-object-row (:resource-id staged)))))
+    (t/is (true? (js/release-resource cfg resource-id)))
+    (t/is (some? (:deleted-at (get-object-row resource-id))))
 
     (t/testing "releasing twice is a no-op, not an error"
-      (t/is (false? (js/release-input cfg context))))
+      (t/is (false? (js/release-resource cfg resource-id))))
 
     (t/testing "releasing a job without a resource is a no-op too"
-      (t/is (nil? (js/release-input cfg (dissoc context :resource-id)))))))
+      (t/is (nil? (js/release-input cfg {:id (uuid/next)}))))))
 
 (t/deftest release-input-clears-the-reference-of-the-job
   ;; a job that no longer owns its package must not keep pointing at a
@@ -155,25 +163,10 @@
   (let [cfg        (make-cfg)
         profile-id (:id (th/create-profile* 1))
         staged     (put-artifact cfg profile-id "package-bytes")
-        job-id     (uuid/next)
-        context    {:id          job-id
-                    :resource-id (:resource-id staged)
-                    :profile-id  profile-id}]
-
-    (th/db-insert! :job {:id           job-id
-                         :name         "import-binfile"
-                         :tenant       (cf/get :tenant)
-                         :queue        "binfile"
-                         :params       (db/json {})
-                         :priority     100
-                         :max-retries  0
-                         :retry-num    0
-                         :status       "running"
-                         :profile-id   profile-id
-                         :resource-id  (:resource-id staged)
-                         :scheduled-at (ct/now)
-                         :created-at   (ct/now)
-                         :modified-at  (ct/now)})
+        claim      (claim-input-job cfg profile-id (:resource-id staged))
+        job-id     (:id claim)
+        cfg        (assoc cfg ::jobs/attempt-token (:attempt-token claim))
+        context    (jobs/make-context claim)]
 
     (t/is (true? (js/release-input cfg context)))
 
@@ -186,6 +179,29 @@
     (t/testing "releasing twice leaves the row alone"
       (t/is (false? (js/release-input cfg context)))
       (t/is (nil? (:resource-id (th/db-get :job {:id job-id})))))))
+
+(t/deftest attempt-cannot-release-another-input
+  (let [cfg         (make-cfg)
+        profile-id  (:id (th/create-profile* 1))
+        resource-id (:resource-id (put-artifact cfg profile-id "this job's input"))
+        unrelated   (:resource-id (put-artifact cfg profile-id "unrelated input"))
+        job         (claim-input-job cfg profile-id resource-id)
+        cfg         (assoc cfg ::jobs/attempt-token (:attempt-token job))]
+    (t/is (false? (js/release-resource cfg unrelated (:id job))))
+    (t/is (nil? (:deleted-at (get-object-row unrelated))))
+    (t/is (= resource-id (:resource-id (th/db-get :job {:id (:id job)}))))))
+
+(t/deftest stale-attempt-cannot-release-the-current-input
+  (let [cfg         (make-cfg)
+        profile-id  (:id (th/create-profile* 1))
+        resource-id (:resource-id (put-artifact cfg profile-id "package-bytes"))
+        claim       (claim-input-job cfg profile-id resource-id)
+        stale-cfg   (assoc cfg ::jobs/attempt-token (:attempt-token claim))
+        context     (jobs/make-context claim)]
+    (th/db-update! :job {:attempt-token (uuid/next)} {:id (:id claim)})
+    (t/is (false? (js/release-input stale-cfg context)))
+    (t/is (nil? (:deleted-at (get-object-row resource-id))))
+    (t/is (= resource-id (:resource-id (th/db-get :job {:id (:id claim)}))))))
 
 (t/deftest release-resource-releases-a-package-no-job-owns
   ;; the creation path stages the package before the job exists: when the

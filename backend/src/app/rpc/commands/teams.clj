@@ -19,8 +19,9 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.email :as eml]
+   [app.features.deletion-model :as deletion-model]
    [app.features.logical-deletion :as ldel]
-   [app.jobs :as jobs]
+   [app.features.profile-purge :as profile-purge]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.media.validation :as media.v]
@@ -54,9 +55,10 @@
 
 (defn get-permissions
   [conn profile-id team-id]
-  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
-    (when (seq rows)
-      (assoc (types.team/derive-role-flags rows) :can-read true))))
+  (when-not (deletion-model/profile-root-hidden-team? conn team-id)
+    (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
+      (when (seq rows)
+        (assoc (types.team/derive-role-flags rows) :can-read true)))))
 
 (defn get-read-permissions
   [cfg profile-id team-id]
@@ -245,8 +247,11 @@
 
 (defn- get-owned-teams
   [cfg profile-id]
-  (->> (db/exec! cfg [sql:get-owned-teams profile-id])
-       (into [] (map decode-row))))
+  (let [teams  (db/exec! cfg [sql:get-owned-teams profile-id])
+        hidden (deletion-model/get-profile-root-hidden-team-ids cfg (map :id teams))]
+    (->> teams
+         (remove #(contains? hidden (:id %)))
+         (into [] (map decode-row)))))
 
 (sv/defmethod ::get-owned-teams
   {::doc/added "2.8.0"
@@ -319,7 +324,7 @@
           (let [sql (str "WITH teams AS (" sql ") "
                          "SELECT t.* FROM teams AS t "
                          "  JOIN project AS p ON (p.team_id = t.id) "
-                         " WHERE p.id=?")]
+                         " WHERE p.id=? AND p.deleted_at IS NULL")]
             (db/exec-one! cfg [sql default-team-id profile-id project-id]))
 
           (some? file-id)
@@ -327,13 +332,14 @@
                          "SELECT t.* FROM teams AS t "
                          "  JOIN project AS p ON (p.team_id = t.id) "
                          "  JOIN file AS f ON (f.project_id = p.id) "
-                         " WHERE f.id=?")]
+                         " WHERE f.id=? AND f.deleted_at IS NULL "
+                         "   AND p.deleted_at IS NULL")]
             (db/exec-one! cfg [sql default-team-id profile-id file-id]))
 
           :else
           (throw (IllegalArgumentException. "invalid arguments")))]
 
-    (if result
+    (if (and result (not (deletion-model/profile-root-hidden-team? cfg (:id result))))
       (-> result
           (decode-row)
           (process-permissions))
@@ -427,7 +433,9 @@
       (do
         (check-read-permissions! cfg profile-id team-id)
         (get-users conn team-id))
-      (let [{team-id :id} (get-team-for-file conn file-id)]
+      (let [team-id (perms/resolve-team-id conn {:file-id file-id})]
+        (when-not team-id
+          (ex/raise :type :not-found :code :object-not-found))
         (check-read-permissions! cfg profile-id team-id)
         (get-users conn team-id)))))
 
@@ -570,10 +578,13 @@
 
 (defn get-team-info
   [cfg {:keys [id] :as params}]
-  (-> (db/get* cfg :team
-               {:id id}
-               {::sql/columns [:id :is-default :features]})
-      (decode-row)))
+  (when-let [team (db/get* cfg :team
+                           {:id id}
+                           {::sql/columns [:id :is-default :features :deleted-at]})]
+    (when-not (deletion-model/profile-root-hidden-team? cfg id)
+      (-> team
+          (dissoc :deleted-at)
+          (decode-row)))))
 
 (sv/defmethod ::get-team-info
   "Retrieve minimal team info by its ID."
@@ -1054,16 +1065,19 @@
 
     ;; Protect the user's personal default team from deletion.
     ;; Organization-scoped default teams ("Personal Projects") are allowed to be deleted when they have no files.
-    (when (and (:is-default team) (not in-organization?))
+    (when (and (not in-organization?)
+               (or (:is-default team) (profile-purge/default-reference? conn :team team-id)))
       (ex/raise :type :validation
                 :code :non-deletable-team
                 :hint "impossible to delete default team"))
 
-    (let [delay           (ldel/get-deletion-delay team)
+    ;; Do not replace a deadline set by a concurrent deletion.
+    (let [previous        (db/get* conn :team {:id team-id} {::db/for-update true ::db/remove-deleted false})
+          delay           (ldel/get-deletion-delay team)
           organization-id (dm/get-in team [:organization :id])
           team-name       (:name team)
           team            (db/update! conn :team
-                                      {:deleted-at (ct/in-future delay)}
+                                      {:deleted-at (or (:deleted-at previous) (ct/in-future delay))}
                                       {:id team-id}
                                       {::db/return-keys true})]
 
@@ -1071,11 +1085,6 @@
       (when (contains? cf/flags :admin-console)
         (nitrate/call cfg :delete-team {:profile-id profile-id :team-id team-id}))
 
-      (jobs/submit cfg
-                   {::jobs/name :delete-object
-                    ::jobs/params {:object :team
-                                   :deleted-at (:deleted-at team)
-                                   :id team-id}})
       ;; The team is soft-deleted, so every subscription its members hold
       ;; loses its authorization at once. One event: the watcher resolves
       ;; the members itself.

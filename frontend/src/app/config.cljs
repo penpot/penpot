@@ -386,7 +386,7 @@
 ;; `resolve-file-media` (inspector, code panel, image previews,
 ;; code generators, etc.) automatically receives a share-id without
 ;; having to thread it through every call site. Workspace callers
-;; leave it nil and continue to get the original URL shape.
+;; leave the share-id nil.
 (defonce ^:private ^{:doc "Active share-id used by `resolve-file-media`."
                      :dynamic true}
   current-share-id
@@ -398,6 +398,17 @@
   [share-id]
   (set! current-share-id share-id))
 
+(defonce ^:private ^:dynamic current-media-context nil)
+
+(defn set-current-media-file-id
+  [scope file-id]
+  (set! current-media-context [scope file-id]))
+
+(defn clear-current-media-file-id
+  [scope file-id]
+  (when (= current-media-context [scope file-id])
+    (set! current-media-context nil)))
+
 (defn resolve-file-media
   ([media]
    (resolve-file-media media false))
@@ -407,7 +418,8 @@
         (cond-> (u/join public-uri "assets/by-file-media-id/")
           (true? thumbnail?) (u/join (dm/str id "/thumbnail"))
           (false? thumbnail?) (u/join (dm/str id))
-          (some? current-share-id) (u/join (dm/str "?share-id=" current-share-id)))))))
+          (some? current-share-id) (u/add-query-param :share-id (str current-share-id))
+          (some? current-media-context) (u/add-query-param :file-id (str (second current-media-context))))))))
 
 (defn resolve-href
   [resource]

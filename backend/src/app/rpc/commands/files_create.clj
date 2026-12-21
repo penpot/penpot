@@ -15,6 +15,8 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-lifecycle :as lifecycle]
+   [app.features.project-modified :as project-modified]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -24,7 +26,9 @@
    [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
    [app.util.services :as sv]
-   [clojure.set :as set]))
+   [clojure.set :as set])
+  (:import
+   java.sql.SQLTransientException))
 
 (defn create-file-role!
   [conn {:keys [file-id profile-id role]}]
@@ -64,9 +68,7 @@
         (->> (assoc params :file-id (:id file) :role :owner)
              (create-file-role! conn))
 
-        (db/update! conn :project
-                    {:modified-at (ct/now)}
-                    {:id project-id})
+        (project-modified/advance conn project-id (ct/now))
 
         ;; The storage pointer is internal bookkeeping: it never leaves the
         ;; backend in a response.
@@ -114,14 +116,19 @@
                         ::quotes/profile-id profile-id
                         ::quotes/project-id project-id})
 
-    ;; Acquire a row-level lock on the team and re-read its features
+    (let [path (lifecycle/lock-live-project-path conn project-id :write-project-and-team)]
+      (when (not= (:team-id path) team-id)
+        (throw (SQLTransientException. "Project moved during file creation"))))
+    (projects/check-edition-permissions! conn profile-id project-id)
+
+    ;; Re-read the locked team's features
     ;; inside the same transaction before the read-modify-write below.
     ;; Without the lock, two concurrent create-file calls on the same
     ;; team can both observe the same team.features value, each
     ;; compute a different union, and the second UPDATE silently
     ;; overwrites the first (lost update under READ COMMITTED).
     (let [team-features (-> (db/exec-one! conn
-                                          ["SELECT features FROM team WHERE id = ? FOR UPDATE"
+                                          ["SELECT features FROM team WHERE id = ?"
                                            team-id])
                             :features
                             (db/decode-pgarray #{}))]

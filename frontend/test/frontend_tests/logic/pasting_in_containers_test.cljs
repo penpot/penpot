@@ -19,18 +19,29 @@
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
+   [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.groups :as dwgr]
+   [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.svg-upload :as dwsvg]
+   [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.streams :as ms]
+   [app.main.worker :as mw]
+   [app.render-wasm.api.fonts :as wasm.fonts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
    [potok.v2.core :as ptk]))
 
 (defonce ^:private original-navigator-clipboard
@@ -1342,6 +1353,138 @@
            ;; ==== Check
            (t/is (= "#ff0000" (-> rect1' :fills first :fill-color)))))
        stopper))))
+
+(defn- ^:async check-props-paste-resize
+  [phase]
+  (let [shared?  (= phase :shared)
+        file     (cond-> (-> (cthf/sample-file :file :page-label :p1)
+                             (cths/add-sample-shape :text :type :text :grow-type :auto-width
+                                                    :width 50 :height 20 :content (txt/change-text nil "First")))
+                   shared? (cths/add-sample-shape :other-text :type :text :grow-type :auto-width
+                                                  :width 60 :height 20 :content (txt/change-text nil "Second"))
+                   true (-> (cthf/add-sample-page :p2)
+                            (ctho/add-rect :rect :name "Before")
+                            (cthf/switch-to-page :p1)))
+        store    (ths/setup-store file)
+        file-id  (:id file)
+        p1       (cthi/id :p1)
+        p2       (cthi/id :p2)
+        text-id  (cthi/id :text)
+        rect-id  (cthi/id :rect)
+        ids      (cond-> [text-id] shared? (conj (cthi/id :other-text)))
+        fills    (cths/sample-fills-color :fill-color "#ff0000")
+        shape    (fn [page id] (get-in @store [:files file-id :data :pages-index page :objects id]))
+        color    (fn [] (-> (shape p1 text-id) :fills first :fill-color))
+        width    (fn [] (-> (shape p1 text-id) :selrect :width))
+        rect-name (fn [] (:name (shape p2 rect-id)))
+        history  #(get-in @store [:workspace-undo :items])
+        pending  #(get-in @store [:workspace-undo :transactions-pending])
+        before   (color)
+        retries  (atom [])
+        ready    (atom false)
+        commits  (atom [])
+        measure$ (rx/subject)
+        debounce rx/debounce
+        delay    rx/delay
+        undo-sub (rx/subs! #(ptk/emit! store %) (dwu/watch-commits (ptk/input-stream store)))
+        sub      (->> (ptk/input-stream store)
+                      (rx/filter dch/commit?)
+                      (rx/map deref)
+                      (rx/subs! #(swap! commits conj %)))]
+    (install-read-clipboard!
+     (transit/encode-str {:type :copied-props :features #{"components/v2"} :version 67
+                          :props {:fills fills} :images []}))
+    (thw/setup-wasm-mocks!)
+    (try
+      (await
+       (mock/with-mocks*
+         {rx/debounce (mock/stub (fn [ms events]
+                                   (if (= ms dwwt/debounce-resize-text-time)
+                                     (rx/buffer-until measure$ events)
+                                     (debounce ms events))))
+          rx/delay (mock/stub (fn [ms events]
+                                (if (= ms 20)
+                                  (rx/defer
+                                   #(let [retry$ (rx/subject)]
+                                      (swap! retries conj retry$)
+                                      (rx/concat (rx/ignore (rx/take 1 retry$)) events)))
+                                  (delay ms events))))
+          wasm.fonts/get-content-fonts (mock/stub (constantly [{:font-id "sourcesanspro"}]))
+          wasm.fonts/font-ready? (mock/stub (fn [_] @ready))
+          mw/ask! (mock/stub (constantly (rx/empty)))
+          mw/emit! (mock/stub (constantly nil))}
+         (ptk/emit! store #(assoc-in % [:workspace-local :selected] (into (d/ordered-set) ids))
+                    (dw/paste-selected-props))
+         (await (async/wait-for #(= (count ids) (count @retries))
+                                "the paste delegated its resize and it is waiting for fonts"))
+         (let [undo-id (first (keys (pending)))
+               paste-group (:undo-group (first @commits))]
+           (t/is (some? undo-id))
+           (t/is (some? paste-group))
+           (t/is (= "#ff0000" (color)))
+           (t/is (= 50 (width)))
+           (when (#{:batch :shared} phase)
+             (reset! ready true)
+             (rx/push! (first @retries) :ready))
+           (if shared?
+             (do
+               (rx/push! measure$ :first)
+               (t/is (= 100 (width)) "the first text has already been measured")
+               (t/is (= #{undo-id} (set (keys (pending)))) "the other text still owns the transaction")
+               (t/is (empty? (history)))
+               (rx/push! (second @retries) :ready)
+               (rx/push! measure$ :second)
+               (t/is (= 100 (-> (shape p1 (second ids)) :selrect :width)))
+               (t/is (empty? (pending)))
+               (t/is (= [paste-group paste-group paste-group] (mapv :undo-group @commits)))
+               (t/is (= 1 (count (history))) "the paste and both resizes have one history row"))
+             (do
+               (ptk/emit! store (dwpg/finalize-page file-id p1)
+                          (dwpg/initialize-page file-id p2))
+               (t/is (= p2 (:current-page-id @store)))
+               (t/is (empty? (pending)) "the canceled resize no longer owns the transaction")
+               (let [settled (atom false)]
+                 (rx/dispose! (rx/subs! (fn [_] (reset! settled true)) (wrf/settled ids)))
+                 (t/is (true? @settled) "reflow ends without measuring the old page"))
+               (reset! ready true)
+               (rx/push! (first @retries) :stale)
+               (rx/push! measure$ :stale)
+               (t/is (= 1 (count @commits)) "no stale geometry commit")
+               (t/is (= 50 (width)))
+               (ptk/emit! store (dwsh/update-shapes [rect-id] #(assoc % :name "After")))
+               (t/is (= "After" (rect-name)))
+               (t/is (not= paste-group (:undo-group (peek @commits))))
+               (t/is (= 2 (count (history))))
+               (when (= 2 (count (history)))
+                 (let [[paste-row edit-row] (mapv :history-id (history))]
+                   (ptk/emit! store dwu/undo)
+                   (t/is (= ["Before" "#ff0000"] [(rect-name) (color)]))
+                   (ptk/emit! store dwu/redo)
+                   (t/is (= ["After" "#ff0000"] [(rect-name) (color)]))
+                   (ptk/emit! store (dwu/undo-to-index -1))
+                   (t/is (= ["Before" before] [(rect-name) (color)]))
+                   (ptk/emit! store (dwu/undo-to-index 0 paste-row))
+                   (t/is (= ["Before" "#ff0000"] [(rect-name) (color)]))
+                   (ptk/emit! store (dwu/undo-to-index 1 edit-row))
+                   (t/is (= ["After" "#ff0000"] [(rect-name) (color)]))))))
+           (await (async/->promise (wrf/settled ids))))))
+      (finally
+        (rx/dispose! undo-sub)
+        (rx/dispose! sub)
+        (rx/dispose! store)
+        (rx/end! measure$)
+        (run! rx/end! @retries)
+        (thw/teardown-wasm-mocks!)))))
+
+(t/deftest ^:async changing-pages-closes-the-paste-undo-while-a-font-is-pending
+  (await (check-props-paste-resize :font)))
+
+(t/deftest ^:async changing-pages-closes-the-paste-undo-after-the-resize-enters-the-batch
+  (await (check-props-paste-resize :batch)))
+
+(t/deftest ^:async a-paste-undo-stays-open-until-both-text-resizes-finish
+  (await (check-props-paste-resize :shared)))
+
 (defn- paste-fill-rect
   "Pastes a fill-width rect into a board built with `board-attrs` and
   calls `check` with the pasted rect and the board read back from the file."

@@ -16,12 +16,13 @@
   also carry the optional metadata {::family, ::resource-role}, which the
   consumers of the job (quotes, storage helpers) read from the registry: the
   substrate never reads them. The registry of job-defs is plain integrant
-  wiring (::jobs/defs); submit, dispatch and management consume it by
+   wiring (::jobs/defs); submission, execution and management consume it by
   reference.
 
   Two execution modes are provided:
   - `submit` (durable): validates + JSON-encodes params and inserts a row
-    into the `job` table; the dispatcher/runner machinery does the rest.
+     into the `job` table. A runner or management client claims the next
+     eligible row only when it has capacity to run it.
   - `request` (ephemeral): synchronous request/response over the redis
     queues with a reply-key and a dedicated, unbounded connection pool;
     external workers answer with `reply`.
@@ -34,13 +35,11 @@
   schema a uuid comes back as the text it is on disk and a uuid used as a map
   key as a keyword, so a def that keys a result map by uuid must declare it.
 
-  Any job that can run longer than `:jobs-lease` must call `heartbeat`
-  on its loop, otherwise the dispatcher marks it `aborted` (a system-side
-  terminal state, like `cancelled` but set by the dispatcher instead of
-  a user: never retried, kept for triage and reported with an error
-  log) while its side effects continue. A beat that finds the job no
-  longer active raises an `:interrupt`, an internal signal that the task
-  should stop the work in course, never an error. `heartbeat` also accepts
+   A long-running job must call `heartbeat` as it makes progress.
+   Reconciliation aborts an expired attempt with an uncertain outcome or
+   queues the same job for another attempt if the producer permits replay.
+   A heartbeat that no longer owns the attempt raises `:interrupt`, an
+   internal signal to stop. `heartbeat` also accepts
   an optional `progress` report, which is stored as a `progress` row of
   `job_event`: progress is durable history, not a mutable column, and
   needs no Redis.
@@ -49,10 +48,9 @@
   topic of that profile after the transaction commits, so a client can
   follow the job without polling the database.
 
-  Reserved ledger columns (`profile_id`, `error`, `result`, `resource_id`,
-  `expires_at`) are only written by `submit` (profile, resource and expiry
-  references) and by the terminal writers; `submit` never infers them from
-  `params`."
+   `submit` stores the profile, optional resource reference and `result_ttl_ms`
+   separately from business params. A terminal transition writes the result or
+   error and sets `expires_at` from that retention period when present."
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
@@ -64,6 +62,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.profile-purge :as profile-purge]
    [app.jobs.metrics :as metrics]
    [app.metrics :as mtx]
    [app.msgbus :as mbus]
@@ -86,16 +85,13 @@
   whole row, and adding a key here is a decision, not an accident.
 
   `queue` is deliberately absent: it is a routing detail of the
-  dispatcher, not a property of the job. `name` already says which job
+   runner, not a property of the job. `name` already says which job
   this is, and a handler has no use for the queue it happened to be
   scheduled on.
 
-  The retry keys are absent too. Retry policy belongs to the runner: it
-  is the one comparing `retry-num` with `max-retries` and deciding
-  whether to schedule again. A handler has no use for the counter, and
-  the attempt number would lie anyway: the `noop` retry strategy runs
-  again without incrementing it, so a durable \"which execution is this\"
-  number would need a second counter that nothing bounds.
+   Retry and attempt fields are absent too. The runner compares `retry-num`
+   with `max-retries`; the attempt number advances at every claim, including
+   recovery that does not spend that retry budget.
 
   `profile-id` is the owner of a user-facing job and nil for an internal
   one. It travels here so a handler can revalidate permissions and check
@@ -164,7 +160,7 @@
    ;; Runs in the winning complete/fail/cancel transaction with the cfg and
    ;; a terminal job map. Params and result are decoded, status is terminal,
    ;; and result or error is present only for its corresponding outcome.
-   ;; A throw rolls the transition back; dispatcher aborts do not invoke it.
+   ;; A throw rolls the transition back; system aborts do not invoke it.
    [::on-terminal {:optional true} ::sm/fn]
    ;; A result crosses a plain JSON column on its way out of the job, so a
    ;; uuid comes back as the text it is on disk and a uuid used as a map
@@ -295,11 +291,18 @@
 ;;
 ;; The conflict target repeats the index predicate on purpose: that is
 ;; how PostgreSQL infers a partial unique index.
+(def ^:private queue-prefix "postgres/")
+
+(defn- physical-queue
+  [queue]
+  (str queue-prefix (d/name queue)))
+
 (def ^:private sql:insert-new-job
   "insert into job (id, name, tenant, params, queue, label, priority,
-                    max_retries, profile_id, resource_id, expires_at,
-                    created_at, modified_at, scheduled_at, exclusive, dedupe)
-   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    max_retries, profile_id, resource_id, result_ttl_ms,
+                    created_at, modified_at, scheduled_at, exclusive, dedupe,
+                    start_before, replay_safe, delivery_mode)
+   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'postgres')")
 
 ;; A single live row per key: `::jobs/skip-if-active` affects no row and
 ;; the submit reports the job as skipped.
@@ -323,9 +326,13 @@
 (def ^:private sql:conflict-debounce
   "on conflict (tenant, name, queue, label)
        where dedupe and status = 'new'
-   do update set params       = excluded.params,
-                 scheduled_at = excluded.scheduled_at,
-                 modified_at  = excluded.modified_at
+    do update set params        = excluded.params,
+                  scheduled_at  = excluded.scheduled_at,
+                  modified_at   = excluded.modified_at,
+                  start_before  = excluded.start_before,
+                  replay_safe   = excluded.replay_safe,
+                  result_ttl_ms = excluded.result_ttl_ms
+    where job.delivery_mode = 'postgres'
    returning id")
 
 ;; A plain submit has no conflict target but still answers with the id of
@@ -361,10 +368,9 @@
    ;; Technical reference (storage object) kept for garbage collection. It
    ;; is a column, never part of `params`, and it is never inferred from it.
    [::resource-id {:optional true} ::sm/uuid]
-   ;; Retention of the job: when it is set, the jobs GC deletes the row
-   ;; (and reclaims its resource) once the instant has passed. User-facing
-   ;; jobs set it at creation; internal jobs leave it nil.
-   [::expires-at {:optional true} ::ct/inst]])
+   [::start-before {:optional true} ::ct/inst]
+   [::replay-safe {:optional true} ::sm/boolean]
+   [::result-ttl {:optional true} ::ct/duration]])
 
 (def check-options
   (sm/check-fn schema:options))
@@ -419,9 +425,10 @@
   encodes them as plain JSON and inserts a row into the `job` table.
   Fire-and-forget: returns the job id immediately.
 
-  The optional ledger columns (`::profile-id`, `::resource-id` and
-  `::expires-at`) are validated and stored as columns; nothing is inferred
-  from `params`.
+  The optional ownership and execution policies are separate from `params`.
+  `::result-ttl` starts at the terminal transition, not at submit.
+  `::start-before` limits claims, including retries. `::replay-safe` opts this
+  particular job into recovery after loss of its attempt.
 
   With `::skip-if-active`, the row is inserted as exclusive: the
   database admits a single live row (a `new`, `scheduled`, `running` or
@@ -470,8 +477,8 @@
   unique index of the option decides."
   [cfg {:keys [::params ::name ::delay ::queue ::priority ::max-retries
                ::dedupe ::debounce ::skip-if-active ::label
-               ::profile-id ::resource-id ::expires-at]
-        :or   {delay 0 queue :default priority 100 max-retries 3 label ""}
+               ::profile-id ::resource-id ::result-ttl ::start-before ::replay-safe]
+        :or   {delay 0 queue :default priority 100 max-retries 3 label "" replay-safe false}
         :as   options}]
 
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
@@ -514,15 +521,20 @@
     ;; otherwise. The statement is what decides: a conflicting one affects
     ;; no row (the skip) or refreshes the pending row (the debounce) and
     ;; answers with its id, so the row it names is always a real one.
+    (when (and result-ttl (neg? (inst-ms result-ttl)))
+      (ex/raise :type :validation :code :invalid-job-result-ttl
+                :hint "job result retention must not be negative"))
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn]}]
+                  (profile-purge/check-job-admission conn profile-id)
                   (if-let [result
                            (db/exec-one! conn [sql id job-name tenant payload
-                                               queue label priority max-retries
-                                               profile-id resource-id expires-at
+                                               (physical-queue queue) label priority max-retries
+                                               profile-id resource-id (some-> result-ttl inst-ms)
                                                now now scheduled-at
                                                (boolean skip-if-active)
-                                               (boolean (or dedupe debounce))])]
+                                               (boolean (or dedupe debounce))
+                                               start-before replay-safe])]
                     (let [created? (= id (:id result))]
                       (db/after-commit
                        #(if created?
@@ -600,7 +612,11 @@
   result only when its job-def declares a result decoder)."
   [cfg job-id]
   (when-let [row (db/get* cfg :job {:id job-id})]
-    (decode-result-of cfg (decode-row row))))
+    (let [row (cond-> (dissoc row :attempt-token)
+                (and (= "postgres" (:delivery-mode row))
+                     (str/starts-with? (:queue row) queue-prefix))
+                (update :queue subs (count queue-prefix)))]
+      (decode-result-of cfg (decode-row row)))))
 
 (defn get-user-status
   "Map the internal job status to the user-facing status."
@@ -624,14 +640,10 @@
   #{"start" "progress" "retry" "end"})
 
 (def ^:private known-outcomes
-  ;; mirrors the `job_event` end outcomes. `aborted` is only ever written
-  ;; by the dispatcher sweeps, orphan and lost (one bulk insert per sweep
-  ;; in the same transaction of its status change, see
-  ;; `app.worker.dispatcher`): no `app.jobs` writer emits it.
   #{"completed" "failed" "cancelled" "aborted"})
 
 (def ^:private known-retry-reasons
-  #{"backoff" "noop"})
+  #{"backoff" "noop" "lease-recovery" "waiting-children"})
 
 (def ^:private max-progress-key-length
   "Longest accepted `:stage` or counter key. They name a vocabulary, they
@@ -842,6 +854,10 @@
   row), in which case the throttled writes become no-ops."
   nil)
 
+(def ^:dynamic *attempt-token*
+  "Execution token bound by the runner while invoking the claimed handler."
+  nil)
+
 (defn- should-write?
   "Throttle gate: true when the last recorded write for `job-id` is older
   than `interval` (or when there is none). Maintains a bounded in-memory
@@ -871,147 +887,143 @@
     @decision))
 
 (defn cleanup-throttle
-  "Remove `job-id` from the heartbeat and progress throttle atoms.
-  Called by the runner after a job completes (success or failure) to
-  prevent completed job IDs from accumulating in memory. The prune
-  fallback in `should-write?` remains as defense-in-depth."
-  [job-id]
-  (swap! heartbeats dissoc job-id)
-  (swap! progresses dissoc job-id))
+  "Drop only this attempt's heartbeat and progress throttle entries."
+  [job-id token]
+  (let [key [job-id token]]
+    (swap! heartbeats dissoc key)
+    (swap! progresses dissoc key)))
 
 (def ^:private active-statuses
-  "The statuses of a job that is still on its way. It mirrors the filter
-  of the heartbeat and progress writes below: a row outside this set is no
-  longer active and nothing can report to it."
   #{"new" "scheduled" "running" "retry"})
 
-(def ^:private sql:touch-heartbeat
-  "UPDATE job
-      SET modified_at = ?
-    WHERE id = ?
-      AND status IN ('new', 'scheduled', 'running', 'retry')")
+(defn- get-attempt-token
+  [cfg job-id]
+  (or (::attempt-token cfg)
+      (when (= *job-id* job-id) *attempt-token*)))
 
-(def ^:private sql:lock-active-job
-  "SELECT id FROM job
-    WHERE id = ?
-      AND status IN ('new', 'scheduled', 'running', 'retry')
-    FOR UPDATE")
+(defn- get-db-now
+  [cfg]
+  (:at (db/exec-one! cfg ["SELECT clock_timestamp() AS at"])))
 
-(defn- touch-job
-  [connectable job-id now]
-  (-> (db/exec-one! connectable [sql:touch-heartbeat now job-id])
-      (db/get-update-count)))
+(defn- attempt-owner?
+  [cfg {:keys [id status delivery-mode attempt-token] :as row}]
+  (and (= delivery-mode "postgres")
+       (= status "running")
+       (some? attempt-token)
+       (= attempt-token (get-attempt-token cfg id))
+       (if-let [{:keys [tenant queue names]} (::attempt-scope cfg)]
+         (and (= tenant (:tenant row))
+              (= (physical-queue queue) (:queue row))
+              (contains? (set names) (:name row)))
+         true)))
 
-(defn- report-progress
-  "Insert a progress event on an active job.
+(defn- permitted-attempt?
+  [cfg {:keys [lease-until] :as row} at]
+  (and (attempt-owner? cfg row)
+       (some? lease-until)
+       (ct/is-after? lease-until at)))
 
-  The row is locked first: a concurrent complete, fail or cancel blocks
-  here, so a progress event can never land on an already terminal job.
-  Returns 1 when the event was stored.
+(def ^:private sql:lock-job
+  "SELECT * FROM job WHERE id = ? FOR UPDATE")
 
-  Like every lifecycle write it owns its transaction (see `db/own-transaction`),
-  so a beat survives the rollback of the work around it."
-  [cfg job-id progress]
-  (db/tx-run! (db/own-transaction cfg)
-              (fn [{:keys [::db/conn] :as tx-cfg}]
-                (if (db/exec-one! conn [sql:lock-active-job job-id])
-                  (do
-                    (insert-event tx-cfg job-id "progress" progress)
-                    1)
-                  0))))
+(defn- get-locked-attempt
+  [cfg job-id]
+  (when-let [token (get-attempt-token cfg job-id)]
+    (when-let [job (db/exec-one! cfg ["SELECT * FROM job
+                                       WHERE id = ? AND attempt_token = ?
+                                         AND delivery_mode = 'postgres' AND status = 'running'
+                                       FOR UPDATE"
+                                      job-id token])]
+      ;; Sample the clock only after any wait for the row lock.
+      (let [at (get-db-now cfg)]
+        (when (permitted-attempt? cfg job at)
+          (assoc job :attempt-at at))))))
+
+(defn- interrupt-attempt
+  [job-id status]
+  (ex/raise :type :interrupt
+            :code :job-interrupted
+            :hint "the job attempt is no longer active"
+            :job-id job-id
+            :status (or status "gone")))
 
 (defn check-active
-  "Raise an `:interrupt` when the job is no longer active.
-
-  A job is active while its status is one of `active-statuses`; a row
-  that already reached a terminal state, or that no longer exists, is
-  not. The status is read from the row, because a write can only tell
-  that it matched no row, not why.
-
-  The interrupt is an internal signal, not an error: the caller is a task
-  that must stop the work in course. `heartbeat` calls this when one of
-  its writes finds the job gone, and a caller can also ask explicitly,
-  which is what the binfile adapter does before and after its run.
-  Answers with the cfg, so a caller can thread the check into its run."
+  "Check ownership and lifetime without locking. Use `protect-attempt` before
+  committing a business effect."
   [cfg job-id]
-  (let [job (get-job cfg job-id)]
-    (when-not (and (some? job) (contains? active-statuses (:status job)))
-      (ex/raise :type :interrupt
-                :code :job-interrupted
-                :hint "the job is no longer active"
-                :job-id job-id
-                :status (or (:status job) "gone")))
+  (let [job (db/exec-one! cfg ["SELECT job.*, clock_timestamp() AS attempt_at
+                                FROM job WHERE id = ?" job-id])]
+    (when-not (and job (permitted-attempt? cfg job (:attempt-at job)))
+      (interrupt-attempt job-id (:status job)))
     cfg))
 
+(defn protect-attempt
+  "Lock the active attempt in the caller's transaction before a business
+  write. Do not heartbeat from that transaction after taking this lock."
+  [cfg job-id]
+  (assert (db/connection-map? cfg) "protect-attempt needs the write transaction")
+  (when-not (get-locked-attempt cfg job-id)
+    (interrupt-attempt job-id nil))
+  cfg)
+
+(defn- write-heartbeat
+  [cfg job-id renew? progress]
+  (db/tx-run! (db/own-transaction cfg)
+              (fn [tx-cfg]
+                (if-let [{:keys [attempt-at]} (get-locked-attempt tx-cfg job-id)]
+                  (do
+                    (when renew?
+                      (db/exec-one! tx-cfg ["UPDATE job SET modified_at = ?, lease_until = ?
+                                            WHERE id = ?"
+                                            attempt-at
+                                            (ct/plus attempt-at (cf/get-jobs-lease))
+                                            job-id]))
+                    (when progress
+                      (insert-event tx-cfg job-id "progress" progress))
+                    (+ (if renew? 1 0) (if progress 1 0)))
+                  (interrupt-attempt job-id
+                                     (:status (db/exec-one! tx-cfg
+                                                            ["SELECT status FROM job WHERE id = ?"
+                                                             job-id])))))))
+
+(defn- report-handler-progress
+  [cfg job-id progress]
+  (try
+    (write-heartbeat cfg job-id false progress)
+    (catch InterruptedException cause
+      (throw cause))
+    (catch Exception cause
+      (when (= :interrupt (:type (ex-data cause)))
+        (throw cause))
+      (l/err :hint "unable to persist job progress"
+             :job-id (str job-id)
+             :cause cause)
+      0)))
+
 (defn heartbeat
-  "Keep a running job alive and, optionally, report its progress.
-
-  Named options:
-
-  - `:job-id`   explicit job id; defaults to `::jobs/job-id` on the cfg
-                and then to the runner-bound `*job-id*`.
-  - `:progress` optional progress report (see `schema:progress`).
-  - `::force?`  internal: skips only the progress throttle.
-
-  Returns the number of durable writes performed, so 0 means there was
-  nothing to write: no job context, or the throttle did not allow it. A
-  write that finds the job no longer active raises an `:interrupt` (see
-  `check-active`) instead of counting zero, so a task in course stops at
-  its next beat.
-
-  Both writes go through the connection pool (`::db/pool` on the cfg),
-  never the caller transaction, so a beat survives a rollback of the
-  surrounding work: the `modified_at` touch is throttled to ~1s while
-  progress events go out at up to ~200ms, so the user sees movement
-  without hammering the row. External workers report progress as sparse
-  milestones, while handlers may beat on every iteration.
-
-  Like every other function here the cfg is a cfg: a bare pool or
-  connection is a caller bug and is not accommodated.
-
-  A progress report never touches a terminal row (beating one would
-  silently extend its retention window). The payload itself is validated
-  before any write, on every route: a malformed report is a caller bug,
-  not a transient failure, so it always raises. Only the insert itself is
-  forgiving on the handler path, where it is logged and ignored; the
-  forced path used by the management API propagates it so the external
-  worker can retry."
-  [cfg & {:keys [job-id progress] :as options}]
-  (let [job-id   (or job-id (get cfg ::job-id) *job-id*)
-        ;; a malformed report is a caller bug: never swallow it
+  "Renew a live attempt, optionally recording progress. The token defaults to
+  the runner's binding for this job. Forced heartbeats bypass throttling,
+  never ownership or expiry. Own the transaction so renewal survives caller
+  rollback. An in-process invocation without a job does not write."
+  [cfg & {:keys [job-id attempt-token progress] :as options}]
+  (let [job-id   (or job-id (::job-id cfg) *job-id*)
         progress (some-> progress validate-progress)]
     (when (uuid? job-id)
-      (let [connectable (::db/pool cfg)
-            now         (ct/now)
-            force?      (boolean (::force? options))
-            writes      (volatile! 0)]
-        (when (should-write? heartbeats job-id now heartbeat-interval)
-          (let [n (touch-job connectable job-id now)]
-            ;; the touch is conditional on the row still being active: a
-            ;; write that matched no row is what raises the interrupt
-            (when (zero? n)
-              (check-active cfg job-id))
-            (vswap! writes + n)))
-        (when (and (some? progress)
-                   (or force?
-                       (should-write? progresses job-id now progress-interval)))
-          (let [store #(report-progress cfg job-id progress)
-                n     (if force?
-                        (store)
-                        (try
-                          (store)
-                          (catch Throwable cause
-                            (l/err :hint "unable to persist job progress"
-                                   :tenant (cf/get :tenant)
-                                   :job-id (str job-id)
-                                   :cause cause)
-                            0)))]
-            ;; the raise stays outside the catch above: an interrupt is
-            ;; not a transient failure and must not be swallowed with it
-            (when (zero? n)
-              (check-active cfg job-id))
-            (vswap! writes + n)))
-        (int @writes)))))
+      (let [token    (or attempt-token (get-attempt-token cfg job-id))
+            cfg      (assoc cfg ::attempt-token token)
+            key      [job-id token]
+            now      (ct/now)
+            force?   (::force? options)
+            renew?   (or force? (should-write? heartbeats key now heartbeat-interval))
+            progress (when (and progress
+                                (or force? (should-write? progresses key now progress-interval)))
+                       progress)]
+        (when-not token
+          (interrupt-attempt job-id nil))
+        (if force?
+          (write-heartbeat cfg job-id true progress)
+          (+ (if renew? (write-heartbeat cfg job-id true nil) 0)
+             (if progress (report-handler-progress cfg job-id progress) 0)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; JOB WRITERS
@@ -1025,9 +1037,9 @@
 ;;
 ;; Every metric is registered with `db/after-commit` from inside the
 ;; transaction, next to the event, so it lands on the outermost commit
-;; whatever that is: a rolled back transition is never counted. Each
-;; writer owns that transaction (see `db/own-transaction`), so the commit
-;; in question is always its own.
+;; whatever that is: a rolled back transition is never counted. Lifecycle
+;; writers normally own their transaction; `complete-with-write` joins the
+;; caller's transaction so its completion commits with the business write.
 ;;
 ;; That callback swallows exceptions, which is why every writer below
 ;; opens with `(assert (mtx/instance cfg) ...)`. It reads like a
@@ -1082,26 +1094,6 @@
   explanation when it does not match."
   (sm/check-fn schema:job-error))
 
-(def orphan-error
-  "Error of a job whose execution process died or stopped reporting.
-  Nothing is alive to report it, so the dispatcher stores this and marks
-  the job `aborted` (system-side terminal, never retried) with its `end`
-  event in the same transaction: the durable state of the job is the
-  whole story."
-  (check-job-error {:type :internal
-                    :code :orphan
-                    :hint "job execution lease expired"}))
-
-(def lost-error
-  "Error of a job that was handed to its queue and no worker claimed it
-  within the dispatcher window. The queue message is gone (`scheduled`
-  means pushed), so the job is marked `aborted` (system-side terminal,
-  never retried) with its `end` event in the same transaction instead of
-  going back to `new`."
-  (check-job-error {:type :internal
-                    :code :lost
-                    :hint "job was not claimed after being scheduled"}))
-
 (def ^:private decode-job-error-value
   (sm/decoder schema:job-error sm/json-transformer))
 
@@ -1117,90 +1109,194 @@
 
 ;; --- CLAIM
 
-(def ^:private sql:claim-job
-  "UPDATE job
-      SET status='running', started_at=now(), modified_at=now()
-    WHERE id=?
-      AND scheduled_at=?
-      AND status IN ('new','scheduled','retry')
-    RETURNING retry_num")
+(def ^:private sql:claim-next
+  "WITH candidate AS MATERIALIZED (
+     SELECT id
+       FROM job
+      WHERE delivery_mode = 'postgres'
+        AND tenant = ? AND queue = ?
+        AND coalesce(name = ANY(?::text[]), true)
+        AND status IN ('new', 'retry')
+        AND (status = 'new' OR (attempt_no > 0 AND lease_until IS NULL))
+        AND scheduled_at <= statement_timestamp()
+        AND (start_before IS NULL OR start_before > statement_timestamp())
+      ORDER BY priority DESC, scheduled_at, id
+      LIMIT 1 FOR UPDATE SKIP LOCKED
+   ), started AS MATERIALIZED (
+     SELECT id, clock_timestamp() AS at FROM candidate
+   )
+   UPDATE job
+      SET status = 'running', started_at = started.at, modified_at = started.at,
+          attempt_no = attempt_no + 1, attempt_token = ?,
+          lease_until = started.at + ?::interval
+     FROM started
+    WHERE job.id = started.id
+      AND (job.start_before IS NULL OR job.start_before > started.at)
+   RETURNING job.*")
 
-(defn claim
-  "Claim a job on behalf of a worker, internal or external, and record the
-  `start` event.
-
-  Only transitions a pending row (new/scheduled/retry) to `running`, and
-  requires an exact `scheduled-at` match with the value advertised in the
-  queue payload, so a duplicate or stale payload (the row was claimed in
-  the meantime, or is already aborted) affects 0 rows and must be
-  skipped. Returns the number of affected rows.
-
-  The event carries `attempt` = `retry_num + 1`: the number of the
-  attempt this run consumes from the retry budget."
-  [cfg job-id scheduled-at]
+(defn claim-next
+  "Claim one ready PostgreSQL job using this worker's tenant, queue and optional
+  job-name allowlist. An empty allowlist claims nothing. Return the committed
+  row, including its execution token, or nil if there was no candidate."
+  [cfg {:keys [tenant queue names]}]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
   (db/tx-run! (db/own-transaction cfg)
               (fn [{:keys [::db/conn] :as tx-cfg}]
-                (if-let [{:keys [retry-num]}
-                         (db/exec-one! conn [sql:claim-job job-id scheduled-at])]
-                  (do
-                    (insert-event tx-cfg
-                                  job-id "start" {:attempt (inc (long retry-num))})
-                    1)
-                  0))))
+                (let [allowed (when (some? names)
+                                (db/create-array conn "text" (mapv d/name names)))]
+                  (when-let [{:keys [id attempt-no scheduled-at started-at name] :as job}
+                             (db/exec-one! conn [sql:claim-next tenant (physical-queue queue)
+                                                 allowed (uuid/random)
+                                                 (db/interval (cf/get-jobs-lease))])]
+                    (insert-event tx-cfg id "start" {:attempt attempt-no})
+                    (db/after-commit
+                     #(metrics/record-claim-wait cfg name (- (inst-ms started-at)
+                                                             (inst-ms scheduled-at))))
+                    (assoc job :queue (d/name queue)))))))
 
 ;; --- RETRY
 
 (def ^:private sql:retry-job
   "UPDATE job
-      SET status='retry', modified_at=?, scheduled_at=?, retry_num=?, error=?
-    WHERE id=?
-      AND status IN ('running','retry')
-    RETURNING retry_num")
+      SET status = 'retry', modified_at = ?, scheduled_at = ?, retry_num = ?,
+          error = ?, lease_until = NULL, attempt_token = NULL
+    WHERE id = ?")
+
+(defn- store-retry
+  [cfg {:keys [id attempt-no] :as job} at scheduled-at retry-num error reason]
+  (db/exec-one! cfg [sql:retry-job at scheduled-at retry-num (when error (db/json error)) id])
+  (insert-event cfg id "retry" {:attempt attempt-no :reason (name reason)})
+  (db/after-commit #(metrics/record-retry cfg (:name job) reason))
+  1)
 
 (defn retry-job
-  "Schedule the next attempt of a running job and record the `retry` event.
-
-  `next-retry-num` is the counter after the transition and `reason` says
-  how we got there, one of `:backoff` or `:noop`. A backoff increments the
-  counter, a noop keeps it, so the event always reports the attempt that
-  counts against `max-retries`: a noop retry re-reports the same number,
-  because it consumed no budget. Returns the number of affected rows; a
-  terminal job is left untouched and writes no event."
+  "Schedule another invocation when the current attempt permits replay
+  or when a binfile handler suspended before publication."
   [cfg job-id next-retry-num scheduled-at error reason]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
-  (let [job     (get-job cfg job-id)
-        encoded (db/json (check-job-error error))]
-    (db/tx-run! (db/own-transaction cfg)
-                (fn [{:keys [::db/conn] :as tx-cfg}]
-                  (if-let [{:keys [retry-num]}
-                           (db/exec-one! conn [sql:retry-job (ct/now) scheduled-at
-                                               next-retry-num encoded job-id])]
-                    (do
-                      (insert-event tx-cfg
-                                    job-id "retry" {:attempt (inc (long retry-num))
-                                                    :reason   (name reason)})
-                      (db/after-commit
-                       #(metrics/record-retry tx-cfg
-                                              (:name job)
-                                              reason))
-                      1)
-                    0)))))
+  (check-job-error error)
+  (db/tx-run! (db/own-transaction cfg)
+              (fn [tx-cfg]
+                (if-let [job (get-locked-attempt tx-cfg job-id)]
+                  (let [owner-busy (and (= :noop reason)
+                                        (wrk/owner-busy-retry? job (assoc error :strategy ::wrk/noop)))]
+                    (if (or owner-busy (:replay-safe job))
+                      (store-retry tx-cfg job (:attempt-at job) scheduled-at
+                                   (if owner-busy (:retry-num job) next-retry-num)
+                                   error reason)
+                      0))
+                  0))))
 
-;; --- COMPLETE
+(defn reschedule-with-write
+  "Yield a replay-safe job while it waits for dependent work. Schedule the same
+   row after `delay` without spending a retry, in the caller's write transaction.
+   Let an interruption roll back the dependent work if the attempt cannot yield."
+  [cfg job-id delay]
+  (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
+  (assert (and (db/connection-map? cfg)
+               (identical? (::db/conn cfg) db/*after-commit-conn*))
+          "expected a connection in the caller's transaction")
+  (when-not (when-let [{:keys [attempt-at retry-num replay-safe is-user-job profile-id] :as job}
+                       (get-locked-attempt cfg job-id)]
+              (when (and replay-safe (not (and is-user-job (nil? profile-id))))
+                (store-retry cfg job attempt-at (ct/plus attempt-at delay)
+                             retry-num nil :waiting-children)))
+    (interrupt-attempt job-id nil)))
 
-(def ^:private sql:complete-job
-  "UPDATE job
-      SET status='completed', completed_at=?, modified_at=?, result=?,
-          error=NULL, resource_id=coalesce(resource_id, ?)
-    WHERE id=?
-      AND status IN ('running','retry')
-    RETURNING id")
+;; --- TERMINAL TRANSITIONS
 
-(def ^:private sql:lock-job
-  "SELECT * FROM job
-    WHERE id = ?
-    FOR UPDATE")
+(def ^:private sql:terminal-upload-candidate
+  "SELECT id, tenant, queue, name, status, profile_id, delivery_mode, attempt_token,
+          params->>'upload-id' AS upload_id
+     FROM job
+    WHERE id = ? AND delivery_mode = 'postgres' AND name = 'import-binfile'
+      AND status IN ('new', 'scheduled', 'running', 'retry')
+      AND profile_id IS NOT NULL AND params->>'upload-id' IS NOT NULL")
+
+(def ^:private sql:find-unconsumed-upload
+  "SELECT id, profile_id FROM upload_session
+    WHERE id = ? AND profile_id = ? AND deleted_at IS NULL")
+
+(defn- get-locked-terminal-job
+  "Import admission and preparation lock the upload before the job. Do not
+  acquire that lock from a terminal hook with the job already locked."
+  [cfg job-id eligible? lock-job skip-locked?]
+  (let [candidate (db/exec-one! cfg [sql:terminal-upload-candidate job-id])
+        upload-id (when (and candidate (eligible? candidate))
+                    (uuid/parse* (:upload-id candidate)))
+        params    [upload-id (:profile-id candidate)]
+        upload    (when upload-id
+                    (db/exec-one! cfg (into [(str sql:find-unconsumed-upload " FOR UPDATE"
+                                                  (when skip-locked? " SKIP LOCKED"))]
+                                            params)))]
+    ;; SKIP LOCKED returning no row does not prove the session is gone.
+    (when-not (and skip-locked? upload-id (not upload)
+                   (db/exec-one! cfg (into [sql:find-unconsumed-upload] params)))
+      (when-let [job (lock-job)]
+        (cond-> job
+          (and upload
+               (= "postgres" (:delivery-mode job))
+               (= "import-binfile" (:name job))
+               (= (:profile-id upload) (:profile-id job))
+               (= upload-id (some-> (decode-json-col job :params)
+                                    :params :upload-id uuid/parse*)))
+          (assoc ::terminal-upload upload))))))
+
+(defn- get-locked-terminal-attempt
+  [cfg job-id]
+  (get-locked-terminal-job cfg job-id
+                           ;; A heartbeat can commit between the pre-read and
+                           ;; locking the job. Check the lease only under lock.
+                           #(attempt-owner? cfg %)
+                           #(get-locked-attempt cfg job-id)
+                           false))
+
+(def ^:private sql:active-upload-reference
+  "SELECT EXISTS (
+      SELECT 1 FROM job
+       WHERE profile_id = ? AND name = 'import-binfile'
+         AND status IN ('new', 'scheduled', 'running', 'retry')
+         AND params->>'upload-id' = ?
+   ) AS active")
+
+(def ^:private sql:retire-upload-chunks
+  "WITH chunks AS (
+     DELETE FROM upload_session_chunk WHERE session_id = ? RETURNING object_id
+   )
+   UPDATE storage_object SET touched_at = clock_timestamp()
+    WHERE id IN (SELECT object_id FROM chunks)")
+
+(defn- retire-terminal-upload
+  [cfg {:keys [id profile-id]}]
+  ;; Re-read references under the session lock after the transition, including
+  ;; imports from other tenants and legacy deliveries.
+  (when-not (:active (db/exec-one! cfg [sql:active-upload-reference profile-id (str id)]))
+    (db/exec-one! cfg [sql:retire-upload-chunks id])
+    (db/delete! cfg :upload-session {:id id})))
+
+(defn- store-terminal
+  [cfg {:keys [id delivery-mode result-ttl-ms expires-at] :as job}
+   at status {:keys [result error resource-id] :as terminal}]
+  (db/exec-one! cfg
+                ["UPDATE job SET status = ?, completed_at = ?, modified_at = ?,
+                                 result = ?, error = ?, resource_id = coalesce(resource_id, ?),
+                                 expires_at = ?, lease_until = NULL, attempt_token = NULL
+                   WHERE id = ?"
+                 status (when (= status "completed") at) at
+                 (when (some? result) (encode-result (:name job) result))
+                 (when error (db/json error)) resource-id
+                 (if (= "postgres" delivery-mode)
+                   (when result-ttl-ms (ct/plus at (ct/duration result-ttl-ms)))
+                   expires-at)
+                 id])
+  (when-let [upload (::terminal-upload job)]
+    (retire-terminal-upload cfg upload))
+  (when-not (= "aborted" status)
+    (run-on-terminal cfg (dissoc (decode-row job) :attempt-token ::terminal-upload)
+                     (assoc terminal :status status)))
+  (insert-event cfg id "end" {:outcome status})
+  (db/after-commit #(record-terminal cfg job (keyword status)))
+  1)
 
 (defn- check-resource-id
   "Validate a `resource-id` on its own, before any database work."
@@ -1212,81 +1308,57 @@
                 :hint "resource-id must be a uuid"
                 :resource-id resource-id))))
 
+(defn- complete-job
+  [cfg {:keys [job-id result resource-id resource-validator]} cancel-detached]
+  (if-let [job (get-locked-terminal-attempt cfg job-id)]
+    (if (and (:is-user-job job) (nil? (:profile-id job)))
+      (do
+        (when cancel-detached
+          (store-terminal cfg job (:attempt-at job) "cancelled" {}))
+        0)
+      (do
+        (when (and resource-id (:resource-id job))
+          (ex/raise :type :validation
+                    :code :resource-already-associated
+                    :hint "the job already has a resource, it cannot be replaced"
+                    :job-id job-id
+                    :resource-id (:resource-id job)))
+        (check-result (get (get-defs cfg) (keyword (:name job))) result)
+        (let [at (if (and resource-id resource-validator)
+                   (do
+                     (resource-validator cfg job resource-id)
+                     ;; The object lock can outlast the lease.
+                     (get-db-now cfg))
+                   (:attempt-at job))]
+          (if (permitted-attempt? cfg job at)
+            (store-terminal cfg job at "completed" {:result result :resource-id resource-id})
+            0))))
+    0))
+
+(defn complete-with-write
+  "Complete a job in the caller's write transaction and return its result.
+   The caller must let an interruption roll back its writes if the job has
+   lost its attempt or its user owner has been detached."
+  [cfg job-id result]
+  (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
+  (assert (db/connection-map? cfg) "expected a connection in the caller's transaction")
+  (when (zero? (complete-job cfg {:job-id job-id :result result} false))
+    (interrupt-attempt job-id nil))
+  result)
+
 (defn complete
-  "Mark a running job as completed and record the `end` event.
-
-  Named options:
-
-  - `:job-id`      the job to complete.
-  - `:result`      the JSON-encodable result, nil when the job returns
-                   nothing; a result that does not conform to the schema
-                   its job-def declares is refused.
-  - `:resource-id` optional storage object to associate with the job. A
-                   resource is only ever set, never replaced: passing one
-                   for a job that already has a resource is a validation
-                   error, and a nil value leaves the column untouched.
-
-  The result, the resource, the status and the event share one
-  transaction, so a job never ends up completed with a resource that was
-  not stored or an event that is missing.
-
-  Conditional on the non-terminal running/retry states (first-terminal
-  wins: a row already marked failed/cancelled/aborted — e.g. an orphan
-  aborted by the dispatcher — is never overwritten) and writes no event. Returns
-  the number of affected rows.
-
-  The row is read locked inside that same transaction, so the rules are
-  applied in a fixed order against the row and not against the clock: a
-  job that is no longer completable is skipped, only a job that is still
-  completable can be refused for its resource, and the result is checked
-  against the schema its job-def declares before it is stored (a def
-  without one has nothing to check). A concurrent completion waits for
-  the lock and then sees the outcome."
-  [cfg & {:keys [job-id result resource-id]}]
+  "Validate and commit the result, resource and end event of the current
+  attempt. An optional resource validator runs in that transaction after
+  checking ownership of the attempt. A stale or expired attempt returns zero
+  without making changes. The current attempt of a detached user job cancels
+  the job instead of publishing its result and returns zero."
+  [cfg & {:keys [attempt-token resource-id] :as options}]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
   (check-resource-id resource-id)
-  (let [n (db/tx-run! (db/own-transaction cfg)
-                      (fn [{:keys [::db/conn] :as tx-cfg}]
-                        (let [job    (some-> (db/exec-one! conn [sql:lock-job job-id])
-                                             decode-row)
-                              encoded (when (some? result)
-                                        (encode-result (:name job) result))]
-                          (if-not (contains? #{"running" "retry"} (:status job))
-                            0
-                            (do
-                              (when (and (some? resource-id)
-                                         (:resource-id job))
-                                (ex/raise :type :validation
-                                          :code :resource-already-associated
-                                          :hint "the job already has a resource, it cannot be replaced"
-                                          :job-id job-id
-                                          :resource-id (:resource-id job)))
-                              (check-result (get (get-defs tx-cfg)
-                                                 (keyword (:name job)))
-                                            result)
-                              (if (db/exec-one! conn [sql:complete-job (ct/now) (ct/now)
-                                                      encoded resource-id job-id])
-                                (do
-                                  (run-on-terminal tx-cfg job (cond-> {:status "completed"
-                                                                       :result result}
-                                                                resource-id (assoc :resource-id resource-id)))
-                                  (insert-event tx-cfg
-                                                job-id "end" {:outcome "completed"})
-                                  (db/after-commit
-                                   #(record-terminal tx-cfg job :completed))
-                                  1)
-                                0))))))]
-    (cleanup-throttle job-id)
-    n))
+  (let [cfg (cond-> cfg attempt-token (assoc ::attempt-token attempt-token))]
+    (db/tx-run! (db/own-transaction cfg) complete-job options true)))
 
 ;; --- FAIL
-
-(def ^:private sql:fail-job
-  "UPDATE job
-      SET status='failed', modified_at=?, error=?
-    WHERE id=?
-      AND status IN ('running','retry')
-    RETURNING *")
 
 (defn fail
   "Mark a running job as failed and record the `end` event.
@@ -1296,35 +1368,18 @@
   error never reaches the event: `job.error` is where the whole thing
   lives, and the event only says the job failed.
 
-  Conditional on the non-terminal running/retry states (first-terminal
-  wins) and writes no event when it affects no row. Returns the number of
-  affected rows."
+   Only the current running attempt can record the failure. A stale attempt
+   writes no event. Returns the number of affected rows."
   [cfg job-id error]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
-  (let [encoded (db/json (check-job-error error))
-        n       (db/tx-run! (db/own-transaction cfg)
-                            (fn [{:keys [::db/conn] :as tx-cfg}]
-                              (if-let [job (some-> (db/exec-one! conn [sql:fail-job (ct/now) encoded job-id])
-                                                   decode-row)]
-                                (do
-                                  (run-on-terminal tx-cfg job {:status "failed" :error error})
-                                  (insert-event tx-cfg
-                                                job-id "end" {:outcome "failed"})
-                                  (db/after-commit
-                                   #(record-terminal tx-cfg job :failed))
-                                  1)
-                                0)))]
-    (cleanup-throttle job-id)
-    n))
+  (check-job-error error)
+  (db/tx-run! (db/own-transaction cfg)
+              (fn [tx-cfg]
+                (if-let [job (get-locked-terminal-attempt tx-cfg job-id)]
+                  (store-terminal tx-cfg job (:attempt-at job) "failed" {:error error})
+                  0))))
 
 ;; --- CANCEL
-
-(def ^:private sql:cancel-job
-  "UPDATE job
-      SET status='cancelled', modified_at=?
-    WHERE id=?
-      AND status IN ('new','scheduled','retry','running')
-    RETURNING *")
 
 (defn cancel
   "Cancel a pending or running job (new/scheduled/retry/running) and
@@ -1336,21 +1391,197 @@
   and writes no event. Returns the number of affected rows."
   [cfg job-id]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
-  (let [n       (db/tx-run! (db/own-transaction cfg)
-                            (fn [{:keys [::db/conn] :as tx-cfg}]
-                              (if-let [job (some-> (db/exec-one! conn [sql:cancel-job (ct/now) job-id])
-                                                   decode-row)]
-                                (do
-                                  (run-on-terminal tx-cfg job {:status "cancelled"})
-                                  (insert-event tx-cfg
-                                                job-id "end" {:outcome "cancelled"})
-                                  (db/after-commit
-                                   #(record-terminal tx-cfg job :cancelled))
-                                  1)
-                                0)))]
-    (when (pos? n)
-      (cleanup-throttle job-id))
-    n))
+  (db/tx-run! (db/own-transaction cfg)
+              (fn [tx-cfg]
+                (let [job (get-locked-terminal-job tx-cfg job-id
+                                                   (constantly true)
+                                                   #(db/exec-one! tx-cfg [sql:lock-job job-id])
+                                                   false)]
+                  (if (contains? active-statuses (:status job))
+                    (store-terminal tx-cfg job (get-db-now tx-cfg) "cancelled" {})
+                    0)))))
+
+;; --- LEGACY RETENTION
+
+(def ^:private sql:abandoned-legacy
+  "delivery_mode IS DISTINCT FROM 'postgres'
+   AND status IN ('new', 'scheduled', 'running', 'retry')
+   AND (CASE WHEN status IN ('new', 'retry')
+             THEN greatest(modified_at, scheduled_at)
+             ELSE modified_at
+        END) < ?::timestamptz - (CASE WHEN status = 'running'
+                                     THEN ?::interval ELSE interval '24 hours' END)")
+
+(defn get-abandoned-legacy-page
+  "Scan one ordered page of potential Valkey leftovers. Only the old
+  dispatcher could use queue length to shorten the scheduled grace period."
+  [cfg tenant at after-id limit]
+  (db/exec! cfg
+            (cond-> [(str "SELECT id FROM job WHERE tenant = ? AND " sql:abandoned-legacy
+                          (when after-id " AND id > ?") " ORDER BY id LIMIT ?")
+                     tenant at (db/interval (cf/get-jobs-lease))]
+              after-id (conj after-id)
+              true     (conj limit))))
+
+(defn abort-abandoned-legacy
+  "Close one abandoned legacy row, without running its handler or terminal
+  hook. Recheck the old dispatcher rules after taking the row lock."
+  [cfg tenant job-id]
+  (when-let [job (db/exec-one! cfg ["SELECT * FROM job WHERE id = ? AND tenant = ?
+                                   AND delivery_mode IS DISTINCT FROM 'postgres'
+                                   FOR UPDATE SKIP LOCKED" job-id tenant])]
+    (let [at (get-db-now cfg)]
+      (when (db/exec-one! cfg [(str "SELECT id FROM job WHERE id = ? AND " sql:abandoned-legacy)
+                               job-id at (db/interval (cf/get-jobs-lease))])
+        (let [ttl     (if (:is-user-job job) (cf/get-jobs-user-ttl) (cf/get-jobs-retention))
+              expires (:expires-at job)
+              expires (if (and expires (ct/is-after? expires at))
+                        expires
+                        (ct/plus at ttl))]
+          (store-terminal cfg (assoc job :expires-at expires) at "aborted"
+                          {:error {:type :internal
+                                   :code :legacy-delivery-abandoned
+                                   :hint "the legacy job delivery was abandoned"}}))))))
+
+;; --- RECONCILIATION
+
+(def ^:private reconcile-page-size 64)
+
+(def ^:private sql:reconcile-handoff
+  "(status = 'scheduled'
+    OR (status = 'running' AND (lease_until IS NULL OR attempt_token IS NULL))
+    OR (status = 'retry' AND (attempt_no = 0 OR lease_until IS NOT NULL))
+    OR (status IN ('completed', 'failed', 'cancelled', 'aborted')
+        AND (lease_until IS NOT NULL OR attempt_token IS NOT NULL
+             OR (expires_at IS NULL AND result_ttl_ms IS NOT NULL))))")
+
+(defn- get-reconcile-page
+  [cfg tenant kind {:keys [cutoff after]}]
+  (let [cutoff       (or cutoff (get-db-now cfg))
+        [field pred] (case kind
+                       :deadline ["start_before" "status IN ('new', 'retry') AND start_before <= ?"]
+                       :lease    ["lease_until" "status = 'running' AND lease_until <= ?"]
+                       :handoff  [nil sql:reconcile-handoff])
+        order        (if field (str field ", id") "id")
+        query        (str "SELECT id" (when field (str ", " field " AS position"))
+                          " FROM job WHERE tenant = ? AND delivery_mode = 'postgres'"
+                          " AND modified_at <= ? AND " pred
+                          (when after
+                            (if field (str " AND (" order ") > (?, ?)") " AND id > ?"))
+                          " ORDER BY " order " LIMIT ?")
+        params       (cond-> [query tenant cutoff]
+                       field             (conj cutoff)
+                       (and field after) (conj (:position after))
+                       after             (conj (:id after))
+                       true              (conj reconcile-page-size))
+        rows         (db/exec! cfg params)]
+    {:rows rows
+     ;; The time fence keeps a continuous stream of new or changed jobs from
+     ;; extending this sweep. The cursor advances even when every row is locked.
+     :cursor (when (= reconcile-page-size (count rows))
+               {:cutoff cutoff :after (peek rows)})}))
+
+(def ^:private deadline-error
+  {:type :validation
+   :code :start-deadline-exceeded
+   :hint "the job's start deadline has passed"})
+
+(def ^:private uncertain-error
+  {:type :internal
+   :code :attempt-result-unknown
+   :hint "the lease expired before the attempt reported its result"})
+
+(def ^:private unowned-error
+  {:type :internal
+   :code :unowned-job-state
+   :hint "the job state does not belong to a PostgreSQL attempt"})
+
+(defn- reconcile-terminal
+  [cfg job at status error]
+  (store-terminal cfg job at status {:error error})
+  (db/after-commit #(metrics/record-reconciled cfg (:name job) (:code error))))
+
+(defn- reconcile-job
+  [cfg {:keys [id status attempt-no attempt-token lease-until start-before replay-safe
+               retry-num expires-at result-ttl-ms modified-at]
+        :as job} at]
+  (cond
+    (contains? #{"completed" "failed" "cancelled" "aborted"} status)
+    ;; Old code can win a terminal transition without clearing or setting the
+    ;; PostgreSQL-only fields. Keep its outcome and terminal event unchanged.
+    (when (or attempt-token lease-until (and result-ttl-ms (nil? expires-at)))
+      (db/exec-one! cfg ["UPDATE job
+                            SET lease_until = NULL, attempt_token = NULL, expires_at = ?
+                          WHERE id = ?"
+                         (or expires-at
+                             (when result-ttl-ms (ct/plus modified-at (ct/duration result-ttl-ms))))
+                         id]))
+
+    (or (= status "scheduled")
+        (and (= status "running") (or (nil? lease-until) (nil? attempt-token)))
+        (and (= status "retry") (or (zero? attempt-no) (some? lease-until))))
+    (reconcile-terminal cfg job at "aborted" unowned-error)
+
+    (and (= status "running") (not (ct/is-after? lease-until at)))
+    (if replay-safe
+      (let [delay-ms  (* 1000 (bit-shift-left 1 (min 6 (dec (max 1 attempt-no)))))
+            scheduled (ct/plus at (ct/duration delay-ms))]
+        (if (and start-before (not (ct/is-before? scheduled start-before)))
+          (reconcile-terminal cfg job at "cancelled" deadline-error)
+          (do
+            (store-retry cfg job at scheduled retry-num uncertain-error :lease-recovery)
+            (db/after-commit #(metrics/record-reconciled cfg (:name job) :lease-recovery)))))
+      (reconcile-terminal cfg job at "aborted" uncertain-error))
+
+    (and (contains? #{"new" "retry"} status)
+         start-before
+         (not (ct/is-after? start-before at)))
+    (reconcile-terminal cfg job at "cancelled" deadline-error)
+
+    :else nil))
+
+(defn- reconcile-candidate
+  [cfg tenant id]
+  (let [failure (try
+                  (db/tx-run! cfg
+                              (fn [tx-cfg]
+                                (when-let [job (get-locked-terminal-job
+                                                tx-cfg id #(= tenant (:tenant %))
+                                                #(db/exec-one! tx-cfg
+                                                               ["SELECT * FROM job
+                                                                  WHERE id = ? AND tenant = ?
+                                                                    AND delivery_mode = 'postgres'
+                                                                  FOR UPDATE SKIP LOCKED" id tenant])
+                                                true)]
+                                  (reconcile-job tx-cfg job (get-db-now tx-cfg)))))
+                  nil
+                  (catch InterruptedException cause
+                    (throw cause))
+                  (catch AssertionError cause
+                    cause)
+                  (catch Exception cause
+                    cause))]
+    (when failure
+      (l/err :hint "unable to reconcile job" :job-id (str id) :cause failure))))
+
+(defn reconcile-expired
+  "Read at most one page from each recovery search. Keep the returned cursors
+  between ticks; a missing cursor starts a new sweep of that search. Recheck
+  each distinct job in its own transaction."
+  ([cfg tenant]
+   (reconcile-expired cfg tenant nil))
+  ([cfg tenant cursors]
+   (let [cfg   (db/own-transaction cfg)
+         pages (mapv (fn [kind]
+                       [kind (get-reconcile-page cfg tenant kind (get cursors kind))])
+                     [:deadline :lease :handoff])]
+     (->> pages
+          (mapcat (comp :rows second))
+          (map :id)
+          (distinct)
+          (run! (partial reconcile-candidate cfg tenant)))
+     (into {} (keep (fn [[kind {:keys [cursor]}]]
+                      (when cursor [kind cursor]))) pages))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; REQUEST (ephemeral request/response, no row, no dispatcher)
@@ -1507,25 +1738,14 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn invoke
-  "Execute a job handler in-process (no row, no dispatch): decodes the
-  params with the job-def decoder and invokes the handler bound to the
-  `*job-id*` dynamic (or the provided ::job-id, which makes the
-  throttled heartbeat/progress writes work against the row). Options:
-
-  {::name    :delete-object
-   ::params  {...}     ;; raw (JSON-shaped) params
-   ::defs    {...}     ;; the ::jobs/defs registry
-   ::context {...}}    ;; optional, validated and delivered as is
-   ::job-id  <uuid>}   ;; optional, only when the row already exists
-
-  Without ::context the handler receives a nil context: there is no row
-  to describe. ::context and ::job-id are independent, and providing a
-  context does not turn this into a durable execution: only the job-id
-  makes heartbeat and progress reach a row.
-
-  Returns the handler result."
+  "Execute a job handler in-process without claiming or mutating a durable job.
+  Decode its `::params` and pass the optional validated `::context`."
   [cfg]
   (let [name (get cfg ::name)]
+    (when (::job-id cfg)
+      (ex/raise :type :validation
+                :code :durable-job-requires-claim
+                :hint "in-process invocation cannot own a durable job"))
     (when-not (keyword? name)
       (ex/raise :type :validation
                 :code :invalid-job-name
@@ -1534,5 +1754,6 @@
     (let [job-def (get-job-def (get-defs cfg) name)
           context (some-> (get cfg ::context) check-context)
           decoded (decode-params job-def (get cfg ::params))]
-      (binding [*job-id* (get cfg ::job-id)]
+      (binding [*job-id* nil
+                *attempt-token* nil]
         ((::handler job-def) context decoded)))))

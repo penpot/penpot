@@ -550,6 +550,7 @@
             FROM job AS j
            WHERE j.profile_id = us.profile_id
              AND j.tenant = ?
+             AND j.delivery_mode = 'postgres'
              AND j.name = 'import-binfile'
              AND j.status IN ('new', 'scheduled', 'running', 'retry')
              AND j.params->>'upload-id' = us.id::text)")
@@ -643,15 +644,14 @@
 (def ^:private valid-jobs-per-profile-quote?
   (sm/lazy-validator schema:jobs-per-profile))
 
-;; Only the jobs that are still on their way count: a terminal job is not
-;; pending work anymore, and the jobs GC removes it. The tenant filters
-;; like every other query of the substrate: instances share one database
-;; and one profile can have work in more than one of them.
+;; Count only live PostgreSQL jobs, not terminal rows or legacy deliveries.
+;; Instances share a database, and a profile can have work in several tenants.
 (def ^:private
   sql:get-jobs-per-profile
   "SELECT count(*) AS total
      FROM job
     WHERE tenant = ?
+      AND delivery_mode = 'postgres'
       AND profile_id = ?
       AND status IN ('new', 'scheduled', 'running', 'retry')
       AND name = ANY(?)")

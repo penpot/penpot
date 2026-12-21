@@ -58,7 +58,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -80,7 +80,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -101,7 +101,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -123,7 +123,7 @@
         calls      (atom [])]
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
        (let [version (make-version file-id
                                    {:id version-id

@@ -22,12 +22,17 @@
 (defn- library-cmd
   "An RPC mock for linking a library whose dependencies are `dependencies`."
   [dependencies]
-  (mock/stub
-   (fn [command params]
-     (case command
-       :link-file-to-library (rx/of dependencies)
-       :get-file (rx/of {:id (:id params) :name "Library" :data {}})
-       :get-file-object-thumbnails (rx/of {})))))
+  (let [linked (atom nil)]
+    (mock/stub
+     (fn [command params]
+       (case command
+         :link-file-to-library (do (reset! linked (:library-id params)) (rx/of dependencies))
+         :get-file-libraries (rx/of (into [{:id @linked :is-indirect false}]
+                                          (map #(hash-map :id % :is-indirect true))
+                                          dependencies))
+         :get-file (rx/of {:id (:id params) :name "Library" :data {}})
+         :get-file-object-thumbnails (rx/of {})
+         :get-library-usage (rx/of {}))))))
 
 (t/deftest ^:async linking-a-library-marks-it-direct-and-its-dependencies-indirect
   ;; Only the flags fetched when the workspace opens say how a library is
@@ -52,14 +57,20 @@
   "An RPC mock whose :get-file answers only when the test pushes the file
   to the subject it records in `gets`, so the test decides the order."
   [dependencies gets]
-  (mock/stub
-   (fn [command params]
-     (case command
-       :link-file-to-library (rx/of (get dependencies (:library-id params)))
-       :get-file (let [subject (rx/subject)]
-                   (swap! gets conj {:id (:id params) :subject subject})
-                   subject)
-       :get-file-object-thumbnails (rx/of {})))))
+  (let [linked (atom nil)]
+    (mock/stub
+     (fn [command params]
+       (case command
+         :link-file-to-library (do (reset! linked (:library-id params))
+                                   (rx/of (get dependencies @linked)))
+         :get-file-libraries (rx/of (into [{:id @linked :is-indirect false}]
+                                          (map #(hash-map :id % :is-indirect true))
+                                          (get dependencies @linked)))
+         :get-file (let [subject (rx/subject)]
+                     (swap! gets conj {:id (:id params) :subject subject})
+                     subject)
+         :get-file-object-thumbnails (rx/of {})
+         :get-library-usage (rx/of {}))))))
 
 (t/deftest ^:async a-library-loaded-twice-stays-direct
   ;; Link a (which uses c), then b (which uses a) before a has loaded: a is
@@ -107,3 +118,36 @@
                "a loaded for this file"))
        (t/is (true? (get-in @store [:files a :is-indirect])))
        (t/is (false? (get-in @store [:files b :is-indirect])))))))
+
+(t/deftest ^:async linking-an-active-library-loads-its-deleted-dependency-through-the-source
+  (let [file       (cthf/sample-file :file1)
+        source     (:id file)
+        library    (uuid/next)
+        dependency (uuid/next)
+        marked     (js/Date.)
+        calls      (atom [])
+        store      (ths/setup-store file)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [command params]
+                   (swap! calls conj [command params])
+                   (case command
+                     :link-file-to-library (rx/of [dependency])
+                     :get-file-libraries (rx/of [{:id library :is-indirect false}
+                                                 {:id dependency :is-indirect true :deleted-at marked}])
+                     :get-file (rx/of {:id (:id params) :data {}})
+                     :get-linked-library (rx/of {:id (:library-id params) :deleted-at marked :data {}})
+                     :get-file-object-thumbnails (rx/of {})
+                     :get-library-usage (rx/of {}))))}
+       (ptk/emit! store (dwl/link-file-to-library source library))
+       (await (async/wait-for #(some? (get-in @store [:files dependency :data])) "dependency loaded"))
+       (t/is (true? (get-in @store [:files dependency :is-indirect])))
+       (t/is (= [[source dependency]]
+                (into [] (comp (filter #(= :get-linked-library (first %)))
+                               (map (comp (juxt :file-id :library-id) second)))
+                      @calls)))
+       (t/is (= [library]
+                (into [] (comp (filter #(= :get-file-object-thumbnails (first %)))
+                               (map (comp :file-id second)))
+                      @calls)))))))
