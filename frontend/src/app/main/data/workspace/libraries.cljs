@@ -840,11 +840,16 @@
       ptk/UpdateEvent
       (update [_ state]
         (vreset! previous-tokens* (dwta/active-tokens state))
-        (-> state
-            (update-in [:files library-id]
-                       assoc :modified-at modified-at :revn revn)
-            (d/update-in-when [:files library-id :data]
-                              ch/process-changes changes)))
+        ;; The open file gets the same changes as a file change, applied
+        ;; under the edits of this session not saved yet: applying them
+        ;; again here would undo those edits in this session only
+        (if (= library-id (:current-file-id state))
+          state
+          (-> state
+              (update-in [:files library-id]
+                         assoc :modified-at modified-at :revn revn)
+              (d/update-in-when [:files library-id :data]
+                                ch/process-changes changes))))
 
       ptk/WatchEvent
       (watch [_ state stream]
