@@ -12,8 +12,9 @@
    [app.main.data.nitrate :as dnt]
    [app.main.refs :as refs]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.foundations.assets.icon :refer [icon*]]
    [app.main.ui.ds.foundations.assets.raw-svg :refer [raw-svg*]]
+   [app.main.ui.ds.layout.modal :refer [modal-content*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.i18n :refer [tr]]
    [rumext.v2 :as mf]))
 
@@ -39,31 +40,29 @@
            (dnt/go-to-nitrate-ac-create-organization
             "admin-console:after-payment-organization-naming-form")))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:button {:class (stl/css :close-btn) :on-click modal/hide!}
-       [:> icon* {:icon-id "close"
-                  :size "m"}]]
+    ;; Illustration on the left, text on the right: the title stays in
+    ;; the text column instead of the DS header.
+    [:> dialog* {:size "large"}
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:div {:class (stl/css :modal-start)}
+       [:> raw-svg* {:id svg-id
+                     :class (stl/css :modal-start-logo)}]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :modal-start)}
-        [:> raw-svg* {:id svg-id}]]
+      [:div {:class (stl/css :modal-end)}
+       [:div {:class (stl/css :modal-title)}
+        (tr "nitrate.modal-success.title")]
 
-       [:div {:class (stl/css :modal-end)}
-        [:div {:class (stl/css :modal-title)}
-         (tr "nitrate.modal-success.title")]
+       (when (and manual? date-str)
+         [:p {:class (stl/css :modal-text-primary)}
+          (tr "nitrate.activation-success.active-until" date-str)])
 
-        (when (and manual? date-str)
-          [:p {:class (stl/css :modal-text-primary)}
-           (tr "nitrate.activation-success.active-until" date-str)])
+       [:p {:class (stl/css :modal-text)}
+        (tr "nitrate.activation-success.manage-info")]
 
-        [:p {:class (stl/css :modal-text)}
-         (tr "nitrate.activation-success.manage-info")]
+       [:p {:class (stl/css :modal-text)}
+        (tr "nitrate.activation-success.enjoy")]
 
-        [:p {:class (stl/css :modal-text)}
-         (tr "nitrate.activation-success.enjoy")]
-
-        [:> button* {:variant "primary"
-                     :on-click on-create-organization
-                     :class (stl/css :modal-button)}
-         (tr "nitrate.activation-success.create-organization")]]]]]))
+       [:> button* {:variant "primary"
+                    :on-click on-create-organization
+                    :class (stl/css :modal-button)}
+        (tr "nitrate.activation-success.create-organization")]]]]))
