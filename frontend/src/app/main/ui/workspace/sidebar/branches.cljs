@@ -60,6 +60,18 @@
   ;; see refs/branch-context: the state entry wraps the row under :info
   (l/derived #(get-in % [:workspace-branch-context :info]) st/state))
 
+;; --- The name of a branch is its own
+
+(defn get-name-error
+  "Why the name of the branch `holder` cannot be given to another one
+  (`dwb/get-branch-by-name`), nil when nobody has it. An archived branch
+  is out of sight, so the message says where the name is."
+  [holder]
+  (when (some? holder)
+    (if (= "archived" (:status holder))
+      (tr "workspace.branches.name-taken-archived")
+      (tr "workspace.branches.name-taken"))))
+
 ;; --- Create branch dialog (modal)
 
 (mf/defc create-branch-dialog*
@@ -78,8 +90,8 @@
         ;; opens. A listing that failed does not hold the user back
         listing       (mf/deref branches)
         listed?       (not= :loading (:status listing :loading))
-        taken?        (dwb/name-taken? (:data listing) branch-name)
-        valid?        (and listed? (not taken?) (not (str/blank? branch-name)))
+        name-error    (get-name-error (dwb/get-branch-by-name (:data listing) branch-name))
+        valid?        (and listed? (nil? name-error) (not (str/blank? branch-name)))
 
         on-name-change
         (mf/use-fn #(reset! branch-name* (dom/get-target-val %)))
@@ -111,8 +123,8 @@
                   :icon i/git-branch
                   :placeholder (tr "workspace.branches.create.name-placeholder")
                   :value branch-name
-                  :hint-message (when taken? (tr "workspace.branches.name-taken"))
-                  :hint-type (when taken? "error")
+                  :hint-message name-error
+                  :hint-type (when (some? name-error) "error")
                   :on-change on-name-change}]
 
       [:div {:class (stl/css :field)}
@@ -162,9 +174,9 @@
         value        (str/trim branch-name)
         listing      (mf/deref branches)
         listed?      (not= :loading (:status listing :loading))
-        taken?       (dwb/name-taken? (:data listing) value (:id branch))
+        name-error   (get-name-error (dwb/get-branch-by-name (:data listing) value (:id branch)))
         valid?       (and listed?
-                          (not taken?)
+                          (nil? name-error)
                           (not (str/blank? value))
                           (not= value (:name branch)))
 
@@ -203,8 +215,8 @@
                   :icon i/git-branch
                   :value branch-name
                   :auto-focus true
-                  :hint-message (when taken? (tr "workspace.branches.name-taken"))
-                  :hint-type (when taken? "error")
+                  :hint-message name-error
+                  :hint-type (when (some? name-error) "error")
                   :on-change on-name-change
                   :on-key-down on-key-down}]]
 
@@ -1255,8 +1267,8 @@
         draft*     (mf/use-state nil)
         draft      (deref draft*)
         listing    (mf/deref branches)
-        taken?     (and (some? draft)
-                        (dwb/name-taken? (:data listing) draft (:id entry)))
+        name-error (when (some? draft)
+                     (get-name-error (dwb/get-branch-by-name (:data listing) draft (:id entry))))
 
         on-open
         (mf/use-fn
@@ -1358,19 +1370,19 @@
 
         on-rename-commit
         (mf/use-fn
-         (mf/deps entry taken?)
+         (mf/deps entry name-error)
          (fn [event]
            (let [value (str/trim (dom/get-target-val event))]
-             (when (and (seq value) (not taken?) (not= value (:name entry)))
+             (when (and (seq value) (nil? name-error) (not= value (:name entry)))
                (st/emit! (dwb/rename-branch (:id entry) value)))
              (reset! editing? false))))
 
         on-rename-key-down
         (mf/use-fn
-         (mf/deps on-rename-commit taken?)
+         (mf/deps on-rename-commit name-error)
          (fn [event]
            (cond
-             (kbd/enter? event) (when-not taken?
+             (kbd/enter? event) (when (nil? name-error)
                                   (on-rename-commit event))
              (kbd/esc? event)   (reset! editing? false))))
 
@@ -1442,8 +1454,8 @@
                     :aria-label (tr "workspace.branches.rename.title")
                     :default-value (:name entry)
                     :auto-focus true
-                    :hint-message (when taken? (tr "workspace.branches.name-taken"))
-                    :hint-type (when taken? "error")
+                    :hint-message name-error
+                    :hint-type (when (some? name-error) "error")
                     :on-click dom/stop-propagation
                     :on-change on-rename-change
                     :on-blur on-rename-commit

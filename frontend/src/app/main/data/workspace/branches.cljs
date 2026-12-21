@@ -9,6 +9,7 @@
   branch against main, applying it to main, updating it from main, and
   ending it. Mirrors the patterns in `app.main.data.workspace.versions`."
   (:require
+   [app.common.data :as d]
    [app.config :as cf]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
@@ -217,19 +218,20 @@
              (rx/catch (fn [_]
                          (rx/of (update-branches-state {:status :error})))))))))
 
-(defn name-taken?
-  "Whether an open branch of `rows`, the listing of a file, already goes
-  by `name`: every list tells the branches apart by name alone, so two
-  open ones cannot share it. Case and the spaces around do not tell them
-  apart. `own-id` is the branch being renamed, whose own name is free."
-  ([rows name] (name-taken? rows name nil))
+(defn get-branch-by-name
+  "The branch of `rows`, the listing of a file, that already goes by
+  `name`, or nil when the name is free: every list tells the branches
+  apart by name alone, so two of them cannot share it. An archived branch
+  keeps its name, since restoring it would bring it back among the open
+  ones. Case and the spaces around do not tell two names apart. `own-id`
+  is the branch being renamed, whose own name is free."
+  ([rows name] (get-branch-by-name rows name nil))
   ([rows name own-id]
    (let [normalize #(str/lower (str/trim (or % "")))
          wanted    (normalize name)]
-     (boolean (some #(and (= "open" (:status %))
-                          (not= own-id (:id %))
-                          (= wanted (normalize (:name %))))
-                    rows)))))
+     (d/seek #(and (not= own-id (:id %))
+                   (= wanted (normalize (:name %))))
+             rows))))
 
 (defn- set-branch-merges
   [merges-state]

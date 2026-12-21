@@ -917,23 +917,28 @@
   [{:id :one :name "new-checkout" :status "open"}
    {:id :two :name "old-checkout" :status "archived"}])
 
+(defn- holder
+  "The id of the branch that has `name`, nil when it is free."
+  [name & [own-id]]
+  (:id (dwb/get-branch-by-name named-rows name own-id)))
+
 (t/deftest an-open-branch-keeps-its-name-for-itself
-  (t/is (true? (dwb/name-taken? named-rows "new-checkout"))))
+  (t/is (= :one (holder "new-checkout"))))
+
+(t/deftest an-archived-branch-keeps-its-name-too
+  (t/is (= :two (holder "old-checkout"))
+        "restoring it would leave two open branches with one name"))
 
 (t/deftest case-and-spaces-do-not-make-another-name
-  (t/is (true? (dwb/name-taken? named-rows "  New-Checkout "))))
-
-(t/deftest the-name-of-an-archived-branch-is-free
-  (t/is (false? (dwb/name-taken? named-rows "old-checkout"))))
+  (t/is (= :one (holder "  New-Checkout "))))
 
 (t/deftest a-branch-being-renamed-can-keep-its-own-name
-  (t/is (false? (dwb/name-taken? named-rows "New-checkout" :one)))
-  (t/is (true? (dwb/name-taken? named-rows "new-checkout" :two))
-        "another branch cannot take it"))
+  (t/is (nil? (holder "New-checkout" :one)))
+  (t/is (= :one (holder "new-checkout" :two)) "another branch cannot take it"))
 
 (t/deftest a-new-name-is-free
-  (t/is (false? (dwb/name-taken? named-rows "checkout")))
-  (t/is (false? (dwb/name-taken? nil "checkout")) "a file without branches"))
+  (t/is (nil? (holder "checkout")))
+  (t/is (nil? (dwb/get-branch-by-name nil "checkout")) "a file without branches"))
 
 ;;; --- The toast of a command that opens a file or reloads the window
 

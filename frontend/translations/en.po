@@ -7663,7 +7663,11 @@ msgstr ""
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.name-taken"
-msgstr "There is already an open branch with this name"
+msgstr "There is already a branch with this name"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.name-taken-archived"
+msgstr "There is already an archived branch with this name"
 
 msgid "workspace.branches.rename.title"
 msgstr "Rename branch"
