@@ -76,7 +76,7 @@
 (defn update-opacity
   ([value shape-ids attributes] (update-opacity value shape-ids attributes nil))
   ([value shape-ids _attributes page-id] ; The attributes param is needed to have the same arity that other update functions
-   (when (<= 0 value 1)
+   (when (and (number? value) (<= 0 value 1))
      (dwsh/update-shapes shape-ids
                          #(assoc % :opacity value)
                          {:ignore-touched true
