@@ -582,39 +582,56 @@
     (catch :default cause
       (ex/print-throwable cause))))
 
+(defn- persistence-clean?
+  "Whether nothing is pending in the tab and nothing blocks the user, the
+   `:clean` key of `get-persistence-summary`."
+  [state]
+  (let [{:keys [status queue index buffer saved remote-changes]} (:persistence state)
+        queued (count (mapcat #(get-in index [% :commits]) queue))]
+    (and (contains? #{nil :saved} status)
+         (zero? queued)
+         (empty? buffer)
+         (empty? saved)
+         (empty? remote-changes)
+         (not (contains? @st/ongoing-tasks :persistence))
+         (nil? (:exception state)))))
+
 (defn- repair*
   [reload? overrides?]
   (st/emit!
    (ptk/reify ::repair-current-file
      ptk/EffectEvent
      (effect [_ state _]
-       (when-not reload?
-         (js/console.warn "Repairing file without reload. WARNING: The file may be left in an inconsistent state. Reload the tab to ensure the file is consistent."))
-       (let [features (:features state)
-             sid      (:session-id state)
+       (if (not (persistence-clean? state))
+         (js/console.warn "Cannot repair while changes are still saving. Wait until every change is saved and try again.")
+         (do
+           (when-not reload?
+             (js/console.warn "Repairing file without reload. WARNING: The file may be left in an inconsistent state. Reload the tab to ensure the file is consistent."))
+           (let [features (:features state)
+                 sid      (:session-id state)
 
-             file     (dsh/lookup-file state)
-             libs     (refs/select-libraries (:files state) (:id file))
+                 file     (dsh/lookup-file state)
+                 libs     (refs/select-libraries (:files state) (:id file))
 
-             errors   (cfv/validate-file file libs {:validate-touched overrides?})
-             _        (l/dbg :hint "repair current file" :errors (count errors))
+                 errors   (cfv/validate-file file libs {:validate-touched overrides?})
+                 _        (l/dbg :hint "repair current file" :errors (count errors))
 
-             changes  (cfr/repair-file file libs errors)
+                 changes  (cfr/repair-file file libs errors)
 
-             params    {:id (:id file)
-                        :revn (:revn file)
-                        :vern (:vern file)
-                        :session-id sid
-                        :changes changes
-                        :features features
-                        :skip-validate true}]
+                 params   {:id (:id file)
+                           :revn (:revn file)
+                           :vern (:vern file)
+                           :session-id sid
+                           :changes changes
+                           :features features
+                           :skip-validate true}]
 
-         (->> (rp/cmd! :update-file params)
-              (rx/subs! (fn [_]
-                          (when reload?
-                            (dom/reload-current-window)))
-                        (fn [cause]
-                          (ex/print-throwable cause)))))))))
+             (->> (rp/cmd! :update-file params)
+                  (rx/subs! (fn [_]
+                              (when reload?
+                                (dom/reload-current-window)))
+                            (fn [cause]
+                              (ex/print-throwable cause)))))))))))
 
 (defn ^:export repair
   [reload?]
@@ -844,13 +861,7 @@
      :crashed       crash?
      :held          (some? (:hold @save-hook))
      :faults        (count (:faults @save-hook))
-     :clean         (and (contains? #{nil :saved} status)
-                         (zero? queued)
-                         (empty? buffer)
-                         (empty? saved)
-                         (empty? remote-changes)
-                         (not warn?)
-                         (not crash?))}))
+     :clean         (persistence-clean? state)}))
 
 (defn ^:export persistenceState
   "The save state of the tab: what is pending, the leave-page warning, the
