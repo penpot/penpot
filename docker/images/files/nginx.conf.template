@@ -206,6 +206,16 @@ http {
                 add_header Cache-Control "no-store, no-cache, max-age=0" always;
             }
 
+            # The render entrypoint (render.html, loaded by the exporter)
+            # reads its config from config-render.js so a deployment can
+            # give it a different one. The image does not ship that file,
+            # so fall back to the regular config.js when none is provided.
+            location = /js/config-render.js {
+                include /etc/nginx/nginx-security-headers.conf;
+                add_header Cache-Control "no-store, no-cache, max-age=0" always;
+                try_files $uri /js/config.js;
+            }
+
             # Keep the development worker path outside the immutable build root.
             location ~ "^/js/(?!worker/)[A-Za-z0-9][A-Za-z0-9._-]*/" {
                 include /etc/nginx/nginx-security-headers.conf;
