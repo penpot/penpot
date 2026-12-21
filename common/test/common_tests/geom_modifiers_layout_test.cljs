@@ -375,9 +375,9 @@
     :row-b [8 8 88 72]}
 
    :max-width
-   {:limited [8 68 216 36]
+   {:limited [8 68 120 36]
     :other [8 8 50 50]
-    :outer [0 0 232 112]
+    :outer [0 0 136 112]
     :text-like [16 76 200 20]}
 
    :reverse-and-stretch

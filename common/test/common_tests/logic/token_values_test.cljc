@@ -351,3 +351,20 @@
     (t/is (= #{:fill} (out-of-date {"color" "#000000" "family" "red"})))
     (t/is (= #{:font-family} (out-of-date {"color" "#ffffff00" "family" "Red"}))
           "other attributes are compared as they are")))
+
+(t/deftest shadow-colors-are-compared-as-colors
+  (let [shadow      (fn [color offset-x]
+                      [{:offset-x offset-x :offset-y 1 :blur 2 :spread 0
+                        :color color :inset false}])
+        shape       {:applied-tokens {:shadow "drop"}
+                     :token-values {:shadow (shadow "#ff0000ff" 1)}}
+        out-of-date #(cttv/out-of-date-attrs shape (resolved {"drop" %}) {})]
+    (t/is (empty? (out-of-date (shadow "#FF0000" 1)))
+          "the same color spelled in another way")
+    (t/is (empty? (out-of-date (shadow "rgba(255, 0, 0, 1)" 1))))
+    (t/is (= #{:shadow} (out-of-date (shadow "#00ff00" 1)))
+          "another color")
+    (t/is (= #{:shadow} (out-of-date (shadow "#ff0000" 2)))
+          "the same color with another offset")
+    (t/is (= #{:shadow} (out-of-date (into (shadow "#ff0000" 1) (shadow "#ff0000" 1))))
+          "another number of shadows")))

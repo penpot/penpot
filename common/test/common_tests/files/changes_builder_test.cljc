@@ -118,6 +118,19 @@
     (t/is (= 40 (:x (updated true))))
     (t/is (= (updated false) (updated true)))))
 
+(t/deftest update-shapes-without-touched-skips-a-missing-shape
+  (let [rect-id    (uuid/next)
+        missing-id (uuid/next)
+        objects    {uuid/zero (make-shape uuid/zero :frame nil [rect-id] 0 0 100)
+                    rect-id   (make-shape rect-id :rect uuid/zero [] 10 10 10)}
+        objects'   (-> (pcb/empty-changes nil uuid/zero)
+                       (pcb/with-objects objects)
+                       (pcb/update-shapes [missing-id] #(assoc % :name "renamed")
+                                          {:ignore-touched true})
+                       (pcb/lookup-objects))]
+    (t/is (not (contains? objects' missing-id)))
+    (t/is (= objects objects'))))
+
 (t/deftest update-shapes-without-attrs-writes-what-changed
   (let [id      (uuid/next)
         objects {uuid/zero (make-shape uuid/zero :frame nil [id] 0 0 100)

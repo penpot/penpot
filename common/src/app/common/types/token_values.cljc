@@ -53,19 +53,35 @@
               ;; Below one step of an 8 bit alpha
               (mth/close? (:opacity ca) (:opacity cb) 0.002)))))
 
+(defn- same-shadow?
+  "True when the shadow maps `a` and `b` are equal but for their `:color`,
+  which may be the same color spelled in two ways."
+  [a b]
+  (and (map? a)
+       (map? b)
+       (= (dissoc a :color) (dissoc b :color))
+       (or (= (:color a) (:color b))
+           (same-color? (:color a) (:color b)))))
+
+(defn- same-shadows?
+  "True when `a` and `b`, the resolved values of shadow tokens, hold the
+  same shadows in the same order."
+  [a b]
+  (and (sequential? a)
+       (sequential? b)
+       (= (count a) (count b))
+       (every? true? (map same-shadow? a b))))
+
 (defn- same-value?
   "True when `value` and `held` are the same value of the token attribute
-  `attr`: equal, or the same color for the color attributes."
+  `attr`: equal, or with the same colors for the color and shadow
+  attributes."
   [attr value held]
   (or (= value held)
-      (and (contains? cto/color-keys attr)
-           (same-color? value held))))
-
-(defn same-resolved-value?
-  "True when `value` and `held`, resolved values of a token, are equal or
-  the same color spelled in another way."
-  [value held]
-  (or (= value held) (same-color? value held)))
+      (cond
+        (contains? cto/color-keys attr)  (same-color? value held)
+        (contains? cto/shadow-keys attr) (same-shadows? value held)
+        :else                            false)))
 
 (defn out-of-date-attrs
   "Token attributes of `shape` whose token resolves, in `resolved-tokens`, to
@@ -182,14 +198,22 @@
    :layout-item-v-sizing #{:height}
    :blocked              cto/rotation-keys})
 
+(defn- operation-attrs
+  "Shape attributes that `operation` writes: its `:attr` for a `:set`, the
+  keys of its `:value` for an `:assign`."
+  [{:keys [type attr value]}]
+  (case type
+    :set    [attr]
+    :assign (keys value)
+    nil))
+
 (defn- written-attrs
   "Shape attributes that `operations` write in a way that may not match
   their tokens: not derived and actually changing."
   [old new operations]
   (into #{}
-        (comp (filter #(= :set (:type %)))
-              (remove :derived)
-              (map :attr)
+        (comp (remove :derived)
+              (mapcat operation-attrs)
               (remove ignored-attrs)
               (filter #(not= (get old %) (get new %))))
         operations))
@@ -198,11 +222,16 @@
   "Token attributes whose value `operations` set, or `::all` when they set
   the whole `:token-values`."
   [operations]
-  (reduce (fn [covered {:keys [type attr values]}]
+  (reduce (fn [covered {:keys [type values] :as operation}]
             (cond
-              (= type :set-token-values) (into covered (keys values))
-              (and (= type :set) (= attr :token-values)) (reduced ::all)
-              :else covered))
+              (= type :set-token-values)
+              (into covered (keys values))
+
+              (some #{:token-values} (operation-attrs operation))
+              (reduced ::all)
+
+              :else
+              covered))
           #{}
           operations))
 

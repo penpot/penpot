@@ -689,7 +689,8 @@
                     (update :undo-changes conj (assoc change :operations (vec uops))))
 
                   (cond-> local-objects
-                    (and direct? (seq rops))
+                    ;; Applying the changes skips a missing shape too
+                    (and direct? (some? old-obj) (seq rops))
                     (assoc id (apply-operations old-obj rops)))]))))
 
          [changes local-objects] (reduce update-shape [changes objects] ids)]
