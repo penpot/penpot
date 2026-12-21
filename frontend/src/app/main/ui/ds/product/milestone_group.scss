@@ -69,7 +69,8 @@
   grid-template-areas: "content button";
   align-items: center;
 
-  &:hover {
+  &:hover,
+  &.is-menu-open {
     --date-color: var(--color-accent-primary);
     --display-button: visible;
   }

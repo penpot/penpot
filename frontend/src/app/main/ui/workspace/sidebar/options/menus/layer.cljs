@@ -8,14 +8,12 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data :as d]
-   [app.common.data.macros :as dm]
    [app.common.render-wasm.api.select :as wselect]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.features :as features]
    [app.main.store :as st]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
@@ -26,14 +24,6 @@
 
 (def layer-attrs
   [:opacity :blend-mode :blocked :hidden])
-
-(defn- opacity->string
-  [opacity]
-  (if (not= opacity :multiple)
-    (dm/str (-> opacity
-                (d/coalesce 1)
-                (* 100)))
-    :multiple))
 
 (defn- on-change
   [ids prop value]
@@ -64,10 +54,7 @@
 (mf/defc layer-menu*
   {::mf/wrap [#(mf/memo' % check-layer-menu-props)]}
   [{:keys [ids values applied-tokens]}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        hidden?             (get values :hidden)
+  (let [hidden?             (get values :hidden)
         blocked?            (get values :blocked)
 
         opacity (get values :opacity)
@@ -81,7 +68,6 @@
                                           :shape-ids ids}))))
 
         current-blend-mode  (or (get values :blend-mode) :normal)
-        current-opacity     (opacity->string (:opacity values))
 
         wasm-renderer-enabled?
         (features/use-feature "render-wasm/v1")
@@ -196,116 +182,60 @@
             {:id "color" :label (tr "workspace.options.layer-options.blend-mode.color")}
             {:id "luminosity" :label (tr "workspace.options.layer-options.blend-mode.luminosity")}]))]
 
-    ;; NOTE:
-    ;; This code is temporarily duplicated because the UI is changing with a new feature.
-    ;; The new implementation is currently behind a feature/config flag and not yet released.
-    ;; Once the feature is released, the duplicated ClojureScript and SCSS code should be removed.
-    ;; https://tree.taiga.io/project/penpot/task/13704
+    [:section {:class (stl/css :element-set-content)
+               :aria-label (tr "workspace.options.layer-options.layer-section")}
+     [:> select* {:default-selected (name current-blend-mode)
+                  :options options
+                  :on-change handle-change-blend-mode
+                  :on-option-hover on-blend-mode-hover
+                  :disabled (boolean hidden?)}]
 
-    (if token-numeric-inputs
-      ;; TODO: When duplicated code is remove rename this class removing the "token" reference from it
-      [:section {:class (stl/css :element-set-content-token)
-                 :aria-label (tr "workspace.options.layer-options.layer-section")}
-       [:> select* {:default-selected (name current-blend-mode)
-                    :options options
-                    :on-change handle-change-blend-mode
-                    :on-option-hover on-blend-mode-hover
-                    :disabled (boolean hidden?)}]
+     [:> numeric-input-wrapper*
+      {:on-change on-opacity-change
+       :on-detach on-detach-token
+       :icon i/percentage
+       :min 0
+       :max 100
+       :attr :opacity
+       :property (tr "workspace.options.opacity")
+       :applied-token (get applied-tokens :opacity)
+       :placeholder (if (or (= :multiple (get applied-tokens :opacity))
+                            (= :multiple (or (get values :opacity) 1)))
+                      (tr "settings.multiple")
+                      "--")
+       :align :right
+       :disabled (if (or (= :multiple hidden?) hidden?) true false)
+       :class (stl/css :numeric-input-wrapper)
+       :value (if (= :multiple opacity)
+                opacity
+                (* 100 (d/nilv opacity 1)))}]
 
-       [:> numeric-input-wrapper*
-        {:on-change on-opacity-change
-         :on-detach on-detach-token
-         :icon i/percentage
-         :min 0
-         :max 100
-         :attr :opacity
-         :property (tr "workspace.options.opacity")
-         :applied-token (get applied-tokens :opacity)
-         :placeholder (if (or (= :multiple (get applied-tokens :opacity))
-                              (= :multiple (or (get values :opacity) 1)))
-                        (tr "settings.multiple")
-                        "--")
-         :align :right
-         :disabled (if (or (= :multiple hidden?) hidden?) true false)
-         :class (stl/css :numeric-input-wrapper)
-         :value (if (= :multiple opacity)
-                  opacity
-                  (* 100 (d/nilv opacity 1)))}]
+     (cond
+       (or (= :multiple hidden?) (not hidden?))
+       [:> icon-button* {:variant "ghost"
+                         :aria-label (tr "workspace.options.layer-options.toggle-layer")
+                         :on-click handle-set-hidden
+                         :tooltip-placement "top-left"
+                         :icon i/shown}]
 
-       (cond
-         (or (= :multiple hidden?) (not hidden?))
-         [:> icon-button* {:variant "ghost"
-                           :aria-label (tr "workspace.options.layer-options.toggle-layer")
-                           :on-click handle-set-hidden
-                           :tooltip-placement "top-left"
-                           :icon i/shown}]
+       :else
+       [:> icon-button* {:variant "ghost"
+                         :aria-label (tr "workspace.options.layer-options.toggle-layer")
+                         :on-click handle-set-visible
+                         :tooltip-placement "top-left"
+                         :icon i/hide}])
 
-         :else
-         [:> icon-button* {:variant "ghost"
-                           :aria-label (tr "workspace.options.layer-options.toggle-layer")
-                           :on-click handle-set-visible
-                           :tooltip-placement "top-left"
-                           :icon i/hide}])
+     (cond
+       (or (= :multiple blocked?) (not blocked?))
+       [:> icon-button* {:variant "ghost"
+                         :aria-label (tr "workspace.shape.menu.lock")
+                         :on-click handle-set-blocked
+                         :tooltip-placement "top-left"
+                         :icon i/unlock}]
 
-       (cond
-         (or (= :multiple blocked?) (not blocked?))
-         [:> icon-button* {:variant "ghost"
-                           :aria-label (tr "workspace.shape.menu.lock")
-                           :on-click handle-set-blocked
-                           :tooltip-placement "top-left"
-                           :icon i/unlock}]
-
-         :else
-         [:> icon-button* {:variant "ghost"
-                           :aria-label (tr "workspace.shape.menu.unlock")
-                           :on-click handle-set-unblocked
-                           :tooltip-placement "top-left"
-                           :icon i/lock}])]
-
-      [:section {:class (stl/css-case :element-set-content true
-                                      :hidden hidden?)
-                 :aria-label (tr "workspace.options.layer-options.layer-section")}
-       [:div {:class (stl/css :select)}
-        [:> select* {:default-selected (name current-blend-mode)
-                     :options options
-                     :on-change handle-change-blend-mode
-                     :on-option-hover on-blend-mode-hover
-                     :disabled (boolean hidden?)}]]
-
-       [:div {:class (stl/css :input)
-              :title (tr "workspace.options.opacity")}
-        [:span {:class (stl/css :icon)} "%"]
-        [:> deprecated-input/numeric-input*
-         {:value current-opacity
-          :placeholder "--"
-          :on-change handle-opacity-change
-          :min 0
-          :max 100
-          :class (stl/css :numeric-input)}]]
-
-       [:div {:class (stl/css :actions)}
-        (cond
-          (or (= :multiple hidden?) (not hidden?))
-          [:> icon-button* {:variant "ghost"
-                            :aria-label (tr "workspace.options.layer-options.toggle-layer")
-                            :on-click handle-set-hidden
-                            :icon i/shown}]
-
-          :else
-          [:> icon-button* {:variant "ghost"
-                            :aria-label (tr "workspace.options.layer-options.toggle-layer")
-                            :on-click handle-set-visible
-                            :icon i/hide}])
-
-        (cond
-          (or (= :multiple blocked?) (not blocked?))
-          [:> icon-button* {:variant "ghost"
-                            :aria-label (tr "workspace.shape.menu.lock")
-                            :on-click handle-set-blocked
-                            :icon i/unlock}]
-
-          :else
-          [:> icon-button* {:variant "ghost"
-                            :aria-label (tr "workspace.shape.menu.unlock")
-                            :on-click handle-set-unblocked
-                            :icon i/lock}])]])))
+       :else
+       [:> icon-button* {:variant "ghost"
+                         :aria-label (tr "workspace.shape.menu.unlock")
+                         :on-click handle-set-unblocked
+                         :tooltip-placement "top-left"
+                         :icon i/lock}])]))

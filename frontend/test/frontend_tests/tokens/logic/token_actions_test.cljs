@@ -664,6 +664,23 @@
            (t/is (= 4 (:r1 rect')))
            (t/is (= 4 (get-in rect' [:strokes 0 :stroke-width])))))))))
 
+(t/deftest test-propagate-keeps-opacity-of-a-broken-token
+  (t/testing "a shape keeps its opacity when its opacity token resolves to an error"
+    (t/async
+      done
+      (propagate-and-check
+       done
+       (-> (setup-file-with-tokens :rect-1 {:opacity 0.5
+                                            :applied-tokens {:opacity "fade"
+                                                             :r1 "borderRadius.sm"}})
+           (update-in [:data :tokens-lib]
+                      ctob/add-token (cthi/id :set-a)
+                      (ctob/make-token {:name "fade" :value "1 / 0" :type :opacity})))
+       (fn [file']
+         (let [rect' (cths/get-shape file' :rect-1)]
+           (t/is (= 12 (:r1 rect')) "the valid token is propagated")
+           (t/is (= 0.5 (:opacity rect')))))))))
+
 (t/deftest test-propagate-tokens-sharing-a-value-with-dimensions
   (t/testing "the attributes left once the width and height are set apart are split by action"
     (t/async

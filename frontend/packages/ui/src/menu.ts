@@ -1,6 +1,7 @@
 export {
   Menu,
   MenuItem,
+  MenuSection,
   MenuSeparator,
   SubMenu,
   ContextMenu,
