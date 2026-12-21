@@ -18,9 +18,14 @@ rules:
   # permissions/secrets are available for pull requests from forks. None
   # checks out or runs PR code; they only read event payload data and call
   # the API. prs-gate.yml also comments on and closes pull requests.
+  # prs-checks.yml and commit-checker.yml use it so fork runs do not wait for
+  # approval on every label or milestone change; commit-checker.yml fetches
+  # the PR commits only to read their messages with the base branch scripts.
   dangerous-triggers:
     ignore:
+      - commit-checker.yml
       - prs-gate.yml
+      - prs-checks.yml
       - issues-close-on-merge.yml
       - tests-dispatch.yml
   # Style nudge towards the `$/...` syntax; not worth enforcing.
