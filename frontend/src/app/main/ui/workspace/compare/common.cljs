@@ -329,12 +329,13 @@
 
 ;; --- Deciding a conflict
 
-(defn pick-attr
-  "Keep `side` for the property `attr` of the conflict chosen."
-  [{:keys [item res]} attr side]
+(defn pick-attrs
+  "Keep `side` for the properties `attrs` of the conflict chosen: the ones
+  a question of it asks about at once (`brc/conflict-choices`)."
+  [{:keys [item res]} attrs side]
   (when (some? item)
     (st/emit! (dwb/set-conflict-resolutions
-               {(:id item) (brc/choose-attr item res attr side)}))))
+               {(:id item) (reduce #(brc/choose-attr item %1 %2 side) res attrs)}))))
 
 (defn choose-side
   "Keep `side` for the whole conflict chosen."

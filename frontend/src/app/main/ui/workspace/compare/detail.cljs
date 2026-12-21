@@ -179,7 +179,7 @@
   {::mf/private true}
   [{:keys [comparison is-review]}]
   (let [{:keys [item res branch data copies]} comparison
-        on-pick   (mf/use-fn (mf/deps comparison) #(cc/pick-attr comparison %1 %2))
+        on-pick   (mf/use-fn (mf/deps comparison) #(cc/pick-attrs comparison %1 %2))
         on-choose (mf/use-fn (mf/deps comparison) #(cc/choose-side comparison %))]
     [:> brd/conflict-detail* {:conflict item
                               :res res

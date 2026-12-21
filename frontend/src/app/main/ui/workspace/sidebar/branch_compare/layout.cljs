@@ -156,7 +156,8 @@
    children])
 
 (mf/defc step-field*
-  {::mf/private true}
+  "One side of a property row (`:value`, `:token`, `:label`) in its box.
+  With `is-stacked` it has a line of its own, and says a long text whole."
   [{:keys [side is-old is-stacked]}]
   (let [text (when is-stacked (brc/side-text side))]
     [:> field* {:value (:value side)
@@ -178,6 +179,32 @@
    [:span {:class (stl/css :step-after)}
     [:> i/icon* {:icon-id i/arrow-long-right :size "s" :class (stl/css :step-arrow)}]
     [:> step-field* {:side after :is-stacked is-stacked}]]])
+
+(mf/defc sides*
+  "The value of a property on each side of a conflict (`sides`, by side),
+  main's before the branch's. Side by side under the names of the sides,
+  or with `is-stacked` (`brc/stacked-step?`) a line for each, led by the
+  icon of its side."
+  [{:keys [sides branch-name is-review is-stacked]}]
+  (if is-stacked
+    [:span {:class (stl/css :prop-values :is-stacked)}
+     (for [side [:source :branch]]
+       (let [main? (= side :source)
+             label (if main?
+                     (tr "workspace.branches.main")
+                     (or branch-name (tr "workspace.branches.compare.side.branch")))]
+         [:span {:key (name side) :class (stl/css :step-after)}
+          [:> i/icon* {:icon-id (if main? i/git-commit-vertical i/git-branch)
+                       :size "s"
+                       :role "img"
+                       :aria-label label
+                       :class (stl/css-case :step-arrow true
+                                            :is-branch (not main?)
+                                            :is-review (and is-review (not main?)))}]
+          [:> step-field* {:side (get sides side) :is-stacked true}]]))]
+    [:span {:class (stl/css :prop-values)}
+     [:> step-field* {:side (:source sides)}]
+     [:> step-field* {:side (:branch sides)}]]))
 
 (mf/defc from*
   "Who gave the value of a property row, after its values."

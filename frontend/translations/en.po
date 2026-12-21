@@ -7001,6 +7001,10 @@ msgstr "Parent"
 msgid "workspace.branches.compare.attr.text-auto-grow"
 msgstr "Text auto-grow"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.tokens"
+msgstr "Tokens"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:103
 msgid "workspace.branches.compare.attr.visibility"
 msgstr "Visibility"
@@ -11620,6 +11624,14 @@ msgstr "Kept main's version"
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:102
 msgid "workspace.branches.resolve.row.loses-work"
 msgstr "Loses work"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.split-tokens"
+msgstr "The value and the token come from different sides: %s."
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.split-tokens-why"
+msgstr "A layer keeps the tokens of one side only."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:156
 msgid "workspace.branches.resolve.tag.conflict"

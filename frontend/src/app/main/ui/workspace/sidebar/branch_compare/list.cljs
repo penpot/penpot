@@ -241,8 +241,7 @@
 
 (defn- row-subtitle
   [conflict res]
-  (let [rows        (brc/conflict-attr-rows conflict)
-        conflicting (brc/conflicting-attrs rows)
+  (let [conflicting (into [] (comp (map :label) (distinct)) (brc/conflict-choices conflict))
         drops       (brc/dropped-values conflict res)]
     (cond
       (bm/conflict-resolved? conflict res)
@@ -250,12 +249,12 @@
         (= res :source) (tr "workspace.branches.resolve.row.kept-main")
         (= res :branch) (tr "workspace.branches.resolve.row.kept-branch")
         (seq drops)     (tr "workspace.branches.resolve.row.drops"
-                            (str/lower (str/join ", " (map (comp brc/attr-label :attr) drops))))
+                            (str/lower (str/join ", " (distinct (map (comp brc/attr-label :attr) drops)))))
         :else           (tr "workspace.branches.resolve.row.kept-both"))
 
       (seq conflicting)
       (tr "workspace.branches.resolve.row.both-changed"
-          (str/join ", " (map brc/attr-label conflicting)))
+          (str/join ", " conflicting))
 
       :else
       (brc/conflict-reason-label (:reason conflict)))))

@@ -24,6 +24,7 @@
   #js {"workspace.branches.compare.attr.corner-radius" "Radio de esquina"
        "workspace.branches.compare.attr.name" "Nombre"
        "workspace.branches.compare.attr.fill" "Relleno"
+       "workspace.branches.compare.attr.width" "Ancho"
        "workspace.branches.compare.attr.padding" "Margen interior"
        "workspace.branches.compare.summary.attr" "%s cambiado"
        "workspace.branches.compare.summary.moved" "Movido"
@@ -176,3 +177,148 @@
   (t/is (true? (brc/stacked-step? {:value "How much light gets in?"} {:value "Light"})))
   (t/is (false? (brc/stacked-step? {:value white} {:value grey})))
   (t/is (false? (brc/stacked-step? {:value 642} {:value 216}))))
+
+;; --- The tokens of a conflict
+
+(def ^:private blue [{:fill-color "#0000ff" :fill-opacity 1}])
+
+(defn- conflict-of
+  "A conflict on a layer that was `base`, is `source` in main and `branch`
+  in the branch, with the attrs the two sides differ on, as the engine
+  gives it."
+  [base source branch]
+  {:kind :shape
+   :status :conflict
+   :reason :modify-modify
+   :base base
+   :source source
+   :branch branch
+   :changed-attrs (into {}
+                        (keep (fn [attr]
+                                (when (not= (get source attr) (get branch attr))
+                                  [attr {:source (get source attr) :branch (get branch attr)}])))
+                        (distinct (mapcat keys [source branch])))})
+
+(def ^:private two-tokens
+  "Both sides painted the layer with a token of their own."
+  (conflict-of {:type :rect :fills white :applied-tokens {:fill "color.bg"}}
+               {:type :rect :fills grey :applied-tokens {:fill "color.main"}}
+               {:type :rect :fills blue :applied-tokens {:fill "color.branch"}}))
+
+(def ^:private token-against-value
+  "Main typed a colour by hand; the branch took another token."
+  (conflict-of {:type :rect :fills white}
+               {:type :rect :fills grey}
+               {:type :rect :fills blue :applied-tokens {:fill "color.branch"}}))
+
+(def ^:private only-the-token
+  "The branch untied the token and main took another one that gives the
+  same colour."
+  (conflict-of {:type :rect :fills white :applied-tokens {:fill "color.bg"}}
+               {:type :rect :fills white :applied-tokens {:fill "color.main"}}
+               {:type :rect :fills white}))
+
+(def ^:private two-owners
+  "Both sides gave the fill and the width a token of their own."
+  (conflict-of {:type :rect :fills white :width 1}
+               {:type :rect :fills grey :width 2 :applied-tokens {:fill "color.main" :width "size.main"}}
+               {:type :rect :fills blue :width 3 :applied-tokens {:fill "color.branch" :width "size.branch"}}))
+
+(defn- tokens-of
+  "The label and the token of each side of the rows of `conflict`."
+  [conflict]
+  (mapv (fn [{:keys [label sides]}]
+          [label (get-in sides [:source :token]) (get-in sides [:branch :token])])
+        (brc/conflict-attr-rows conflict)))
+
+(t/deftest a-conflict-says-the-token-of-each-side
+  (t/is (= [["Relleno" "color.main" "color.branch"]] (tokens-of two-tokens))
+        "in the row of the property, not in one of its own"))
+
+(t/deftest a-side-of-a-conflict-without-a-token-keeps-its-value
+  (t/is (= [["Relleno" nil "color.branch"]] (tokens-of token-against-value)))
+  (t/is (= grey (-> (brc/conflict-attr-rows token-against-value) first :sides :source :value))))
+
+(t/deftest a-conflict-about-the-token-alone-is-a-choice-of-tokens
+  (let [[row :as rows] (brc/conflict-attr-rows only-the-token)]
+    (t/is (= 1 (count rows)))
+    (t/is (= [:applied-tokens :conflict "Relleno"] ((juxt :attr :origin :label) row)))
+    (t/is (= {:source {:value white :token "color.main"}
+              :branch {:value white :token nil}}
+             (:sides row)))))
+
+(t/deftest two-tokens-with-one-colour-are-not-hidden-by-another-conflict
+  (let [conflict (conflict-of {:type :rect :fills white :width 1}
+                              {:type :rect :fills white :width 2
+                               :applied-tokens {:fill "color.main" :width "size.main"}}
+                              {:type :rect :fills white :width 3
+                               :applied-tokens {:fill "color.branch" :width "size.branch"}})]
+    (t/is (= [["Ancho" "size.main" "size.branch"]
+              ["Relleno" "color.main" "color.branch"]]
+             (tokens-of conflict)))
+    (t/is (= {:width :source :applied-tokens :source}
+             (brc/choose-attr conflict nil :width :source))
+          "the tokens come together, and the row of the fill shows it")))
+
+(t/deftest a-value-chosen-brings-its-token
+  (t/is (= {:fills :source :applied-tokens :source}
+           (brc/choose-attr two-tokens nil :fills :source)))
+  (t/is (= {:fills :source :applied-tokens :source}
+           (brc/choose-attr token-against-value nil :fills :source))
+        "a colour typed by hand does not keep the token of the other side"))
+
+(t/deftest a-value-without-tokens-does-not-choose-them
+  (let [conflict (conflict-of {:type :rect :x 1 :fills white}
+                              {:type :rect :x 2 :fills grey :applied-tokens {:fill "color.main"}}
+                              {:type :rect :x 3 :fills blue :applied-tokens {:fill "color.branch"}})
+        res      (brc/choose-attr conflict nil :x :branch)]
+    (t/is (= {:x :branch} res) "the fill still asks for its own choice")
+    (t/is (= {:x :branch :fills :source :applied-tokens :source}
+             (brc/choose-attr conflict res :fills :source)))))
+
+(t/deftest a-whole-side-brings-its-tokens
+  (t/is (= {:fills :source :applied-tokens :source}
+           (brc/choose-side token-against-value :source))))
+
+(t/deftest tokens-that-do-not-go-with-their-value-are-named
+  (t/is (= [] (brc/split-tokens two-tokens {:fills :source :applied-tokens :source})))
+  (t/is (= [] (brc/split-tokens two-owners nil)) "nothing is chosen yet")
+  (let [res (-> nil
+                (as-> r (brc/choose-attr two-owners r :fills :source))
+                (as-> r (brc/choose-attr two-owners r :width :branch)))]
+    (t/is (= ["Relleno"] (brc/split-tokens two-owners res))
+          "the tokens of a layer come from one side: the last one chosen")))
+
+(t/deftest what-one-side-did-alone-goes-in-with-its-token
+  (let [conflict (conflict-of {:type :rect :x 1 :fills white}
+                              {:type :rect :x 2 :fills white}
+                              {:type :rect :x 3 :fills blue :applied-tokens {:fill "color.branch"}})]
+    (t/is (= [{:label "Relleno" :value blue :token "color.branch" :side :branch :from :branch}]
+             (brc/merged-rows conflict)))
+    (t/is (= {:fills :branch :applied-tokens :branch} (brc/prefill-resolution conflict)))))
+
+(t/deftest a-token-one-side-removed-alone-goes-in-and-says-so
+  (let [conflict (conflict-of {:type :rect :x 1 :fills white :applied-tokens {:fill "color.bg"}}
+                              {:type :rect :x 2 :fills white :applied-tokens {:fill "color.bg"}}
+                              {:type :rect :x 3 :fills white})]
+    (t/is (= [{:label "Relleno" :value white :side :branch :from :branch}]
+             (brc/merged-rows conflict)))))
+
+(t/deftest the-four-corners-ask-once
+  (let [corners  (fn [radius token]
+                   (into {:type :rect :applied-tokens (zipmap [:r1 :r2 :r3 :r4] (repeat token))}
+                         (map #(vector % radius))
+                         [:r1 :r2 :r3 :r4]))
+        conflict (conflict-of (corners 0 "radius.none") (corners 4 "radius.card") (corners 8 "radius.plate"))
+        [row :as rows] (brc/conflict-choices conflict)
+        res      (reduce #(brc/choose-attr conflict %1 %2 :source) nil (:attrs row))]
+    (t/is (= 1 (count rows)))
+    (t/is (= [:r1 :r2 :r3 :r4] (sort (:attrs row))))
+    (t/is (nil? (brc/row-choice nil row)))
+    (t/is (= :source (brc/row-choice res row)))
+    (t/is (= {:r1 :source :r2 :source :r3 :source :r4 :source :applied-tokens :source} res))
+    (t/is (= [] (brc/split-tokens conflict res)))))
+
+(t/deftest corners-with-different-values-ask-apart
+  (let [conflict (conflict-of {:type :rect :r1 0 :r2 0} {:type :rect :r1 4 :r2 4} {:type :rect :r1 8 :r2 9})]
+    (t/is (= [[:r1] [:r2]] (map :attrs (brc/conflict-choices conflict))))))

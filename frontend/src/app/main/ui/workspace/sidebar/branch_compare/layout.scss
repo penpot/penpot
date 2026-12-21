@@ -217,6 +217,15 @@
 .step-arrow {
   flex-shrink: 0;
   color: var(--color-foreground-secondary);
+
+  // the icon of the branch in place of the arrow, as `side-name*` colours it
+  &.is-branch {
+    color: var(--color-accent-primary);
+  }
+
+  &.is-review {
+    color: var(--color-accent-info);
+  }
 }
 
 .side-name {

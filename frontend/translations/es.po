@@ -7104,6 +7104,10 @@ msgstr "Capa padre"
 msgid "workspace.branches.compare.attr.text-auto-grow"
 msgstr "Crecimiento automático del texto"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.tokens"
+msgstr "Tokens"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:103
 msgid "workspace.branches.compare.attr.visibility"
 msgstr "Visibilidad"
@@ -12068,6 +12072,14 @@ msgstr "Se mantiene la versión de main"
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:102
 msgid "workspace.branches.resolve.row.loses-work"
 msgstr "Se pierde trabajo"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.split-tokens"
+msgstr "El valor y el token vienen de lados distintos: %s."
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.split-tokens-why"
+msgstr "Una capa solo conserva los tokens de un lado."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:156
 msgid "workspace.branches.resolve.tag.conflict"
