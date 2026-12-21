@@ -6,6 +6,7 @@
 
 - Preserve redo and undo order when compacting: merge `:reg-objects` per container and place registrations after changes that resize children. Never compact across commit boundaries; the backend can reject individual commits by `commit-id`. Client save ordering is in `mem:frontend/workspace-persistence`.
 - Do not send a deleted component's entire object map for a metadata-only edit. Scope shape edits to `:component-id` using the builder's container context. Omitted `:objects` preserves stored shapes; explicit nil clears them. Reserve `:objects? true` for repairs that intentionally move or clear the whole map and for variant repairs that write a main shape stored inside a deleted component (`:main-instance-not-a-variant` and `:invalid-variant-properties`); scoped `:mod-obj` changes validate the stored shape and can reject partially formed files those repairs must fix.
+- `:mod-component` removes `:annotation`, `:variant-id` and `:variant-properties` only on an explicit `nil`; a partial change leaves absent keys alone. `pcb/update-component` always sends `:annotation` and sends `:variant-id` and `:variant-properties` only when a side has them (`nil` marks a removal), while `pcb/touch-component` sends `:modified-at` only, so a stale session cannot clear data it does not hold.
 - For fixture edits and validation controls see `mem:common/testing`.
 
 ## Application and schema validation

@@ -70,22 +70,26 @@
                                        (some? modified-at)
                                        (assoc :modified-at modified-at)
 
+                                       ;; `:annotation`, `:variant-id` and `:variant-properties`
+                                       ;; are removed only by an explicit `nil`; an absent key
+                                       ;; leaves the stored value alone, so a partial change
+                                       ;; (a touch) cannot clear data it does not carry.
                                        (some? annotation)
                                        (assoc :annotation annotation)
 
-                                       (nil? annotation)
+                                       (and (contains? change :annotation) (nil? annotation))
                                        (dissoc :annotation)
 
                                        (some? variant-id)
                                        (assoc :variant-id variant-id)
 
-                                       (nil? variant-id)
+                                       (and (contains? change :variant-id) (nil? variant-id))
                                        (dissoc :variant-id)
 
                                        (some? variant-properties)
                                        (assoc :variant-properties variant-properties)
 
-                                       (nil? variant-properties)
+                                       (and (contains? change :variant-properties) (nil? variant-properties))
                                        (dissoc :variant-properties))
 
                             ;; The set of properties that doesn't mark a component as touched

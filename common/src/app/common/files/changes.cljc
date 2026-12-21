@@ -348,8 +348,8 @@
      [:id ::sm/uuid]
      [:name {:optional true} :string]
      [:path {:optional true} :string]
-     [:variant-id {:optional true} ::sm/uuid]
-     [:variant-properties {:optional true} [:vector ctv/schema:variant-property]]]]
+     [:variant-id {:optional true} [:maybe ::sm/uuid]]
+     [:variant-properties {:optional true} [:maybe [:vector ctv/schema:variant-property]]]]]
 
    [:del-component
     [:map {:title "DelComponentChange"}

@@ -1021,6 +1021,24 @@
 
          (apply-changes-local {:apply-to-library? apply-changes-local-library?})))))
 
+(defn- variant-fields-change
+  "The `:variant-id` and `:variant-properties` entries of a `:mod-component`
+   change that takes `from` to `to`. A key carries the value of `to` when it has
+   one, an explicit nil when only `from` has it (a removal), and is absent when
+   neither has it."
+  [from to]
+  (let [field (fn [component k]
+                (cond-> (get component k)
+                  (= k :variant-properties) not-empty))]
+    (reduce (fn [result k]
+              (let [value (field to k)]
+                (cond
+                  (some? value)             (assoc result k value)
+                  (some? (field from k))    (assoc result k nil)
+                  :else                     result)))
+            {}
+            [:variant-id :variant-properties])))
+
 (defn update-component
   "Update a component record.
 
@@ -1047,14 +1065,8 @@
 
                                        objects? (assoc :objects (:objects new-component))
 
-                                       (some? (:variant-id new-component))
-                                       (assoc :variant-id (:variant-id new-component))
-                                       (nil? (:variant-id new-component))
-                                       (dissoc :variant-id)
-                                       (seq (:variant-properties new-component))
-                                       (assoc :variant-properties (:variant-properties new-component))
-                                       (not (seq (:variant-properties new-component)))
-                                       (dissoc :variant-properties)))
+                                       :always
+                                       (into (variant-fields-change prev-component new-component))))
           (update :undo-changes conj (cond-> {:type :mod-component
                                               :id id
                                               :name (:name prev-component)
@@ -1065,16 +1077,23 @@
 
                                        objects? (assoc :objects (:objects prev-component))
 
-                                       (some? (:variant-id prev-component))
-                                       (assoc :variant-id (:variant-id prev-component))
-                                       (nil? (:variant-id prev-component))
-                                       (dissoc :variant-id)
-                                       (seq (:variant-properties prev-component))
-                                       (assoc :variant-properties (:variant-properties prev-component))
-                                       (not (seq (:variant-properties prev-component)))
-                                       (dissoc :variant-properties)))
+                                       :always
+                                       (into (variant-fields-change new-component prev-component))))
           (cond-> apply-changes-local-library?
             (apply-changes-local {:apply-to-library? true})))
+      changes)))
+
+(defn touch-component
+  "Set the `:modified-at` of a component. The change carries no other field,
+   so a stale copy of the component cannot overwrite data that another session
+   changed. It emits nothing when the library data has no such component."
+  [changes id modified-at]
+  (assert-library! changes)
+  (let [library-data (::library-data (meta changes))]
+    (if (get-in library-data [:components id])
+      (update changes :redo-changes conj {:type :mod-component
+                                          :id id
+                                          :modified-at modified-at})
       changes)))
 
 (defn delete-component
