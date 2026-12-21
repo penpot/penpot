@@ -346,23 +346,24 @@ public class Parser {
 
     private double parseArcFlag() {
       if (this.currentIndex >= this.endIndex) {
-        // return null;
-        throw new RuntimeException("");
+        throw new IllegalArgumentException(
+          "invalid path data: arc flag missing at index " + this.currentIndex);
       }
 
       Integer flag = null;
       char flagChar = this.string[this.currentIndex];
-
-      this.currentIndex++;
 
       if (flagChar == '0') {
         flag = 0;
       } else if (flagChar == '1') {
         flag = 1;
       } else {
-        throw new RuntimeException("");
-        // return null;
+        throw new IllegalArgumentException(
+          "invalid path data: arc flag must be 0 or 1, found '" + flagChar
+          + "' at index " + this.currentIndex);
       }
+
+      this.currentIndex++;
 
       skipOptionalSpacesOrDelimiter();
       return (double) flag;
