@@ -36,6 +36,19 @@
                    :redo-changes [{:type :mod-page :id (uuid/next) :name "Edited"}]
                    :undo-changes []}))
 
+(defn- own-request?
+  "True when a request comes from the store of the running test. Async work
+  an earlier test left behind can reach the transport stub while it is
+  active: a save of a commit this store never queued, or a command on a
+  file or comment thread it does not hold. Counting those as sends of the
+  running test made the request counts flaky on CI."
+  [state cmd params]
+  (if (= :update-file cmd)
+    (contains? (get-in state [:persistence :index]) (:commit-id params))
+    (let [id (or (:file-id params) (:id params))]
+      (or (contains? (:files state) id)
+          (contains? (:comment-threads state) id)))))
+
 (defn with-persistence
   "Async fixture for the persistence tests: mocks the transport, flash, the
   worker and the leave-page task set (`:tasks`), and runs `f` with
@@ -61,10 +74,16 @@
                              :on-error #(t/is false (str %))})]
     (mock/with-mocks*
       {rp/cmd!          (mock/stub (fn [cmd params]
-                                     (swap! requests conj [cmd params])
-                                     (if respond
-                                       (respond cmd params)
-                                       (->> response (rx/take 1) (rx/observe-on :async)))))
+                                     (if (own-request? @store cmd params)
+                                       (do
+                                         (swap! requests conj [cmd params])
+                                         (if respond
+                                           (respond cmd params)
+                                           (->> response (rx/take 1) (rx/observe-on :async))))
+                                       (do
+                                         (.warn js/console "[with-persistence] request from outside the test ignored:"
+                                                (str cmd) (pr-str (select-keys params [:id :file-id :commit-id])))
+                                         (rx/empty)))))
        errors/flash     (fn [& {:keys [cause]}]
                           (swap! failures conj cause))
        ;; Index updates of applied changes go to a worker the tests lack
