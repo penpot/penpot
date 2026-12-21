@@ -588,6 +588,8 @@
    (ptk/reify ::repair-current-file
      ptk/EffectEvent
      (effect [_ state _]
+       (when-not reload?
+         (js/console.warn "Repairing file without reload. WARNING: The file may be left in an inconsistent state. Reload the tab to ensure the file is consistent."))
        (let [features (:features state)
              sid      (:session-id state)
 
@@ -620,6 +622,7 @@
 
 (defn ^:export repair-overrides
   [reload?]
+  (js/console.warn "Repairing file with missing overrides check. WARNING: There may be false positives. Manually verify all cases of :missing-touched-groups.")
   (repair* reload? true))
 
 (defn ^:export fix-orphan-shapes
