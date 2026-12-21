@@ -10,7 +10,6 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
-   [app.common.logic.placement :as clp]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
@@ -393,7 +392,7 @@
         changes (-> (pcb/empty-changes nil)
                     (pcb/with-page page)
                     (pcb/with-objects (:objects page))
-                    (cls/generate-update-shapes [(:id rect)] flip (:objects page) {:attrs clp/transform-attrs}))
+                    (cls/generate-update-shapes [(:id rect)] flip (:objects page) {:attrs ctm/transform-attrs}))
         rect'   (ths/get-shape (thf/apply-changes file changes) :rect)]
     ;; the corner it stores as the first shows second once flipped
     (t/is (true? (:flip-x rect')))

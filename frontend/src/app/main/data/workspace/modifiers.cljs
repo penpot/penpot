@@ -666,7 +666,7 @@
             (assoc :ignore-tree ignore-tree)
             (update :settle-component-placement? #(if (some? %) % true))
             (assoc :translation? translation?)
-            (assoc :attrs clp/transform-attrs)
+            (assoc :attrs ctm/transform-attrs)
             ;; Transforms only change geometry, which can't break the
             ;; references between components
             (assoc :skip-validation? true)
@@ -924,7 +924,7 @@
                 (update :settle-component-placement? #(if (some? %) % true))
                 ;; Attributes that can change in the transform. This
                 ;; way we don't have to check all the attributes
-                (assoc :attrs clp/transform-attrs)
+                (assoc :attrs ctm/transform-attrs)
                 ;; Transforms only change geometry, which can't break the
                 ;; references between components
                 (assoc :skip-validation? true))

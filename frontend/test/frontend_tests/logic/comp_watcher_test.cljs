@@ -145,7 +145,9 @@
         st/state                 store
         dwt.wasm/render-thumbnail noop-render-thumbnail}
 
-       (ptk/emit! store (dwl/watch-component-changes))
+       (ptk/emit! store
+                  (dw/initialize-edit-watchers)
+                  (dwl/watch-component-changes))
        (ptk/emit! store (dwtp/propagate-workspace-tokens))
 
        (await (async/wait-for #(some #{::dwl/touch-components} @emitted)
@@ -160,7 +162,9 @@
        (t/is (not-any? #{::dwl/component-changed ::dwl/launch-component-sync} @emitted)
              "the copies are not synced again")
 
-       (ptk/emit! store (dwpg/finalize-page (:id file) (cthf/current-page-id file)))
+       (ptk/emit! store
+                  (dw/finalize-edit-watchers)
+                  (dwpg/finalize-page (:id file) (cthf/current-page-id file)))
        (await (async/settle))
        (rx/dispose! sub)))))
 
@@ -189,7 +193,9 @@
         st/state                 store
         dwt.wasm/render-thumbnail noop-render-thumbnail}
 
-       (ptk/emit! store (dwl/watch-component-changes))
+       (ptk/emit! store
+                  (dw/initialize-edit-watchers)
+                  (dwl/watch-component-changes))
        (ptk/emit! store (commit 20))
        (await (async/settle))
        (ptk/emit! store (commit 30))
@@ -206,7 +212,9 @@
        (t/is (not-any? #{::dwl/touch-component ::dwl/component-changed} @emitted)
              "not as an undo nor as an edit")
 
-       (ptk/emit! store (dwpg/finalize-page (:id file) page-id))
+       (ptk/emit! store
+                  (dw/finalize-edit-watchers)
+                  (dwpg/finalize-page (:id file) page-id))
        (await (async/settle))
        (rx/dispose! sub)))))
 
