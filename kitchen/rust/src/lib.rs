@@ -162,6 +162,11 @@ struct Found {
     start: usize,
     end: usize,
     head: usize,
+    /// Where the item's first attribute that isn't a doc comment starts:
+    /// the override's attribute goes above it, so that attribute macros
+    /// such as `#[wasm_error]` wrap the dispatcher the macro writes, not
+    /// core's function before the macro sees it.
+    attributes: Option<usize>,
     vis: syn::Visibility,
     /// Whether the item is an associated function with no receiver,
     /// which the macro can't tell from a free function.
@@ -360,26 +365,36 @@ fn find(target: &Target, text: &str, ast: &syn::File) -> Result<Found, String> {
     match found.as_slice() {
         [] => Err(format!("{} has no {}", target.file, target.item)),
         [item] => {
-            let (span, head_span, vis) = match item {
+            let (span, head_span, vis, attrs) = match item {
                 FoundItem::Fn(function) => (
                     function.span(),
                     head_span(&function.vis, &function.sig),
                     function.vis.clone(),
+                    &function.attrs,
                 ),
                 FoundItem::Method(method) => (
                     method.span(),
                     head_span(&method.vis, &method.sig),
                     method.vis.clone(),
+                    &method.attrs,
                 ),
-                FoundItem::TraitMethod(_, method) => {
-                    (method.span(), method.sig.span(), syn::Visibility::Inherited)
-                }
+                FoundItem::TraitMethod(_, method) => (
+                    method.span(),
+                    method.sig.span(),
+                    syn::Visibility::Inherited,
+                    &method.attrs,
+                ),
             };
+            let attributes = attrs
+                .iter()
+                .find(|attr| !attr.path().is_ident("doc"))
+                .map(|attr| lines.offset(text, attr.span().start()));
             let (start, end) = range(span);
             Ok(Found {
                 start,
                 end,
                 head: lines.offset(text, head_span.start()),
+                attributes,
                 vis,
                 associated: match item {
                     FoundItem::Fn(_) => false,
@@ -611,6 +626,28 @@ fn override_edits(text: &str, found: &Found, attribute: String) -> Vec<Edit> {
     let lines = Lines::new(text);
     let indent = lines.indent(text, found.head);
     let lead = format!("{attribute}\n{indent}");
+    if let Some(start) = found.attributes {
+        let mut edits = vec![Edit {
+            start,
+            end: start,
+            text: lead,
+        }];
+        let vis = match &found.vis {
+            syn::Visibility::Inherited => Some((found.head, found.head, "pub(crate) ")),
+            vis if is_crate_visible(vis) => None,
+            vis => Some((
+                found.head,
+                lines.offset(text, vis.span().end()),
+                "pub(crate)",
+            )),
+        };
+        edits.extend(vis.map(|(start, end, text)| Edit {
+            start,
+            end,
+            text: text.to_string(),
+        }));
+        return edits;
+    }
     match &found.vis {
         syn::Visibility::Inherited => vec![Edit {
             start: found.head,

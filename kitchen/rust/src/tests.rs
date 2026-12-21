@@ -962,3 +962,24 @@ fn what_no_function_pointer_can_stand_for_is_refused() {
     .unwrap_err()
     .contains("trait method"));
 }
+
+#[test]
+fn the_override_goes_above_the_items_other_attributes_and_below_its_docs() {
+    let text = "/// Sets it.\n#[no_mangle]\n#[wasm_error]\nextern \"C\" fn set_it() -> Result<()> {\n    Ok(())\n}\n";
+    let input = WeaveInput {
+        files: files(&[("main.rs", text)]),
+        overrides: vec![override_of(
+            "main.rs",
+            "set_it",
+            vec![version(2, "crate::exp::motion::set_it")],
+        )],
+        ..Default::default()
+    };
+    let output = weave(&input);
+    assert_eq!(
+        "/// Sets it.\n\
+         #[macros::overridable(target = \"main.rs::set_it\", versions(2 => crate::exp::motion::set_it))]\n\
+         #[no_mangle]\n#[wasm_error]\npub(crate) extern \"C\" fn set_it() -> Result<()> {\n    Ok(())\n}\n",
+        output.files["main.rs"]
+    );
+}

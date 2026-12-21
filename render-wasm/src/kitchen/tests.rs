@@ -196,3 +196,26 @@ fn a_cloned_extension_is_equal_and_independent() {
     assert_ne!(extension, copy);
     assert_eq!(Some(&Tilt(30.0)), extension.get::<Tilt>(2));
 }
+
+#[macros::overridable(target = "kitchen/tests.rs::exported_count", versions(1 => exported_count_plus))]
+#[macros::wasm_error]
+fn exported_count() -> crate::error::Result<u32> {
+    Ok(1)
+}
+
+fn exported_count_plus(
+    next: fn() -> crate::error::Result<u32>,
+    _: u8,
+) -> crate::error::Result<u32> {
+    Ok(next()? + 1)
+}
+
+#[test]
+fn an_export_that_traps_on_error_dispatches_with_its_result() {
+    {
+        let _guard = with_active(&[]);
+        assert_eq!(1, exported_count());
+    }
+    let _guard = with_active(&[1]);
+    assert_eq!(2, exported_count());
+}
