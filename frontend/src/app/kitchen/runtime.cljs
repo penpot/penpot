@@ -22,7 +22,11 @@
   args)`, where `next` takes the original arguments. A component
   replacement receives core's props unchanged; it renders `next*` to
   render the next version with them, and reads its variant with
-  `use-variant`."
+  `use-variant`.
+
+  The root element carries a `kitchen-<id>` class for each active
+  experiment: an experiment's stylesheets that change core's styles
+  apply under it."
   (:require
    ["react" :as react]
    [app.common.data.macros :as dm]
@@ -30,6 +34,7 @@
    [app.common.kitchen.installed :as installed]
    [app.common.kitchen.runtime :as common]
    [app.main.store :as st]
+   [cuerdas.core :as str]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
 
@@ -71,13 +76,54 @@
   ;; The active set of a page or worker without a user, when set
   (volatile! nil))
 
+(def ^:private root-class-prefix "kitchen-")
+
+(defn get-root-classes
+  "Returns the classes the root element carries for `active`, a map
+  from experiment id to variant id: `kitchen-<id>` for each experiment
+  in it."
+  [active]
+  (into #{} (map #(str root-class-prefix (name %))) (keys active)))
+
+(defn update-root-classes
+  "Makes the Kitchen classes of `element` those `active` gives (see
+  `get-root-classes`), leaving its other classes alone."
+  [^js element active]
+  (let [classes (.-classList element)
+        wanted  (get-root-classes active)]
+    (doseq [class (vec (array-seq classes))
+            :when (and (str/starts-with? class root-class-prefix)
+                       (not (contains? wanted class)))]
+      (.remove classes class))
+    (doseq [class wanted]
+      (.add classes class))))
+
+(defonce ^:private last-root-active
+  ;; The active set the root element's classes show
+  (volatile! nil))
+
+(defn- sync-root-classes
+  "Gives the document's root element the classes of `active`. A worker
+  has no document."
+  [active]
+  (when (and (exists? js/document)
+             (not= active @last-root-active))
+    (vreset! last-root-active active)
+    (update-root-classes (.-documentElement js/document) active)))
+
 (defn use-experiments
   "Makes `active`, a map from experiment id to variant id, the active
   set, in place of the one the state gives. For the render page and the
   thumbnail worker, which render a file without a user: the backend
   gives them the file's own set. With nil, the state gives it again."
   [active]
-  (vreset! fixed active))
+  (vreset! fixed active)
+  (sync-root-classes (or active (resolve-active-experiments (get-input @st/state)))))
+
+(when (exists? js/document)
+  (add-watch st/state ::root-classes
+             (fn [_ _ _ state]
+               (sync-root-classes (or @fixed (resolve-active-experiments (get-input state)))))))
 
 (defn get-active-experiments
   "Returns the map from experiment id to variant id with the installed

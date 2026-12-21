@@ -16,6 +16,7 @@ import pLimit from "p-limit";
 import ppt from "pretty-time";
 import wpool from "workerpool";
 
+import { getOverlayCorePath, sortOverlaysLast } from "./css-names.js";
 import { buildFontsPreviewSprite } from "./build-fonts-preview.js";
 import {
   assetManifest,
@@ -127,15 +128,15 @@ export async function compileSassAll(worker) {
   const sourceDir = "src";
 
   const isDesignSystemFile = (path) => {
-    return path.startsWith("app/main/ui/ds/");
+    return getOverlayCorePath(path).startsWith("app/main/ui/ds/");
   };
 
   const isOldComponentSystemFile = (path) => {
-    return path.startsWith("app/main/ui/components/");
+    return getOverlayCorePath(path).startsWith("app/main/ui/components/");
   };
 
-  let files = (await fs.readdir(sourceDir, { recursive: true })).filter(
-    isSassFile,
+  let files = sortOverlaysLast(
+    (await fs.readdir(sourceDir, { recursive: true })).filter(isSassFile),
   );
 
   const appFiles = files

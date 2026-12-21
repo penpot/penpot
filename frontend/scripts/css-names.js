@@ -17,3 +17,28 @@ export function getScopedPrefix(dir, name) {
     rootIdx < 0 ? 0 : parts[rootIdx] === ROOT_NAME ? rootIdx + 1 : rootIdx;
   return parts.slice(start).join("_") + "_" + name + "__";
 }
+
+// A Kitchen experiment's version of a core stylesheet: under
+// `exp/<id>/overlays/`, at the path of core's from `app/`, so it
+// compiles with core's class names (see `getScopedPrefix`). It applies
+// while the experiment is active.
+const OVERLAY_ROOT = /^exp\/[^/]+\/overlays\//;
+
+export function isOverlayFile(path) {
+  return OVERLAY_ROOT.test(path);
+}
+
+// The path of the core stylesheet an overlay at `path` stands for, or
+// `path` itself for any other stylesheet
+export function getOverlayCorePath(path) {
+  return path.replace(OVERLAY_ROOT, "");
+}
+
+// Puts the overlays after core's stylesheets, so that an overlay's
+// rules come after core's rules they replace
+export function sortOverlaysLast(paths) {
+  return [
+    ...paths.filter((path) => !isOverlayFile(path)),
+    ...paths.filter(isOverlayFile),
+  ];
+}

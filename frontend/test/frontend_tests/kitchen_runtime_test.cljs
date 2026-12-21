@@ -182,3 +182,12 @@
 (t/deftest ^:async override-component-passes-the-props-given-to-next
   (t/is (= "<span class=\"core\">board text</span>"
            (await (render-label {:viewer-board-link {}})))))
+
+(t/deftest the-root-element-carries-a-class-per-active-experiment
+  (let [dom     (JSDOM. "<!DOCTYPE html><html class=\"theme-dark kitchen-gone\"></html>")
+        element (.. dom -window -document -documentElement)]
+    (runtime/update-root-classes element {:motion :canvas :probe :default})
+    (t/is (= #{"theme-dark" "kitchen-motion" "kitchen-probe"}
+             (set (array-seq (.-classList element)))))
+    (runtime/update-root-classes element {})
+    (t/is (= #{"theme-dark"} (set (array-seq (.-classList element)))))))
