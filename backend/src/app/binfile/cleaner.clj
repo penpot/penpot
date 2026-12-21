@@ -17,6 +17,21 @@
 ;; PRE DECODE
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(defn remove-container-plugin-data
+  [container]
+  (-> container
+      (dissoc :plugin-data)
+      (d/update-when :objects d/update-vals #(dissoc % :plugin-data))))
+
+(defn remove-file-plugin-data
+  [data]
+  (-> data
+      (dissoc :plugin-data)
+      (d/update-when :pages-index d/update-vals remove-container-plugin-data)
+      (d/update-when :components d/update-vals remove-container-plugin-data)
+      (d/update-when :colors d/update-vals #(dissoc % :plugin-data))
+      (d/update-when :typographies d/update-vals #(dissoc % :plugin-data))))
+
 (defn- pre-clean-bool-content
   [shape]
   (if-let [content (get shape :bool-content)]

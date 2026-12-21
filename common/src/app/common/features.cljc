@@ -38,9 +38,12 @@
 (def ^:dynamic *current* #{})
 (def ^:dynamic *new* nil)
 
+(def binfile-compact-feature "binfile/compact-v1")
+
 ;; A set of supported features
 (def supported-features
-  #{"fdata/objects-map"
+  #{binfile-compact-feature
+    "fdata/objects-map"
     "fdata/pointer-map"
     "fdata/shape-data-type"
     "fdata/path-data"

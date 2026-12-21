@@ -3,6 +3,9 @@
 - Start at `app.main.data.imports`, `app.main.data.uploads` and `app.main.ui.dashboard.import`. Backend import formats, jobs and permission revalidation are in `mem:backend/binfile`.
 - A v3 package has no per-file size in its manifest. Compute it from each file's entries plus the shared `objects/` referenced by its media and thumbnail metadata. A reference that cannot be read leaves that file's size unknown, not the whole package invalid.
 - Read media and thumbnail metadata sequentially: each read opens a decompression stream, and parallel reads for large packages can exhaust Chromium. zip.js can mask the underlying error with `Cannot close a ERRORED writable stream`.
+- Manifest version 2 estimates per-file sizes from packed or individual references and referenced binaries, omitting shared packed storage metadata because its compressed size cannot be assigned per object. Version 3 leaves sizes unknown without decoding compressed reference chunks as JSON.
+- A version 2 media or thumbnail chunk without its file's matching family entry contributes its own compressed size, but no references: the backend ignores such orphan chunks regardless of ZIP entry order.
+- A version 2 reference encoded with a codec cannot be decoded by the size estimator, so its file's size stays unknown without a misleading JSON-read warning. A codec-encoded family header still makes that family's chunks non-orphan.
 - Keep the original `File` or `Blob` from local imports and downloaded templates through analysis, then upload it in chunks without re-fetching the `blob:` URL. Templates with only a URL use the fetch path.
 - An import entry's `:error` is already user-facing text, not an i18n key. The legacy SSE import remains on the backend for other clients.
 - `app.main.data.workspace.svg-upload` skips embedded image URLs that fail its absolute HTTP(S) syntax check. It passes valid URLs unchanged to the media RPC and leaves network safety checks to the backend.
