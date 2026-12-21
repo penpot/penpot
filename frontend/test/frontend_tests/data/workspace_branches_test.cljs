@@ -911,38 +911,29 @@
                (rx/push! stopper nil)
                (rx/dispose! store))))))
 
-;;; --- The way to the first branch
+;;; --- Main, where branches are created
 
-(def ^:private main-known-without-branches
+(def ^:private known-main
   {:current-file-id file-id
-   :workspace-branch-context {:file-id file-id :loaded? true :info nil}
-   :workspace-branch-count {:file-id file-id :count 0}})
+   :workspace-branch-context {:file-id file-id :loaded? true :info nil}})
 
-(t/deftest main-with-no-branch-offers-the-first-one
-  (t/is (true? (dwb/without-branches? main-known-without-branches))))
+(t/deftest a-file-that-is-no-branch-is-main
+  (t/is (true? (dwb/on-main? known-main))))
 
-(t/deftest main-with-a-branch-does-not-offer-the-first-one
-  (t/is (false? (dwb/without-branches?
-                 (assoc-in main-known-without-branches [:workspace-branch-count :count] 1)))))
+(t/deftest main-is-main-with-branches-too
+  (t/is (true? (dwb/on-main? (assoc known-main :workspace-branch-count {:file-id file-id :count 3})))))
 
-(t/deftest a-branch-does-not-offer-the-first-one
-  (t/is (false? (dwb/without-branches?
-                 (assoc-in main-known-without-branches [:workspace-branch-context :info] {:id (uuid/next)})))))
+(t/deftest a-branch-is-not-main
+  (t/is (false? (dwb/on-main? (assoc-in known-main [:workspace-branch-context :info] {:id (uuid/next)})))))
 
-(t/deftest nothing-is-offered-while-the-count-loads
-  (t/is (false? (dwb/without-branches? (dissoc main-known-without-branches :workspace-branch-count)))))
+(t/deftest nothing-is-main-while-the-context-loads
+  (t/is (false? (dwb/on-main? (dissoc known-main :workspace-branch-context)))))
 
-(t/deftest nothing-is-offered-while-the-context-loads
-  (t/is (false? (dwb/without-branches? (dissoc main-known-without-branches :workspace-branch-context)))))
+(t/deftest a-failed-context-does-not-make-a-file-main
+  (t/is (false? (dwb/on-main? (assoc known-main :workspace-branch-context {:file-id file-id :loaded? false})))))
 
-(t/deftest a-failed-count-does-not-offer-the-first-branch
-  (t/is (false? (dwb/without-branches?
-                 (assoc main-known-without-branches
-                        :workspace-branch-count {:file-id file-id :status :error})))))
-
-(t/deftest the-count-of-another-file-does-not-offer-the-first-branch
-  (t/is (false? (dwb/without-branches?
-                 (assoc-in main-known-without-branches [:workspace-branch-count :file-id] (uuid/next))))))
+(t/deftest the-context-of-another-file-does-not-make-this-one-main
+  (t/is (false? (dwb/on-main? (assoc-in known-main [:workspace-branch-context :file-id] (uuid/next))))))
 
 ;;; --- The name of a branch tells it apart
 

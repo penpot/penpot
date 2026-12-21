@@ -8,8 +8,8 @@
   "The branch row under the workspace left header: a chip naming the
   branch the open file is, its status next to it, and a popover to switch
   branch, create one or reach the full list. It only exists once the file
-  has branches; before that a button beside the main menu creates the
-  first one."
+  has branches. On main, a button beside the main menu creates one, the
+  first included."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
@@ -46,8 +46,8 @@
   its chip only show then."
   (l/derived dwb/has-branches? st/state))
 
-(def ^:private without-branches
-  (l/derived dwb/without-branches? st/state))
+(def ^:private on-main
+  (l/derived dwb/on-main? st/state))
 
 (def ^:private count-failed
   (l/derived dwb/branch-count-failed? st/state))
@@ -298,28 +298,33 @@
       [:span {:class (stl/css :action-label)} (tr "workspace.branches.switcher.all")]
       [:> shortcuts* {:id :open-branches}]]]))
 
-;; --- The first branch
+;; --- Creating a branch from the header
 
-(defn- on-create-first
+(defn- on-create-branch
   []
   (modal/show! :create-branch {}))
 
-(mf/defc first-branch-button*
-  "The way to the first branch of a file, beside the main menu: a file
-  without branches has no branch row to start from. It shows only to who
-  can create one, and gives way to the branch row with the first branch."
+(mf/defc create-branch-button*
+  "The way to a new branch, beside the main menu. It stays on main with or
+  without branches, and never shows on a branch: branches only grow from
+  main. It shows only to who can create one. The shortcut creates a branch
+  only while there is none, and lists them after, so the button names it
+  only then."
   []
-  (let [without-branches? (mf/deref without-branches)
-        can-edit?         (mf/use-ctx ctx/can-edit?)
-        read-only?        (mf/use-ctx ctx/workspace-read-only?)]
-    (when (and ^boolean without-branches?
+  (let [on-main?      (mf/deref on-main)
+        has-branches? (mf/deref has-branches)
+        can-edit?     (mf/use-ctx ctx/can-edit?)
+        read-only?    (mf/use-ctx ctx/workspace-read-only?)]
+    (when (and ^boolean on-main?
                ^boolean can-edit?
                (not ^boolean read-only?))
       [:> icon-button* {:variant "ghost"
                         :icon i/git-branch-plus
-                        :aria-label (tr "workspace.branches.header.create" (sc/get-tooltip :open-branches))
+                        :aria-label (if ^boolean has-branches?
+                                      (tr "workspace.branches.menu.create")
+                                      (tr "workspace.branches.header.create" (sc/get-tooltip :open-branches)))
                         :tooltip-placement "bottom"
-                        :on-click on-create-first}])))
+                        :on-click on-create-branch}])))
 
 ;; --- Branch row under the header
 

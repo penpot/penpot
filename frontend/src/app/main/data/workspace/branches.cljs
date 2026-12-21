@@ -519,20 +519,16 @@
       (branch-count-failed? state)
       (pos? (get-in state [:workspace-branch-count :count] 0))))
 
-(defn without-branches?
-  "True when the open file is known to be main with no branch: its
-  context says that it is not a branch and its count is zero. While
-  either loads, or when one fails, nobody knows, so an entry point for
-  the first branch must not show and go away."
+(defn on-main?
+  "True when the open file is known to be main: its context says that it
+  is not a branch. While the context loads, or when it fails, nobody
+  knows, so what only main offers must not show and go away."
   [state]
-  (let [file-id (:current-file-id state)
-        ctx     (:workspace-branch-context state)
-        counted (:workspace-branch-count state)]
-    (and (some? file-id)
-         (= file-id (:file-id ctx) (:file-id counted))
+  (let [ctx (:workspace-branch-context state)]
+    (and (some? (:current-file-id state))
+         (= (:current-file-id state) (:file-id ctx))
          (true? (:loaded? ctx))
-         (nil? (:info ctx))
-         (= 0 (:count counted)))))
+         (nil? (:info ctx)))))
 
 (defn open-branch
   "Navigate to the branch file as a normal workspace file. The branch
