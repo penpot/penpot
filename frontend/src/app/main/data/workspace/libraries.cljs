@@ -120,12 +120,18 @@
       item
       (assoc  item :path path :name name))))
 
+(defn- without-color-ref
+  "A color picked from a library swatch keeps a reference to it; a library
+  color is the swatch itself and takes no reference."
+  [color]
+  (dissoc color :ref-id :ref-file))
+
 (defn add-color
   ([color]
    (add-color color nil))
 
   ([color {:keys [rename?] :or {rename? true}}]
-   (let [color (-> color
+   (let [color (-> (without-color-ref color)
                    (update :id #(or % (uuid/next)))
                    (assoc :name (or (get-in color [:image :name])
                                     (:color color)
@@ -171,6 +177,7 @@
   (assert (uuid? file-id) "expected a uuid instance for `file-id`")
 
   (let [color (-> (d/without-nils color)
+                  (without-color-ref)
                   (ctc/check-library-color))]
     (ptk/reify ::update-color
       ptk/WatchEvent
@@ -183,6 +190,7 @@
   (assert (uuid? file-id) "expected a uuid instance for `file-id`")
 
   (let [color (-> (d/without-nils color)
+                  (without-color-ref)
                   (ctc/check-library-color))]
 
     (ptk/reify ::update-color-data
