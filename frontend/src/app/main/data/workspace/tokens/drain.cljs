@@ -21,7 +21,9 @@
   waiting yet; a new version takes the pages of the run it follows that are
   not set yet, and the token names of both, and a page computed for an
   older one is discarded. A page is applied only when its shapes still hold
-  the values the worker read; otherwise it is left for the editors."
+  the values the worker read; otherwise it is left for the editors. A
+  failed save that reverts commits of the file stops the run, as the change
+  of the tokens it follows may be one of them."
   (:require
    [app.common.logging :as l]
    [app.common.logic.tokens-propagation :as cltp]
@@ -235,14 +237,22 @@
     (update [_ state]
       (dissoc state ::last ::left))))
 
+(defn- rolled-back?
+  "True when `event` tells that commits of `file-id` were reverted after a
+  failed save: the tokens a run drains for may be among them."
+  [file-id event]
+  (and (ptk/type? ::dps/rolled-back event)
+       (contains? (:file-ids (deref event)) file-id)))
+
 (defn- stopper
-  "Observable of the event that ends the run `run-id` when the tokens change
-  again (a new drain follows the propagation of the change, or the
-  correction of the page when it doesn't propagate), or the workspace
-  closes, restores a version or loads its file again, while the run lasts."
-  [stream run-id]
+  "Observable of the event that ends the run `run-id` of `file-id` when the
+  tokens change again (a new drain follows the propagation of the change,
+  or the correction of the page when it doesn't propagate), a failed save
+  reverts commits of the file, or the workspace closes, restores a version
+  or loads its file again, while the run lasts."
+  [stream file-id run-id]
   (->> stream
-       (rx/filter #(or (tokens-commit? %) (leaves-file? %)))
+       (rx/filter #(or (tokens-commit? %) (rolled-back? file-id %) (leaves-file? %)))
        (rx/take 1)
        (rx/map #(stop run-id (leaves-file? %)))
        (rx/take-until (rx/filter #(and (ptk/type? ::run-ended %) (= run-id (deref %))) stream))))
@@ -483,7 +493,7 @@
         ;; A new run starts its loop; a run in progress takes the new pages
         (when (current-run? state new-run-id)
           (rx/merge
-           (stopper stream new-run-id)
+           (stopper stream (:current-file-id state) new-run-id)
            (rx/of (next-page new-run-id))))))))
 
 (defn restart

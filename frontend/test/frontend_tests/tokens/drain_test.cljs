@@ -362,6 +362,48 @@
              (t/is (nil? (::drain/drain state)))
              (t/is (= 10 (r1 state :other)) "the page is left for the editors"))))))))
 
+(t/deftest ^:async the-drain-stops-when-a-failed-save-reverts-commits-of-the-file
+  (let [answer (rx/subject)]
+    (await
+     (with-drain
+       (fn [_] answer)
+       (^:async fn []
+         (let [file    (setup-file)
+               store   (ths/setup-store file)
+               page-id (page2-id file)]
+           (await (tohs/run-store*
+                   store [(drain/start {"radius" {:resolved-value 70}} {"radius" {}} [page-id])
+                          ;; The save of the change is rejected and reverted
+                          ;; while the page is in the worker
+                          (ptk/data-event :app.main.data.persistence/rolled-back
+                                          {:file-ids #{(:id file)} :page-ids #{} :shape-ids #{}})
+                          (ptk/reify ::answer
+                            ptk/EffectEvent
+                            (effect [_ state _]
+                              (rx/push! answer (pv/drain-page (dsh/lookup-page state page-id)
+                                                              {"radius" 70} ["radius"] {}))
+                              (rx/end! answer)))]
+                   stopped?))
+           (await (async/settle))
+           (let [state @store]
+             (t/is (nil? (::drain/drain state)))
+             (t/is (= 10 (r1 state :other)) "the page is not set with the reverted tokens"))))))))
+
+(t/deftest ^:async a-failed-save-of-another-file-keeps-the-drain
+  (await
+   (with-drain
+     (inline-worker (atom []))
+     (^:async fn []
+       (let [file    (setup-file)
+             store   (ths/setup-store file)
+             page-id (page2-id file)]
+         (await (tohs/run-store*
+                 store [(drain/start {"radius" {:resolved-value 70}} {"radius" {}} [page-id])
+                        (ptk/data-event :app.main.data.persistence/rolled-back
+                                        {:file-ids #{(random-uuid)} :page-ids #{} :shape-ids #{}})]
+                 drained?))
+         (t/is (= 70 (r1 @store :other))))))))
+
 (t/deftest ^:async the-drain-stops-when-a-version-is-restored
   (let [answer (rx/subject)]
     (await
