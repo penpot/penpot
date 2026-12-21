@@ -7654,6 +7654,10 @@ msgstr ""
 "This branch changes elements that can't be merged automatically yet "
 "(components, pages or tokens)"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.name-taken"
+msgstr "There is already an open branch with this name"
+
 msgid "workspace.branches.rename.title"
 msgstr "Rename branch"
 

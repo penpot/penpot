@@ -911,6 +911,30 @@
                (rx/push! stopper nil)
                (rx/dispose! store))))))
 
+;;; --- The name of a branch tells it apart
+
+(def ^:private named-rows
+  [{:id :one :name "new-checkout" :status "open"}
+   {:id :two :name "old-checkout" :status "archived"}])
+
+(t/deftest an-open-branch-keeps-its-name-for-itself
+  (t/is (true? (dwb/name-taken? named-rows "new-checkout"))))
+
+(t/deftest case-and-spaces-do-not-make-another-name
+  (t/is (true? (dwb/name-taken? named-rows "  New-Checkout "))))
+
+(t/deftest the-name-of-an-archived-branch-is-free
+  (t/is (false? (dwb/name-taken? named-rows "old-checkout"))))
+
+(t/deftest a-branch-being-renamed-can-keep-its-own-name
+  (t/is (false? (dwb/name-taken? named-rows "New-checkout" :one)))
+  (t/is (true? (dwb/name-taken? named-rows "new-checkout" :two))
+        "another branch cannot take it"))
+
+(t/deftest a-new-name-is-free
+  (t/is (false? (dwb/name-taken? named-rows "checkout")))
+  (t/is (false? (dwb/name-taken? nil "checkout")) "a file without branches"))
+
 ;;; --- Branch info: the description the user saves
 
 (def ^:private described-branch-id (uuid/next))

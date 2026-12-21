@@ -73,7 +73,13 @@
         description*  (mf/use-state "")
         branch-name   (deref branch-name*)
         description   (deref description*)
-        valid?        (not (str/blank? branch-name))
+
+        ;; the names in use come with the listing, read when the dialog
+        ;; opens. A listing that failed does not hold the user back
+        listing       (mf/deref branches)
+        listed?       (not= :loading (:status listing :loading))
+        taken?        (dwb/name-taken? (:data listing) branch-name)
+        valid?        (and listed? (not taken?) (not (str/blank? branch-name)))
 
         on-name-change
         (mf/use-fn #(reset! branch-name* (dom/get-target-val %)))
@@ -92,6 +98,9 @@
              (st/emit! (dwb/create-branch (str/trim branch-name) (str/trim description))
                        (modal/hide)))))]
 
+    (mf/with-effect []
+      (st/emit! (dwb/init-branches-state)))
+
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
      [:> brui/dialog-header* {:icon i/git-branch
@@ -102,6 +111,8 @@
                   :icon i/git-branch
                   :placeholder (tr "workspace.branches.create.name-placeholder")
                   :value branch-name
+                  :hint-message (when taken? (tr "workspace.branches.name-taken"))
+                  :hint-type (when taken? "error")
                   :on-change on-name-change}]
 
       [:div {:class (stl/css :field)}
@@ -149,7 +160,12 @@
   (let [branch-name* (mf/use-state (or (:name branch) ""))
         branch-name  (deref branch-name*)
         value        (str/trim branch-name)
-        valid?       (and (not (str/blank? value))
+        listing      (mf/deref branches)
+        listed?      (not= :loading (:status listing :loading))
+        taken?       (dwb/name-taken? (:data listing) value (:id branch))
+        valid?       (and listed?
+                          (not taken?)
+                          (not (str/blank? value))
                           (not= value (:name branch)))
 
         on-name-change
@@ -173,6 +189,9 @@
            (when (kbd/enter? event)
              (on-submit event))))]
 
+    (mf/with-effect []
+      (st/emit! (dwb/init-branches-state)))
+
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
      [:> brui/dialog-header* {:icon i/git-branch
@@ -184,6 +203,8 @@
                   :icon i/git-branch
                   :value branch-name
                   :auto-focus true
+                  :hint-message (when taken? (tr "workspace.branches.name-taken"))
+                  :hint-type (when taken? "error")
                   :on-change on-name-change
                   :on-key-down on-key-down}]]
 
@@ -1226,6 +1247,13 @@
 
         editing?   (mf/use-state false)
 
+        ;; what the rename input holds, nil until the user types in it
+        draft*     (mf/use-state nil)
+        draft      (deref draft*)
+        listing    (mf/deref branches)
+        taken?     (and (some? draft)
+                        (dwb/name-taken? (:data listing) draft (:id entry)))
+
         on-open
         (mf/use-fn
          (mf/deps entry editing?)
@@ -1276,7 +1304,13 @@
         (mf/use-fn (fn [event]
                      (dom/stop-propagation event)
                      (on-set-menu false)
+                     (reset! draft* nil)
                      (reset! editing? true)))
+
+        ;; a name in use says so under the input: Enter waits for another
+        ;; one, and leaving the input keeps the name the branch had
+        on-rename-change
+        (mf/use-fn #(reset! draft* (dom/get-target-val %)))
 
         on-request-review
         (mf/use-fn
@@ -1320,19 +1354,20 @@
 
         on-rename-commit
         (mf/use-fn
-         (mf/deps entry)
+         (mf/deps entry taken?)
          (fn [event]
            (let [value (str/trim (dom/get-target-val event))]
-             (when (and (seq value) (not= value (:name entry)))
+             (when (and (seq value) (not taken?) (not= value (:name entry)))
                (st/emit! (dwb/rename-branch (:id entry) value)))
              (reset! editing? false))))
 
         on-rename-key-down
         (mf/use-fn
-         (mf/deps on-rename-commit)
+         (mf/deps on-rename-commit taken?)
          (fn [event]
            (cond
-             (kbd/enter? event) (on-rename-commit event)
+             (kbd/enter? event) (when-not taken?
+                                  (on-rename-commit event))
              (kbd/esc? event)   (reset! editing? false))))
 
         on-archive
@@ -1403,7 +1438,10 @@
                     :aria-label (tr "workspace.branches.rename.title")
                     :default-value (:name entry)
                     :auto-focus true
+                    :hint-message (when taken? (tr "workspace.branches.name-taken"))
+                    :hint-type (when taken? "error")
                     :on-click dom/stop-propagation
+                    :on-change on-rename-change
                     :on-blur on-rename-commit
                     :on-key-down on-rename-key-down}]
         [:span {:class (stl/css :branch-entry-name)} (:name entry)])

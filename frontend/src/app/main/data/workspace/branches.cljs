@@ -162,6 +162,20 @@
              (rx/catch (fn [_]
                          (rx/of (update-branches-state {:status :error})))))))))
 
+(defn name-taken?
+  "Whether an open branch of `rows`, the listing of a file, already goes
+  by `name`: every list tells the branches apart by name alone, so two
+  open ones cannot share it. Case and the spaces around do not tell them
+  apart. `own-id` is the branch being renamed, whose own name is free."
+  ([rows name] (name-taken? rows name nil))
+  ([rows name own-id]
+   (let [normalize #(str/lower (str/trim (or % "")))
+         wanted    (normalize name)]
+     (boolean (some #(and (= "open" (:status %))
+                          (not= own-id (:id %))
+                          (= wanted (normalize (:name %))))
+                    rows)))))
+
 (defn- set-branch-merges
   [merges-state]
   (ptk/reify ::set-branch-merges

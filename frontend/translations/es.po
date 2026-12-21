@@ -7762,6 +7762,10 @@ msgstr ""
 "Esta rama cambia elementos que todavía no se pueden fusionar de forma "
 "automática (componentes, páginas o tokens)"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.name-taken"
+msgstr "Ya hay una rama abierta con este nombre"
+
 msgid "workspace.branches.rename.title"
 msgstr "Renombrar rama"
 
