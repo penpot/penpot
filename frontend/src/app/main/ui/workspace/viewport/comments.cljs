@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.main.data.comments :as dcm]
    [app.main.data.workspace.comments :as dwcm]
+   [app.main.data.workspace.review :as dwrv]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -17,7 +18,13 @@
    [app.main.ui.workspace.review.markers :as rvm]
    [app.main.ui.workspace.review.tasks :as rvt]
    [app.main.ui.workspace.viewport.rulers :as rulers]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
+
+(def ^:private area-tool
+  "True while the pointer draws an area to comment on, in a branch review
+  or in the compare mode."
+  (l/derived dwrv/area-tool? st/state))
 
 ;; Pin transform for the bubble's frame so it follows the frame during a drag,
 ;; scoped per frame to avoid re-rendering the whole layer each tick.
@@ -90,9 +97,7 @@
         threads-map (mf/deref refs/threads)
         tasks       (mf/deref refs/tasks)
         objects     (mf/deref refs/workspace-page-objects)
-        review-local (mf/deref refs/review-local)
-        drawing-tool (mf/deref refs/selected-drawing-tool)
-        reviewing?  (some? (mf/deref refs/branch-review-preview))
+        area-tool?  (mf/deref area-tool)
 
         task-thread-ids
         (mf/with-memo [tasks]
@@ -111,11 +116,6 @@
           ((juxt filterv (comp vec remove))
            (partial rvm/review-thread? task-thread-ids)
            all-threads))
-
-        area-tool?
-        (and reviewing?
-             (= :comments drawing-tool)
-             (= :comment-area (get review-local :tool)))
 
         viewport
         (assoc vport :offset-x pos-x :offset-y pos-y)
@@ -161,6 +161,7 @@
                                 :page-id page-id
                                 :zoom zoom
                                 :open-id (:open local)
+                                :open-thread (some->> (:open local) (get threads-map))
                                 :draft (:draft local)
                                 :expanded (:expanded local)}]
 

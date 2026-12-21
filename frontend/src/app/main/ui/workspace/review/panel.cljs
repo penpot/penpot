@@ -11,7 +11,6 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.main.data.comments :as dcmt]
    [app.main.data.workspace.comments :as dwcm]
@@ -20,7 +19,6 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.comments :as cmt]
-   [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
@@ -143,15 +141,13 @@
 ;; --- Tasks
 
 (mf/defc tasks-tab*
-  "The tasks of the review (`review-id`), or of the file when there is
-  none: its progress, filters and list. With `show-review`, each task
-  names the branch review it belongs to."
-  [{:keys [tasks review-id grouped show-review]}]
+  "The tasks of the review, or of the file when there is none: its
+  progress, filters and list. With `show-review`, each task names the
+  branch review it belongs to. A task is made on the canvas, with the
+  task tool or a click while this tab is open, never from here."
+  [{:keys [tasks grouped show-review]}]
   (let [profile  (mf/deref refs/profile)
         local    (mf/deref refs/review-local)
-        selected (mf/deref refs/selected-shapes)
-        objects  (mf/deref refs/workspace-page-objects)
-        page-id  (mf/deref refs/current-page-id)
         kind     (get local :task-filter :all)
         hide?    (true? (:hide-closed-tasks local))
 
@@ -171,21 +167,7 @@
         (mf/use-fn #(st/emit! (dwrv/toggle-hide-closed-tasks)))
 
         on-to-verify
-        (mf/use-fn #(st/emit! (dwrv/set-task-filter :to-verify)))
-
-        on-new-task
-        (mf/use-fn
-         (mf/deps selected objects page-id review-id)
-         (fn [_]
-           (let [shape (some->> (first selected) (get objects))]
-             (if (some? shape)
-               (st/emit! (dwtk/start-new-task
-                          {:page-id page-id
-                           :frame-id (if (cfh/frame-shape? shape) (:id shape) (:frame-id shape))
-                           :shape-id (:id shape)
-                           :review-id review-id}))
-               ;; no layer chosen yet: the task tool picks it on the canvas
-               (st/emit! (dwrv/set-tool :task))))))]
+        (mf/use-fn #(st/emit! (dwrv/set-task-filter :to-verify)))]
 
     [:div {:class (stl/css :tab-content)}
      [:> rvt/progress* {:tasks tasks :on-to-verify on-to-verify}]
@@ -214,13 +196,7 @@
            [:> rvt/task-list* {:tasks tasks :show-review show-review}]])]
 
        :else
-       [:> rvt/task-list* {:tasks shown :show-review show-review}])
-
-     [:> button* {:variant "secondary"
-                  :icon i/add
-                  :class (stl/css :new-task)
-                  :on-click on-new-task}
-      (tr "workspace.tasks.new-task")]]))
+       [:> rvt/task-list* {:tasks shown :show-review show-review}])]))
 
 ;; --- The review panel
 
@@ -292,5 +268,5 @@
           [:div {:class (stl/css :inspect-tab)} inspect]
           [:div {:class (stl/css :review-tab-content)}
            (if (= tab :tasks)
-             [:> tasks-tab* {:tasks tasks :review-id pr-id}]
+             [:> tasks-tab* {:tasks tasks}]
              [:> comments-tab* {:threads threads}])])]])))

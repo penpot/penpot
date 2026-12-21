@@ -123,7 +123,7 @@
      (mock/with-mocks* {rp/cmd! (cmd-stub calls)}
        (let [store (on-branch)]
          (ptk/emit! store (dwcp/enter branch))
-         (ptk/emit! store (dwcp/set-filter :library))
+         (ptk/emit! store (dwcp/set-filter :modified))
          (ptk/emit! store (dwcp/select "color//a/1" {:travel false}))
          (ptk/emit! store (dwcp/set-direction :source->branch))
          (await (async/wait-for #(= :source->branch (:direction (last-call calls :get-file-branch-diff)))
@@ -455,7 +455,7 @@
        (ptk/emit! store (dwcp/toggle-side-mode))
        (t/is (nil? (get @storage/user side-mode-key)) "nothing is kept")))
     (ptk/emit! store (dwcp/toggle-hidden))
-    (ptk/emit! store (dwcp/set-filter :library))
+    (ptk/emit! store (dwcp/set-filter :modified))
     (ptk/emit! store (dwcp/toggle-group "library"))
     (ptk/emit! store (dwcp/set-count :source->branch 4))
     (t/is (not (dwcp/comparing? @store)) "none of them creates the mode")

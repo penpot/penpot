@@ -81,3 +81,21 @@
   (let [bar (cc/bar (comparison :writable false :reviews true))]
     (t/is (nil? (:action bar)))
     (t/is (nil? (:secondary bar)))))
+
+(def ^:private nothing-to-apply
+  {:counted [] :decisions 0 :kept 0 :left-out 0})
+
+(t/deftest without-changes-the-comparison-offers-no-apply
+  (let [bar (cc/bar (comparison :writable true :reviews true :model nothing-to-apply))]
+    (t/is (= :request-review (:id (:action bar))))
+    (t/is (nil? (:secondary bar)) "no apply until there is a change to apply"))
+  (let [bar (cc/bar (comparison :writable true :reviews false :model nothing-to-apply))]
+    (t/is (nil? (:action bar)))
+    (t/is (some? (:exit bar)) "the way out stays")))
+
+(t/deftest without-changes-of-main-the-comparison-offers-no-update
+  (let [bar (cc/bar (comparison :incoming true :writable true :reviews true
+                                :model nothing-to-apply))]
+    (t/is (nil? (:action bar)) "no update until main has a change to take")
+    (t/is (nil? (:secondary bar)))
+    (t/is (some? (:exit bar)) "the way out stays")))

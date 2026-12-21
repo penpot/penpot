@@ -96,9 +96,3 @@
 .empty {
   padding-block: var(--sp-xxl);
 }
-
-// a full-width DS button does not center its label on its own
-.new-task {
-  justify-content: center;
-  inline-size: 100%;
-}

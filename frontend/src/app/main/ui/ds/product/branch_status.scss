@@ -14,10 +14,10 @@
   gap: var(--sp-s);
 }
 
-// counts use the DS code font, as every branch figure does; they
-// only show when there are changes, so they stand out
+// counts take the body font of the text around them; they only show
+// when there are changes, so they stand out
 .count {
-  @include use-typography("code-font");
+  @include use-typography("body-small");
 
   display: flex;
   align-items: center;

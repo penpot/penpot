@@ -29,11 +29,8 @@
      :hovered   the key of the change or conflict under the pointer, and
      :hovered-from where the pointer is: its row (`:list`) or its layer
                 (`:canvas`)
-     :attr      the property in turn while resolving a conflict
-     :preview   the side (`:source`, `:branch`) of that property the canvas
-                tries out while the pointer is on its option
      :peek      true while the canvas shows main in place of the branch
-     :filter    :all | :layers | :library | :left-out
+     :filter    the filter of the list, one of `filters`
      :collapsed the ids of the groups folded in the list
      :counts    how many changes each direction lists, once it loaded
      :other-changes the changes of the direction the diff does not list,
@@ -74,7 +71,7 @@
   #{:linked :aligned})
 
 (def filters
-  #{:all :layers :library :left-out})
+  #{:all :added :modified :deleted :conflict :not-viewed :left-out})
 
 (def ^:private side-mode-storage-key
   ::side-mode)
@@ -197,7 +194,6 @@
                 :side-mode (get-stored-side-mode)
                 :hidden    false
                 :selected  nil
-                :attr      nil
                 :filter    :all
                 :collapsed #{}})
         state))
@@ -242,7 +238,6 @@
       (d/update-when state :workspace-compare assoc
                      :phase :compare
                      :selected nil
-                     :attr nil
                      :filter :all))
 
     ptk/WatchEvent
@@ -340,9 +335,7 @@
      ptk/UpdateEvent
      (update [_ state]
        (d/update-when state :workspace-compare assoc
-                      :selected item-key
-                      :attr nil
-                      :preview nil))
+                      :selected item-key))
 
      ptk/WatchEvent
      (watch [_ state _]
@@ -443,23 +436,6 @@
                (fit-selected))
         (rx/empty)))))
 
-(defn set-attr
-  "Take the property `attr` of the conflict chosen as the one in turn."
-  [attr]
-  (ptk/reify ::set-attr
-    ptk/UpdateEvent
-    (update [_ state]
-      (d/update-when state :workspace-compare assoc :attr attr))))
-
-(defn set-preview
-  "Try `side` out on the canvas for the property in turn of the conflict
-  chosen, or stop trying (nil). Nothing is chosen by it."
-  [side]
-  (ptk/reify ::set-preview
-    ptk/UpdateEvent
-    (update [_ state]
-      (d/update-when state :workspace-compare assoc :preview side))))
-
 (defn set-peek
   "Show main on the canvas in place of the branch, or the branch again."
   [peek]
@@ -510,8 +486,7 @@
                                mode
                                {:branch   (select-keys branch [:id :name :branch-file-id])
                                 :phase    :resolve
-                                :selected nil
-                                :attr     nil}))))
+                                :selected nil}))))
           ;; the conflicts wait for their branch file to open
           (d/update-when state :workspace-branch-conflicts assoc :pending true))))
 
@@ -550,8 +525,7 @@
     (update [_ state]
       (d/update-when state :workspace-compare assoc
                      :phase :compare
-                     :selected nil
-                     :attr nil))
+                     :selected nil))
 
     ptk/WatchEvent
     (watch [_ _ _]

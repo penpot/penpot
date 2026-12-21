@@ -182,20 +182,14 @@
                                    branch-objects page-id))
           "hidden changes leave the branch as it is")))
 
-(t/deftest the-canvas-shows-the-choices-and-the-side-tried-out
-  (let [item    (assoc clash :page-id page-id)
-        chosen  (cc/canvas-objects (comparison {:phase :resolve
-                                                :resolutions {board-id {:opacity :source}}})
-                                   branch-objects page-id)
-        tried   (cc/canvas-objects (comparison {:phase :resolve
-                                                :mode {:preview :source}
-                                                :item (assoc item :source nil)})
-                                   branch-objects page-id)]
+(t/deftest the-canvas-shows-the-choices-made
+  (let [chosen (cc/canvas-objects (comparison {:phase :resolve
+                                               :resolutions {board-id {:opacity :source}}})
+                                  branch-objects page-id)]
     (t/is (= :result (:kind chosen)))
     (t/is (= 0.5 (get-in chosen [:objects board-id :opacity])))
     (t/is (nil? (cc/canvas-objects (comparison {:phase :resolve}) branch-objects page-id))
-          "nothing chosen yet")
-    (t/is (= :result (:kind tried)) "the side under the pointer counts as chosen")))
+          "nothing chosen yet")))
 
 (t/deftest the-change-chosen-is-marked-alone
   (let [marks [{:key "a" :status :modified}

@@ -22,7 +22,8 @@
 }
 
 .sitemap-title {
-  padding-inline-start: var(--sp-s);
+  // the add button lines up with the main menu and the layer search
+  padding-inline: var(--sp-s) var(--sp-m);
   margin-block: var(--sp-s) var(--sp-xs);
 }
 

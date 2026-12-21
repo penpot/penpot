@@ -14,6 +14,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
+   [app.main.ui.workspace.sidebar.branch-compare.detail :as brd]
    [cljs.test :as t :include-macros true]))
 
 (def ^:private card
@@ -64,6 +65,39 @@
   (t/is (= {:rx :source :width :branch :opacity :source} (brc/choose-side card :source)))
   (t/is (= :branch (brc/choose-side (assoc card :changed-attrs {} :source nil) :branch))
         "an entity that cannot be split takes the whole side"))
+
+(t/deftest what-one-side-changed-alone-merges-as-it-is
+  (t/is (= [{:label (brc/attr-label :opacity) :value 0.5 :side :source :from :source}
+            {:label (brc/attr-label :width) :value 360 :side :branch :from :branch}]
+           (brc/merged-rows card))
+        "with the value of the side that made the edit, the conflict left out"))
+
+(t/deftest what-the-copy-rule-decided-merges-as-it-is
+  (let [copy (-> card
+                 (assoc-in [:branch :y] 216)
+                 (assoc :settled {:attrs {:y {:side :branch :reason :override-branch}
+                                          :width {:side :source :reason :follows-component}}
+                                  :token-slots {:fill {:side :source :reason :follows-component}}}))
+        rows (brc/merged-rows copy)]
+    (t/is (= [(brc/attr-label :opacity)
+              (brc/attr-label :width)
+              (brc/attr-label :y)
+              (brc/token-slot-label :fill)]
+             (map :label rows))
+          "a property the rule decided shows once, as the rule's")
+    (t/is (= [:source :rule :rule :rule] (map :from rows)))
+    (t/is (= [0.5 320 216 nil] (map :value rows))
+          "the value of the side the rule gave it to; none for a token slot")))
+
+(t/deftest a-value-the-copy-rule-decided-names-no-side
+  (let [from-label @#'brd/from-label]
+    (t/is (nil? (from-label :rule))
+          "the block says the rule decided it, so its value box fills the row")
+    (t/is (some? (from-label :source)))
+    (t/is (some? (from-label :branch)))))
+
+(t/deftest a-conflict-that-cannot-split-merges-only-what-the-rule-decided
+  (t/is (= [] (brc/merged-rows (assoc card :changed-attrs {} :source nil)))))
 
 (t/deftest paragraphs-say-which-edits-a-side-keeps-and-drops
   (let [text   (fn [& ps]
@@ -276,18 +310,42 @@
           "the conflict first; the path goes under the icon deleted with it")
     (t/is (= [:path] (map :id (get cascades (dwcp/item-key (change :icon :deleted))))))
     (t/is (= 1 decisions))
-    (t/is (= {:all 4 :layers 3 :library 1 :left-out 0} counts))
+    (t/is (= {:all 4 :added 0 :modified 2 :deleted 1 :conflict 1 :not-viewed 4 :left-out 0}
+             counts)
+          "the folded path counts with its container")
     (t/is (= 3 kept) "a conflict is decided, not selected")
     (t/is (= 0 left-out))))
 
-(t/deftest the-filters-keep-layers-library-or-what-is-left-out
-  (t/is (= ["clash" "title" "icon"] (map :label (:rows (model {:filter :layers})))))
-  (t/is (= ["Red"] (map :label (:rows (model {:filter :library})))))
+(t/deftest the-filters-keep-a-status-what-is-not-viewed-or-what-is-left-out
+  (t/is (= ["title" "Red"] (map :label (:rows (model {:filter :modified})))))
+  (t/is (= ["icon"] (map :label (:rows (model {:filter :deleted}))))
+        "the path folded under the icon goes with it")
+  (t/is (= ["clash"] (map :label (:rows (model {:filter :conflict})))))
+  (t/is (= [] (:rows (model {:filter :added}))))
+  (let [seen (model {:filter :not-viewed
+                     :viewed #{(dwcp/item-key (change :title :modified))}})]
+    (t/is (= ["clash" "icon" "Red"] (map :label (:rows seen))))
+    (t/is (= 3 (get-in seen [:counts :not-viewed]))))
   (let [out (model {:filter :left-out :excluded #{(:key red)}})]
     (t/is (= ["Red"] (map :label (:rows out))))
     (t/is (= 1 (:left-out out)))
     (t/is (= 2 (:kept out)))
     (t/is (= 4 (get-in out [:counts :all])) "a filter changes what shows, not what there is")))
+
+(t/deftest without-a-filter-the-list-keeps-everything
+  (t/is (= ["clash" "title" "icon" "Red"]
+           (map :label (:rows (brc/change-model diff {:pages-index {} :pages []}))))))
+
+(t/deftest a-chip-shows-only-when-it-tells-the-changes-apart
+  (let [counts {:all 4 :added 0 :modified 2 :deleted 1 :conflict 1 :not-viewed 4 :left-out 0}]
+    (t/is (= [:all :modified :deleted :conflict] (brc/shown-filters counts :all))
+          "none keeps nothing, none keeps everything"))
+  (t/is (= [] (brc/shown-filters {:all 12 :modified 12 :not-viewed 12} :all))
+        "with every change alike there are no chips at all")
+  (t/is (= [:all :not-viewed] (brc/shown-filters {:all 12 :modified 12 :not-viewed 0} :not-viewed))
+        "the chip in use stays, even once it keeps nothing")
+  (t/is (= [:all :not-viewed] (brc/shown-filters {:all 12 :modified 12 :not-viewed 11} :all))
+        "the first change viewed brings the chips"))
 
 (t/deftest a-row-takes-its-folded-layers-along
   (let [icon (change :icon :deleted)]
@@ -363,16 +421,3 @@
   (let [card (assoc card :id :card)
         seed (brc/prefill-resolutions [card (assoc card :id :chosen)] {:chosen :source})]
     (t/is (= {:card {:width :branch :opacity :source}} seed))))
-
-(t/deftest the-property-in-turn-is-the-first-without-a-choice
-  (let [both (assoc card
-                    :base {:rx 8 :width 320 :opacity 1 :fills :a}
-                    :source (assoc (:source card) :fills :b)
-                    :branch (assoc (:branch card) :fills :c)
-                    :changed-attrs (assoc (:changed-attrs card) :fills {:source :b :branch :c}))
-        [first-attr second-attr] (brc/conflicting-attrs (brc/conflict-attr-rows both))]
-    (t/is (= first-attr (brc/pending-attr both nil nil)))
-    (t/is (= second-attr (brc/pending-attr both nil second-attr)) "the one the user took")
-    (t/is (= second-attr (brc/pending-attr both {first-attr :source} nil)))
-    (t/is (nil? (brc/pending-attr (assoc card :source nil) nil nil))
-          "a conflict that does not split by property has none")))

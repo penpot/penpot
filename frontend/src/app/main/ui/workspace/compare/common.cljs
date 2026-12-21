@@ -7,7 +7,7 @@
 (ns app.main.ui.workspace.compare.common
   "What every panel of the compare mode reads and does: the comparison
   as the store has it, and the actions the list, the navigator, the
-  banner and the popover share."
+  and the banner share."
   (:require
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
@@ -38,7 +38,7 @@
   "The comparison of the compare mode, put together from the store:
 
     `:mode`        the `:workspace-compare` entry, and from it `:branch`,
-                   `:phase`, `:selected`, `:hovered` and `:attr`;
+                   `:phase`, `:selected` and `:hovered`;
     `:status`      of the diff (`:loading`, `:loaded`, `:error`);
     `:incoming`    true when the changes listed are main's;
     `:excluded`, `:viewed`, `:resolutions`  the marks on the diff;
@@ -70,9 +70,10 @@
         viewed    (or (:viewed diff-st) #{})
         active    (:filter mode)
 
-        model     (mf/with-memo [diff active excluded data]
+        model     (mf/with-memo [diff active excluded viewed data]
                     (brc/change-model diff {:filter active
                                             :excluded excluded
+                                            :viewed viewed
                                             :pages-index (:pages-index data)
                                             :pages (:pages data)}))
         conflicts (mf/with-memo [attempt diff-st branch resolutions]
@@ -90,7 +91,6 @@
      :selected    selected
      :hovered     (:hovered mode)
      :hovered-from (:hovered-from mode)
-     :attr        (:attr mode)
      :status      status
      :incoming    incoming?
      :excluded    excluded
@@ -156,19 +156,27 @@
         {:x (- (:x to) (:x from))
          :y (- (:y to) (:y from))}))))
 
+(defn can-peek?
+  "Whether holding M shows main on the canvas: only while comparing a
+  branch to main, with the changes shown, where the canvas shows the
+  branch as it is (`canvas-objects`)."
+  [{:keys [mode phase incoming]}]
+  (and (not= phase :resolve)
+       (not incoming)
+       (not (:hidden mode))))
+
 (defn canvas-objects
   "The layers of the page `page-id` as the canvas shows them in the
   compare mode, from `objects`, the page as the open branch has it. The
   canvas shows what the action on offer leaves:
 
     - listing main's changes, the branch with the ones kept brought in;
-    - resolving, the choices made so far on top of that, with the side
-      the pointer tries out (`:preview`) as if it were chosen;
+    - resolving, the choices made so far on top of that;
     - while peeking (`:peek`), main in place of the branch.
 
   Returns `{:kind :objects}` with `:kind` one of `:update`, `:result` or
   `:main`, or nil when the canvas shows the branch as it is."
-  [{:keys [mode phase incoming model conflicts resolutions excluded item res attr]} objects page-id]
+  [{:keys [mode phase incoming model conflicts resolutions excluded]} objects page-id]
   (let [on-page?  #(= page-id (:page-id %))
         incoming* (fn [objects]
                     (brs/side-objects objects
@@ -183,17 +191,10 @@
           nil
 
           (= phase :resolve)
-          (let [side (:preview mode)
-                res* (cond-> resolutions
-                       (and (some? side) (some? item))
-                       (assoc (:id item)
-                              (if-let [attr (brc/pending-attr item res attr)]
-                                (brc/choose-attr item res attr side)
-                                side)))]
-            {:kind :result
-             :objects (brs/resolved-objects (cond-> objects incoming incoming*)
-                                            (filterv on-page? (:conflicts conflicts))
-                                            res*)})
+          {:kind :result
+           :objects (brs/resolved-objects (cond-> objects incoming incoming*)
+                                          (filterv on-page? (:conflicts conflicts))
+                                          resolutions)}
 
           incoming
           {:kind :update :objects (incoming* objects)}
@@ -245,22 +246,60 @@
 
 ;; --- Moving through the list
 
+(defn row-position
+  "The place of the row `item-key` in `rows`, from zero; nil when no row
+  has it."
+  [rows item-key]
+  (first (keep-indexed (fn [idx row]
+                         (when (= item-key (dwcp/item-key row)) idx))
+                       rows)))
+
 (defn select-step
   "Choose the row `offset` rows away from the one chosen."
   [{:keys [rows selected]} offset]
   (when-let [item-key (brc/step rows selected offset)]
     (st/emit! (dwcp/select item-key))))
 
-(defn mark-viewed
+(defn next-unviewed
+  "The key of the change that marking the one chosen as viewed goes to:
+  the next one, going round, that is neither viewed nor settled by the
+  copy rule. Nil when there is none."
+  [{:keys [rows selected viewed]}]
+  (brc/next-pending rows selected
+                    #(or (bm/settled? %)
+                         (contains? viewed (dwcp/item-key %)))))
+
+(defn verdict
+  "The main action on the entry `item` chosen while comparing:
+  `:resolve` for a conflict, which waits for a choice and is never only
+  viewed, `:viewed` for any other change."
+  [item]
+  (if (brc/conflict? item) :resolve :viewed))
+
+(defn viewed?
+  "Whether the change chosen is marked as viewed."
+  [{:keys [selected viewed]}]
+  (contains? viewed selected))
+
+(defn viewed-target
+  "What the viewed key does to the change chosen. One not viewed yet
+  gets the mark, `:mark` true, and `:key` names the next change not
+  viewed to go to, nil when there is none. One viewed loses the mark,
+  `:mark` false, and stays chosen."
+  [comparison]
+  (if (viewed? comparison)
+    {:mark false}
+    {:mark true :key (next-unviewed comparison)}))
+
+(defn toggle-viewed
   "Mark the change chosen as viewed and go to the next one not viewed
-  yet."
-  [{:keys [rows selected item viewed]}]
-  (when (some? item)
-    (st/emit! (dwb/toggle-diff-viewed selected true)))
-  (when-let [item-key (brc/next-pending rows selected
-                                        #(or (bm/settled? %)
-                                             (contains? viewed (dwcp/item-key %))))]
-    (st/emit! (dwcp/select item-key))))
+  yet, or, when it is viewed already, clear the mark and stay on it."
+  [{:keys [selected item] :as comparison}]
+  (let [{:keys [mark] :as target} (viewed-target comparison)]
+    (when (some? item)
+      (st/emit! (dwb/toggle-diff-viewed selected mark)))
+    (when-let [item-key (:key target)]
+      (st/emit! (dwcp/select item-key)))))
 
 (defn toggle-excluded
   "Leave the change chosen out of the merge or update, or take it back
@@ -297,17 +336,6 @@
   (when (some? item)
     (st/emit! (dwb/set-conflict-resolution (:id item) side))))
 
-(defn clear-choice
-  "Forget the choice made for the conflict chosen: it asks again, with
-  the edits one side made alone filled in as at the start."
-  [{:keys [item]}]
-  (when (some? item)
-    (st/emit! (dwb/clear-conflict-resolution (:id item))
-              (dwb/set-conflict-resolutions
-               (if (brc/per-attr? item)
-                 {(:id item) (brc/prefill-resolution item)}
-                 {})))))
-
 (defn keep-all
   "Keep `side` for every conflict; the edits one side made alone stay
   with the side that made them."
@@ -317,20 +345,26 @@
                    (map (fn [conflict] [(:id conflict) (brc/choose-side conflict side)]))
                    (:conflicts conflicts)))))
 
+(defn pending-target
+  "Where the next key goes from the conflict chosen: `{:key item-key}`
+  for the next conflict, going round, that waits for a choice, or nil
+  when no other one waits. The conflict chosen is left even when some of
+  its properties still wait: a choice made on it stays, and the round
+  comes back to it."
+  [{:keys [rows selected resolutions]}]
+  (when-let [item-key (brc/next-pending rows selected
+                                        #(bm/conflict-resolved? % (get resolutions (:id %))))]
+    {:key item-key}))
+
+(defn- go-to-target
+  [target]
+  (when (some? target)
+    (st/emit! (dwcp/select (:key target)))))
+
 (defn next-pending
-  "Go to the next thing to decide: the next property without a choice of
-  the conflict chosen, or the next conflict that waits for one."
-  [{:keys [rows selected item res attr resolutions]}]
-  (let [current (when (some? item) (brc/pending-attr item res attr))
-        another (when (some? item)
-                  (->> (brc/conflicting-attrs (brc/conflict-attr-rows item))
-                       (remove #{current})
-                       (some #(when (nil? (brc/attr-choice res %)) %))))]
-    (if (and (some? another) (brc/per-attr? item))
-      (st/emit! (dwcp/set-attr another))
-      (when-let [item-key (brc/next-pending rows selected
-                                            #(bm/conflict-resolved? % (get resolutions (:id %))))]
-        (st/emit! (dwcp/select item-key))))))
+  "Go to the next conflict that waits for a choice."
+  [comparison]
+  (go-to-target (pending-target comparison)))
 
 ;; --- The bar at the bottom of the canvas
 
@@ -351,13 +385,15 @@
   (st/emit! (dwcp/apply-resolutions)))
 
 (defn- apply-action
+  "The action that applies the kept changes to main, or nil while there
+  is none to apply."
   [branch excluded kept]
-  {:id :apply
-   :label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
-   :icon i/git-branch
-   :merge true
-   :disabled (zero? kept)
-   :on-click #(brc/open-apply-dialog branch excluded)})
+  (when (pos? kept)
+    {:id :apply
+     :label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
+     :icon i/git-branch
+     :merge true
+     :on-click #(brc/open-apply-dialog branch excluded)}))
 
 (defn- request-review-action
   [branch]
@@ -402,11 +438,13 @@
                 :icon i/git-merge-conflict
                 :on-click on-resolve}
 
+               ;; no update is offered while there is no change of main
+               ;; to take
                incoming
-               {:label (tr "workspace.branches.compare.action.update" (i18n/c kept))
-                :icon i/status-update
-                :disabled (zero? kept)
-                :on-click #(brc/confirm-update! branch excluded)}
+               (when (pos? kept)
+                 {:label (tr "workspace.branches.compare.action.update" (i18n/c kept))
+                  :icon i/status-update
+                  :on-click #(brc/confirm-update! branch excluded)})
 
                ;; a branch without a review asks for one first: applying
                ;; stays one step away, as the secondary action

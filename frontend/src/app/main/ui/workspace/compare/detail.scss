@@ -4,47 +4,113 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+@use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
 @use "ds/mixins.scss" as *;
 
-// its blocks over the whole width undo this padding
-// (`branch_compare/detail.scss`)
 .compare-detail {
   @include custom-scrollbar;
 
   display: flex;
   flex-direction: column;
-  gap: var(--sp-xl);
+  gap: var(--sp-m);
   block-size: 100%;
   min-block-size: 0;
   padding: var(--sp-m);
   overflow-y: auto;
 }
 
-// the comments and the tasks on the layer of the change
+// the comments and the tasks on the layer of the change, each group
+// under a line as the blocks of the detail
 .context {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-l);
+  gap: var(--sp-m);
 }
 
 .context-group {
   display: flex;
   flex-direction: column;
   gap: var(--sp-s);
+  padding-block-start: var(--sp-xs);
+  border-block-start: $b-1 solid var(--color-background-quaternary);
 }
 
 .context-head {
   display: flex;
   align-items: center;
-  gap: var(--sp-xs);
+  min-block-size: $sz-32;
   margin: 0;
   color: var(--color-foreground-secondary);
 }
 
-.context-icon {
-  flex-shrink: 0;
+.empty {
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-xxl) var(--sp-m);
 }
 
-.empty {
-  padding: var(--sp-xxl) var(--sp-m);
+.first-action {
+  align-self: center;
+  margin-block-start: var(--sp-l);
+}
+
+// --- Navigator
+
+.navigator {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  margin-block-end: var(--sp-s);
+  padding: var(--sp-s);
+  border-radius: $br-8;
+  background-color: var(--color-background-secondary);
+}
+
+// the place in the list stays in the middle whatever the sides hold
+.navigator-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--sp-s);
+}
+
+// a key and its arrow
+.navigator-side {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+
+.navigator-side-end {
+  justify-content: flex-end;
+}
+
+.navigator-count {
+  color: var(--color-foreground-secondary);
+  white-space: nowrap;
+}
+
+.navigator-key-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+
+.navigator-key-label {
+  color: var(--color-foreground-secondary);
+  white-space: nowrap;
+}
+
+.navigator-progress {
+  --progress-bar-fill-color: var(--color-accent-primary);
+  --progress-bar-fill-radius: #{$br-4};
+}
+
+// --- Verdict
+
+// a full-width DS button does not center its label on its own
+.wide-action {
+  inline-size: 100%;
+  justify-content: center;
 }

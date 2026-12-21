@@ -80,31 +80,49 @@
    [:> tag* {:variant "pill" :icon i/lock}
     (tr "labels.view-only")]])
 
+(defn- filter-label
+  [id counts]
+  (dm/str (case id
+            :all        (tr "labels.all")
+            :added      (tr "workspace.compare.filter.added")
+            :modified   (tr "workspace.compare.filter.modified")
+            :deleted    (tr "workspace.compare.filter.deleted")
+            :conflict   (tr "workspace.compare.filter.conflicts")
+            :not-viewed (tr "workspace.compare.filter.not-viewed")
+            :left-out   (tr "workspace.branches.compare.row.left-out"))
+          " (" (get counts id 0) ")"))
+
 (mf/defc filters*
+  "The chips that keep part of the list. A chip shows only when it
+  tells the changes apart, the one in use always; with none to show the
+  row goes."
   {::mf/private true}
   [{:keys [counts selected]}]
-  [:div {:class (stl/css :filters)}
-   [:> filter-chip* {:label (dm/str (tr "labels.all") " (" (:all counts) ")")
-                     :is-selected (= selected :all)
-                     :data-filter "all"
-                     :on-click on-filter}]
-   (when (pos? (:layers counts))
-     [:> filter-chip* {:label (dm/str (tr "workspace.compare.filter.layers") " (" (:layers counts) ")")
-                       :is-selected (= selected :layers)
-                       :data-filter "layers"
-                       :on-click on-filter}])
-   (when (pos? (:library counts))
-     [:> filter-chip* {:label (dm/str (tr "workspace.branches.compare.group.library")
-                                      " (" (:library counts) ")")
-                       :is-selected (= selected :library)
-                       :data-filter "library"
-                       :on-click on-filter}])
-   (when (pos? (:left-out counts))
-     [:> filter-chip* {:label (dm/str (tr "workspace.branches.compare.row.left-out")
-                                      " (" (:left-out counts) ")")
-                       :is-selected (= selected :left-out)
-                       :data-filter "left-out"
-                       :on-click on-filter}])])
+  (when-let [shown (not-empty (brc/shown-filters counts selected))]
+    [:div {:class (stl/css :filters)}
+     (for [id shown]
+       [:> filter-chip* {:key (name id)
+                         :label (filter-label id counts)
+                         :is-selected (= selected id)
+                         :data-filter (name id)
+                         :on-click on-filter}])]))
+
+(defn- on-show-all
+  [_]
+  (st/emit! (dwcp/set-filter :all)))
+
+(mf/defc filter-empty*
+  "What the list says when the filter in use keeps nothing, with the
+  way back to every change."
+  {::mf/private true}
+  [{:keys [active]}]
+  [:div {:class (stl/css :filter-empty)}
+   [:> empty-state* {:icon (if (= active :not-viewed) i/tick i/filter)
+                     :text (if (= active :not-viewed)
+                             (tr "workspace.compare.filter.empty-not-viewed")
+                             (tr "workspace.compare.filter.empty"))}]
+   [:> button* {:variant "secondary" :class (stl/css :show-all) :on-click on-show-all}
+    (tr "workspace.compare.filter.show-all")]])
 
 (defn- tab-label
   "The label of a direction tab, with how many changes it lists once that
@@ -154,16 +172,18 @@
        :else
        [:div {:class (stl/css :content)}
         [:> filters* {:counts (:counts model) :selected (:filter mode)}]
-        [:div {:class (stl/css :rows)}
-         [:> brli/change-list* {:model model
-                                :follow-counts follows
-                                :selected selected
-                                :excluded excluded
-                                :viewed viewed
-                                :collapsed (:collapsed mode)
-                                :on-select on-select
-                                :on-toggle on-toggle
-                                :on-fold on-fold}]]])]))
+        (if (empty? (:rows model))
+          [:> filter-empty* {:active (:filter mode)}]
+          [:div {:class (stl/css :rows)}
+           [:> brli/change-list* {:model model
+                                  :follow-counts follows
+                                  :selected selected
+                                  :excluded excluded
+                                  :viewed viewed
+                                  :collapsed (:collapsed mode)
+                                  :on-select on-select
+                                  :on-toggle on-toggle
+                                  :on-fold on-fold}]])])]))
 
 (mf/defc decisions*
   "The conflicts to resolve, under the buttons that decide them all at
@@ -182,9 +202,9 @@
        ;; one decision
        (when (> total 1)
          [:div {:class (stl/css :bulk)}
-          [:> button* {:variant "secondary" :on-click on-all-main}
+          [:> button* {:variant "secondary" :class (stl/css :bulk-action) :on-click on-all-main}
            (tr "workspace.branches.resolve.keep-all-main")]
-          [:> button* {:variant "secondary" :on-click on-all-branch}
+          [:> button* {:variant "secondary" :class (stl/css :bulk-action) :on-click on-all-branch}
            (tr "workspace.branches.resolve.keep-all-branch")]])
        [:div {:class (stl/css :rows)}
         [:> brli/conflict-list* {:model conflicts

@@ -126,14 +126,15 @@
           (some? (get-in state [:workspace-tasks-local :open]))
           (rx/of (dwtk/close-task))
 
-          ;; inside a branch review the review tool says what a click does;
           ;; the area tool draws with the pointer instead
-          (dwrv/reviewing? state)
-          (if (= :comment-area (dwrv/get-tool state))
-            (rx/empty)
-            (rx/of (dwrv/handle-canvas-click position)))
+          (dwrv/area-tool? state)
+          (rx/empty)
 
-          ;; outside a review, "New task" arms the task tool for one click
+          ;; inside a branch review the review tool says what a click does
+          (dwrv/reviewing? state)
+          (rx/of (dwrv/handle-canvas-click position))
+
+          ;; outside a review the task tool is in use for one click
           (= :task (dwrv/get-tool state))
           (rx/of (dwrv/handle-canvas-click position))
 

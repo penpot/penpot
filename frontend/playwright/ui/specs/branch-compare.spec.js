@@ -102,6 +102,86 @@ test("a change left out stays out of the apply", async ({ page }) => {
   await apply;
 });
 
+test("the filters keep a status or what is not viewed", async ({ page }) => {
+  const workspacePage = new WorkspacePage(page);
+  await setupBranch(workspacePage, "get-file-branch-diff-changes.json");
+  await workspacePage.goToWorkspace();
+  await enterCompare(page);
+
+  const chip = (name) =>
+    changes(page).getByRole("button", { name, exact: true });
+
+  // one change of each status: a chip for each, none for what is not
+  // viewed while it is everything
+  await expect(chip("All (2)")).toBeVisible();
+  await expect(chip("Modified (1)")).toBeVisible();
+  await expect(chip("Added (1)")).toBeVisible();
+  await expect(chip("Not viewed (2)")).toBeHidden();
+
+  await chip("Modified (1)").click();
+  await expect(changes(page).getByText("Brand")).toBeVisible();
+  await expect(changes(page).getByText("Heading")).toBeHidden();
+  await chip("All (2)").click();
+
+  // the first change viewed brings its chip
+  await detail(page).getByRole("button", { name: "Mark as viewed" }).click();
+  await chip("Not viewed (1)").click();
+  await expect(changes(page).getByText("Brand")).toBeHidden();
+  await expect(changes(page).getByText("Heading")).toBeVisible();
+
+  // once all are viewed the chip in use stays, and the list says so
+  await page.keyboard.press("r");
+  await expect(chip("Not viewed (0)")).toBeVisible();
+  await expect(changes(page).getByText("Every change is viewed")).toBeVisible();
+  await changes(page).getByRole("button", { name: "Show all changes" }).click();
+  await expect(changes(page).getByText("Brand")).toBeVisible();
+  await expect(changes(page).getByText("Heading")).toBeVisible();
+});
+
+test("with every change alike the list shows no filters", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  await setupBranch(workspacePage, "get-file-branch-diff-conflicts.json");
+  await workspacePage.goToWorkspace();
+  await enterCompare(page);
+
+  await expect(
+    changes(page).getByRole("button", { name: "Needs your decision (3)" }),
+  ).toBeVisible();
+  await expect(
+    changes(page).getByRole("button", { name: /^All \(/ }),
+  ).toBeHidden();
+});
+
+test("a change marked as viewed can lose the mark", async ({ page }) => {
+  const workspacePage = new WorkspacePage(page);
+  await setupBranch(workspacePage, "get-file-branch-diff-changes.json");
+  await workspacePage.goToWorkspace();
+  await enterCompare(page);
+
+  // marking goes to the next change not viewed yet
+  await expect(detail(page).getByText("1 / 2")).toBeVisible();
+  await detail(page).getByRole("button", { name: "Mark as viewed" }).click();
+  await expect(detail(page).getByText("2 / 2")).toBeVisible();
+  await expect(
+    changes(page).getByText("Viewed", { exact: true }),
+  ).toBeVisible();
+
+  // back on it, the same key clears the mark and stays
+  await page.keyboard.press("k");
+  await expect(detail(page).getByText("1 / 2")).toBeVisible();
+  await expect(
+    detail(page).getByRole("button", { name: "Mark as not viewed" }),
+  ).toBeVisible();
+  await page.keyboard.press("r");
+  await expect(
+    detail(page).getByRole("button", { name: "Mark as viewed" }),
+  ).toBeVisible();
+  await expect(detail(page).getByText("1 / 2")).toBeVisible();
+  await expect(changes(page).getByText("Viewed", { exact: true })).toBeHidden();
+});
+
 test("main's changes are listed apart and update the branch", async ({
   page,
 }) => {
@@ -156,7 +236,7 @@ test("conflicts are decided in the sidebar and apply to the branch", async ({
 
   // a property: the value of a side keeps that side. The list opens on
   // its first conflict; a click on its row would let it go
-  await detail(page).getByRole("button", { name: "#ff0000" }).click();
+  await detail(page).getByRole("radio", { name: "#ff0000" }).click();
   await expect(banner(page).getByText("1 of 3 decided")).toBeVisible();
 
   // a text: one whole text is kept

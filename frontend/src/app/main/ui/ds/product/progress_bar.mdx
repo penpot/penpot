@@ -15,11 +15,17 @@ A thin bar filled by how much of a total is done.
 
 <Canvas of={ProgressBar.Default} />
 
+A caller can change the colour and the radius of the fill:
+
+<Canvas of={ProgressBar.OtherColor} />
+
 ## Technical notes
 
 It takes the width of its container: size it with `class`. Set
-`--progress-bar-fill-radius` there to round the end of the fill. Add
-`aria-hidden` when text next to it already says the same.
+`--progress-bar-fill-radius` there to round the end of the fill, and
+`--progress-bar-fill-color` to fill it with another colour than
+`--color-accent-info`. Add `aria-hidden` when text next to it already
+says the same.
 
 ```clj
 [:> progress-bar* {:value closed
