@@ -303,11 +303,13 @@
 
 (defn toggle-excluded
   "Leave the change chosen out of the merge or update, or take it back
-  in, with the layers folded under it."
-  [{:keys [item model]}]
+  in, with the layers folded under it. The change decides for them: a
+  layer added under it since it was left out is not in the selection."
+  [{:keys [item model excluded]}]
   (when (and (some? item) (brc/selectable-item? item))
     (st/emit! (dwb/toggle-diff-excluded
-               (brc/row-keys item (get (:cascades model) (dwcp/item-key item)))))))
+               (brc/row-keys item (get (:cascades model) (dwcp/item-key item)))
+               (contains? excluded (:key item))))))
 
 (defn export-diff
   "Download the diff of the comparison as a JSON file named after the

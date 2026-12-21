@@ -31,20 +31,24 @@
 (defn open-apply-dialog
   "Open the dialog that applies the changes of `branch` to main and keeps
   the branch open. It asks for a comment for the record. `excluded` is
-  the per-change selection of the comparison, if any."
-  ([branch] (open-apply-dialog branch nil))
+  the per-change selection: the one kept for the branch unless the
+  comparison passes its own."
+  ([branch] (open-apply-dialog branch (dwb/get-left-out (:id branch) :branch->source)))
   ([branch excluded]
    (modal/show! :apply-branch {:branch branch :excluded excluded})))
 
 (defn confirm-update!
   "Ask for confirmation before updating `branch` from main (overwrites
-  conflicting branch changes). `excluded` is the per-change selection of
-  the comparison, if any."
-  ([branch] (confirm-update! branch nil))
+  conflicting branch changes). `excluded` is the per-change selection:
+  the one kept for the branch unless the comparison passes its own. The
+  confirmation says that main's changes left out stay out."
+  ([branch] (confirm-update! branch (dwb/get-left-out (:id branch) :source->branch)))
   ([branch excluded]
    (st/emit! (modal/show {:type :confirm
                           :title (tr "workspace.branches.update.confirm-title")
                           :message (tr "workspace.branches.update.confirm-message" (:name branch))
+                          :hint (when (seq excluded)
+                                  (tr "workspace.branches.update.left-out-kept"))
                           :accept-label (tr "workspace.branches.update.confirm-accept")
                           :accept-style :primary
                           :on-accept (fn [_] (st/emit! (dwb/update-branch-from-main branch

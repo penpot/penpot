@@ -20,6 +20,7 @@
    [app.main.data.modal :as modal]
    [app.main.data.team :as dtm]
    [app.main.data.workspace.branch-reviews :as dwbr]
+   [app.main.data.workspace.branches :as dwb]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.review :as dwrv]
    [app.main.refs :as refs]
@@ -202,7 +203,9 @@
   branch directly. The apply integrates the live branch, the same state
   the reviewers see, and closes the review."
   [pr]
-  (modal/show! :apply-branch {:branch (pr->branch pr)}))
+  (let [branch (pr->branch pr)]
+    (modal/show! :apply-branch {:branch branch
+                                :excluded (dwb/get-left-out (:id branch) :branch->source)})))
 
 (defn confirm-close!
   "Ask for confirmation before closing a branch review: the review ends

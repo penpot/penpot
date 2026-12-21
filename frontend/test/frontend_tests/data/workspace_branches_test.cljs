@@ -163,10 +163,58 @@
       (ptk/emit! store (dwb/toggle-diff-excluded #{k1 k2} true))
       (t/is (= #{} (excluded store))))
 
-    (t/testing "leaving the comparison drops the selection"
-      (ptk/emit! store (dwb/toggle-diff-excluded #{k1}))
-      (ptk/emit! store (dwb/clear-diff-excluded))
-      (t/is (= #{} (excluded store))))))
+    (rx/dispose! store)))
+
+(t/deftest the-selection-of-a-branch-is-found-after-its-diff-is-gone
+  (t/async done
+    (let [calls     (atom [])
+          branch-id (uuid/next)
+          other-id  (uuid/next)
+          k1        "color//aaaaaaaa/1"
+          k2        "color//aaaaaaaa/2"]
+      (mock/with-mocks
+        {rp/cmd! (cmd-stub calls (uuid/next))}
+        (fn [done']
+          (let [store (make-store)]
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k1 k2}))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k2}))
+            (t/is (= #{k1} (dwb/get-left-out branch-id :branch->source)))
+            (t/is (= #{} (dwb/get-left-out branch-id :source->branch))
+                  "the other direction left nothing out")
+            (t/is (= #{} (dwb/get-left-out other-id :branch->source))
+                  "another branch left nothing out")
+            (rx/dispose! store))
+          ;; a store without the diff, as after a reload of the window or
+          ;; a visit to another file
+          (let [store (make-store)]
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id))
+            (t/is (= #{k1} (excluded store)))
+            (rx/dispose! store))
+          (done'))
+        done))))
+
+(t/deftest a-forgotten-selection-leaves-the-other-direction-alone
+  (t/async done
+    (let [calls     (atom [])
+          branch-id (uuid/next)
+          k1        "color//aaaaaaaa/1"
+          k2        "color//aaaaaaaa/2"]
+      (mock/with-mocks
+        {rp/cmd! (cmd-stub calls (uuid/next))}
+        (fn [done']
+          (let [store (make-store)]
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id :source->branch))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k2}))
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k1}))
+            (ptk/emit! store (dwb/forget-left-out branch-id :branch->source))
+            (t/is (= #{} (excluded store)))
+            (t/is (= #{} (dwb/get-left-out branch-id :branch->source)))
+            (t/is (= #{k2} (dwb/get-left-out branch-id :source->branch)))
+            (rx/dispose! store))
+          (done'))
+        done))))
 
 (t/deftest each-direction-keeps-its-own-selection
   (t/async done
@@ -670,6 +718,63 @@
                (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
                (await (async/wait-for #(pos? @reloads) "the branch reloads"))
                (t/is (= 1 @reloads))
+               (rx/dispose! store))))))
+
+(defn- leave-out!
+  "Leave the change `k` out of the applied branch, from a store that
+  compares it, as the user does before leaving the comparison."
+  [k direction]
+  (let [store (make-store-with {:workspace-branch-diff {:branch-id applied-branch-id
+                                                        :direction direction}})]
+    (ptk/emit! store (dwb/toggle-diff-excluded #{k} false))
+    (rx/dispose! store)))
+
+(t/deftest ^:async an-apply-that-went-in-forgets-what-was-left-out
+  (leave-out! "color//a/1" :branch->source)
+  (let [calls   (atom [])
+        reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (apply-stub calls (rx/of {:status :applied
+                                                :source-file-id applied-main-id
+                                                :branch-revn 4}))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:excluded #{"color//a/1"}}))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (t/is (= #{} (dwb/get-left-out applied-branch-id :branch->source))
+                     "what stayed on the branch is its work again, offered whole")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-refused-apply-keeps-what-was-left-out
+  (leave-out! "color//a/1" :branch->source)
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (apply-stub calls (rx/throw (ex-info "behind" {:type :validation
+                                                                     :code :branch-behind-source})))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:excluded #{"color//a/1"}}))
+               (await (async/wait-for #(some? (:notification @store)) "a notification shows"))
+               (t/is (= #{"color//a/1"} (dwb/get-left-out applied-branch-id :branch->source)))
+               (ptk/emit! store (dwb/forget-left-out applied-branch-id :branch->source))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-forgets-the-selection-of-main-s-changes-alone
+  (leave-out! "color//a/1" :branch->source)
+  (leave-out! "color//a/2" :source->branch)
+  (let [reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :update-file-branch-from-source cmd)
+                                     (rx/of {:status :updated})
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (t/is (= #{} (dwb/get-left-out applied-branch-id :source->branch)))
+               (t/is (= #{"color//a/1"} (dwb/get-left-out applied-branch-id :branch->source))
+                     "the branch's own change is still out of the next apply")
+               (ptk/emit! store (dwb/forget-left-out applied-branch-id :branch->source))
                (rx/dispose! store))))))
 
 (t/deftest ^:async an-apply-with-main-open-reloads-main

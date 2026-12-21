@@ -8402,6 +8402,10 @@ msgstr "Actualizar desde main"
 msgid "workspace.branches.update.error"
 msgstr "No se ha podido actualizar la rama"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.update.left-out-kept"
+msgstr "Los cambios de main que dejaste fuera no entran en la rama."
+
 #: src/app/main/data/workspace/branches.cljs:358
 msgid "workspace.branches.update.success"
 msgstr "Rama actualizada desde main"

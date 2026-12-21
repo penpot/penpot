@@ -7783,6 +7783,10 @@ msgstr "Update from main"
 msgid "workspace.branches.update.error"
 msgstr "Could not update the branch"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.update.left-out-kept"
+msgstr "The changes of main you left out stay out of the branch."
+
 #: src/app/main/data/workspace/branches.cljs:358
 msgid "workspace.branches.update.success"
 msgstr "Branch updated from main"

@@ -211,8 +211,10 @@
 
 (defn exit
   "Leave the compare mode. The file was never touched, so there is
-  nothing to restore: the per-change selection and an unresolved merge or
-  update attempt are dropped."
+  nothing to restore: an unresolved merge or update attempt is dropped.
+  The per-change selection stays (`dwb/get-left-out`), as the review
+  marks do: what the user left out must not go in with an apply asked
+  outside the mode."
   []
   (ptk/reify ::exit
     ptk/UpdateEvent
@@ -221,8 +223,7 @@
 
     ptk/WatchEvent
     (watch [_ _ _]
-      (rx/of (dwb/clear-diff-excluded)
-             (dwb/close-conflict-resolutions)
+      (rx/of (dwb/close-conflict-resolutions)
              (dwdc/clear-drawing)))))
 
 ;; --- What the mode shows

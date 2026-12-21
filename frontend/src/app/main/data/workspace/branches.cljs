@@ -20,6 +20,7 @@
    [app.main.repo :as rp]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [app.util.storage :as storage]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
@@ -498,6 +499,27 @@
   [item]
   (str (hash [(:status item) (:changed-attrs item) (:shape item) (:source item) (:branch item)])))
 
+(def ^:private left-out-storage-key
+  ::left-out)
+
+(defn get-left-out
+  "The per-change selection kept for the branch `branch-id` in
+  `direction`: the change keys the user left OUT of the merge or update.
+  It is kept for the browser session, by branch, so it outlives the
+  compare mode, a visit to another file and the reload an update ends
+  with: an apply asked from any place leaves out the same changes. It is
+  forgotten once the merge or update it was made for goes in
+  (`forget-left-out`)."
+  [branch-id direction]
+  (get-in @storage/session [left-out-storage-key branch-id direction] #{}))
+
+(defn- store-left-out
+  "Keep `excluded`, the selection of `direction`, for `branch-id`. It is
+  written at once: an update reloads the window right after."
+  [branch-id direction excluded]
+  (binding [storage/*sync* true]
+    (swap! storage/session assoc-in [left-out-storage-key branch-id direction] excluded)))
+
 (declare fetch-diff-viewed)
 
 (defn update-branch-diff
@@ -530,8 +552,10 @@
                  ;; selection of each direction and the conflict choices
                  ;; (they name the same entities), so going from one
                  ;; direction to the other and back loses nothing; a
-                 ;; different branch starts over
-                 :excluded  (if same? (or (:excluded prev) {}) {})
+                 ;; different branch starts with the selection kept for it
+                 :excluded  (if same?
+                              (or (:excluded prev) {})
+                              (get-in @storage/session [left-out-storage-key branch-id] {}))
                  ;; the review marks are the ones of the direction: they
                  ;; stay while it reloads, and load again with the diff
                  :viewed  (if same-direction? (or (:viewed prev) #{}) #{})
@@ -559,7 +583,8 @@
   is left OUT of the merge or update, and a key it lacks travels.
   `include?` sets them all to that side instead of toggling (the group
   checkbox): nil flips the whole batch, which is what a single row
-  checkbox needs too."
+  checkbox needs too. The selection is kept for the branch
+  (`get-left-out`)."
   ([change-keys] (toggle-diff-excluded change-keys nil))
   ([change-keys include?]
    (assert (set? change-keys) "expected a set of change keys")
@@ -575,7 +600,13 @@
                                        (every? excluded change-keys))]
                         (if include?
                           (apply disj excluded change-keys)
-                          (into excluded change-keys))))))))))
+                          (into excluded change-keys)))))))
+
+     ptk/EffectEvent
+     (effect [_ state _]
+       (let [{:keys [branch-id direction] :as diff-st} (:workspace-branch-diff state)]
+         (when (uuid? branch-id)
+           (store-left-out branch-id (or direction :branch->source) (diff-excluded diff-st))))))))
 
 (defn- diff-items
   "Every entry of the diff in `diff-state`, by its key (`item-key`)."
@@ -662,14 +693,21 @@
                 (rx/catch (fn [_] (rx/of (fetch-diff-viewed)))))
            (rx/empty)))))))
 
-(defn clear-diff-excluded
-  "Drop the per-change selection of both directions: the compare mode
-  closes without applying it."
-  []
-  (ptk/reify ::clear-diff-excluded
+(defn forget-left-out
+  "Drop the per-change selection of the branch `branch-id` in
+  `direction`: the merge or update it was made for went in."
+  [branch-id direction]
+  (assert (uuid? branch-id) "expected valid uuid for `branch-id`")
+  (ptk/reify ::forget-left-out
     ptk/UpdateEvent
     (update [_ state]
-      (assoc-in state [:workspace-branch-diff :excluded] {}))))
+      (if (= branch-id (get-in state [:workspace-branch-diff :branch-id]))
+        (update-in state [:workspace-branch-diff :excluded] dissoc direction)
+        state))
+
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (store-left-out branch-id direction #{}))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; BRANCH CONTEXT (banner when the open file is a branch)
@@ -778,9 +816,11 @@
   "Take the user to resolve the conflicts `branch` has with main, on the
   branch itself: the branch file opens first when another file is open.
   An apply that meets conflicts sends the user here, since it does not
-  resolve conflicts itself."
+  resolve conflicts itself. The changes of main left out in the
+  comparison stay out."
   [branch]
-  (open-conflict-resolutions {:branch branch}))
+  (open-conflict-resolutions {:branch branch
+                              :excluded (get-left-out (:id branch) :source->branch)}))
 
 (defn close-conflict-resolutions
   "Forget the conflict set of the last attempt: the user left it
@@ -868,9 +908,11 @@
                       ;; it when it is open so the pulled changes are shown;
                       ;; any other open file did not change
                       :updated     (if on-branch?
-                                     (rx/of (ntf/success (tr "workspace.branches.update.success"))
+                                     (rx/of (forget-left-out branch-id :source->branch)
+                                            (ntf/success (tr "workspace.branches.update.success"))
                                             (reload-file-window))
-                                     (rx/of (ntf/success (tr "workspace.branches.update.success"))
+                                     (rx/of (forget-left-out branch-id :source->branch)
+                                            (ntf/success (tr "workspace.branches.update.success"))
                                             (fetch-branches)
                                             (fetch-branch-context)))
                       ;; the returned conflicts are authoritative: they are the very
@@ -1105,7 +1147,8 @@
                                        ;; the apply's toast comes first: an end that
                                        ;; goes through or keeps the branch replaces it
                                        ;; with its own
-                                       (rx/of (ntf/success (tr "workspace.branches.apply.success"))
+                                       (rx/of (forget-left-out branch-id :branch->source)
+                                              (ntf/success (tr "workspace.branches.apply.success"))
                                               (if end
                                                 ;; who is on the branch lands on main once it
                                                 ;; is gone; anyone else, and anyone the end
