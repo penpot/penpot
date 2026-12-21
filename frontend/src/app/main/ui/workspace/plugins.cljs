@@ -484,7 +484,7 @@
                  :on-close on-close-dialog}
      [:> modal-header* {:title (tr "workspace.plugins.permissions-update.title" (str/upper (:name plugin)))}]
 
-     [:> modal-content* {:class (stl/css :modal-content)}
+     [:> modal-content* {:class (stl/css :modal-content :permissions-content)}
       [:div {:class (stl/css :modal-paragraph)}
        (tr "workspace.plugins.permissions-update.warning")]
       [:> plugins-permission-list* {:permissions permissions}]]

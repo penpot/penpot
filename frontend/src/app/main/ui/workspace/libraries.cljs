@@ -1299,9 +1299,10 @@
            (modal/hide!)
            (st/emit! (du/update-profile-props {:v2-info-shown true}))))]
 
-    ;; It only closes with its button, which records that the user saw it.
+    ;; Every exit (its button or Escape) records that the user saw it.
     [:> dialog* {:size "large"
-                 :hide-close true}
+                 :hide-close true
+                 :on-close handle-gotit-click}
      [:> modal-header* {:title "IMPORTANT INFORMATION ABOUT NEW COMPONENTS"}]
      [:> modal-content* {}
       [:div {:class (stl/css :info-content)}
