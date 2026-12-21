@@ -16,14 +16,14 @@
    [app.main.data.modal :as modal]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.jobs.progress :as jp]
-   [app.main.ui.modal :as modal-ui]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer  [tr]]
    [beicon.v2.core :as rx]
@@ -419,8 +419,6 @@
 
              (swap! state* assoc :selected type))))]
 
-    (modal-ui/use-escape-handler on-cancel)
-
     (mf/with-layout-effect [(:warning tracking-view)]
       (when (:warning tracking-view)
         (swap! tracking* assoc :warning-visible true)))
@@ -433,107 +431,100 @@
       (when-not has-libs?
         (start-export)))
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:> heading* {:level 2
-                     :typography t/headline-large
-                     :class (stl/css :modal-title)}
-        (tr "files-export-modal.title")]
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-cancel
-                         :class (stl/css :modal-close-btn)
-                         :icon i/close}]]
+    [:> dialog* {:size "medium"
+                 :on-close on-cancel}
+     [:> modal-header* {:title (tr "files-export-modal.title")}]
 
+     [:> modal-content* {:class (stl/css :modal-content)}
       (when unsaved
         [:> context-notification* {:level :warning
-                                   :appearance :ghost
-                                   :class (stl/css :unsaved-warning)}
+                                   :appearance :ghost}
          (tr "files-download-modal.unsaved-changes")])
 
       (when (:warning tracking-view)
         [:> context-notification* {:level :warning
-                                   :appearance :ghost
-                                   :class (stl/css :unsaved-warning)}
+                                   :appearance :ghost}
          (tr "jobs.creation-ambiguous-warning")])
 
-      (cond
-        (= status :prepare)
+      (case status
+        :prepare
         [:*
-         [:div {:class (stl/css :modal-content)}
-          ;; TODO: Add translation
-          [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-msg)}
-           "What do you want to do with linked libraries?"]
+         ;; TODO: Add translation
+         [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-msg)}
+          "What do you want to do with linked libraries?"]
 
-          (for [type export-types]
-            [:div {:class (stl/css :export-option true)
-                   :key (name type)}
-             [:label {:for (str "export-" type)
-                      :class (stl/css :export-option-label)}
-              [:span {:class (stl/css-case
-                              :option-icon-wrapper true
-                              :checked (= selected type))}
-               (when (= selected type)
-                 [:svg {:class (stl/css :option-icon)
-                        :viewBox "0 0 8 8"
-                        :width 8
-                        :height 8
-                        :aria-hidden true}
-                  [:circle {:cx 4 :cy 4 :r 4}]])]
+         (for [type export-types]
+           [:div {:class (stl/css :export-option true)
+                  :key (name type)}
+            [:label {:for (str "export-" type)
+                     :class (stl/css :export-option-label)}
+             [:span {:class (stl/css-case
+                             :option-icon-wrapper true
+                             :checked (= selected type))}
+              (when (= selected type)
+                [:svg {:class (stl/css :option-icon)
+                       :viewBox "0 0 8 8"
+                       :width 8
+                       :height 8
+                       :aria-hidden true}
+                 [:circle {:cx 4 :cy 4 :r 4}]])]
 
-              [:div {:class (stl/css :option-content)}
-               [:> heading* {:level 3
-                             :typography t/body-large
-                             :class (stl/css :option-title)}
-                (case type
-                  :include-libraries (tr "files-export-modal.options.include-libraries.title")
-                  :merge-libraries (tr "files-export-modal.options.merge-libraries.title")
-                  :detach-libraries (tr "files-export-modal.options.detach-libraries.title")
-                  :link-later (tr "files-export-modal.options.link-later.title"))]
-               [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-msg)}
-                (case type
-                  :include-libraries (tr "files-export-modal.options.include-libraries.message")
-                  :merge-libraries (tr "files-export-modal.options.merge-libraries.message")
-                  :detach-libraries (tr "files-export-modal.options.detach-libraries.message")
-                  :link-later (tr "files-export-modal.options.link-later.message"))]]
+             [:div {:class (stl/css :option-content)}
+              [:> heading* {:level 3
+                            :typography t/body-large
+                            :class (stl/css :option-title)}
+               (case type
+                 :include-libraries (tr "files-export-modal.options.include-libraries.title")
+                 :merge-libraries (tr "files-export-modal.options.merge-libraries.title")
+                 :detach-libraries (tr "files-export-modal.options.detach-libraries.title")
+                 :link-later (tr "files-export-modal.options.link-later.title"))]
+              [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-msg)}
+               (case type
+                 :include-libraries (tr "files-export-modal.options.include-libraries.message")
+                 :merge-libraries (tr "files-export-modal.options.merge-libraries.message")
+                 :detach-libraries (tr "files-export-modal.options.detach-libraries.message")
+                 :link-later (tr "files-export-modal.options.link-later.message"))]]
 
-              [:input {:type "radio"
-                       :class (stl/css :option-input)
-                       :id (str "export-" type)
-                       :checked (= selected type)
-                       :name "export-option"
-                       :data-type (name type)
-                       :on-change on-change}]]])]
+             [:input {:type "radio"
+                      :class (stl/css :option-input)
+                      :id (str "export-" type)
+                      :checked (= selected type)
+                      :name "export-option"
+                      :data-type (name type)
+                      :on-change on-change}]]])]
 
-         [:div {:class (stl/css :modal-footer)}
-          [:div {:class (stl/css :action-buttons)}
-           [:> button* {:variant "secondary"
-                        :type "button"
-                        :on-click on-cancel}
-            (tr "labels.cancel")]
-
-           [:> button* {:variant "primary"
-                        :type "button"
-                        :disabled (:started tracking-view)
-                        :on-click on-accept}
-            (tr "labels.continue")]]]]
-
-        (= status :exporting)
+        :exporting
         [:*
-         [:div {:class (stl/css :modal-content)}
-          [:> export-phase-header* {:files (:files state)}]
-          (for [file (:files state)]
-            [:> export-entry* {:file file :key (dm/str (:id file))}])]
+         [:> export-phase-header* {:files (:files state)}]
+         (for [file (:files state)]
+           [:> export-entry* {:file file :key (dm/str (:id file))}])]
 
-         [:div {:class (stl/css :modal-footer)}
-          [:div {:class (stl/css :action-buttons)}
-           (if in-progress?
-             [:> button* {:variant "secondary"
-                          :type "button"
-                          :on-click on-cancel-export}
-              (tr "files-export-modal.cancel-export")]
-             [:> button* {:variant "primary"
-                          :type "button"
-                          :on-click on-cancel}
-              (tr "files-export-modal.done")])]]])]]))
+        nil)]
+
+     (case status
+       :prepare
+       [:> modal-footer* {}
+        [:> button* {:variant "secondary"
+                     :type "button"
+                     :on-click on-cancel}
+         (tr "labels.cancel")]
+
+        [:> button* {:variant "primary"
+                     :type "button"
+                     :disabled (:started tracking-view)
+                     :on-click on-accept}
+         (tr "labels.continue")]]
+
+       :exporting
+       [:> modal-footer* {}
+        (if in-progress?
+          [:> button* {:variant "secondary"
+                       :type "button"
+                       :on-click on-cancel-export}
+           (tr "files-export-modal.cancel-export")]
+          [:> button* {:variant "primary"
+                       :type "button"
+                       :on-click on-cancel}
+           (tr "files-export-modal.done")])]
+
+       nil)]))

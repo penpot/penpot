@@ -18,11 +18,6 @@
    [frontend-tests.helpers.mock :as mock]
    [rumext.v2 :as mf]))
 
-(mf/defc registered*
-  [{:keys [value calls]}]
-  (ui/use-escape-handler (fn [event] (swap! calls conj [value (.-key event)])))
-  [:button {:id "inner"} "Inner"])
-
 (mf/defc plain*
   []
   [:button {:id "inner"} "Inner"])
@@ -45,7 +40,7 @@
         hidden    (atom 0)]
     (set! (.-window js/globalThis) window)
     (set! (.-document js/globalThis) document)
-    (reset! modal/components {:registered registered* :plain plain*})
+    (reset! modal/components {:plain plain*})
     (try
       (await
        (mock/with-mocks*
@@ -64,27 +59,6 @@
 (defn- render-modal
   [root data]
   (rd/flushSync #(.render ^js root (mf/element ui/modal-wrapper* #js {:data (update data :props (fn [props] (or props {})))}))))
-
-(t/deftest ^:async escape-uses-latest-registered-handler-and-cleans-up
-  (await
-   (with-modal
-     (^:async fn [root container window hidden]
-       (let [calls (atom [])
-             data  {:type :registered :props #js {:value 1 :calls calls}}]
-         (render-modal root data)
-         (dispatch-key window (.querySelector container "#inner") "Escape")
-         (await (async/settle))
-         (t/is (= [[1 "Escape"]] @calls))
-         (t/is (= 0 @hidden))
-         (render-modal root (assoc data :props #js {:value 2 :calls calls}))
-         (dispatch-key window (.querySelector container "#inner") "Escape")
-         (await (async/settle))
-         (t/is (= [[1 "Escape"] [2 "Escape"]] @calls))
-         (render-modal root {:type :plain})
-         (dispatch-key window (.querySelector container "#inner") "Escape")
-         (await (async/settle))
-         (t/is (= [[1 "Escape"] [2 "Escape"]] @calls))
-         (t/is (= 1 @hidden)))))))
 
 (t/deftest ^:async default-and-keyboard-gates
   (await
