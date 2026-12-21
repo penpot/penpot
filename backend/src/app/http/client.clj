@@ -90,7 +90,7 @@
       (str scheme ":" location))
 
     :else
-    (str (.resolve (URI. base-uri) location))))
+    (str (.resolve (URI. base-uri) (URI. location)))))
 
 (defn- redirect-request
   "Build the next request for a 3xx redirect.
