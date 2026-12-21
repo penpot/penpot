@@ -632,9 +632,16 @@
   (when (some? event)
     (-> event get-target (.setPointerCapture (.-pointerId event)))))
 
-(defn release-pointer [^js event]
+(defn release-pointer
+  "Release the pointer capture of the event target, if it holds one.
+  Scripted pointer events can arrive with no capture, and releasing then
+  throws NotFoundError."
+  [^js event]
   (when (and (some? event) (.-pointerId event))
-    (-> event get-target (.releasePointerCapture (.-pointerId event)))))
+    (let [^js target (get-target event)
+          pointer-id (.-pointerId event)]
+      (when (.hasPointerCapture target pointer-id)
+        (.releasePointerCapture target pointer-id)))))
 
 (defn get-body []
   (.-body globals/document))

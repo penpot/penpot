@@ -283,9 +283,8 @@
    (fn [event]
      (dom/stop-propagation event)
 
-     (let [target (dom/get-target event)]
-       ;; Release pointer on mouse up
-       (.releasePointerCapture target (.-pointerId event)))
+     ;; Release pointer on mouse up
+     (dom/release-pointer event)
 
      (let [native-event (dom/event->native-event event)
            ctrl? (kbd/ctrl? native-event)

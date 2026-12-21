@@ -857,8 +857,9 @@
                                             :position new-position
                                             :frame-id new-frame-id)))))
               (when-let [viewport @uwvv/viewport-ref]
-                (when (.-pointerId event)
-                  (.releasePointerCapture viewport (.-pointerId event))))
+                (let [pointer-id (.-pointerId event)]
+                  (when (and pointer-id (.hasPointerCapture viewport pointer-id))
+                    (.releasePointerCapture viewport pointer-id))))
               ;; A click without movement (no drag): leave the hover state
               ;; alone so a follow-up double-click can transition straight
               ;; from :hover to :edit without flickering through nil.
