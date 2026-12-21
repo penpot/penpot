@@ -156,10 +156,16 @@
             state (-> state
                       ;; Drop realized ObjectsMap shapes so leaving a large
                       ;; page does not keep its CLJS decode cache in the
-                      ;; Window heap.
+                      ;; Window heap. Also drop the realized frame index:
+                      ;; it holds decoded frame maps in metadata, and page
+                      ;; open installs a fresh lazy index.
                       (dsh/update-page file-id page-id
                                        (fn [page]
-                                         (update page :objects omap/release-page-objects)))
+                                         (update page :objects
+                                                 (fn [objects]
+                                                   (-> objects
+                                                       omap/release-page-objects
+                                                       (vary-meta dissoc ::ctst/index-frames))))))
                       (update :workspace-cache assoc [file-id page-id] local)
                       (dissoc :current-page-id
                               :workspace-local

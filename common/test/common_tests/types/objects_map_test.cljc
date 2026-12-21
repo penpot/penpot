@@ -103,6 +103,25 @@
       (t/is (empty? (-> obj datafy :cache)))
       (t/is (= {:bar 2} (get obj' id)))))
 
+  (t/testing "release-page-objects keeps pending assoc values"
+    (let [id  (uuid/custom 0 4)
+          obj (-> (omap/create)
+                  (assoc id {:qux 4}))]
+      (t/is (-> obj datafy :modified)
+            "assoc leaves the map uncompacted")
+      (t/is (nil? (get-in (datafy obj) [:data id]))
+            "pending value lives only in the decode cache")
+      (let [obj' (omap/release-page-objects obj)]
+        (t/is (identical? obj obj'))
+        (t/is (empty? (-> obj datafy :cache)))
+        (t/is (not (-> obj datafy :modified)))
+        (t/is (= {:qux 4} (get obj' id))))))
+
+  (t/testing "release-page-objects passes through a non-ObjectsMap"
+    (let [id (uuid/custom 0 5)
+          m  {id {:bar 2}}]
+      (t/is (identical? m (omap/release-page-objects m)))))
+
   #?(:cljs
      (t/testing "release-page-objects clears uuid u32 buffers on keys"
        (let [id  (uuid/custom 0 3)
