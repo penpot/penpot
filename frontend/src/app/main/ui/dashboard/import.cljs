@@ -108,7 +108,11 @@
 (defn- update-entry-status
   [entries message]
   (mapv (fn [entry]
-          (if (= (:file-id entry) (:file-id message))
+          ;; a message without a file id (the resolution of the libraries)
+          ;; is about no entry, not about the ones that failed their analysis
+          ;; and have no file id either
+          (if (and (some? (:file-id message))
+                   (= (:file-id entry) (:file-id message)))
             (let [status (case (:status message)
                            :progress :import-progress
                            :started  :import-progress
