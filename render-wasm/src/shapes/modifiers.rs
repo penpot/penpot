@@ -2557,6 +2557,479 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tracks {
+        /// A row-wrap flex board with two children per track.
+        Wrap,
+        /// A grid board with one auto row per track and one child per row.
+        Grid,
+    }
+
+    /// A board of `count` stacked tracks of children `child_height` high at a pitch of
+    /// `pitch`, 400..4800 wide, with `padding` on every side and `layout_gap` between tracks.
+    /// `height` is the stored height of the board. Fixed boards keep their height and
+    /// place the tracks with space between. Children keep the `f32` edges of a child at
+    /// `top` (in `f64`) and are added in reverse, as Penpot stores them.
+    struct TrackBoard {
+        kind: Tracks,
+        count: usize,
+        child_height: f64,
+        pitch: f64,
+        padding: f32,
+        layout_gap: f32,
+        height: f32,
+        off_grid: bool,
+        fixed: bool,
+        align: AlignItems,
+        /// The second child of each track is 20 px shorter, placed where `align` puts it.
+        /// A grid then has two columns, so the taller child sizes the row.
+        uneven: bool,
+    }
+
+    impl TrackBoard {
+        fn aligned(mut self, align: AlignItems) -> Self {
+            self.align = align;
+            self
+        }
+
+        fn uneven(mut self) -> Self {
+            self.uneven = true;
+            self
+        }
+
+        /// The tall auto-height board of the issue: 322 tracks, 38,656 px.
+        fn tall(kind: Tracks, off_grid: bool) -> Self {
+            Self {
+                kind,
+                count: 322,
+                child_height: 103.99999916553497,
+                pitch: 120.0,
+                padding: 16.0,
+                layout_gap: 16.0,
+                height: 38656.001696100226_f64 as f32,
+                off_grid,
+                fixed: false,
+                align: AlignItems::Start,
+                uneven: false,
+            }
+        }
+
+        /// A board of 10 px tracks at a gap of `gap`, laid out with `layout_gap`.
+        fn short(kind: Tracks, count: usize, gap: f32, layout_gap: f32, fixed: bool) -> Self {
+            Self {
+                kind,
+                count,
+                child_height: 10.0,
+                pitch: 10.0 + gap as f64,
+                padding: 0.0,
+                layout_gap,
+                height: count as f32 * 10.0 + (count - 1) as f32 * gap,
+                off_grid: false,
+                fixed,
+                align: AlignItems::Start,
+                uneven: false,
+            }
+        }
+
+        /// The state, the board and the children from top to bottom.
+        fn build(&self) -> (State, Uuid, Vec<Uuid>) {
+            let per_track = if self.kind == Tracks::Wrap || self.uneven {
+                2
+            } else {
+                1
+            };
+            let mut state = State::new();
+            state.shapes.initialize(self.count * per_track + 2);
+            let layout = if self.kind == Tracks::Wrap {
+                TestLayout::Flex
+            } else {
+                TestLayout::Grid
+            };
+            let board = add_shape(&mut state, None, (400.0, 0.0, 4800.0, self.height), layout);
+            let (align_items, justify_items) = (self.align, JustifyItems::Start);
+            let (justify, content) = (JustifyContent::Start, AlignContent::Start);
+            let content = if self.fixed {
+                AlignContent::SpaceBetween
+            } else {
+                content
+            };
+            let padding = self.padding;
+            if self.kind == Tracks::Wrap {
+                shape_mut(&mut state, board).set_flex_layout_data(
+                    FlexDirection::Row,
+                    self.layout_gap,
+                    0.0,
+                    align_items,
+                    content,
+                    justify_items,
+                    justify,
+                    WrapType::Wrap,
+                    padding,
+                    padding,
+                    padding,
+                    padding,
+                );
+            } else {
+                let shape = shape_mut(&mut state, board);
+                shape.set_grid_layout_data(
+                    GridDirection::Row,
+                    self.layout_gap,
+                    0.0,
+                    align_items,
+                    content,
+                    justify_items,
+                    justify,
+                    padding,
+                    padding,
+                    padding,
+                    padding,
+                );
+                let rows = GridTrack {
+                    track_type: GridTrackType::Auto,
+                    value: 0.0,
+                };
+                let column = GridTrack {
+                    track_type: GridTrackType::Fixed,
+                    value: (4400.0 - 2.0 * padding) / per_track as f32,
+                };
+                shape.set_grid_rows(vec![rows; self.count]);
+                shape.set_grid_columns(vec![column; per_track]);
+            }
+            let v_sizing = if self.fixed {
+                Sizing::Fix
+            } else {
+                Sizing::Auto
+            };
+            shape_mut(&mut state, board).set_flex_layout_child_data(
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                Sizing::Fix,
+                v_sizing,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+            );
+
+            let width = (4400.0 - 2.0 * padding) / per_track as f32;
+            let mut children = Vec::with_capacity(self.count * per_track);
+            for k in (0..self.count).rev() {
+                let slot = padding as f64 + self.pitch * k as f64;
+                let top = match OFF_GRID_TOPS.iter().find(|t| t.round() == slot.round()) {
+                    Some(top) if self.off_grid => *top,
+                    _ => slot,
+                };
+                for j in (0..per_track).rev() {
+                    let short = self.uneven && j == 1;
+                    let offset = match (short, self.align) {
+                        (false, _) | (true, AlignItems::Start) => 0.0,
+                        (true, AlignItems::Center) => 10.0,
+                        (true, _) => 20.0,
+                    };
+                    let shortfall = if short { 20.0 } else { 0.0 };
+                    let top = top + offset;
+                    let bottom = top + self.child_height - shortfall;
+                    let left = 400.0 + padding + width * j as f32;
+                    let id = add_shape(
+                        &mut state,
+                        Some(board),
+                        (left, top as f32, left + width, bottom as f32),
+                        TestLayout::None,
+                    );
+                    children.push(id);
+                }
+            }
+            children.reverse();
+
+            if self.kind == Tracks::Grid {
+                let cells = children
+                    .iter()
+                    .enumerate()
+                    .map(|(k, id)| GridCell {
+                        row: (k / per_track) as i32 + 1,
+                        row_span: 1,
+                        column: (k % per_track) as i32 + 1,
+                        column_span: 1,
+                        align_self: None,
+                        justify_self: None,
+                        shape: Some(*id),
+                    })
+                    .collect();
+                shape_mut(&mut state, board).set_grid_cells(cells);
+            }
+            (state, board, children)
+        }
+    }
+
+    fn assert_nothing_but_the_input_is_committed(
+        result: &[TransformEntry],
+        input: Uuid,
+        children: &[Uuid],
+        board: Uuid,
+    ) {
+        let committed: Vec<usize> = children
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| **id != input && result.iter().any(|entry| entry.id == **id))
+            .map(|(k, _)| k)
+            .collect();
+        assert!(committed.is_empty(), "children committed: {committed:?}");
+        assert!(
+            result.iter().all(|entry| entry.id != board),
+            "the board is resized"
+        );
+    }
+
+    #[test]
+    fn test_wrapping_tracks_measured_short_do_not_drift() {
+        let (state, board, children) = TrackBoard::tall(Tracks::Wrap, true).build();
+        let result = reflow(&state, children[0]);
+        assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+    }
+
+    #[test]
+    fn test_centered_wrapping_tracks_of_uneven_children_do_not_drift() {
+        let board = TrackBoard::tall(Tracks::Wrap, true);
+        let (state, board, children) = board.aligned(AlignItems::Center).uneven().build();
+        let result = reflow(&state, children[0]);
+        assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+    }
+
+    #[test]
+    fn test_centered_grid_tracks_of_uneven_children_do_not_drift() {
+        let board = TrackBoard::tall(Tracks::Grid, true);
+        let (state, board, children) = board.aligned(AlignItems::Center).uneven().build();
+        let result = reflow(&state, children[0]);
+        assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+    }
+
+    #[test]
+    fn test_end_aligned_tracks_of_uneven_children_do_not_drift() {
+        for kind in [Tracks::Wrap, Tracks::Grid] {
+            let board = TrackBoard::tall(kind, true);
+            let (state, board, children) = board.aligned(AlignItems::End).uneven().build();
+            let result = reflow(&state, children[0]);
+            assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+        }
+    }
+
+    /// A wrapping board far from the origin whose tracks each measure two `f32` steps
+    /// (0.0078 px) short, the most the measuring error allows. A child moved along the main
+    /// axis keeps its track's across position as evidence; losing it would carry four steps
+    /// to the next track, past the measuring error, and the tracks below would drift.
+    #[test]
+    fn test_child_moved_along_a_wrapping_track_does_not_restart_the_drift() {
+        const TRACKS: usize = 10;
+        let mut state = State::new();
+        state.shapes.initialize(2 * TRACKS + 2);
+        let board = add_shape(
+            &mut state,
+            None,
+            (32760.0, 32760.0, 33016.0, 34000.0),
+            TestLayout::Flex,
+        );
+        let shape = shape_mut(&mut state, board);
+        shape.set_flex_layout_data(
+            FlexDirection::Row,
+            16.0,
+            16.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            JustifyContent::Start,
+            WrapType::Wrap,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+        );
+        shape.set_flex_layout_child_data(
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            Sizing::Fix,
+            Sizing::Fix,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        );
+
+        let size = 104.0 - 2.0 * 0.00390625;
+        let mut children = Vec::new();
+        for i in (0..2 * TRACKS).rev() {
+            let (row, column) = (i / 2, i % 2);
+            let left = 32776.0 + 120.0 * column as f32;
+            let top = 32776.0 + 120.0 * row as f32;
+            let rect = (left, top, left + size, top + size);
+            children.push(add_shape(&mut state, Some(board), rect, TestLayout::None));
+        }
+        children.reverse();
+
+        let moved = children[4];
+        let selrect = state.shapes.get_raw(&moved).unwrap().selrect();
+        shape_mut(&mut state, moved).set_selrect(
+            selrect.left + 0.5,
+            selrect.top,
+            selrect.right + 0.5,
+            selrect.bottom,
+        );
+
+        let result = reflow(&state, moved);
+
+        assert_nothing_but_the_input_is_committed(&result, moved, &children, board);
+        assert!(
+            result.iter().any(|entry| entry.id == moved),
+            "the moved child is not put back"
+        );
+    }
+
+    /// A 10x10 grid of auto tracks far from the origin, in a fixed board. Each child measures
+    /// one `f32` step (0.0039 px) short of the 104 px slot of its tracks, so the columns and
+    /// the rows both drift past `MIN_SIZE` within a few tracks, and every row has children in
+    /// drifted columns.
+    #[test]
+    fn test_grid_rows_drift_is_found_in_a_grid_whose_columns_drift() {
+        const TRACKS: usize = 10;
+        let mut state = State::new();
+        state.shapes.initialize(TRACKS * TRACKS + 2);
+        let board = add_shape(
+            &mut state,
+            None,
+            (32760.0, 32760.0, 34000.0, 34000.0),
+            TestLayout::Grid,
+        );
+        let shape = shape_mut(&mut state, board);
+        shape.set_grid_layout_data(
+            GridDirection::Row,
+            16.0,
+            16.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            JustifyContent::Start,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+        );
+        let track = GridTrack {
+            track_type: GridTrackType::Auto,
+            value: 0.0,
+        };
+        shape.set_grid_rows(vec![track.clone(); TRACKS]);
+        shape.set_grid_columns(vec![track; TRACKS]);
+        shape.set_flex_layout_child_data(
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            Sizing::Fix,
+            Sizing::Fix,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        );
+
+        let size = 104.0 - 0.00390625;
+        let mut children = Vec::new();
+        let mut cells = Vec::new();
+        for i in (0..TRACKS * TRACKS).rev() {
+            let (row, column) = (i / TRACKS, i % TRACKS);
+            let left = 32776.0 + 120.0 * column as f32;
+            let top = 32776.0 + 120.0 * row as f32;
+            let id = add_shape(
+                &mut state,
+                Some(board),
+                (left, top, left + size, top + size),
+                TestLayout::None,
+            );
+            children.push(id);
+            cells.push(GridCell {
+                row: row as i32 + 1,
+                row_span: 1,
+                column: column as i32 + 1,
+                column_span: 1,
+                align_self: None,
+                justify_self: None,
+                shape: Some(id),
+            });
+        }
+        children.reverse();
+        shape_mut(&mut state, board).set_grid_cells(cells);
+
+        let result = reflow(&state, children[0]);
+        assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+    }
+
+    #[test]
+    fn test_grid_tracks_measured_short_do_not_drift() {
+        let (state, board, children) = TrackBoard::tall(Tracks::Grid, true).build();
+        let result = reflow(&state, children[0]);
+        assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+    }
+
+    fn assert_small_row_gap_change_grows_the_board(kind: Tracks) {
+        let (state, board, children) = TrackBoard::short(kind, 300, 16.0, 16.005, false).build();
+        let result = reflow(&state, children[0]);
+
+        let (_, before) = size_after(&state, &[], board);
+        let (_, after) = size_after(&state, &result, board);
+        assert!(
+            (after - before - 299.0 * 0.005).abs() < 0.05,
+            "board grew from {before} to {after}"
+        );
+    }
+
+    fn assert_resizing_a_space_between_board_moves_its_last_track(kind: Tracks) {
+        let (mut state, board, children) = TrackBoard::short(kind, 150, 2.0, 2.0, true).build();
+        let height = state.shapes.get_raw(&board).unwrap().selrect().height();
+        shape_mut(&mut state, board).set_selrect(400.0, 0.0, 4800.0, height + 1.0);
+
+        let result = reflow(&state, children[0]);
+
+        let last = *children.last().unwrap();
+        let entry = result.iter().find(|entry| entry.id == last);
+        let moved = entry.map(|entry| corner_displacement(&state, entry));
+        assert!(
+            moved.is_some_and(|d| (d - 1.0).abs() < 0.05),
+            "last track moved {moved:?}"
+        );
+    }
+
+    #[test]
+    fn test_small_row_gap_change_grows_a_wrapping_board() {
+        assert_small_row_gap_change_grows_the_board(Tracks::Wrap);
+    }
+
+    #[test]
+    fn test_small_row_gap_change_grows_a_grid_board() {
+        assert_small_row_gap_change_grows_the_board(Tracks::Grid);
+    }
+
+    #[test]
+    fn test_resizing_a_space_between_wrapping_board_moves_its_last_track() {
+        assert_resizing_a_space_between_board_moves_its_last_track(Tracks::Wrap);
+    }
+
+    #[test]
+    fn test_resizing_a_space_between_grid_board_moves_its_last_track() {
+        assert_resizing_a_space_between_board_moves_its_last_track(Tracks::Grid);
+    }
+
     #[test]
     fn test_child_off_its_slot_is_moved_back_without_moving_the_rest() {
         let (mut state, _, children) = add_tall_column(false);

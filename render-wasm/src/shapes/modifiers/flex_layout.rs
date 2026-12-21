@@ -10,7 +10,9 @@ use crate::uuid::Uuid;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
-use super::common::{clamp_size, has_in_flow_children, GetBounds, MIN_SIZE};
+use super::common::{
+    clamp_size, has_in_flow_children, within_measuring_error, GetBounds, MIN_SIZE,
+};
 
 const MAX_SIZE: f32 = f32::INFINITY;
 const TRACK_TOLERANCE: f32 = 0.01;
@@ -733,14 +735,25 @@ pub fn reflow_flex_layout(
 
     // The main size of the content as laid out, for a board sized by its content
     let mut laid_out_main: Option<f32> = None;
+    // How far the tracks really sit from their computed positions along the across axis,
+    // from the tracks whose children sit within the measuring error across, and its value
+    // at the last track, which sizes a board by its content
+    let mut across_shift = 0.0;
+    let mut across_shift_at_last_track = 0.0;
 
     for track in tracks.iter() {
+        across_shift_at_last_track = across_shift;
         let total_shapes_size = track
             .shapes
             .iter()
             .map(|s| s.main_size + s.margin_main_start + s.margin_main_end)
             .sum::<f32>();
-        let mut shape_anchor = first_anchor(layout_data, &layout_axis, track, total_shapes_size);
+        let mut shape_anchor = first_anchor(layout_data, &layout_axis, track, total_shapes_size)
+            + layout_axis.across_v * across_shift;
+        // The across deviation shared by the children of the track, while none is resized
+        // and all sit within the measuring error across
+        let mut track_deviation: Option<f32> = None;
+        let mut track_counts = true;
 
         for child_axis in track.shapes.iter() {
             let child_id = child_axis.id;
@@ -798,11 +811,17 @@ pub fn reflow_flex_layout(
             // measuring its edges in `f32`, continues the track from where it is, so that
             // error does not add up along the track. A larger offset is a real change spread
             // over the children and must add up.
-            let main_v = layout_axis.main_v;
-            let deviation = main_v.dot(child_bounds.nw - position).abs();
-            let magnitude =
-                main_v.x.abs() * child_bounds.nw.x.abs() + main_v.y.abs() * child_bounds.nw.y.abs();
-            let anchor_from = if in_place && deviation <= math::f32_noise(2.0, magnitude) {
+            let measuring_error =
+                within_measuring_error(layout_axis.main_v, child_bounds.nw, position).is_some();
+            // The track's across deviation needs only children that keep their size: a move
+            // along the main axis leaves the child's across position as evidence.
+            match within_measuring_error(layout_axis.across_v, child_bounds.nw, position) {
+                Some(deviation) if !force_reflow => {
+                    track_deviation.get_or_insert(deviation);
+                }
+                _ => track_counts = false,
+            }
+            let anchor_from = if in_place && measuring_error {
                 actual_anchor(&layout_axis, child_axis, shape_anchor)
             } else {
                 shape_anchor
@@ -815,6 +834,10 @@ pub fn reflow_flex_layout(
                 anchor_from,
                 total_shapes_size,
             );
+        }
+
+        if track_counts {
+            across_shift += track_deviation.unwrap_or(0.0);
         }
 
         if layout_axis.is_auto_main && !track.shapes.is_empty() {
@@ -832,7 +855,10 @@ pub fn reflow_flex_layout(
         let height = layout_bounds.height();
 
         let auto_main_size = fixed_main.or(laid_out_main).unwrap_or(content_main);
-        let auto_across_size = fixed_across.unwrap_or(content_across);
+        let laid_out_across = layout_axis
+            .is_auto_across
+            .then_some(content_across + across_shift_at_last_track);
+        let auto_across_size = fixed_across.or(laid_out_across).unwrap_or(content_across);
 
         let (scale_width, scale_height) = if flex_data.is_row() {
             (

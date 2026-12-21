@@ -11,7 +11,9 @@ use crate::uuid::Uuid;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
-use super::common::{clamp_size, has_non_absolute_children, GetBounds, MIN_SIZE};
+use super::common::{
+    clamp_size, has_non_absolute_children, within_measuring_error, GetBounds, MIN_SIZE,
+};
 
 const MAX_SIZE: f32 = f32::INFINITY;
 
@@ -25,6 +27,8 @@ pub struct CellData<'a> {
     pub justify_self: Option<JustifySelf>,
     pub row: usize,
     pub column: usize,
+    pub row_span: usize,
+    pub column_span: usize,
 }
 
 #[derive(Debug)]
@@ -625,6 +629,8 @@ pub fn create_cell_data<'a>(
             justify_self: cell.justify_self,
             row: row_start,
             column: column_start,
+            row_span: row_end - row_start + 1,
+            column_span: column_end - column_start + 1,
         });
     }
 
@@ -766,6 +772,212 @@ fn child_position(
     cell.anchor + vv * vpos + hv * hpos
 }
 
+/// Where a grid child goes in its cell: the resize it needs, if any, the position its
+/// reference corner must reach and the reference corner now.
+#[derive(Clone)]
+struct Placement {
+    resize: Option<Matrix>,
+    position: Point,
+    child_ref: Point,
+}
+
+impl Placement {
+    /// The move that takes the child to its position.
+    fn delta(&self) -> Vector {
+        Vector::new_points(&self.child_ref, &self.position)
+    }
+}
+
+fn place_child(
+    child: &Shape,
+    child_bounds: &Bounds,
+    cell: &CellData,
+    layout_bounds: &Bounds,
+    layout_data: &LayoutData,
+) -> Placement {
+    // Compute frame-axis projections once; used for both sizing and positioning.
+    let hv = layout_bounds.hv(1.0);
+    let vv = layout_bounds.vv(1.0);
+    let (h_min, v_min, child_frame_w, child_frame_h) = child_frame_aabb(child_bounds, hv, vv);
+
+    // resize_matrix scales the child in the parent's local frame coordinate system
+    // by (new_width / child_bounds.width()) in the h-axis and
+    // (new_height / child_bounds.height()) in the v-axis.  For a rotated child the
+    // frame-projected extent differs from the intrinsic bounds dimensions, so we
+    // back-calculate the intrinsic target that will produce the desired
+    // frame-projected extent.
+    let mut new_width = child_bounds.width();
+    if child.is_layout_horizontal_fill() {
+        let margin_left = child.layout_item.map(|i| i.margin_left).unwrap_or(0.0);
+        let margin_right = child.layout_item.map(|i| i.margin_right).unwrap_or(0.0);
+        let target_frame_w = cell.width - margin_left - margin_right;
+        new_width = if child_frame_w > MIN_SIZE {
+            target_frame_w * child_bounds.width() / child_frame_w
+        } else {
+            target_frame_w
+        };
+        let min_width = child.layout_item.and_then(|i| i.min_w).unwrap_or(MIN_SIZE);
+        let max_width = child.layout_item.and_then(|i| i.max_w).unwrap_or(MAX_SIZE);
+        new_width = new_width.clamp(min_width, max_width);
+    }
+
+    let mut new_height = child_bounds.height();
+    if child.is_layout_vertical_fill() {
+        let margin_top = child.layout_item.map(|i| i.margin_top).unwrap_or(0.0);
+        let margin_bottom = child.layout_item.map(|i| i.margin_bottom).unwrap_or(0.0);
+        let target_frame_h = cell.height - margin_top - margin_bottom;
+        new_height = if child_frame_h > MIN_SIZE {
+            target_frame_h * child_bounds.height() / child_frame_h
+        } else {
+            target_frame_h
+        };
+        let min_height = child.layout_item.and_then(|i| i.min_h).unwrap_or(MIN_SIZE);
+        let max_height = child.layout_item.and_then(|i| i.max_h).unwrap_or(MAX_SIZE);
+        new_height = new_height.clamp(min_height, max_height);
+    }
+
+    let resize = ((new_width - child_bounds.width()).abs() > MIN_SIZE
+        || (new_height - child_bounds.height()).abs() > MIN_SIZE)
+        .then(|| math::resize_matrix(layout_bounds, child_bounds, new_width, new_height));
+
+    let position = child_position(
+        child,
+        layout_bounds,
+        layout_data,
+        child_bounds,
+        child.layout_item,
+        cell,
+    );
+
+    // Compute the child's reference point in the frame's coordinate system.
+    // For a rotated parent frame, (min_x, min_y) is wrong because it is the
+    // screen-AABB corner, not the frame-axis-aligned corner.
+    // child_ref = h_min * hv + v_min * vv gives the world-space point whose
+    // projections onto hv/vv are the child's minima along those axes —
+    // the "top-left in frame coordinates".
+    //
+    // For fill axes, resize_matrix scales local-x/y by (new_w / child_bounds.width())
+    // anchored at nw. This shifts h_min/v_min: the post-resize minimum is
+    //   h_min_new = nw_h + (h_min - nw_h) * scale_w
+    // We must translate FROM this post-resize minimum, not the pre-resize one.
+    let nw_h = hv.x * child_bounds.nw.x + hv.y * child_bounds.nw.y;
+    let nw_v = vv.x * child_bounds.nw.x + vv.y * child_bounds.nw.y;
+    let h_anchor = if child.is_layout_horizontal_fill() && child_bounds.width() > MIN_SIZE {
+        let scale_w = new_width / child_bounds.width();
+        nw_h + (h_min - nw_h) * scale_w
+    } else {
+        h_min
+    };
+    let v_anchor = if child.is_layout_vertical_fill() && child_bounds.height() > MIN_SIZE {
+        let scale_h = new_height / child_bounds.height();
+        nw_v + (v_min - nw_v) * scale_h
+    } else {
+        v_min
+    };
+    let child_ref = Point::new(
+        h_anchor * hv.x + v_anchor * vv.x,
+        h_anchor * hv.y + v_anchor * vv.y,
+    );
+
+    Placement {
+        resize,
+        position,
+        child_ref,
+    }
+}
+
+/// How far the tracks of an axis really sit from their computed anchors, per track, in
+/// the direction `axis`. Tracks add the errors of measuring their children's edges in `f32`
+/// up: when every child that starts in a track and spans only it is not resized and sits
+/// off its cell, along `axis`, by no more than that error, the next tracks start from
+/// where the children are. A resized child, a larger deviation, or a track without such
+/// children adds nothing, so a real change spread over the tracks still adds up. The
+/// position across `axis` is not checked: the other axis drifts the same way, and a
+/// child that really moves across still sits within the error along `axis`.
+fn axis_shifts(axis: Vector, track_count: usize, placements: &[(usize, Placement)]) -> Vec<f32> {
+    let mut by_track: Vec<Vec<&Placement>> = vec![Vec::new(); track_count];
+    for (track, placement) in placements {
+        by_track[*track].push(placement);
+    }
+
+    let mut shift = 0.0;
+    by_track
+        .iter()
+        .map(|children| {
+            let current = shift;
+            let moved = axis * current;
+            let mut deviation = None;
+            let all_in_place = children.iter().all(|placement| {
+                let off =
+                    within_measuring_error(axis, placement.child_ref, placement.position + moved);
+                if let Some(off) = off {
+                    deviation.get_or_insert(off);
+                }
+                placement.resize.is_none() && off.is_some()
+            });
+            if all_in_place {
+                shift += deviation.unwrap_or(0.0);
+            }
+            current
+        })
+        .collect()
+}
+
+/// The shifts of the column and row tracks (see `axis_shifts`) for the cells as they are
+/// placed now. Nothing shifts with a single track on each axis.
+#[allow(clippy::too_many_arguments)]
+fn track_shifts(
+    layout_bounds: &Bounds,
+    layout_data: &LayoutData,
+    children: &FxHashSet<Uuid>,
+    shapes: ShapesPoolRef,
+    grid_cells: &Vec<GridCell>,
+    column_tracks: &[TrackData],
+    row_tracks: &[TrackData],
+    bounds: &FxHashMap<Uuid, Bounds>,
+) -> (Vec<f32>, Vec<f32>) {
+    let no_shift = (vec![0.0; column_tracks.len()], vec![0.0; row_tracks.len()]);
+    if column_tracks.len() <= 1 && row_tracks.len() <= 1 {
+        return no_shift;
+    }
+
+    let cells = create_cell_data(
+        layout_bounds,
+        children,
+        shapes,
+        grid_cells,
+        column_tracks,
+        row_tracks,
+        false,
+    );
+    let mut by_column = Vec::new();
+    let mut by_row = Vec::new();
+    for cell in cells.iter() {
+        let Some(child) = cell.shape else { continue };
+        let child_bounds = bounds.find(child);
+        let placement = place_child(child, &child_bounds, cell, layout_bounds, layout_data);
+        if cell.column_span == 1 {
+            by_column.push((cell.column, placement.clone()));
+        }
+        if cell.row_span == 1 {
+            by_row.push((cell.row, placement));
+        }
+    }
+
+    (
+        axis_shifts(layout_bounds.hv(1.0), column_tracks.len(), &by_column),
+        axis_shifts(layout_bounds.vv(1.0), row_tracks.len(), &by_row),
+    )
+}
+
+/// Moves each track of an axis by its shift along `axis`.
+fn shift_tracks(tracks: &mut [TrackData], shifts: &[f32], axis: Vector) {
+    for (track, shift) in tracks.iter_mut().zip(shifts) {
+        track.anchor_start += axis * *shift;
+        track.anchor_end += axis * *shift;
+    }
+}
+
 pub fn reflow_grid_layout(
     shape: &Shape,
     layout_data: &LayoutData,
@@ -800,6 +1012,22 @@ pub fn reflow_grid_layout(
         bounds,
     );
 
+    let track_shifts_now =
+        |layout_bounds: &Bounds, column_tracks: &[TrackData], row_tracks: &[TrackData]| {
+            track_shifts(
+                layout_bounds,
+                layout_data,
+                &children,
+                shapes,
+                &grid_data.cells,
+                column_tracks,
+                row_tracks,
+                bounds,
+            )
+        };
+    let (mut column_shifts, mut row_shifts) =
+        track_shifts_now(&layout_bounds, &column_tracks, &row_tracks);
+
     // Like the CLJS layout, skip auto-size when every child is absolute: the
     // size comes from the tracks, and hidden children still count.
     let auto_width = shape.is_layout_horizontal_auto();
@@ -808,11 +1036,14 @@ pub fn reflow_grid_layout(
         let width = layout_bounds.width();
         let height = layout_bounds.height();
 
+        // The end of the last track, where the children really are
         let content_width = column_tracks.iter().map(|t| t.size).sum::<f32>()
+            + column_shifts.last().copied().unwrap_or(0.0)
             + layout_data.padding_left
             + layout_data.padding_right
             + column_tracks.len().saturating_sub(1) as f32 * layout_data.column_gap;
         let content_height = row_tracks.iter().map(|t| t.size).sum::<f32>()
+            + row_shifts.last().copied().unwrap_or(0.0)
             + layout_data.padding_top
             + layout_data.padding_bottom
             + row_tracks.len().saturating_sub(1) as f32 * layout_data.row_gap;
@@ -889,12 +1120,17 @@ pub fn reflow_grid_layout(
                     assign_anchors(is_column, layout_data, &layout_bounds, tracks);
                 }
             }
+            (column_shifts, row_shifts) =
+                track_shifts_now(&layout_bounds, &column_tracks, &row_tracks);
         }
 
         Some((scale, layout_bounds_after))
     } else {
         None
     };
+
+    shift_tracks(&mut column_tracks, &column_shifts, layout_bounds.hv(1.0));
+    shift_tracks(&mut row_tracks, &row_shifts, layout_bounds.vv(1.0));
 
     let cells = create_cell_data(
         &layout_bounds,
@@ -909,104 +1145,18 @@ pub fn reflow_grid_layout(
     for cell in cells.iter() {
         let Some(child) = cell.shape else { continue };
         let child_bounds = bounds.find(child);
-
-        // Compute frame-axis projections once; used for both sizing and positioning.
-        let hv = layout_bounds.hv(1.0);
-        let vv = layout_bounds.vv(1.0);
-        let (h_min, v_min, child_frame_w, child_frame_h) = child_frame_aabb(&child_bounds, hv, vv);
-
-        // resize_matrix scales the child in the parent's local frame coordinate system
-        // by (new_width / child_bounds.width()) in the h-axis and
-        // (new_height / child_bounds.height()) in the v-axis.  For a rotated child the
-        // frame-projected extent differs from the intrinsic bounds dimensions, so we
-        // back-calculate the intrinsic target that will produce the desired
-        // frame-projected extent.
-        let mut new_width = child_bounds.width();
-        if child.is_layout_horizontal_fill() {
-            let margin_left = child.layout_item.map(|i| i.margin_left).unwrap_or(0.0);
-            let margin_right = child.layout_item.map(|i| i.margin_right).unwrap_or(0.0);
-            let target_frame_w = cell.width - margin_left - margin_right;
-            new_width = if child_frame_w > MIN_SIZE {
-                target_frame_w * child_bounds.width() / child_frame_w
-            } else {
-                target_frame_w
-            };
-            let min_width = child.layout_item.and_then(|i| i.min_w).unwrap_or(MIN_SIZE);
-            let max_width = child.layout_item.and_then(|i| i.max_w).unwrap_or(MAX_SIZE);
-            new_width = new_width.clamp(min_width, max_width);
-        }
-
-        let mut new_height = child_bounds.height();
-        if child.is_layout_vertical_fill() {
-            let margin_top = child.layout_item.map(|i| i.margin_top).unwrap_or(0.0);
-            let margin_bottom = child.layout_item.map(|i| i.margin_bottom).unwrap_or(0.0);
-            let target_frame_h = cell.height - margin_top - margin_bottom;
-            new_height = if child_frame_h > MIN_SIZE {
-                target_frame_h * child_bounds.height() / child_frame_h
-            } else {
-                target_frame_h
-            };
-            let min_height = child.layout_item.and_then(|i| i.min_h).unwrap_or(MIN_SIZE);
-            let max_height = child.layout_item.and_then(|i| i.max_h).unwrap_or(MAX_SIZE);
-            new_height = new_height.clamp(min_height, max_height);
-        }
+        let placement = place_child(child, &child_bounds, cell, &layout_bounds, layout_data);
 
         let mut transform = Matrix::default();
 
         let mut force_reflow = false;
-        if (new_width - child_bounds.width()).abs() > MIN_SIZE
-            || (new_height - child_bounds.height()).abs() > MIN_SIZE
-        {
+        if let Some(resize) = &placement.resize {
             // When the child is a fill it needs to be reflown
             force_reflow = true;
-            transform.post_concat(&math::resize_matrix(
-                &layout_bounds,
-                &child_bounds,
-                new_width,
-                new_height,
-            ));
+            transform.post_concat(resize);
         }
 
-        let position = child_position(
-            child,
-            &layout_bounds,
-            layout_data,
-            &child_bounds,
-            child.layout_item,
-            cell,
-        );
-
-        // Compute the child's reference point in the frame's coordinate system.
-        // For a rotated parent frame, (min_x, min_y) is wrong because it is the
-        // screen-AABB corner, not the frame-axis-aligned corner.
-        // child_ref = h_min * hv + v_min * vv gives the world-space point whose
-        // projections onto hv/vv are the child's minima along those axes —
-        // the "top-left in frame coordinates".
-        //
-        // For fill axes, resize_matrix scales local-x/y by (new_w / child_bounds.width())
-        // anchored at nw. This shifts h_min/v_min: the post-resize minimum is
-        //   h_min_new = nw_h + (h_min - nw_h) * scale_w
-        // We must translate FROM this post-resize minimum, not the pre-resize one.
-        let nw_h = hv.x * child_bounds.nw.x + hv.y * child_bounds.nw.y;
-        let nw_v = vv.x * child_bounds.nw.x + vv.y * child_bounds.nw.y;
-        let h_anchor = if child.is_layout_horizontal_fill() && child_bounds.width() > MIN_SIZE {
-            let scale_w = new_width / child_bounds.width();
-            nw_h + (h_min - nw_h) * scale_w
-        } else {
-            h_min
-        };
-        let v_anchor = if child.is_layout_vertical_fill() && child_bounds.height() > MIN_SIZE {
-            let scale_h = new_height / child_bounds.height();
-            nw_v + (v_min - nw_v) * scale_h
-        } else {
-            v_min
-        };
-        let child_ref = Point::new(
-            h_anchor * hv.x + v_anchor * vv.x,
-            h_anchor * hv.y + v_anchor * vv.y,
-        );
-        let delta_v = Vector::new_points(&child_ref, &position);
-
+        let delta_v = placement.delta();
         if delta_v.x.abs() > MIN_SIZE || delta_v.y.abs() > MIN_SIZE {
             transform.post_concat(&Matrix::translate(delta_v));
         }
