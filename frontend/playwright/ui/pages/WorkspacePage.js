@@ -661,7 +661,10 @@ export class WorkspacePage extends BaseWebSocketPage {
   }
 
   async closeLibrariesModal(clickOptions = {}) {
-    await this.librariesModal
+    // The DS close button sits outside the element with the test id.
+    await this.page
+      .getByRole("dialog")
+      .filter({ has: this.librariesModal })
       .getByRole("button", { name: "Close" })
       .click(clickOptions);
   }
