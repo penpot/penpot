@@ -89,6 +89,11 @@
   background-color: var(--color-background-secondary);
 }
 
+// a side over the other, for values half a row would cut
+.segmented.is-stacked {
+  flex-direction: column;
+}
+
 .segment {
   --segment-bg-color: transparent;
   --segment-border-color: transparent;

@@ -31,7 +31,7 @@
   {::mf/private true}
   [{:keys [item excluded viewed]}]
   (let [status (:status item)
-        edits  (count (brc/visible-attrs (:changed-attrs item)))]
+        edits  (count (brc/prop-rows (:changed-attrs item) nil))]
     (cond
       (= :conflict status)
       [:> tag* {:tone "warning" :variant "pill"}
@@ -74,6 +74,11 @@
   (its layer on the canvas), for its row to say so."
   (mf/create-context nil))
 
+(def ^:private incoming-list
+  "Whether the changes a list shows are the source's, on their way to the
+  branch: what a change ties or unties reads the other way round."
+  (mf/create-context false))
+
 (mf/defc item-row*
   "One change. `inner` are the layers added or deleted with it, folded
   under it: the row counts them and its checkbox takes them along.
@@ -83,7 +88,7 @@
   (let [item-key    (dwcp/item-key item)
         selectable? (and (some? on-toggle) (brc/selectable-item? item))
         toggle-keys (brc/row-keys item inner)
-        subtitle    (cond-> (brc/change-summary item)
+        subtitle    (cond-> (brc/change-summary item (mf/use-ctx incoming-list))
                       (seq inner)
                       (dm/str " - " (tr "workspace.branches.compare.facts.layers"
                                         (i18n/c (count inner))))
@@ -157,7 +162,8 @@
                         (comp (filter brc/selectable-item?)
                               (mapcat #(brc/row-keys % (get cascades (dwcp/item-key %)))))
                         (concat rows (mapcat :rows boards)))
-        included? (not-any? excluded toggles)
+        inclusion (brc/group-inclusion toggles excluded)
+        included? (= :all inclusion)
         on-header (mf/use-fn (mf/deps id on-fold) #(on-fold id))
         on-check  (mf/use-fn (mf/deps toggles included? on-toggle) #(on-toggle toggles (not included?)))]
     [:div {:class (stl/css :group)}
@@ -170,6 +176,7 @@
                  [:span {:class (stl/css :row-check)}
                   [:> checkbox* {:id (dm/str "group-" id)
                                  :checked included?
+                                 :is-mixed (= :some inclusion)
                                  :on-change on-check}]]))}]
      (when open?
        [:*
@@ -199,13 +206,13 @@
 (mf/defc change-list*
   "The list of a comparison (`model`, a `brc/change-model`): the changes
   both sides made, which wait for a decision, and then the clean ones by
-  page and board."
-  [{:keys [model follow-counts selected excluded viewed collapsed
+  page and board. `incoming` says that the changes are the source's."
+  [{:keys [model incoming follow-counts selected excluded viewed collapsed
            on-select on-toggle on-fold]}]
   (let [{:keys [conflicts groups cascades]} model
         open?     (not (contains? collapsed "decisions"))
         on-header (mf/use-fn (mf/deps on-fold) #(on-fold "decisions"))]
-    [:*
+    [:> (mf/provider incoming-list) {:value (boolean incoming)}
      (when (seq conflicts)
        [:div {:class (stl/css :group)}
         [:> brl/group-head* {:label (tr "workspace.branches.compare.group.decisions"
@@ -236,8 +243,7 @@
 
 (defn- row-subtitle
   [conflict res]
-  (let [rows        (brc/conflict-attr-rows conflict)
-        conflicting (brc/conflicting-attrs rows)
+  (let [conflicting (into [] (comp (map :label) (distinct)) (brc/conflict-choices conflict))
         drops       (brc/dropped-values conflict res)]
     (cond
       (bm/conflict-resolved? conflict res)
@@ -245,12 +251,12 @@
         (= res :source) (tr "workspace.branches.resolve.row.kept-main")
         (= res :branch) (tr "workspace.branches.resolve.row.kept-branch")
         (seq drops)     (tr "workspace.branches.resolve.row.drops"
-                            (str/lower (str/join ", " (map (comp brc/attr-label :attr) drops))))
+                            (str/lower (str/join ", " (distinct (map (comp brc/attr-label :attr) drops)))))
         :else           (tr "workspace.branches.resolve.row.kept-both"))
 
       (seq conflicting)
       (tr "workspace.branches.resolve.row.both-changed"
-          (str/join ", " (map brc/attr-label conflicting)))
+          (str/join ", " conflicting))
 
       :else
       (brc/conflict-reason-label (:reason conflict)))))

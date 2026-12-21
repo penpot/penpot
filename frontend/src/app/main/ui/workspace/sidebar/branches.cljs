@@ -60,6 +60,18 @@
   ;; see refs/branch-context: the state entry wraps the row under :info
   (l/derived #(get-in % [:workspace-branch-context :info]) st/state))
 
+;; --- The name of a branch is its own
+
+(defn get-name-error
+  "Why the name of the branch `holder` cannot be given to another one
+  (`dwb/get-branch-by-name`), nil when nobody has it. An archived branch
+  is out of sight, so the message says where the name is."
+  [holder]
+  (when (some? holder)
+    (if (= "archived" (:status holder))
+      (tr "workspace.branches.name-taken-archived")
+      (tr "workspace.branches.name-taken"))))
+
 ;; --- Create branch dialog (modal)
 
 (mf/defc create-branch-dialog*
@@ -73,7 +85,13 @@
         description*  (mf/use-state "")
         branch-name   (deref branch-name*)
         description   (deref description*)
-        valid?        (not (str/blank? branch-name))
+
+        ;; the names in use come with the listing, read when the dialog
+        ;; opens. A listing that failed does not hold the user back
+        listing       (mf/deref branches)
+        listed?       (not= :loading (:status listing :loading))
+        name-error    (get-name-error (dwb/get-branch-by-name (:data listing) branch-name))
+        valid?        (and listed? (nil? name-error) (not (str/blank? branch-name)))
 
         on-name-change
         (mf/use-fn #(reset! branch-name* (dom/get-target-val %)))
@@ -92,6 +110,9 @@
              (st/emit! (dwb/create-branch (str/trim branch-name) (str/trim description))
                        (modal/hide)))))]
 
+    (mf/with-effect []
+      (st/emit! (dwb/init-branches-state)))
+
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
      [:> brui/dialog-header* {:icon i/git-branch
@@ -102,6 +123,8 @@
                   :icon i/git-branch
                   :placeholder (tr "workspace.branches.create.name-placeholder")
                   :value branch-name
+                  :hint-message name-error
+                  :hint-type (when (some? name-error) "error")
                   :on-change on-name-change}]
 
       [:div {:class (stl/css :field)}
@@ -149,7 +172,12 @@
   (let [branch-name* (mf/use-state (or (:name branch) ""))
         branch-name  (deref branch-name*)
         value        (str/trim branch-name)
-        valid?       (and (not (str/blank? value))
+        listing      (mf/deref branches)
+        listed?      (not= :loading (:status listing :loading))
+        name-error   (get-name-error (dwb/get-branch-by-name (:data listing) value (:id branch)))
+        valid?       (and listed?
+                          (nil? name-error)
+                          (not (str/blank? value))
                           (not= value (:name branch)))
 
         on-name-change
@@ -173,6 +201,9 @@
            (when (kbd/enter? event)
              (on-submit event))))]
 
+    (mf/with-effect []
+      (st/emit! (dwb/init-branches-state)))
+
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
      [:> brui/dialog-header* {:icon i/git-branch
@@ -184,6 +215,8 @@
                   :icon i/git-branch
                   :value branch-name
                   :auto-focus true
+                  :hint-message name-error
+                  :hint-type (when (some? name-error) "error")
                   :on-change on-name-change
                   :on-key-down on-key-down}]]
 
@@ -256,7 +289,7 @@
        [:h3 {:class (stl/css :limits-section-title)} (tr "workspace.branches.limits.merge.title")]
        [:ul {:class (stl/css :limits-list)}
         [:> limits-item* {:text (tr "workspace.branches.limits.merge.whole-entities")}]
-        [:> limits-item* {:text (tr "workspace.branches.limits.merge.no-partial")}]
+        [:> limits-item* {:text (tr "workspace.branches.limits.merge.choose-changes")}]
         [:> limits-item* {:text (tr "workspace.branches.limits.merge.main-moved")}]
         [:> limits-item* {:text (tr "workspace.branches.limits.merge.base-missing")}]]]
 
@@ -478,6 +511,30 @@
      :pending (count (remove :verdict (:reviews review)))
      :empty (zero? (or ahead 0))}))
 
+(defn compared-diff
+  "The diff of `branch` the open comparison shows, for the apply dialog to
+  count: the changes of the branch, loaded. Nil when the dialog has to ask
+  for it: nothing is compared, the comparison is of another branch, or it
+  lists the changes of main. A diff left in the store by a comparison
+  already closed can be older than the branch, so it does not count."
+  [branch mode diff-st]
+  (when (and (= (:id branch) (get-in mode [:branch :id]))
+             (= (:id branch) (:branch-id diff-st))
+             (= :branch->source (:direction diff-st :branch->source))
+             (= :loaded (:status diff-st)))
+    (:diff diff-st)))
+
+(defn apply-counts
+  "How many changes an apply that leaves `excluded` out takes into main
+  (`:going-in`) and how many stay on the branch (`:left-out`), counted as
+  the list of the comparison shows them. Without the `diff` nobody knows
+  what goes in (nil), and the selection still says something stays."
+  [diff excluded]
+  (if (some? diff)
+    (let [{:keys [kept left-out]} (brc/change-model diff {:excluded excluded})]
+      {:going-in kept :left-out left-out})
+    {:going-in nil :left-out (count excluded)}))
+
 (defn offers-new-review?
   "Whether, after an apply that closed `review` and left `left-out`
   changes on the branch, the user is offered a new review of them. A
@@ -608,28 +665,23 @@
         sending*  (mf/use-state false)
         sending?  (deref sending*)
 
-        ;; what goes in and what stays out, when the comparison of this
-        ;; branch is the one that asked for the apply. Counted as its list
-        ;; shows them: the layers added or deleted with a container go
-        ;; with it
+        ;; what goes in and what stays out. The comparison of this branch
+        ;; has the changes at hand; the dialog asks for them when it opens
+        ;; from anywhere else, again if the branch changes meanwhile, and
+        ;; waits for them: the user confirms a number, not a guess. When
+        ;; they cannot be had the apply is still offered, without it
         diff-st   (mf/deref refs/branch-diff)
-        model     (mf/with-memo [diff-st branch excluded]
-                    (when (and (= (:id branch) (:branch-id diff-st))
-                               (= :loaded (:status diff-st)))
-                      (brc/change-model (:diff diff-st) {:excluded excluded})))
-        left-out  (:left-out model 0)
-        going-in  (:kept model 0)
+        mode      (mf/deref refs/compare-mode)
+        compared  (compared-diff branch mode diff-st)
+        asks?     (and (nil? compared) (= :apply action) (not empty))
+        fetched*  (mf/use-state nil)
+        fetched   (deref fetched*)
+        counting? (and asks? (nil? fetched))
+        diff      (or compared (:diff fetched))
 
-        ;; The branch name and "main" are highlighted (foreground-primary)
-        ;; within the otherwise secondary-colored prompt. We wrap each of
-        ;; them with a sentinel in the `tr` args and split on it, so the
-        ;; whole sentence stays in a single translation and the (user
-        ;; controlled) branch name is rendered as escaped text, not HTML.
-        message-parts
-        (let [sep  ""
-              name (str sep "\"" (:name branch) "\"" sep)
-              main (str sep (tr "workspace.branches.main") sep)]
-          (str/split (tr "workspace.branches.apply.confirm-message" name main) sep))
+        {:keys [going-in left-out]}
+        (mf/with-memo [diff excluded]
+          (apply-counts diff excluded))
 
         on-comment-change
         (mf/use-fn #(reset! comment* (dom/get-target-val %)))
@@ -668,7 +720,22 @@
                                            :review review
                                            :remaining left-out}))))
 
-        offers-end (offers-end? state left-out can-edit?)
+        offers-end (and (not counting?) (offers-end? state left-out can-edit?))
+
+        ;; The branch name and "main" are highlighted (foreground-primary)
+        ;; within the otherwise secondary-colored prompt. We wrap each of
+        ;; them with a sentinel in the `tr` args and split on it, so the
+        ;; whole sentence stays in a single translation and the (user
+        ;; controlled) branch name is rendered as escaped text, not HTML. It
+        ;; says what becomes of the branch, as the checkbox below decides.
+        message-parts
+        (let [sep  ""
+              name (str sep "\"" (:name branch) "\"" sep)
+              main (str sep (tr "workspace.branches.main") sep)]
+          (str/split (if (and offers-end end?)
+                       (tr "workspace.branches.apply.confirm-message-end" name main)
+                       (tr "workspace.branches.apply.confirm-message" name main))
+                     sep))
 
         on-submit
         (mf/use-fn
@@ -687,6 +754,14 @@
                          :on-error   (fn [_]
                                        (reset! sending* false))})))))]
 
+    (mf/with-effect [asks? (:id branch) (:ahead counts)]
+      (when asks?
+        (let [sub (->> (rp/cmd! :get-file-branch-diff {:branch-id (:id branch)
+                                                       :direction :branch->source})
+                       (rx/subs! #(reset! fetched* {:diff %})
+                                 (fn [_] (reset! fetched* {:diff nil}))))]
+          (fn [] (rx/dispose! sub)))))
+
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
      [:> modal-header* {:title (tr "workspace.branches.apply.confirm-title")}]
@@ -699,7 +774,12 @@
            [:span {:key idx} part]))]
 
       ;; what goes in comes first; nothing else in the dialog is about it
-      (when (pos? (+ going-in left-out))
+      (cond
+        counting?
+        [:p {:class (stl/css :field-hint)}
+         (tr "workspace.branches.compare.loading")]
+
+        (and (some? going-in) (pos? (+ going-in left-out)))
         [:> change-counts* {:going-in going-in :left-out left-out}])
 
       ;; the conflicts are resolved on the branch, and what main gained is
@@ -747,7 +827,7 @@
          [:span {:class (stl/css :field-hint)}
           (tr "workspace.branches.end.after-apply-hint")]])
 
-      (when (and (pos? left-out) (= :apply action))
+      (when (and (not counting?) (pos? left-out) (= :apply action))
         [:> context-notification* {:level :info :type :context}
          (tr "workspace.branches.apply.left-out-kept" (i18n/c left-out))])
 
@@ -783,7 +863,7 @@
          [:> button* {:variant "primary"
                       :icon i/git-branch
                       ;; nothing left in the selection, or on the branch
-                      :disabled (or sending? empty (and (some? model) (zero? going-in)))
+                      :disabled (or sending? empty counting? (= 0 going-in))
                       :on-click on-submit}
           (tr "workspace.branches.apply.apply-now")]])]]))
 
@@ -1183,6 +1263,13 @@
 
         editing?   (mf/use-state false)
 
+        ;; what the rename input holds, nil until the user types in it
+        draft*     (mf/use-state nil)
+        draft      (deref draft*)
+        listing    (mf/deref branches)
+        name-error (when (some? draft)
+                     (get-name-error (dwb/get-branch-by-name (:data listing) draft (:id entry))))
+
         on-open
         (mf/use-fn
          (mf/deps entry editing?)
@@ -1233,7 +1320,13 @@
         (mf/use-fn (fn [event]
                      (dom/stop-propagation event)
                      (on-set-menu false)
+                     (reset! draft* nil)
                      (reset! editing? true)))
+
+        ;; a name in use says so under the input: Enter waits for another
+        ;; one, and leaving the input keeps the name the branch had
+        on-rename-change
+        (mf/use-fn #(reset! draft* (dom/get-target-val %)))
 
         on-request-review
         (mf/use-fn
@@ -1277,19 +1370,20 @@
 
         on-rename-commit
         (mf/use-fn
-         (mf/deps entry)
+         (mf/deps entry name-error)
          (fn [event]
            (let [value (str/trim (dom/get-target-val event))]
-             (when (and (seq value) (not= value (:name entry)))
+             (when (and (seq value) (nil? name-error) (not= value (:name entry)))
                (st/emit! (dwb/rename-branch (:id entry) value)))
              (reset! editing? false))))
 
         on-rename-key-down
         (mf/use-fn
-         (mf/deps on-rename-commit)
+         (mf/deps on-rename-commit name-error)
          (fn [event]
            (cond
-             (kbd/enter? event) (on-rename-commit event)
+             (kbd/enter? event) (when (nil? name-error)
+                                  (on-rename-commit event))
              (kbd/esc? event)   (reset! editing? false))))
 
         on-archive
@@ -1360,7 +1454,10 @@
                     :aria-label (tr "workspace.branches.rename.title")
                     :default-value (:name entry)
                     :auto-focus true
+                    :hint-message name-error
+                    :hint-type (when (some? name-error) "error")
                     :on-click dom/stop-propagation
+                    :on-change on-rename-change
                     :on-blur on-rename-commit
                     :on-key-down on-rename-key-down}]
         [:span {:class (stl/css :branch-entry-name)} (:name entry)])
@@ -1602,14 +1699,20 @@
 
 ;; --- Branch context banner (shown while editing a branch)
 
-(defn- banner-status
+(defn banner-status
   "What the bottom banner says about the open branch, most pressing
   first and in the order of its primary action: merged, archived,
-  conflicts, main moved, an open review, branch work."
+  conflicts, main moved, an open review, branch work. What main did never
+  hides the work of the branch: conflicts and new changes of main say it
+  after."
   [ctx pr]
   (let [ahead     (or (:ahead ctx) 0)
         behind    (or (:behind ctx) 0)
-        conflicts (or (:conflicts ctx) 0)]
+        conflicts (or (:conflicts ctx) 0)
+        with-work (fn [label]
+                    (cond-> label
+                      (pos? ahead)
+                      (dm/str " - " (tr "workspace.branches.banner.status.work" (i18n/c ahead)))))]
     (cond
       (= "merged" (:status ctx))
       {:id :merged
@@ -1629,12 +1732,12 @@
       (pos? conflicts)
       {:id :conflicts
        :icon i/triangle-alert
-       :label (tr "workspace.branches.banner.status.conflicts" (i18n/c conflicts))}
+       :label (with-work (tr "workspace.branches.banner.status.conflicts" (i18n/c conflicts)))}
 
       (pos? behind)
       {:id :behind
        :icon i/arrow-down
-       :label (tr "workspace.branches.banner.status.behind" (i18n/c behind))}
+       :label (with-work (tr "workspace.branches.banner.status.behind" (i18n/c behind)))}
 
       (some? pr)
       (let [[approvals total] (brui/current-approvals pr)]
@@ -1652,6 +1755,11 @@
       {:id :up-to-date
        :icon i/git-branch
        :label (tr "workspace.branches.banner.status.up-to-date")})))
+
+(def ^:private banner-margin
+  "The room, in pixels, the banner leaves free of the canvas at its
+  widest: the rulers and as much on the other side."
+  48)
 
 (mf/defc compare-banner-content*
   "What the banner says and offers while the branch is compared with
@@ -1803,7 +1911,9 @@
 
     (mf/with-effect [file-id]
       (when (contains? cf/flags :branching)
-        (st/emit! (dwb/fetch-branch-context)))
+        (st/emit! (dwb/fetch-branch-context)
+                  ;; what the command that led to this file has to say
+                  (dwb/show-kept-toast file-id)))
       ;; the primary action depends on whether the branch already has an
       ;; open branch review, and the bar counts the tasks for the user
       (when (dwbr/enabled?)
@@ -1832,7 +1942,10 @@
     (when ctx
       [:div {:id "branch-banner"
              :style (when (some? vport)
-                      #js {"insetInlineStart" (dm/str (brui/canvas-center vport rulers?) "px")})
+                      ;; never wider than the canvas: the text of the
+                      ;; banner gives way first
+                      #js {"insetInlineStart" (dm/str (brui/canvas-center vport rulers?) "px")
+                           "maxInlineSize" (dm/str (- (:width vport) banner-margin) "px")})
              :class (stl/css-case :branch-banner true
                                   :branch-banner-merged (or merged? archived?)
                                   :is-collapsed collapsed?)}
@@ -1851,7 +1964,9 @@
                                       :branch-banner-icon-warning (contains? #{:conflicts :counts-error} (:id status)))}
            [:> i/icon* {:icon-id (:icon status)}]]
           [:div {:class (stl/css :branch-banner-text)}
-           [:span {:class (stl/css :branch-banner-title)} (:label status)]
+           [:span {:class (stl/css :branch-banner-title)
+                   :title (:label status)}
+            (:label status)]
            (when fully-applied
              [:span {:class (stl/css :fully-applied-badge)}
               (tr "workspace.branches.fully-applied")])

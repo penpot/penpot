@@ -9,6 +9,7 @@
   branch against main, applying it to main, updating it from main, and
   ending it. Mirrors the patterns in `app.main.data.workspace.versions`."
   (:require
+   [app.common.data :as d]
    [app.config :as cf]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
@@ -18,22 +19,125 @@
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [app.util.storage :as storage]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
+
+;; --- What a command says when the file it ends on loads again
+;;
+;; Creating or ending a branch opens another file, and an apply or an
+;; update can reload the window. Both take the toast away before anybody
+;; reads it: a file that loads hides the notifications of the one before,
+;; and a new window has none. The command keeps its toast for the file it
+;; lands on, and the branch bar shows it once that file is on screen.
+
+(def ^:private kept-toast-storage-key
+  ::kept-toast)
+
+(defn- keep-toast
+  "Keep a toast of `level` that says `content` until the file `file-id`
+  is on screen (`show-kept-toast`). It is kept in the browser session
+  and written at once: a reload can come right after."
+  [file-id level content]
+  (ptk/reify ::keep-toast
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (binding [storage/*sync* true]
+        (swap! storage/session assoc kept-toast-storage-key {:file-id file-id
+                                                             :level level
+                                                             :content content})))))
+
+(defn show-kept-toast
+  "Show the toast a command kept for the file `file-id`, once. One kept
+  for another file is dropped: the user went somewhere else meanwhile."
+  [file-id]
+  (ptk/reify ::show-kept-toast
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (let [{:keys [level content] :as toast} (get @storage/session kept-toast-storage-key)]
+        (when (some? toast)
+          (binding [storage/*sync* true]
+            (swap! storage/session dissoc kept-toast-storage-key)))
+        (if (and (some? toast) (= file-id (:file-id toast)))
+          (rx/of (if (= :warning level)
+                   (ntf/warn content)
+                   (ntf/success content)))
+          (rx/empty))))))
+
+;; --- A branch that ended leaves its file in the history of the browser
+;;
+;; The Back button, or a tab reopened, asks for a file that is gone. The
+;; browser session remembers the branches this user ended and the file each
+;; one came from, so the workspace goes there in place of an error page
+;; (`check-ended-branch`).
+
+(def ^:private ended-storage-key
+  ::ended)
+
+(defn- remember-ended
+  "Remember that the branch file `file-id` is gone, and that it came from
+  `source-file-id`."
+  [file-id source-file-id]
+  (ptk/reify ::remember-ended
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (when (and (uuid? file-id) (uuid? source-file-id))
+        (binding [storage/*sync* true]
+          (swap! storage/session assoc-in [ended-storage-key file-id] source-file-id))))))
+
+(defn get-ended-source
+  "The file the ended branch file `file-id` came from, nil for a file that
+  is no branch this session ended."
+  [file-id]
+  (get-in @storage/session [ended-storage-key file-id]))
+
+(defn check-ended-branch
+  "Ask the server for the file `file-id` of a branch this session ended,
+  before anything of the workspace asks for it. A file that is gone takes
+  the user to the one it came from, in its place of the history. Any other
+  answer calls `on-open`: the file may be back, restored from the
+  dashboard, and other errors belong to the workspace."
+  [file-id on-open]
+  (ptk/reify ::check-ended-branch
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (let [open (fn [_] (on-open) (rx/empty))]
+        (->> (rp/cmd! :get-file-info {:id file-id})
+             (rx/mapcat open)
+             (rx/catch (fn [cause]
+                         (if (= :not-found (:type (ex-data cause)))
+                           (rx/of (dcm/go-to-workspace :file-id (get-ended-source file-id)
+                                                       ::rt/replace true))
+                           (open cause)))))))))
+
+(defn- reload-window
+  []
+  (ptk/reify ::reload-window
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (dom/reload-current-window))))
 
 (defn- reload-file-window
   "Hard-reload the browser window so the open file is re-fetched from
   scratch. Used after an apply or an update from main, which rewrite the file
   server-side (including repair changes); a full reload is the most
-  robust way to show the new state without local/server divergence."
+  robust way to show the new state without local/server divergence. The
+  toast of the command, the one in sight, is shown again after it."
   []
   (ptk/reify ::reload-file-window
-    ptk/EffectEvent
-    (effect [_ _ _]
-      (dom/reload-current-window))))
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [{:keys [type level content]} (:notification state)]
+        (if (and (= :toast type)
+                 (contains? #{:success :warning} level)
+                 (string? content))
+          (rx/of (keep-toast (:current-file-id state) level content)
+                 (reload-window))
+          (rx/of (reload-window)))))))
 
 (declare open-branch)
 
@@ -160,6 +264,21 @@
                                  (fetch-branch-count (count data)))))
              (rx/catch (fn [_]
                          (rx/of (update-branches-state {:status :error})))))))))
+
+(defn get-branch-by-name
+  "The branch of `rows`, the listing of a file, that already goes by
+  `name`, or nil when the name is free: every list tells the branches
+  apart by name alone, so two of them cannot share it. An archived branch
+  keeps its name, since restoring it would bring it back among the open
+  ones. Case and the spaces around do not tell two names apart. `own-id`
+  is the branch being renamed, whose own name is free."
+  ([rows name] (get-branch-by-name rows name nil))
+  ([rows name own-id]
+   (let [normalize #(str/lower (str/trim (or % "")))
+         wanted    (normalize name)]
+     (d/seek #(and (not= own-id (:id %))
+                   (= wanted (normalize (:name %))))
+             rows))))
 
 (defn- set-branch-merges
   [merges-state]
@@ -361,8 +480,12 @@
               (rx/mapcat (fn [_] (rx/concat
                                   (rx/of (ntf/success (tr "workspace.branches.lifecycle.deleted"))
                                          (fetch-branches))
+                                  ;; there is a file to land on only when
+                                  ;; the branch deleted is the open file
                                   (if (uuid? land-on)
-                                    (rx/of (open-branch land-on))
+                                    (rx/of (remember-ended (:current-file-id state) land-on)
+                                           (keep-toast land-on :success (tr "workspace.branches.lifecycle.deleted"))
+                                           (open-branch land-on))
                                     (rx/empty)))))
               (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error")))))))))))
 
@@ -415,7 +538,7 @@
                (fn [{:keys [branch-file-id]}]
                  ;; jump into the new branch; the branch switcher in the
                  ;; header shows where the user landed
-                 (rx/of (ntf/success (tr "workspace.branches.create.success" name))
+                 (rx/of (keep-toast branch-file-id :success (tr "workspace.branches.create.success" name))
                         (open-branch branch-file-id))))
               (rx/catch
                (fn [cause]
@@ -445,6 +568,17 @@
   (or (some? (get-in state [:workspace-branch-context :info]))
       (branch-count-failed? state)
       (pos? (get-in state [:workspace-branch-count :count] 0))))
+
+(defn on-main?
+  "True when the open file is known to be main: its context says that it
+  is not a branch. While the context loads, or when it fails, nobody
+  knows, so what only main offers must not show and go away."
+  [state]
+  (let [ctx (:workspace-branch-context state)]
+    (and (some? (:current-file-id state))
+         (= (:current-file-id state) (:file-id ctx))
+         (true? (:loaded? ctx))
+         (nil? (:info ctx)))))
 
 (defn open-branch
   "Navigate to the branch file as a normal workspace file. The branch
@@ -498,6 +632,27 @@
   [item]
   (str (hash [(:status item) (:changed-attrs item) (:shape item) (:source item) (:branch item)])))
 
+(def ^:private left-out-storage-key
+  ::left-out)
+
+(defn get-left-out
+  "The per-change selection kept for the branch `branch-id` in
+  `direction`: the change keys the user left OUT of the merge or update.
+  It is kept for the browser session, by branch, so it outlives the
+  compare mode, a visit to another file and the reload an update ends
+  with: an apply asked from any place leaves out the same changes. It is
+  forgotten once the merge or update it was made for goes in
+  (`forget-left-out`)."
+  [branch-id direction]
+  (get-in @storage/session [left-out-storage-key branch-id direction] #{}))
+
+(defn- store-left-out
+  "Keep `excluded`, the selection of `direction`, for `branch-id`. It is
+  written at once: an update reloads the window right after."
+  [branch-id direction excluded]
+  (binding [storage/*sync* true]
+    (swap! storage/session assoc-in [left-out-storage-key branch-id direction] excluded)))
+
 (declare fetch-diff-viewed)
 
 (defn update-branch-diff
@@ -530,8 +685,10 @@
                  ;; selection of each direction and the conflict choices
                  ;; (they name the same entities), so going from one
                  ;; direction to the other and back loses nothing; a
-                 ;; different branch starts over
-                 :excluded  (if same? (or (:excluded prev) {}) {})
+                 ;; different branch starts with the selection kept for it
+                 :excluded  (if same?
+                              (or (:excluded prev) {})
+                              (get-in @storage/session [left-out-storage-key branch-id] {}))
                  ;; the review marks are the ones of the direction: they
                  ;; stay while it reloads, and load again with the diff
                  :viewed  (if same-direction? (or (:viewed prev) #{}) #{})
@@ -559,7 +716,8 @@
   is left OUT of the merge or update, and a key it lacks travels.
   `include?` sets them all to that side instead of toggling (the group
   checkbox): nil flips the whole batch, which is what a single row
-  checkbox needs too."
+  checkbox needs too. The selection is kept for the branch
+  (`get-left-out`)."
   ([change-keys] (toggle-diff-excluded change-keys nil))
   ([change-keys include?]
    (assert (set? change-keys) "expected a set of change keys")
@@ -575,7 +733,13 @@
                                        (every? excluded change-keys))]
                         (if include?
                           (apply disj excluded change-keys)
-                          (into excluded change-keys))))))))))
+                          (into excluded change-keys)))))))
+
+     ptk/EffectEvent
+     (effect [_ state _]
+       (let [{:keys [branch-id direction] :as diff-st} (:workspace-branch-diff state)]
+         (when (uuid? branch-id)
+           (store-left-out branch-id (or direction :branch->source) (diff-excluded diff-st))))))))
 
 (defn- diff-items
   "Every entry of the diff in `diff-state`, by its key (`item-key`)."
@@ -662,14 +826,21 @@
                 (rx/catch (fn [_] (rx/of (fetch-diff-viewed)))))
            (rx/empty)))))))
 
-(defn clear-diff-excluded
-  "Drop the per-change selection of both directions: the compare mode
-  closes without applying it."
-  []
-  (ptk/reify ::clear-diff-excluded
+(defn forget-left-out
+  "Drop the per-change selection of the branch `branch-id` in
+  `direction`: the merge or update it was made for went in."
+  [branch-id direction]
+  (assert (uuid? branch-id) "expected valid uuid for `branch-id`")
+  (ptk/reify ::forget-left-out
     ptk/UpdateEvent
     (update [_ state]
-      (assoc-in state [:workspace-branch-diff :excluded] {}))))
+      (if (= branch-id (get-in state [:workspace-branch-diff :branch-id]))
+        (update-in state [:workspace-branch-diff :excluded] dissoc direction)
+        state))
+
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (store-left-out branch-id direction #{}))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; BRANCH CONTEXT (banner when the open file is a branch)
@@ -778,9 +949,11 @@
   "Take the user to resolve the conflicts `branch` has with main, on the
   branch itself: the branch file opens first when another file is open.
   An apply that meets conflicts sends the user here, since it does not
-  resolve conflicts itself."
+  resolve conflicts itself. The changes of main left out in the
+  comparison stay out."
   [branch]
-  (open-conflict-resolutions {:branch branch}))
+  (open-conflict-resolutions {:branch branch
+                              :excluded (get-left-out (:id branch) :source->branch)}))
 
 (defn close-conflict-resolutions
   "Forget the conflict set of the last attempt: the user left it
@@ -868,9 +1041,11 @@
                       ;; it when it is open so the pulled changes are shown;
                       ;; any other open file did not change
                       :updated     (if on-branch?
-                                     (rx/of (ntf/success (tr "workspace.branches.update.success"))
+                                     (rx/of (forget-left-out branch-id :source->branch)
+                                            (ntf/success (tr "workspace.branches.update.success"))
                                             (reload-file-window))
-                                     (rx/of (ntf/success (tr "workspace.branches.update.success"))
+                                     (rx/of (forget-left-out branch-id :source->branch)
+                                            (ntf/success (tr "workspace.branches.update.success"))
                                             (fetch-branches)
                                             (fetch-branch-context)))
                       ;; the returned conflicts are authoritative: they are the very
@@ -972,14 +1147,21 @@
                             (fetch-branches)
                             (fetch-branch-context))
                      stay)
-                    (rx/concat
-                     (rx/of (if (= :deleted status)
-                              (ntf/warn (tr "workspace.branches.end.deleted"))
-                              (ntf/success (tr "workspace.branches.end.ended")))
-                            (fetch-branches))
-                     (if (uuid? land-on)
-                       (rx/of (open-branch land-on))
-                       stay)))))
+                    (let [deleted? (= :deleted status)
+                          content  (if deleted?
+                                     (tr "workspace.branches.end.deleted")
+                                     (tr "workspace.branches.end.ended"))]
+                      (rx/concat
+                       (rx/of (if deleted?
+                                (ntf/warn content)
+                                (ntf/success content))
+                              (remember-ended (:branch-file-id branch)
+                                              (or land-on (:source-file-id branch)))
+                              (fetch-branches))
+                       (if (uuid? land-on)
+                         (rx/of (keep-toast land-on (if deleted? :warning :success) content)
+                                (open-branch land-on))
+                         stay))))))
                (rx/catch
                 (fn [cause]
                   (rx/concat
@@ -1105,7 +1287,8 @@
                                        ;; the apply's toast comes first: an end that
                                        ;; goes through or keeps the branch replaces it
                                        ;; with its own
-                                       (rx/of (ntf/success (tr "workspace.branches.apply.success"))
+                                       (rx/of (forget-left-out branch-id :branch->source)
+                                              (ntf/success (tr "workspace.branches.apply.success"))
                                               (if end
                                                 ;; who is on the branch lands on main once it
                                                 ;; is gone; anyone else, and anyone the end

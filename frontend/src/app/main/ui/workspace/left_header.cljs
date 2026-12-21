@@ -19,7 +19,7 @@
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.assets.raw-svg :as raw-svg :refer [raw-svg*]]
    [app.main.ui.ds.tooltip :refer [tooltip*]]
-   [app.main.ui.workspace.branch-switcher :refer [branch-bar*]]
+   [app.main.ui.workspace.branch-switcher :refer [branch-bar* create-branch-button*]]
    [app.main.ui.workspace.main-menu :as main-menu]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -180,6 +180,8 @@
       (when ^boolean shared?
         [:span {:class (stl/css :shared-badge)}
          [:> icon* {:icon-id i/library :class (stl/css :shared-badge-icon)}]])
+      (when (contains? cf/flags :branching)
+        [:> create-branch-button* {}])
       [:div {:class (stl/css :menu-section)}
        [:> main-menu/menu* {:layout layout
                             :file file}]]]

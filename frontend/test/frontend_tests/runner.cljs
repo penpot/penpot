@@ -207,6 +207,7 @@
    [frontend-tests.ui.branch-compare-sides-test]
    [frontend-tests.ui.branch-review-create-test]
    [frontend-tests.ui.branch-reviews-test]
+   [frontend-tests.ui.branch-switcher-test]
    [frontend-tests.ui.branches-compare-labels-test]
    [frontend-tests.ui.branches-list-test]
    [frontend-tests.ui.check-updates-test]
@@ -523,6 +524,7 @@
    'frontend-tests.ui.branch-compare-sides-test
    'frontend-tests.ui.branch-review-create-test
    'frontend-tests.ui.branch-reviews-test
+   'frontend-tests.ui.branch-switcher-test
    'frontend-tests.ui.branches-compare-labels-test
    'frontend-tests.ui.branches-list-test
    'frontend-tests.ui.check-updates-test

@@ -16,28 +16,41 @@
    [:id {:optional true} :string]
    [:label {:optional true} :string]
    [:checked {:optional true} :boolean]
+   [:is-mixed {:optional true} [:maybe :boolean]]
    [:on-change {:optional true} fn?]
    [:disabled {:optional true} :boolean]])
 
 (mf/defc checkbox*
+  "A checkbox. `is-mixed` is for one that sums up a group of others of
+  which only some are checked: it wins over `checked`."
   {::mf/schema schema:checkbox}
-  [{:keys [id class label checked on-change disabled] :rest props}]
-  (let [props
+  [{:keys [id class label checked is-mixed on-change disabled] :rest props}]
+  (let [input-ref (mf/use-ref nil)
+        is-mixed  (boolean is-mixed)
+        checked   (and checked (not is-mixed))
+        props
         (mf/spread-props props {:type "checkbox"
+                                :ref input-ref
                                 :class (stl/css :checkbox-input)
                                 :id id
                                 :checked checked
                                 :on-change on-change
                                 :disabled disabled})]
 
+    ;; the mixed state is a property of the element, not an attribute:
+    ;; it is what a screen reader reads
+    (mf/with-effect [is-mixed]
+      (when-let [node (mf/ref-val input-ref)]
+        (set! (.-indeterminate ^js node) is-mixed)))
+
     [:div {:class [class (stl/css :checkbox)]}
      [:label {:for id
               :class (stl/css :checkbox-label)}
       [:div {:class (stl/css-case :checkbox-box true
-                                  :checked checked
+                                  :checked (or checked is-mixed)
                                   :disabled disabled)}
-       (when checked
-         [:> icon* {:icon-id i/tick
+       (when (or checked is-mixed)
+         [:> icon* {:icon-id (if is-mixed i/remove i/tick)
                     :size "s"}])]
 
       [:div {:class (stl/css :checkbox-text)} label]

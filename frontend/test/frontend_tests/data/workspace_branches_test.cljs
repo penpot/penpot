@@ -163,10 +163,58 @@
       (ptk/emit! store (dwb/toggle-diff-excluded #{k1 k2} true))
       (t/is (= #{} (excluded store))))
 
-    (t/testing "leaving the comparison drops the selection"
-      (ptk/emit! store (dwb/toggle-diff-excluded #{k1}))
-      (ptk/emit! store (dwb/clear-diff-excluded))
-      (t/is (= #{} (excluded store))))))
+    (rx/dispose! store)))
+
+(t/deftest the-selection-of-a-branch-is-found-after-its-diff-is-gone
+  (t/async done
+    (let [calls     (atom [])
+          branch-id (uuid/next)
+          other-id  (uuid/next)
+          k1        "color//aaaaaaaa/1"
+          k2        "color//aaaaaaaa/2"]
+      (mock/with-mocks
+        {rp/cmd! (cmd-stub calls (uuid/next))}
+        (fn [done']
+          (let [store (make-store)]
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k1 k2}))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k2}))
+            (t/is (= #{k1} (dwb/get-left-out branch-id :branch->source)))
+            (t/is (= #{} (dwb/get-left-out branch-id :source->branch))
+                  "the other direction left nothing out")
+            (t/is (= #{} (dwb/get-left-out other-id :branch->source))
+                  "another branch left nothing out")
+            (rx/dispose! store))
+          ;; a store without the diff, as after a reload of the window or
+          ;; a visit to another file
+          (let [store (make-store)]
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id))
+            (t/is (= #{k1} (excluded store)))
+            (rx/dispose! store))
+          (done'))
+        done))))
+
+(t/deftest a-forgotten-selection-leaves-the-other-direction-alone
+  (t/async done
+    (let [calls     (atom [])
+          branch-id (uuid/next)
+          k1        "color//aaaaaaaa/1"
+          k2        "color//aaaaaaaa/2"]
+      (mock/with-mocks
+        {rp/cmd! (cmd-stub calls (uuid/next))}
+        (fn [done']
+          (let [store (make-store)]
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id :source->branch))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k2}))
+            (ptk/emit! store (dwb/fetch-branch-diff branch-id))
+            (ptk/emit! store (dwb/toggle-diff-excluded #{k1}))
+            (ptk/emit! store (dwb/forget-left-out branch-id :branch->source))
+            (t/is (= #{} (excluded store)))
+            (t/is (= #{} (dwb/get-left-out branch-id :branch->source)))
+            (t/is (= #{k2} (dwb/get-left-out branch-id :source->branch)))
+            (rx/dispose! store))
+          (done'))
+        done))))
 
 (t/deftest each-direction-keeps-its-own-selection
   (t/async done
@@ -672,6 +720,63 @@
                (t/is (= 1 @reloads))
                (rx/dispose! store))))))
 
+(defn- leave-out!
+  "Leave the change `k` out of the applied branch, from a store that
+  compares it, as the user does before leaving the comparison."
+  [k direction]
+  (let [store (make-store-with {:workspace-branch-diff {:branch-id applied-branch-id
+                                                        :direction direction}})]
+    (ptk/emit! store (dwb/toggle-diff-excluded #{k} false))
+    (rx/dispose! store)))
+
+(t/deftest ^:async an-apply-that-went-in-forgets-what-was-left-out
+  (leave-out! "color//a/1" :branch->source)
+  (let [calls   (atom [])
+        reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (apply-stub calls (rx/of {:status :applied
+                                                :source-file-id applied-main-id
+                                                :branch-revn 4}))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:excluded #{"color//a/1"}}))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (t/is (= #{} (dwb/get-left-out applied-branch-id :branch->source))
+                     "what stayed on the branch is its work again, offered whole")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-refused-apply-keeps-what-was-left-out
+  (leave-out! "color//a/1" :branch->source)
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (apply-stub calls (rx/throw (ex-info "behind" {:type :validation
+                                                                     :code :branch-behind-source})))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:excluded #{"color//a/1"}}))
+               (await (async/wait-for #(some? (:notification @store)) "a notification shows"))
+               (t/is (= #{"color//a/1"} (dwb/get-left-out applied-branch-id :branch->source)))
+               (ptk/emit! store (dwb/forget-left-out applied-branch-id :branch->source))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-forgets-the-selection-of-main-s-changes-alone
+  (leave-out! "color//a/1" :branch->source)
+  (leave-out! "color//a/2" :source->branch)
+  (let [reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :update-file-branch-from-source cmd)
+                                     (rx/of {:status :updated})
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (t/is (= #{} (dwb/get-left-out applied-branch-id :source->branch)))
+               (t/is (= #{"color//a/1"} (dwb/get-left-out applied-branch-id :branch->source))
+                     "the branch's own change is still out of the next apply")
+               (ptk/emit! store (dwb/forget-left-out applied-branch-id :branch->source))
+               (rx/dispose! store))))))
+
 (t/deftest ^:async an-apply-with-main-open-reloads-main
   (let [calls   (atom [])
         reloads (atom 0)]
@@ -804,6 +909,140 @@
                (await (async/wait-for-store store #(not (dwcp/comparing? @store))
                                             "the marker of the compared branch leaves it"))
                (rx/push! stopper nil)
+               (rx/dispose! store))))))
+
+;;; --- Main, where branches are created
+
+(def ^:private known-main
+  {:current-file-id file-id
+   :workspace-branch-context {:file-id file-id :loaded? true :info nil}})
+
+(t/deftest a-file-that-is-no-branch-is-main
+  (t/is (true? (dwb/on-main? known-main))))
+
+(t/deftest main-is-main-with-branches-too
+  (t/is (true? (dwb/on-main? (assoc known-main :workspace-branch-count {:file-id file-id :count 3})))))
+
+(t/deftest a-branch-is-not-main
+  (t/is (false? (dwb/on-main? (assoc-in known-main [:workspace-branch-context :info] {:id (uuid/next)})))))
+
+(t/deftest nothing-is-main-while-the-context-loads
+  (t/is (false? (dwb/on-main? (dissoc known-main :workspace-branch-context)))))
+
+(t/deftest a-failed-context-does-not-make-a-file-main
+  (t/is (false? (dwb/on-main? (assoc known-main :workspace-branch-context {:file-id file-id :loaded? false})))))
+
+(t/deftest the-context-of-another-file-does-not-make-this-one-main
+  (t/is (false? (dwb/on-main? (assoc-in known-main [:workspace-branch-context :file-id] (uuid/next))))))
+
+;;; --- The name of a branch tells it apart
+
+(def ^:private named-rows
+  [{:id :one :name "new-checkout" :status "open"}
+   {:id :two :name "old-checkout" :status "archived"}])
+
+(defn- holder
+  "The id of the branch that has `name`, nil when it is free."
+  [name & [own-id]]
+  (:id (dwb/get-branch-by-name named-rows name own-id)))
+
+(t/deftest an-open-branch-keeps-its-name-for-itself
+  (t/is (= :one (holder "new-checkout"))))
+
+(t/deftest an-archived-branch-keeps-its-name-too
+  (t/is (= :two (holder "old-checkout"))
+        "restoring it would leave two open branches with one name"))
+
+(t/deftest case-and-spaces-do-not-make-another-name
+  (t/is (= :one (holder "  New-Checkout "))))
+
+(t/deftest a-branch-being-renamed-can-keep-its-own-name
+  (t/is (nil? (holder "New-checkout" :one)))
+  (t/is (= :one (holder "new-checkout" :two)) "another branch cannot take it"))
+
+(t/deftest a-new-name-is-free
+  (t/is (nil? (holder "checkout")))
+  (t/is (nil? (dwb/get-branch-by-name nil "checkout")) "a file without branches"))
+
+;;; --- The toast of a command that opens a file or reloads the window
+
+(defn- toast
+  [store]
+  (select-keys (:notification @store) [:level :content]))
+
+(defn- toast-after-loading
+  "What the user reads once `file-id` is on screen, in a store of its own
+  as a reload of the window or a visit to another file leaves it."
+  [file-id]
+  (let [store (make-store-with {:current-file-id file-id})]
+    (ptk/emit! store (dwb/show-kept-toast file-id))
+    (let [result (toast store)]
+      (rx/dispose! store)
+      result)))
+
+(t/deftest ^:async a-branch-created-says-so-once-it-is-open
+  (let [navs      (atom [])
+        branch-id (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _] (rx/of {:branch-file-id branch-id})))
+              dwb/open-branch (fn [file-id]
+                                (swap! navs conj file-id)
+                                (ptk/data-event ::opened))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/create-branch "feature-login" ""))
+               (await (async/wait-for #(seq @navs) "the branch opens"))
+               (t/is (= :success (:level (toast-after-loading branch-id))))
+               (t/is (= {} (toast-after-loading branch-id)) "once")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async ending-the-open-branch-says-so-in-main
+  (let [navs (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :end-file-branch cmd)
+                                     (rx/of {:status :deleted})
+                                     (rx/empty))))
+              dwb/open-branch (fn [file-id]
+                                (swap! navs conj file-id)
+                                (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/end-branch applied-branch {:land-on applied-main-id}))
+               (await (async/wait-for #(seq @navs) "main opens"))
+               (t/is (= :warning (:level (toast-after-loading applied-main-id)))
+                     "a branch deleted with its changes is a warning")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-that-reloads-says-so-after-the-reload
+  (let [reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :update-file-branch-from-source cmd)
+                                     (rx/of {:status :updated})
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (let [shown (toast store)]
+                 (t/is (= :success (:level shown)))
+                 (t/is (= shown (toast-after-loading applied-branch-file-id))
+                       "the same toast the reload took away"))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-toast-kept-for-another-file-is-dropped
+  (let [reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :update-file-branch-from-source cmd)
+                                     (rx/of {:status :updated})
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (t/is (= {} (toast-after-loading applied-main-id)))
+               (t/is (= {} (toast-after-loading applied-branch-file-id))
+                     "it does not come up later")
                (rx/dispose! store))))))
 
 ;;; --- Branch info: the description the user saves
@@ -1452,4 +1691,61 @@
                  (await (async/wait-for-store store #(seq (get-in @store [:dashboard-branches :data]))
                                               "the list of the second card lands"))
                  (t/is (= {:file-id file-b :data rows-b} (:dashboard-branches @store))))
+               (rx/dispose! store))))))
+
+;;; --- Going back to a branch that ended
+
+(defn- ^:async check-ended
+  "Check the ended branch file `file-id` with the server answering
+  `answer`, and tell where the user lands and whether the file opens."
+  [file-id answer]
+  (let [landings (atom [])
+        opened   (atom false)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [_ _] answer))
+        dcm/go-to-workspace (fn [& {:as params}]
+                              (swap! landings conj params)
+                              (ptk/data-event ::landed))}
+       (let [store (make-store)]
+         (ptk/emit! store (dwb/check-ended-branch file-id #(reset! opened true)))
+         (await (async/wait-for #(or (seq @landings) @opened) "the server answers"))
+         (rx/dispose! store))))
+    {:landings @landings :opened @opened}))
+
+(t/deftest ^:async a-branch-that-ended-leads-to-the-file-it-came-from
+  (let [gone (uuid/next)
+        main (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :end-file-branch cmd)
+                                     (rx/of {:status :merged})
+                                     (rx/empty))))
+              dwb/open-branch (fn [_] (ptk/data-event ::opened))}
+             (let [store (make-store-with {:current-file-id gone})]
+               (ptk/emit! store (dwb/end-branch {:id (uuid/next) :branch-file-id gone} {:land-on main}))
+               (await (async/wait-for #(some? (dwb/get-ended-source gone)) "the end is remembered"))
+               (rx/dispose! store))))
+    (t/is (= {:landings [{:file-id main ::rt/replace true}] :opened false}
+             (await (check-ended gone (rx/throw (ex-info "gone" {:type :not-found})))))
+          "in the place it had in the history")
+    (t/is (= {:landings [] :opened true}
+             (await (check-ended gone (rx/of {:id gone}))))
+          "a file that is back opens")
+    (t/is (= {:landings [] :opened true}
+             (await (check-ended gone (rx/throw (ex-info "offline" {:type :network})))))
+          "any other error is the workspace's to tell")))
+
+(t/deftest ^:async a-branch-that-was-kept-is-not-taken-for-gone
+  (let [kept (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :end-file-branch cmd)
+                                     (rx/of {:status :kept})
+                                     (rx/empty))))}
+             (let [store (make-store-with {:current-file-id kept})]
+               (ptk/emit! store (dwb/end-branch {:id (uuid/next) :branch-file-id kept}
+                                                {:land-on (uuid/next) :applied-only true}))
+               (await (async/wait-for #(some? (:notification @store)) "the user is told"))
+               (t/is (nil? (dwb/get-ended-source kept)))
                (rx/dispose! store))))))

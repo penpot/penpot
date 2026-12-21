@@ -12,6 +12,7 @@
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
+   [app.common.json :as json]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
@@ -156,6 +157,18 @@
         {:x (- (:x to) (:x from))
          :y (- (:y to) (:y from))}))))
 
+(defn align-none-reason
+  "Why main is not moved for the entry `item` (`align-offset` is nil):
+  `:same-place` when both sides have its layer in one place, `:one-side`
+  when only one has it, and `:no-layer` when there is no layer to line up
+  with."
+  [canvas main item]
+  (if (= :shape (:kind item))
+    (if (and (contains? canvas (:id item)) (contains? main (:id item)))
+      :same-place
+      :one-side)
+    :no-layer))
+
 (defn can-peek?
   "Whether holding M shows main on the canvas: only while comparing a
   branch to main, with the changes shown, where the canvas shows the
@@ -204,6 +217,23 @@
            :objects (main-objects objects page-id (:items model) (:other-changes mode) false)})]
     (when (and (some? result) (not (identical? objects (:objects result))))
       result)))
+
+(defn peeked-objects
+  "The layers of the page `page-id` as main has them while M is held (see
+  `canvas-objects`), from the mode, the state of its diff and `objects`,
+  the page as the open branch has it. Nil the rest of the time. It is for
+  what is drawn over the canvas and names its layers: a board main lacks
+  must take its name with it."
+  [mode {:keys [diff direction]} objects page-id]
+  (when (and (:peek mode)
+             (can-peek? {:mode mode
+                         :phase (:phase mode)
+                         :incoming (= :source->branch direction)}))
+    (main-objects objects
+                  page-id
+                  (concat (:changes diff) (:conflicts diff))
+                  (:other-changes mode)
+                  false)))
 
 (defn chosen-marks
   "The marks of `marks` the canvas shows with the entry `selected`
@@ -303,32 +333,38 @@
 
 (defn toggle-excluded
   "Leave the change chosen out of the merge or update, or take it back
-  in, with the layers folded under it."
-  [{:keys [item model]}]
+  in, with the layers folded under it. The change decides for them: a
+  layer added under it since it was left out is not in the selection."
+  [{:keys [item model excluded]}]
   (when (and (some? item) (brc/selectable-item? item))
     (st/emit! (dwb/toggle-diff-excluded
-               (brc/row-keys item (get (:cascades model) (dwcp/item-key item)))))))
+               (brc/row-keys item (get (:cascades model) (dwcp/item-key item)))
+               (contains? excluded (:key item))))))
+
+(defn diff->json
+  "The text of the file the diff `diff` is downloaded as. The ids are
+  written as plain text: `clj->js` writes the object that holds each one."
+  [diff]
+  (json/encode (select-keys diff [:stats :changes :conflicts :copies])
+               :key-fn #(if (keyword? %) (name %) (str %))
+               :indent 2))
 
 (defn export-diff
   "Download the diff of the comparison as a JSON file named after the
   branch."
   [{:keys [branch diff]}]
-  (let [payload (clj->js {:stats (:stats diff)
-                          :changes (:changes diff)
-                          :conflicts (:conflicts diff)
-                          :copies (:copies diff)})
-        text    (js/JSON.stringify payload nil 2)]
-    (dom/trigger-download (str (:name branch) "-diff.json")
-                          (wapi/create-blob text "application/json"))))
+  (dom/trigger-download (str (:name branch) "-diff.json")
+                        (wapi/create-blob (diff->json diff) "application/json")))
 
 ;; --- Deciding a conflict
 
-(defn pick-attr
-  "Keep `side` for the property `attr` of the conflict chosen."
-  [{:keys [item res]} attr side]
+(defn pick-attrs
+  "Keep `side` for the properties `attrs` of the conflict chosen: the ones
+  a question of it asks about at once (`brc/conflict-choices`)."
+  [{:keys [item res]} attrs side]
   (when (some? item)
     (st/emit! (dwb/set-conflict-resolutions
-               {(:id item) (brc/choose-attr item res attr side)}))))
+               {(:id item) (reduce #(brc/choose-attr item %1 %2 side) res attrs)}))))
 
 (defn choose-side
   "Keep `side` for the whole conflict chosen."

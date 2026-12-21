@@ -14,6 +14,7 @@
    [app.main.data.plugins :as dpl]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.branch-reviews :as dwbr]
+   [app.main.data.workspace.branches :as dwb]
    [app.main.data.workspace.drawing :as dwd]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.features :as features]
@@ -327,8 +328,18 @@
   [{:keys [file-id page-id] :as props}]
   (let [file-id (hooks/use-equal-memo file-id)
         page-id (hooks/use-equal-memo page-id)
+        ;; the file of a branch this session ended is most likely gone: it
+        ;; is asked for before the workspace opens it
+        ended*  (mf/use-state #(some? (dwb/get-ended-source file-id)))
+        ended?  (deref ended*)
         props   (mf/spread-props props {:file-id file-id
                                         :page-id page-id})]
 
-    (when (uuid? file-id)
-      [:> workspace* props])))
+    (mf/with-effect [file-id ended?]
+      (when ended?
+        (st/emit! (dwb/check-ended-branch file-id #(reset! ended* false)))))
+
+    (cond
+      (not (uuid? file-id)) nil
+      ended?                [:> workspace-loader*]
+      :else                 [:> workspace* props])))

@@ -95,11 +95,14 @@
   (contains? #{"Digit2" "Numpad2"} (.-code ^js event)))
 
 (defn- typing?
-  "Whether a key `event` belongs to a field the user writes in."
+  "Whether a key `event` belongs to a field the user writes in. The
+  checkbox of a change is not one: it keeps the focus after a click, and
+  the keys of the mode go on from there."
   [event]
   (let [target (dom/get-target event)]
-    (or (contains? #{"INPUT" "TEXTAREA" "SELECT"} (dom/get-tag-name target))
-        (dom/is-content-editable? target))))
+    (and (not= "checkbox" (.-type ^js target))
+         (or (contains? #{"INPUT" "TEXTAREA" "SELECT"} (dom/get-tag-name target))
+             (dom/is-content-editable? target)))))
 
 (defn- use-shortcuts
   "The keys of the compare mode: Escape leaves it (or goes back from the
@@ -342,4 +345,7 @@
                (str (mth/round (:y offset))))
 
            :else
-           (tr "workspace.compare.side.aligned-none"))])]]))
+           (case (cc/align-none-reason objects main item)
+             :same-place (tr "workspace.compare.side.aligned-none.same-place")
+             :one-side   (tr "workspace.compare.side.aligned-none.one-side")
+             :no-layer   (tr "workspace.compare.side.aligned-none.no-layer")))])]]))

@@ -12,11 +12,15 @@
   side touched, and what the copy rule decides for the copies of a changed
   component."
   (:require
+   [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.branch-merge :as bm]
+   [app.common.math :as mth]
    [app.common.time :as ct]
    [app.common.types.component :as ctk]
+   [app.common.types.path :as path]
    [app.common.types.text :as txt]
+   [app.common.types.token :as cto]
    [app.common.uuid :as uuid]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branches :as dwb]
@@ -31,20 +35,24 @@
 (defn open-apply-dialog
   "Open the dialog that applies the changes of `branch` to main and keeps
   the branch open. It asks for a comment for the record. `excluded` is
-  the per-change selection of the comparison, if any."
-  ([branch] (open-apply-dialog branch nil))
+  the per-change selection: the one kept for the branch unless the
+  comparison passes its own."
+  ([branch] (open-apply-dialog branch (dwb/get-left-out (:id branch) :branch->source)))
   ([branch excluded]
    (modal/show! :apply-branch {:branch branch :excluded excluded})))
 
 (defn confirm-update!
   "Ask for confirmation before updating `branch` from main (overwrites
-  conflicting branch changes). `excluded` is the per-change selection of
-  the comparison, if any."
-  ([branch] (confirm-update! branch nil))
+  conflicting branch changes). `excluded` is the per-change selection:
+  the one kept for the branch unless the comparison passes its own. The
+  confirmation says that main's changes left out stay out."
+  ([branch] (confirm-update! branch (dwb/get-left-out (:id branch) :source->branch)))
   ([branch excluded]
    (st/emit! (modal/show {:type :confirm
                           :title (tr "workspace.branches.update.confirm-title")
                           :message (tr "workspace.branches.update.confirm-message" (:name branch))
+                          :hint (when (seq excluded)
+                                  (tr "workspace.branches.update.left-out-kept"))
                           :accept-label (tr "workspace.branches.update.confirm-accept")
                           :accept-style :primary
                           :on-accept (fn [_] (st/emit! (dwb/update-branch-from-main branch
@@ -148,14 +156,16 @@
 
 (defn attr-label
   "Human-readable label for a changed property key. The named attrs are
-  the ones whose raw key means nothing to a user, so each carries a
-  catalogue entry. Every other attr keeps its own key, humanised
+  the ones a user changes from the interface, or whose raw key means
+  nothing to them, so each carries a catalogue entry. Every other attr keeps its own key, humanised
   (kebab-case -> Capitalized words): a technical identifier rather than
   prose, and the last resort for an attr the catalogue does not name."
   [attr]
   (case attr
     (:rx :ry :r1 :r2 :r3 :r4) (tr "workspace.branches.compare.attr.corner-radius")
     :content         (tr "workspace.branches.compare.attr.text")
+    ;; the `:content` of a path, told apart by `readable-attrs`
+    :path            (tr "workspace.branches.compare.shape.path")
     :fills           (tr "workspace.branches.compare.attr.fill")
     :strokes         (tr "workspace.branches.compare.attr.stroke")
     :layout-gap      (tr "workspace.branches.compare.attr.gap")
@@ -170,6 +180,18 @@
     :proportion-lock (tr "workspace.branches.compare.attr.lock-proportions")
     :parent-id       (tr "workspace.branches.compare.attr.parent")
     :frame-id        (tr "workspace.branches.compare.attr.container")
+    :applied-tokens  (tr "workspace.branches.compare.attr.tokens")
+    :name            (tr "workspace.branches.compare.attr.name")
+    :x               (tr "workspace.branches.compare.attr.x")
+    :y               (tr "workspace.branches.compare.attr.y")
+    :width           (tr "workspace.branches.compare.attr.width")
+    :height          (tr "workspace.branches.compare.attr.height")
+    :rotation        (tr "workspace.branches.compare.attr.rotation")
+    :opacity         (tr "workspace.branches.compare.attr.opacity")
+    :shadow          (tr "workspace.branches.compare.attr.shadow")
+    :blur            (tr "workspace.branches.compare.attr.blur")
+    :interactions    (tr "workspace.branches.compare.attr.interactions")
+    :exports         (tr "workspace.branches.compare.attr.exports")
     (-> (name attr) (str/replace #"-" " ") str/capital)))
 
 (defn hex-color
@@ -253,10 +275,189 @@
     :selrect :points :position-data :plugin-data :applied-tokens :shapes
     :remote-synced :variant-id :variant-name :variant-properties})
 
-(defn visible-attrs
-  "The changed attrs a person reads: the ones that are not technical."
+;; A path keeps its outline in `:content`, as a text keeps its text, and
+;; its place in the outline too: a path that moves changes every point.
+
+(defn- path-content?
+  [v]
+  (and (some? v) (not (text-content? v)) (path/content? v)))
+
+(defn- path-offset
+  "How far the outline `to` is from `from` when it is the same one in
+  another place, as `{:x :y}`; nil when the outline itself changed."
+  [from to]
+  (let [from  (vec from)
+        to    (vec to)
+        delta (fn [ks]
+                (into []
+                      (mapcat (fn [[a b]]
+                                (keep (fn [k]
+                                        (let [va (get-in a [:params k])
+                                              vb (get-in b [:params k])]
+                                          (when (or (some? va) (some? vb))
+                                            (- (or vb 0) (or va 0)))))
+                                      ks)))
+                      (map vector from to)))
+        same  (fn [deltas]
+                (let [d (first deltas)]
+                  (when (and (some? d) (every? #(mth/close? d % 0.01) deltas))
+                    d)))]
+    (when (and (= (count from) (count to))
+               (= (map :command from) (map :command to)))
+      (let [dx (same (delta [:x :c1x :c2x]))
+            dy (same (delta [:y :c1y :c2y]))]
+        (when (and (some? dx) (some? dy))
+          {:x dx :y dy})))))
+
+(defn- readable-attrs
+  "The changed attrs with the `:content` of a path said as what it is: the
+  `:x` and `:y` of a path that only moved, as any other layer that moves,
+  and `:path` for one with another outline."
   [changed-attrs]
-  (into [] (remove (fn [[attr _]] (contains? technical-attrs attr))) changed-attrs))
+  (let [{:keys [source branch]} (:content changed-attrs)]
+    (if (and (path-content? source) (path-content? branch))
+      (let [others (dissoc changed-attrs :content)]
+        (if-let [offset (path-offset source branch)]
+          (let [from (path/calc-selrect source)
+                to   (path/calc-selrect branch)]
+            (cond-> others
+              (not (mth/almost-zero? (:x offset)))
+              (assoc :x {:source (:x from) :branch (:x to)})
+
+              (not (mth/almost-zero? (:y offset)))
+              (assoc :y {:source (:y from) :branch (:y to)})))
+          (assoc others :path {:source source :branch branch})))
+      changed-attrs)))
+
+(defn visible-attrs
+  "The changed attrs a person reads: the ones that are not technical, with
+  the outline of a path told apart from a text (`readable-attrs`)."
+  [changed-attrs]
+  (into []
+        (remove (fn [[attr _]] (contains? technical-attrs attr)))
+        (readable-attrs changed-attrs)))
+
+;; --- The properties of a change, with their tokens
+
+(defn- slot-attr
+  "The property whose value the token slot `slot` gives as it is, so the
+  token can stand for that value. Nil for a slot that gives a part of one
+  (a side of the padding, the font of a text)."
+  [slot]
+  (case slot
+    :fill         :fills
+    :stroke-color :strokes
+    (:x :y :width :height :rotation :opacity :shadow :r1 :r2 :r3 :r4) slot
+    nil))
+
+(defn- slot-label
+  "The name of a token slot that gives a part of a property: the one of
+  the property."
+  [slot]
+  (case slot
+    (:p1 :p2 :p3 :p4)
+    (tr "workspace.branches.compare.attr.padding")
+
+    (:row-gap :column-gap)
+    (tr "workspace.branches.compare.attr.gap")
+
+    (:stroke-width :stroke-width-top :stroke-width-right :stroke-width-bottom :stroke-width-left)
+    (tr "workspace.branches.compare.attr.stroke")
+
+    (:typography :font-family :font-size :font-weight)
+    (tr "workspace.branches.compare.copies.group.font")
+
+    (:letter-spacing :line-height :text-case :text-decoration)
+    (tr "workspace.branches.compare.copies.group.text-display")
+
+    (if (or (contains? #{:m1 :m2 :m3 :m4} slot)
+            (str/starts-with? (name slot) "layout-item"))
+      (tr "workspace.branches.compare.copies.group.layout-item")
+      (attr-label slot))))
+
+(defn- token-changes
+  "The token slots a change ties, unties or ties to another token, each
+  as `{:slot :source :branch}` with the name of the token on each side,
+  nil on the side that has none."
+  [changed-attrs]
+  (let [{:keys [source branch]} (:applied-tokens changed-attrs)]
+    (into []
+          (comp (distinct)
+                (map (fn [slot] {:slot slot :source (get source slot) :branch (get branch slot)}))
+                (remove #(= (:source %) (:branch %))))
+          (sort (concat (keys source) (keys branch))))))
+
+(defn prop-rows
+  "The properties a change shows, one row each: `{:key :label :source
+  :branch}`, where each side is `{:value :token :label}`. `:token` is the
+  name of the token the value comes from, for a property whose token the
+  change touches. A change that touches only the token has the same value
+  on both sides, and the diff does not carry it: it comes from `shape`,
+  the layer in the open file. A side with nothing to show says that it
+  has no token (`:label`)."
+  [changed-attrs shape]
+  (let [visible  (visible-attrs changed-attrs)
+        tokens   (token-changes changed-attrs)
+        by-attr  (into {}
+                       (keep (fn [{:keys [slot] :as change}]
+                               (when-let [attr (slot-attr slot)]
+                                 [attr change])))
+                       tokens)
+        side     (fn [value token]
+                   (cond-> {:value value :token token}
+                     (and (nil? value) (nil? token))
+                     (assoc :label (tr "workspace.branches.compare.value-no-token"))))
+        with-value (into #{} (map first) visible)]
+    (into (mapv (fn [[attr {:keys [source branch]}]]
+                  (let [change (get by-attr attr)]
+                    {:key (name attr)
+                     :label (attr-label attr)
+                     :source {:value source :token (:source change)}
+                     :branch {:value branch :token (:branch change)}}))
+                visible)
+          (comp (remove (comp with-value slot-attr :slot))
+                (map (fn [{:keys [slot source branch]}]
+                       (let [attr  (slot-attr slot)
+                             value (when (some? attr) (get shape attr))]
+                         {:key (dm/str "token-" (name slot))
+                          :label (if (some? attr) (attr-label attr) (slot-label slot))
+                          :source (side value source)
+                          :branch (side value branch)})))
+                ;; the four sides of a padding tied to one token say it once
+                (d/distinct-xf #(dissoc % :key)))
+          tokens)))
+
+(defn text-side?
+  "Whether a side of a property row is a text, shown as it is."
+  [{:keys [value token label]}]
+  (and (nil? token)
+       (nil? label)
+       (or (text-content? value)
+           (and (string? value) (nil? (hex-color value))))))
+
+(defn side-text
+  "A side of a property row in words, whole."
+  [{:keys [value token label]}]
+  (cond
+    (some? token)         token
+    (some? label)         label
+    (text-content? value) (str/join " " (content-paragraphs value))
+    (string? value)       value
+    (some? (hex-color value)) (hex-color value)
+    :else                 (display-val value)))
+
+(def ^:private half-row-chars
+  "How many characters of a value fit in half a row of the detail."
+  12)
+
+(defn stacked-step?
+  "Whether `before → after` takes a line for each side: when one of them
+  comes from a token, whose name says it, or does not fit in half a row.
+  Cut there, two long values can read the same."
+  [before after]
+  (boolean (or (:token before)
+               (:token after)
+               (some #(> (count (side-text %)) half-row-chars) [before after]))))
 
 ;; --- Scope
 
@@ -291,6 +492,7 @@
   [attr]
   (case attr
     :content                          (tr "workspace.branches.compare.summary.text")
+    :path                             (tr "workspace.branches.compare.summary.path")
     :name                             (tr "workspace.branches.compare.summary.renamed")
     (:x :y)                           (tr "workspace.branches.compare.summary.moved")
     (:width :height)                  (tr "workspace.branches.compare.summary.resized")
@@ -305,16 +507,42 @@
     (tr "workspace.branches.compare.summary.layout")
     (tr "workspace.branches.compare.summary.attr" (attr-label attr))))
 
+(defn- token-phrase
+  "What a change did to the tokens of its layer, or nil when it left them
+  as they were. A token removed says it first: the layer stops following
+  it without its look telling so."
+  [changed-attrs incoming]
+  (let [[before after] (if incoming [:branch :source] [:source :branch])
+        changes        (token-changes changed-attrs)]
+    (cond
+      (empty? changes)
+      nil
+
+      (some #(and (some? (before %)) (nil? (after %))) changes)
+      (tr "workspace.branches.compare.summary.token-removed")
+
+      (some #(and (some? (before %)) (some? (after %))) changes)
+      (tr "workspace.branches.compare.summary.token-changed")
+
+      :else
+      (tr "workspace.branches.compare.summary.token-applied"))))
+
 (defn change-summary
   "One line that says what a change did, in words: what was added or
   deleted, or the kinds of change a modification made (\"Fill changed\",
-  \"Moved\"), two at most and a count of the rest. The values belong to
-  the detail pane."
-  [item]
+  \"Moved\"), two at most and a count of the rest. What happened to its
+  tokens is always one of the two. The values belong to the detail pane.
+  `incoming` says that the change is the source's."
+  [item incoming]
   (let [status  (:status item)
         attrs   (visible-attrs (:changed-attrs item))
         lbl     (type-label item)
+        token   (token-phrase (:changed-attrs item) incoming)
         phrases (into [] (comp (map (comp change-phrase first)) (distinct)) attrs)
+        phrases (cond
+                  (nil? token)     phrases
+                  (empty? phrases) [token]
+                  :else            (into [(first phrases) (str/lower token)] (rest phrases)))
         shown   (take 2 phrases)
         more    (- (count phrases) (count shown))]
     (case status
@@ -557,6 +785,15 @@
   [item inner]
   (into #{(:key item)} (map :key) inner))
 
+(defn group-inclusion
+  "How much of a group goes in, from the change keys its checkbox takes
+  (`change-keys`) and the ones left out: `:all`, `:none` or `:some`."
+  [change-keys excluded]
+  (cond
+    (not-any? excluded change-keys) :all
+    (every? excluded change-keys)   :none
+    :else                           :some))
+
 (def filter-order
   "The filters of the list of a comparison, in the order their chips
   show: everything, a status of the change, the changes not viewed yet
@@ -670,6 +907,106 @@
               (dwcp/item-key item)))
           ahead)))
 
+;; --- Conflicts: the tokens of each side
+;;
+;; The tokens of a layer are one attr of it, `:applied-tokens`, so a
+;; resolution takes them all from one side, whatever side each value comes
+;; from. A person decides on the value, and the token is part of it: the
+;; rows say the token, and choosing a value takes the tokens of its side.
+
+(defn- slot-owner
+  "The property of a layer of `shape-type` that the token slot `slot`
+  drives, whole or in part: the one whose value goes with the token."
+  [shape-type slot]
+  (cond
+    (and (= :text shape-type)
+         (contains? cto/attrs-in-text-content slot))
+    :content
+
+    (contains? #{:p1 :p2 :p3 :p4} slot)
+    :layout-padding
+
+    (contains? #{:row-gap :column-gap} slot)
+    :layout-gap
+
+    (contains? #{:m1 :m2 :m3 :m4} slot)
+    :layout-item-margin
+
+    :else
+    (cto/token-attr->shape-attr slot)))
+
+(defn- conflict-slots
+  "The token slots the sides of `conflict` differ on (`token-changes`),
+  each with the property it drives (`:owner`). The ones the copy rule
+  decided on a copy stay out: no choice moves them."
+  [conflict]
+  (let [shape-type (get-in conflict [:source :type])
+        settled    (get-in conflict [:settled :token-slots])]
+    (into []
+          (comp (remove #(contains? settled (:slot %)))
+                (map #(assoc % :owner (slot-owner shape-type (:slot %)))))
+          (token-changes (:changed-attrs conflict)))))
+
+(defn- owns-tokens?
+  "Whether the value of `attr` goes with some token slot of `slots`."
+  [slots attr]
+  (boolean (some #(= attr (:owner %)) slots)))
+
+(defn- side-tokens
+  "The names of the tokens `slots` have on `side`, nil when none has."
+  [slots side]
+  (->> (keep side slots)
+       (distinct)
+       (str/join ", ")
+       (not-empty)))
+
+(defn- attr-sides
+  "What each side of a conflict shows for the property of `row`: its
+  value, by the token it comes from when the sides differ on it. The text
+  of a layer is always shown as such: its tokens only style it."
+  [{:keys [attr source branch]} slots]
+  (let [slots (when (not= :content attr)
+                (filterv #(= attr (:owner %)) slots))]
+    {:source {:value source :token (side-tokens slots :source)}
+     :branch {:value branch :token (side-tokens slots :branch)}}))
+
+(defn- path-sides
+  "What each side of a conflict shows for the outline of a path: where it
+  is when both sides only moved it, how many points it has otherwise."
+  [{:keys [source branch]}]
+  (let [moved? (some? (path-offset source branch))
+        side   (fn [content]
+                 (if moved?
+                   (let [{:keys [x y]} (path/calc-selrect content)]
+                     {:label (dm/str "X " (fmt-number x) ", Y " (fmt-number y))})
+                   {:value (vec content)}))]
+    {:source (side source)
+     :branch (side branch)}))
+
+(defn- tokens-row
+  "The row of `:applied-tokens` (`row`) for the token `slots` no other row
+  shows: named by the properties they drive, with the token of each side.
+  A single slot shows its value too, the swatch of a colour."
+  [conflict row slots]
+  (let [attr (when (= 1 (count slots))
+               (slot-attr (:slot (first slots))))
+        side (fn [side]
+               (let [token (side-tokens slots side)
+                     value (when (some? attr) (get-in conflict [side attr]))]
+                 (cond-> {:value value :token token}
+                   (and (nil? token) (nil? value))
+                   (assoc :label (tr "workspace.branches.compare.value-no-token")))))]
+    (assoc row
+           :label (->> slots
+                       (map (fn [{:keys [slot]}]
+                              (if-let [attr (slot-attr slot)]
+                                (attr-label attr)
+                                (slot-label slot))))
+                       (distinct)
+                       (str/join ", "))
+           :sides {:source (side :source)
+                   :branch (side :branch)})))
+
 ;; --- Conflicts: which properties conflict and what one side did alone
 
 (defn- attr-sources
@@ -697,21 +1034,61 @@
          vec)))
 
 (defn conflict-attr-rows
-  "The attrs of a conflict a person decides on (see `attr-sources`).
-  Technical attrs are left out: they follow the visible ones they come
-  with. When only technical attrs conflict, they are shown instead, so the
-  conflict can still be decided."
+  "The attrs of a conflict a person decides on (see `attr-sources`), each
+  with its `:label` and what each side shows for it (`:sides`, as in
+  `prop-rows`). Technical attrs are left out: they follow the visible ones
+  they come with. When only technical attrs conflict, they are shown
+  instead, so the conflict can still be decided.
+
+  The tokens go in the row of the property they give a value to. They
+  have a row of their own only when that leaves something unsaid: a token
+  whose property has the same value on both sides, or a choice between
+  the tokens that no conflicting property makes."
   [conflict]
-  (let [all     (attr-sources conflict)
-        visible (filterv #(not (contains? technical-attrs (:attr %))) all)]
-    (if (and (not-any? #(= :conflict (:origin %)) visible)
-             (some #(= :conflict (:origin %)) all))
-      all
+  (let [all       (attr-sources conflict)
+        slots     (conflict-slots conflict)
+        conflict? #(= :conflict (:origin %))
+        shown     (filterv #(not (contains? technical-attrs (:attr %))) all)
+        tokens    (when (seq slots)
+                    (d/seek #(= :applied-tokens (:attr %)) all))
+        attrs     (into #{} (map :attr) shown)
+        chosen?   (some #(owns-tokens? slots (:attr %)) (filter conflict? shown))
+        lone      (when (some? tokens)
+                    (if (and (conflict? tokens) (not chosen?))
+                      slots
+                      (filterv #(not (contains? attrs (:owner %))) slots)))
+        with-side (fn [{:keys [attr source branch] :as row}]
+                    (if (and (= :content attr) (path-content? source) (path-content? branch))
+                      (assoc row
+                             :label (attr-label :path)
+                             :sides (path-sides row))
+                      (assoc row
+                             :label (attr-label attr)
+                             :sides (attr-sides row slots))))
+        visible   (cond-> (mapv with-side shown)
+                    (seq lone) (conj (tokens-row conflict tokens lone)))]
+    (if (and (not-any? conflict? visible)
+             (some conflict? all))
+      (mapv with-side all)
       visible)))
 
 (defn conflicting-attrs
   [rows]
   (into [] (comp (filter #(= :conflict (:origin %))) (map :attr)) rows))
+
+(defn conflict-choices
+  "The questions `conflict` asks: its conflicting rows
+  (`conflict-attr-rows`), with the ones that offer the same two values
+  under the same name as one, such as the four corners of a layer. Each
+  row carries the attrs its answer goes to (`:attrs`)."
+  [conflict]
+  (let [rows (filterv #(= :conflict (:origin %)) (conflict-attr-rows conflict))
+        same (group-by (juxt :label :sides) rows)]
+    (into []
+          (comp (d/distinct-xf (juxt :label :sides))
+                (map (fn [row]
+                       (assoc row :attrs (mapv :attr (get same ((juxt :label :sides) row)))))))
+          rows)))
 
 (defn- hidden-conflicts
   "The conflicting attrs `conflict-attr-rows` does not show."
@@ -743,26 +1120,33 @@
 
 (defn choose-attr
   "The resolution of `conflict` once `attr` takes `side`, starting from
-  `res` (nil, a whole-side keyword or a per-attr map)."
+  `res` (nil, a whole-side keyword or a per-attr map). A value takes the
+  tokens of its side: the ones of another side would not give it."
   [conflict res attr side]
   (let [seed (cond
                (map? res)        res
                (= res :branch)   (zipmap (keys (:changed-attrs conflict)) (repeat :branch))
                (= res :source)   (zipmap (keys (:changed-attrs conflict)) (repeat :source))
                :else             (prefill-resolution conflict))]
-    (reduce (fn [res hidden] (assoc res hidden side))
-            (assoc seed attr side)
-            (hidden-conflicts conflict))))
+    (cond-> (reduce (fn [res hidden] (assoc res hidden side))
+                    (assoc seed attr side)
+                    (remove #(= :applied-tokens %) (hidden-conflicts conflict)))
+      (owns-tokens? (conflict-slots conflict) attr)
+      (assoc :applied-tokens side))))
 
 (defn choose-side
-  "The resolution of `conflict` when every conflicting attr takes `side`; the
-  independent edits keep the side that made them."
+  "The resolution of `conflict` when every conflicting attr takes `side`,
+  with its tokens; the independent edits keep the side that made them."
   [conflict side]
   (if (per-attr? conflict)
-    (let [rows (conflict-attr-rows conflict)]
-      (reduce (fn [res attr] (assoc res attr side))
-              (prefill-resolution conflict)
-              (into (conflicting-attrs rows) (hidden-conflicts conflict))))
+    (let [attrs (into (conflicting-attrs (conflict-attr-rows conflict))
+                      (hidden-conflicts conflict))
+          slots (conflict-slots conflict)]
+      (cond-> (reduce (fn [res attr] (assoc res attr side))
+                      (prefill-resolution conflict)
+                      attrs)
+        (some #(owns-tokens? slots %) attrs)
+        (assoc :applied-tokens side)))
     side))
 
 (defn attr-choice
@@ -774,6 +1158,32 @@
     (= res :source) :source
     (map? res)      (get res attr)
     :else           nil))
+
+(defn split-tokens
+  "The names of the properties of `conflict` whose value and token come
+  from different sides under `res`. The tokens of a layer come all from
+  one side, so choices that take the values of two properties from two
+  sides leave one of them without the token it had."
+  [conflict res]
+  (let [token-side (attr-choice res :applied-tokens)]
+    (into []
+          (comp (filter (fn [{:keys [owner]}]
+                          (let [value-side (when (contains? (:changed-attrs conflict) owner)
+                                             (attr-choice res owner))]
+                            (and (some? token-side)
+                                 (some? value-side)
+                                 (not= token-side value-side)))))
+                (map (comp attr-label :owner))
+                (distinct))
+          (conflict-slots conflict))))
+
+(defn row-choice
+  "The side a row of `conflict-choices` takes under `res`, nil while its
+  attrs wait or do not agree."
+  [res {:keys [attrs]}]
+  (let [sides (into #{} (map #(attr-choice res %)) attrs)]
+    (when (= 1 (count sides))
+      (first sides))))
 
 (defn dropped-values
   "What a decided conflict leaves behind: for each attr where the other
@@ -834,7 +1244,10 @@
   [conflict]
   (boolean
    (and (per-attr? conflict)
-        (some #(and (= :content (:attr %)) (= :conflict (:origin %)))
+        (some #(and (= :content (:attr %))
+                    (= :conflict (:origin %))
+                    (not (path-content? (:source %)))
+                    (not (path-content? (:branch %))))
               (conflict-attr-rows conflict)))))
 
 (defn dropped-paragraphs
@@ -1116,29 +1529,46 @@
   "What merges as it is with `conflict`, nothing to choose: the
   properties one side changed alone with the value of that side, then
   the properties and token slots the copy rule decided on a copy. Each
-  row is `{:label :value :side :from}`: `:from` is the side that made
-  the edit, or `:rule`; `:value` is nil for a token slot."
-  [conflict]
-  (let [settled (:settled conflict)
-        ruled   (:attrs settled)]
-    (-> []
-        (into (comp (filter #(contains? #{:source :branch} (:origin %)))
-                    (remove #(contains? ruled (:attr %)))
-                    (map (fn [{:keys [attr origin] :as row}]
-                           {:label (attr-label attr)
-                            :value (get row origin)
-                            :side  origin
-                            :from  origin})))
-              (when (per-attr? conflict) (conflict-attr-rows conflict)))
-        (into (map (fn [[attr {:keys [side]}]]
-                     {:label (attr-label attr)
-                      :value (side-value conflict attr side)
-                      :side  side
-                      :from  :rule}))
-              (sort-by (comp attr-label key) ruled))
-        (into (map (fn [[slot {:keys [side]}]]
-                     {:label (token-slot-label slot)
-                      :value nil
-                      :side  side
-                      :from  :rule}))
-              (sort-by (comp name key) (:token-slots settled))))))
+  row is `{:label :value :token :text :side :from}`: `:from` is the side
+  that made the edit, or `:rule`; `:value` is nil for a token slot;
+  `:token` is the token the value comes from, when the sides differ on it
+  and the choices made (`res`) do not take the tokens from the other
+  side; `:text` stands for a value there is not."
+  ([conflict] (merged-rows conflict nil))
+  ([conflict res]
+   (let [settled    (:settled conflict)
+         ruled      (:attrs settled)
+         token-side (attr-choice res :applied-tokens)]
+     (-> []
+         (into (comp (filter #(contains? #{:source :branch} (:origin %)))
+                     (remove #(contains? ruled (:attr %)))
+                     (map (fn [{:keys [label origin sides]}]
+                            (let [{:keys [value token] text :label} (get sides origin)]
+                              (cond-> {:label label
+                                       :value value
+                                       :side  origin
+                                       :from  origin}
+                                (some? text)
+                                (assoc :text text)
+
+                                (and (some? token)
+                                     (contains? #{nil origin} token-side))
+                                (assoc :token token)))))
+                     ;; the four corners of a layer say it once
+                     (distinct))
+               (when (per-attr? conflict) (conflict-attr-rows conflict)))
+         (into (map (fn [[attr {:keys [side]}]]
+                      {:label (attr-label attr)
+                       :value (side-value conflict attr side)
+                       :side  side
+                       :from  :rule}))
+               (sort-by (comp attr-label key) ruled))
+         (into (map (fn [[slot {:keys [side]}]]
+                      (let [token (get-in conflict [side :applied-tokens slot])]
+                        (cond-> {:label (token-slot-label slot)
+                                 :value nil
+                                 :side  side
+                                 :from  :rule}
+                          (some? token) (assoc :token token)
+                          (nil? token)  (assoc :text (tr "workspace.branches.compare.value-no-token"))))))
+               (sort-by (comp name key) (:token-slots settled)))))))

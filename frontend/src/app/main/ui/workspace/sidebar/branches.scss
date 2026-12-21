@@ -510,6 +510,10 @@
   inset-block-end: var(--sp-m);
   inset-inline-start: 50%;
   transform: translateX(-50%);
+
+  // as wide as it needs: from the middle on, only half of the canvas
+  // would count
+  inline-size: max-content;
   max-inline-size: 90vw;
   border-radius: $br-8;
   border: $b-2 solid var(--color-background-quaternary);
@@ -594,16 +598,21 @@
   }
 }
 
+// short of room, the text gives way before the buttons do
 .branch-banner-text {
   display: flex;
   align-items: baseline;
   gap: var(--sp-xs);
+  min-inline-size: 0;
 
   @include use-typography("body-small");
 }
 
 .branch-banner-title {
+  min-inline-size: 0;
+  overflow: hidden;
   color: var(--color-foreground-primary);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -628,8 +637,10 @@
 
 .branch-banner-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--sp-s);
+  white-space: nowrap;
 }
 
 // --- All branches dialog

@@ -94,9 +94,8 @@
   is about. A text conflict asks for its text apart."
   [conflict]
   (when (brc/per-attr? conflict)
-    (filterv #(and (= :conflict (:origin %))
-                   (not (and (= :content (:attr %)) (brc/text-conflict? conflict))))
-             (brc/conflict-attr-rows conflict))))
+    (filterv #(not (and (= :content (:attr %)) (brc/text-conflict? conflict)))
+             (brc/conflict-choices conflict))))
 
 (defn- from-label
   "Who gave the value of a row that merges as it is, or nil for a value
@@ -110,11 +109,12 @@
 
 (mf/defc merged-block*
   "What merges as it is with a conflict (`brc/merged-rows`): each
-  property with the value it keeps and who gave it. It opens folded
-  unless `is-open-at-start`."
+  property with the value it keeps, or the token it comes from, and who
+  gave it. `res` are the choices made so far: they can leave a value
+  without its token. It opens folded unless `is-open-at-start`."
   {::mf/private true}
-  [{:keys [conflict is-open-at-start]}]
-  (let [rows      (mf/with-memo [conflict] (brc/merged-rows conflict))
+  [{:keys [conflict res is-open-at-start]}]
+  (let [rows      (mf/with-memo [conflict res] (brc/merged-rows conflict res))
         open*     (mf/use-state (boolean is-open-at-start))
         on-toggle (mf/use-fn #(swap! open* not))]
     (when (seq rows)
@@ -122,53 +122,64 @@
                       :total (count rows)
                       :is-open @open*
                       :on-toggle on-toggle}
-       (for [[index {:keys [label value side from]}] (map-indexed vector rows)]
+       (for [[index {:keys [label value token text side from]}] (map-indexed vector rows)]
          (let [from-text  (from-label from)
-               side-label (when (nil? value) (brc/side-label side))]
+               side-label (or text
+                              (when (and (nil? value) (nil? token))
+                                (brc/side-label side)))]
            [:> brl/prop-row* {:key index :label label}
             (if from-text
               [:*
-               [:> brl/field* {:value value :label side-label}]
+               [:> brl/field* {:value value :token token :title token :label side-label}]
                [:> brl/from* {} from-text]]
               [:> brl/values* {}
-               [:> brl/field* {:value value :label side-label :is-half true}]])]))])))
+               ;; the name of a token takes the row: half would cut it
+               [:> brl/field* {:value value :token token :title token :label side-label
+                               :is-half (nil? token)}]])]))])))
 
 ;; --- A change
 
 (mf/defc changed-block*
-  "What a change did, property by property, as `before → after`.
-  `incoming` says the change is the source's, going to the branch: its
-  new value is then the source's."
+  "What a change did, property by property (`brc/prop-rows`), as
+  `before → after`. `incoming` says the change is the source's, going to
+  the branch: its new value is then the source's."
   {::mf/private true}
-  [{:keys [attrs incoming]}]
+  [{:keys [rows incoming]}]
   [:> brl/block* {:title (tr "workspace.compare.section.changed")}
-   (for [[attr {:keys [source branch]}] attrs]
-     [:> brl/prop-row* {:key (str attr) :label (brc/attr-label attr)}
-      [:> brl/step* {:before (if incoming branch source)
-                     :after (if incoming source branch)}]])])
+   (for [{:keys [key label source branch]} rows]
+     (let [before   (if incoming branch source)
+           after    (if incoming source branch)
+           stacked? (brc/stacked-step? before after)]
+       [:> brl/prop-row* {:key key :label label :is-stacked stacked?}
+        [:> brl/step* {:before before :after after :is-stacked stacked?}]]))])
 
 (mf/defc in-conflict-block*
   "The properties of a conflict both sides changed, main's value beside
   the branch's, while comparing: the choice comes when resolving."
   {::mf/private true}
   [{:keys [conflict branch-name is-review]}]
-  (let [rows (choice-rows conflict)]
+  (let [rows (mapv (fn [{:keys [sides] :as row}]
+                     (assoc row :stacked (brc/stacked-step? (:source sides) (:branch sides))))
+                   (choice-rows conflict))]
     [:> brl/block* {:title (tr "workspace.compare.section.in-conflict")
                     :total (max 1 (count rows))
                     :is-strong true}
      (if (seq rows)
        [:*
-        [:div {:class (stl/css :sides)}
-         [:> brl/side-name* {:class (stl/css :side-column) :side :source}]
-         [:> brl/side-name* {:class (stl/css :side-column)
-                             :side :branch
-                             :branch-name branch-name
-                             :is-review is-review}]]
-        (for [{:keys [attr source branch]} rows]
-          [:> brl/prop-row* {:key (str attr) :label (brc/attr-label attr)}
-           [:> brl/values* {}
-            [:> brl/field* {:value source}]
-            [:> brl/field* {:value branch}]]])]
+        ;; the names head the columns; a row of two lines names its own
+        (when-not (every? :stacked rows)
+          [:div {:class (stl/css :sides)}
+           [:> brl/side-name* {:class (stl/css :side-column) :side :source}]
+           [:> brl/side-name* {:class (stl/css :side-column)
+                               :side :branch
+                               :branch-name branch-name
+                               :is-review is-review}]])
+        (for [{:keys [attr label sides stacked]} rows]
+          [:> brl/prop-row* {:key (str attr) :label label :is-stacked stacked}
+           [:> brl/sides* {:sides sides
+                           :branch-name branch-name
+                           :is-review is-review
+                           :is-stacked stacked}]])]
        [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
         (or (brc/conflict-reason-label (:reason conflict))
             (tr "workspace.branches.resolve.intro-whole"))])
@@ -183,7 +194,9 @@
   the head and a `verdict` before the buttons."
   [{:keys [item items inner copies data open-side incoming excluded branch-name is-review
            navigator verdict toggle-key on-edit on-toggle on-resolve]}]
-  (let [visible   (brc/visible-attrs (:changed-attrs item))
+  (let [rows      (mf/with-memo [item data]
+                    (brc/prop-rows (:changed-attrs item)
+                                   (get-in data [:pages-index (:page-id item) :objects (:id item)])))
         conflict? (brc/conflict? item)
         settled?  (bm/settled? item)
         copies-of (mf/with-memo [copies item data]
@@ -192,7 +205,7 @@
     [:div {:class (stl/css :detail)}
      [:> detail-head* {:title (:label item)
                        :place (place item data)
-                       :summary (when-not settled? (brc/change-summary item))
+                       :summary (when-not settled? (brc/change-summary item incoming))
                        :navigator navigator}
       [:> status-tag* {:status (:status item)}]
       (when excluded
@@ -209,8 +222,8 @@
        settled?
        nil
 
-       (seq visible)
-       [:> changed-block* {:attrs visible :incoming incoming}]
+       (seq rows)
+       [:> changed-block* {:rows rows :incoming incoming}]
 
        (= :modified (:status item))
        [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}
@@ -303,7 +316,7 @@
   {::mf/private true}
   [{:keys [conflict res branch-name is-review on-pick]}]
   (let [choice    (brc/attr-choice res :content)
-        on-choose (mf/use-fn (mf/deps on-pick) #(on-pick :content %))]
+        on-choose (mf/use-fn (mf/deps on-pick) #(on-pick [:content] %))]
     [:div {:class (stl/css :options) :role "radiogroup"}
      (for [side [:source :branch]
            :let [rows (brc/paragraph-rows conflict side)
@@ -343,17 +356,20 @@
 
 (mf/defc attr-choice*
   "A property both sides changed, with its two values as a segmented
-  control: a click keeps one."
+  control: a click keeps one, with the token it comes from. The sides go
+  one over the other when half a row would cut them."
   {::mf/private true}
   [{:keys [row res branch-name is-review on-pick]}]
-  (let [{:keys [attr source branch]} row
-        label     (brc/attr-label attr)
-        choice    (brc/attr-choice res attr)
-        on-choose (mf/use-fn (mf/deps attr on-pick) #(on-pick attr %))]
+  (let [{:keys [attrs label sides]} row
+        stacked?  (brc/stacked-step? (:source sides) (:branch sides))
+        choice    (brc/row-choice res row)
+        on-choose (mf/use-fn (mf/deps attrs on-pick) #(on-pick attrs %))]
     [:div {:class (stl/css :choice)}
      [:> text* {:as "span" :typography t/body-small :class (stl/css :choice-name)}
       label]
-     [:div {:class (stl/css :segmented) :role "radiogroup" :aria-label label}
+     [:div {:class (stl/css-case :segmented true :is-stacked stacked?)
+            :role "radiogroup"
+            :aria-label label}
       (for [side [:source :branch]]
         [:> segment* {:key (name side)
                       :side side
@@ -361,7 +377,9 @@
                       :is-review is-review
                       :is-chosen (= choice side)
                       :on-choose on-choose}
-         [:> brl/value* {:value (if (= side :source) source branch)}]])]]))
+         (if stacked?
+           [:> brl/step-field* {:side (get sides side) :is-stacked true}]
+           [:> brl/value* {:value (get-in sides [side :value])}])])]]))
 
 (mf/defc whole-choice*
   "The choice for a conflict that cannot be split by property: one side
@@ -386,7 +404,8 @@
 
 (mf/defc conflict-detail*
   "The conflict `conflict` under resolution `res`: what needs a choice,
-  then what merges as it is. `on-pick` keeps a side for a property and
+  then what merges as it is. `on-pick` keeps a side for a question (the
+  `:attrs` of its row in `brc/conflict-choices`) and
   `on-choose` for the whole entity. The caller may put a `navigator`
   over the head."
   [{:keys [conflict res branch-name is-review copies data navigator on-pick on-choose]}]
@@ -397,9 +416,10 @@
                      (brc/copies-entry copies conflict
                                        (get-in data [:pages-index (:page-id conflict) :objects])))
         conflict-n (if per-attr?
-                     (count (brc/conflicting-attrs (brc/conflict-attr-rows conflict)))
+                     (count (brc/conflict-choices conflict))
                      1)
         resolved?  (bm/conflict-resolved? conflict res)
+        split      (when per-attr? (brc/split-tokens conflict res))
         lost       (when text?
                      (some->> (brc/attr-choice res :content)
                               (brc/dropped-paragraphs conflict)))
@@ -448,8 +468,11 @@
                           :branch-name branch-name
                           :is-review is-review
                           :on-pick on-pick}])
+      (when (seq split)
+        [:> brl/warning-line* {:title (tr "workspace.branches.resolve.split-tokens" (str/join ", " split))}
+         (tr "workspace.branches.resolve.split-tokens-why")])
       [:> copies-note* {:n (:copies-affected conflict)}]]
 
-     [:> merged-block* {:conflict conflict :is-open-at-start true}]
+     [:> merged-block* {:conflict conflict :res res :is-open-at-start true}]
      (when copies-of
        [:> brf/copies-facts* {:entry copies-of :copies copies :data data}])]))

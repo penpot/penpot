@@ -89,39 +89,49 @@
      children)])
 
 (mf/defc prop-row*
-  "One property of a block: its name, then its values (`children`)."
-  [{:keys [label children]}]
-  [:div {:class (stl/css :prop-row)}
+  "One property of a block: its name, then its values (`children`). With
+  `is-stacked` the values take more than one line, and the name goes with
+  the first."
+  [{:keys [label is-stacked children]}]
+  [:div {:class (stl/css-case :prop-row true :is-stacked is-stacked)}
    [:> text* {:as "span" :typography t/body-small :class (stl/css :prop-name)}
     label]
    children])
 
 (mf/defc value*
-  "A property value in words, after a swatch when it is a colour."
-  [{:keys [value]}]
+  "A property value in words, after a swatch when it is a colour. A value
+  that comes from a `token` is said by the name of the token."
+  [{:keys [value token]}]
   (let [hex (brc/hex-color value)]
     [:*
      (when hex
        [:span {:class (stl/css :swatch)
                :style #js {:backgroundColor hex}}])
      [:> text* {:as "span" :typography t/body-small :class (stl/css :value-text)}
-      (if (and hex (not (sequential? value)))
-        hex
-        (brc/display-val value))]]))
+      (cond
+        (some? token)                     token
+        (and hex (not (sequential? value))) hex
+        :else                             (brc/display-val value))]]))
 
 (mf/defc field*
   "A value in the box of a design tab input, or `label` (or `children`)
   in its place.
+  `token` is the name of the token the value comes from: the box is then
+  the one the design tab gives a token. `title` shows on hover.
   `is-old` draws the value a change replaced, quieter. `is-half` gives
   it the width of one side of a `step*`, at the end of the row, for a
   lone value in a `values*` that should line up with those rows."
-  [{:keys [value label is-old is-half children]}]
-  [:span {:class (stl/css-case :field true :is-old is-old :is-half is-half)}
+  [{:keys [value token label title is-old is-half children]}]
+  [:span {:class (stl/css-case :field true
+                               :is-token (some? token)
+                               :is-old is-old
+                               :is-half is-half)
+          :title title}
    (cond
      (some? children) children
      (some? label)    [:> text* {:as "span" :typography t/body-small :class (stl/css :value-text)}
                        label]
-     :else            [:> value* {:value value}])])
+     :else            [:> value* {:value value :token token}])])
 
 (mf/defc side-name*
   "A side by its icon and name: main, muted, or the branch in the
@@ -145,13 +155,56 @@
   [:span {:class (stl/css :prop-values)}
    children])
 
+(mf/defc step-field*
+  "One side of a property row (`:value`, `:token`, `:label`) in its box.
+  With `is-stacked` it has a line of its own, and says a long text whole."
+  [{:keys [side is-old is-stacked]}]
+  (let [text (when is-stacked (brc/side-text side))]
+    [:> field* {:value (:value side)
+                :token (:token side)
+                ;; a line of its own has room for the whole text
+                :label (or (:label side)
+                           (when (brc/text-side? side) text))
+                :title text
+                :is-old is-old}]))
+
 (mf/defc step*
-  "A property as `before → after`, the value replaced quieter."
-  [{:keys [before after]}]
-  [:span {:class (stl/css :prop-values)}
-   [:> field* {:value before :is-old true}]
-   [:> i/icon* {:icon-id i/arrow-long-right :size "s" :class (stl/css :step-arrow)}]
-   [:> field* {:value after}]])
+  "A property as `before → after`, the value replaced quieter. Each side
+  is a map with a `:value` and the `:token` it comes from, or a `:label`
+  in place of both. With `is-stacked` (`brc/stacked-step?`) each side
+  takes a line."
+  [{:keys [before after is-stacked]}]
+  [:span {:class (stl/css-case :prop-values true :is-stacked is-stacked)}
+   [:> step-field* {:side before :is-old true :is-stacked is-stacked}]
+   [:span {:class (stl/css :step-after)}
+    [:> i/icon* {:icon-id i/arrow-long-right :size "s" :class (stl/css :step-arrow)}]
+    [:> step-field* {:side after :is-stacked is-stacked}]]])
+
+(mf/defc sides*
+  "The value of a property on each side of a conflict (`sides`, by side),
+  main's before the branch's. Side by side under the names of the sides,
+  or with `is-stacked` (`brc/stacked-step?`) a line for each, led by the
+  icon of its side."
+  [{:keys [sides branch-name is-review is-stacked]}]
+  (if is-stacked
+    [:span {:class (stl/css :prop-values :is-stacked)}
+     (for [side [:source :branch]]
+       (let [main? (= side :source)
+             label (if main?
+                     (tr "workspace.branches.main")
+                     (or branch-name (tr "workspace.branches.compare.side.branch")))]
+         [:span {:key (name side) :class (stl/css :step-after)}
+          [:> i/icon* {:icon-id (if main? i/git-commit-vertical i/git-branch)
+                       :size "s"
+                       :role "img"
+                       :aria-label label
+                       :class (stl/css-case :step-arrow true
+                                            :is-branch (not main?)
+                                            :is-review (and is-review (not main?)))}]
+          [:> step-field* {:side (get sides side) :is-stacked true}]]))]
+    [:span {:class (stl/css :prop-values)}
+     [:> step-field* {:side (:source sides)}]
+     [:> step-field* {:side (:branch sides)}]]))
 
 (mf/defc from*
   "Who gave the value of a property row, after its values."

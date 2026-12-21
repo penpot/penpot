@@ -19,10 +19,14 @@ export default {
     isCurrent: {
       control: { type: "boolean" },
     },
+    isMain: {
+      control: { type: "boolean" },
+    },
   },
   args: {
     label: "onboarding-v2",
     isCurrent: false,
+    isMain: false,
   },
   render: ({ ...args }) => (
     <div style={{ inlineSize: "270px" }}>
@@ -37,6 +41,13 @@ export const Current = {
   args: {
     label: "feature-login",
     isCurrent: true,
+  },
+};
+
+export const Main = {
+  args: {
+    label: "main",
+    isMain: true,
   },
 };
 

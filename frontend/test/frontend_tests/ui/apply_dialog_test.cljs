@@ -48,6 +48,47 @@
   (t/is (true? (:empty (brs/apply-dialog (assoc ready :ahead 0) nil {:reviews true}))))
   (t/is (false? (:empty (brs/apply-dialog ready nil {:reviews true})))))
 
+;;; --- How many changes go in
+
+(def ^:private branch {:id :branch})
+
+(def ^:private diff
+  {:changes [{:kind :color :status :modified :id 1 :key "color//a/1"}
+             {:kind :color :status :added :id 2 :key "color//a/2"}
+             {:kind :color :status :deleted :id 3 :key "color//a/3"}]
+   :conflicts []})
+
+(def ^:private loaded
+  {:branch-id :branch :direction :branch->source :status :loaded :diff diff})
+
+(t/deftest the-comparison-of-the-branch-gives-its-diff
+  (t/is (= diff (brs/compared-diff branch {:branch branch} loaded))))
+
+(t/deftest a-diff-left-by-a-closed-comparison-does-not-count
+  (t/is (nil? (brs/compared-diff branch nil loaded))))
+
+(t/deftest the-comparison-of-another-branch-does-not-count
+  (t/is (nil? (brs/compared-diff branch {:branch {:id :other}} (assoc loaded :branch-id :other)))))
+
+(t/deftest the-changes-of-main-do-not-count
+  (t/is (nil? (brs/compared-diff branch {:branch branch}
+                                 (assoc loaded :direction :source->branch)))))
+
+(t/deftest a-diff-that-is-loading-does-not-count
+  (t/is (nil? (brs/compared-diff branch {:branch branch}
+                                 {:branch-id :branch :status :loading}))))
+
+(t/deftest an-apply-counts-what-goes-in-and-what-stays
+  (t/is (= {:going-in 3 :left-out 0} (brs/apply-counts diff #{})))
+  (t/is (= {:going-in 2 :left-out 1} (brs/apply-counts diff #{"color//a/2"}))))
+
+(t/deftest a-selection-of-a-change-that-is-gone-counts-nothing
+  (t/is (= {:going-in 3 :left-out 0} (brs/apply-counts diff #{"color//a/9"}))))
+
+(t/deftest without-a-diff-the-selection-still-says-something-stays
+  (t/is (= {:going-in nil :left-out 1} (brs/apply-counts nil #{"color//a/2"}))
+        "so the end of the branch is not offered"))
+
 (t/deftest after-a-partial-apply-of-a-review-a-new-review-is-offered
   (t/is (true? (brs/offers-new-review? review 2))))
 

@@ -176,6 +176,7 @@
           [:> filter-empty* {:active (:filter mode)}]
           [:div {:class (stl/css :rows)}
            [:> brli/change-list* {:model model
+                                  :incoming incoming
                                   :follow-counts follows
                                   :selected selected
                                   :excluded excluded

@@ -10,6 +10,8 @@
   Someone who can only view, or anyone on an archived branch, keeps the
   comparison and the way out, without an action the server refuses."
   (:require
+   [app.common.geom.point :as gpt]
+   [app.common.uuid :as uuid]
    [app.main.ui.workspace.compare.common :as cc]
    [cljs.test :as t :include-macros true]))
 
@@ -99,3 +101,31 @@
     (t/is (nil? (:action bar)) "no update until main has a change to take")
     (t/is (nil? (:secondary bar)))
     (t/is (some? (:exit bar)) "the way out stays")))
+
+;;; --- The file the diff is downloaded as
+
+(t/deftest the-diff-downloaded-names-ids-and-values-in-plain-text
+  (let [id   (uuid/next)
+        diff {:stats {:added 1}
+              :changes [{:id id
+                         :kind :shape
+                         :status :added
+                         :shape {:id id :points [(gpt/point 1 2)] :shapes [id] :flip-x nil}
+                         :changed-attrs {:applied-tokens {:source {:fill "color.bg"} :branch {}}}}]
+              :conflicts []
+              :copies []
+              :meta {:source-revn 4}}
+        out  (js->clj (js/JSON.parse (cc/diff->json diff)))]
+    (t/is (= {"stats" {"added" 1}
+              "changes" [{"id" (str id)
+                          "kind" "shape"
+                          "status" "added"
+                          "shape" {"id" (str id)
+                                   "points" [{"x" 1 "y" 2}]
+                                   "shapes" [(str id)]
+                                   "flip-x" nil}
+                          "changed-attrs" {"applied-tokens" {"source" {"fill" "color.bg"}
+                                                             "branch" {}}}}]
+              "conflicts" []
+              "copies" []}
+             out))))

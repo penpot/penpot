@@ -31,6 +31,7 @@
    [app.main.ui.hooks :as ui-hooks]
    [app.main.ui.hooks.wasm-effect :refer [with-wasm-effect]]
    [app.main.ui.measurements :as msr]
+   [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.compare.overlays :refer [compare-overlays*]]
    [app.main.ui.workspace.review.overlays :refer [review-overlays*]]
    [app.main.ui.workspace.shapes.path.editor :refer [path-editor*]]
@@ -335,6 +336,11 @@
 
         compare-mode      (mf/deref refs/compare-mode)
         comparing?        (some? compare-mode)
+        branch-diff       (mf/deref refs/branch-diff)
+        ;; the canvas shows main while M is held, and so do the names
+        titled-objects    (mf/with-memo [compare-mode branch-diff objects page-id objects-modified]
+                            (or (cc/peeked-objects compare-mode branch-diff objects page-id)
+                                objects-modified))
         ;; comparing, the canvas answers for the layers with a change
         ;; alone: no layer is selected, and a click picks a change. A
         ;; commenting tool takes the canvas back
@@ -947,7 +953,7 @@
 
        (when-not shapes-loading?
          [:> widgets/frame-titles*
-          {:objects objects-modified
+          {:objects titled-objects
            :base-objects base-objects
            :selected selected
            :zoom zoom
