@@ -11596,6 +11596,16 @@ msgstr "Keep all branch"
 msgid "workspace.branches.resolve.keep-all-main"
 msgstr "Keep all main"
 
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-branch"
+msgstr "Keep the rest from the branch"
+
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-main"
+msgstr "Keep the rest from main"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:254
 msgid "workspace.branches.resolve.keep-branch-version"
 msgstr "Keep your version"

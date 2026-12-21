@@ -66,6 +66,89 @@
   (t/is (= :branch (brc/choose-side (assoc card :changed-attrs {} :source nil) :branch))
         "an entity that cannot be split takes the whole side"))
 
+(t/deftest keeping-the-rest-leaves-what-was-picked-by-hand
+  (let [card (update card :changed-attrs assoc :rotation {:source 10 :branch 20})]
+    (t/is (= (brc/choose-side card :source) (brc/keep-rest card nil :source))
+          "nothing was picked: the side is kept for all")
+    (t/is (= {:rx :branch :rotation :source :width :branch :opacity :source}
+             (brc/keep-rest card {:rx :branch} :source))
+          "only the property not picked takes the side")
+    (t/is (= :branch (brc/keep-rest (assoc card :source nil) :branch :source))
+          "a conflict picked whole stays")))
+
+(t/deftest the-rest-is-open-until-everything-is-picked-by-hand
+  (let [card  (assoc card :id :card)
+        other (assoc card :id :other)]
+    (t/is (brc/rest-open? [card other] {}))
+    (t/is (brc/rest-open? [card other] {:card {:rx :branch}}))
+    (t/is (not (brc/rest-open? [card other] {:card {:rx :branch} :other {:rx :source}})))
+    (t/is (brc/rest-open? [(update card :changed-attrs assoc :rotation {:source 10 :branch 20})]
+                          {:card {:rx :branch}})
+          "a property of the card was not picked")))
+
+(t/deftest what-is-picked-by-hand-adds-up
+  (t/is (= {:rx :branch} (brc/picked-by-hand nil [:rx] :branch)))
+  (t/is (= {:rx :source :r1 :branch :r2 :branch}
+           (brc/picked-by-hand {:rx :source :r1 :source} [:r1 :r2] :branch))))
+
+;; --- A layer named after its text
+
+(defn- text
+  [& ps]
+  {:type "root"
+   :children [{:type "paragraph-set"
+               :children (mapv (fn [p] {:type "paragraph"
+                                        :children [{:text p}]})
+                               ps)}]})
+
+(defn- text-conflict
+  "Both sides rewrote a text; the layer has the names `main` and `branch`
+  on them."
+  [main branch]
+  (let [sides {:source {:content (text "Two palms" "Two floors") :name main}
+               :branch {:content (text "Two ferns") :name branch}}]
+    (merge sides
+           {:kind :shape
+            :status :conflict
+            :reason :modify-modify
+            :id :note
+            :base {:content (text "Two plants") :name "Two plants" :fills :a}
+            :changed-attrs {:content {:source (get-in sides [:source :content])
+                                      :branch (get-in sides [:branch :content])}
+                            :name    {:source main :branch branch}}})))
+
+(def ^:private named-after-text
+  (text-conflict "Two palms\nTwo floors" "Two ferns"))
+
+(t/deftest the-name-of-a-text-goes-with-the-text
+  (t/is (= [:content] (mapv :attr (brc/conflict-choices named-after-text)))
+        "only the text is asked for")
+  (t/is (= {:content :branch :name :branch}
+           (brc/choose-attr named-after-text nil :content :branch)))
+  (t/is (= {:content :source :name :source}
+           (brc/choose-side named-after-text :source))))
+
+(t/deftest another-property-of-a-text-does-not-take-its-name
+  (let [conflict (-> named-after-text
+                     (assoc-in [:source :fills] :b)
+                     (assoc-in [:branch :fills] :c)
+                     (assoc-in [:changed-attrs :fills] {:source :b :branch :c}))
+        res      (-> (brc/choose-attr conflict nil :content :branch)
+                     (as-> res (brc/choose-attr conflict res :fills :source)))]
+    (t/is (= {:content :branch :name :branch :fills :source} res))))
+
+(t/deftest a-name-only-one-side-changed-follows-the-text-too
+  (let [conflict (-> named-after-text
+                     (assoc-in [:base :name] "Two ferns"))]
+    (t/is (= [] (brc/merged-rows conflict)) "it is not said to go in on its own")
+    (t/is (= {:content :branch :name :branch}
+             (brc/choose-attr conflict nil :content :branch)))
+    (t/is (= {:content :branch :name :branch} (brc/choose-side conflict :branch)))))
+
+(t/deftest a-name-somebody-wrote-is-still-asked-for
+  (t/is (= #{:content :name}
+           (into #{} (map :attr) (brc/conflict-choices (text-conflict "Headline" "Two ferns"))))))
+
 (t/deftest what-one-side-changed-alone-merges-as-it-is
   (t/is (= [{:label (brc/attr-label :opacity) :value 0.5 :side :source :from :source}
             {:label (brc/attr-label :width) :value 360 :side :branch :from :branch}]
@@ -100,18 +183,12 @@
   (t/is (= [] (brc/merged-rows (assoc card :changed-attrs {} :source nil)))))
 
 (t/deftest paragraphs-say-which-edits-a-side-keeps-and-drops
-  (let [text   (fn [& ps]
-                 {:type "root"
-                  :children [{:type "paragraph-set"
-                              :children (mapv (fn [p] {:type "paragraph"
-                                                       :children [{:text p}]})
-                                              ps)}]})
-        note   {:kind :shape
-                :status :conflict
-                :base   {:content (text "One" "Two" "Three")}
-                :source {:content (text "One step" "Two" "Three")}
-                :branch {:content (text "One" "Two" "Three more")}
-                :changed-attrs {:content {}}}]
+  (let [note {:kind :shape
+              :status :conflict
+              :base   {:content (text "One" "Two" "Three")}
+              :source {:content (text "One step" "Two" "Three")}
+              :branch {:content (text "One" "Two" "Three more")}
+              :changed-attrs {:content {}}}]
     (t/is (= [:kept nil :dropped] (mapv :status (brc/paragraph-rows note :source))))
     (t/is (= [:dropped nil :kept] (mapv :status (brc/paragraph-rows note :branch))))))
 

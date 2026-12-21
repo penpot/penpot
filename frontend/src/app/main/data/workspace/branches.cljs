@@ -653,6 +653,87 @@
   (binding [storage/*sync* true]
     (swap! storage/session assoc-in [left-out-storage-key branch-id direction] excluded)))
 
+;; The choices made on the conflicts of a branch are kept for the browser
+;; session too: deciding them can take long, and a reload must not start it
+;; over. Each one is kept with what its conflict was, so a conflict that
+;; changed since asks again.
+
+(def ^:private choices-storage-key
+  ::conflict-choices)
+
+(defn get-conflicts
+  "The conflicts to resolve for the branch `branch-id`. The set an update
+  from main returned (`attempt`, the `:workspace-branch-conflicts` entry)
+  wins over the one of the diff: it is the very set the command matches
+  the resolutions against, and the diff can list another one."
+  [attempt diff-state branch-id]
+  (if (and (= branch-id (:branch-id attempt)) (seq (:conflicts attempt)))
+    (:conflicts attempt)
+    (get-in diff-state [:diff :conflicts])))
+
+(defn conflict-fingerprint
+  "A digest of what the conflict `conflict` asks: the values of the two
+  sides or, for one that is decided whole, the sides themselves. What the
+  editor works out again by itself (the caches of the geometry and the
+  place of the glyphs of a text) does not count: opening the page of a
+  text already changes it."
+  [{:keys [reason changed-attrs source branch]}]
+  (let [authored #(cond-> % (map? %) (dissoc :selrect :points :position-data))
+        attrs    (authored changed-attrs)]
+    (str (hash (if (seq attrs)
+                 [reason attrs]
+                 [reason (authored source) (authored branch)])))))
+
+(defn- get-kept-choices
+  "The choices kept for the conflicts `conflicts` of the branch
+  `branch-id`, as the `:resolutions` and `:by-hand` of the diff state. One
+  made on a conflict that is another one now is not among them."
+  [branch-id conflicts]
+  (let [kept (get-in @storage/session [choices-storage-key branch-id])]
+    (reduce (fn [choices {:keys [id] :as conflict}]
+              (let [{:keys [fingerprint resolution by-hand]} (get kept id)]
+                (if (and (some? fingerprint)
+                         (= fingerprint (conflict-fingerprint conflict)))
+                  (cond-> (assoc-in choices [:resolutions id] resolution)
+                    (some? by-hand) (assoc-in [:by-hand id] by-hand))
+                  choices)))
+            {:resolutions {} :by-hand {}}
+            conflicts)))
+
+(defn- store-choices
+  "Keep the choices `state` has for the conflicts `ids`. They are written
+  at once: the window can go at any time."
+  [state ids]
+  (let [{:keys [branch-id resolutions by-hand] :as diff-st} (:workspace-branch-diff state)
+        conflicts (get-conflicts (:workspace-branch-conflicts state) diff-st branch-id)
+        entries   (into {}
+                        (comp (filter #(contains? ids (:id %)))
+                              (map (fn [{:keys [id] :as conflict}]
+                                     [id (d/without-nils
+                                          {:fingerprint (conflict-fingerprint conflict)
+                                           :resolution  (get resolutions id)
+                                           :by-hand     (get by-hand id)})])))
+                        conflicts)]
+    (when (and (uuid? branch-id) (seq entries))
+      (binding [storage/*sync* true]
+        (swap! storage/session update-in [choices-storage-key branch-id] merge entries)))))
+
+(defn- forget-choices
+  "Drop the choices made on the conflicts of the branch `branch-id`: the
+  update they were made for went in."
+  [branch-id]
+  (ptk/reify ::forget-choices
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (= branch-id (get-in state [:workspace-branch-diff :branch-id]))
+        (update state :workspace-branch-diff dissoc :resolutions :by-hand)
+        state))
+
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (binding [storage/*sync* true]
+        (swap! storage/session update choices-storage-key dissoc branch-id)))))
+
 (declare fetch-diff-viewed)
 
 (defn update-branch-diff
@@ -661,6 +742,25 @@
     ptk/UpdateEvent
     (update [_ state]
       (update state :workspace-branch-diff merge diff-state))))
+
+(defn- set-loaded-diff
+  "Store the answer `diff` of the diff that was loading. In the direction
+  conflicts are resolved in, the choices kept for the conflicts it brings
+  come with it (`get-kept-choices`)."
+  [diff]
+  (ptk/reify ::set-loaded-diff
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [diff-st   (assoc (:workspace-branch-diff state) :status :loaded :diff diff)
+            branch-id (:branch-id diff-st)]
+        (assoc state :workspace-branch-diff
+               (if (= :source->branch (:direction diff-st))
+                 (merge diff-st
+                        (get-kept-choices branch-id
+                                          (get-conflicts (:workspace-branch-conflicts state)
+                                                         diff-st
+                                                         branch-id)))
+                 diff-st))))))
 
 (defn fetch-branch-diff
   "Load the 3-way diff for `branch-id`. `direction` selects which side's
@@ -692,11 +792,12 @@
                  ;; the review marks are the ones of the direction: they
                  ;; stay while it reloads, and load again with the diff
                  :viewed  (if same-direction? (or (:viewed prev) #{}) #{})
-                 :resolutions (when same? (:resolutions prev))})))
+                 :resolutions (when same? (:resolutions prev))
+                 :by-hand     (when same? (:by-hand prev))})))
      ptk/WatchEvent
      (watch [_ _ stream]
        (->> (rp/cmd! :get-file-branch-diff {:branch-id branch-id :direction direction})
-            (rx/mapcat #(rx/of (update-branch-diff {:status :loaded :diff %})
+            (rx/mapcat #(rx/of (set-loaded-diff %)
                                (fetch-diff-viewed)))
             (rx/catch (fn [_]
                         (rx/of (update-branch-diff {:status :error}))))
@@ -1042,9 +1143,11 @@
                       ;; any other open file did not change
                       :updated     (if on-branch?
                                      (rx/of (forget-left-out branch-id :source->branch)
+                                            (forget-choices branch-id)
                                             (ntf/success (tr "workspace.branches.update.success"))
                                             (reload-file-window))
                                      (rx/of (forget-left-out branch-id :source->branch)
+                                            (forget-choices branch-id)
                                             (ntf/success (tr "workspace.branches.update.success"))
                                             (fetch-branches)
                                             (fetch-branch-context)))
@@ -1070,33 +1173,27 @@
                       (rx/of (refusal-notification cause (tr "workspace.branches.update.error")))))))
             (rx/of (clear-branch-integration)))))))))
 
-(defn set-conflict-resolution
-  "Choose `:source` or `:branch` for a whole conflicting entity (by id).
-  This is the per-element \"Use this\" action; it overwrites any per-attr
-  map."
-  [id choice]
-  (ptk/reify ::set-conflict-resolution
-    ptk/UpdateEvent
-    (update [_ state]
-      (assoc-in state [:workspace-branch-diff :resolutions id] choice))))
-
 (defn set-conflict-resolutions
   "Store several conflict resolutions at once, `{entity-id resolution}`,
   over the ones already chosen. A resolution is `:source`, `:branch` or a
-  per-attr `{attr side}` map."
-  [resolutions]
-  (ptk/reify ::set-conflict-resolutions
-    ptk/UpdateEvent
-    (update [_ state]
-      (update-in state [:workspace-branch-diff :resolutions] merge resolutions))))
+  per-attr `{attr side}` map.
 
-(defn clear-conflict-resolution
-  "Forget the choice made for conflict `id`, so it asks again."
-  [id]
-  (ptk/reify ::clear-conflict-resolution
-    ptk/UpdateEvent
-    (update [_ state]
-      (update-in state [:workspace-branch-diff :resolutions] dissoc id))))
+  `by-hand` says what the user picked one by one to get there, by id: a
+  side for a whole conflict, or the `{attr side}` of the properties
+  picked. Deciding the rest at once goes around them. Both are kept for
+  the branch until the update goes in."
+  ([resolutions] (set-conflict-resolutions resolutions nil))
+  ([resolutions by-hand]
+   (ptk/reify ::set-conflict-resolutions
+     ptk/UpdateEvent
+     (update [_ state]
+       (-> state
+           (update-in [:workspace-branch-diff :resolutions] merge resolutions)
+           (update-in [:workspace-branch-diff :by-hand] merge by-hand)))
+
+     ptk/EffectEvent
+     (effect [_ state _]
+       (store-choices state (into #{} (keys resolutions)))))))
 
 (defn branch-applied
   "The marker of a branch applied to main that stays open. The compare

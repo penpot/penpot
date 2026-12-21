@@ -42,7 +42,8 @@
                    `:phase`, `:selected` and `:hovered`;
     `:status`      of the diff (`:loading`, `:loaded`, `:error`);
     `:incoming`    true when the changes listed are main's;
-    `:excluded`, `:viewed`, `:resolutions`  the marks on the diff;
+    `:excluded`, `:viewed`, `:resolutions`  the marks on the diff, and
+                   `:by-hand` what was picked one by one on conflicts;
     `:diff`, `:data`, `:copies`  what the detail and the export read;
     `:model`       the list of changes (`brc/change-model`);
     `:conflicts`   the list of conflicts (`brc/conflict-model`);
@@ -65,7 +66,7 @@
         reviews   (mf/deref refs/branch-reviews)
 
         {:keys [branch phase selected]} mode
-        {:keys [status diff resolutions]} diff-st
+        {:keys [status diff resolutions by-hand]} diff-st
         incoming? (= :source->branch (:direction diff-st))
         excluded  (dwb/diff-excluded diff-st)
         viewed    (or (:viewed diff-st) #{})
@@ -97,6 +98,7 @@
      :excluded    excluded
      :viewed    viewed
      :resolutions (or resolutions {})
+     :by-hand     (or by-hand {})
      :diff        diff
      :data        data
      :copies      (:copies diff)
@@ -361,24 +363,28 @@
 (defn pick-attrs
   "Keep `side` for the properties `attrs` of the conflict chosen: the ones
   a question of it asks about at once (`brc/conflict-choices`)."
-  [{:keys [item res]} attrs side]
+  [{:keys [item res by-hand]} attrs side]
   (when (some? item)
-    (st/emit! (dwb/set-conflict-resolutions
-               {(:id item) (reduce #(brc/choose-attr item %1 %2 side) res attrs)}))))
+    (let [id (:id item)]
+      (st/emit! (dwb/set-conflict-resolutions
+                 {id (reduce #(brc/choose-attr item %1 %2 side) res attrs)}
+                 {id (brc/picked-by-hand (get by-hand id) attrs side)})))))
 
 (defn choose-side
   "Keep `side` for the whole conflict chosen."
   [{:keys [item]} side]
   (when (some? item)
-    (st/emit! (dwb/set-conflict-resolution (:id item) side))))
+    (st/emit! (dwb/set-conflict-resolutions {(:id item) side} {(:id item) side}))))
 
-(defn keep-all
-  "Keep `side` for every conflict; the edits one side made alone stay
-  with the side that made them."
-  [{:keys [conflicts]} side]
+(defn keep-rest
+  "Keep `side` for every conflict but the ones the user picked by hand,
+  which stay as they are; the edits one side made alone stay with the
+  side that made them."
+  [{:keys [conflicts by-hand]} side]
   (st/emit! (dwb/set-conflict-resolutions
              (into {}
-                   (map (fn [conflict] [(:id conflict) (brc/choose-side conflict side)]))
+                   (map (fn [{:keys [id] :as conflict}]
+                          [id (brc/keep-rest conflict (get by-hand id) side)]))
                    (:conflicts conflicts)))))
 
 (defn pending-target

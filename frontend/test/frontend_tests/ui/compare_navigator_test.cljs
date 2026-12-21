@@ -10,9 +10,11 @@
   they are resolved."
   (:require
    [app.main.data.workspace.compare :as dwcp]
+   [app.main.store :as st]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 ;; --- Keys
@@ -161,6 +163,28 @@
     (t/is (some? first-attr))
     (t/is (some? second-attr) "the card waits for a choice on two properties")
     (t/is (= {:key (dwcp/item-key header)} (cc/pending-target comparison)))))
+
+(t/deftest keeping-the-rest-does-not-touch-what-was-picked-by-hand
+  (let [emitted (atom {})
+        by-hand {:card {:rx :branch} :footer :branch}]
+    (with-redefs [st/emit! (mock/stub (fn [event] (reset! emitted (ptk/update event {}))))]
+      (cc/keep-rest {:conflicts {:conflicts [card header gone]} :by-hand by-hand} :source))
+    (t/is (= {:card   {:rx :branch :fills :source :width :branch}
+              :header {:rx :source :fills :source :width :branch}
+              :footer :branch}
+             (get-in @emitted [:workspace-branch-diff :resolutions])))
+    (t/is (empty? (get-in @emitted [:workspace-branch-diff :by-hand]))
+          "a side kept for the rest is not a pick by hand")))
+
+(t/deftest picking-a-side-is-remembered-as-made-by-hand
+  (let [emitted (atom {})
+        pick    (fn [f]
+                  (with-redefs [st/emit! (mock/stub (fn [event] (reset! emitted (ptk/update event {}))))]
+                    (f))
+                  (get-in @emitted [:workspace-branch-diff :by-hand]))]
+    (t/is (= {:card {:fills :source :rx :branch}}
+             (pick #(cc/pick-attrs {:item card :by-hand {:card {:fills :source}}} [:rx] :branch))))
+    (t/is (= {:footer :source} (pick #(cc/choose-side {:item gone} :source))))))
 
 ;; --- The main action on the entry chosen
 

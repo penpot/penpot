@@ -94,15 +94,9 @@
   (`dwb/item-key`)."
   dwb/item-key)
 
-(defn get-conflicts
-  "The conflicts to resolve for the branch `branch-id`. The set an update
-  from main returned (`attempt`, the `:workspace-branch-conflicts` entry)
-  wins over the one of the diff: it is the very set the command matches
-  the resolutions against, and the diff can list another one."
-  [attempt diff-state branch-id]
-  (if (and (= branch-id (:branch-id attempt)) (seq (:conflicts attempt)))
-    (:conflicts attempt)
-    (get-in diff-state [:diff :conflicts])))
+(def get-conflicts
+  "The conflicts to resolve for a branch (`dwb/get-conflicts`)."
+  dwb/get-conflicts)
 
 (defn item-rect
   "Where the layer of entry `item` is on its page, as a rect: its place in

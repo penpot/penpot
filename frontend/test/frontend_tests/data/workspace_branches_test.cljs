@@ -194,6 +194,103 @@
           (done'))
         done))))
 
+;; --- The choices made on the conflicts
+
+(defn- conflict-of
+  "A conflict on the opacity of a layer, as the diff lists it."
+  [id main branch]
+  {:id id
+   :kind :shape
+   :status :conflict
+   :reason :modify-modify
+   :base {:opacity 1}
+   :source {:opacity main}
+   :branch {:opacity branch}
+   :changed-attrs {:opacity {:source main :branch branch}}})
+
+(defn- load-conflicts
+  "A store with the diff of `branch-id` loaded in the direction conflicts
+  are resolved in, listing `conflicts`. A store of its own stands for the
+  window after a reload."
+  [branch-id conflicts]
+  (let [store (make-store)]
+    (with-redefs [rp/cmd! (mock/stub (fn [cmd _]
+                                       (if (= :get-file-branch-diff cmd)
+                                         (rx/of {:changes [] :conflicts conflicts})
+                                         (rx/of []))))]
+      (ptk/emit! store (dwb/fetch-branch-diff branch-id :source->branch)))
+    store))
+
+(defn- choices
+  [store]
+  (select-keys (:workspace-branch-diff @store) [:resolutions :by-hand]))
+
+(t/deftest the-choices-on-the-conflicts-outlive-the-window
+  (let [branch-id (uuid/next)
+        [a b]     [(uuid/next) (uuid/next)]
+        conflicts [(conflict-of a 0.5 0.2) (conflict-of b 0.5 0.2)]
+        store     (load-conflicts branch-id conflicts)]
+    (ptk/emit! store (dwb/set-conflict-resolutions {a {:opacity :branch}} {a {:opacity :branch}}))
+    (ptk/emit! store (dwb/set-conflict-resolutions {b {:opacity :source}}))
+    (rx/dispose! store)
+    (let [store (load-conflicts branch-id conflicts)]
+      (t/is (= {:resolutions {a {:opacity :branch} b {:opacity :source}}
+                :by-hand {a {:opacity :branch}}}
+               (choices store))
+            "and so does which one was picked by hand")
+      (rx/dispose! store))
+    (let [store (load-conflicts (uuid/next) conflicts)]
+      (t/is (= {:resolutions {} :by-hand {}} (choices store)) "another branch has none")
+      (rx/dispose! store))))
+
+(t/deftest a-conflict-that-changed-asks-again
+  (let [branch-id (uuid/next)
+        [a b]     [(uuid/next) (uuid/next)]
+        store     (load-conflicts branch-id [(conflict-of a 0.5 0.2) (conflict-of b 0.5 0.2)])]
+    (ptk/emit! store (dwb/set-conflict-resolutions {a {:opacity :branch} b {:opacity :branch}}))
+    (rx/dispose! store)
+    (let [store (load-conflicts branch-id [(conflict-of a 0.6 0.2) (conflict-of b 0.5 0.2)])]
+      (t/is (= {b {:opacity :branch}} (:resolutions (choices store)))
+            "main has another value for the first one")
+      (rx/dispose! store))))
+
+(t/deftest what-the-editor-works-out-by-itself-does-not-change-a-conflict
+  (let [conflict (conflict-of (uuid/next) 0.5 0.2)
+        gone     (assoc conflict :source nil :changed-attrs {})]
+    (t/is (= (dwb/conflict-fingerprint conflict)
+             (dwb/conflict-fingerprint
+              (assoc-in conflict [:changed-attrs :position-data] {:source [] :branch [{:x 1}]}))))
+    (t/is (= (dwb/conflict-fingerprint gone)
+             (dwb/conflict-fingerprint (assoc-in gone [:branch :position-data] [{:x 1}]))))
+    (t/is (not= (dwb/conflict-fingerprint gone)
+                (dwb/conflict-fingerprint (assoc-in gone [:branch :opacity] 0.3)))
+          "the side that stays was edited again")))
+
+(t/deftest ^:async an-update-that-went-in-forgets-the-choices
+  (let [branch-id   (uuid/next)
+        conflict-id (uuid/next)
+        conflicts   [(conflict-of conflict-id 0.5 0.2)]
+        updated     (atom false)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd _]
+                             (case cmd
+                               :get-file-branch-diff (rx/of {:changes [] :conflicts conflicts})
+                               :update-file-branch-from-source (do (reset! updated true)
+                                                                   (rx/of {:status :updated}))
+                               (rx/empty))))}
+       (let [store (make-store)
+             fetch #(ptk/emit! store (dwb/fetch-branch-diff branch-id :source->branch))]
+         (fetch)
+         (ptk/emit! store (dwb/set-conflict-resolutions {conflict-id :branch} {conflict-id :branch}))
+         (ptk/emit! store (dwb/update-branch-from-main {:id branch-id :branch-file-id (uuid/next)}
+                                                       {:resolutions {conflict-id :branch}}))
+         (await (async/wait-for #(and @updated (empty? (:resolutions (choices store))))
+                                "the choices are gone"))
+         (fetch)
+         (t/is (= {:resolutions {} :by-hand {}} (choices store)))
+         (rx/dispose! store))))))
+
 (t/deftest a-forgotten-selection-leaves-the-other-direction-alone
   (t/async done
     (let [calls     (atom [])

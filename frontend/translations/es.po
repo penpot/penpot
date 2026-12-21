@@ -12048,6 +12048,16 @@ msgstr "Mantener todo de la rama"
 msgid "workspace.branches.resolve.keep-all-main"
 msgstr "Mantener todo de main"
 
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-branch"
+msgstr "Mantener el resto de la rama"
+
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-main"
+msgstr "Mantener el resto de main"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:254
 msgid "workspace.branches.resolve.keep-branch-version"
 msgstr "Mantener tu versión"

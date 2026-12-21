@@ -1033,12 +1033,34 @@
          (sort-by (comp attr-label :attr))
          vec)))
 
+(defn- name-follows-text?
+  "Whether the name of the layer in `conflict` goes with its text: both
+  sides rewrote the text, and each one has the name the editor gives a
+  layer after its text. Choosing the text says the name, so nobody has to
+  decide it apart."
+  [{:keys [changed-attrs] :as conflict}]
+  (let [text-name? (fn [side]
+                     (let [content    (get-in changed-attrs [:content side])
+                           layer-name (get-in changed-attrs [:name side])]
+                       (and (text-content? content)
+                            (string? layer-name)
+                            (= (str/clean layer-name)
+                               (-> (txt/content->text content)
+                                   (txt/generate-shape-name)
+                                   (str/clean))))))]
+    (and (contains? changed-attrs :name)
+         (text-name? :source)
+         (text-name? :branch)
+         (some #(and (= :content (:attr %)) (= :conflict (:origin %)))
+               (attr-sources conflict)))))
+
 (defn conflict-attr-rows
   "The attrs of a conflict a person decides on (see `attr-sources`), each
   with its `:label` and what each side shows for it (`:sides`, as in
   `prop-rows`). Technical attrs are left out: they follow the visible ones
   they come with. When only technical attrs conflict, they are shown
-  instead, so the conflict can still be decided.
+  instead, so the conflict can still be decided. The name of a layer
+  named after its text goes with the text (`name-follows-text?`).
 
   The tokens go in the row of the property they give a value to. They
   have a row of their own only when that leaves something unsaid: a token
@@ -1048,7 +1070,10 @@
   (let [all       (attr-sources conflict)
         slots     (conflict-slots conflict)
         conflict? #(= :conflict (:origin %))
-        shown     (filterv #(not (contains? technical-attrs (:attr %))) all)
+        follows?  (name-follows-text? conflict)
+        shown     (filterv #(not (or (contains? technical-attrs (:attr %))
+                                     (and follows? (= :name (:attr %)))))
+                           all)
         tokens    (when (seq slots)
                     (d/seek #(= :applied-tokens (:attr %)) all))
         attrs     (into #{} (map :attr) shown)
@@ -1121,18 +1146,25 @@
 (defn choose-attr
   "The resolution of `conflict` once `attr` takes `side`, starting from
   `res` (nil, a whole-side keyword or a per-attr map). A value takes the
-  tokens of its side: the ones of another side would not give it."
+  tokens of its side: the ones of another side would not give it. A text
+  takes the name of its side when the layer is named after it."
   [conflict res attr side]
   (let [seed (cond
                (map? res)        res
                (= res :branch)   (zipmap (keys (:changed-attrs conflict)) (repeat :branch))
                (= res :source)   (zipmap (keys (:changed-attrs conflict)) (repeat :source))
-               :else             (prefill-resolution conflict))]
+               :else             (prefill-resolution conflict))
+        follows? (name-follows-text? conflict)]
     (cond-> (reduce (fn [res hidden] (assoc res hidden side))
                     (assoc seed attr side)
-                    (remove #(= :applied-tokens %) (hidden-conflicts conflict)))
+                    (remove #(or (= :applied-tokens %)
+                                 (and follows? (= :name %)))
+                            (hidden-conflicts conflict)))
       (owns-tokens? (conflict-slots conflict) attr)
-      (assoc :applied-tokens side))))
+      (assoc :applied-tokens side)
+
+      (and follows? (= :content attr))
+      (assoc :name side))))
 
 (defn choose-side
   "The resolution of `conflict` when every conflicting attr takes `side`,
@@ -1146,8 +1178,49 @@
                       (prefill-resolution conflict)
                       attrs)
         (some #(owns-tokens? slots %) attrs)
-        (assoc :applied-tokens side)))
+        (assoc :applied-tokens side)
+
+        (name-follows-text? conflict)
+        (assoc :name side)))
     side))
+
+(defn picked-by-hand
+  "What the user picked one by one on a conflict, once the properties
+  `attrs` take `side`, over what they had picked (`by-hand`, nil when
+  nothing)."
+  [by-hand attrs side]
+  (into (if (map? by-hand) by-hand {})
+        (map (fn [attr] [attr side]))
+        attrs))
+
+(defn keep-rest
+  "The resolution of `conflict` when `side` is kept for all but what the
+  user picked by hand (`by-hand`, a side for the whole conflict or the
+  `{attr side}` of the properties picked), which stays."
+  [conflict by-hand side]
+  (cond
+    (map? by-hand)
+    (reduce (fn [res [attr picked]] (choose-attr conflict res attr picked))
+            (choose-side conflict side)
+            by-hand)
+
+    (some? by-hand)
+    by-hand
+
+    :else
+    (choose-side conflict side)))
+
+(defn rest-open?
+  "Whether a side kept for the rest of `conflicts` decides something: some
+  conflict, or some property of one, was not picked by hand."
+  [conflicts by-hand]
+  (boolean
+   (some (fn [{:keys [id] :as conflict}]
+           (let [picked (get by-hand id)]
+             (or (nil? picked)
+                 (not= (keep-rest conflict picked :source)
+                       (keep-rest conflict picked :branch)))))
+         conflicts)))
 
 (defn attr-choice
   "Currently-selected side (`:source`/`:branch`) for `attr` under

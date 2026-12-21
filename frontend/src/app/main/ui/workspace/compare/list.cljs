@@ -187,14 +187,18 @@
                                   :on-fold on-fold}]])])]))
 
 (mf/defc decisions*
-  "The conflicts to resolve, under the buttons that decide them all at
-  once."
+  "The conflicts to resolve, under the buttons that decide at once the
+  ones the user did not pick by hand."
   {::mf/private true}
   [{:keys [comparison]}]
-  (let [{:keys [mode conflicts selected resolutions]} comparison
-        total       (count (:conflicts conflicts))
-        on-all-main   (mf/use-fn (mf/deps comparison) #(cc/keep-all comparison :source))
-        on-all-branch (mf/use-fn (mf/deps comparison) #(cc/keep-all comparison :branch))]
+  (let [{:keys [mode conflicts selected resolutions by-hand]} comparison
+        entries     (:conflicts conflicts)
+        total       (count entries)
+        picked?     (some #(contains? by-hand (:id %)) entries)
+        open?       (mf/with-memo [entries by-hand]
+                      (brc/rest-open? entries by-hand))
+        on-main     (mf/use-fn (mf/deps comparison) #(cc/keep-rest comparison :source))
+        on-branch   (mf/use-fn (mf/deps comparison) #(cc/keep-rest comparison :branch))]
     (if (zero? total)
       [:div {:class (stl/css :empty)}
        [:> empty-state* {:icon i/git-merge :text (tr "workspace.branches.conflicts.empty")}]]
@@ -203,10 +207,20 @@
        ;; one decision
        (when (> total 1)
          [:div {:class (stl/css :bulk)}
-          [:> button* {:variant "secondary" :class (stl/css :bulk-action) :on-click on-all-main}
-           (tr "workspace.branches.resolve.keep-all-main")]
-          [:> button* {:variant "secondary" :class (stl/css :bulk-action) :on-click on-all-branch}
-           (tr "workspace.branches.resolve.keep-all-branch")]])
+          [:> button* {:variant "secondary"
+                       :class (stl/css :bulk-action)
+                       :disabled (not open?)
+                       :on-click on-main}
+           (if picked?
+             (tr "workspace.branches.resolve.keep-rest-main")
+             (tr "workspace.branches.resolve.keep-all-main"))]
+          [:> button* {:variant "secondary"
+                       :class (stl/css :bulk-action)
+                       :disabled (not open?)
+                       :on-click on-branch}
+           (if picked?
+             (tr "workspace.branches.resolve.keep-rest-branch")
+             (tr "workspace.branches.resolve.keep-all-branch"))]])
        [:div {:class (stl/css :rows)}
         [:> brli/conflict-list* {:model conflicts
                                  :resolutions resolutions
