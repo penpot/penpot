@@ -425,15 +425,18 @@
 
             frames  (dm/get-in state [:viewer :pages page-id :frames])
             index   (min (or index 0) (max 0 (dec (count frames))))
-            srect   (-> (nth frames index)
+            srect   (-> (get frames index)
                         (get :selrect))
-            osize   (dm/get-in state [:viewer-local :viewport-size])
-            wdiff   (/ (:width osize) (:width srect))
-            hdiff   (/ (:height osize) (:height srect))
-            minzoom (min wdiff hdiff)]
-        (-> state
-            (assoc-in  [:viewer-local :zoom] minzoom)
-            (assoc-in  [:viewer-local :zoom-type] :fit))))
+            osize   (dm/get-in state [:viewer-local :viewport-size])]
+        ;; a page without boards has nothing to fit
+        (if (some? srect)
+          (let [wdiff   (/ (:width osize) (:width srect))
+                hdiff   (/ (:height osize) (:height srect))
+                minzoom (min wdiff hdiff)]
+            (-> state
+                (assoc-in  [:viewer-local :zoom] minzoom)
+                (assoc-in  [:viewer-local :zoom-type] :fit)))
+          state)))
 
     ptk/WatchEvent
     (watch [_ _ _] (rx/of update-zoom-querystring))))
@@ -449,18 +452,19 @@
 
             frames  (dm/get-in state [:viewer :pages page-id :frames])
             index   (min (or index 0) (max 0 (dec (count frames))))
-            srect   (-> (nth frames index)
+            srect   (-> (get frames index)
                         (get :selrect))
 
-            osize   (dm/get-in state [:viewer-local :viewport-size])
-
-            wdiff   (/ (:width osize) (:width srect))
-            hdiff   (/ (:height osize) (:height srect))
-
-            maxzoom (max wdiff hdiff)]
-        (-> state
-            (assoc-in  [:viewer-local :zoom] maxzoom)
-            (assoc-in  [:viewer-local :zoom-type] :fill))))
+            osize   (dm/get-in state [:viewer-local :viewport-size])]
+        ;; a page without boards has nothing to fill
+        (if (some? srect)
+          (let [wdiff   (/ (:width osize) (:width srect))
+                hdiff   (/ (:height osize) (:height srect))
+                maxzoom (max wdiff hdiff)]
+            (-> state
+                (assoc-in  [:viewer-local :zoom] maxzoom)
+                (assoc-in  [:viewer-local :zoom-type] :fill)))
+          state)))
 
     ptk/WatchEvent
     (watch [_ _ _] (rx/of update-zoom-querystring))))

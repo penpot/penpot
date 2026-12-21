@@ -47,6 +47,12 @@
       (t/is (= (get-in result [:viewer-local :zoom-type]) :fit))
       (t/is (number? (get-in result [:viewer-local :zoom]))))))
 
+(t/deftest zoom-to-fit-and-fill-keep-the-zoom-on-a-page-without-boards
+  (let [state (-> (base-state {:frames [] :index 0})
+                  (assoc-in [:viewer-local :zoom] 1))]
+    (t/is (= state (ptk/update dv/zoom-to-fit state)))
+    (t/is (= state (ptk/update dv/zoom-to-fill state)))))
+
 (t/deftest zoom-to-fill-clamps-out-of-bounds-index
   (t/testing "index exceeds frame count"
     (let [state (base-state {:frames [{:selrect {:width 100 :height 100}}]
