@@ -571,6 +571,18 @@
                                         "197,873.325"))))))
 
 #?(:clj
+   (t/deftest invalid-path-data-is-a-validation-error
+     ;; Not a Penpot failure but invalid client data: the backend answers
+     ;; 400 instead of 500
+     (let [data (try
+                  (svg.path/parse "M 2 10 a 4 4 0.000 0.000 0.000 8 0")
+                  nil
+                  (catch Exception cause
+                    (ex-data cause)))]
+       (t/is (= :validation (:type data)))
+       (t/is (= :invalid-path-data (:code data))))))
+
+#?(:clj
    (t/deftest parse-error-names-a-missing-arc-flag
      (t/is (= "invalid path data: arc flag missing at index 13"
               (parse-error-message "M 0 0 A 4 4 0")))))

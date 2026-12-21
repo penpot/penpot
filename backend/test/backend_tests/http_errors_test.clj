@@ -7,6 +7,7 @@
 (ns backend-tests.http-errors-test
   "Focused tests for the HTTP error mapping in `app.http.errors`."
   (:require
+   [app.common.svg.path :as svg.path]
    [app.http :as-alias http]
    [app.http.errors :as http-errors]
    [clojure.test :as t]
@@ -111,3 +112,19 @@
     (let [response (http-errors/handle cause {})]
       (t/is (= 500 (::yres/status response)) (str (class cause)))
       (t/is (= :io-exception (-> response ::yres/body :code))))))
+
+(t/deftest invalid-path-data-returns-400-with-its-reason
+  ;; External clients send path data with arc flags such as 1.0 or 0.000:
+  ;; invalid data, not a Penpot failure
+  (let [cause    (try
+                   (svg.path/parse "M 2 10 a 4 4 0.000 0.000 0.000 8 0")
+                   nil
+                   (catch Exception cause
+                     cause))
+        response (http-errors/handle cause {})
+        body     (::yres/body response)]
+    (t/is (= 400 (::yres/status response)))
+    (t/is (= :validation (:type body)))
+    (t/is (= :invalid-path-data (:code body)))
+    (t/is (= "invalid path data: arc flag must be 0 or 1, found '.' at index 20"
+             (:hint body)))))
