@@ -35,7 +35,12 @@
     (obj/set! context "fillStyle" text-color)
     (.fillText context letters (/ size 2) (/ size 1.5))
 
-    (.toDataURL canvas)))
+    ;; Anti-fingerprinting settings and extensions can block reading the
+    ;; canvas (SecurityError); show no image rather than crash the render
+    (try
+      (.toDataURL canvas)
+      (catch :default _
+        nil))))
 
 (def generate (memoize generate*))
 
