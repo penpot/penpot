@@ -1,6 +1,7 @@
 (ns app.common.logic.variants
   (:require
    [app.common.data :as d]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
@@ -106,17 +107,23 @@
    :stroke-opacity 1
    :stroke-width 2})
 
-(defn generate-transform-in-variant
-  "Turn the component of the main `main-id` into the first member of the new
-  variant `variant-id`: a board around the main, `delta` from it (by default
-  30 px up and left, or none in a layout), named after the first item of the
-  component's path, with one property per other item of the path, each item
-  its value (`Property 1`, with value `Value 1`, when the path has one item).
-  `prefix`, the first items of the path, counts as one item, and `wrapper?`
-  puts the path under `Component`. With `layout?` the board lays its members
-  out in a row and hugs them, and with `new-shape-id` a second member,
-  `new-component-id`, is added."
-  [changes main-id variant-id {:keys [delta prefix wrapper? layout? new-component-id new-shape-id]}]
+(defn- validate-at-end
+  "Apply `generate-fn` to `changes` and validate the shapes `ids` once,
+  after all the changes it adds. Its steps leave the shapes invalid in
+  between, so the `:validate-shapes` changes they add are dropped."
+  [changes generate-fn ids context]
+  (let [start   (count (:redo-changes changes))
+        changes (generate-fn changes)
+        redo    (:redo-changes changes)
+        changes (assoc changes :redo-changes
+                       (into [] cat [(take start redo)
+                                     (cfc/skip-validate-changes (drop start redo))]))]
+    (cond-> changes
+      (pcb/has-page-id? changes)
+      (pcb/validate-shapes (pcb/get-page-id changes) ids context))))
+
+(defn- generate-transform-in-variant*
+  [changes main-id variant-id delta prefix wrapper? layout? new-component-id new-shape-id]
   (let [objects      (pcb/get-objects changes)
         main         (get objects main-id)
         component-id (:component-id main)
@@ -182,6 +189,24 @@
       (cond-> $ (some? new-shape-id) (add-member))
       (update-shapes $ [variant-id] #(dissoc % :layout-item-absolute)))))
 
+(defn generate-transform-in-variant
+  "Turn the component of the main `main-id` into the first member of the new
+  variant `variant-id`: a board around the main, `delta` from it (by default
+  30 px up and left, or none in a layout), named after the first item of the
+  component's path, with one property per other item of the path, each item
+  its value (`Property 1`, with value `Value 1`, when the path has one item).
+  `prefix`, the first items of the path, counts as one item, and `wrapper?`
+  puts the path under `Component`. With `layout?` the board lays its members
+  out in a row and hugs them, and with `new-shape-id` a second member,
+  `new-component-id`, is added."
+  [changes main-id variant-id {:keys [delta prefix wrapper? layout? new-component-id new-shape-id]}]
+  (validate-at-end
+   changes
+   #(generate-transform-in-variant* % main-id variant-id delta prefix wrapper? layout?
+                                    new-component-id new-shape-id)
+   [variant-id]
+   (str "generate-transform-in-variant: " main-id " into " variant-id)))
+
 (defn- common-prefix
   "The items the sequences `xs` start with in common."
   [xs]
@@ -200,14 +225,7 @@
                      (remove #(cfh/is-parent? objects parent-id %)))]
     (cls/generate-relocate changes parent-id index ids)))
 
-(defn generate-combine-as-variants
-  "Combine the components of the mains `ids` into the new variant
-  `variant-id`: the first one becomes a variant (`generate-transform-in-variant`)
-  whose board takes in the others, in the order of `ids`, each where it was,
-  pinned to the board's top left. The board goes to the end of the shape
-  the mains have in common, and is named with the path items their names
-  share, or `Component` when they share none. Its size is left to the
-  caller: the rect of the mains, 30 px larger on each side."
+(defn- generate-combine-as-variants*
   [changes ids variant-id]
   (let [objects       (pcb/get-objects changes)
         shapes        (mapv objects ids)
@@ -239,6 +257,21 @@
                                   #(assoc % :constraints-h :left :constraints-v :top :fixed-scroll false)
                                   (pcb/get-objects $) {})
       (generate-move-into $ #{variant-id} common-parent index))))
+
+(defn generate-combine-as-variants
+  "Combine the components of the mains `ids` into the new variant
+  `variant-id`: the first one becomes a variant (`generate-transform-in-variant`)
+  whose board takes in the others, in the order of `ids`, each where it was,
+  pinned to the board's top left. The board goes to the end of the shape
+  the mains have in common, and is named with the path items their names
+  share, or `Component` when they share none. Its size is left to the
+  caller: the rect of the mains, 30 px larger on each side."
+  [changes ids variant-id]
+  (validate-at-end
+   changes
+   #(generate-combine-as-variants* % ids variant-id)
+   [variant-id]
+   (str "generate-combine-as-variants: " (vec ids) " into " variant-id)))
 
 (defn- generate-path
   [path objects base-id shape]
