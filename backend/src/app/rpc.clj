@@ -26,18 +26,17 @@
    [app.main :as-alias main]
    [app.metrics :as mtx]
    [app.msgbus :as-alias mbus]
-   [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.redis :as rds]
    [app.rpc.climit :as climit]
-   [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as cond]
    [app.rpc.doc :as doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.prepare :as prepare]
    [app.rpc.retry :as retry]
    [app.rpc.rlimit :as rlimit]
    [app.setup :as-alias setup]
    [app.storage :as-alias sto]
-   [app.util.cache :as cache]
    [app.util.inet :as inet]
    [app.util.services :as sv]
    [clojure.set :as set]
@@ -233,8 +232,12 @@
           cf/telemetry-enabled?)
     (if-not (::audit/skip mdata)
       (fn [cfg params]
-        (let [result (f cfg params)]
-          (->> (audit/prepare-rpc-event cfg mdata params result)
+        (let [exemptions (atom [])
+              policies   (atom {})
+              result     (f cfg (vary-meta params assoc
+                                           ::audit/sso-exemptions exemptions
+                                           ::audit/sso-team-policies policies))]
+          (->> (audit/prepare-rpc-event cfg mdata params result @exemptions @policies)
                (audit/submit cfg))
           result))
       f)
@@ -299,147 +302,23 @@
     f))
 
 
-(defonce ^:private organization-sso-auth-cache
-  (cache/create :expire "15m" :max-size 1024))
-
-(defn invalidate-organization-sso-cache-by-organization!
-  "Invalidates all organization-SSO authorization cache entries for the given organization-id."
-  [organization-id]
-  (cache/invalidate-if organization-sso-auth-cache #(= (:organization-id %) organization-id)))
-
-(defonce ^:private organization-sso-exception-access-cache
-  (cache/create :expire "15m" :max-size 1024))
-
-(defn invalidate-organization-sso-cache-for-profile
-  "Invalidates the organization-SSO authorization cache entries of one profile
-  in one organization, so its next request is checked against Nitrate again.
-  Used when the profile leaves the organization's SSO exceptions list, or the
-  organization itself."
-  [organization-id profile-id]
-  (cache/invalidate organization-sso-exception-access-cache [profile-id organization-id])
-  (cache/invalidate-if organization-sso-auth-cache
-                       #(and (= (:organization-id %) organization-id)
-                             (= (:profile-id %) profile-id))))
-
-(defn- submit-sso-exception-access-event
-  "Records that a profile on the organization's SSO exceptions list reached the
-  organization's teams and files without SSO. It is recorded once per profile
-  and organization every 15 minutes rather than on every request. A failure
-  to record is logged, does not block the request, and is retried on the
-  next request."
-  [cfg request profile-id organization-id team-id]
-  (cache/get organization-sso-exception-access-cache [profile-id organization-id]
-             (fn [_]
-               (try
-                 (audit/submit cfg {:type "action"
-                                    :name "organization-sso-exception-access"
-                                    :profile-id profile-id
-                                    :ip-addr (inet/parse-request request)
-                                    :props (d/without-nils
-                                            {:organization-id organization-id
-                                             :team-id team-id})
-                                    :context (audit/prepare-context-from-request request)})
-                 true
-                 (catch Throwable cause
-                   (l/error :hint "unable to record organization SSO exception access"
-                            :organization-id (str organization-id)
-                            :cause cause)
-                   nil)))))
-
-(defn- wrap-nitrate-sso
-  "Enforce Nitrate organization SSO authentication for RPC handlers.
-
-   Resolves the organization/team context from request params:
-   1. Explicit :organization-id param identifies the organization directly
-   2. The team comes from the first available of: explicit :team-id, explicit
-      :project-id -> lookup project.team_id, explicit :file-id -> lookup file's
-      team via join, or the :id param dispatched by ::rpc/id-type metadata
-      (:team, :project, or :file)
-
-   Once the context is resolved, checks if the user is authorized within that organization's
-   SSO session using nitrate/sso-session-authorized?, against the organization when it is
-   known and against the team otherwise. The team is resolved either way, so the raised
-   error can carry it. Authorized results are cached by [profile-id cache-ref] for 15
-   minutes to avoid repeated lookups.
-
-   Only activates when:
-   - Nitrate flag is enabled
-   - Endpoint requires authentication (::auth true by default)
-   - Endpoint is not marked with ::nitrate/organization-sso false
-
-   Raises :nitrate-sso-required error if user is not authorized in the organization.
-   The error carries the resolved :organization-id and :team-id so the client can
-   restart the SSO flow (via :check-nitrate-sso) instead of reporting a plain
-   permission failure."
-  [_ f mdata]
-  (if (and (contains? cf/flags :admin-console)
-           (::auth mdata true) ;; only for endpoints that needs auth
-           (::nitrate/sso mdata true))
-    (fn [cfg params]
-      ;; Resolve team/project/file from explicit keys or from :id via metadata
-      (let [profile-id      (::profile-id params)
-            organization-id (uuid/coerce (:organization-id params))
-            id-type         (::id-type mdata)
-            id              (uuid/coerce (:id params))
-            team-id         (or (uuid/coerce (:team-id params))
-                                (when (= id-type :team) id))
-            project-id      (or (uuid/coerce (:project-id params))
-                                (when (= id-type :project) id))
-            file-id         (or (uuid/coerce (:file-id params))
-                                (when (= id-type :file) id))]
-        (if (and profile-id
-                 (or organization-id team-id project-id file-id))
-          (let [cache-ref  (or organization-id team-id project-id file-id)
-
-                cache-key  [profile-id cache-ref]
-                cached     (cache/get organization-sso-auth-cache cache-key)
-                result     (if (some? cached)
-                             cached
-                             ;; The team is resolved even when the organization is
-                             ;; already known: the client needs it to restart the
-                             ;; SSO flow without sending non-members through the
-                             ;; organization's identity provider.
-                             (let [team-id                  (or team-id
-                                                                (when project-id
-                                                                  (:team-id (db/get-by-id cfg :project project-id {:columns [:id :team-id]})))
-                                                                (when file-id
-                                                                  (:id (teams/get-team-for-file cfg file-id))))
-                                   request                  (-> (meta params) (get ::http/request))
-                                   {:keys [authorized sso exception]}
-                                   (if organization-id
-                                     (nitrate/sso-session-authorized? cfg organization-id nil profile-id request)
-                                     (nitrate/sso-session-authorized? cfg nil team-id profile-id request))
-                                   entry                    {:authorized      authorized
-                                                             :organization-id (or (:organization-id sso) organization-id)
-                                                             :team-id         team-id
-                                                             :profile-id      profile-id}]
-                               (when exception
-                                 (submit-sso-exception-access-event cfg request profile-id
-                                                                    (:organization-id entry) team-id))
-                               (when authorized
-                                 (cache/get organization-sso-auth-cache cache-key (constantly entry)))
-                               entry))]
-            (if (:authorized result)
-              (f cfg params)
-              (ex/raise :type :authentication
-                        :code :nitrate-sso-required
-                        :organization-id (:organization-id result)
-                        :team-id (:team-id result)
-                        :hint "organization SSO authentication required")))
-          (f cfg params))))
-    f))
-
+;; The preparation and SSO gate run inside the rate and concurrency limits,
+;; so a refused request makes no Nitrate lookup and the permit covers the
+;; lookups. They run before the conditional check, so a cached response
+;; never skips them, and outside the transaction of the method, so no
+;; transaction waits on Nitrate.
 (defn- wrap
   [cfg f mdata]
   (as-> f $
     (wrap-db-transaction cfg $ mdata)
     (cond/wrap cfg $ mdata)
     (retry/wrap-retry cfg $ mdata)
+    (sso/wrap-nitrate-sso cfg $ mdata)
+    (prepare/wrap-prepare cfg $ mdata)
     (climit/wrap cfg $ mdata)
     (wrap-metrics cfg $ mdata)
     (rlimit/wrap cfg $ mdata)
     (wrap-audit cfg $ mdata)
-    (wrap-nitrate-sso cfg $ mdata)
     (wrap-params-validation cfg $ mdata)
     (wrap-authentication cfg $ mdata)))
 
@@ -470,10 +349,12 @@
   (as-> f $
     (wrap-db-transaction cfg $ mdata)
     (retry/wrap-retry cfg $ mdata)
+    ;; Inside the concurrency limit, as in `wrap`
+    (sso/wrap-nitrate-sso cfg $ mdata)
+    (prepare/wrap-prepare cfg $ mdata)
     (climit/wrap cfg $ mdata)
     (wrap-metrics cfg $ mdata)
     (wrap-audit cfg $ mdata)
-    (wrap-nitrate-sso cfg $ mdata)
     (wrap-params-validation cfg $ mdata)
     (wrap-authentication cfg $ mdata)
     ;; Outermost on purpose: a denied key never opens a transaction,

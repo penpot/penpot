@@ -21,7 +21,9 @@
    [datoteka.io :as io]
    [mockery.core :refer [with-mocks]])
   (:import
-   java.io.RandomAccessFile))
+   java.io.InputStream
+   java.io.RandomAccessFile
+   java.util.zip.ZipInputStream))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -850,3 +852,124 @@
         err   (:error out)]
     (t/is (th/ex-info? err))
     (t/is (th/ex-of-type? err :not-found))))
+
+;; -----------------------------------------------------------------------
+;; download-font-family
+;; -----------------------------------------------------------------------
+
+(defn- create-stored-font-variant*
+  "Creates a variant of `font-id` in `team-id`, of `weight`, with a TTF
+  file in the storage. Returns the variant."
+  [team-id font-id weight]
+  (let [storage (::sto/storage th/*system*)
+        sobject (sto/put-object! storage {::sto/content (sto/content "font data")
+                                          :bucket "team-font-variant"
+                                          :content-type "font/ttf"})]
+    (th/db-insert! :team-font-variant {:id (uuid/random)
+                                       :team-id team-id
+                                       :font-id font-id
+                                       :font-family "Sample"
+                                       :font-weight weight
+                                       :font-style "normal"
+                                       :ttf-file-id (:id sobject)})))
+
+(defn- zip-entry-names
+  "Returns the names of the entries of the zip that a font download
+  `result` points to."
+  [result]
+  (let [storage (::sto/storage th/*system*)
+        sobject (sto/get-object storage (:id result))]
+    (with-open [input (ZipInputStream. ^InputStream (sto/get-object-data storage sobject))]
+      (loop [names []]
+        (if-let [entry (.getNextEntry input)]
+          (recur (conj names (.getName entry)))
+          names)))))
+
+(defn- download-font-family
+  [profile-id params]
+  (th/command! (merge {::th/type :download-font-family
+                       ::rpc/profile-id profile-id}
+                      params)))
+
+(t/deftest download-font-family-zips-the-variants-of-the-requested-team
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        team-a  (:default-team-id prof)
+        team-b  (:id (th/create-team* 1 {:profile-id (:id prof)}))
+        font-id (uuid/random)]
+    (create-stored-font-variant* team-a font-id 400)
+    (create-stored-font-variant* team-b font-id 700)
+    (let [out (download-font-family (:id prof) {:font-id font-id :team-id team-b})]
+      (t/is (th/success? out))
+      (t/is (= ["Sample-700.ttf"] (zip-entry-names (:result out)))))))
+
+(t/deftest download-font-family-without-team-id-zips-the-only-team-the-profile-can-read
+  (let [prof1   (th/create-profile* 1 {:is-active true})
+        prof2   (th/create-profile* 2 {:is-active true})
+        font-id (uuid/random)]
+    (create-stored-font-variant* (:default-team-id prof2) font-id 700)
+    (create-stored-font-variant* (:default-team-id prof1) font-id 400)
+    (let [out (download-font-family (:id prof1) {:font-id font-id})]
+      (t/is (th/success? out))
+      (t/is (= ["Sample-400.ttf"] (zip-entry-names (:result out)))))))
+
+(t/deftest download-font-family-without-team-id-refuses-a-family-of-several-teams
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        team-a  (:default-team-id prof)
+        team-b  (:id (th/create-team* 1 {:profile-id (:id prof)}))
+        font-id (uuid/random)]
+    (create-stored-font-variant* team-a font-id 400)
+    (create-stored-font-variant* team-b font-id 700)
+    (let [out  (download-font-family (:id prof) {:font-id font-id})
+          data (ex-data (:error out))]
+      (t/is (= :validation (:type data)))
+      (t/is (= :font-family-in-several-teams (:code data)))
+      (t/is (not-any? #{team-a team-b} (vals data))))))
+
+(t/deftest download-font-family-refuses-a-team-the-profile-cannot-read
+  (let [prof1   (th/create-profile* 1 {:is-active true})
+        prof2   (th/create-profile* 2 {:is-active true})
+        font-id (uuid/random)]
+    (create-stored-font-variant* (:default-team-id prof1) font-id 400)
+    (create-stored-font-variant* (:default-team-id prof2) font-id 700)
+    (let [out (download-font-family (:id prof1) {:font-id font-id
+                                                 :team-id (:default-team-id prof2)})]
+      (t/is (th/ex-of-type? (:error out) :not-found)))))
+
+(t/deftest download-font-family-of-a-deleted-family-is-not-found
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        font-id (uuid/random)
+        variant (create-stored-font-variant* (:default-team-id prof) font-id 400)]
+    (th/db-update! :team-font-variant {:deleted-at (ct/now)} {:id (:id variant)})
+    (let [out (download-font-family (:id prof) {:font-id font-id})]
+      (t/is (th/ex-of-type? (:error out) :not-found)))))
+
+(t/deftest download-font-family-queries-variants-once
+  (let [prof         (th/create-profile* 1 {:is-active true})
+        team-a       (:default-team-id prof)
+        team-b       (:id (th/create-team* 1 {:profile-id (:id prof)}))
+        font-id      (uuid/random)
+        original     db/query
+        query-count  (atom 0)]
+    (create-stored-font-variant* team-a font-id 400)
+    (create-stored-font-variant* team-b font-id 700)
+    (with-redefs [db/query (fn [cfg table & args]
+                             (when (= :team-font-variant table)
+                               (swap! query-count inc))
+                             (apply original cfg table args))]
+      (let [out (download-font-family (:id prof) {:font-id font-id :team-id team-b})]
+        (t/is (th/success? out))
+        (t/is (= ["Sample-700.ttf"] (zip-entry-names (:result out))))))
+    (t/is (= 1 @query-count))))
+
+(defn- download-font
+  [profile-id id]
+  (th/command! {::th/type :download-font
+                ::rpc/profile-id profile-id
+                :id id}))
+
+(t/deftest download-font-uses-the-prepared-variant-with-admin-console-off
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        variant (create-stored-font-variant* (:default-team-id prof) (uuid/random) 400)]
+    (let [out (download-font (:id prof) (:id variant))]
+      (t/is (th/success? out))
+      (t/is (= "Sample-400.ttf" (-> out :result :name))))))

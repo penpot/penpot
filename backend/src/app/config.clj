@@ -182,6 +182,7 @@
 
     [:exporter-shared-key {:optional true} :string]
     [:admin-console-shared-key {:optional true} :string]
+    [:admin-console-move-audit-enabled {:optional true} ::sm/boolean]
     [:nexus-shared-key {:optional true} :string]
     [:media-processor-shared-key {:optional true} :string]
     [:exporter-shared-key-file {:optional true} :string]

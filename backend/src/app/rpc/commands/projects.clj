@@ -11,7 +11,6 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
-   [app.common.types.team :as ctt]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
@@ -30,39 +29,13 @@
 
 ;; --- Check Project Permissions
 
-(def ^:private sql:project-permissions
-  "select tpr.is_owner,
-          tpr.is_admin,
-          tpr.can_edit
-     from team_profile_rel as tpr
-    inner join project as p on (p.team_id = tpr.team_id)
-    where p.id = ?
-      and tpr.profile_id = ?
-   union all
-   select ppr.is_owner,
-          ppr.is_admin,
-          ppr.can_edit
-     from project_profile_rel as ppr
-    inner join project as p on (p.id = ppr.project_id)
-    where ppr.project_id = ?
-      and ppr.profile_id = ?
-      and exists (select 1
-                    from team_profile_rel as tpr
-                   where tpr.team_id = p.team_id
-                     and tpr.profile_id = ppr.profile_id)")
-
 (defn- get-permissions
   [conn profile-id project-id]
-  (let [rows (db/exec! conn [sql:project-permissions
-                             project-id profile-id
-                             project-id profile-id])]
-    (when (seq rows)
-      (assoc (ctt/derive-role-flags rows) :can-read true))))
+  (perms/get-project-permissions conn profile-id project-id))
 
 (defn- get-read-permissions
   [cfg profile-id project-id]
-  (or (get-permissions cfg profile-id project-id)
-      (perms/get-organization-owner-permissions cfg profile-id :project-id project-id)))
+  (perms/get-project-read-permissions cfg profile-id project-id))
 
 (def has-edit-permissions?
   (perms/make-edition-predicate-fn get-permissions))

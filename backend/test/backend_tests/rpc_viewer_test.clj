@@ -7,12 +7,16 @@
 (ns backend-tests.rpc-viewer-test
   (:require
    [app.binfile.common :as bfc]
+   [app.common.time :as ct]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
-   [app.rpc :as-alias rpc]
+   [app.nitrate :as nitrate]
+   [app.rpc :as rpc]
    [app.rpc.commands.viewer :as viewer]
+   [app.rpc.permissions :as perms]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.string :as str]
@@ -21,6 +25,147 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- share-liveness-fixture
+  []
+  (let [profile (th/create-profile* 4801 {:is-active true})
+        team-id (:default-team-id profile)
+        project-id (:default-project-id profile)
+        file (th/create-file* 4801 {:profile-id (:id profile) :project-id project-id})
+        link (:result (th/command! {::th/type :create-share-link
+                                    ::rpc/profile-id (:id profile)
+                                    :file-id (:id file)
+                                    :pages #{(get-in file [:data :pages 0])}
+                                    :who-comment "all"
+                                    :who-inspect "all"}))]
+    {:owner-id (:id profile) :team-id team-id :project-id project-id
+     :file-id (:id file) :share-id (:id link)}))
+
+(defn- share-permissions
+  [{:keys [file-id share-id]}]
+  (bfc/get-file-permissions th/*system* nil file-id share-id))
+
+(t/deftest share-link-denies-deleted-team-and-allows-restoration
+  (let [{:keys [team-id] :as fixture} (share-liveness-fixture)]
+    (t/is (= :share-link (:type (share-permissions fixture))))
+    (th/db-update! :team {:deleted-at (ct/now)} {:id team-id})
+    (t/is (nil? (share-permissions fixture)))
+    (th/db-update! :team {:deleted-at nil} {:id team-id})
+    (t/is (= :share-link (:type (share-permissions fixture))))))
+
+(t/deftest share-link-denies-deleted-project-and-allows-restoration
+  (let [{:keys [project-id] :as fixture} (share-liveness-fixture)]
+    (th/db-update! :project {:deleted-at (ct/now)} {:id project-id})
+    (t/is (nil? (share-permissions fixture)))
+    (th/db-update! :project {:deleted-at nil} {:id project-id})
+    (t/is (= :share-link (:type (share-permissions fixture))))))
+
+(t/deftest share-link-denies-deleted-file-and-allows-restoration
+  (let [{:keys [file-id] :as fixture} (share-liveness-fixture)]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id file-id})
+    (t/is (nil? (share-permissions fixture)))
+    (th/db-update! :file {:deleted-at nil} {:id file-id})
+    (t/is (= :share-link (:type (share-permissions fixture))))))
+
+(t/deftest share-link-fragment-ignores-an-undeclared-page-id
+  (let [{:keys [file-id share-id]} (share-liveness-fixture)
+        page-id (-> (bfc/get-file th/*system* file-id) :data :pages first)
+        _ (db/tx-run! th/*system*
+                      (fn [cfg]
+                        (fdata/with-tracked-pointers cfg file-id
+                          (bfc/update-file! cfg
+                                            (-> (bfc/get-file cfg file-id)
+                                                (fdata/enable-pointer-map))))))
+        fragment-id (db/tx-run! th/*system*
+                                (fn [cfg]
+                                  (pmap/get-id (get-in (bfc/get-file cfg file-id)
+                                                       [:data :pages-index page-id]))))
+        out (th/command! {::th/type :get-file-fragment
+                          :file-id file-id :share-id share-id
+                          :fragment-id fragment-id :page-id (uuid/random)})]
+    (t/is (th/success? out))
+    (t/is (= fragment-id (get-in out [:result :id])))))
+
+(t/deftest share-link-bundle-keeps-accepted-scope-after-revocation-and-membership-gain
+  (let [{:keys [team-id file-id share-id]} (share-liveness-fixture)
+        outsider (th/create-profile* 4802 {:is-active true})
+        original perms/authorize
+        calls (atom 0)]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (let [methods (#'rpc/resolve-methods th/*system*)]
+        (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+          (with-redefs [perms/authorize
+                        (fn [& args]
+                          (let [result (apply original args)]
+                            (th/db-delete! :share-link {:id share-id})
+                            (th/create-team-role* {:team-id team-id
+                                                   :profile-id (:id outsider)
+                                                   :role :viewer})
+                            result))
+                        nitrate/get-sso-policy
+                        (fn [& _] (swap! calls inc) nil)
+                        nitrate/call
+                        (fn [_ method _]
+                          (when-not (= :get-organization-membership-by-team method)
+                            (throw (ex-info "unexpected Nitrate call" {:method method}))))]
+            (let [out (th/command! {::th/type :get-view-only-bundle
+                                    ::rpc/profile-id (:id outsider)
+                                    :file-id file-id
+                                    :share-id share-id})]
+              (t/is (th/success? out))
+              (t/is (= :share-link (get-in out [:result :permissions :type])))
+              (t/is (zero? @calls)))))))))
+
+(defn- moved-project-bundle
+  [share?]
+  (let [{:keys [owner-id project-id file-id share-id]} (share-liveness-fixture)
+        other (th/create-profile* 4803 {:is-active true})
+        original perms/authorize]
+    (with-redefs [perms/authorize
+                  (fn [& args]
+                    (let [result (apply original args)]
+                      (th/db-update! :project {:team-id (:default-team-id other)} {:id project-id})
+                      result))]
+      (th/command! (cond-> {::th/type :get-view-only-bundle :file-id file-id}
+                     share? (assoc :share-id share-id)
+                     (not share?) (assoc ::rpc/profile-id owner-id))))))
+
+(t/deftest member-bundle-rejects-project-moved-after-authorization
+  (let [out (moved-project-bundle false)]
+    (t/is (= :not-found (:type (ex-data (:error out)))))
+    (t/is (nil? (:result out)))))
+
+(t/deftest share-bundle-rejects-project-moved-after-authorization
+  (let [out (moved-project-bundle true)]
+    (t/is (= :not-found (:type (ex-data (:error out)))))
+    (t/is (nil? (:result out)))))
+
+(t/deftest anonymous-share-link-bundle-does-not-require-sso
+  (let [{:keys [file-id share-id]} (share-liveness-fixture)
+        calls (atom 0)]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (let [methods (#'rpc/resolve-methods th/*system*)]
+        (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+          (with-redefs [nitrate/get-sso-policy (fn [& _] (swap! calls inc) nil)]
+            (let [out (th/command! {::th/type :get-view-only-bundle
+                                    :file-id file-id :share-id share-id})]
+              (t/is (th/success? out))
+              (t/is (= :share-link (get-in out [:result :permissions :type])))
+              (t/is (zero? @calls)))))))))
+
+(t/deftest member-bundle-with-share-link-requires-sso
+  (let [{:keys [owner-id file-id share-id]} (share-liveness-fixture)
+        organization-id (uuid/random)]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (let [methods (#'rpc/resolve-methods th/*system*)]
+        (binding [th/*system* (assoc th/*system* :app.rpc/methods methods)]
+          (with-redefs [nitrate/get-sso-policy
+                        (fn [& _] {:organization-id organization-id
+                                   :active true :has-issuer true :exempt false})]
+            (let [out (th/command! {::th/type :get-view-only-bundle
+                                    ::rpc/profile-id owner-id
+                                    :file-id file-id :share-id share-id})]
+              (t/is (= :nitrate-sso-required (:code (ex-data (:error out))))))))))))
 
 (def ^:private safe-library-envelope-keys
   "Top-level keys a trimmed library may expose next to `:data`. Anything

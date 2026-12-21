@@ -31,6 +31,7 @@
    [app.media.validation :as media.v]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.files :as files]
@@ -248,6 +249,7 @@
   (let [team         (select-keys team [:id :is-your-penpot :organization])
         notification (when-not (get-in team [:organization :id])
                        "dashboard.team-no-longer-belong-organization")]
+    (sso/invalidate-organization-sso-cache-by-team (:id team))
     (notifications/notify-team-change cfg team notification))
   nil)
 
@@ -972,7 +974,8 @@ RETURNING id")
         add-reassign-to (partial add-reassign-to cfg profile-id organization-owner-id)
 
         teams-to-transfer    (mapv add-reassign-to valid-teams-to-transfer)
-        valid-teams-to-leave (into valid-teams-to-exit teams-to-transfer)]
+        valid-teams-to-leave (into valid-teams-to-exit teams-to-transfer)
+        membership           (cnit/assert-leave-organization-membership cfg profile-id organization-id default-team-id)]
 
     ;; `leave-team` only hands a team to one of its members: the
     ;; organization owner joins the teams it takes over and is not in.
@@ -988,7 +991,8 @@ RETURNING id")
                                         :skip-validation true
                                         :user-who-delete-member actor-profile-id
                                         :deleted-by-role (when actor-profile-id
-                                                           "organization-owner")))
+                                                           "organization-owner"))
+                             membership)
     (notifications/notify-user-organization-change cfg profile-id organization-id organization-name "dashboard.user-no-longer-belong-organization")
     nil))
 
@@ -1520,7 +1524,7 @@ RETURNING id")
   [{:keys [::db/pool] :as cfg}
    {:keys [organization-id updated-props announce-activation] :as params}]
   (when updated-props
-    (rpc/invalidate-organization-sso-cache-by-organization! organization-id)
+    (sso/invalidate-organization-sso-cache-by-organization! organization-id)
     (session/clear-organization-sso-sessions! pool organization-id)
     (let [request (-> params meta ::http/request)
           context (-> (audit/prepare-context-from-request request)
@@ -1581,7 +1585,7 @@ RETURNING id")
    ::rpc/auth false}
   [cfg {:keys [organization-id profile-id email]}]
   (when profile-id
-    (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id))
+    (sso/invalidate-organization-sso-cache-for-profile organization-id profile-id))
   (when-let [email (or email
                        (when profile-id
                          (:email (db/get-by-id cfg :profile profile-id {:columns [:id :email :deleted-at]

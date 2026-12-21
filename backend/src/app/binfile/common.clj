@@ -600,7 +600,7 @@
   (db/get-with-sql cfg [sql:get-minimal-file id]
                    {:db/remove-deleted (not include-deleted?)}))
 
-(def ^:private sql:file-permissions
+(def sql:file-permissions
   "select fpr.is_owner,
           fpr.is_admin,
           fpr.can_edit
@@ -656,6 +656,28 @@
                     file-id profile-id
                     file-id profile-id])))
 
+(def sql:file-share-link
+  "SELECT s.id, s.pages, s.who_comment, s.who_inspect
+     FROM share_link AS s
+     JOIN file AS f ON (f.id = s.file_id)
+     JOIN project AS p ON (p.id = f.project_id)
+     JOIN team AS t ON (t.id = p.team_id)
+    WHERE s.id = ?
+      AND s.file_id = ?
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND t.deleted_at IS NULL")
+
+(defn make-share-link-permissions
+  [profile-id link]
+  (when link
+    {:type :share-link
+     :can-read true
+     :pages (db/decode-pgarray (:pages link) #{})
+     :is-logged (some? profile-id)
+     :who-comment (:who-comment link)
+     :who-inspect (:who-inspect link)}))
+
 (defn get-file-permissions
   ([conn profile-id file-id]
    (let [rows (get-file-permissions* conn profile-id file-id)]
@@ -667,9 +689,8 @@
 
   ([conn profile-id file-id share-id]
    (let [perms  (get-file-permissions conn profile-id file-id)
-         ldata  (some-> (db/get* conn :share-link {:id share-id :file-id file-id})
-                        (dissoc :flags)
-                        (update :pages db/decode-pgarray #{}))]
+         ldata  (when (and share-id (nil? perms))
+                  (db/exec-one! conn [sql:file-share-link share-id file-id]))]
 
      ;; NOTE: in a future when share-link becomes more powerful and
      ;; will allow us specify which parts of the app is available, we
@@ -677,12 +698,7 @@
      ;; this flags to the frontend.
      (cond
        (some? perms) perms
-       (some? ldata) {:type :share-link
-                      :can-read true
-                      :pages (:pages ldata)
-                      :is-logged (some? profile-id)
-                      :who-comment (:who-comment ldata)
-                      :who-inspect (:who-inspect ldata)}))))
+       (some? ldata) (make-share-link-permissions profile-id ldata)))))
 
 
 (defn get-project

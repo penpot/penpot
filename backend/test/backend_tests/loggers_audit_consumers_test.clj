@@ -30,6 +30,7 @@
    [app.rpc :as-alias rpc]
    [app.rpc.commands.audit :as cmd-audit]
    [app.setup :as-alias setup]
+   [app.util.services :as-alias sv]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -49,6 +50,7 @@
 (t/use-fixtures :once th/state-init)
 
 (def ^:private archive-uri "http://nexus.example/archive")
+(def ^:private real-audit-submit audit/submit)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; FIXTURES AND HELPERS
@@ -93,6 +95,8 @@
   ([profile-id name props]
    (insert-audit-row profile-id name props "backend"))
   ([profile-id name props source]
+   (insert-audit-row profile-id name props source {}))
+  ([profile-id name props source context]
    (th/db-insert! :audit-log
                   {:id         (uuid/next)
                    :name       name
@@ -101,7 +105,7 @@
                    :profile-id profile-id
                    :ip-addr    (db/inet "127.0.0.1")
                    :props      (db/tjson props)
-                   :context    (db/tjson {})
+                   :context    (db/tjson context)
                    :tracked-at (ct/now)
                    :created-at (ct/now)})))
 
@@ -379,6 +383,289 @@
         ;; Every row was passed over: the skipped ones and the ones sent.
         (t/is (= 0 (unread-count consumer/admin-console)))))))
 
+(t/deftest consumer-admin-console-keeps-historical-exception-events-but-strips-operation-exemptions
+  (let [prof (th/create-profile* 11 {:is-active true})
+        org  (uuid/next)]
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "organization-sso-exception-access" {:organization-id org} "backend")
+        (insert-audit-row (:id prof) "create-file"
+                          {:organization-id org
+                           :sso-exemptions [{:organization-id (uuid/next)}]} "backend")
+        (run-admin-console)
+        (let [[_ _ params] (:call-args @admin-console-mock)
+              events       (:events params)]
+          (t/is (= ["organization-sso-exception-access" "create-file"] (mapv :name events)))
+          (t/is (= org (get-in (first events) [:props :organization-id])))
+          (t/is (not (contains? (:props (second events)) :sso-exemptions))))))))
+
+(t/deftest consumer-admin-console-move-delivery-requires-explicit-opt-in
+  (let [prof (th/create-profile* 11 {:is-active true})
+        scope {:source {:team-id (uuid/next) :organization-id (uuid/next) :status "known"}
+               :destination {:team-id (uuid/next) :organization-id nil :status "unknown"}}
+        props {:move-audit-scope scope
+               :sso-exemptions [{:organization-id (get-in scope [:source :organization-id])}]}
+        forged (merge props {:moveAuditScope "forged"
+                             "move-audit-scope" "forged"
+                             "moveAuditScope" "forged"
+                             :ssoExemptions "forged"
+                             "sso-exemptions" "forged"
+                             "ssoExemptions" "forged"})
+        get-config cf/get]
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     false
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "move-files" {} "frontend")
+        (run-admin-console)
+        (t/is (= 0 (unread-count consumer/admin-console)))
+        (insert-audit-row (:id prof) "create-file")
+        (insert-audit-row (:id prof) "move-files" forged "backend"
+                          {:initiator "app" :move-audit-provenance "rpc-v1"})
+        (insert-audit-row (:id prof) "move-files" {})
+        (insert-audit-row (:id prof) "create-project")
+        (let [cursor (cursor-of consumer/admin-console)
+              data   (ex-data (try (run-admin-console)
+                                   (catch Throwable cause cause)))]
+          (t/is (= :admin-console-move-audit-disabled (:code data)))
+          (t/is (= cursor (cursor-of consumer/admin-console)))
+          (t/is (= 4 (unread-count consumer/admin-console)))
+          (t/is (empty? (:call-args-list @admin-console-mock))))))
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     true
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (run-admin-console)
+        (let [[_ _ params] (:call-args @admin-console-mock)
+              events       (:events params)]
+          (t/is (= ["create-file" "move-files" "move-files" "create-project"] (mapv :name events)))
+          (t/is (= props (:props (second events))))
+          (let [wire (json/decode (json/encode (second events) :key-fn json/write-camel-key)
+                                  :key-fn json/read-kebab-key)]
+            (t/is (= "known" (get-in wire [:props :move-audit-scope :source :status])))
+            (t/is (= (str (get-in scope [:source :organization-id]))
+                     (get-in wire [:props :sso-exemptions 0 :organization-id]))))
+          (t/is (= {} (:props (nth events 2))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
+(t/deftest consumer-admin-console-ordinary-exemptions-require-opt-in
+  (let [prof       (th/create-profile* 11 {:is-active true})
+        exemptions [{:organization-id (uuid/next)}]
+        context    {:initiator "app" :sso-audit-provenance "rpc-v1"}
+        get-config cf/get]
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     false
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "create-project" {:business true} "backend")
+        (insert-audit-row (:id prof) "create-file" {:sso-exemptions exemptions} "backend" context)
+        (insert-audit-row (:id prof) "create-project" {:business false} "backend")
+        (let [cursor (cursor-of consumer/admin-console)
+              data   (ex-data (try (run-admin-console)
+                                   (catch Throwable cause cause)))]
+          (t/is (= :admin-console-move-audit-disabled (:code data)))
+          (t/is (= cursor (cursor-of consumer/admin-console)))
+          (t/is (= 3 (unread-count consumer/admin-console)))
+          (t/is (empty? (:call-args-list @admin-console-mock))))))
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     true
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (run-admin-console)
+        (let [[_ _ params] (:call-args @admin-console-mock)]
+          (t/is (= [{:business true} {:sso-exemptions exemptions} {:business false}]
+                   (mapv :props (:events params))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
+(t/deftest consumer-admin-console-untrusted-exemptions-do-not-block-opt-out
+  (let [prof       (th/create-profile* 12 {:is-active true})
+        exemptions [{:organization-id (uuid/next)}]
+        props      {:sso-exemptions exemptions}
+        marker     {:initiator "app" :sso-audit-provenance "rpc-v1"}
+        get-config cf/get]
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     false
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "create-file" props "backend" {:initiator "app"})
+        (insert-audit-row (:id prof) "create-file" props "backend"
+                          {:initiator "admin-console" :sso-audit-provenance "rpc-v1"})
+        (insert-audit-row (:id prof) "create-file" props "frontend" marker)
+        (insert-audit-row (:id prof) "create-file" {:sso-exemptions []} "backend" marker)
+        (insert-audit-row (:id prof) "create-file" {} "backend" marker)
+        (run-admin-console)
+        (let [[_ _ params] (:call-args @admin-console-mock)]
+          (t/is (= [{} {} {} {}] (mapv :props (:events params))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
+(t/deftest consumer-admin-console-ordinary-exemptions-require-trusted-provenance
+  (let [prof       (th/create-profile* 12 {:is-active true})
+        exemptions [{:organization-id (uuid/next)}]
+        props      {:sso-exemptions exemptions}
+        marker     {:initiator "app" :sso-audit-provenance "rpc-v1"}
+        get-config cf/get]
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     true
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "create-file" props "backend" marker)
+        (insert-audit-row (:id prof) "create-file" props "backend" {:initiator "app"})
+        (insert-audit-row (:id prof) "create-file" props "backend"
+                          {:initiator "admin-console" :sso-audit-provenance "rpc-v1"})
+        (insert-audit-row (:id prof) "create-file" props "frontend" marker)
+        (run-admin-console)
+        (let [[_ _ params] (:call-args @admin-console-mock)]
+          (t/is (= [props {} {}] (mapv :props (:events params))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
+(t/deftest consumer-admin-console-rejects-unproven-move-scope
+  (let [prof       (th/create-profile* 12 {:is-active true})
+        forged     {:move-audit-scope {:source {:organization-id (uuid/next)}}
+                    :sso-exemptions [{:organization-id (uuid/next)}]}
+        get-config cf/get]
+    (with-redefs [cf/flags #{:admin-console}
+                  cf/get (fn [key] (if (= key :admin-console-move-audit-enabled)
+                                     true
+                                     (get-config key)))]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "move-files" forged "backend" {:initiator "app"})
+        ;; The authenticated management ingest accepts context but fixes
+        ;; initiator to the shared-key identity, not "app".
+        (insert-audit-row (:id prof) "move-files" forged "backend"
+                          {:initiator "admin-console" :move-audit-provenance "rpc-v1"})
+        (insert-audit-row (:id prof) "move-files" forged "frontend"
+                          {:initiator "app" :move-audit-provenance "rpc-v1"})
+        (run-admin-console)
+        (let [[_ _ params] (:call-args @admin-console-mock)]
+          (t/is (= 2 (count (:events params))))
+          (t/is (= [{} {}] (mapv :props (:events params))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
+(t/deftest transit-forged-symbols-cannot-spoof-move-json
+  (let [prof    (th/create-profile* 13 {:is-active true})
+        source  (uuid/next)
+        dest    (uuid/next)
+        org     (uuid/next)
+        request (reify yetti.request/IRequest
+                  (get-header [_ _] nil)
+                  (remote-addr [_] "127.0.0.1"))
+        wire    (transit/encode-str {:source-team-id (uuid/next)
+                                     :dest-team-id (uuid/next)
+                                     :sourceTeamId (uuid/next)
+                                     :destTeamId (uuid/next)
+                                     "sourceTeamId" (uuid/next)
+                                     "source-team-id" (uuid/next)
+                                     "destTeamId" (uuid/next)
+                                     "dest-team-id" (uuid/next)
+                                     'sourceTeamId (uuid/next)
+                                     'source-team-id (uuid/next)
+                                     'destTeamId (uuid/next)
+                                     'dest-team-id (uuid/next)
+                                     'moveAuditScope "forged"
+                                     'move-audit-scope "forged"
+                                     'ssoExemptions "forged"
+                                     'sso-exemptions "forged"})
+        params  (with-meta (assoc (transit/decode-str wire)
+                                  ::rpc/profile-id (:id prof)
+                                  ::rpc/request-at (ct/now))
+                  {:app.http/request request})]
+    (with-redefs [audit/submit real-audit-submit
+                  cf/flags #{:admin-console}
+                  cf/audit-persist? true
+                  cf/telemetry-enabled? false
+                  cf/webhooks-enabled? false
+                  cf/config (assoc cf/config
+                                   :admin-console-move-audit-enabled true
+                                   :admin-console-uri "http://ac.example/admin-console/"
+                                   :admin-console-shared-key "ac-key"
+                                   :nexus-shared-key "nexus-key")]
+      (let [bodies (atom [])
+            client (ig/init-key :app.nitrate/client
+                                {::http/client (Object.)
+                                 ::setup/shared-keys {:admin-console "ac-key" :nexus "nexus-key"}})
+            cfg    {::db/pool (:app.db/pool th/*system*)
+                    ::mtx/metrics (th/metrics-stub)
+                    :app.nitrate/client client}
+            result (with-meta {} {::audit/props {:source-team-id source :dest-team-id dest}})
+            event  (audit/prepare-rpc-event {::rpc/module "main" ::rpc/type "action"}
+                                            {::sv/name "move-files"}
+                                            params result [{:organization-id org}] {source org})]
+        (with-mocks [http-mock {:target 'app.http.client/req
+                                :return (fn [_ req & _]
+                                          (swap! bodies conj (:body req))
+                                          {:status 204})}]
+          (audit/submit cfg event)
+          (consumer/run-pass cfg consumer.admin-console/consumer)
+          (t/is (= 1 (count @bodies)))
+          (when-let [body (first @bodies)]
+            (let [decoded (json/decode body :key-fn json/read-kebab-key)
+                  props   (:props (first (:events decoded)))]
+              (t/is (= 1 (count (re-seq #"\"sourceTeamId\"\s*:" body))))
+              (t/is (= 1 (count (re-seq #"\"destTeamId\"\s*:" body))))
+              (t/is (= (str source) (:source-team-id props)))
+              (t/is (= (str dest) (:dest-team-id props)))
+              (t/is (= (str org) (get-in props [:move-audit-scope :source :organization-id])))
+              (t/is (= [{:organization-id (str org)}] (:sso-exemptions props)))
+              (t/is (= 1 (count (re-seq #"\"ssoExemptions\"\s*:" body))))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
+(t/deftest transit-forged-symbols-cannot-spoof-ordinary-exemption-json
+  (let [prof    (th/create-profile* 13 {:is-active true})
+        org     (uuid/next)
+        request (reify yetti.request/IRequest
+                  (get-header [_ _] nil)
+                  (remote-addr [_] "127.0.0.1"))
+        wire    (transit/encode-str {:sso-exemptions "forged"
+                                     :ssoExemptions "forged"
+                                     "sso-exemptions" "forged"
+                                     "ssoExemptions" "forged"
+                                     'sso-exemptions "forged"
+                                     'ssoExemptions "forged"})
+        params  (with-meta (assoc (transit/decode-str wire)
+                                  ::rpc/profile-id (:id prof)
+                                  ::rpc/request-at (ct/now))
+                  {:app.http/request request})]
+    (with-redefs [audit/submit real-audit-submit
+                  cf/flags #{:admin-console}
+                  cf/audit-persist? true
+                  cf/telemetry-enabled? false
+                  cf/webhooks-enabled? false
+                  cf/config (assoc cf/config
+                                   :admin-console-move-audit-enabled true
+                                   :admin-console-uri "http://ac.example/admin-console/"
+                                   :admin-console-shared-key "ac-key"
+                                   :nexus-shared-key "nexus-key")]
+      (let [bodies (atom [])
+            client (ig/init-key :app.nitrate/client
+                                {::http/client (Object.)
+                                 ::setup/shared-keys {:admin-console "ac-key" :nexus "nexus-key"}})
+            cfg    {::db/pool (:app.db/pool th/*system*)
+                    ::mtx/metrics (th/metrics-stub)
+                    :app.nitrate/client client}
+            event  (audit/prepare-rpc-event {::rpc/module "main" ::rpc/type "action"}
+                                            {::sv/name "create-file"}
+                                            params {} [{:organization-id org}])]
+        (with-mocks [http-mock {:target 'app.http.client/req
+                                :return (fn [_ req & _]
+                                          (swap! bodies conj (:body req))
+                                          {:status 204})}]
+          (audit/submit cfg event)
+          (consumer/run-pass cfg consumer.admin-console/consumer)
+          (t/is (= 1 (count @bodies)))
+          (when-let [body (first @bodies)]
+            (let [decoded (json/decode body :key-fn json/read-kebab-key)
+                  event   (first (:events decoded))]
+              (t/is (= 1 (count (re-seq #"\"ssoExemptions\"\s*:" body))))
+              (t/is (= [{:organization-id (str org)}] (get-in event [:props :sso-exemptions])))
+              (t/is (= "rpc-v1" (get-in event [:context :sso-audit-provenance])))))
+          (t/is (= 0 (unread-count consumer/admin-console))))))))
+
 (t/deftest consumer-admin-console-forwards-organization-attribute-events
   ;; The allowlist dropped these two names during the rebase (upstream
   ;; #12861 and #12932 added them): an event outside it counts as skipped
@@ -544,7 +831,15 @@
                                   {:status 204})}]
           (let [team-id (uuid/next)
                 row     (insert-audit-row (:id prof) "create-project"
-                                          {:team-id team-id})]
+                                          {:team-id team-id
+                                           :sso-exemptions "private"
+                                           :ssoExemptions "forged"
+                                           "sso-exemptions" "forged"
+                                           "ssoExemptions" "forged"
+                                           :move-audit-scope "private"
+                                           :moveAuditScope "forged"
+                                           "move-audit-scope" "forged"
+                                           "moveAuditScope" "forged"})]
             (consumer/run-pass consumer-cfg consumer.admin-console/consumer)
             (t/is (= 1 (count @admin-console-bodies)))
             (let [body  (json/decode (first @admin-console-bodies) :key-fn json/read-kebab-key)
@@ -555,6 +850,8 @@
               (t/is (= "127.0.0.1" (:ip-addr event)))
               (t/is (string? (:created-at event)))
               (t/is (string? (:tracked-at event)))
+              (t/is (not (contains? (:props event) :sso-exemptions)))
+              (t/is (not (contains? (:props event) :move-audit-scope)))
               (t/is (= (str team-id) (str (get-in event [:props :team-id])))))
             (t/is (= 0 (unread-count consumer/admin-console)))))))))
 

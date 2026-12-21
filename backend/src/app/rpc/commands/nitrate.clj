@@ -20,6 +20,7 @@
    [app.db :as db]
    [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
+   [app.nitrate.sso :as sso]
    [app.rpc :as rpc]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
@@ -194,6 +195,10 @@
      :detach-from-organization-team-ids to-detach}))
 
 (defn get-leave-organization-summary
+  "Returns the summary counts of the teams a leave would delete, transfer,
+  exit, or detach. It does not authorize callers: the RPC command
+  validates the teams through `get-valid-teams`, and the trusted
+  management summary passes service input."
   [cfg default-team-id teams-to-delete teams-to-transfer-count teams-to-exit-count]
   (let [{:keys [deletable-team-ids detach-from-organization-team-ids]}
         (build-leave-organization-plan cfg default-team-id teams-to-delete nil)]
@@ -339,68 +344,91 @@
 
 
 
+(defn assert-leave-organization-membership
+  "Checks membership and the identity of the Personal Projects team."
+  [cfg profile-id organization-id default-team-id]
+  (let [membership (nitrate/assert-membership cfg profile-id organization-id)]
+    (when (and (some? default-team-id)
+               (not= default-team-id (:default-team-id membership)))
+      (ex/raise :type :validation
+                :code :not-valid-teams))
+    membership))
+
 (defn leave-organization
-  [{:keys [::db/conn] :as cfg}
-   {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team-requested?
-           user-who-delete-member deleted-by-role]}]
-  (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
-        {:keys [deletable-team-ids
-                keep-default-team?
-                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)
+  "Removes `profile-id` from the organization `id` and deletes, leaves, or
+  detaches its teams. Always authorizes organization membership through
+  `nitrate/assert-membership`. The optional third argument is a membership
+  already validated by a trusted caller. Unless `:skip-validation` is true,
+  it also validates the requested teams against Nitrate; only the trusted
+  management removal path sets `:skip-validation true`."
+  ([cfg params]
+   (leave-organization cfg params nil))
+  ([{:keys [::db/conn] :as cfg}
+    {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team-requested?
+            user-who-delete-member deleted-by-role]}
+    validated-membership]
+   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
+         {:keys [deletable-team-ids
+                 keep-default-team?
+                 detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)
 
-        ;; A Viewer keeps a read-only Personal Projects; leaving gives it
-        ;; back to them, but only once Nitrate accepts the removal.
-        restore-default-team?
-        (and (some? default-team-id)
-             keep-default-team?
-             (ctt/read-only-owner? (teams/get-permissions conn profile-id default-team-id)))]
+         ;; A Viewer keeps a read-only Personal Projects; leaving gives it
+         ;; back to them, but only once Nitrate accepts the removal.
+         restore-default-team?
+         (and (some? default-team-id)
+              keep-default-team?
+              (ctt/read-only-owner? (teams/get-permissions conn profile-id default-team-id)))]
 
-    ;; assert that the received teams are valid, checking the different constraints
-    (when-not skip-validation
-      (assert-valid-teams cfg profile-id id default-team-id teams-to-delete teams-to-leave))
+     ;; assert that the received teams are valid, checking the different constraints
+     (when-not skip-validation
+       (assert-valid-teams cfg profile-id id default-team-id teams-to-delete teams-to-leave))
 
-    (nitrate/assert-membership cfg profile-id id)
+     (let [membership (or validated-membership
+                          (assert-leave-organization-membership cfg profile-id id default-team-id))]
+       ;; delete only eligible teams (non-protected and without files)
+       (doseq [id deletable-team-ids]
+         (teams/delete-team cfg {:profile-id profile-id
+                                 :team-id id}))
 
-    ;; delete only eligible teams (non-protected and without files)
-    (doseq [id deletable-team-ids]
-      (teams/delete-team cfg {:profile-id profile-id
-                              :team-id id}))
+       ;; leave the teams-to-leave
+       (doseq [{:keys [id reassign-to]} teams-to-leave]
+         (teams/leave-team cfg {:profile-id profile-id :id id :reassign-to reassign-to}))
 
-    ;; leave the teams-to-leave
-    (doseq [{:keys [id reassign-to]} teams-to-leave]
-      (teams/leave-team cfg {:profile-id profile-id :id id :reassign-to reassign-to}))
+       ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
+       (when default-team-id
+         (if keep-default-team?
+           (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
+           (teams/delete-team cfg {:profile-id profile-id
+                                   :team-id default-team-id
+                                   :allow-read-only-owner (= default-team-id (:default-team-id membership))}))))
 
-    ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
-    (when default-team-id
-      (if keep-default-team?
-        (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
-        (teams/delete-team cfg {:profile-id profile-id
-                                :team-id default-team-id})))
+     ;; Detach retained owned teams from the organization in Nitrate.
+     ;; Nitrate will rehome them to its fallback/default organization.
+     ;; Every profile that reaches a detached team is checked against its
+     ;; new organization from now on.
+     (doseq [team-id detach-from-organization-team-ids]
+       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
+                                                         :organization-id id})
+       (sso/invalidate-organization-sso-cache-by-team team-id))
 
-    ;; Detach retained owned teams from the organization in Nitrate.
-    ;; Nitrate will rehome them to its fallback/default organization.
-    (doseq [team-id detach-from-organization-team-ids]
-      (nitrate/call cfg :remove-team-from-organization {:team-id team-id
-                                                        :organization-id id}))
+     ;; Api call to nitrate. When there is editing to give back, a rejection
+     ;; raises and the whole leave rolls back, so the member stays a Viewer
+     ;; on both sides.
+     (nitrate/call cfg :remove-profile-from-organization
+                   {:profile-id profile-id
+                    :organization-id id
+                    :user-who-delete-member user-who-delete-member
+                    :deleted-by-role deleted-by-role
+                    :throw-on-error? restore-default-team?})
 
-    ;; Api call to nitrate. When there is editing to give back, a rejection
-    ;; raises and the whole leave rolls back, so the member stays a Viewer
-    ;; on both sides.
-    (nitrate/call cfg :remove-profile-from-organization
-                  {:profile-id profile-id
-                   :organization-id id
-                   :user-who-delete-member user-who-delete-member
-                   :deleted-by-role deleted-by-role
-                   :throw-on-error? restore-default-team?})
+     (when restore-default-team?
+       (teams/restore-read-only-owners conn [default-team-id]))
 
-    (when restore-default-team?
-      (teams/restore-read-only-owners conn [default-team-id]))
+     ;; Leaving takes the profile off the organization's SSO exceptions list,
+     ;; so a cached pass must not outlive it if the profile is invited back.
+     (sso/invalidate-organization-sso-cache-for-profile id profile-id)
 
-    ;; Leaving takes the profile off the organization's SSO exceptions list,
-    ;; so a cached pass must not outlive it if the profile is invited back.
-    (rpc/invalidate-organization-sso-cache-for-profile id profile-id)
-
-    nil))
+     nil)))
 
 
 (sv/defmethod ::leave-organization
@@ -410,7 +438,7 @@
    ::sm/params schema:leave-organization
    ::db/transaction true}
   [cfg {:keys [::rpc/profile-id] :as params}]
-  (leave-organization cfg (assoc params
+  (leave-organization cfg (assoc (select-keys params [:id :name :default-team-id :teams-to-delete :teams-to-leave])
                                  :profile-id profile-id
                                  :user-who-delete-member profile-id
                                  :deleted-by-role "organization-member")))
@@ -494,6 +522,7 @@
 
   ;; Api call to nitrate
   (nitrate/call cfg :remove-team-from-organization {:team-id team-id :organization-id organization-id})
+  (sso/invalidate-organization-sso-cache-by-team team-id)
 
   ;; Notify connected users
   (notifications/notify-team-change cfg {:id team-id :organization {:name organization-name}} "dashboard.team-no-longer-belong-organization")
@@ -636,6 +665,7 @@
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
                                                            :organization-id organization-id
                                                            :is-default false})]
+        (sso/invalidate-organization-sso-cache-by-team team-id)
         ;; Notify connected users
         (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
 
@@ -711,31 +741,35 @@
    [:team-id ::sm/uuid]
    [:organization-ids [:vector ::sm/uuid]]])
 
+(defn- prepare-all-team-members-in-organizations
+  [cfg {:keys [::rpc/profile-id team-id organization-ids]}]
+  (if (contains? cf/flags :admin-console)
+    (let [perms (teams/get-permissions cfg profile-id team-id)
+          organization-ids (vec (distinct organization-ids))]
+      (when-not (:is-admin perms)
+        (ex/raise :type :validation :code :insufficient-permissions))
+      (run! #(nitrate/assert-strict-membership cfg profile-id %) organization-ids)
+      {:sso-refs (conj (mapv (fn [id] {:type :organization :id id}) organization-ids)
+                       {:type :team :id team-id :team-id team-id})})
+    {:sso-refs []}))
+
 (sv/defmethod ::all-team-members-in-organizations
   {::rpc/auth true
    ::doc/added "2.18"
+   ::rpc/prepare prepare-all-team-members-in-organizations
    ::sm/params schema:all-team-members-in-organizations-params
    ::sm/result [:map-of ::sm/uuid ::sm/boolean]}
-  [cfg {:keys [::rpc/profile-id team-id organization-ids]}]
+  [cfg {:keys [team-id organization-ids]}]
   (if (contains? cf/flags :admin-console)
-    (let [perms (teams/get-permissions cfg profile-id team-id)]
-      ;; An owner is always an admin too, except a read-only owner.
-      (when-not (:is-admin perms)
-        (ex/raise :type :validation
-                  :code :insufficient-permissions))
-
-      (let [team-members    (db/query cfg :team-profile-rel {:team-id team-id})
-            team-member-ids (into #{} (map :profile-id team-members))]
-        ;; Validate requester membership in all organizations before fetching members.
-        (run! #(nitrate/assert-membership cfg profile-id %) organization-ids)
-
-        (into {}
-              (map (fn [organization-id]
-                     (let [organization-members    (nitrate/call cfg :get-organization-members {:organization-id organization-id})
-                           organization-member-ids (into #{} organization-members)]
-                       [organization-id
-                        (every? #(contains? organization-member-ids %) team-member-ids)])))
-              organization-ids)))
+    (let [team-members    (db/query cfg :team-profile-rel {:team-id team-id})
+          team-member-ids (into #{} (map :profile-id team-members))]
+      (into {}
+            (map (fn [organization-id]
+                   (let [organization-members    (nitrate/call cfg :get-organization-members {:organization-id organization-id})
+                         organization-member-ids (into #{} organization-members)]
+                     [organization-id
+                      (every? #(contains? organization-member-ids %) team-member-ids)])))
+            (distinct organization-ids)))
     {}))
 
 (def ^:private schema:check-team-external-invitations-params

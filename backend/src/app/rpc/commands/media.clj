@@ -261,43 +261,6 @@
     (db/run! cfg create-file-media-object params)))
 
 
-;; --- Clone File Media object (Upload and create from url)
-
-(declare clone-file-media-object)
-
-(def ^:private schema:clone-file-media-object
-  [:map {:title "clone-file-media-object"}
-   [:file-id ::sm/uuid]
-   [:is-local ::sm/boolean]
-   [:id ::sm/uuid]])
-
-(sv/defmethod ::clone-file-media-object
-  {::doc/added "1.17"
-   ::sm/params schema:clone-file-media-object
-   ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
-  (files/check-edition-permissions! conn profile-id file-id)
-  (clone-file-media-object cfg params))
-
-(defn clone-file-media-object
-  [{:keys [::db/conn] :as cfg} {:keys [id file-id is-local] :as params}]
-  (let [mobj (db/get-by-id conn :file-media-object id)]
-    (when-not mobj
-      (ex/raise :type :not-found
-                :code :object-not-found
-                :hint "source media object not found"))
-    (files/check-read-permissions! conn (::rpc/profile-id params) (:file-id mobj))
-    (db/insert! conn :file-media-object
-                {:id (uuid/next)
-                 :file-id file-id
-                 :is-local is-local
-                 :name (:name mobj)
-                 :media-id (:media-id mobj)
-                 :thumbnail-id (:thumbnail-id mobj)
-                 :width  (:width mobj)
-                 :height (:height mobj)
-                 :mtype  (:mtype mobj)})))
-
 ;; --- Chunked Upload: Create an upload session
 
 (def ^:private schema:create-upload-session

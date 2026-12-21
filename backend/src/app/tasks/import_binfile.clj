@@ -129,7 +129,9 @@
   units rolls the whole import back, and check the result against its
   schema inside that same transaction: a result the contract does not
   accept rolls the import back instead of leaving half of a file
-  imported."
+  imported. It rechecks edition on the destination project for
+  `profile-id` inside the transaction because the permission can be
+  revoked while the job waits in its queue."
   [cfg context params input]
   (let [profile-id (:profile-id context)
         project-id (:project-id params)]
