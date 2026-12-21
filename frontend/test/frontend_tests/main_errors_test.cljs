@@ -267,11 +267,11 @@
 ;; ---------------------------------------------------------------------------
 ;; :authorization / :challenge-required / :forbidden
 ;;
-;; A user permission error is a handled condition: show its hint and
-;; report it as handled. A challenge or a service-auth failure keeps the
-;; generic toast and the unhandled report name. The tests assert the
-;; report payload, not just the event name, and await the asynchronous
-;; flash callback.
+;; A user permission error is a handled condition: show a translated message
+;; and report it as handled with the raw backend hint. A challenge or a
+;; service-auth failure keeps the generic toast and the unhandled report
+;; name. The tests assert the report payload, not just the event name, and
+;; await the asynchronous flash callback.
 ;; ---------------------------------------------------------------------------
 
 (defn- toast-events
@@ -295,7 +295,7 @@
        (await (errors/on-error cause))))
     @events))
 
-(t/deftest ^:async authorization-error-shows-the-backend-hint-as-handled
+(t/deftest ^:async authorization-error-shows-a-translated-permission-message-as-handled
   (errors/reset-report-governor!)
   (let [hint   "You can only delete share-links you created"
         cause  (ex-info "http error" {:type :authorization
@@ -311,9 +311,10 @@
     (t/is (= hint (:hint props)))
     (t/is (str/includes? (:report props) "Last events:"))
     (t/is (str/includes? (:report props) "(stub last events)"))
-    (t/is (= hint (get-in (ptk/update toast {}) [:notification :content])))))
+    (t/is (= (i18n/tr "errors.not-share-link-owner")
+             (get-in (ptk/update toast {}) [:notification :content])))))
 
-(t/deftest ^:async authorization-profile-blocked-shows-the-backend-hint-as-handled
+(t/deftest ^:async authorization-profile-blocked-shows-a-translated-permission-message-as-handled
   (errors/reset-report-governor!)
   (let [hint   "profile is marked as blocked"
         cause  (ex-info "http error" {:type :authorization
@@ -327,7 +328,25 @@
     (t/is (= 1 (count (toast-events events))))
     (t/is (= "handled-exception" (::ev/name props)))
     (t/is (= hint (:hint props)))
-    (t/is (= hint (get-in (ptk/update toast {}) [:notification :content])))))
+    (t/is (= (i18n/tr "errors.profile-blocked")
+             (get-in (ptk/update toast {}) [:notification :content])))))
+
+(t/deftest ^:async authorization-profile-not-active-shows-a-translated-permission-message-as-handled
+  (errors/reset-report-governor!)
+  (let [hint   "profile is not active"
+        cause  (ex-info "http error" {:type :authorization
+                                      :code :profile-not-active
+                                      :hint hint})
+        events (await (run-authorization-handler cause))
+        report (first (report-events events))
+        toast  (first (toast-events events))
+        props  (deref report)]
+    (t/is (= 1 (count (report-events events))))
+    (t/is (= 1 (count (toast-events events))))
+    (t/is (= "handled-exception" (::ev/name props)))
+    (t/is (= hint (:hint props)))
+    (t/is (= (i18n/tr "errors.profile-not-active")
+             (get-in (ptk/update toast {}) [:notification :content])))))
 
 (t/deftest ^:async challenge-required-authorization-keeps-the-generic-toast-and-unhandled-report
   (errors/reset-report-governor!)
@@ -379,7 +398,7 @@
     (t/is (= (i18n/tr "errors.generic")
              (get-in (ptk/update toast {}) [:notification :content])))))
 
-(t/deftest ^:async authorization-error-without-hint-falls-back-to-the-generic-toast
+(t/deftest ^:async authorization-error-without-hint-still-shows-the-translated-permission-message
   (let [events (atom [])]
     (await
      (mock/with-mocks*
@@ -389,7 +408,7 @@
        (await (ptk/handle-error {:type :authorization :code :not-share-link-owner}))))
     (t/is (empty? (report-events @events)))
     (t/is (= 1 (count (toast-events @events))))
-    (t/is (= (i18n/tr "errors.generic")
+    (t/is (= (i18n/tr "errors.not-share-link-owner")
              (get-in (ptk/update (first (toast-events @events)) {}) [:notification :content])))))
 
 (t/deftest ^:async flash-keeps-the-canonical-event-name-and-derives-the-format

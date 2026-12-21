@@ -935,19 +935,21 @@
     (renew-organization-sso error)
     (show-authentication-error error)))
 
-;; User-facing permission errors show the backend hint and report as
-;; handled. Every other authorization code is a service-auth, edge
-;; (Cloudflare challenge) or unknown failure and keeps the generic
-;; handling, including the unhandled report name.
-(def ^:private handled-authorization-codes
-  "Authorization codes that are user-facing permission errors. Every other
-  code is a service-auth, edge (Cloudflare challenge) or unknown failure
-  and keeps the generic handling."
-  #{:not-share-link-owner :profile-blocked :profile-not-active})
+;; User-facing permission errors show a translated message and report as
+;; handled with the raw backend hint. Every other authorization code is a
+;; service-auth, edge (Cloudflare challenge) or unknown failure and keeps
+;; the generic handling, including the unhandled report name.
+(defn- authorization-toast-hint
+  [code]
+  (case code
+    :not-share-link-owner (tr "errors.not-share-link-owner")
+    :profile-blocked      (tr "errors.profile-blocked")
+    :profile-not-active   (tr "errors.profile-not-active")
+    nil))
 
 (defmethod ptk/handle-error :authorization
-  [{:keys [code hint] :as error}]
-  (if (contains? handled-authorization-codes code)
+  [{:keys [code] :as error}]
+  (if-let [hint (authorization-toast-hint code)]
     (do
       (when-let [cause (::instance error)]
         (ex/print-throwable cause :prefix "Authorization Error"))

@@ -48,19 +48,22 @@
       (->> (rp/cmd! :create-share-link params)
            (rx/map share-link-created)))))
 
-(defn delete-share-link
-  [{:keys [id] :as link}]
-  (ptk/reify ::delete-share-link
+(defn share-link-deleted
+  [id]
+  (ptk/reify ::share-link-deleted
     ptk/UpdateEvent
     (update [_ state]
       (update state :share-links
               (fn [links]
-                (filterv #(not= id (:id %)) links))))
+                (filterv #(not= id (:id %)) links))))))
 
+(defn delete-share-link
+  [{:keys [id]}]
+  (ptk/reify ::delete-share-link
     ptk/WatchEvent
     (watch [_ _ _]
       (->> (rp/cmd! :delete-share-link {:id id})
-           (rx/ignore)))))
+           (rx/map (constantly (share-link-deleted id)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; NOTIFICATIONS
