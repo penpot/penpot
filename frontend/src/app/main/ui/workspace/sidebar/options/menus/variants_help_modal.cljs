@@ -73,7 +73,8 @@
         (tr "workspace.options.component.variants-help-modal.outro")]]
 
       [:div {:class (stl/css :help-image)}
-       [:img {:src "images/help-variant-connection.png"
+       [:img {:class (stl/css :help-image-picture)
+              :src "images/help-variant-connection.png"
               :alt ""}]]]
 
      [:> modal-footer* {}
