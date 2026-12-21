@@ -21,6 +21,10 @@ export default {
       control: { type: "boolean" },
       description: "Whether the checkbox is checked",
     },
+    isMixed: {
+      control: { type: "boolean" },
+      description: "Whether only some of the checkboxes it sums up are checked",
+    },
     disabled: {
       control: { type: "boolean" },
       description: "Whether the checkbox is disabled",
@@ -28,6 +32,7 @@ export default {
   },
   args: {
     checked: false,
+    isMixed: false,
     disabled: false,
   },
   parameters: {
@@ -73,4 +78,11 @@ export const WithLongLabel = {
       <Checkbox {...args} />
     </div>
   ),
+};
+
+export const Mixed = {
+  args: {
+    label: "Every change",
+    isMixed: true,
+  },
 };

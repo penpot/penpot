@@ -1699,14 +1699,20 @@
 
 ;; --- Branch context banner (shown while editing a branch)
 
-(defn- banner-status
+(defn banner-status
   "What the bottom banner says about the open branch, most pressing
   first and in the order of its primary action: merged, archived,
-  conflicts, main moved, an open review, branch work."
+  conflicts, main moved, an open review, branch work. What main did never
+  hides the work of the branch: conflicts and new changes of main say it
+  after."
   [ctx pr]
   (let [ahead     (or (:ahead ctx) 0)
         behind    (or (:behind ctx) 0)
-        conflicts (or (:conflicts ctx) 0)]
+        conflicts (or (:conflicts ctx) 0)
+        with-work (fn [label]
+                    (cond-> label
+                      (pos? ahead)
+                      (dm/str " - " (tr "workspace.branches.banner.status.work" (i18n/c ahead)))))]
     (cond
       (= "merged" (:status ctx))
       {:id :merged
@@ -1726,12 +1732,12 @@
       (pos? conflicts)
       {:id :conflicts
        :icon i/triangle-alert
-       :label (tr "workspace.branches.banner.status.conflicts" (i18n/c conflicts))}
+       :label (with-work (tr "workspace.branches.banner.status.conflicts" (i18n/c conflicts)))}
 
       (pos? behind)
       {:id :behind
        :icon i/arrow-down
-       :label (tr "workspace.branches.banner.status.behind" (i18n/c behind))}
+       :label (with-work (tr "workspace.branches.banner.status.behind" (i18n/c behind)))}
 
       (some? pr)
       (let [[approvals total] (brui/current-approvals pr)]
@@ -1749,6 +1755,11 @@
       {:id :up-to-date
        :icon i/git-branch
        :label (tr "workspace.branches.banner.status.up-to-date")})))
+
+(def ^:private banner-margin
+  "The room, in pixels, the banner leaves free of the canvas at its
+  widest: the rulers and as much on the other side."
+  48)
 
 (mf/defc compare-banner-content*
   "What the banner says and offers while the branch is compared with
@@ -1931,7 +1942,10 @@
     (when ctx
       [:div {:id "branch-banner"
              :style (when (some? vport)
-                      #js {"insetInlineStart" (dm/str (brui/canvas-center vport rulers?) "px")})
+                      ;; never wider than the canvas: the text of the
+                      ;; banner gives way first
+                      #js {"insetInlineStart" (dm/str (brui/canvas-center vport rulers?) "px")
+                           "maxInlineSize" (dm/str (- (:width vport) banner-margin) "px")})
              :class (stl/css-case :branch-banner true
                                   :branch-banner-merged (or merged? archived?)
                                   :is-collapsed collapsed?)}
@@ -1950,7 +1964,9 @@
                                       :branch-banner-icon-warning (contains? #{:conflicts :counts-error} (:id status)))}
            [:> i/icon* {:icon-id (:icon status)}]]
           [:div {:class (stl/css :branch-banner-text)}
-           [:span {:class (stl/css :branch-banner-title)} (:label status)]
+           [:span {:class (stl/css :branch-banner-title)
+                   :title (:label status)}
+            (:label status)]
            (when fully-applied
              [:span {:class (stl/css :fully-applied-badge)}
               (tr "workspace.branches.fully-applied")])

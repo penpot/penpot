@@ -17,6 +17,10 @@ The `checkbox*` component is a toggle control. It allows users to switch between
 
 <Canvas of={Checkbox.Checked} />
 
+A checkbox that sums up a group of others shows a mixed state (`is-mixed`) when only some of them are checked. A click on it checks them all.
+
+<Canvas of={Checkbox.Mixed} />
+
 ## Anatomy
 
 The checkbox component consists of three main parts:
@@ -37,4 +41,4 @@ The checkbox component consists of three main parts:
 - For actions that require confirmation (use buttons instead).
 - For multiple choice selections (use radio buttons or select).
 - For temporary states that need explicit "Apply" action.
-- For ternary states.
+- For a value with three states. The mixed state is only for a checkbox that sums up others.

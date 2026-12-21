@@ -19,6 +19,7 @@
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [app.util.storage :as storage]
@@ -66,6 +67,52 @@
                    (ntf/warn content)
                    (ntf/success content)))
           (rx/empty))))))
+
+;; --- A branch that ended leaves its file in the history of the browser
+;;
+;; The Back button, or a tab reopened, asks for a file that is gone. The
+;; browser session remembers the branches this user ended and the file each
+;; one came from, so the workspace goes there in place of an error page
+;; (`check-ended-branch`).
+
+(def ^:private ended-storage-key
+  ::ended)
+
+(defn- remember-ended
+  "Remember that the branch file `file-id` is gone, and that it came from
+  `source-file-id`."
+  [file-id source-file-id]
+  (ptk/reify ::remember-ended
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (when (and (uuid? file-id) (uuid? source-file-id))
+        (binding [storage/*sync* true]
+          (swap! storage/session assoc-in [ended-storage-key file-id] source-file-id))))))
+
+(defn get-ended-source
+  "The file the ended branch file `file-id` came from, nil for a file that
+  is no branch this session ended."
+  [file-id]
+  (get-in @storage/session [ended-storage-key file-id]))
+
+(defn check-ended-branch
+  "Ask the server for the file `file-id` of a branch this session ended,
+  before anything of the workspace asks for it. A file that is gone takes
+  the user to the one it came from, in its place of the history. Any other
+  answer calls `on-open`: the file may be back, restored from the
+  dashboard, and other errors belong to the workspace."
+  [file-id on-open]
+  (ptk/reify ::check-ended-branch
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (let [open (fn [_] (on-open) (rx/empty))]
+        (->> (rp/cmd! :get-file-info {:id file-id})
+             (rx/mapcat open)
+             (rx/catch (fn [cause]
+                         (if (= :not-found (:type (ex-data cause)))
+                           (rx/of (dcm/go-to-workspace :file-id (get-ended-source file-id)
+                                                       ::rt/replace true))
+                           (open cause)))))))))
 
 (defn- reload-window
   []
@@ -433,8 +480,11 @@
               (rx/mapcat (fn [_] (rx/concat
                                   (rx/of (ntf/success (tr "workspace.branches.lifecycle.deleted"))
                                          (fetch-branches))
+                                  ;; there is a file to land on only when
+                                  ;; the branch deleted is the open file
                                   (if (uuid? land-on)
-                                    (rx/of (keep-toast land-on :success (tr "workspace.branches.lifecycle.deleted"))
+                                    (rx/of (remember-ended (:current-file-id state) land-on)
+                                           (keep-toast land-on :success (tr "workspace.branches.lifecycle.deleted"))
                                            (open-branch land-on))
                                     (rx/empty)))))
               (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error")))))))))))
@@ -1105,6 +1155,8 @@
                        (rx/of (if deleted?
                                 (ntf/warn content)
                                 (ntf/success content))
+                              (remember-ended (:branch-file-id branch)
+                                              (or land-on (:source-file-id branch)))
                               (fetch-branches))
                        (if (uuid? land-on)
                          (rx/of (keep-toast land-on (if deleted? :warning :success) content)

@@ -1692,3 +1692,60 @@
                                               "the list of the second card lands"))
                  (t/is (= {:file-id file-b :data rows-b} (:dashboard-branches @store))))
                (rx/dispose! store))))))
+
+;;; --- Going back to a branch that ended
+
+(defn- ^:async check-ended
+  "Check the ended branch file `file-id` with the server answering
+  `answer`, and tell where the user lands and whether the file opens."
+  [file-id answer]
+  (let [landings (atom [])
+        opened   (atom false)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [_ _] answer))
+        dcm/go-to-workspace (fn [& {:as params}]
+                              (swap! landings conj params)
+                              (ptk/data-event ::landed))}
+       (let [store (make-store)]
+         (ptk/emit! store (dwb/check-ended-branch file-id #(reset! opened true)))
+         (await (async/wait-for #(or (seq @landings) @opened) "the server answers"))
+         (rx/dispose! store))))
+    {:landings @landings :opened @opened}))
+
+(t/deftest ^:async a-branch-that-ended-leads-to-the-file-it-came-from
+  (let [gone (uuid/next)
+        main (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :end-file-branch cmd)
+                                     (rx/of {:status :merged})
+                                     (rx/empty))))
+              dwb/open-branch (fn [_] (ptk/data-event ::opened))}
+             (let [store (make-store-with {:current-file-id gone})]
+               (ptk/emit! store (dwb/end-branch {:id (uuid/next) :branch-file-id gone} {:land-on main}))
+               (await (async/wait-for #(some? (dwb/get-ended-source gone)) "the end is remembered"))
+               (rx/dispose! store))))
+    (t/is (= {:landings [{:file-id main ::rt/replace true}] :opened false}
+             (await (check-ended gone (rx/throw (ex-info "gone" {:type :not-found})))))
+          "in the place it had in the history")
+    (t/is (= {:landings [] :opened true}
+             (await (check-ended gone (rx/of {:id gone}))))
+          "a file that is back opens")
+    (t/is (= {:landings [] :opened true}
+             (await (check-ended gone (rx/throw (ex-info "offline" {:type :network})))))
+          "any other error is the workspace's to tell")))
+
+(t/deftest ^:async a-branch-that-was-kept-is-not-taken-for-gone
+  (let [kept (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :end-file-branch cmd)
+                                     (rx/of {:status :kept})
+                                     (rx/empty))))}
+             (let [store (make-store-with {:current-file-id kept})]
+               (ptk/emit! store (dwb/end-branch {:id (uuid/next) :branch-file-id kept}
+                                                {:land-on (uuid/next) :applied-only true}))
+               (await (async/wait-for #(some? (:notification @store)) "the user is told"))
+               (t/is (nil? (dwb/get-ended-source kept)))
+               (rx/dispose! store))))))

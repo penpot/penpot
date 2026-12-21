@@ -15,8 +15,10 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.branch-merge :as bm]
+   [app.common.math :as mth]
    [app.common.time :as ct]
    [app.common.types.component :as ctk]
+   [app.common.types.path :as path]
    [app.common.types.text :as txt]
    [app.common.types.token :as cto]
    [app.common.uuid :as uuid]
@@ -162,6 +164,8 @@
   (case attr
     (:rx :ry :r1 :r2 :r3 :r4) (tr "workspace.branches.compare.attr.corner-radius")
     :content         (tr "workspace.branches.compare.attr.text")
+    ;; the `:content` of a path, told apart by `readable-attrs`
+    :path            (tr "workspace.branches.compare.shape.path")
     :fills           (tr "workspace.branches.compare.attr.fill")
     :strokes         (tr "workspace.branches.compare.attr.stroke")
     :layout-gap      (tr "workspace.branches.compare.attr.gap")
@@ -271,10 +275,67 @@
     :selrect :points :position-data :plugin-data :applied-tokens :shapes
     :remote-synced :variant-id :variant-name :variant-properties})
 
-(defn visible-attrs
-  "The changed attrs a person reads: the ones that are not technical."
+;; A path keeps its outline in `:content`, as a text keeps its text, and
+;; its place in the outline too: a path that moves changes every point.
+
+(defn- path-content?
+  [v]
+  (and (some? v) (not (text-content? v)) (path/content? v)))
+
+(defn- path-offset
+  "How far the outline `to` is from `from` when it is the same one in
+  another place, as `{:x :y}`; nil when the outline itself changed."
+  [from to]
+  (let [from  (vec from)
+        to    (vec to)
+        delta (fn [ks]
+                (into []
+                      (mapcat (fn [[a b]]
+                                (keep (fn [k]
+                                        (let [va (get-in a [:params k])
+                                              vb (get-in b [:params k])]
+                                          (when (or (some? va) (some? vb))
+                                            (- (or vb 0) (or va 0)))))
+                                      ks)))
+                      (map vector from to)))
+        same  (fn [deltas]
+                (let [d (first deltas)]
+                  (when (and (some? d) (every? #(mth/close? d % 0.01) deltas))
+                    d)))]
+    (when (and (= (count from) (count to))
+               (= (map :command from) (map :command to)))
+      (let [dx (same (delta [:x :c1x :c2x]))
+            dy (same (delta [:y :c1y :c2y]))]
+        (when (and (some? dx) (some? dy))
+          {:x dx :y dy})))))
+
+(defn- readable-attrs
+  "The changed attrs with the `:content` of a path said as what it is: the
+  `:x` and `:y` of a path that only moved, as any other layer that moves,
+  and `:path` for one with another outline."
   [changed-attrs]
-  (into [] (remove (fn [[attr _]] (contains? technical-attrs attr))) changed-attrs))
+  (let [{:keys [source branch]} (:content changed-attrs)]
+    (if (and (path-content? source) (path-content? branch))
+      (let [others (dissoc changed-attrs :content)]
+        (if-let [offset (path-offset source branch)]
+          (let [from (path/calc-selrect source)
+                to   (path/calc-selrect branch)]
+            (cond-> others
+              (not (mth/almost-zero? (:x offset)))
+              (assoc :x {:source (:x from) :branch (:x to)})
+
+              (not (mth/almost-zero? (:y offset)))
+              (assoc :y {:source (:y from) :branch (:y to)})))
+          (assoc others :path {:source source :branch branch})))
+      changed-attrs)))
+
+(defn visible-attrs
+  "The changed attrs a person reads: the ones that are not technical, with
+  the outline of a path told apart from a text (`readable-attrs`)."
+  [changed-attrs]
+  (into []
+        (remove (fn [[attr _]] (contains? technical-attrs attr)))
+        (readable-attrs changed-attrs)))
 
 ;; --- The properties of a change, with their tokens
 
@@ -431,6 +492,7 @@
   [attr]
   (case attr
     :content                          (tr "workspace.branches.compare.summary.text")
+    :path                             (tr "workspace.branches.compare.summary.path")
     :name                             (tr "workspace.branches.compare.summary.renamed")
     (:x :y)                           (tr "workspace.branches.compare.summary.moved")
     (:width :height)                  (tr "workspace.branches.compare.summary.resized")
@@ -723,6 +785,15 @@
   [item inner]
   (into #{(:key item)} (map :key) inner))
 
+(defn group-inclusion
+  "How much of a group goes in, from the change keys its checkbox takes
+  (`change-keys`) and the ones left out: `:all`, `:none` or `:some`."
+  [change-keys excluded]
+  (cond
+    (not-any? excluded change-keys) :all
+    (every? excluded change-keys)   :none
+    :else                           :some))
+
 (def filter-order
   "The filters of the list of a comparison, in the order their chips
   show: everything, a status of the change, the changes not viewed yet
@@ -899,6 +970,19 @@
     {:source {:value source :token (side-tokens slots :source)}
      :branch {:value branch :token (side-tokens slots :branch)}}))
 
+(defn- path-sides
+  "What each side of a conflict shows for the outline of a path: where it
+  is when both sides only moved it, how many points it has otherwise."
+  [{:keys [source branch]}]
+  (let [moved? (some? (path-offset source branch))
+        side   (fn [content]
+                 (if moved?
+                   (let [{:keys [x y]} (path/calc-selrect content)]
+                     {:label (dm/str "X " (fmt-number x) ", Y " (fmt-number y))})
+                   {:value (vec content)}))]
+    {:source (side source)
+     :branch (side branch)}))
+
 (defn- tokens-row
   "The row of `:applied-tokens` (`row`) for the token `slots` no other row
   shows: named by the properties they drive, with the token of each side.
@@ -973,10 +1057,14 @@
                     (if (and (conflict? tokens) (not chosen?))
                       slots
                       (filterv #(not (contains? attrs (:owner %))) slots)))
-        with-side (fn [row]
-                    (assoc row
-                           :label (attr-label (:attr row))
-                           :sides (attr-sides row slots)))
+        with-side (fn [{:keys [attr source branch] :as row}]
+                    (if (and (= :content attr) (path-content? source) (path-content? branch))
+                      (assoc row
+                             :label (attr-label :path)
+                             :sides (path-sides row))
+                      (assoc row
+                             :label (attr-label attr)
+                             :sides (attr-sides row slots))))
         visible   (cond-> (mapv with-side shown)
                     (seq lone) (conj (tokens-row conflict tokens lone)))]
     (if (and (not-any? conflict? visible)
@@ -1156,7 +1244,10 @@
   [conflict]
   (boolean
    (and (per-attr? conflict)
-        (some #(and (= :content (:attr %)) (= :conflict (:origin %)))
+        (some #(and (= :content (:attr %))
+                    (= :conflict (:origin %))
+                    (not (path-content? (:source %)))
+                    (not (path-content? (:branch %))))
               (conflict-attr-rows conflict)))))
 
 (defn dropped-paragraphs

@@ -7050,6 +7050,13 @@ msgstr "En revisión - %s de %s aprobaciones"
 msgid "workspace.branches.banner.status.up-to-date"
 msgstr "Al día con main"
 
+#. Goes after what main has: "main has 2 new changes - this branch has 3 changes"
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.status.work"
+msgid_plural "workspace.branches.banner.status.work"
+msgstr[0] "esta rama tiene 1 cambio"
+msgstr[1] "esta rama tiene %s cambios"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1602
 msgid "workspace.branches.banner.view-main"
 msgstr "Ver en main"
@@ -8126,6 +8133,10 @@ msgstr[1] "%s ediciones"
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.text"
 msgstr "Texto reescrito"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.path"
+msgstr "Trazado editado"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.token-removed"
@@ -13230,8 +13241,17 @@ msgstr "main tal como está ahora"
 msgid "workspace.compare.side.aligned"
 msgstr "Main está desplazado %s, %s para alinear el cambio"
 
-msgid "workspace.compare.side.aligned-none"
-msgstr "No hay nada que alinear en este cambio"
+#: src/app/main/ui/workspace/compare/overlays.cljs
+msgid "workspace.compare.side.aligned-none.no-layer"
+msgstr "Main no se mueve: elige el cambio de una capa para alinearla"
+
+#: src/app/main/ui/workspace/compare/overlays.cljs
+msgid "workspace.compare.side.aligned-none.one-side"
+msgstr "Main no se mueve: esta capa solo está en uno de los lados"
+
+#: src/app/main/ui/workspace/compare/overlays.cljs
+msgid "workspace.compare.side.aligned-none.same-place"
+msgstr "Main no se mueve: esta capa está en el mismo sitio en los dos lados"
 
 msgid "workspace.compare.side.linked"
 msgstr "El zoom y el desplazamiento van vinculados"

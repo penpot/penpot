@@ -157,6 +157,18 @@
         {:x (- (:x to) (:x from))
          :y (- (:y to) (:y from))}))))
 
+(defn align-none-reason
+  "Why main is not moved for the entry `item` (`align-offset` is nil):
+  `:same-place` when both sides have its layer in one place, `:one-side`
+  when only one has it, and `:no-layer` when there is no layer to line up
+  with."
+  [canvas main item]
+  (if (= :shape (:kind item))
+    (if (and (contains? canvas (:id item)) (contains? main (:id item)))
+      :same-place
+      :one-side)
+    :no-layer))
+
 (defn can-peek?
   "Whether holding M shows main on the canvas: only while comparing a
   branch to main, with the changes shown, where the canvas shows the
@@ -205,6 +217,23 @@
            :objects (main-objects objects page-id (:items model) (:other-changes mode) false)})]
     (when (and (some? result) (not (identical? objects (:objects result))))
       result)))
+
+(defn peeked-objects
+  "The layers of the page `page-id` as main has them while M is held (see
+  `canvas-objects`), from the mode, the state of its diff and `objects`,
+  the page as the open branch has it. Nil the rest of the time. It is for
+  what is drawn over the canvas and names its layers: a board main lacks
+  must take its name with it."
+  [mode {:keys [diff direction]} objects page-id]
+  (when (and (:peek mode)
+             (can-peek? {:mode mode
+                         :phase (:phase mode)
+                         :incoming (= :source->branch direction)}))
+    (main-objects objects
+                  page-id
+                  (concat (:changes diff) (:conflicts diff))
+                  (:other-changes mode)
+                  false)))
 
 (defn chosen-marks
   "The marks of `marks` the canvas shows with the entry `selected`

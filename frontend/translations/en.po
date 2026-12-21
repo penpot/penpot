@@ -6947,6 +6947,13 @@ msgstr "In review - %s of %s approved"
 msgid "workspace.branches.banner.status.up-to-date"
 msgstr "Up to date with main"
 
+#. Goes after what main has: "main has 2 new changes - this branch has 3 changes"
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.status.work"
+msgid_plural "workspace.branches.banner.status.work"
+msgstr[0] "this branch has 1 change"
+msgstr[1] "this branch has %s changes"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1602
 msgid "workspace.branches.banner.view-main"
 msgstr "View in main"
@@ -11794,6 +11801,10 @@ msgid "workspace.branches.compare.summary.text"
 msgstr "Text rewritten"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.path"
+msgstr "Path edited"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.token-removed"
 msgstr "Token removed"
 
@@ -13083,8 +13094,17 @@ msgstr "main as it is now"
 msgid "workspace.compare.side.aligned"
 msgstr "Main is shifted %s, %s to line up the change"
 
-msgid "workspace.compare.side.aligned-none"
-msgstr "Nothing to line up for this change"
+#: src/app/main/ui/workspace/compare/overlays.cljs
+msgid "workspace.compare.side.aligned-none.no-layer"
+msgstr "Main stays in place: choose the change of a layer to line it up"
+
+#: src/app/main/ui/workspace/compare/overlays.cljs
+msgid "workspace.compare.side.aligned-none.one-side"
+msgstr "Main stays in place: only one side has this layer"
+
+#: src/app/main/ui/workspace/compare/overlays.cljs
+msgid "workspace.compare.side.aligned-none.same-place"
+msgstr "Main stays in place: this layer is in the same spot on both sides"
 
 msgid "workspace.compare.side.linked"
 msgstr "Zoom and pan are linked"

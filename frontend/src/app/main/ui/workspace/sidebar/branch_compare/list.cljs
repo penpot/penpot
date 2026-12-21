@@ -162,7 +162,8 @@
                         (comp (filter brc/selectable-item?)
                               (mapcat #(brc/row-keys % (get cascades (dwcp/item-key %)))))
                         (concat rows (mapcat :rows boards)))
-        included? (not-any? excluded toggles)
+        inclusion (brc/group-inclusion toggles excluded)
+        included? (= :all inclusion)
         on-header (mf/use-fn (mf/deps id on-fold) #(on-fold id))
         on-check  (mf/use-fn (mf/deps toggles included? on-toggle) #(on-toggle toggles (not included?)))]
     [:div {:class (stl/css :group)}
@@ -175,6 +176,7 @@
                  [:span {:class (stl/css :row-check)}
                   [:> checkbox* {:id (dm/str "group-" id)
                                  :checked included?
+                                 :is-mixed (= :some inclusion)
                                  :on-change on-check}]]))}]
      (when open?
        [:*

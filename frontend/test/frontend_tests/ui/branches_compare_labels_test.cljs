@@ -10,6 +10,7 @@
   them. The catalogue here is a stand-in for en.po: its values are picked
   to differ from the English the dialog used to hardcode."
   (:require
+   [app.common.types.path :as path]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.sidebar.branch-compare.detail :as brcd]
    [app.util.i18n :as i18n]
@@ -28,6 +29,8 @@
        "workspace.branches.compare.attr.padding" "Margen interior"
        "workspace.branches.compare.summary.attr" "%s cambiado"
        "workspace.branches.compare.summary.moved" "Movido"
+       "workspace.branches.compare.summary.path" "Trazado editado"
+       "workspace.branches.compare.shape.path" "Trazado"
        "workspace.branches.compare.summary.more" #js ["y 1 más" "y %s más"]
        "workspace.branches.compare.summary.token-removed" "Token quitado"
        "workspace.branches.compare.summary.token-changed" "Token cambiado"
@@ -322,3 +325,51 @@
 (t/deftest corners-with-different-values-ask-apart
   (let [conflict (conflict-of {:type :rect :r1 0 :r2 0} {:type :rect :r1 4 :r2 4} {:type :rect :r1 8 :r2 9})]
     (t/is (= [[:r1] [:r2]] (map :attrs (brc/conflict-choices conflict))))))
+
+;; --- The outline of a path
+
+(defn- outline
+  "A path of three points and a curve, moved by `dx` and `dy`."
+  [dx dy]
+  (path/content [{:command :move-to :params {:x (+ 10 dx) :y (+ 20 dy)}}
+                 {:command :line-to :params {:x (+ 40 dx) :y (+ 20 dy)}}
+                 {:command :curve-to :params {:c1x (+ 40 dx) :c1y (+ 25 dy)
+                                              :c2x (+ 35 dx) :c2y (+ 30 dy)
+                                              :x (+ 30 dx) :y (+ 30 dy)}}]))
+
+(defn- path-change
+  [to]
+  {:content {:source (outline 0 0) :branch to}})
+
+(t/deftest a-path-that-only-moved-is-a-layer-that-moved
+  (t/is (= [[:y {:source 20 :branch 60}]]
+           (brc/visible-attrs (path-change (outline 0 40)))))
+  (t/is (= "Movido" (summary (path-change (outline 0 40))))))
+
+(t/deftest a-path-moved-both-ways-shows-both
+  (t/is (= #{:x :y} (set (map first (brc/visible-attrs (path-change (outline 5 40))))))))
+
+(t/deftest a-path-with-another-outline-is-no-text
+  (let [edited (path/content (assoc-in (vec (outline 0 0)) [1 :params :x] 60))]
+    (t/is (= [:path] (map first (brc/visible-attrs (path-change edited)))))
+    (t/is (= "Trazado editado" (summary (path-change edited))))))
+
+(t/deftest a-path-with-one-point-more-is-edited
+  (let [longer (path/content (conj (vec (outline 0 0)) {:command :line-to :params {:x 0 :y 0}}))]
+    (t/is (= "Trazado editado" (summary (path-change longer))))))
+
+(t/deftest a-conflict-on-a-path-asks-for-the-path-not-for-a-text
+  (let [conflict (conflict-of {:type :path :content (outline 0 0)}
+                              {:type :path :content (outline 0 40)}
+                              {:type :path :content (outline 0 80)})
+        [row]    (brc/conflict-choices conflict)]
+    (t/is (false? (brc/text-conflict? conflict)))
+    (t/is (= "Trazado" (:label row)))
+    (t/is (= {:source {:label "X 10, Y 60"} :branch {:label "X 10, Y 100"}} (:sides row)))))
+
+;; --- How much of a group goes in
+
+(t/deftest a-group-goes-in-whole-in-part-or-not-at-all
+  (t/is (= :all (brc/group-inclusion #{"a" "b"} #{})))
+  (t/is (= :some (brc/group-inclusion #{"a" "b"} #{"a" "other"})))
+  (t/is (= :none (brc/group-inclusion #{"a" "b"} #{"a" "b"}))))

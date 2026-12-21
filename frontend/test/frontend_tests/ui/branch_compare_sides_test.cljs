@@ -412,3 +412,44 @@
                4 {:id 4 :shape-id (uuid/next) :status "open"}}]
     (t/is (= [1 2] (sort (mapv :id (detail/layer-tasks tasks layer))))
           "one to do and one to verify; a verified one is closed")))
+
+;; --- What is drawn over the canvas while M is held
+
+(def ^:private peeking
+  {:phase :compare :peek true :hidden false})
+
+(def ^:private added-board
+  "The branch added a board to its page: main has none of it."
+  {:kind :shape :status :added :id :new-board :page-id page-id
+   :shape {:id :new-board :type :frame :name "New" :parent-id uuid/zero}})
+
+(def ^:private with-board
+  (-> branch-objects
+      (assoc :new-board {:id :new-board :type :frame :name "New"
+                         :parent-id uuid/zero :frame-id uuid/zero})
+      (update-in [uuid/zero :shapes] (fnil conj []) :new-board)))
+
+(t/deftest a-board-main-lacks-takes-its-name-with-it
+  (let [main (cc/peeked-objects peeking {:direction :branch->source
+                                         :diff {:changes [added-board]}}
+                                with-board page-id)]
+    (t/is (some? main))
+    (t/is (not (contains? main :new-board)))
+    (t/is (not-any? #{:new-board} (get-in main [uuid/zero :shapes])))))
+
+(t/deftest the-names-are-the-ones-of-the-branch-the-rest-of-the-time
+  (let [diff {:direction :branch->source :diff {:changes [added-board]}}]
+    (t/is (nil? (cc/peeked-objects (assoc peeking :peek false) diff with-board page-id)))
+    (t/is (nil? (cc/peeked-objects (assoc peeking :hidden true) diff with-board page-id)))
+    (t/is (nil? (cc/peeked-objects nil diff with-board page-id)))
+    (t/is (nil? (cc/peeked-objects peeking (assoc diff :direction :source->branch) with-board page-id)))))
+
+;; --- Why main is not moved to line up a change
+
+(t/deftest main-says-why-it-stays-in-place
+  (let [item   {:kind :shape :id :a}
+        canvas {:a {:id :a}}]
+    (t/is (= :same-place (cc/align-none-reason canvas canvas item)))
+    (t/is (= :one-side (cc/align-none-reason canvas {} item)))
+    (t/is (= :no-layer (cc/align-none-reason canvas canvas {:kind :color :id :a})))
+    (t/is (= :no-layer (cc/align-none-reason canvas canvas nil)))))

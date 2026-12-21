@@ -11,7 +11,8 @@
   actions that write, which the server refuses to a viewer, are left out."
   (:require
    [app.main.ui.workspace.sidebar.branches :as brs]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [cuerdas.core :as str]))
 
 (def ^:private ahead-branch {:status "open" :ahead 3 :behind 0 :conflicts 0})
 (def ^:private behind-branch {:status "open" :ahead 3 :behind 2 :conflicts 0})
@@ -97,3 +98,22 @@
 (t/deftest the-author-of-a-review-may-close-it-even-without-edition
   (t/is (some #{"close-review"}
               (brs/entry-menu ahead-branch review {:can-edit false :can-close true}))))
+
+;; --- Banner: what it says
+
+(def ^:private work-key "workspace.branches.banner.status.work")
+
+(defn- says-work?
+  [ctx]
+  (str/includes? (:label (brs/banner-status ctx nil)) work-key))
+
+(t/deftest new-changes-in-main-do-not-hide-the-work-of-the-branch
+  (t/is (= :behind (:id (brs/banner-status behind-branch nil))) "main still comes first")
+  (t/is (says-work? behind-branch)))
+
+(t/deftest conflicts-do-not-hide-the-work-of-the-branch
+  (t/is (= :conflicts (:id (brs/banner-status (assoc behind-branch :conflicts 1) nil))))
+  (t/is (says-work? (assoc behind-branch :conflicts 1))))
+
+(t/deftest a-branch-without-work-speaks-of-main-alone
+  (t/is (not (says-work? (assoc behind-branch :ahead 0)))))
