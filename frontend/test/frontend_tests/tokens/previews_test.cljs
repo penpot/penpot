@@ -36,10 +36,10 @@
   {:before (fn []
              (thp/reset-idmap!)
              (thw/setup-wasm-mocks!)
-             (tohp/enable-token-values!))
+             (tohp/enable-token-values))
    :after  (fn []
              (thw/teardown-wasm-mocks!)
-             (tohp/restore-features!))})
+             (tohp/restore-features))})
 
 (defn- with-stale-main
   "`file` with a main component on the page `:page2` whose root applies the

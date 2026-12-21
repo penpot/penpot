@@ -30,10 +30,10 @@
   {:before (fn []
              (thp/reset-idmap!)
              (thw/setup-wasm-mocks!)
-             (tohp/enable-token-values!))
+             (tohp/enable-token-values))
    :after  (fn []
              (thw/teardown-wasm-mocks!)
-             (tohp/restore-features!))})
+             (tohp/restore-features))})
 
 (defn- lock-saves
   "`store` with the workspace locked because saves fail."

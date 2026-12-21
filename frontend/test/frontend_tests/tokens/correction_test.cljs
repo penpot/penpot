@@ -43,10 +43,10 @@
   {:before (fn []
              (thp/reset-idmap!)
              (thw/setup-wasm-mocks!)
-             (tohp/enable-token-values!))
+             (tohp/enable-token-values))
    :after  (fn []
              (thw/teardown-wasm-mocks!)
-             (tohp/restore-features!))})
+             (tohp/restore-features))})
 
 (t/deftest ^:async a-page-without-tokens-is-ready-when-it-opens
   (let [store (ths/setup-store (cthf/sample-file :file))

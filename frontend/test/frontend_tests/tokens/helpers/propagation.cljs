@@ -59,12 +59,12 @@
 
 (def ^:private global-features features/global-enabled-features)
 
-(defn enable-token-values!
+(defn enable-token-values
   "Set up the next stores with `token-values-features`, until
-  `restore-features!`. For the fixtures of the tests of the lazy tokens."
+  `restore-features`. For the fixtures of the tests of the lazy tokens."
   []
   (set! features/global-enabled-features token-values-features))
 
-(defn restore-features!
+(defn restore-features
   []
   (set! features/global-enabled-features global-features))

@@ -105,12 +105,15 @@
         state  (ptk/update first {})
         again  (dwntf/handle-file-change msg)
         state' (ptk/update again state)]
-    (t/is (= [::dch/commit] (mapv ptk/type (await (watch-event first state)))))
+    (t/is (= [::dch/apply-changes-locally ::dwe/clear-removed-edition]
+             (mapv ptk/type (await (watch-event first state)))))
     (t/is (empty? (await (watch-event again state'))))
     (t/testing "another revision of the file is applied"
       (let [next (dwntf/handle-file-change (assoc msg :revn 2))
             _    (ptk/update next state')]
-        (t/is (= [::dch/commit] (mapv ptk/type (await (watch-event next state')))))))))
+        (t/is (= [::dch/apply-changes-locally ::dwe/clear-removed-edition]
+                 (mapv ptk/type (await (watch-event next state')))))))))
+
 ;; --- Missed changes
 
 (defn- ^:async resync-requests
@@ -162,10 +165,16 @@
        (await (async/observe (->> (ptk/watch resync state (rx/empty))
                                   ;; The missed changes, checked on the state
                                   (rx/mapcat #(ptk/watch % state (rx/empty)))
-                                  ;; Each change applied, as its commit
+                                  ;; Each change applied
                                   (rx/mapcat #(if (ptk/type? ::dwntf/handle-file-change %)
                                                 (ptk/watch % state (rx/empty))
-                                                (rx/of %))))
+                                                (rx/of %)))
+                                  ;; The commit of each application that succeeds
+                                  (rx/mapcat #(if (ptk/type? ::dch/apply-changes-locally %)
+                                                (ptk/watch % state (rx/empty))
+                                                (rx/of %)))
+                                  (rx/filter #(or (dch/commit? %)
+                                                  (ptk/type? ::dw/reload-current-file %))))
                              :on-next #(swap! events conj %)))))
     (mapv #(if (dch/commit? %) (:file-revn (deref %)) :reload)
           @events)))
