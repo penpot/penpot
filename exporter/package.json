@@ -22,7 +22,7 @@
     "playwright": "1.65.1",
     "raw-body": "^4.0.0",
     "source-map-support": "^0.5.21",
-    "style-dictionary": "5.5.5",
+    "style-dictionary": "5.8.0",
     "tinycolor2": "^1.6.0",
     "undici": "^8.12.4",
     "xml-js": "^1.6.11",
