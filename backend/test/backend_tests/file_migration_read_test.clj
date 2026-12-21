@@ -111,20 +111,19 @@
     (t/is (uuid? (get ids-before second-id)))
     (t/is (= (get ids-before second-id) (get ids-after second-id)))))
 
-(t/deftest page-flow-migration-does-not-persist-a-partial-repair
-  (let [{:keys [id]} (prepare-file-with-legacy-flows true)
+(t/deftest page-flow-migration-removes-invalid-flows-and-persists-valid-ones
+  (let [{:keys [id page-id second-id]} (prepare-file-with-legacy-flows true)
         before (bfc/get-file th/*system* id :migrate? false)
         original (bfc/get-file th/*system* id :migrate? false :realize? true)
-        error (try
-                (bfc/get-file th/*system* id)
-                nil
-                (catch clojure.lang.ExceptionInfo cause (ex-data cause)))
+        _ (bfc/get-file th/*system* id)
         after (bfc/get-file th/*system* id :migrate? false)
-        persisted (bfc/get-file th/*system* id :migrate? false :realize? true)]
-    (t/is (= :data-validation (:code error)))
-    (t/is (not (contains? (:migrations after) flow-migration)))
-    (t/is (= (fragment-ids before) (fragment-ids after)))
-    (t/is (= (:data original) (:data persisted)))))
+        persisted (bfc/get-file th/*system* id :migrate? false :realize? true)
+        path [:data :pages-index]]
+    (t/is (not (contains? (:migrations before) flow-migration)))
+    (t/is (contains? (:migrations after) flow-migration))
+    (t/is (= (get-in original (conj path page-id :flows))
+             (vec (vals (get-in persisted (conj path page-id :flows))))))
+    (t/is (= {} (get-in persisted (conj path second-id :flows))))))
 
 (defn- migrate-after-flow-deletion
   [delete-board?]

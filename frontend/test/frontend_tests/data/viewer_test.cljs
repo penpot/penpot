@@ -270,6 +270,16 @@
         index  (await (get-initial-frame-index bundle {}))]
     (t/is (= 1 index))))
 
+(t/deftest ^:async opens-first-flow-in-natural-name-order
+  (let [bundle (bundle-with-flows [] nil)
+        id-a   (uuid/custom 8 1)
+        id-b   (uuid/custom 8 2)
+        flows  {id-a {:id id-a :name "Flow 10" :starting-frame third-board}
+                id-b {:id id-b :name "Flow 2" :starting-frame second-board}}
+        bundle (assoc-in bundle [:file :data :pages-index page-id :flows] flows)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 1 index))))
+
 (t/deftest ^:async skips-hidden-and-missing-flow-starts
   (let [bundle (bundle-with-flows [hidden-board missing-board second-board] nil)
         index  (await (get-initial-frame-index bundle {}))]

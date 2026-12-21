@@ -32,6 +32,120 @@
   (binding [ffeat/*current* #{"components/v2"}]
     (ctf/make-file-data file-id page-id)))
 
+(t/deftest set-flow-rejects-missing-board
+  (let [page-id (uuid/next)
+        flow-id (uuid/next)
+        data    (make-file-data (uuid/next) page-id)
+        change  {:type :set-flow :page-id page-id :id flow-id
+                 :params {:id flow-id :name "Start" :starting-frame (uuid/next)}}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data [change])))))
+
+(t/deftest set-flow-accepts-a-board-added-later-in-the-batch
+  (let [page-id  (uuid/next)
+        flow-id  (uuid/next)
+        board-id (uuid/next)
+        data     (make-file-data (uuid/next) page-id)
+        changes  [{:type :set-flow :page-id page-id :id flow-id
+                   :params {:id flow-id :name "Start" :starting-frame board-id}}
+                  {:type :add-obj :page-id page-id :id board-id :frame-id uuid/zero
+                   :obj (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                          :frame-id uuid/zero :parent-id uuid/zero})}]
+        result   (ch/process-changes data changes)]
+    (t/is (= board-id (get-in result [:pages-index page-id :flows flow-id :starting-frame])))))
+
+(t/deftest deleting-a-board-without-its-flow-is-rejected
+  (let [page-id  (uuid/next)
+        flow-id  (uuid/next)
+        board-id (uuid/next)
+        data     (-> (make-file-data (uuid/next) page-id)
+                     (assoc-in [:pages-index page-id :objects board-id]
+                               (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                                 :frame-id uuid/zero :parent-id uuid/zero}))
+                     (assoc-in [:pages-index page-id :flows flow-id]
+                               {:id flow-id :name "Start" :starting-frame board-id}))
+        changes  [{:type :del-obj :page-id page-id :id board-id}]]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data changes)))))
+
+(t/deftest replacing-a-flow-board-with-a-non-board-is-rejected
+  (let [page-id  (uuid/next)
+        flow-id  (uuid/next)
+        board-id (uuid/next)
+        data     (-> (make-file-data (uuid/next) page-id)
+                     (assoc-in [:pages-index page-id :objects board-id]
+                               (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                                 :frame-id uuid/zero :parent-id uuid/zero}))
+                     (assoc-in [:pages-index page-id :flows flow-id]
+                               {:id flow-id :name "Start" :starting-frame board-id}))
+        change   {:type :add-obj :page-id page-id :id board-id :frame-id uuid/zero
+                  :obj (cts/setup-shape {:id board-id :type :rect :name "Rectangle"
+                                         :frame-id uuid/zero :parent-id uuid/zero})}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data [change])))))
+
+(t/deftest adding-a-page-rejects-a-flow-with-a-mismatched-id
+  (let [file-id  (uuid/next)
+        old-page (uuid/next)
+        page-id  (uuid/next)
+        board-id (uuid/next)
+        flow-id  (uuid/next)
+        page     (-> (get-in (make-file-data file-id page-id) [:pages-index page-id])
+                     (assoc-in [:objects board-id]
+                               (cts/setup-shape {:id board-id :type :frame}))
+                     (assoc-in [:flows flow-id]
+                               {:id (uuid/next) :name "Start" :starting-frame board-id}))
+        change   {:type :add-page :page page}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes (make-file-data file-id old-page) [change])))))
+
+(t/deftest adding-a-page-checks-the-effective-page-id
+  (let [file-id  (uuid/next)
+        old-page (uuid/next)
+        page-id  (uuid/next)
+        flow-id  (uuid/next)
+        page     (-> (get-in (make-file-data file-id page-id) [:pages-index page-id])
+                     (assoc-in [:flows flow-id]
+                               {:id flow-id :name "Start" :starting-frame (uuid/next)}))
+        change   {:type :add-page :id (uuid/next) :page page}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes (make-file-data file-id old-page) [change])))))
+
+(t/deftest adding-a-page-rejects-an-explicit-nil-flow-container
+  (let [file-id  (uuid/next)
+        old-page (uuid/next)
+        page-id  (uuid/next)
+        page     (get-in (make-file-data file-id page-id) [:pages-index page-id])
+        data     (make-file-data file-id old-page)]
+    (t/is (some? (get-in (ch/process-changes data [{:type :add-page :page page}])
+                         [:pages-index page-id])))
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data [{:type :add-page :page (assoc page :flows nil)}])))))
+
+(t/deftest deleting-and-restoring-a-board-and-shared-flows
+  (let [page-id  (uuid/next)
+        flow-a   (uuid/next)
+        flow-b   (uuid/next)
+        board-id (uuid/next)
+        board    (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                   :frame-id uuid/zero :parent-id uuid/zero})
+        flow     {:id flow-a :name "Start" :starting-frame board-id}
+        other    {:id flow-b :name "Other" :starting-frame board-id}
+        data     (-> (make-file-data (uuid/next) page-id)
+                     (assoc-in [:pages-index page-id :objects board-id] board)
+                     (assoc-in [:pages-index page-id :flows] {flow-a flow flow-b other}))
+        delete   [{:type :set-flow :page-id page-id :id flow-a :params nil}
+                  {:type :set-flow :page-id page-id :id flow-b :params nil}
+                  {:type :del-obj :page-id page-id :id board-id}]
+        restore  [{:type :set-flow :page-id page-id :id flow-a :params flow}
+                  {:type :set-flow :page-id page-id :id flow-b :params other}
+                  {:type :add-obj :page-id page-id :id board-id :frame-id uuid/zero :obj board}]
+        deleted  (ch/process-changes data delete)
+        restored (ch/process-changes deleted restore)
+        redone   (ch/process-changes restored delete)]
+    (t/is (= {flow-a flow flow-b other} (get-in restored [:pages-index page-id :flows])))
+    (t/is (nil? (get-in redone [:pages-index page-id :flows])))))
+
 (defn- without-modified-at
   [data]
   (walk/prewalk
@@ -1111,11 +1225,15 @@
 (t/deftest set-flow-1
   (let [file-id (uuid/custom 2 2)
         page-id (uuid/custom 1 1)
-        data    (make-file-data file-id page-id)]
+        board-id (uuid/custom 3 3)
+        data    (assoc-in (make-file-data file-id page-id)
+                          [:pages-index page-id :objects board-id]
+                          (cts/setup-shape {:id board-id :type :frame}))]
 
     (smt/check!
      (smt/for [change (sg/generator ch/schema:set-flow-change)]
-       (let [change (assoc change :page-id page-id)
+       (let [change (cond-> (assoc change :page-id page-id)
+                      (:params change) (assoc-in [:params :starting-frame] board-id))
              result (ch/process-changes data [change])]
          (= (:params change)
             (get-in result [:pages-index page-id :flows (:id change)]))))
@@ -1124,12 +1242,17 @@
 (t/deftest set-flow-2
   (let [file-id (uuid/custom 2 2)
         page-id (uuid/custom 1 1)
-        data    (make-file-data file-id page-id)]
+        board-id (uuid/custom 3 3)
+        data    (assoc-in (make-file-data file-id page-id)
+                          [:pages-index page-id :objects board-id]
+                          (cts/setup-shape {:id board-id :type :frame}))]
 
     (smt/check!
      (smt/for [change (->> (sg/generator ch/schema:set-flow-change)
                            (sg/filter :params))]
-       (let [change1 (assoc change :page-id page-id)
+       (let [change1 (-> change
+                         (assoc :page-id page-id)
+                         (assoc-in [:params :starting-frame] board-id))
              result1 (ch/process-changes data [change1])
 
              change2 (assoc change1 :params nil)
