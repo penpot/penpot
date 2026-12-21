@@ -97,7 +97,9 @@
                           (let [file (fdata/realize-pointers cfg snapshot)]
                             (fmg/migrate-file
                              file
-                             (delay (bfc/get-resolved-file-libraries cfg file))))
+                             (delay (bfc/get-resolved-file-libraries cfg file))
+                             :skip-noop-repair-validation true
+                             :reserved-page-ids (delay (bfc/get-shared-page-ids cfg file-id))))
                           (fdata/realize-pointers cfg snapshot)))]
         (-> base-file
             (assoc :data (:data file))

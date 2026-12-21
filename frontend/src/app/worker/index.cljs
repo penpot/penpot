@@ -89,12 +89,15 @@
     (try
       (if-let [old-page (dm/get-in @state [:pages-index page-id])]
         (let [changes  (filterv index-change? changes)
-              new-page (-> state
-                           (swap! ch/process-changes changes false)
-                           (dm/get-in [:pages-index page-id]))]
+              deleted? (some #(and (= :del-page (:type %)) (= page-id (:id %))) changes)
+              new-page (when-not deleted?
+                         (-> state
+                             (swap! ch/process-changes changes false)
+                             (dm/get-in [:pages-index page-id])))]
           (if (nil? new-page)
             ;; The changes deleted the page
             (swap! state #(-> %
+                              (update :pages-index dissoc page-id)
                               (update ::snap dissoc page-id)
                               (update ::selection dissoc page-id)))
 

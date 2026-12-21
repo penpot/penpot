@@ -33,12 +33,12 @@
   (if (contains? fdata :pages-index)
     (update fdata :pages-index d/update-vals
             (fn [page]
-              (update page :objects
-                      (fn [objects]
-                        (if (or (omap/objects-map? objects)
-                                (omap.legacy/objects-map? objects))
-                          (update-fn objects)
-                          objects)))))
+              (d/update-when page :objects
+                             (fn [objects]
+                               (if (or (omap/objects-map? objects)
+                                       (omap.legacy/objects-map? objects))
+                                 (update-fn objects)
+                                 objects)))))
     fdata))
 
 
@@ -51,19 +51,24 @@
   (update file :data process-objects (partial into {})))
 
 (defn enable-objects-map
-  "Ensure every page holds an ObjectsMap. Unloaded pointers are left
+  "Wrap existing non-nil page objects in an ObjectsMap. Unloaded pointers are left
   untouched: the fragment they point to was written by an `encode-file`
   that already wrapped its objects, and loading it only to wrap it again
-  costs one page read per untouched page on every save. A page whose
-  fragment predates the feature is wrapped when it is first loaded or
-  edited; a data migration that enables the feature must rewrite the
-  data itself."
+  costs one page read per untouched page on every save. An unchanged legacy
+  ObjectsMap fragment is already wrapped too: inspecting its page need not
+  decode and re-encode its shapes. Edited fragments use the current format.
+  A plain fragment is wrapped when first loaded or edited; a migration that
+  enables the feature must rewrite the data itself. Do not turn absent or
+  nil objects into an empty map: restores must preserve those values."
   [file & _opts]
   (let [update-page
         (fn [page]
-          (if (and (pmap/pointer-map? page) (not (pmap/loaded? page)))
+          (if (and (pmap/pointer-map? page)
+                   (or (not (pmap/loaded? page))
+                       (and (not (pmap/modified? page))
+                            (omap.legacy/objects-map? (:objects page)))))
             page
-            (update page :objects omap/wrap)))
+            (d/update-when page :objects #(some-> % omap/wrap))))
 
         update-data
         (fn [fdata]
@@ -415,13 +420,14 @@
 
   Every pointer created here carries the file id in its metadata, which
   is what lets the loader resolve a fragment without knowing which file
-  it is working on."
+  it is working on. Do not wrap nil page entries: a pointer cannot
+  represent nil without turning it into an empty map on dereference."
   [file & _opts]
   (binding [pmap/*metadata* (assoc pmap/*metadata* :file-id (:id file))]
     (-> file
         (update :data (fn [fdata]
                         (-> fdata
-                            (update :pages-index d/update-vals pmap/wrap)
+                            (update :pages-index d/update-vals #(some-> % pmap/wrap))
                             (d/update-when :components pmap/wrap))))
         (update :features conj "fdata/pointer-map"))))
 
@@ -468,6 +474,7 @@
   [{:keys [root pages]} file]
   (letfn [(reattach [current orig]
             (if (or (identical? current orig)
+                    (identical? current @orig)
                     (= (realize-entry current) (realize-entry orig)))
               orig
               current))

@@ -9,6 +9,12 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]))
 
+(defn page-id-matches?
+  "Whether the index contains a page with the given UUID as its identity."
+  [pages-index page-id]
+  (and (uuid? page-id)
+       (= page-id (:id (get pages-index page-id)))))
+
 (defn get-page
   [file-data id]
   (dm/get-in file-data [:pages-index id]))
