@@ -715,14 +715,20 @@
                        (assoc :update-layout update-layout?))]
         (rx/of (rt/nav :workspace params ::rt/new-window true))))))
 
+(defn page-tokens-ready?
+  "Whether `event` tells that the page `page-id` holds the values of its
+  tokens."
+  [page-id event]
+  (and (ptk/type? ::dwtc/tokens-ready event)
+       (= page-id (:page-id (deref event)))))
+
 (defn go-to-page-then
-  "Open the page `page-id` and, once it holds the values of its tokens, emit
-  the events of `(f)`."
-  [stream page-id f]
+  "Open the page `page-id` and, at the first event of `stream` that
+  `ready?` takes, emit the events of `(f)`."
+  [stream ready? page-id f]
   (rx/merge
    (->> stream
-        (rx/filter (ptk/type? ::dwtc/tokens-ready))
-        (rx/filter #(= page-id (:page-id (deref %))))
+        (rx/filter ready?)
         (rx/take 1)
         (rx/observe-on :async)
         (rx/mapcat (fn [_] (f))))
@@ -772,7 +778,7 @@
             (when (some? page-id)
               (if (= page-id current-page-id)
                 (select-and-zoom ids)
-                (go-to-page-then stream page-id #(select-and-zoom ids))))))))))
+                (go-to-page-then stream (partial page-tokens-ready? page-id) page-id #(select-and-zoom ids))))))))))
 
 (defn library-thumbnails-fetched
   [thumbnails]

@@ -155,7 +155,7 @@
         tree      (gm/set-objects-modifiers {id {:modifiers (ctm/reflow-modifiers)}} objects)
         transform (clp/modifiers-transform tree)]
     (cls/generate-update-shapes changes (keys tree) transform objects
-                                {:ignore-touched true :attrs clp/transform-attrs})))
+                                {:ignore-touched true :attrs ctm/transform-attrs})))
 
 (defn- with-layouts-reflow
   "Reflow the layouts among `ids`, as the frontend's :layout/update does
@@ -195,7 +195,7 @@
                       next (cls/generate-update-shapes
                             (pcb/empty-changes nil (:id page)) (keys tree)
                             (clp/modifiers-transform tree) (:objects page)
-                            {:ignore-touched true :attrs clp/transform-attrs})]
+                            {:ignore-touched true :attrs ctm/transform-attrs})]
                   (pcb/concat-changes changes next)))))
           (pcb/empty-changes)
           (get-in (tm/file situation) [:data :pages-index])))
@@ -247,7 +247,7 @@
                                                               (:objects page) {})
                                   (cls/generate-update-shapes [(:id parent)]
                                                               (fn [parent objects]
-                                                                (cls/fix-parent-sizing parent objects #{shape-id} attrs))
+                                                                (ctl/fix-parent-sizing parent objects #{shape-id} attrs))
                                                               (:objects page)
                                                               {:with-objects? true :skip-grid-reassignment? true}))))
                       (and (= :layout-item-absolute property)
@@ -611,7 +611,7 @@
          changes   (-> (cls/generate-update-shapes
                         (pcb/empty-changes nil (:id page)) (keys tree) transform objects
                         {:ignore-tree (clp/calculate-ignore-tree objects (keys tree) transform #{(:id shape)})
-                         :attrs clp/transform-attrs})
+                         :attrs ctm/transform-attrs})
                        ;; as the frontend's transform, the groups around the shapes take their new bounds
                        (pcb/resize-parents (keys tree)))]
      (cond-> changes

@@ -268,7 +268,7 @@
                                                {:ignore-tree (clp/calculate-ignore-tree objects ids
                                                                                         (clp/modifiers-transform modif-tree)
                                                                                         #{(:id shape)})
-                                                :attrs clp/transform-attrs})]
+                                                :attrs ctm/transform-attrs})]
     (thf/apply-changes file changes)))
 
 (defn- edit-and-sync

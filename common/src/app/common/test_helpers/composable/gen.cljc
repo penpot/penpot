@@ -97,7 +97,7 @@
         transform (clp/modifiers-transform tree)
         changes   (cls/generate-update-shapes
                    (pcb/empty-changes nil (:id page)) (keys tree) transform objects
-                   {:ignore-touched true :attrs clp/transform-attrs})]
+                   {:ignore-touched true :attrs ctm/transform-attrs})]
     (tm/with-file situation (thf/apply-changes file changes))))
 
 (defn- with-layout-children
