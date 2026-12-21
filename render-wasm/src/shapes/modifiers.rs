@@ -528,6 +528,7 @@ pub fn propagate_modifiers(
     modifiers: &[TransformEntry],
     pixel_precision: PixelPrecision,
 ) -> Result<Vec<TransformEntry>> {
+    let input_ids: FxHashSet<Uuid> = modifiers.iter().map(|entry| entry.id).collect();
     let mut entries: VecDeque<_> = modifiers
         .iter()
         .map(|entry| {
@@ -634,8 +635,17 @@ pub fn propagate_modifiers(
         }
     }
 
+    // `f32` layout leaves sub-tolerance noise on shapes the input did not
+    // touch; drop it so it is not committed. Shapes the input names keep
+    // their transform whatever its size.
     Ok(modifiers
         .iter()
+        .filter(|(id, transform)| {
+            input_ids.contains(*id)
+                || shapes
+                    .get(id)
+                    .is_none_or(|shape| !math::is_negligible_transform(&shape.bounds(), transform))
+        })
         .map(|(key, val)| TransformEntry::from_input(*key, *val))
         .collect())
 }
@@ -2176,5 +2186,403 @@ mod tests {
         let result = propagate_modifiers(&state, &[entry], PixelPrecision::Disabled).unwrap();
 
         assert_size(size_after(&state, &result, text), measured);
+    }
+
+    /// Largest distance any corner of the shape travels under `entry`.
+    fn corner_displacement(state: &State, entry: &TransformEntry) -> f32 {
+        let before = state.shapes.get_raw(&entry.id).unwrap().bounds();
+        let after = before.transform(&entry.transform);
+        before
+            .points()
+            .into_iter()
+            .zip(after.points())
+            .map(|(a, b)| Point::distance(a, b))
+            .fold(0.0, f32::max)
+    }
+
+    /// A plain board 38,000 px down with three 200px layout frames, each
+    /// holding a nested frame and a leaf. The last frame is pinned to the
+    /// bottom edge.
+    fn add_tall_board() -> (State, Uuid, Uuid) {
+        let mut state = State::new();
+        state.shapes.initialize(40);
+        let top = 38333.3;
+        let board = add_shape(
+            &mut state,
+            None,
+            (0.0, top, 100.0, top + 600.0),
+            TestLayout::None,
+        );
+        shape_mut(&mut state, board).set_shape_type(Type::Frame(Frame::default()));
+
+        let mut pinned = board;
+        for i in 0..3 {
+            let y = top + 200.0 * i as f32;
+            let frame = add_shape(
+                &mut state,
+                Some(board),
+                (0.0, y, 100.0, y + 200.0),
+                TestLayout::Flex,
+            );
+            let inner = add_shape(
+                &mut state,
+                Some(frame),
+                (0.0, y, 100.0, y + 100.0),
+                TestLayout::Flex,
+            );
+            add_shape(
+                &mut state,
+                Some(inner),
+                (0.0, y, 50.0, y + 50.0),
+                TestLayout::None,
+            );
+            pinned = frame;
+        }
+        shape_mut(&mut state, pinned).set_constraint_v(Some(ConstraintV::Bottom));
+        (state, board, pinned)
+    }
+
+    #[test]
+    fn test_resize_of_a_tall_board_commits_only_real_moves() {
+        let (state, board, pinned) = add_tall_board();
+
+        // Grow the board by half its height from its top edge.
+        let top = 38333.3;
+        let mut grow = Matrix::scale((1.0, 1.5));
+        grow.post_translate(Point::new(0.0, top));
+        grow.pre_translate(Point::new(0.0, -top));
+        let entry = TransformEntry::from_input(board, grow);
+        let result = propagate_modifiers(&state, &[entry], PixelPrecision::Disabled).unwrap();
+
+        for entry in result.iter().filter(|entry| entry.id != board) {
+            let displacement = corner_displacement(&state, entry);
+            assert!(
+                displacement >= 0.01,
+                "shape {} is committed for a {displacement} px move",
+                entry.id
+            );
+        }
+
+        let pinned_entry = result.iter().find(|entry| entry.id == pinned);
+        let moved = pinned_entry.map(|entry| corner_displacement(&state, entry));
+        assert!(
+            moved.is_some_and(|d| d > 100.0),
+            "pinned frame moved {moved:?}"
+        );
+    }
+
+    #[test]
+    fn test_tiny_input_transform_is_kept() {
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        let rect = (0.0, 38000.0, 100.0, 38050.0);
+        let id = add_shape(&mut state, None, rect, TestLayout::None);
+
+        let entry = TransformEntry::from_input(id, Matrix::translate((0.0, 0.005)));
+        let result = propagate_modifiers(&state, &[entry], PixelPrecision::Disabled).unwrap();
+
+        let kept = result.iter().find(|entry| entry.id == id);
+        assert_eq!(kept.map(|entry| entry.transform), Some(entry.transform));
+    }
+
+    /// Tops, in `f64`, that earlier commits stored off the `f32` grid of their magnitude.
+    const OFF_GRID_TOPS: [f64; 11] = [
+        8176.00048828125,
+        14056.00146484375,
+        16336.0009765625,
+        17655.9990234375,
+        22095.9990234375,
+        23535.9990234375,
+        25695.9990234375,
+        27375.9990234375,
+        28815.9990234375,
+        30255.9990234375,
+        32775.998046875,
+    ];
+
+    /// An auto-height column board of 322 children of 103.99999916553497 px, 16 px of gap and
+    /// padding, whose tops follow the slots `16 + 120k`, except the `off_grid` ones. Returns the
+    /// board and the children from top to bottom.
+    fn add_tall_column(off_grid: bool) -> (State, Uuid, Vec<Uuid>) {
+        const COUNT: usize = 322;
+        let mut state = State::new();
+        state.shapes.initialize(COUNT + 2);
+        let board = add_shape(
+            &mut state,
+            None,
+            (400.0, 0.0, 4800.0, 38656.001696100226_f64 as f32),
+            TestLayout::Flex,
+        );
+        shape_mut(&mut state, board).set_flex_layout_data(
+            FlexDirection::Column,
+            16.0,
+            0.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            JustifyContent::Start,
+            WrapType::NoWrap,
+            16.0,
+            16.0,
+            16.0,
+            16.0,
+        );
+
+        let mut children = Vec::with_capacity(COUNT);
+        // Children are stored in reverse: the first one added is the bottom-most.
+        for k in (0..COUNT).rev() {
+            let slot = (16 + 120 * k) as f64;
+            let top = match OFF_GRID_TOPS.iter().find(|t| t.round() == slot) {
+                Some(top) if off_grid => *top,
+                _ => slot,
+            };
+            let bottom = top + 103.99999916553497_f64;
+            let id = add_shape(
+                &mut state,
+                Some(board),
+                (416.0, top as f32, 4784.0, bottom as f32),
+                TestLayout::None,
+            );
+            children.push(id);
+        }
+        children.reverse();
+        (state, board, children)
+    }
+
+    #[test]
+    fn test_column_of_children_measured_short_does_not_drift() {
+        let (state, board, children) = add_tall_column(true);
+
+        let result = reflow(&state, children[0]);
+
+        let committed: Vec<usize> = children
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| result.iter().any(|entry| entry.id == **id))
+            .map(|(k, _)| k)
+            .collect();
+        assert!(
+            committed.len() <= 1 && committed.iter().all(|k| *k == 0),
+            "children committed: {committed:?}"
+        );
+        assert!(
+            result.iter().all(|entry| entry.id != board),
+            "the board is resized"
+        );
+    }
+
+    #[test]
+    fn test_growing_a_child_of_a_tall_column_moves_the_rest() {
+        let (mut state, board, children) = add_tall_column(false);
+        let grown = children[100];
+        let selrect = state.shapes.get_raw(&grown).unwrap().selrect();
+        shape_mut(&mut state, grown).set_selrect(
+            selrect.left,
+            selrect.top,
+            selrect.right,
+            selrect.bottom + 10.0,
+        );
+
+        let result = reflow(&state, grown);
+
+        for (k, id) in children.iter().enumerate().skip(101) {
+            let entry = result.iter().find(|entry| entry.id == *id);
+            let moved = entry.map(|entry| corner_displacement(&state, entry));
+            assert!(
+                moved.is_some_and(|d| (d - 10.0).abs() < 0.05),
+                "child {k} moved {moved:?}"
+            );
+        }
+        let (_, before) = size_after(&state, &[], board);
+        let (_, after) = size_after(&state, &result, board);
+        assert!(
+            (after - before - 10.0).abs() < 0.05,
+            "board grew from {before} to {after}"
+        );
+    }
+
+    /// A column board of `count` children of 10 px at a gap of `gap` (the board is laid
+    /// out with `layout_gap`), from top to bottom. A fixed board keeps its height.
+    fn add_short_column(
+        count: usize,
+        gap: f32,
+        layout_gap: f32,
+        justify: JustifyContent,
+        fixed: bool,
+    ) -> (State, Uuid, Vec<Uuid>) {
+        let mut state = State::new();
+        state.shapes.initialize(count + 2);
+        let height = count as f32 * 10.0 + (count - 1) as f32 * gap;
+        let board = add_shape(
+            &mut state,
+            None,
+            (0.0, 0.0, 200.0, height),
+            TestLayout::Flex,
+        );
+        shape_mut(&mut state, board).set_flex_layout_data(
+            FlexDirection::Column,
+            layout_gap,
+            0.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            justify,
+            WrapType::NoWrap,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        if fixed {
+            shape_mut(&mut state, board).set_flex_layout_child_data(
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                Sizing::Fix,
+                Sizing::Fix,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+            );
+        }
+        let mut children = Vec::with_capacity(count);
+        for k in (0..count).rev() {
+            let top = k as f32 * (10.0 + gap);
+            let id = add_shape(
+                &mut state,
+                Some(board),
+                (0.0, top, 100.0, top + 10.0),
+                TestLayout::None,
+            );
+            children.push(id);
+        }
+        children.reverse();
+        (state, board, children)
+    }
+
+    #[test]
+    fn test_resizing_a_space_between_column_spreads_the_change_over_its_children() {
+        let (mut state, board, children) =
+            add_short_column(150, 2.0, 2.0, JustifyContent::SpaceBetween, true);
+        let height = 150.0 * 10.0 + 149.0 * 2.0;
+        shape_mut(&mut state, board).set_selrect(0.0, 0.0, 200.0, height + 1.0);
+
+        let result = reflow(&state, children[0]);
+
+        let last = children[149];
+        let entry = result.iter().find(|entry| entry.id == last);
+        let moved = entry.map(|entry| corner_displacement(&state, entry));
+        assert!(
+            moved.is_some_and(|d| (d - 1.0).abs() < 0.05),
+            "last child moved {moved:?}"
+        );
+    }
+
+    #[test]
+    fn test_resizing_a_space_between_row_low_on_the_canvas_spreads_the_change() {
+        let mut state = State::new();
+        state.shapes.initialize(152);
+        let (top, width) = (38000.0, 150.0 * 10.0 + 149.0 * 2.0);
+        let board = add_shape(
+            &mut state,
+            None,
+            (0.0, top, width + 1.0, top + 10.0),
+            TestLayout::Flex,
+        );
+        shape_mut(&mut state, board).set_flex_layout_data(
+            FlexDirection::Row,
+            0.0,
+            2.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            JustifyContent::SpaceBetween,
+            WrapType::NoWrap,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        shape_mut(&mut state, board).set_flex_layout_child_data(
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            Sizing::Fix,
+            Sizing::Fix,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        );
+        let mut children = Vec::with_capacity(150);
+        for k in (0..150).rev() {
+            let left = k as f32 * 12.0;
+            let rect = (left, top, left + 10.0, top + 10.0);
+            children.push(add_shape(&mut state, Some(board), rect, TestLayout::None));
+        }
+        children.reverse();
+
+        let result = reflow(&state, children[0]);
+
+        let last = children[149];
+        let entry = result.iter().find(|entry| entry.id == last);
+        let moved = entry.map(|entry| corner_displacement(&state, entry));
+        assert!(
+            moved.is_some_and(|d| (d - 1.0).abs() < 0.05),
+            "last child moved {moved:?}"
+        );
+    }
+
+    #[test]
+    fn test_small_gap_change_grows_an_auto_column_by_the_sum_of_its_gaps() {
+        let (state, board, children) =
+            add_short_column(300, 16.0, 16.005, JustifyContent::Start, false);
+
+        let result = reflow(&state, children[0]);
+
+        let (_, before) = size_after(&state, &[], board);
+        let (_, after) = size_after(&state, &result, board);
+        assert!(
+            (after - before - 299.0 * 0.005).abs() < 0.05,
+            "board grew from {before} to {after}"
+        );
+    }
+
+    #[test]
+    fn test_child_off_its_slot_is_moved_back_without_moving_the_rest() {
+        let (mut state, _, children) = add_tall_column(false);
+        let displaced = children[10];
+        let selrect = state.shapes.get_raw(&displaced).unwrap().selrect();
+        shape_mut(&mut state, displaced).set_selrect(
+            selrect.left,
+            selrect.top + 0.5,
+            selrect.right,
+            selrect.bottom + 0.5,
+        );
+
+        let result = reflow(&state, children[0]);
+
+        let entry = result.iter().find(|entry| entry.id == displaced);
+        let moved = entry.map(|entry| corner_displacement(&state, entry));
+        assert!(
+            moved.is_some_and(|d| (d - 0.5).abs() < 0.01),
+            "displaced child moved {moved:?}"
+        );
+        assert!(
+            children
+                .iter()
+                .skip(11)
+                .all(|id| result.iter().all(|entry| entry.id != *id)),
+            "later children are committed"
+        );
     }
 }

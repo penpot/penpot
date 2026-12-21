@@ -606,6 +606,14 @@ fn next_anchor(
     prev_anchor + layout_axis.main_v * delta
 }
 
+/// The anchor of the main axis at which `child_axis` really sits: the track's `anchor` moved
+/// along the main axis to the start of the child's margin box.
+fn actual_anchor(layout_axis: &LayoutAxis, child_axis: &ChildAxis, anchor: Point) -> Point {
+    let offset =
+        layout_axis.main_v.dot(child_axis.bounds.nw - anchor) - child_axis.margin_main_start;
+    anchor + layout_axis.main_v * offset
+}
+
 fn child_position(
     child: &Shape,
     shape_anchor: Point,
@@ -723,6 +731,9 @@ pub fn reflow_flex_layout(
         );
     }
 
+    // The main size of the content as laid out, for a board sized by its content
+    let mut laid_out_main: Option<f32> = None;
+
     for track in tracks.iter() {
         let total_shapes_size = track
             .shapes
@@ -775,21 +786,42 @@ pub fn reflow_flex_layout(
             }
 
             // Skip identity: propagating it fans out through the whole subtree.
-            if !math::identitish(&transform) {
+            let in_place = math::identitish(&transform);
+            if !in_place {
                 result.push_back(Modifier::transform_propagate(child.id, transform));
                 if child.has_layout() {
                     result.push_back(Modifier::reflow(child.id, force_reflow));
                 }
             }
 
+            // A child left in place, off its computed position by no more than the error of
+            // measuring its edges in `f32`, continues the track from where it is, so that
+            // error does not add up along the track. A larger offset is a real change spread
+            // over the children and must add up.
+            let main_v = layout_axis.main_v;
+            let deviation = main_v.dot(child_bounds.nw - position).abs();
+            let magnitude =
+                main_v.x.abs() * child_bounds.nw.x.abs() + main_v.y.abs() * child_bounds.nw.y.abs();
+            let anchor_from = if in_place && deviation <= math::f32_noise(2.0, magnitude) {
+                actual_anchor(&layout_axis, child_axis, shape_anchor)
+            } else {
+                shape_anchor
+            };
             shape_anchor = next_anchor(
                 layout_data,
                 &layout_axis,
                 child_axis,
                 track,
-                shape_anchor,
+                anchor_from,
                 total_shapes_size,
             );
+        }
+
+        if layout_axis.is_auto_main && !track.shapes.is_empty() {
+            // The track ends one gap before the anchor of the next child
+            let end = layout_axis.main_v.dot(shape_anchor - track.anchor) - layout_axis.gap_main;
+            let main = end + layout_axis.padding_main_end;
+            laid_out_main = Some(laid_out_main.map_or(main, |current| f32::max(current, main)));
         }
     }
 
@@ -799,7 +831,7 @@ pub fn reflow_flex_layout(
         let width = layout_bounds.width();
         let height = layout_bounds.height();
 
-        let auto_main_size = fixed_main.unwrap_or(content_main);
+        let auto_main_size = fixed_main.or(laid_out_main).unwrap_or(content_main);
         let auto_across_size = fixed_across.unwrap_or(content_across);
 
         let (scale_width, scale_height) = if flex_data.is_row() {
