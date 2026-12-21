@@ -11,6 +11,7 @@
    [app.common.test-helpers.compositions :as cthc]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
+   [app.common.types.objects-map :as omap]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.main.data.common :as dcm]
@@ -19,6 +20,7 @@
    [app.main.data.workspace.pages :as dwpg]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [clojure.datafy :refer [datafy]]
    [frontend-tests.helpers.async :as tha]
    [frontend-tests.helpers.state :as ths]
    [potok.v2.core :as ptk]))
@@ -229,3 +231,31 @@
           "get-frames still returns page frames")
     (t/is (realized? index)
           "first get-frames realizes the lazy index")))
+
+(t/deftest finalize-page-drops-realized-frame-index
+  (let [file     (-> (cthf/sample-file :file1 :page-label :page1)
+                     (cthc/add-frame :frame1))
+        file-id  (:id file)
+        page-id  (cthi/id :page1)
+        frame-id (cthi/id :frame1)
+        store    (ths/setup-store file)
+        state    (ptk/update (#'dwpg/initialize-page* file-id page-id)
+                             (dsh/update-page @store file-id page-id
+                                              #(update % :objects omap/wrap)))
+        objects  (:objects (dsh/lookup-page state file-id page-id))
+        index    (-> objects meta ::ctst/index-frames)]
+    (t/is (some? index)
+          "page open attaches ::index-frames")
+    (t/is (some #(= frame-id (:id %)) (ctst/get-frames objects))
+          "get-frames realizes the lazy index")
+    (t/is (realized? index)
+          "index is realized before leaving the page")
+    (let [state'   (ptk/update (dwpg/finalize-page file-id page-id) state)
+          objects' (:objects (dsh/lookup-page state' file-id page-id))]
+      (t/is (nil? (-> objects' meta ::ctst/index-frames))
+            "page leave drops the realized frame index")
+      (t/is (omap/objects-map? objects'))
+      (t/is (empty? (-> objects' datafy :cache))
+            "page leave still clears the decode cache")
+      (t/is (some #(= frame-id (:id %)) (ctst/get-frames objects'))
+            "get-frames still finds frames after leave"))))
