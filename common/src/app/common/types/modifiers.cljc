@@ -790,6 +790,7 @@
 (def transform-attrs
   "Shape attributes that applying modifiers can change."
   #{:selrect
+    :content-scale
     :points
     :x
     :y
@@ -826,7 +827,9 @@
     :layout-grid-columns
     :layout-grid-rows
     :fills
-    :fill-image})
+    :fill-image
+    ;; a flip moves the radius tokens with their corners
+    :applied-tokens})
 
 (defn- move-vector
   "Vector that `modifiers` move a shape by, or nil when they do more than

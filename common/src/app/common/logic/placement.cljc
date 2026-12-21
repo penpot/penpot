@@ -23,51 +23,6 @@
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]))
 
-(def transform-attrs
-  "The attributes a transform can change, so an update after it compares
-   only these."
-  #{:selrect
-    :content-scale
-    :points
-    :x
-    :y
-    :r1
-    :r2
-    :r3
-    :r4
-    :shadow
-    :blur
-    :background-blur
-    :strokes
-    :width
-    :height
-    :content
-    :transform
-    :transform-inverse
-    :rotation
-    :flip-x
-    :flip-y
-    :grow-type
-    :position-data
-    :layout-gap
-    :layout-padding
-    :layout-item-h-sizing
-    :layout-item-max-h
-    :layout-item-max-w
-    :layout-item-min-h
-    :layout-item-min-w
-    :layout-item-v-sizing
-    :layout-padding-type
-    :layout-item-margin
-    :layout-item-margin-type
-    :layout-grid-cells
-    :layout-grid-columns
-    :layout-grid-rows
-    :fills
-    :fill-image
-    ;; a flip moves the radius tokens with their corners
-    :applied-tokens})
-
 (defn- check-delta
   "If the shape is a component instance, check whether the transformation is a
   free change that must not mark the shape as touched.

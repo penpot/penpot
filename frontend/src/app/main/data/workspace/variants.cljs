@@ -23,6 +23,7 @@
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
@@ -447,7 +448,7 @@
                           (rx/observe-on :async)))))))]
 
         (if (and page-id (not= page-id current-page))
-          (dwl/go-to-page-then stream page-id #(combine page-id))
+          (dwl/go-to-page-then stream (ptk/type? ::dwpg/initialize-page) page-id #(combine page-id))
           (combine current-page))))))
 
 (defn valid-components-for-variants?

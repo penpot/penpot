@@ -240,7 +240,7 @@
                        (cls/generate-update-shapes
                         (pcb/empty-changes nil (:id page)) (keys tree) change objects
                         {:ignore-tree (clp/calculate-ignore-tree objects (keys tree) change #{id})
-                         :attrs clp/transform-attrs}))))
+                         :attrs ctm/transform-attrs}))))
 
 (defn- geometry-model
   [file]

@@ -47,7 +47,6 @@
    [app.main.data.workspace.thumbnails :as dwth]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
-   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.variants :as dwv]
@@ -297,10 +296,9 @@
           token (-> (cfo/get-tokens-in-active-sets (cfo/get-tokens-status data)
                                                    (cfo/get-tokens-lib data))
                     (get (:token-name op)))]
-      [(dwta/apply-token {:shape-ids       [(tm/target-shape-id situation (:target op))]
-                          :attributes      n/radius-attrs
-                          :token           token
-                          :on-update-shape dwta/update-shape-radius})])
+      [(dwta/apply-token {:shape-ids  [(tm/target-shape-id situation (:target op))]
+                          :attributes n/radius-attrs
+                          :token      token})])
 
     (instance? n/EditTokenValue op)
     ;; as the token form commits an edit: the token, which propagates
@@ -1254,5 +1252,6 @@
                                         :expected nil :actual e})))
              (.finally (fn []
                          (reset! st/on-error on-error)
+                         (stop-watcher)
                          (inner-done))))))
      done)))
