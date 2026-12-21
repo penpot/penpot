@@ -22,6 +22,9 @@
 //   that changes them, and the scripts the experiments bundle from
 //   them, under js/exp/ of the public folder;
 // - shadow-cljs watch of the woven frontend's `main` and `worker`;
+// - the woven frontend's libs.js, the npm packages the frontend
+//   requires, the experiments' among them, bundled again whenever
+//   shadow-cljs changes the list (`target/index.js`);
 // - the woven asset watcher (styles, translations, templates);
 // - the woven backend, which knows the experiments: it accepts the
 //   changes that carry their data and records what each file
@@ -384,6 +387,9 @@ function startBuilds() {
       cwd: wovenFrontendDir,
     },
   );
+  start("libs", "node", ["scripts/build-libs.js", "--watch"], {
+    cwd: wovenFrontendDir,
+  });
   if (!options["core-backend"]) {
     startBackend();
   }
