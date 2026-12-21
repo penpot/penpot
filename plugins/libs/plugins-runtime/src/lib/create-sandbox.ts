@@ -215,7 +215,7 @@ export function createSandbox(
     },
     cleanGlobalThis: () => {
       Object.keys(publicPluginApi).forEach((key) => {
-        delete compartment.globalThis[key];
+        Reflect.deleteProperty(compartment.globalThis, key);
       });
     },
     compartment,

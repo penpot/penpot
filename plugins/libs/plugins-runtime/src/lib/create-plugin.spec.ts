@@ -104,6 +104,18 @@ describe('createPlugin', () => {
     expect(onCloseCallback).toHaveBeenCalled();
   });
 
+  it('should call onCloseCallback even when cleaning globalThis throws', async () => {
+    vi.mocked(mockSandbox.cleanGlobalThis).mockImplementation(() => {
+      throw new Error('Cleanup error');
+    });
+    await createPlugin(mockContext, manifest, onCloseCallback);
+
+    const onClose = vi.mocked(createPluginManager).mock.calls[0][2];
+
+    expect(() => onClose()).toThrow('Cleanup error');
+    expect(onCloseCallback).toHaveBeenCalled();
+  });
+
   it('should re-evaluate the plugin code when the modal is reloaded', async () => {
     await createPlugin(mockContext, manifest, onCloseCallback);
 
