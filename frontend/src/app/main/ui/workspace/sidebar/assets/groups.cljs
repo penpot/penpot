@@ -17,6 +17,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -52,13 +53,17 @@
         [:> title-bar* {:collapsable    true
                         :collapsed      (not is-group-open)
                         :on-collapsed   on-fold-group
-                        :title          (mf/html [:* (when-not (empty? other-path)
-                                                       [:span {:class (stl/css :pre-path)
-                                                               :title (when truncated path)}
-                                                        other-path "\u00A0\u2022\u00A0"])
-                                                  [:span {:class (stl/css :path)
-                                                          :title (when truncated path)}
-                                                   last-path]])}]
+                        :title          (let [title (mf/html [:* (when-not (empty? other-path)
+                                                                   [:span {:class (stl/css :pre-path)}
+                                                                    other-path "\u00A0\u2022\u00A0"])
+                                                              [:span {:class (stl/css :path)}
+                                                               last-path]])]
+                                          ;; A shortened path shows whole in the tooltip.
+                                          (if truncated
+                                            (mf/html [:> tooltip* {:content path
+                                                                   :class (stl/css :path-tooltip)}
+                                                      title])
+                                            title))}]
 
         [:> cmm/assets-context-menu*
          {:on-close on-close-menu

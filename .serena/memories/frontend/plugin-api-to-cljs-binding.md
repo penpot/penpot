@@ -32,6 +32,7 @@
 - `penpotMgmt` (`app.plugins.management`) checks permissions with `r/has-permission?` (`granted?`), never `r/check-permission`: its calls act on files through the backend, often from the dashboard with no file open, so the workspace read-only check (`check-writable`) must not block them.
 - `naturalChildOrdering` and `throwValidationErrors` are stored per plugin under `[:plugins :flags plugin-id ...]`; changing default behavior affects automation and MCP diagnostics.
 - Plugin data is stored under keyword namespaces: private data uses `(keyword "plugin" plugin-id)`, shared data uses `(keyword "shared" namespace)`.
+- `uploadMediaUrl` rejects invalid absolute HTTP(S) URLs with `:invalid-url` before the media RPC. It sends valid inputs unchanged; backend validation remains the security boundary.
 
 ## Events and history
 

@@ -24,10 +24,11 @@
    [app.main.store :as st]
    [app.main.ui.components.editable-label :refer [editable-label*]]
    [app.main.ui.components.file-uploader :refer [file-uploader]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.main.ui.workspace.sidebar.assets.groups :as grp]
@@ -172,10 +173,14 @@
           :is-hidden (not visible?)}]
 
         (when (ctc/is-variant? component)
-          [:span {:class (stl/css-case :component-item-variant-mark true
-                                       :component-item-grid-variant-mark is-listing-thumbs)
-                  :title (tr "workspace.assets.components.num-variants" num-variants)}
-           [:> icon* {:icon-id i/variant :size "s"}]])])]))
+          ;; The tooltip takes the place of the mark in the item; the mark
+          ;; keeps its look.
+          [:> tooltip* {:content (tr "workspace.assets.components.num-variants" num-variants)
+                        :class (stl/css-case :component-item-variant-mark-tooltip true
+                                             :component-item-grid-variant-mark-tooltip is-listing-thumbs)}
+           [:span {:class (stl/css-case :component-item-variant-mark true
+                                        :component-item-grid-variant-mark is-listing-thumbs)}
+            [:> icon* {:icon-id i/variant :size "s"}]]])])]))
 
 (defn- count-leaves
   "Counts the total number of leaf elements in a nested map structure.
@@ -582,7 +587,18 @@
                  ids (into #{} (map :main-instance-id selected-full))]
 
              (st/emit!
-              (dwv/combine-as-variants ids {:page-id page-id :trigger "workspace:context-menu-assets"})))))]
+              (dwv/combine-as-variants ids {:page-id page-id :trigger "workspace:context-menu-assets"})))))
+
+        list-style-options
+        (mf/with-memo []
+          [{:id "opt-list"
+            :icon i/view-as-list
+            :label (tr "workspace.assets.list-view")
+            :value "list"}
+           {:id "opt-grid"
+            :icon i/flex-grid
+            :label (tr "workspace.assets.grid-view")
+            :value "grid"}])]
 
     [:> cmm/asset-section* {:file-id file-id
                             :title (tr "workspace.assets.components")
@@ -592,17 +608,10 @@
      [:> cmm/asset-section-block* {:role :title-button}
       (when ^boolean is-open
         [:div
-         [:& radio-buttons {:selected (if is-listing-thumbs "grid" "list")
-                            :on-change toggle-list-style
-                            :name "listing-style"}
-          [:& radio-button {:icon i/view-as-list
-                            :value "list"
-                            :title (tr "workspace.assets.list-view")
-                            :id "opt-list"}]
-          [:& radio-button {:icon i/flex-grid
-                            :value "grid"
-                            :title (tr "workspace.assets.grid-view")
-                            :id "opt-grid"}]]])
+         [:> radio-buttons* {:selected (if is-listing-thumbs "grid" "list")
+                             :on-change toggle-list-style
+                             :name "listing-style"
+                             :options list-style-options}]])
 
       (when (and (not read-only?) is-local)
         [:> icon-button* {:variant "ghost"

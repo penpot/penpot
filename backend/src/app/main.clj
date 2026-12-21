@@ -38,6 +38,7 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.metrics :as mtx]
    [app.metrics.definition :as-alias mdef]
+   [app.metrics.gc-pauses :as-alias gc.pause]
    [app.msgbus :as-alias mbus]
    [app.redis :as-alias rds]
    [app.rpc :as-alias rpc]
@@ -404,7 +405,14 @@
     ::mdef/help "Time spent offloading one file from hot to cold storage (milliseconds)."
     ::mdef/labels ["result"]
     ::mdef/type :histogram
-    ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000 300000]}})
+    ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000 300000]}
+
+   :gc-pause
+   {::mdef/name "penpot_jvm_gc_pause_milliseconds"
+    ::mdef/help "Individual JVM garbage collection pause durations (milliseconds)."
+    ::mdef/labels ["gc"]
+    ::mdef/type :histogram
+    ::mdef/buckets [0.1 0.5 1 2 5 10 25 50 100 250 500 1000 5000]}})
 
 (def system-config
   {::db/pool
@@ -431,6 +439,9 @@
 
    ::mtx/metrics
    {:default default-metrics}
+
+   ::gc.pause/listener
+   {::mtx/metrics (ig/ref ::mtx/metrics)}
 
    ::mtx/routes
    {::mtx/metrics (ig/ref ::mtx/metrics)}
@@ -881,8 +892,9 @@
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :jobs-gc}
 
-         {:cron #penpot/cron "0 0 2 * * ?" ;; daily
-          :job :file-gc-scheduler}
+         (when (contains? cf/flags :file-gc-scheduler)
+           {:cron #penpot/cron "0 0 2 * * ?" ;; daily
+            :job :file-gc-scheduler})
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}

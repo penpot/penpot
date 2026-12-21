@@ -17,9 +17,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.icons :as deprecated-icon]
    [app.main.ui.workspace.sidebar.options.common :as soc]
@@ -427,92 +427,102 @@
   {::mf/props :obj
    ::mf/private true}
   [{:keys [^boolean is-auto ^boolean has-fill value on-change]}]
-  [:div {:class (stl/css-case
-                 :horizontal-behaviour true
-                 :one-element (and (not has-fill) (not is-auto))
-                 :two-element (or has-fill is-auto)
-                 :three-element (and has-fill is-auto))}
-   [:& radio-buttons
-    {:selected  (sizing-option value)
-     :decode-fn keyword
-     :on-change on-change
-     :name      "flex-behaviour-h"}
+  (let [options
+        (mf/with-memo [has-fill is-auto]
+          (cond-> [{:value "fix"
+                    :icon  i/fixed-width
+                    :label "Fix width"
+                    :id    "behaviour-h-fix"}]
+            has-fill
+            (conj {:value "fill"
+                   :icon  i/fill-content
+                   :label "Width 100%"
+                   :id    "behaviour-h-fill"})
+            is-auto
+            (conj {:value "auto"
+                   :icon  i/hug-content
+                   :label "Fit content (Horizontal)"
+                   :id    "behaviour-h-auto"})))
 
-    [:& radio-button
-     {:value "fix"
-      :icon  i/fixed-width
-      :title "Fix width"
-      :id    "behaviour-h-fix"}]
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
 
-    (when has-fill
-      [:& radio-button
-       {:value "fill"
-        :icon  i/fill-content
-        :title "Width 100%"
-        :id    "behaviour-h-fill"}])
-    (when is-auto
-      [:& radio-button
-       {:value "auto"
-        :icon  i/hug-content
-        :title "Fit content (Horizontal)"
-        :id    "behaviour-h-auto"}])]])
+    [:div {:class (stl/css :horizontal-behaviour)}
+     [:> radio-buttons* {:selected  (sizing-option value)
+                         :on-change on-change
+                         :name      "flex-behaviour-h"
+                         :options   options}]]))
 
 (mf/defc element-behaviour-vertical
   {::mf/props :obj
    ::mf/private true}
   [{:keys [^boolean is-auto ^boolean has-fill value on-change]}]
-  [:div {:class (stl/css-case
-                 :vertical-behaviour true
-                 :one-element (and (not has-fill) (not is-auto))
-                 :two-element (or has-fill is-auto)
-                 :three-element (and has-fill is-auto))}
-   [:& radio-buttons
-    {:selected  (sizing-option value)
-     :decode-fn keyword
-     :on-change on-change
-     :name      "flex-behaviour-v"}
-    [:& radio-button
-     {:value      "fix"
-      :icon       i/fixed-width
-      :icon-class (stl/css :rotated)
-      :title      "Fix height"
-      :id         "behaviour-v-fix"}]
+  (let [options
+        ;; The horizontal icons, turned 90°
+        (mf/with-memo [has-fill is-auto]
+          (cond-> [{:value      "fix"
+                    :icon       i/fixed-width
+                    :icon-class (stl/css :rotated)
+                    :label      "Fix height"
+                    :id         "behaviour-v-fix"}]
+            has-fill
+            (conj {:value      "fill"
+                   :icon       i/fill-content
+                   :icon-class (stl/css :rotated)
+                   :label      "Height 100%"
+                   :id         "behaviour-v-fill"})
+            is-auto
+            (conj {:value      "auto"
+                   :icon       i/hug-content
+                   :icon-class (stl/css :rotated)
+                   :label      "Fit content (Vertical)"
+                   :id         "behaviour-v-auto"})))
 
-    (when has-fill
-      [:& radio-button
-       {:value      "fill"
-        :icon       i/fill-content
-        :icon-class (stl/css :rotated)
-        :title      "Height 100%"
-        :id         "behaviour-v-fill"}])
-    (when is-auto
-      [:& radio-button
-       {:value      "auto"
-        :icon       i/hug-content
-        :icon-class (stl/css :rotated)
-        :title      "Fit content (Vertical)"
-        :id         "behaviour-v-auto"}])]])
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:div {:class (stl/css :vertical-behaviour)}
+     [:> radio-buttons* {:selected  (sizing-option value)
+                         :on-change on-change
+                         :name      "flex-behaviour-v"
+                         :options   options}]]))
 
 (mf/defc align-self-row
   {::mf/props :obj}
   [{:keys [^boolean is-col value on-change]}]
-  [:& radio-buttons {:selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-align-self"
-                     :allow-empty true}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :align-self :start is-col)
-                     :title "Align self start"
-                     :id     "align-self-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :align-self :center is-col)
-                     :title "Align self center"
-                     :id    "align-self-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :align-self :end is-col)
-                     :title "Align self end"
-                     :id    "align-self-end"}]])
+  (let [options
+        (mf/with-memo [is-col]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :align-self :start is-col)
+            :label "Align self start"
+            :id    "align-self-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :align-self :center is-col)
+            :label "Align self center"
+            :id    "align-self-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :align-self :end is-col)
+            :label "Align self end"
+            :id    "align-self-end"}])
+
+        ;; Pressing the selected option again gives nil: no alignment.
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (some-> value keyword))))]
+
+    [:> radio-buttons* {:selected    (some-> value d/name)
+                        :on-change   on-change
+                        :name        "flex-align-self"
+                        :allow-empty true
+                        :options     options}]))
 
 ;; A multiple selection gives nil for missing attrs and :multiple for mixed ones
 (def ^:private schema:number-value
@@ -879,13 +889,23 @@
            (st/emit! (dwsl/update-layout-child ids {:layout-item-v-sizing value}))))
 
         ;; Position
+        position-options
+        (mf/with-memo []
+          [{:value "static"
+            :id    "static-position"
+            :label (tr "workspace.options.layout-item.static")}
+           {:value "absolute"
+            :id    "absolute-position"
+            :label (tr "workspace.options.layout-item.absolute")}])
+
         on-change-position
         (mf/use-fn
          (mf/deps ids)
          (fn [value]
-           (when (= value :static)
-             (st/emit! (dwsl/update-layout-child ids {:layout-item-z-index nil})))
-           (st/emit! (dwsl/update-layout-child ids {:layout-item-absolute (= value :absolute)}))))
+           (let [value (keyword value)]
+             (when (= value :static)
+               (st/emit! (dwsl/update-layout-child ids {:layout-item-z-index nil})))
+             (st/emit! (dwsl/update-layout-child ids {:layout-item-absolute (= value :absolute)})))))
 
         ;; Z Index
         on-change-z-index
@@ -908,15 +928,11 @@
         (when (or is-layout-child? is-absolute?)
           [:div {:class (stl/css :position-row)}
            [:div {:class (stl/css :position-options)}
-            [:& radio-buttons {:selected (if is-absolute? "absolute" "static")
-                               :decode-fn keyword
-                               :on-change on-change-position
-                               :name "layout-style"
-                               :wide true}
-             [:& radio-button {:value "static"
-                               :id :static-position}]
-             [:& radio-button {:value "absolute"
-                               :id :absolute-position}]]]
+            [:> radio-buttons* {:selected  (if is-absolute? "absolute" "static")
+                                :on-change on-change-position
+                                :name      "layout-style"
+                                :extended  true
+                                :options   position-options}]]
 
            [:div {:class (stl/css :z-index-wrapper)
                   :title "z-index"}

@@ -37,9 +37,7 @@ Center](https://help.penpot.app/).
 - **Language**: Penpot is written primarily in Clojure (backend), ClojureScript
   (frontend/exporter), and Rust (render-wasm). Familiarity with the Clojure
   ecosystem is expected for most contributions.
-- **Issue tracker**: We use [GitHub Issues](https://github.com/penpot/penpot/issues)
-  for public bugs and [Taiga](https://tree.taiga.io/project/penpot/) for
-  internal project management. Changelog entries reference both.
+- **Issue tracker**: We use [GitHub Issues](https://github.com/penpot/penpot/issues) for public bug reports and feature requests.
 - **AI coding agents**: guidance lives in `AGENTS.md` and the skills in
   `.agents/skills/`, which Codex, opencode, Cursor, Zed, Amp, omp and pi read
   without setup. Claude Code reads `AGENTS.md` from 2.1.277, but only in a
@@ -92,12 +90,7 @@ Advisories](https://github.com/penpot/penpot/security/advisories)
 
 1. **Read the DCO** — see [Developer's Certificate of Origin](#developers-certificate-of-origin-dco)
    below. All code patches must include a `Signed-off-by` line.
-2. **Discuss before building** — open a [GitHub
-   Issue](https://github.com/penpot/penpot/issues) before starting work on
-   a new feature or significant change. For planned features on the roadmap,
-   reference the corresponding Taiga story. Do not expect your contribution
-   to be accepted if you submit it without prior discussion — this applies
-   to new features, planned features, and quick wins alike.
+2. **Discuss before building** — open a [GitHub Issue](https://github.com/penpot/penpot/issues) before starting work on a new feature or significant change. Do not expect your contribution to be accepted if you submit it without prior discussion — this applies to new features, planned features, and quick wins alike.
 3. **Bug fixes** — you may submit a PR directly, but we still recommend
    filing an issue first so we can track it independently of your fix.
 4. **Format and lint** — run the checks described in
@@ -137,8 +130,7 @@ Every pull request should include a description that helps reviewers
 understand the change quickly:
 
 1. **What and why** — describe the change and its motivation.
-2. **Link related issues** — use `Closes #1234` or reference a Taiga
-   story (e.g. `Taiga #5678`).
+2. **Link related issues** — use `Closes #1234` or `Relates to #1234`.
 3. **Screenshots or recordings** — required for any UI-visible change.
 4. **Testing notes** — how did you verify the change? Any edge cases?
 5. **Breaking changes** — call out anything that affects existing users

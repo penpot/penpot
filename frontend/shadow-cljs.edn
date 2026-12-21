@@ -198,7 +198,9 @@
 
 
    :modules
-   {:test {:init-fn performance-tests.render-wasm.runner/init
+   {:uuid {:exports {:next app.common.uuid/next}}
+    :test {:depends-on #{:uuid}
+           :init-fn performance-tests.render-wasm.runner/init
            :prepend-js ";if (typeof globalThis.navigator?.userAgent === 'undefined') { globalThis.navigator = {userAgent: ''}; };"}}
 
    :release

@@ -389,3 +389,24 @@
     (t/is (= :error (:level notification)))
     (t/is (= (i18n/tr "errors.generic") (:content notification)))
     (t/is (= ntf/default-timeout (:timeout notification)))))
+
+(t/deftest ^:async search-files-sends-the-team-id-from-its-parameters
+  (let [team-id  (uuid/next)
+        other-id (uuid/next)
+        calls    (atom [[:unrelated {}]])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of [])))}
+       (let [event (dd/search {:team-id team-id :search-term "logo"})]
+         (await (async/observe (ptk/watch event
+                                          {:current-team-id other-id
+                                           :teams {other-id {:id other-id}}}
+                                          (rx/empty)))))))
+    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]]
+             (filterv #(= :search-files (first %)) @calls)))))
+
+(t/deftest search-files-requires-a-team-id
+  (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
+  (t/is (thrown? js/Error (dd/search {:team-id nil :search-term "logo"}))))

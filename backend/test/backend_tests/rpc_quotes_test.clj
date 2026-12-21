@@ -798,3 +798,34 @@
   (let [{:keys [profile-id upload-id]} (setup-upload-quote)]
     (th/db-update! :upload-session {:deleted-at (ct/now)} {:id upload-id})
     (t/is (nil? (get-upload-quote-error profile-id)))))
+
+(t/deftest profiles-per-team-soft-quote-on-requested-access
+  ;; A requester is added to the team directly, without an invitation.
+  ;; With soft quotes, reaching the quote there submits a notification job
+  ;; and must not make the invitation fail.
+  (binding [cf/flags (conj cf/flags :quotes :soft-quotes)]
+    (with-mocks [_ {:target 'app.email/send-template :return nil}
+                 _ {:target 'app.config/get
+                    :return (th/config-get-mock
+                             {:quotes-profiles-per-team 1
+                              :admins ["admin@example.com"]})}]
+      (let [owner     (th/create-profile* 1 {:is-active true})
+            requester (th/create-profile* 2 {:is-active true
+                                             :email "requester@example.com"})
+            team      (th/create-team* 1 {:profile-id (:id owner)})
+            project   (th/create-project* 1 {:profile-id (:id owner)
+                                             :team-id (:id team)})
+            file      (th/create-file* 1 {:profile-id (:id owner)
+                                          :project-id (:id project)})]
+
+        (t/is (th/success? (th/command! {::th/type :create-team-access-request
+                                         ::rpc/profile-id (:id requester)
+                                         :file-id (:id file)})))
+
+        (let [out (th/command! {::th/type :create-team-invitations
+                                ::rpc/profile-id (:id owner)
+                                :team-id (:id team)
+                                :role :editor
+                                :emails ["requester@example.com"]})]
+          (t/is (th/success? out))
+          (t/is (= 2 (count (th/db-query :team-profile-rel {:team-id (:id team)})))))))))

@@ -135,6 +135,24 @@ test("Escape closes the History filter before the panel", async ({ page }) => {
   await expect(saveVersionButton(page)).toHaveCount(0);
 });
 
+test("Picking a History filter option with Enter keeps the focus on the filter", async ({
+  page,
+}) => {
+  await page.keyboard.press("ControlOrMeta+Alt+h");
+  await openHistoryAssertion(page);
+  const filter = page.getByRole("combobox", { name: "Versions filter" });
+  await filter.focus();
+  await page.keyboard.press("Enter");
+  const option = page.getByRole("option", { name: "My versions" });
+  await expect(option).toBeVisible();
+
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(option).toHaveCount(0);
+  await expect(filter).toHaveText("My versions");
+  await expect(filter).toBeFocused();
+});
+
 test("Escape closes the version menu before the History panel", async ({
   page,
 }) => {

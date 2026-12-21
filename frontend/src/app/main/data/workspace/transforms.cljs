@@ -37,6 +37,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace.collapse :as dwc]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
@@ -1571,16 +1572,22 @@
                                :element-type (cfh/get-selected-type objects ids)
                                :moved moved-count}))))
 
-         ;; Shapes that already belong to the frame leave nothing to move
+         ;; Shapes that already belong to the frame leave nothing to move.
+         ;; The copy sync is computed only here, so a no-op move inside a
+         ;; main does not sync every copy for a commit that is thrown away.
          (when (and (some? frame-id) (seq ids))
-           (let [layout-ids (into #{}
-                                  (filter (partial cfh/has-layout? objects))
-                                  (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))]
+           (let [{:keys [changes layout-ids events]}
+                 (dwmp/propagate-main-changes state changes page-id)
+                 all-layout-ids (-> #{}
+                                    (into (filter (partial cfh/has-layout? objects))
+                                          (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))
+                                    (into layout-ids))]
              (rx/concat
-              (rx/of (dch/commit-changes changes)
-                     (dwc/expand-collapse frame-id))
-              (when (seq layout-ids)
-                (rx/of (ptk/data-event :layout/update {:ids layout-ids}))))))
+              (rx/of (dch/commit-changes changes))
+              events
+              (rx/of (dwc/expand-collapse frame-id))
+              (when (seq all-layout-ids)
+                (rx/of (ptk/data-event :layout/update {:ids all-layout-ids}))))))
          (when add-component-to-variant?
            (rx/of (ev/event {::ev/name "add-component-to-variant"})))
          (when add-new-variant?

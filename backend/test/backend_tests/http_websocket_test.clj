@@ -358,6 +358,25 @@
       (with-redefs [mbus/pub! (fn [& _] (throw ::unexpected-publish))]
         (t/is (nil? (ws/close-file-subscription th/*system* wsp (:id file))))))))
 
+(t/deftest unsubscribing-a-file-sends-no-reply
+  ;; The io loop sends any map a handler returns, and the connection
+  ;; state holds channels that cannot be encoded, so an answer here
+  ;; would end the socket on every file switch.
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        output   (sp/chan :buf (sp/dropping-buffer 64))
+        ws-state (atom {::ws/profile-subscription {:channel (sp/chan)}
+                        ::ws/file-subscription
+                        {:file-id (:id file)
+                         :channel (sp/chan :buf (sp/dropping-buffer 64))
+                         :topic (:id file)}})
+        wsp      (assoc (make-wsp (:id profile) ws-state output)
+                        ::ws/state ws-state)]
+    (t/is (nil? ((get-method ws/handle-message :unsubscribe-file)
+                 th/*system* wsp {:file-id (:id file)})))
+    (t/is (nil? (::ws/file-subscription @ws-state)))))
+
 (t/deftest revoked-member-stops-receiving-file-changes
   (let [owner   (th/create-profile* 1 {:is-active true})
         editor  (th/create-profile* 2 {:is-active true})

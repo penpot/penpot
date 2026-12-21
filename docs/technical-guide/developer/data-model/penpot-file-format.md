@@ -485,8 +485,12 @@ Each storage object has:
 | `id` | UUID | Yes | Storage object identifier |
 | `size` | integer | Yes | File size in bytes |
 | `contentType` | string | Yes | MIME type |
-| `bucket` | string | Yes | Storage bucket |
+| `bucket` | string | No | Storage bucket label in the package; the importer chooses the destination bucket from the reference |
 | `hash` | string | No | Content hash (blake2b) |
+
+The export writes a `bucket` label for compatibility. The importer ignores this label, including unknown values, and chooses the destination bucket from the reference: media references use `file-media-object`, and object thumbnail references use `file-object-thumbnail`.
+
+A referenced object must be included in the package; the importer rejects a missing object instead of resolving its identifier against existing storage. When references require the same content in different buckets, the importer stores an object for each required bucket. It does not persist objects that no imported reference uses.
 
 #### Example
 
@@ -512,7 +516,7 @@ File media references are stored at `files/{file-id}/media/{media-id}.json`.
 | `height` | integer | Yes | Image height |
 | `mtype` | string | Yes | MIME type |
 | `mediaId` | UUID | Yes | Reference to storage object |
-| `thumbnaillId` | UUID | No | Reference to thumbnail |
+| `thumbnailId` | UUID | No | Reference to thumbnail |
 | `isLocal` | boolean | No | Whether media is local to file |
 
 ### Thumbnails

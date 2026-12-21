@@ -48,8 +48,9 @@
   color: var(--color-foreground-secondary);
 }
 
-.radio label,
-.select span {
+// fm/radio-buttons renders these labels with no class of their own; they
+// move with the radios group (#12378).
+.radio label {
   @include use-typography("body-medium");
 }
 

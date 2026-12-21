@@ -9,7 +9,7 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.main.ui.components.select :as cs]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.icons :as deprecated-icon]
    [app.util.dom :as dom]
@@ -266,26 +266,44 @@
        (string? hint)
        [:span {:class (stl/css :hint)} hint])]))
 
+;; The DS select needs non-blank option ids: the empty form value, used
+;; by "Auto", gets its own id.
+(def ^:private empty-value-id "empty-value")
+
+(defn- value->option-id
+  [value]
+  (if (str/blank? value) empty-value-id (str value)))
+
+(defn- option-id->value
+  [id]
+  (if (= id empty-value-id) "" id))
+
 (mf/defc select
-  [{:keys [options disabled form default dropdown-class select-class] :as props
+  [{:keys [options disabled form default placeholder] :as props
     :or {default ""}}]
   (let [input-name (get props :name)
         form       (or form (mf/use-ctx form-ctx))
         value      (or (get-in @form [:data input-name]) default)
 
+        options
+        (mf/with-memo [options]
+          (mapv (fn [{:keys [value label]}]
+                  {:id (value->option-id value) :label label})
+                options))
+
         handle-change
-        (fn [event]
-          (let [value (if (string? event) event (dom/get-target-val event))]
-            (fm/on-input-change form input-name value)))]
+        (mf/use-fn
+         (mf/deps form input-name)
+         (fn [id]
+           (fm/on-input-change form input-name (option-id->value id))))]
 
     [:div {:class (stl/css :select-wrapper)}
-     [:& cs/select
-      {:default-value value
-       :disabled disabled
-       :options options
-       :class select-class
-       :dropdown-class dropdown-class
-       :on-change handle-change}]]))
+     [:> select* {:default-selected (value->option-id value)
+                  :placeholder placeholder
+                  :disabled (boolean disabled)
+                  :has-portal true
+                  :options options
+                  :on-change handle-change}]]))
 
 (mf/defc radio-buttons
   {::mf/wrap-props false}

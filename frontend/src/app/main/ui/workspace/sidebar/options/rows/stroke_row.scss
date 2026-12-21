@@ -4,8 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/typography.scss" as t;
-@use "refactor/common-refactor.scss" as deprecated;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 
 .stroke-data {
@@ -29,7 +27,6 @@
   }
 
   &.hidden {
-    .stroke-options,
     .stroke-options-tokens,
     .stroke-caps-options {
       opacity: 0.5;
@@ -46,29 +43,6 @@
     flex: 1;
     min-width: 0;
   }
-}
-
-.stroke-options {
-  @include sidebar.option-grid-structure;
-
-  align-items: center;
-}
-
-.stroke-width-input {
-  grid-column: span 2;
-
-  @extend %input-element;
-  @include t.use-typography("body-small");
-
-  padding-inline-start: var(--sp-xs);
-}
-
-.stroke-alignment-select {
-  grid-column: span 3;
-}
-
-.stroke-style-select {
-  grid-column: span 3;
 }
 
 .stroke-caps-options {
@@ -103,19 +77,8 @@
   grid-template-columns: 1.5fr 1fr 1fr auto;
 }
 
-.stroke-style-select-compact {
-  grid-column: span 2;
-}
-
 .stroke-sides-options {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: var(--sp-xs) var(--sp-xs);
-}
-
-.stroke-side-input {
-  @extend %input-element;
-  @include t.use-typography("body-small");
-
-  padding-inline-start: var(--sp-xs);
 }

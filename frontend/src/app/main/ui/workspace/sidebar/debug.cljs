@@ -11,8 +11,8 @@
    [app.common.data.macros :as dm]
    [app.main.data.workspace :as dw]
    [app.main.store :as st]
+   [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.product.panel-title :refer [panel-title*]]
-   [app.main.ui.icons :as deprecated-icon]
    [app.util.debug :as dbg]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
@@ -54,14 +54,9 @@
 
      [:div {:class (stl/css :debug-panel-inner)}
       (for [option (sort-by d/name dbg/options)]
-        [:div {:key (d/name option) :class (stl/css :checkbox-wrapper)}
-         [:span {:class (stl/css-case :checkbox-icon true :global/checked (dbg/enabled? option))
-                 :on-click #(on-toggle-enabled % option)}
-          (when (dbg/enabled? option) deprecated-icon/status-tick)]
-
-         [:input {:type "checkbox"
-                  :id (d/name option)
-                  :key (d/name option)
-                  :on-change #(on-toggle-enabled % option)
-                  :checked (dbg/enabled? option)}]
-         [:label {:for (d/name option)} (d/name option)]])]]))
+        [:> checkbox* {:key (d/name option)
+                       :id (d/name option)
+                       :class (stl/css :checkbox)
+                       :label (d/name option)
+                       :checked (boolean (dbg/enabled? option))
+                       :on-change #(on-toggle-enabled % option)}])]]))

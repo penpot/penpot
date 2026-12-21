@@ -142,10 +142,32 @@ impl ShapesPoolImpl {
         self.uuid_to_idx.contains_key(id)
     }
 
-    /// Runs `render` with the fills of `id` removed when it hides them on
-    /// export. Only the exported board applies the flag; nested boards keep
+    /// Lays out every text under `id`. A text that was never in view has no
+    /// layout, so its bounds would be empty.
+    pub fn lay_out_texts(&mut self, id: &Uuid) {
+        let Some(root) = self.get(id) else {
+            return;
+        };
+        let ids: Vec<Uuid> = root.all_children_iter(self, true, true).collect();
+        for id in ids {
+            let Some(shape) = self.get_mut(&id) else {
+                continue;
+            };
+            let selrect = shape.selrect;
+            let shapes::Type::Text(content) = &mut shape.shape_type else {
+                continue;
+            };
+            content.update_layout(selrect);
+            shape.invalidate_extrect();
+            self.invalidate_ancestors_extrect(&id);
+        }
+    }
+
+    /// Runs `render` with the texts under `id` laid out, and with the fills
+    /// of `id` removed when it hides them on export. Only the exported board applies the flag; nested boards keep
     /// their fills.
     pub fn with_export_root<T>(&mut self, id: &Uuid, render: impl FnOnce(&Self) -> T) -> T {
+        self.lay_out_texts(id);
         let hide = self.get(id).is_some_and(|shape| shape.hide_fill_on_export);
         let fills = if hide {
             self.get_mut(id)

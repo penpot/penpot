@@ -40,7 +40,7 @@
 
   Args:
     encoded-selection: A Transit-encoded map with a uint32 :master-seed and
-      an optional case id substring under :filter.
+      either a case ID substring under :filter or ordered IDs under :case-ids.
 
   Returns:
     A Transit-encoded response with :build-id and either :cases, a

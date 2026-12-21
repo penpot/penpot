@@ -13,11 +13,18 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
+   [app.common.logic.shapes :as cls]
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.schema.generators :as sg]
    [app.common.schema.test :as smt]
+   [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.compositions :as tho]
+   [app.common.test-helpers.files :as thf]
+   [app.common.test-helpers.ids-map :as thi]
+   [app.common.test-helpers.shapes :as ths]
    [app.common.time :as ct]
+   [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
@@ -30,6 +37,8 @@
    [clojure.test :as t]
    [clojure.walk :as walk]
    [common-tests.types.shape-decode-encode-test :refer [json-roundtrip]]))
+
+(t/use-fixtures :each thi/test-fixture)
 
 (defn- make-file-data
   [file-id page-id]
@@ -1729,3 +1738,164 @@
                     :parent-id frame-id
                     :shapes [rect-id]}])]
     (t/is (= ::missing (get-token-values res page-id rect-id)))))
+
+(defn- move-change
+  [file parent-id ids]
+  {:type :mov-objects
+   :page-id (thf/current-page-id file)
+   :parent-id parent-id
+   :shapes (vec ids)
+   :index 0})
+
+(defn- process-rejecting
+  [file changes]
+  (binding [ch/*reject-invalid-moves* true]
+    (ch/process-changes (:data file) changes)))
+
+(defn- raised-data
+  [f]
+  (try
+    (f)
+    nil
+    (catch #?(:clj Exception :cljs :default) cause
+      (ex-data cause))))
+
+(defn- move-fixture
+  []
+  (-> (thf/sample-file :file1)
+      (tho/add-frame :frame1)
+      (tho/add-rect :rect1)
+      (tho/add-simple-component-with-copy :c01 :main1 :main-child1 :copy1)))
+
+(t/deftest mov-objects-to-missing-parent-raises-when-rejecting
+  (let [file    (move-fixture)
+        changes [(move-change file (uuid/next) [(thi/id :rect1)])]
+        data    (raised-data #(process-rejecting file changes))]
+    (t/is (= :validation (:type data)))
+    (t/is (= :invalid-move (:code data)))
+    (t/is (= :parent-not-found (-> data :details first :reason)))
+    (t/is (= :invalid-move (-> data :details first :code)))))
+
+(t/deftest mov-objects-into-component-copy-is-skipped-when-rejecting
+  (let [file    (move-fixture)
+        changes [(move-change file (thi/id :copy1) [(thi/id :rect1)])]
+        data'   (volatile! nil)]
+    (t/is (nil? (raised-data #(vreset! data' (process-rejecting file changes)))))
+    (t/is (= (without-modified-at (:data file))
+             (without-modified-at @data')))))
+
+(t/deftest mov-objects-reorder-inside-component-copy-is-skipped-when-rejecting
+  (let [file       (move-fixture)
+        copy-child (first (:shapes (ths/get-shape file :copy1)))
+        changes    [(move-change file (thi/id :copy1) [copy-child])]
+        data'      (volatile! nil)]
+    (t/is (nil? (raised-data #(vreset! data' (process-rejecting file changes)))))
+    (t/is (= (without-modified-at (:data file))
+             (without-modified-at @data')))))
+
+(t/deftest mov-objects-of-missing-shape-raises-when-rejecting
+  (let [file    (move-fixture)
+        missing (uuid/next)
+        changes [(move-change file (thi/id :frame1) [missing])]
+        data    (raised-data #(process-rejecting file changes))]
+    (t/is (= :invalid-move (:code data)))
+    (t/is (= :shape-not-found (-> data :details first :reason)))
+    (t/is (= [missing] (-> data :details first :shape-ids)))))
+
+(t/deftest mov-objects-valid-move-applies-when-rejecting
+  (let [file    (move-fixture)
+        changes [(move-change file (thi/id :frame1) [(thi/id :rect1)])]
+        data'   (process-rejecting file changes)
+        file'   (assoc file :data data')]
+    (t/is (= (thi/id :frame1) (:parent-id (ths/get-shape file' :rect1))))))
+
+(t/deftest mov-objects-invalid-moves-are-skipped-by-default
+  (let [file    (move-fixture)
+        changes [(move-change file (uuid/next) [(thi/id :rect1)])
+                 (move-change file (thi/id :copy1) [(thi/id :rect1)])
+                 (move-change file (thi/id :frame1) [(uuid/next)])]
+        data'   (ch/process-changes (:data file) changes)]
+    (t/is (= (without-modified-at (:data file))
+             (without-modified-at data')))))
+
+(t/deftest mov-objects-empty-shapes-never-raises
+  (let [file    (move-fixture)
+        changes [(move-change file (uuid/next) [])]]
+    (t/is (nil? (raised-data #(process-rejecting file changes))))))
+
+(t/deftest apply-changes-local-skips-validate-shapes
+  ;; The builder applies pending changes to a local copy of the data, which
+  ;; has neither the real file id nor the libraries, so a :validate-shapes
+  ;; change must not run there. On CLJS it would report false errors.
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+        comp-id (:id (thc/get-component file :c01))
+
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-page-id (:id page))
+                    (pcb/with-library-data (:data file))
+                    (pcb/with-objects (:objects page))
+                    (pcb/validate-shapes (:id page) [(:id main)] "test")
+                    (pcb/update-component comp-id (fn [c] (assoc c :name "New name"))
+                                          {:apply-changes-local-library? true}))]
+
+    (t/is (= 2 (count (:redo-changes changes))))))
+
+(t/deftest update-shapes-without-page-skips-validation
+  ;; generate-update-shapes only validates when the changes have a page. For
+  ;; changes on a component container it must not fail on the page-id getter.
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+        comp    (thc/get-component file :c01)
+
+        changes (cls/generate-update-shapes (-> (pcb/empty-changes nil)
+                                                (pcb/with-container (ctn/make-container comp :component)))
+                                            [(:id main)]
+                                            #(assoc % :name "New name")
+                                            (:objects page)
+                                            {})]
+
+    (t/is (seq (:redo-changes changes)))
+    (t/is (not-any? #(= :validate-shapes (:type %)) (:redo-changes changes)))))
+
+(t/deftest update-shapes-on-page-validates-the-instance
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+
+        changes (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                            [(:id main)]
+                                            #(assoc % :x 10)
+                                            (:objects page)
+                                            {})]
+
+    (t/is (some #(= :validate-shapes (:type %)) (:redo-changes changes)))))
+
+(t/deftest update-shapes-with-skip-validation-does-not-validate
+  ;; Transforms only change geometry, so they skip the validation of the
+  ;; whole instance, which could stop on copies not synced yet.
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+
+        changes (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                            [(:id main)]
+                                            #(assoc % :x 10)
+                                            (:objects page)
+                                            {:skip-validation? true})]
+
+    (t/is (seq (:redo-changes changes)))
+    (t/is (not-any? #(= :validate-shapes (:type %)) (:redo-changes changes)))))
+
+(t/deftest skip-validate-changes
+  (let [changes [{:type :mod-obj :id (uuid/next)}
+                 {:type :validate-shapes :page-id (uuid/next) :shape-ids []}
+                 {:type :del-obj :id (uuid/next)}]]
+    (t/is (= [:mod-obj :del-obj]
+             (map :type (ch/skip-validate-changes changes))))))

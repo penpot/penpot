@@ -1376,16 +1376,7 @@
 (defmethod migrate-data "0005-deprecate-image-type"
   [data _]
   (letfn [(update-object [object]
-            (if (cfh/image-shape? object)
-              (let [metadata (:metadata object)
-                    fills (into [{:fill-image (assoc metadata :keep-aspect-ratio false)
-                                  :opacity    1}]
-                                (:fills object))]
-                (-> object
-                    (assoc :fills fills)
-                    (dissoc :metadata)
-                    (assoc :type :rect)))
-              object))
+            (cts/convert-image-shape object))
 
           (update-container [container]
             (d/update-when container :objects d/update-vals update-object))]
@@ -1393,6 +1384,10 @@
     (-> data
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
+
+(defmethod migrate-data "0042-deprecate-image-type"
+  [data _]
+  (migrate-data data "0005-deprecate-image-type"))
 
 (defmethod migrate-data "0006-fix-old-texts-fills"
   [data _]
@@ -1833,7 +1828,12 @@
         (cfcp/fix-missing-swap-slots libraries)
         (cfcp/sync-component-id-with-ref-shape libraries))))
 
-(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets"
+;; The second version of this migration runs on the files that already
+;; applied "0023-repair-token-themes-with-inexistent-sets": a theme can
+;; reference a set that the library does not have when the theme is
+;; written with an outdated view of the library, and that reference makes
+;; the tokens status carry a nil set id (issue 13627).
+(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets-v2"
   [data _]
   (d/update-when data :tokens-lib ctob/fix-missing-sets-in-themes))
 
@@ -2672,7 +2672,7 @@
          "0019-fix-missing-swap-slots"
          "0020-sync-component-id-with-near-main"
          "0022-normalize-component-root-and-resync"
-         "0023-repair-token-themes-with-inexistent-sets"
+         "0023-repair-token-themes-with-inexistent-sets-v2"
          "0024b-fix-stroke-cap-placement"
          "0025-repair-empty-text-content"
          "0026-fix-svg-raw-shapes-uuids"
@@ -2690,4 +2690,5 @@
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"
-         "0041-reset-out-of-range-geometry"]))
+         "0041-reset-out-of-range-geometry"
+         "0042-deprecate-image-type"]))

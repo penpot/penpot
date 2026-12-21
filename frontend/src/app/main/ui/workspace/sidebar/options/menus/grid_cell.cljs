@@ -17,9 +17,9 @@
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.store :as st]
    [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.icons :as deprecated-icon]
@@ -42,44 +42,45 @@
   (let [alignment (or alignment :auto)
         type (if is-col? "col" "row")
 
+        options
+        (mf/with-memo [is-col? type]
+          [{:value "start"
+            :id    (dm/str "align-self-start-" type)
+            :label "Align self start"
+            :icon  (if is-col?
+                     i/align-self-row-left
+                     i/align-self-column-top)}
+           {:value "center"
+            :id    (dm/str "align-self-center-" type)
+            :label "Align self center"
+            :icon  (if is-col?
+                     i/align-self-row-center
+                     i/align-self-column-center)}
+           {:value "end"
+            :id    (dm/str "align-self-end-" type)
+            :label "Align self end"
+            :icon  (if is-col?
+                     i/align-self-row-right
+                     i/align-self-column-bottom)}
+           {:value "stretch"
+            :id    (dm/str "align-self-stretch-" type)
+            :label "Align self stretch"
+            :icon  (if is-col?
+                     i/align-self-row-stretch
+                     i/align-self-column-stretch)}])
+
+        ;; Pressing the selected option again gives nil: no alignment.
         handle-set-alignment
         (mf/use-callback
          (mf/deps set-alignment)
          (fn [value]
-           (set-alignment (-> value keyword))))]
+           (set-alignment (some-> value keyword))))]
 
-    [:div {:class (stl/css :self-align-menu)}
-     [:& radio-buttons {:selected (d/name alignment)
-                        :on-change handle-set-alignment
+    [:> radio-buttons* {:selected    (d/name alignment)
+                        :on-change   handle-set-alignment
                         :allow-empty true
-                        :name (dm/str "flex-align-items-" type)}
-      [:& radio-button {:value "start"
-                        :icon  (if is-col?
-                                 i/align-self-row-left
-                                 i/align-self-column-top)
-                        :title "Align self start"
-                        :id     (dm/str "align-self-start-" type)}]
-
-      [:& radio-button {:value "center"
-                        :icon  (if is-col?
-                                 i/align-self-row-center
-                                 i/align-self-column-center)
-                        :title "Align self center"
-                        :id     (dm/str "align-self-center-" type)}]
-
-      [:& radio-button {:value "end"
-                        :icon  (if is-col?
-                                 i/align-self-row-right
-                                 i/align-self-column-bottom)
-                        :title "Align self end"
-                        :id     (dm/str "align-self-end-" type)}]
-
-      [:& radio-button {:value "stretch"
-                        :icon  (if is-col?
-                                 i/align-self-row-stretch
-                                 i/align-self-column-stretch)
-                        :title "Align self stretch"
-                        :id     (dm/str "align-self-stretch-" type)}]]]))
+                        :name        (dm/str "flex-align-items-" type)
+                        :options     options}]))
 
 
 (defn- check-options-props
@@ -173,6 +174,19 @@
                (st/emit! (dwsl/update-grid-cells shape-id cell-ids {:area-name nil}))
                (st/emit! (dwsl/update-grid-cells shape-id cell-ids {:area-name value}))))))
 
+        cell-mode-options
+        (mf/with-memo [valid-area-cells?]
+          [{:value "auto"
+            :id    "auto"
+            :label (tr "workspace.options.grid.auto")}
+           {:value "manual"
+            :id    "manual"
+            :label (tr "workspace.options.grid.manual")}
+           {:value    "area"
+            :id       "area"
+            :label    (tr "workspace.options.grid.area")
+            :disabled (not valid-area-cells?)}])
+
         set-cell-mode
         (mf/use-callback
          (mf/deps shape-id cell-ids)
@@ -197,16 +211,12 @@
 
      (when open?
        [:div {:class (stl/css :grid-cell-menu-container)}
-        [:div {:class (stl/css :cell-mode :row)}
-         [:& radio-buttons {:selected (d/name cell-mode)
-                            :on-change set-cell-mode
-                            :name "cell-mode"
-                            :wide true}
-          [:& radio-button {:value "auto" :id :auto}]
-          [:& radio-button {:value "manual" :id :manual}]
-          [:& radio-button {:value "area"
-                            :id :area
-                            :disabled (not valid-area-cells?)}]]]
+        [:div {:class (stl/css :row)}
+         [:> radio-buttons* {:selected  (d/name cell-mode)
+                             :on-change set-cell-mode
+                             :name      "cell-mode"
+                             :extended  true
+                             :options   cell-mode-options}]]
 
         (when (= :area cell-mode)
           [:div {:class (stl/css :row)}

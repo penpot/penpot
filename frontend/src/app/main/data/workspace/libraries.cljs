@@ -41,6 +41,7 @@
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.groups :as dwg]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.notifications :as-alias dwn]
    [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.reflow :as wrf]
@@ -1167,16 +1168,25 @@
                  (if keep-touched?
                    (clv/generate-keep-touched changes new-shape shape orig-shapes page libraries ldata)
                    [changes []])
-                 update-layout-ids (concat all-parents parents-of-swapped new-children-ids)]
-             (cond-> (rx/of
-                      (dwu/start-undo-transaction undo-id)
-                      (dch/commit-changes changes)
-                      ;; Make the new instance get the token values from the current file,
-                      ;; not from the component's library
-                      (dwtp/propagate-workspace-tokens {:page-id (:id page) :root-ids [(:id new-shape)]})
-                      (when (and (features/active-feature? state "render-wasm/v1")
-                                 (seq new-text-ids))
-                        (dwwt/resize-wasm-text-all new-text-ids {:skip-component-sync? true})))
+
+                 ;; A swap inside a main also syncs the copies of that main,
+                 ;; so the commit does not leave them with the old component
+                 {:keys [changes layout-ids events]}
+                 (dwmp/propagate-main-changes state changes (:id page))
+
+                 update-layout-ids (concat all-parents parents-of-swapped new-children-ids layout-ids)]
+             (cond-> (rx/concat
+                      (rx/of
+                       (dwu/start-undo-transaction undo-id)
+                       (dch/commit-changes changes))
+                      events
+                      (rx/of
+                       ;; Make the new instance get the token values from the current file,
+                       ;; not from the component's library
+                       (dwtp/propagate-workspace-tokens {:page-id (:id page) :root-ids [(:id new-shape)]})
+                       (when (and (features/active-feature? state "render-wasm/v1")
+                                  (seq new-text-ids))
+                         (dwwt/resize-wasm-text-all new-text-ids {:skip-component-sync? true}))))
                (not skip-layout?)
                (rx/concat (rx/of (ptk/data-event :layout/update
                                                  {:ids update-layout-ids :undo-group undo-group})))
@@ -1219,16 +1229,6 @@
 
 (def valid-asset-types
   #{:colors :components :typographies})
-
-(defn- sync-file-pending-ids
-  [file-id changes]
-  ;; Track the file and every changed page object.
-  (into #{file-id}
-        (comp
-         (filter :page-id)
-         (keep :id)
-         (remove uuid/zero?))
-        (:redo-changes changes)))
 
 (def ^:private text-size-attrs
   "Shape attributes whose change can change the size of an auto-grow text."
@@ -1341,13 +1341,7 @@
                                {:page-id current-page-id
                                 :ids remeasure-ids
                                 :undo-group undo-group})))
-      (->> (rx/from updated-frames)
-           (rx/mapcat
-            (fn [shape]
-              (rx/of
-               (dwt/clear-thumbnail file-id (:page-id shape) (:id shape) "frame")
-               (when-not (= (:frame-id shape) uuid/zero)
-                 (dwt/clear-thumbnail file-id (:page-id shape) (:frame-id shape) "frame"))))))))))
+      (dwmp/clear-frame-thumbnails file-id updated-frames)))))
 
 (defn- mark-library-synced
   "Tells the backend that `file-id` is synced with `library-id`. Only the
@@ -1447,7 +1441,7 @@
                                       (mapcat find-frames)
                                       distinct)
 
-                 pending-ids     (sync-file-pending-ids file-id changes)
+                 pending-ids     (dwmp/sync-file-pending-ids file-id changes)
 
                  current-page-id (:current-page-id state)
 

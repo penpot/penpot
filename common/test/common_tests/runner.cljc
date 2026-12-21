@@ -24,6 +24,7 @@
    [common-tests.features-test]
    [common-tests.files-builder-test]
    [common-tests.files-changes-test]
+   [common-tests.files-migrations-0023-test]
    [common-tests.files-migrations-0025-test]
    [common-tests.files-migrations-0026-test]
    [common-tests.files-migrations-0033-test]
@@ -88,16 +89,20 @@
    [common-tests.logic.comp-touched-test]
    [common-tests.logic.copying-and-duplicating-test]
    [common-tests.logic.duplicated-pages-test]
+   [common-tests.logic.main-structure-propagation-test]
    [common-tests.logic.move-shapes-test]
    [common-tests.logic.multiple-nesting-levels-test]
+   [common-tests.logic.relocate-invalid-move-test]
    [common-tests.logic.swap-and-reset-test]
    [common-tests.logic.swap-as-override-test]
+   [common-tests.logic.swap-in-main-test]
    [common-tests.logic.swap-keeps-id-test]
    [common-tests.logic.swap-missing-library-test]
    [common-tests.logic.text-sync-test]
    [common-tests.logic.text-touched-test]
    [common-tests.logic.token-apply-test]
    [common-tests.logic.token-test]
+   [common-tests.logic.variant-properties-test]
    [common-tests.logic.variants-paste-test]
    [common-tests.logic.variants-reparent-test]
    [common-tests.logic.variants-switch-test]
@@ -161,6 +166,7 @@
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
    'common-tests.files-changes-test
+   'common-tests.files-migrations-0023-test
    'common-tests.files-migrations-0025-test
    'common-tests.files-migrations-0026-test
    'common-tests.files-migrations-0033-test
@@ -225,10 +231,13 @@
    'common-tests.logic.comp-touched-test
    'common-tests.logic.copying-and-duplicating-test
    'common-tests.logic.duplicated-pages-test
+   'common-tests.logic.main-structure-propagation-test
    'common-tests.logic.move-shapes-test
    'common-tests.logic.multiple-nesting-levels-test
+   'common-tests.logic.relocate-invalid-move-test
    'common-tests.logic.swap-and-reset-test
    'common-tests.logic.swap-as-override-test
+   'common-tests.logic.swap-in-main-test
    'common-tests.logic.swap-keeps-id-test
    'common-tests.logic.swap-missing-library-test
    'common-tests.logic.text-sync-test
@@ -237,9 +246,11 @@
    'common-tests.logic.token-test
    'common-tests.logic.variants-paste-test
    'common-tests.logic.variants-reparent-test
+   'common-tests.logic.variant-properties-test
    'common-tests.logic.variants-switch-test
    'common-tests.logic.variants-test
    'common-tests.math-test
+   'common-tests.types.variant-test
    'common-tests.media-test
    'common-tests.path-names-test
    'common-tests.path-names-tree-test

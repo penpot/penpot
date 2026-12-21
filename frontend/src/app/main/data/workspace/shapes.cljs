@@ -25,6 +25,7 @@
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.collapse :as dwco]
    [app.main.data.workspace.edition :as dwe]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.reflow.signals :as wrfs]
    [app.main.data.workspace.selection :as dws]
@@ -130,7 +131,7 @@
   ([ids update-fn
     {:keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index
-            translation? skip-grid-reassignment? skip-component-sync? resize-ids]
+            translation? skip-grid-reassignment? skip-component-sync? resize-ids skip-validation?]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -173,7 +174,8 @@
                           :ignore-tree ignore-tree
                           :ignore-touched ignore-touched
                           :with-objects? with-objects?
-                          :skip-grid-reassignment? skip-grid-reassignment?})
+                          :skip-grid-reassignment? skip-grid-reassignment?
+                          :skip-validation? skip-validation?})
                         (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
                         (pcb/set-translation? translation?)
                         (pcb/set-skip-component-sync? skip-component-sync?))))]
@@ -232,7 +234,7 @@
     {:as props
      :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index translation?
-            skip-grid-reassignment? skip-component-sync? resize-ids]
+            skip-grid-reassignment? skip-component-sync? resize-ids skip-validation? extra-context]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -272,7 +274,9 @@
                                                 :ignore-touched ignore-touched
                                                 :with-objects? with-objects?
                                                 :translation? translation?
-                                                :skip-grid-reassignment? skip-grid-reassignment?})
+                                                :skip-grid-reassignment? skip-grid-reassignment?
+                                                :skip-validation? skip-validation?
+                                                :extra-context extra-context})
                    (cond-> undo-group
                      (pcb/set-undo-group undo-group))
                    (pcb/set-translation? translation?)
@@ -516,18 +520,25 @@
                                                           nil
                                                           delta)
 
-             undo-id  (js/Symbol)]
+             undo-id (js/Symbol)
+
+             {:keys [changes layout-ids events]}
+             (when changes
+               (dwmp/propagate-main-changes state changes page-id))]
 
          (when changes
-           (rx/of
-            (dwu/start-undo-transaction undo-id)
-            (dch/commit-changes changes)
-            (dws/select-shapes (d/ordered-set (:id frame-shape)))
-            (when layout-update? (ptk/data-event :layout/update {:ids [(:id frame-shape)]}))
-            (ev/event {::ev/name "create-board"
-                       :converted-from (cfh/get-selected-type objects shapes)
-                       :parent-type (cfh/get-shape-type objects (:parent-id frame-shape))})
-            (dwu/commit-undo-transaction undo-id))))))))
+           (rx/concat
+            (rx/of
+             (dwu/start-undo-transaction undo-id)
+             (dch/commit-changes changes))
+            events
+            (rx/of
+             (dws/select-shapes (d/ordered-set (:id frame-shape)))
+             (when layout-update? (ptk/data-event :layout/update {:ids (into [(:id frame-shape)] layout-ids)}))
+             (ev/event {::ev/name "create-board"
+                        :converted-from (cfh/get-selected-type objects shapes)
+                        :parent-type (cfh/get-shape-type objects (:parent-id frame-shape))})
+             (dwu/commit-undo-transaction undo-id)))))))))
 
 (defn create-artboard-from-selection
   ([]
@@ -695,14 +706,19 @@
                               ;; Any of the shapes is a main instance
                               (some (comp ctc/main-instance? objects) ids))
 
-            undo-id (js/Symbol)]
+            undo-id (js/Symbol)
 
-        (rx/of (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwco/expand-collapse parent-id)
-               (ptk/data-event :layout/update {:ids (concat all-parents ids)})
-               (dwu/commit-undo-transaction undo-id)
-               (when add-component-to-variant?
-                 (ev/event {::ev/name "add-component-to-variant"}))
-               (when add-new-variant?
-                 (ev/event {::ev/name "add-new-variant" ::ev/origin "workspace:move-shapes-in-layers-tab"})))))))
+            {:keys [changes layout-ids events]}
+            (dwmp/propagate-main-changes state changes page-id)]
+
+        (rx/concat
+         (rx/of (dwu/start-undo-transaction undo-id)
+                (dch/commit-changes changes))
+         events
+         (rx/of (dwco/expand-collapse parent-id)
+                (ptk/data-event :layout/update {:ids (concat all-parents ids layout-ids)})
+                (dwu/commit-undo-transaction undo-id)
+                (when add-component-to-variant?
+                  (ev/event {::ev/name "add-component-to-variant"}))
+                (when add-new-variant?
+                  (ev/event {::ev/name "add-new-variant" ::ev/origin "workspace:move-shapes-in-layers-tab"}))))))))

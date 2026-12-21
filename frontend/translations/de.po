@@ -5117,6 +5117,12 @@ msgstr "Interaktionen beim Klicken anzeigen"
 msgid "viewer.header.sitemap"
 msgstr "Sitemap"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"Penpot konnte die Darstellung der Arbeitsfläche nicht starten. "
+"Laden Sie die Seite neu und versuchen Sie es erneut."
+
 #: src/app/main/ui/dashboard/team.cljs:1498
 msgid "webhooks.last-delivery.success"
 msgstr "Die letzte Übertragung war erfolgreich."

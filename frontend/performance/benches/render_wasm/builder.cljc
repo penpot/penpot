@@ -24,6 +24,11 @@
   params. Per-shape attrs are merged over the generated values, so a recipe
   can override values locally and rebind `*defaults*` around a section.
 
+  A shape or container may supply a nonzero UUID as :id in its attrs. Each ID
+  must be unique within the scene. The seeded generator still advances so the
+  other generated values stay the same. :defaults supplies appearance and
+  geometry attributes. The scene root uses uuid/zero.
+
   Ordinary :require loads the macros and runtime helpers. Scene bodies support
   let, doseq and calls to functions defined outside the scope."
   #?(:cljs (:require-macros [benches.render-wasm.builder]))
@@ -38,7 +43,8 @@
       [app.common.uuid :as uuid]
       [benches.render-wasm.random :as rnd :refer
        [rng-float rng-hex-color rng-int rng-opacity rng-uuid]]
-      [benches.render-wasm.snapshot :as snapshot])))
+      [benches.render-wasm.snapshot :as snapshot]
+      [clojure.string :as str])))
 
 #?(:clj
    (do
@@ -234,6 +240,13 @@
                          {:type ::invalid-seed
                           :seed seed}))))
 
+     (defn- check-default-attrs
+       [shape-type attrs]
+       (when (contains? attrs :id)
+         (throw (ex-info "supply :id on an individual shape"
+                         {:type ::invalid-defaults :shape-type shape-type})))
+       attrs)
+
      (defn start
        "Starts a scene scope and returns its state atom with objects, refs and :rng.
         The seeded generator belongs to this scope; other scopes and report draws
@@ -243,6 +256,8 @@
          (throw (ex-info "scene scopes cannot nest"
                          {:type ::nested-scope})))
        (check-seed! (:seed params))
+       (doseq [[type attrs] (:defaults params)]
+         (check-default-attrs type attrs))
        (let [seed (:seed params)
              root (cts/setup-shape (merge (:root params)
                                           {:id uuid/zero
@@ -275,26 +290,35 @@
                          defaults)
               attrs))
 
-     (defn- register-ref!
-       [state label id]
-       (when (some? label)
-         (when (contains? (:refs @state) label)
-           (throw (ex-info (str "duplicate scene label: " label)
-                           {:type ::duplicate-label
-                            :label label})))
-         (swap! state assoc-in [:refs label] id)))
+     (defn- resolve-id
+       [attrs generated-id]
+       (if (contains? attrs :id)
+         (let [id (:id attrs)]
+           (when-not (and (uuid? id)
+                          (not= uuid/zero id)
+                          (let [text (str id)]
+                            (and (re-matches uuid/regex text)
+                                 (= text (str/lower-case text)))))
+             (throw (ex-info "shape :id must be a canonical nonzero UUID"
+                             {:type ::invalid-id :id id})))
+           id)
+         generated-id))
 
      (defn- add-object!
-       "Inserts `shape` under the current parent and registers `label`."
+       "Inserts the shape under the current parent and records its label."
        [state label shape]
-       (let [{:keys [id frame-id]} *parent*]
-         (register-ref! state label (:id shape))
+       (let [{parent-id :id frame-id :frame-id} *parent*
+             id (:id shape)]
          (swap! state
-                #(ctst/add-shape (:id shape) shape % frame-id id nil true))))
-
-     ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-     ;; Shape constructors
-     ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+                (fn [{:keys [objects refs] :as scene}]
+                  (when (contains? objects id)
+                    (throw (ex-info "duplicate scene shape ID"
+                                    {:type ::duplicate-id :id id})))
+                  (when (and (some? label) (contains? refs label))
+                    (throw (ex-info (str "duplicate scene label: " label)
+                                    {:type ::duplicate-label :label label})))
+                  (cond-> (ctst/add-shape id shape scene frame-id parent-id nil true)
+                    (some? label) (assoc-in [:refs label] id))))))
 
      (defn- normalize-label-and-attrs
        "Resolves map attributes and keyword/vector labels for shape construction."
@@ -311,12 +335,11 @@
        [state defaults type label attrs]
        (let [state         (ensure-state state)
              [label attrs] (normalize-label-and-attrs label attrs)
+             defaults      (check-default-attrs type (get defaults type))
              rng           (:rng @state)
-             attrs         (resolve-attrs rng (get defaults type) attrs)
-             id            (rng-uuid rng)
-             shape         (cts/setup-shape (merge attrs
-                                                   {:id id
-                                                    :type type}))]
+             props         (resolve-attrs rng defaults attrs)
+             id            (resolve-id attrs (rng-uuid rng))
+             shape         (cts/setup-shape (assoc props :id id :type type))]
          (add-object! state label shape)
          id))
 
@@ -418,7 +441,7 @@
          (last children)))
 
      (defn- finalize-bool!
-       [state id]
+       [state id attrs]
        (let [scope    @state
              bool     (get-in scope [:objects id])
              children (mapv (:objects scope) (:shapes bool))]
@@ -435,7 +458,7 @@
                           (select-keys (bool-head bool children)
                                        path/bool-style-properties))
                supplied  (d/without-nils
-                          (select-keys (get-in scope [:container-attrs id])
+                          (select-keys attrs
                                        path/bool-style-properties))
                bool      (-> bool (merge inherited) (merge supplied))
 
@@ -449,7 +472,7 @@
            (swap! state assoc-in [:objects id] bool))))
 
      (defn- finalize-group!
-       [state id]
+       [state id _attrs]
        (let [scope    @state
              group    (get-in scope [:objects id])
              children (mapv (:objects scope) (:shapes group))]
@@ -463,20 +486,15 @@
            (swap! state assoc-in [:objects id] group))))
 
      (def ^:private container-specs
-       "Per-container behavior: how to build it, which parent scope it opens,
-        and how to finalize it after the body. `:keep-attrs?` records the raw
-        attrs in the scope so the finalizer can let supplied styles win over
-        inherited ones."
        {:frame {:setup setup-frame
                 :parent (fn [id _parent] {:id id :frame-id id})
-                :finalize (fn [_state _id] nil)}
+                :finalize (fn [_state _id _attrs] nil)}
         :group {:setup setup-group
                 :parent (fn [id parent] {:id id :frame-id (:frame-id parent)})
                 :finalize finalize-group!}
         :bool {:setup setup-bool
                :parent (fn [id parent] {:id id :frame-id (:frame-id parent)})
-               :finalize finalize-bool!
-               :keep-attrs? true}})
+               :finalize finalize-bool!}})
 
      (defn- check-container-attrs
        [type id attrs]
@@ -486,30 +504,26 @@
        attrs)
 
      (defn with-container
-       "Creates a frame, group or bool, runs `thunk` with the new parent in
-        scope, finalizes the containers that derive state from children, and
-        returns the container uuid.
+       "Creates a frame, group or bool, runs `thunk` with that parent, and returns
+        the container UUID. Finalizes geometry that depends on its children.
 
-        Any exception from the body or the finalizer marks the container
-        unfinished and propagates; `finish!` then rejects the instance even if the
-        caller catches the exception."
+        If the body or finalization throws, the scene cannot finish."
        [type attrs label thunk]
-       (let [{:keys [setup parent finalize keep-attrs?]}
+       (let [{:keys [setup parent finalize]}
              (or (get container-specs type)
                  (throw (ex-info "unsupported container type"
                                  {:type ::invalid-container
                                   :container-type type})))
-             state (ensure-state *state*)
-             id    (rng-uuid (:rng @state))
-             attrs (check-container-attrs type id attrs)
-             shape (setup id attrs)]
-         (when keep-attrs?
-           (swap! state assoc-in [:container-attrs id] attrs))
+             state        (ensure-state *state*)
+             generated-id (rng-uuid (:rng @state))
+             attrs        (check-container-attrs type generated-id attrs)
+             id           (resolve-id attrs generated-id)
+             shape        (setup id attrs)]
          (add-object! state label shape)
          (binding [*parent* (parent id *parent*)]
            (try
              (thunk)
-             (finalize state id)
+             (finalize state id attrs)
              (catch :default cause
                (swap! state assoc-in [:unfinished id] true)
                (throw cause))))

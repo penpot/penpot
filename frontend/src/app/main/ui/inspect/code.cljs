@@ -21,9 +21,9 @@
    [app.main.store :as st]
    [app.main.ui.components.code-block :refer [code-block*]]
    [app.main.ui.components.copy-button :refer [copy-button*]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.hooks.resize :refer [use-resize-hook]]
    [app.main.ui.shapes.text.fontfaces :refer [shapes->fonts]]
@@ -209,6 +209,15 @@
          (fn [value]
            (reset! markup-type* value)))
 
+        markup-options
+        (mf/with-memo []
+          [{:id "html"
+            :label (tr "labels.html")
+            :value "html"}
+           {:id "svg"
+            :label (tr "labels.svg")
+            :value "svg"}])
+
         handle-copy-all-code
         (mf/use-fn
          (mf/deps style-code markup-code images-data fonts-data)
@@ -352,15 +361,12 @@
                    :size "s"
                    :class (stl/css :collapsabled-icon)}]]
 
-       [:& radio-buttons {:selected markup-type
-                          :on-change set-markup
-                          :class (stl/css :code-lang-options)
-                          :wide true
-                          :name "listing-style"}
-        [:& radio-button {:value "html"
-                          :id :html}]
-        [:& radio-button {:value "svg"
-                          :id :svg}]]
+       [:> radio-buttons* {:selected markup-type
+                           :on-change set-markup
+                           :class (stl/css :code-lang-options)
+                           :extended true
+                           :name "listing-style"
+                           :options markup-options}]
 
        [:div {:class (stl/css :action-btns)}
         [:> icon-button* {:variant "ghost"

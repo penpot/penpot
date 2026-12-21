@@ -163,7 +163,7 @@
         (do
           (api/set-shape-selrect v)
           (when (cfh/svg-raw-shape? shape)
-            (api/set-shape-svg-raw-content (api/get-static-markup shape))))
+            (api/set-shape-svg-raw-content (api/get-static-markup shape @refs/workspace-page-objects))))
 
         :show-content
         (if (cfh/frame-shape? shape)
@@ -264,7 +264,7 @@
           (api/set-shape-path-content v)
 
           (cfh/svg-raw-shape? shape)
-          (api/set-shape-svg-raw-content (api/get-static-markup shape))
+          (api/set-shape-svg-raw-content (api/get-static-markup shape @refs/workspace-page-objects))
 
           (cfh/text-shape? shape)
           (let [text-content-pending (api/set-shape-text-content id v)
