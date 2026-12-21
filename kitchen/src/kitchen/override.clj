@@ -123,7 +123,7 @@
 
 (defn- get-overrides-name
   [var-name]
-  (str (get-base-name var-name) "--overrides"))
+  (str (get-base-name var-name) "--overrides" (when (str/ends-with? var-name "*") "*")))
 
 (defn- get-local-name
   "Returns the name of `replacement` when it is defined in `ns-name`, the
@@ -319,18 +319,29 @@
     (some #(and (= :token (n/tag %)) (= sym (n/sexpr %)))
           (tree-seq n/inner? n/children (z/node zloc)))))
 
+(defn- get-base-extended-name
+  "Returns the name the definition `name` an open set extends takes in
+  `text`: its core name, or, when an experiment overrides it and its
+  core name holds core's form already, `<name>--base`, the dispatcher."
+  [text name]
+  (let [core (get-core-name name)]
+    (if (find-form (z/of-string text) core)
+      (str (get-base-name name) "--base" (when (str/ends-with? name "*") "*"))
+      core)))
+
 (defn- extend-form
-  "Renames the definition `name` of `text` to its core name, and defines
-  `name` after it. A core function that calls itself by name, as a
-  function of several arities does, gets `name` declared before it."
+  "Renames the definition `name` of `text` (see `get-base-extended-name`)
+  and defines `name` after it. A core function that calls itself by
+  name, as a function of several arities does, gets `name` declared
+  before it."
   [text {:keys [name extend]}]
-  (let [zloc     (find-form (z/of-string text) name)
+  (let [core     (get-base-extended-name text name)
+        zloc     (find-form (z/of-string text) name)
         head     (some-> zloc get-head)
         _        (when-not (contains? extendable head)
                    (throw (ex-info (str "core has no (def " name " ...) or (defn " name " ...) to extend")
                                    {:name name})))
         private  (or (= 'defn- head) (private-def? zloc))
-        core     (get-core-name name)
         zloc     (z/up (z/replace (get-name-loc zloc) (n/token-node (symbol core))))
         zloc     (if (= :meta (z/tag zloc)) (z/up zloc) zloc)
         zloc     (cond-> zloc

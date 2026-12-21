@@ -61,6 +61,16 @@
   (t/is (= "header--core*" (override/get-core-name "header*")))
   (t/is (= "get-title--core" (override/get-core-name "get-title"))))
 
+(t/deftest a-function-and-its-starred-sibling-dispatch-apart
+  (let [text    "(ns app.main.data.viewer)\n\n(defn- open* [x] x)\n\n(defn open [x] (open* x))\n"
+        target  (fn [var-name] {:name var-name
+                                :kind :function
+                                :overrides [["motion" (str "exp.motion.viewer/" var-name)]]})
+        defs    (get-definitions (override/apply-overrides text [(target "open*") (target "open")]))]
+    (t/is (= (count defs) (count (distinct defs))))
+    (t/is (some #{["def" "open--overrides*"]} defs))
+    (t/is (some #{["def" "open--overrides"]} defs))))
+
 (t/deftest apply-overrides-renames-core-and-adds-a-dispatcher
   (t/is (= [["ns" "app.main.ui.viewer.header"]
             ["declare" "get-title"]
@@ -69,7 +79,7 @@
             ["defn" "get-title"]
             ["declare" "header*"]
             ["mf/defc" "header--core*"]
-            ["def" "header--overrides"]
+            ["def" "header--overrides*"]
             ["def" "header*"]
             ["def" "zoom-levels"]]
            (get-definitions (override/apply-overrides h/viewer-header [title-target header-target])))))
@@ -82,11 +92,11 @@
 
 (t/deftest apply-overrides-lists-replacements-in-registry-order
   (t/is (str/includes? (override/apply-overrides h/viewer-header [header-target])
-                       (str "(def ^:private header--overrides\n"
+                       (str "(def ^:private header--overrides*\n"
                             "  [[:board-link exp.board-link.viewer/header*]\n"
                             "   [:other exp.other.viewer/header*]])\n\n"
                             "(def header*\n"
-                            "  (app.kitchen.runtime/override-component \"header*\" header--overrides header--core*))"))))
+                            "  (app.kitchen.runtime/override-component \"header*\" header--overrides* header--core*))"))))
 
 (t/deftest apply-overrides-requires-the-runtime-and-the-replacements-in-order
   (t/is (str/starts-with? (override/apply-overrides h/viewer-header [title-target header-target])
@@ -153,6 +163,19 @@
 (t/deftest extend-definitions-declares-nothing-for-a-value
   (let [text (override/extend-definitions sets [{:name "groups" :extend "ext/groups %"}] [] ["ext"])]
     (t/is (not (str/includes? text "(declare")))))
+
+(t/deftest extend-definitions-extends-an-overridden-function-under-another-name
+  ;; An experiment overrides it and another extends it as an open set:
+  ;; the overrides come first, so the open set extends the dispatcher,
+  ;; and core's form keeps `--core`.
+  (let [text (str "(ns app.common.media)\n\n"
+                  "(defn collect [data] (:media data))\n")
+        text (override/apply-overrides text [{:name "collect" :kind :function
+                                              :overrides [["motion" "app.common.media/collect--motion"]]}])
+        text (override/extend-definitions text [{:name "collect" :extend "ext/collect %"}] [] ["ext"])]
+    (t/is (= 1 (count (re-seq #"\(defn collect--core\b" text))))
+    (t/is (str/includes? text "(defn collect--base\n"))
+    (t/is (str/includes? text "(def collect\n  (ext/collect collect--base))"))))
 
 (t/deftest extend-definitions-appends-forms
   (let [text (override/extend-definitions sets [] ["(defmethod m :default [x] x)"] ["ext"])]
