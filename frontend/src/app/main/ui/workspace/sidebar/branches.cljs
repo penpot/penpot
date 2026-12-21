@@ -1884,7 +1884,9 @@
 
     (mf/with-effect [file-id]
       (when (contains? cf/flags :branching)
-        (st/emit! (dwb/fetch-branch-context)))
+        (st/emit! (dwb/fetch-branch-context)
+                  ;; what the command that led to this file has to say
+                  (dwb/show-kept-toast file-id)))
       ;; the primary action depends on whether the branch already has an
       ;; open branch review, and the bar counts the tasks for the user
       (when (dwbr/enabled?)

@@ -25,16 +25,71 @@
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
 
+;; --- What a command says when the file it ends on loads again
+;;
+;; Creating or ending a branch opens another file, and an apply or an
+;; update can reload the window. Both take the toast away before anybody
+;; reads it: a file that loads hides the notifications of the one before,
+;; and a new window has none. The command keeps its toast for the file it
+;; lands on, and the branch bar shows it once that file is on screen.
+
+(def ^:private kept-toast-storage-key
+  ::kept-toast)
+
+(defn- keep-toast
+  "Keep a toast of `level` that says `content` until the file `file-id`
+  is on screen (`show-kept-toast`). It is kept in the browser session
+  and written at once: a reload can come right after."
+  [file-id level content]
+  (ptk/reify ::keep-toast
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (binding [storage/*sync* true]
+        (swap! storage/session assoc kept-toast-storage-key {:file-id file-id
+                                                             :level level
+                                                             :content content})))))
+
+(defn show-kept-toast
+  "Show the toast a command kept for the file `file-id`, once. One kept
+  for another file is dropped: the user went somewhere else meanwhile."
+  [file-id]
+  (ptk/reify ::show-kept-toast
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (let [{:keys [level content] :as toast} (get @storage/session kept-toast-storage-key)]
+        (when (some? toast)
+          (binding [storage/*sync* true]
+            (swap! storage/session dissoc kept-toast-storage-key)))
+        (if (and (some? toast) (= file-id (:file-id toast)))
+          (rx/of (if (= :warning level)
+                   (ntf/warn content)
+                   (ntf/success content)))
+          (rx/empty))))))
+
+(defn- reload-window
+  []
+  (ptk/reify ::reload-window
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (dom/reload-current-window))))
+
 (defn- reload-file-window
   "Hard-reload the browser window so the open file is re-fetched from
   scratch. Used after an apply or an update from main, which rewrite the file
   server-side (including repair changes); a full reload is the most
-  robust way to show the new state without local/server divergence."
+  robust way to show the new state without local/server divergence. The
+  toast of the command, the one in sight, is shown again after it."
   []
   (ptk/reify ::reload-file-window
-    ptk/EffectEvent
-    (effect [_ _ _]
-      (dom/reload-current-window))))
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [{:keys [type level content]} (:notification state)]
+        (if (and (= :toast type)
+                 (contains? #{:success :warning} level)
+                 (string? content))
+          (rx/of (keep-toast (:current-file-id state) level content)
+                 (reload-window))
+          (rx/of (reload-window)))))))
 
 (declare open-branch)
 
@@ -377,7 +432,8 @@
                                   (rx/of (ntf/success (tr "workspace.branches.lifecycle.deleted"))
                                          (fetch-branches))
                                   (if (uuid? land-on)
-                                    (rx/of (open-branch land-on))
+                                    (rx/of (keep-toast land-on :success (tr "workspace.branches.lifecycle.deleted"))
+                                           (open-branch land-on))
                                     (rx/empty)))))
               (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error")))))))))))
 
@@ -430,7 +486,7 @@
                (fn [{:keys [branch-file-id]}]
                  ;; jump into the new branch; the branch switcher in the
                  ;; header shows where the user landed
-                 (rx/of (ntf/success (tr "workspace.branches.create.success" name))
+                 (rx/of (keep-toast branch-file-id :success (tr "workspace.branches.create.success" name))
                         (open-branch branch-file-id))))
               (rx/catch
                (fn [cause]
@@ -1028,14 +1084,19 @@
                             (fetch-branches)
                             (fetch-branch-context))
                      stay)
-                    (rx/concat
-                     (rx/of (if (= :deleted status)
-                              (ntf/warn (tr "workspace.branches.end.deleted"))
-                              (ntf/success (tr "workspace.branches.end.ended")))
-                            (fetch-branches))
-                     (if (uuid? land-on)
-                       (rx/of (open-branch land-on))
-                       stay)))))
+                    (let [deleted? (= :deleted status)
+                          content  (if deleted?
+                                     (tr "workspace.branches.end.deleted")
+                                     (tr "workspace.branches.end.ended"))]
+                      (rx/concat
+                       (rx/of (if deleted?
+                                (ntf/warn content)
+                                (ntf/success content))
+                              (fetch-branches))
+                       (if (uuid? land-on)
+                         (rx/of (keep-toast land-on (if deleted? :warning :success) content)
+                                (open-branch land-on))
+                         stay))))))
                (rx/catch
                 (fn [cause]
                   (rx/concat

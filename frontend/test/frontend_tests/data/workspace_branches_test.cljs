@@ -935,6 +935,87 @@
   (t/is (false? (dwb/name-taken? named-rows "checkout")))
   (t/is (false? (dwb/name-taken? nil "checkout")) "a file without branches"))
 
+;;; --- The toast of a command that opens a file or reloads the window
+
+(defn- toast
+  [store]
+  (select-keys (:notification @store) [:level :content]))
+
+(defn- toast-after-loading
+  "What the user reads once `file-id` is on screen, in a store of its own
+  as a reload of the window or a visit to another file leaves it."
+  [file-id]
+  (let [store (make-store-with {:current-file-id file-id})]
+    (ptk/emit! store (dwb/show-kept-toast file-id))
+    (let [result (toast store)]
+      (rx/dispose! store)
+      result)))
+
+(t/deftest ^:async a-branch-created-says-so-once-it-is-open
+  (let [navs      (atom [])
+        branch-id (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _] (rx/of {:branch-file-id branch-id})))
+              dwb/open-branch (fn [file-id]
+                                (swap! navs conj file-id)
+                                (ptk/data-event ::opened))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/create-branch "feature-login" ""))
+               (await (async/wait-for #(seq @navs) "the branch opens"))
+               (t/is (= :success (:level (toast-after-loading branch-id))))
+               (t/is (= {} (toast-after-loading branch-id)) "once")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async ending-the-open-branch-says-so-in-main
+  (let [navs (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :end-file-branch cmd)
+                                     (rx/of {:status :deleted})
+                                     (rx/empty))))
+              dwb/open-branch (fn [file-id]
+                                (swap! navs conj file-id)
+                                (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/end-branch applied-branch {:land-on applied-main-id}))
+               (await (async/wait-for #(seq @navs) "main opens"))
+               (t/is (= :warning (:level (toast-after-loading applied-main-id)))
+                     "a branch deleted with its changes is a warning")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-update-that-reloads-says-so-after-the-reload
+  (let [reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :update-file-branch-from-source cmd)
+                                     (rx/of {:status :updated})
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (let [shown (toast store)]
+                 (t/is (= :success (:level shown)))
+                 (t/is (= shown (toast-after-loading applied-branch-file-id))
+                       "the same toast the reload took away"))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-toast-kept-for-another-file-is-dropped
+  (let [reloads (atom 0)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= :update-file-branch-from-source cmd)
+                                     (rx/of {:status :updated})
+                                     (rx/empty))))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with {:current-file-id applied-branch-file-id})]
+               (ptk/emit! store (dwb/update-branch-from-main applied-branch))
+               (await (async/wait-for #(pos? @reloads) "the branch reloads"))
+               (t/is (= {} (toast-after-loading applied-main-id)))
+               (t/is (= {} (toast-after-loading applied-branch-file-id))
+                     "it does not come up later")
+               (rx/dispose! store))))))
+
 ;;; --- Branch info: the description the user saves
 
 (def ^:private described-branch-id (uuid/next))
