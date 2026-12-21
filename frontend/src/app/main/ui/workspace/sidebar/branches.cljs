@@ -478,6 +478,30 @@
      :pending (count (remove :verdict (:reviews review)))
      :empty (zero? (or ahead 0))}))
 
+(defn compared-diff
+  "The diff of `branch` the open comparison shows, for the apply dialog to
+  count: the changes of the branch, loaded. Nil when the dialog has to ask
+  for it: nothing is compared, the comparison is of another branch, or it
+  lists the changes of main. A diff left in the store by a comparison
+  already closed can be older than the branch, so it does not count."
+  [branch mode diff-st]
+  (when (and (= (:id branch) (get-in mode [:branch :id]))
+             (= (:id branch) (:branch-id diff-st))
+             (= :branch->source (:direction diff-st :branch->source))
+             (= :loaded (:status diff-st)))
+    (:diff diff-st)))
+
+(defn apply-counts
+  "How many changes an apply that leaves `excluded` out takes into main
+  (`:going-in`) and how many stay on the branch (`:left-out`), counted as
+  the list of the comparison shows them. Without the `diff` nobody knows
+  what goes in (nil), and the selection still says something stays."
+  [diff excluded]
+  (if (some? diff)
+    (let [{:keys [kept left-out]} (brc/change-model diff {:excluded excluded})]
+      {:going-in kept :left-out left-out})
+    {:going-in nil :left-out (count excluded)}))
+
 (defn offers-new-review?
   "Whether, after an apply that closed `review` and left `left-out`
   changes on the branch, the user is offered a new review of them. A
@@ -608,17 +632,23 @@
         sending*  (mf/use-state false)
         sending?  (deref sending*)
 
-        ;; what goes in and what stays out, when the comparison of this
-        ;; branch is the one that asked for the apply. Counted as its list
-        ;; shows them: the layers added or deleted with a container go
-        ;; with it
+        ;; what goes in and what stays out. The comparison of this branch
+        ;; has the changes at hand; the dialog asks for them when it opens
+        ;; from anywhere else, again if the branch changes meanwhile, and
+        ;; waits for them: the user confirms a number, not a guess. When
+        ;; they cannot be had the apply is still offered, without it
         diff-st   (mf/deref refs/branch-diff)
-        model     (mf/with-memo [diff-st branch excluded]
-                    (when (and (= (:id branch) (:branch-id diff-st))
-                               (= :loaded (:status diff-st)))
-                      (brc/change-model (:diff diff-st) {:excluded excluded})))
-        left-out  (:left-out model 0)
-        going-in  (:kept model 0)
+        mode      (mf/deref refs/compare-mode)
+        compared  (compared-diff branch mode diff-st)
+        asks?     (and (nil? compared) (= :apply action) (not empty))
+        fetched*  (mf/use-state nil)
+        fetched   (deref fetched*)
+        counting? (and asks? (nil? fetched))
+        diff      (or compared (:diff fetched))
+
+        {:keys [going-in left-out]}
+        (mf/with-memo [diff excluded]
+          (apply-counts diff excluded))
 
         ;; The branch name and "main" are highlighted (foreground-primary)
         ;; within the otherwise secondary-colored prompt. We wrap each of
@@ -668,7 +698,7 @@
                                            :review review
                                            :remaining left-out}))))
 
-        offers-end (offers-end? state left-out can-edit?)
+        offers-end (and (not counting?) (offers-end? state left-out can-edit?))
 
         on-submit
         (mf/use-fn
@@ -687,6 +717,14 @@
                          :on-error   (fn [_]
                                        (reset! sending* false))})))))]
 
+    (mf/with-effect [asks? (:id branch) (:ahead counts)]
+      (when asks?
+        (let [sub (->> (rp/cmd! :get-file-branch-diff {:branch-id (:id branch)
+                                                       :direction :branch->source})
+                       (rx/subs! #(reset! fetched* {:diff %})
+                                 (fn [_] (reset! fetched* {:diff nil}))))]
+          (fn [] (rx/dispose! sub)))))
+
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
      [:> modal-header* {:title (tr "workspace.branches.apply.confirm-title")}]
@@ -699,7 +737,12 @@
            [:span {:key idx} part]))]
 
       ;; what goes in comes first; nothing else in the dialog is about it
-      (when (pos? (+ going-in left-out))
+      (cond
+        counting?
+        [:p {:class (stl/css :field-hint)}
+         (tr "workspace.branches.compare.loading")]
+
+        (and (some? going-in) (pos? (+ going-in left-out)))
         [:> change-counts* {:going-in going-in :left-out left-out}])
 
       ;; the conflicts are resolved on the branch, and what main gained is
@@ -747,7 +790,7 @@
          [:span {:class (stl/css :field-hint)}
           (tr "workspace.branches.end.after-apply-hint")]])
 
-      (when (and (pos? left-out) (= :apply action))
+      (when (and (not counting?) (pos? left-out) (= :apply action))
         [:> context-notification* {:level :info :type :context}
          (tr "workspace.branches.apply.left-out-kept" (i18n/c left-out))])
 
@@ -783,7 +826,7 @@
          [:> button* {:variant "primary"
                       :icon i/git-branch
                       ;; nothing left in the selection, or on the branch
-                      :disabled (or sending? empty (and (some? model) (zero? going-in)))
+                      :disabled (or sending? empty counting? (= 0 going-in))
                       :on-click on-submit}
           (tr "workspace.branches.apply.apply-now")]])]]))
 
