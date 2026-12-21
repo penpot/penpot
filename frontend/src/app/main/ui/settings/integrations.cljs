@@ -20,6 +20,7 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.context-menu-a11y :refer [context-menu*]]
+   [app.main.ui.components.truncated-text :refer [truncated-text*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.input :refer [input*]]
@@ -380,9 +381,9 @@
     [:div {:class (stl/css :item) :data-id (str id)}
      [:> text* {:as "div"
                 :typography t/body-medium
-                :title name
                 :class (stl/css :item-title)}
-      name]
+      [:> truncated-text* {:class (stl/css :item-title-text)
+                           :text name}]]
 
      [:> text* {:as "div"
                 :typography t/body-small

@@ -13,6 +13,7 @@
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.product.empty-placeholder :refer [empty-placeholder*]]
    [app.main.ui.ds.product.loader :refer [loader*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [okulary.core :as l]
@@ -35,29 +36,30 @@
         (mf/use-fn #(dom/click (mf/ref-val file-input)))]
 
     [:div {:class (stl/css :empty-project-container)}
-     [:div {:class (stl/css :empty-project-card)
-            :on-click on-create
-            :title (tr "dashboard.add-file")}
-      [:div {:class (stl/css :empty-project-card-title)}
-       (tr "dashboard.empty-project.create")]
-      [:div {:class (stl/css :empty-project-card-subtitle)}
-       (tr "dashboard.empty-project.start")]]
+     [:> tooltip* {:content (tr "dashboard.add-file")
+                   :class (stl/css :empty-project-card-tooltip)}
+      [:div {:class (stl/css :empty-project-card)
+             :on-click on-create}
+       [:div {:class (stl/css :empty-project-card-title)}
+        (tr "dashboard.empty-project.create")]
+       [:div {:class (stl/css :empty-project-card-subtitle)}
+        (tr "dashboard.empty-project.start")]]]
 
      [:div {:class (stl/css :empty-project-card)
-            :on-click on-import
-            :title (tr "dashboard.empty-project.import")}
+            :on-click on-import}
       [:div {:class (stl/css :empty-project-card-title)}
        (tr "dashboard.empty-project.import")]
       [:div {:class (stl/css :empty-project-card-subtitle)}
        (tr "dashboard.empty-project.import-penpot")]]
 
-     [:div {:class (stl/css :empty-project-card)
-            :on-click on-add-library
-            :title (tr "dashboard.empty-project.go-to-libraries")}
-      [:div {:class (stl/css :empty-project-card-title)}
-       (tr "dashboard.empty-project.add-library")]
-      [:div {:class (stl/css :empty-project-card-subtitle)}
-       (tr "dashboard.empty-project.explore")]]
+     [:> tooltip* {:content (tr "dashboard.empty-project.go-to-libraries")
+                   :class (stl/css :empty-project-card-tooltip)}
+      [:div {:class (stl/css :empty-project-card)
+             :on-click on-add-library}
+       [:div {:class (stl/css :empty-project-card-title)}
+        (tr "dashboard.empty-project.add-library")]
+       [:div {:class (stl/css :empty-project-card-subtitle)}
+        (tr "dashboard.empty-project.explore")]]]
 
      [:> udi/import-form* {:ref file-input
                            :project-id project-id

@@ -159,8 +159,7 @@
     [:article {:class (stl/css-case :dashboard-project-row true)}
      [:header {:class (stl/css :project)}
       [:div {:class (stl/css :project-name-wrapper)}
-       [:h2  {:class (stl/css :project-name)
-              :title (:name project)}
+       [:h2  {:class (stl/css :project-name)}
         (:name project)]
 
        (when (:deleted-at project)
