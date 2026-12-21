@@ -232,7 +232,7 @@
        [:span {:class (stl/css :my-teams-icon)}
         [:> raw-svg* {:id penpot-logo-icon-subtle}]]
        [:> organization-avatar* {:organization organization :size "xxl"}])
-     [:span {:class (stl/css :organization-text-group)}
+     [:div {:class (stl/css :organization-text-group)}
       [:> truncated-text* {:class (stl/css-case :organization-text true :organization-current (= bucket-id current-id))
                            :text (if personal? (tr "dashboard.other-teams") (:name organization))}]
       (when (= bucket-id current-id)
@@ -330,7 +330,7 @@
         [:img {:src (cf/resolve-team-photo-url team)
                :class (stl/css :team-item-picture)
                :alt (:name team)}])
-      [:span {:class (stl/css :team-text-group)}
+      [:div {:class (stl/css :team-text-group)}
        [:> truncated-text* {:class (stl/css-case :team-text true :team-current (= (:id team) selected-team-id))
                             :text (team-display-name team)}]
        (when show-badge?
