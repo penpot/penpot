@@ -172,7 +172,7 @@
 
     ;; profile is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; Request profile to be deleted
@@ -197,8 +197,9 @@
                          {::db/remove-deleted false})]
       (t/is (ct/inst? (:deleted-at row))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    ;; Exercise the legacy collector on a file without an initial history base.
+    (th/delete-initial-file-base (:id file))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 6 (:processed result))))
 
     (let [row (th/db-get :team
@@ -359,8 +360,8 @@
 
     (th/run-pending-jobs)
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base (:id file1))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 6 (:processed result))))
 
     (let [row (th/db-get :team
@@ -398,8 +399,8 @@
     (let [rows (th/db-exec! ["select id,name,deleted_at from team where deleted_at is not null"])]
       (t/is (= 3 (count rows))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base (:id file1))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 10 (:processed result))))))
 
 (t/deftest profile-deletion-invalidates-all-sessions
@@ -445,7 +446,8 @@
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base file-id)
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (pos? (:processed result))))
 
     (let [profile-after (th/db-get :profile {:id (:id prof)} {::db/remove-deleted false})]

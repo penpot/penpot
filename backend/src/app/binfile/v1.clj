@@ -22,6 +22,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -490,8 +491,10 @@
         ;; just lookup them and return them in the same shape as v3. The
         ;; metadata of an old package may repeat a file id, so the answer
         ;; carries one id per imported file.
-        (let [files (-> bfc/*state* deref :files)]
-          {:file-ids (into [] (comp (keep #(get-in @bfc/*state* [:index %])) (distinct)) files)})))))
+        (let [{:keys [files index]} @bfc/*state*
+              file-ids             (into [] (comp (keep index) (distinct)) files)]
+          (run! #(fsnap/record-current-base cfg % nil) file-ids)
+          {:file-ids file-ids})))))
 
 (defmethod read-import :v1
   [options]

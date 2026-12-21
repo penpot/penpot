@@ -272,8 +272,8 @@ Optional attributes available on all shapes:
 | `blocked` | boolean | Shape is locked |
 | `hidden` | boolean | Shape is hidden |
 | `collapsed` | boolean | Shape is collapsed |
-| `componentId` | UUID | Component reference |
-| `componentFile` | UUID | Component library file |
+| `componentId` | UUID | ID of the component |
+| `componentFile` | UUID | ID of the file that defines the component |
 | `shapeRef` | UUID | Shape reference for components |
 | `touched` | array | Modified component properties |
 | `interactions` | array | Prototype interactions |
@@ -281,6 +281,8 @@ Optional attributes available on all shapes:
 | `grids` | array | Grid configurations |
 | `appliedTokens` | object | Applied design tokens |
 | `pluginData` | object | Plugin-specific data |
+
+A stored shape either includes both `componentId` and `componentFile` as UUIDs or omits both. Neither field can be `null`.
 
 #### Type-Specific Attributes
 

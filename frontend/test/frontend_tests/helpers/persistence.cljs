@@ -25,17 +25,21 @@
 
 (defn local-commit
   "Builds a synthetic local commit event for `file-id`: a page edit as redo,
-  no undo, from the `:local` source."
-  [file-id]
-  (ptk/data-event ::dch/commit
-                  {:id (uuid/next)
-                   :file-id file-id
-                   :file-revn 0
-                   :file-vern 0
-                   :source :local
-                   :features #{}
-                   :redo-changes [{:type :mod-page :id (uuid/next) :name "Edited"}]
-                   :undo-changes []}))
+  no undo, from the `:local` source. Pass `:redo-changes` / `:undo-changes`
+  to build a commit with the exact lists a test needs."
+  ([file-id] (local-commit file-id {}))
+  ([file-id {:keys [redo-changes undo-changes]}]
+   (ptk/data-event ::dch/commit
+                   {:id (uuid/next)
+                    :file-id file-id
+                    :file-revn 0
+                    :base-revn 0
+                    :file-vern 0
+                    :source :local
+                    :features #{}
+                    :redo-changes (or redo-changes
+                                      [{:type :mod-page :id (uuid/next) :name "Edited"}])
+                    :undo-changes (or undo-changes [])})))
 
 (defn with-persistence
   "Async fixture for the persistence tests: mocks the transport, flash, the
@@ -52,13 +56,11 @@
   the `:answers` atom lists the answers already delivered to the pipeline:
   await each effect — via `wait-for` — before asserting it, and wait on
   `:answers` right after a push when the test must tell a lost answer from
-  a hung save.
-
-  A third `on-error` function captures the errors the store would report
-  (defaulting to failing the test); pass it when the test expects a
-  rejected event."
+  a hung save. Pass `on-error` to capture a terminal event error instead of
+  failing the test."
   [f & [respond on-error]]
   (let [file-id   (uuid/next)
+        session-id (uuid/next)
         response  (rx/subject)
         answers   (atom [])
         failures  (atom [])
@@ -66,8 +68,9 @@
         requests$ (rx/subject)
         tasks     (atom #{})
         store     (ptk/store {:state {:current-file-id file-id
+                                      :session-id session-id
                                       :permissions {:can-edit true}
-                                      :files {file-id {:id file-id :revn 0}}}
+                                      :files {file-id {:id file-id :revn 0 :vern 0}}}
                               :on-error (or on-error #(t/is false (str %)))})]
     (mock/with-mocks*
       {rp/cmd!          (mock/stub (fn [cmd params]
@@ -87,7 +90,7 @@
        st/ongoing-tasks tasks}
       (try
         (ptk/emit! store (dps/initialize-persistence))
-        (await (f {:file-id file-id :response response :answers answers
+        (await (f {:file-id file-id :session-id session-id :response response :answers answers
                    :failures failures :requests requests :requests$ requests$
                    :store store :tasks tasks}))
         (finally
@@ -129,6 +132,7 @@
                   {:id (uuid/next)
                    :file-id file-id
                    :file-revn 0
+                   :base-revn 0
                    :file-vern 0
                    :source :local
                    :features #{}
@@ -182,7 +186,7 @@
 (defn open-file-with-library
   "`open-file` that also loads library `lib-id` with `lib-data`."
   [file-id lib-id page-id data lib-data]
-  (comp #(assoc-in % [:files lib-id] {:id lib-id :revn 0 :data lib-data})
+  (comp #(assoc-in % [:files lib-id] {:id lib-id :revn 0 :vern 0 :data lib-data})
         (open-file file-id page-id data)))
 
 (defn shape-attr
@@ -196,18 +200,52 @@
 (defn undo-entry
   "The undo history entry `commit` would add."
   [commit]
-  (let [{:keys [undo-group undo-changes redo-changes]} @commit]
-    {:undo-group undo-group
+  (let [{:keys [id undo-group undo-changes redo-changes file-id file-vern] :as commit} @commit]
+    {:history-id id
+     :undo-group undo-group
      :undo-groups #{undo-group}
+     :origins #{[file-id file-vern undo-group]}
+     :contributions [(select-keys commit [:file-id :file-vern :undo-group :undo-changes :redo-changes
+                                          ::dch/undo-footprint])]
      :undo-changes undo-changes
      :redo-changes redo-changes
+     :translation (boolean (:translation? commit))
      :tags #{}}))
+
+(defn save-response
+  "An ordinary accepted save with no predecessors after the sent revision."
+  ([revn] (save-response revn 0))
+  ([revn vern]
+   {:revn revn
+    :vern vern
+    :written [{:id (uuid/next) :revn (inc revn) :kind :edit}]
+    :recovery {:mode :none}}))
+
+(defn recovery
+  "Ordered predecessor identities, without the changes from those rows."
+  [mode since rows]
+  {:mode mode
+   :since since
+   :until (:revn (peek rows))
+   :required (mapv #(select-keys % [:id :revn]) rows)})
+
+(defn written-row
+  [kind row]
+  (assoc (select-keys row [:id :revn]) :kind kind))
 
 (defn rejection
   "A save answer that rejects `commit-ids`, the first one failing
   validation."
   [& commit-ids]
   {:revn 0
+   :vern 0
+   :written []
+   :recovery {:mode :none}
    :rejected {:commit-ids (vec commit-ids)
-              :failed-commit-id (first commit-ids)
               :error {:type :validation :code :referential-integrity}}})
+
+(defn partial-rejection
+  "A save that wrote its accepted prefix and rejected the remaining commits."
+  [revn & commit-ids]
+  (merge (save-response revn)
+         (select-keys (apply rejection commit-ids) [:rejected])))

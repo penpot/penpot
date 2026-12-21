@@ -148,17 +148,8 @@
   (get-in (bfc/get-file th/*system* file-id) [:data :pages 0]))
 
 (defn- update-file!
-  [profile-id file-id page-id changes revn]
-  (let [out (th/command! {::th/type :update-file
-                          ::rpc/profile-id profile-id
-                          :id file-id
-                          :session-id (uuid/random)
-                          :revn revn
-                          :vern 0
-                          :features cfeat/supported-features
-                          :changes changes})]
-    (t/is (nil? (:error out)))
-    (:result out)))
+  [profile-id file-id _page-id changes revn]
+  (th/update-file! :profile-id profile-id :file-id file-id :changes changes :revn revn))
 
 (defn- add-text-shape-change
   [page-id shape-id]
@@ -301,7 +292,7 @@
         (t/is (some? (:created-at props)))
         (t/is (some? (:modified-at props)))
         (t/is (= 0 (:revn props)))))
-    (t/testing "update-file"
+    (t/testing "update-file-v2 keeps the update-file event"
       ;; A file to edit, created through the command so the event
       ;; below belongs to a real row.
       (let [created (event-for :create-file
@@ -312,25 +303,14 @@
             file-id (get-in created [:props :id])
             page-id (file-page-id file-id)
             shape-id (uuid/random)
-            event   (event-for :update-file
+            event   (event-for :update-file-v2
                                (assoc base
                                       :id file-id
                                       :session-id (uuid/random)
                                       :revn 0
                                       :vern 0
                                       :features cfeat/supported-features
-                                      :changes [{:type :add-obj
-                                                 :page-id page-id
-                                                 :id shape-id
-                                                 :parent-id uuid/zero
-                                                 :frame-id uuid/zero
-                                                 :components-v2 true
-                                                 :obj (cts/setup-shape
-                                                       {:id shape-id
-                                                        :name "rect"
-                                                        :frame-id uuid/zero
-                                                        :parent-id uuid/zero
-                                                        :type :rect})}]))
+                                      :commits [(th/editor-commit [(th/add-rect-change page-id shape-id)])]))
             props   (:props event)]
         (t/is (= "update-file" (:name event)))
         (t/is (= file-id (:id props)))

@@ -6,6 +6,7 @@
 
 (ns common-tests.types.file-test
   (:require
+   [app.common.schema :as sm]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
@@ -16,6 +17,15 @@
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest a-file-vern-is-an-optional-signed-32-bit-integer
+  (let [file   (dissoc (thf/sample-file :file) :vern)
+        valid? #(sm/validate ctf/schema:file (assoc file :vern %))]
+    (t/is (sm/validate ctf/schema:file file))
+    (t/is (= [true true true true]
+             (mapv valid? [sm/min-safe-int -1 0 sm/max-safe-int])))
+    (t/is (= [false false false false false]
+             (mapv valid? [(dec sm/min-safe-int) (inc sm/max-safe-int) -0.5 "0" true])))))
 
 (defn- setup-file
   []

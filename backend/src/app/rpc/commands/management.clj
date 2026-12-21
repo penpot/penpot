@@ -17,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
@@ -43,6 +44,7 @@
         file       (-> file
                        (update :id bfc/lookup-index)
                        (update :project-id bfc/lookup-index)
+                       (assoc :revn 0 :vern 0)
                        (cond-> (string? name)
                          (assoc :name name))
                        (cond-> (true? reset-shared-flag)
@@ -90,6 +92,8 @@
                                 (map #(bfc/remap-id % :file-id)))
                                fmeds)]
         (db/insert! conn :file-media-object params ::db/return-keys false))
+
+      (fsnap/record-current-base cfg (:id file) nil)
 
       ;; The storage pointer of the source file is internal bookkeeping: the
       ;; new file does not inherit it, and it never leaves the backend.

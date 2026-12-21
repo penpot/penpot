@@ -56,9 +56,11 @@
    [frontend-tests.data.workspace-libraries-link-test]
    [frontend-tests.data.workspace-libraries-load-test]
    [frontend-tests.data.workspace-libraries-sync-test]
+   [frontend-tests.data.workspace-line-gesture-test]
    [frontend-tests.data.workspace-mcp-test]
    [frontend-tests.data.workspace-media-test]
    [frontend-tests.data.workspace-notifications-test]
+   [frontend-tests.data.workspace-nudge-test]
    [frontend-tests.data.workspace-pages-test]
    [frontend-tests.data.workspace-path-edition-test]
    [frontend-tests.data.workspace-position-data-test]
@@ -71,6 +73,7 @@
    [frontend-tests.data.workspace-texts-test]
    [frontend-tests.data.workspace-thumbnails-test]
    [frontend-tests.data.workspace-thumbnails-wasm-test]
+   [frontend-tests.data.workspace-token-context-test]
    [frontend-tests.data.workspace-undo-test]
    [frontend-tests.data.workspace-undo-translation-test]
    [frontend-tests.data.workspace-variant-rename-test]
@@ -258,6 +261,7 @@
    [frontend-tests.ui.viewport-texts-html-test]
    [frontend-tests.ui.viewport-top-bar-test]
    [frontend-tests.ui.workspace-libraries-test]
+   [frontend-tests.ui.workspace-version-preview-test]
    [frontend-tests.util-clipboard-test]
    [frontend-tests.util-dom-test]
    [frontend-tests.util-http-test]
@@ -358,9 +362,11 @@
    'frontend-tests.data.workspace-libraries-link-test
    'frontend-tests.data.workspace-libraries-load-test
    'frontend-tests.data.workspace-libraries-sync-test
+   'frontend-tests.data.workspace-line-gesture-test
    'frontend-tests.data.workspace-mcp-test
    'frontend-tests.data.workspace-media-test
    'frontend-tests.data.workspace-notifications-test
+   'frontend-tests.data.workspace-nudge-test
    'frontend-tests.data.workspace-pages-test
    'frontend-tests.data.workspace-path-edition-test
    'frontend-tests.data.workspace-position-data-test
@@ -373,6 +379,7 @@
    'frontend-tests.data.workspace-texts-test
    'frontend-tests.data.workspace-thumbnails-test
    'frontend-tests.data.workspace-thumbnails-wasm-test
+   'frontend-tests.data.workspace-token-context-test
    'frontend-tests.data.workspace-undo-test
    'frontend-tests.data.workspace-undo-translation-test
    'frontend-tests.data.workspace-variant-rename-test
@@ -560,6 +567,7 @@
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test
    'frontend-tests.ui.workspace-libraries-test
+   'frontend-tests.ui.workspace-version-preview-test
    'frontend-tests.util-clipboard-test
    'frontend-tests.util-dom-test
    'frontend-tests.util-http-test

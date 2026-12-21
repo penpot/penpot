@@ -105,7 +105,7 @@
    [:id ::sm/uuid]
    [:name :string]
    [:revn :int]
-   [:vern {:optional true} :int]
+   [:vern {:optional true} ::sm/safe-int]
    [:created-at ::ct/inst]
    [:modified-at ::ct/inst]
    [:deleted-at {:optional true} ::ct/inst]

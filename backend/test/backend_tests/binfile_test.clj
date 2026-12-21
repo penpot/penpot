@@ -11,7 +11,6 @@
    [app.binfile.v1 :as v1]
    [app.binfile.v3 :as v3]
    [app.common.data :as d]
-   [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
@@ -26,6 +25,10 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
+   [app.features.file-migrations :as fmigr]
+   [app.features.file-snapshots :as fsnap]
    [app.http.errors :as http-errors]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.binfile :as binfile]
@@ -55,20 +58,37 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
+
+(defn- assert-initial-base
+  [file-id]
+  (let [branch     (th/db-get :file-branch {:file-id file-id :id uuid/zero})
+        history    (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
+        by-kind    (group-by :kind history)
+        snapshot   (first (get by-kind fchanges/snapshot-kind))
+        revision   (first (get by-kind fchanges/revision-kind))
+        live       (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+        saved      (->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+                        (#(assoc % :id file-id))
+                        (fdata/realize th/*system*))
+        migrations (:migrations (db/run! th/*system* fmigr/resolve-applied-migrations live))]
+    (t/is (= [0 0]
+             ((juxt :revn :vern) live)
+             ((juxt :revn :vern) branch)
+             ((juxt :replay-base-revn :replay-base-vern) branch)))
+    (t/is (= {fchanges/snapshot-kind 1 fchanges/revision-kind 1}
+             (frequencies (map :kind history))))
+    (t/is (= [uuid/zero 0]
+             ((juxt :branch-id :revn) snapshot)
+             ((juxt :branch-id :revn) revision)))
+    (t/is (= (:id snapshot) (:base-snapshot-id revision)))
+    (t/is (= file-id (get-in live [:data :id])))
+    (t/is (= (:data live) (:data saved)))
+    (t/is (= (:version live) (:version saved)))
+    (t/is (= (:features live) (:features saved)))
+    (t/is (seq migrations))
+    (t/is (= (vec migrations) (vec (:migrations saved))))
+    live))
 
 (defn- prepare-simple-file
   ([profile] (prepare-simple-file profile 1))
@@ -638,7 +658,15 @@
 
       (t/is (= 1 (count (:file-ids result))))
       (t/is (some? (get-in imported [:metadata :generated-by])))
-      (t/is (= "penpot" (get-in imported [:metadata :referer]))))))
+      (t/is (= "penpot" (get-in imported [:metadata :referer])))
+      (let [file-id (:id imported)
+            branch  (th/db-get :file-branch {:file-id file-id :id uuid/zero})
+            snap    (th/db-get :file-change {:file-id file-id :kind 1 :revn 0})
+            base    (th/db-get :file-change {:file-id file-id :kind 2 :revn 0})]
+        (t/is (= [0 0] ((juxt :revn :vern) imported)))
+        (t/is (= [0 0] ((juxt :replay-base-revn :replay-base-vern) branch)))
+        (t/is (uuid? (:id snap)))
+        (t/is (= (:id snap) (:base-snapshot-id base)))))))
 
 (t/deftest import-binfile-v3-without-file-version
   (let [profile (th/create-profile* 1)
@@ -3264,24 +3292,34 @@
 (t/deftest import-binfile-v3-restores-media-objects
   ;; storage objects, per-file media entries and object thumbnails
   ;; are classified through the entries index and restored end to end
-  (let [profile (th/create-profile* 1)
-        file    (prepare-file-with-media profile)
+  (let [profile        (th/create-profile* 1)
+        file           (prepare-file-with-media profile)
+        page-id        (first (get-in (bfc/get-file th/*system* (:id file)) [:data :pages]))
+        shape-id       (uuid/next)
+        mobj           (th/db-get :file-media-object {:file-id (:id file)})
+        image          (select-keys mobj [:id :width :height :mtype])
         thumb-page-id  (uuid/custom 1 1)
         thumb-frame-id (uuid/custom 6 1)
         thumb-tag      "medium"
-        output  (tmp/tempfile :suffix ".zip")]
+        output         (tmp/tempfile :suffix ".zip")]
+
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 1
+     :changes [(assoc-in (th/add-rect-change page-id shape-id)
+                         [:obj :fills] [{:fill-image image :fill-opacity 1}])])
 
     ;; a thumbnail row backed by the same storage object as the media
     ;; object, so the export produces a thumbnails/ zip entry
-    (let [mobj (th/db-get :file-media-object {:file-id (:id file)})]
-      (db/insert! th/*system* :file-tagged-object-thumbnail
-                  {:file-id (:id file)
-                   :tag thumb-tag
-                   :object-id (thc/fmt-object-id {:file-id (:id file)
-                                                  :page-id thumb-page-id
-                                                  :frame-id thumb-frame-id
-                                                  :tag thumb-tag})
-                   :media-id (:media-id mobj)}))
+    (db/insert! th/*system* :file-tagged-object-thumbnail
+                {:file-id (:id file)
+                 :tag thumb-tag
+                 :object-id (thc/fmt-object-id {:file-id (:id file)
+                                                :page-id thumb-page-id
+                                                :frame-id thumb-frame-id
+                                                :tag thumb-tag})
+                 :media-id (:media-id mobj)})
 
     (v3/export-files!
      (-> th/*system*
@@ -3292,26 +3330,34 @@
 
     ;; import returns the imported file ids plus the library link
     ;; resolution; the test only needs the ids
-    (let [result  (:file-ids (-> th/*system*
-                                 (assoc ::bfc/project-id (:default-project-id profile))
-                                 (assoc ::bfc/profile-id (:id profile))
-                                 (assoc ::bfc/team-id (:default-team-id profile))
-                                 (assoc ::bfc/input output)
-                                 (v3/import-files!)))
-          mobjs   (db/query th/*system* :file-media-object
-                            {:file-id (first result)})
-          thumbs  (db/query th/*system* :file-tagged-object-thumbnail
-                            {:file-id (first result)})]
+    (let [result   (:file-ids (-> th/*system*
+                                  (assoc ::bfc/project-id (:default-project-id profile))
+                                  (assoc ::bfc/profile-id (:id profile))
+                                  (assoc ::bfc/team-id (:default-team-id profile))
+                                  (assoc ::bfc/features #{"fdata/pointer-map"})
+                                  (assoc ::bfc/input output)
+                                  (v3/import-files!)))
+          file-id  (first result)
+          mobjs    (th/db-query :file-media-object {:file-id file-id})
+          media    (first mobjs)
+          thumbs   (th/db-query :file-tagged-object-thumbnail {:file-id file-id})
+          live     (assert-initial-base file-id)
+          image-id (get-in live [:data :pages-index page-id :objects shape-id
+                                 :fills 0 :fill-image :id])]
       (t/is (= 1 (count result)))
-      (t/is (pos? (count mobjs)))
-      (t/is (every? some? (map :media-id mobjs)))
+      (t/is (not= (:id file) file-id))
+      (t/is (= 1 (count mobjs)))
+      (t/is (uuid? (:media-id media)))
+      (t/is (contains? (:features live) "fdata/pointer-map"))
+      (t/is (= (:id media) image-id))
+      (t/is (not= (:id mobj) image-id))
 
       ;; the thumbnail is restored with its object-id rebuilt around
       ;; the new file id and a media-id that resolves to storage
       (t/is (= 1 (count thumbs)))
       (let [thumb (first thumbs)]
         (t/is (= thumb-tag (:tag thumb)))
-        (t/is (= (str (first result) "/" thumb-page-id "/" thumb-frame-id "/" thumb-tag)
+        (t/is (= (str file-id "/" thumb-page-id "/" thumb-frame-id "/" thumb-tag)
                  (:object-id thumb)))
         (t/is (some? (:media-id thumb)))))))
 
@@ -3640,15 +3686,29 @@
   ;; the exporter unioned the requested files with their libraries without
   ;; deduplicating, and a file inside a library cycle is one of its own
   ;; libraries. The import must read every entry and import each file once.
-  (let [profile (th/create-profile* 1)
-        lib-a   (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)
-                                    :is-shared true
-                                    :name "Library A"})
-        lib-b   (th/create-file* 2 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)
-                                    :is-shared true
-                                    :name "Library B"})]
+  (let [profile  (th/create-profile* 1)
+        lib-a    (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true
+                                     :name "Library A"})
+        lib-b    (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true
+                                     :name "Library B"})
+        page-id  (first (get-in lib-a [:data :pages]))
+        shape-id (uuid/next)
+        color-id (uuid/next)]
+    (update-file!
+     :file-id (:id lib-a)
+     :profile-id (:id profile)
+     :changes [{:type :add-color
+                :color {:id color-id :name "Library color" :color "#FF0000"}}
+               (assoc-in (th/add-rect-change page-id shape-id) [:obj :fills]
+                         [{:fill-color "#FF0000"
+                           :fill-opacity 1
+                           :fill-color-ref-id color-id
+                           :fill-color-ref-file (:id lib-a)}])])
+
     (db/insert! th/*system* :file-library-rel
                 {:file-id (:id lib-a)
                  :library-file-id (:id lib-b)})
@@ -3673,9 +3733,17 @@
             rels   (mapcat #(db/query th/*system* :file-library-rel {:file-id %})
                            result)
             syncs  (mapcat #(db/query th/*system* :file-library-sync {:file-id %})
-                           result)]
+                           result)
+            files  (mapv assert-initial-base result)
+            file-a (some #(when (= (:name lib-a) (:name %)) %) files)
+            fill   (get-in file-a [:data :pages-index page-id :objects shape-id :fills 0])]
         ;; two files: the repeated entry is imported once
         (t/is (= 2 (count result)))
+        (t/is (= 2 (count (distinct result))))
+        (t/is (not-any? #{(:id lib-a) (:id lib-b)} result))
+        (t/is (some? file-a))
+        (t/is (= color-id (:fill-color-ref-id fill)))
+        (t/is (= (:id file-a) (:fill-color-ref-file fill)))
         ;; one of the two cycle edges survives the import
         (t/is (= 1 (count rels)))
         (t/is (= 1 (count syncs)))
@@ -3976,6 +4044,33 @@
       (assoc ::bfc/team-id (:default-team-id profile))
       (assoc ::bfc/input input)
       (v3/import-files!)))
+
+(t/deftest import-v3-does-not-inherit-deleted-at
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        params     {:profile-id (:id profile) :project-id project-id}
+        first-file (th/create-file* 1 params)
+        other-file (th/create-file* 2 params)
+        source-ids #{(:id first-file) (:id other-file)}
+        output     (tmp/tempfile :suffix ".zip")
+        path       (str "files/" (:id first-file) ".json")
+        deleted-at "2024-01-02T03:04:05Z"]
+    (v3/export-files! (assoc th/*system*
+                             ::bfc/file-ids source-ids
+                             ::bfc/export-type :detach-libraries
+                             ::bfc/output output))
+    (let [bundle (-> (read-zip-entries output)
+                     (map-json-entries #{path} #(assoc % :deleted-at deleted-at))
+                     (write-zip-entries))
+          result (:file-ids (import-zip profile bundle))]
+      (t/is (= 2 (count result)))
+      (t/is (= 2 (count (distinct result))))
+      (t/is (not-any? source-ids result))
+      (doseq [file-id result]
+        (let [row (th/db-get :file {:id file-id} {::db/remove-deleted false})]
+          (t/is (= project-id (:project-id row)))
+          (t/is (nil? (:deleted-at row))))
+        (assert-initial-base file-id)))))
 
 (defn- put-image-object
   "Store a real image from the test files as a storage object."

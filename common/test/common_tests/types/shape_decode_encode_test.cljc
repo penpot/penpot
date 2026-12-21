@@ -147,6 +147,16 @@
          (= shape shape-3)))
      {:num 200})))
 
+(t/deftest shape-component-link-json-roundtrip
+  (let [link   {:component-id (uuid/custom 1)
+                :component-file (uuid/custom 2)}
+        shape  (tsh/setup-shape (assoc link :type :rect))
+        encode (sm/encoder schema:shape (sm/json-transformer))
+        decode (sm/decoder schema:shape (sm/json-transformer))
+        result (-> shape encode json-roundtrip decode)]
+    (t/is (= link (select-keys result [:component-id :component-file])))
+    (t/is (tsh/valid-shape? result))))
+
 (t/deftest shape-generator-key-presence
   "The generator must produce the keys the schema declares required, even when
   nilable. This is a targeted check for the attributes added to

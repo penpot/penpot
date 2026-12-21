@@ -31,15 +31,7 @@
 
 (defn- update-file!
   [& {:keys [profile-id file-id changes]}]
-  (let [out (th/command! {::th/type :update-file
-                          ::rpc/profile-id profile-id
-                          :id file-id
-                          :session-id (uuid/random)
-                          :revn 0
-                          :vern 0
-                          :changes changes})]
-    (t/is (nil? (:error out)))
-    (:result out)))
+  (th/update-file! :profile-id profile-id :file-id file-id :changes changes))
 
 (t/deftest obfuscate-email-happy-path
   (t/is (= "a****@****.com" (viewer/obfuscate-email "alice@example.com")))
@@ -165,18 +157,14 @@
         page-b (uuid/random)
 
         ;; Add a second page to the file
-        _      (th/command! {::th/type :update-file
-                             ::rpc/profile-id (:id owner)
-                             :id (:id file)
-                             :session-id (uuid/random)
-                             :revn 0
-                             :vern 0
-                             :changes [{:type :add-page
-                                        :id page-b
-                                        :page {:id page-b
-                                               :name "Page B"
-                                               :options {}
-                                               :objects {}}}]})
+        _      (th/update-file! :profile-id (:id owner)
+                                :file-id (:id file)
+                                :changes [{:type :add-page
+                                           :id page-b
+                                           :page {:id page-b
+                                                  :name "Page B"
+                                                  :options {}
+                                                  :objects {}}}])
 
         ;; Create Link A: restrictive (no pages, team-only comments/inspect)
         link-a (th/command! {::th/type :create-share-link
@@ -363,18 +351,14 @@
         ;; should ever expose it.
         canary   (uuid/random)
 
-        _        (th/command! {::th/type :update-file
-                               ::rpc/profile-id (:id owner)
-                               :id (:id lib)
-                               :session-id (uuid/random)
-                               :revn 0
-                               :vern 0
-                               :changes [{:type :add-page
-                                          :id canary
-                                          :page {:id canary
-                                                 :name "Private canary"
-                                                 :options {}
-                                                 :objects {}}}]})
+        _        (th/update-file! :profile-id (:id owner)
+                                  :file-id (:id lib)
+                                  :changes [{:type :add-page
+                                             :id canary
+                                             :page {:id canary
+                                                    :name "Private canary"
+                                                    :options {}
+                                                    :objects {}}}])
 
         file     (th/create-file* 2 {:profile-id (:id owner)
                                      :project-id proj-id
@@ -422,18 +406,14 @@
 
         add-canary (fn [file n]
                      (let [canary (uuid/random)]
-                       (th/command! {::th/type :update-file
-                                     ::rpc/profile-id (:id owner)
-                                     :id (:id file)
-                                     :session-id (uuid/random)
-                                     :revn 0
-                                     :vern 0
-                                     :changes [{:type :add-page
-                                                :id canary
-                                                :page {:id canary
-                                                       :name n
-                                                       :options {}
-                                                       :objects {}}}]})
+                       (th/update-file! :profile-id (:id owner)
+                                        :file-id (:id file)
+                                        :changes [{:type :add-page
+                                                   :id canary
+                                                   :page {:id canary
+                                                          :name n
+                                                          :options {}
+                                                          :objects {}}}])
                        canary))
 
         lib2    (th/create-file* 1 {:profile-id (:id owner)
@@ -937,15 +917,17 @@
                                :who-inspect "all"})
         slink-id (get-in slink [:result :id])]
 
-    (th/run-task! :offload-file-data {:file-id (:id file)})
-    (th/run-task! :offload-file-data {:file-id (:id lib)})
+    (doseq [file-id [(:id file) (:id lib)]]
+      (th/store-file-data-in-storage file-id file-id)
+      (t/is (uuid? (:storage-object-id (th/db-get :file-data {:file-id file-id :id file-id})))))
 
     (let [out    (th/command! {::th/type :get-view-only-bundle
                                :share-id slink-id
                                :file-id (:id file)})
           result (:result out)]
       (t/is (nil? (:error out)))
-      (t/is (seq (:libraries result)))
+      (t/is (= (:id file) (get-in result [:file :id])))
+      (t/is (= [(:id lib)] (mapv :id (:libraries result))))
       (t/is (not (contains? (:file result) :storage-object-id)))
       (t/is (every? #(not (contains? % :storage-object-id))
                     (:libraries result))))))

@@ -15,7 +15,7 @@
     "gen:api": "tsx tools/gen-api-surface.ts",
     "test:ci": "pnpm run build:headless && tsx ci/run-ci.ts",
     "test:ci:mocked": "pnpm run build:headless && MOCK_BACKEND=1 tsx ci/run-ci.ts",
-    "test:unit": "tsx --test ci/static-server.test.ts"
+    "test:unit": "tsx --test ci/*.test.ts"
   },
   "devDependencies": {
     "playwright": "^1.65.1"

@@ -1455,7 +1455,7 @@
 
     ;; team is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of teams
@@ -1489,7 +1489,7 @@
     (th/run-pending-jobs)
 
     ;; run permanent deletion (should be noop)
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of projects after hard deletion
@@ -1504,7 +1504,7 @@
 
     ;; run permanent deletion
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-task! :objects-gc {})]
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 2 (:processed result)))))
 
     ;; query the list of projects of a after hard deletion
@@ -1560,9 +1560,15 @@
       (t/is (= 1 (count rows)))
       (t/is (ct/inst? (:deleted-at (first rows)))))
 
+    ;; The legacy collector predates the initial history pair.
+    (th/delete-initial-file-base (:id file))
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-task! :objects-gc {})]
-        (t/is (= 7 (:processed result)))))))
+      (let [result (th/run-legacy-objects-gc {})
+            opts   {::db/remove-deleted false}]
+        (t/is (= 7 (:processed result)))
+        (t/is (nil? (th/db-get :file {:id (:id file)} opts)))
+        (t/is (nil? (th/db-get :project {:id (:id proj)} opts)))
+        (t/is (nil? (th/db-get :team {:id (:id team)} opts)))))))
 
 (t/deftest delete-team-audit-includes-organization-id
   ;; Assert result metadata directly: wrap-audit is inactive in the
@@ -1606,23 +1612,27 @@
           file       (th/create-file* 1 {:profile-id (:id owner)
                                          :project-id (:id proj)})
 
-          ;; Cold storage makes the file map carry the internal pointer, so the
-          ;; response assertion below is meaningful.
-          _          (th/run-task! :offload-file-data {:file-id (:id file)})
-
           data       {::th/type :create-team-access-request
                       ::rpc/profile-id (:id requester)
                       :file-id (:id file)}]
 
+      ;; The stored file carries a pointer that the RPC must not expose.
+      (th/store-file-data-in-storage (:id file) (:id file))
+      (t/is (uuid? (:storage-object-id (th/db-get :file-data {:file-id (:id file)
+                                                              :id (:id file)}))))
+
       ;; request success
-      (let [out        (th/command! data)
-            ;; retrieve the value from the database and check its content
-            requests   (th/db-query :team-access-request
-                                    {:team-id (:id team)
-                                     :requester-id (:id requester)})]
+      (let [out      (th/command! data)
+            requests (th/db-query :team-access-request
+                                  {:team-id (:id team)
+                                   :requester-id (:id requester)})
+            sent     (-> @mock :call-args-list first second)]
         (t/is (th/success? out))
         (t/is (= 1 (:call-count @mock)))
         (t/is (= 1 (count requests)))
+        (t/is (= (:id (first requests)) (get-in out [:result :request :id])))
+        (t/is (= (:id file) (:file-id sent)))
+        (t/is (= (first (get-in file [:data :pages])) (:page-id sent)))
         (t/is (not (contains? (:result out) :storage-object-id))))
 
       ;; request again fails

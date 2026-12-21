@@ -1033,9 +1033,10 @@
   the old pointer is stripped too: a row the migration does not backfill keeps
   it, and the metadata schema is open, so it would travel in the response."
   [file]
-  (-> file
-      (dissoc :storage-object-id)
-      (d/update-when :metadata #(dissoc % :storage-ref-id))))
+  (let [metadata (dissoc (:metadata file) :storage-ref-id)]
+    (cond-> (dissoc file :storage-object-id)
+      (some? (:metadata file)) (assoc :metadata metadata)
+      (and (contains? file :metadata) (empty? metadata)) (dissoc :metadata))))
 
 (defn- file->file-data-params
   [{:keys [id] :as file}]
@@ -1062,7 +1063,7 @@
   (when (:migrations file)
     (fmigr/upsert-migrations! conn file))
 
-  (let [file (encode-file cfg file)]
+  (let [file (encode-file cfg (assoc file :revn 0 :vern 0))]
     (try
       (db/insert! conn :file
                   (file->params file)

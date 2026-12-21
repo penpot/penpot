@@ -59,8 +59,8 @@
                                       (bfc/get-file % id :migrate? false))))
     {:file-id id
      :profile-id (:id profile)
-     :snapshot-id (:id (fsnap/create! th/*system* (get-file id)
-                                      {:profile-id (:id profile) :created-by "user"}))}))
+     :snapshot-id (:id (fsnap/create th/*system* (get-file id)
+                                     {:profile-id (:id profile) :created-by "user"}))}))
 
 (defn- get-snapshot-data
   [file-id snapshot-id]
@@ -433,7 +433,7 @@
     (th/db-exec! ["UPDATE team SET features = ARRAY['fdata/pointer-map'] WHERE id = ?" team-id])
     (let [original  (get-file id)
           expected  (:data (fdata/realize-pointers th/*system* original))
-          snapshot  (fsnap/create! th/*system* original {:profile-id (:id profile)})
+          snapshot  (fsnap/create th/*system* original {:profile-id (:id profile)})
           snap-id   (:id snapshot)
           pointers  (fdata/get-used-pointer-ids (:data (fsnap/get-snapshot th/*system* id snap-id)))]
       (t/is (seq pointers))
@@ -457,7 +457,7 @@
                         (bfc/update-file! cfg (assoc-in (bfc/get-file cfg id :migrate? false)
                                                         [:data :options :background] "changed"))))
           (t/is (not= expected (:data (get-file id))))
-          (db/tx-run! th/*system* #(fsnap/restore! % id snap-id))
+          (db/tx-run! th/*system* #(fsnap/restore % id snap-id))
           (let [restored (get-file id)]
             (t/is (= expected (:data restored)))
             (t/is (empty? (fdata/get-used-pointer-ids (:data restored))))
@@ -471,7 +471,7 @@
         _        (db/tx-run! th/*system*
                              #(bfc/update-file! % (fdata/enable-pointer-map
                                                    (bfc/get-file % id :migrate? false))))
-        snapshot (fsnap/create! th/*system* (get-file id) {:profile-id (:id profile)})
+        snapshot (fsnap/create th/*system* (get-file id) {:profile-id (:id profile)})
         snap-id  (:id snapshot)
         read     (promise)
         release  (promise)
@@ -486,7 +486,7 @@
         (let [worker (future (maintenance/retire-pointer-maps th/*system*))]
           (t/is (= true (deref read 10000 nil)))
           (db/tx-run! th/*system*
-                      #(fsnap/update! % {:id snap-id :file-id id :label "Permanent"}))
+                      #(fsnap/update % {:id snap-id :file-id id :label "Permanent"}))
           (deliver release true)
           (t/is (map? (deref worker 10000 ::timeout)))))
       (let [row (db/get th/*pool* :file-data {:file-id id :id snap-id}
@@ -536,9 +536,9 @@
           (let [promotion (future
                             (deliver started true)
                             (db/tx-run! th/*system*
-                                        #(fsnap/update! % {:id snapshot-id
-                                                           :file-id file-id
-                                                           :label "Permanent"})))]
+                                        #(fsnap/update % {:id snapshot-id
+                                                          :file-id file-id
+                                                          :label "Permanent"})))]
             (t/is (= true (deref started 10000 nil)))
             (t/is (= ::waiting (deref promotion 200 ::waiting)))
             (deliver release true)
@@ -597,13 +597,13 @@
 (t/deftest missing-snapshot-data-aborts-retirement
   (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)]
     (th/db-exec! ["UPDATE file_change c SET data = d.data FROM file_data d WHERE c.file_id = ? AND c.id = ? AND d.file_id = c.file_id AND d.id = c.id" file-id snapshot-id])
-    (th/db-delete! :file-data {:file-id file-id :id snapshot-id})
+    (th/db-update! :file-data {:type "revision"} {:file-id file-id :id snapshot-id})
     (let [error (try
                   (maintenance/retire-pointer-maps th/*system*)
                   (catch clojure.lang.ExceptionInfo cause cause))]
       (t/is (= :snapshot-data-missing (:code (ex-data error))))
       (t/is (contains? (:features (get-file file-id)) "fdata/pointer-map"))
-      (t/is (nil? (th/db-get :file-data {:file-id file-id :id snapshot-id}))))))
+      (t/is (= "revision" (:type (th/db-get :file-data {:file-id file-id :id snapshot-id})))))))
 
 (t/deftest missing-fragment-rolls-back-the-entire-pass
   (let [ids (mapv :id (th/db-exec! ["SELECT id FROM file WHERE id IN (?, ?) ORDER BY id"

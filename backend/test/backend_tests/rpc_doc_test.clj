@@ -47,3 +47,22 @@
       (t/is (= "text/html; charset=utf-8"
                (get-in response [::yres/headers "content-type"]))))))
 
+(t/deftest openapi-documents-the-signed-file-vern-range
+  (let [methods (select-keys (::rpc/methods th/*system*) [:get-file :get-file-changes :update-file-v2])
+        doc     (#'rpc.doc/openapi-context {:methods methods})
+        input   #(get-in doc [:paths % :post :requestBody :content "application/json" :schema])
+        output  #(get-in doc [:paths % :post :responses :default :content "application/json" :schema])
+        schemas (concat [(output "get-file") (input "update-file-v2")
+                         (output "update-file-v2") (input "get-file-changes")]
+                        (:anyOf (output "get-file-changes")))
+        signed  {:type "integer" :minimum sm/min-safe-int :maximum sm/max-safe-int}]
+    (t/is (= 6 (count schemas)))
+    (doseq [schema schemas]
+      (let [vern (get-in schema [:properties "vern"])
+            ref  (get vern "$ref")
+            spec (if ref
+                   (get-in doc [:components :schemas (subs ref (count "#/components/schemas/"))])
+                   vern)]
+        (t/is (= signed (select-keys spec [:type :minimum :maximum]))
+              (pr-str {:vern vern :resolved spec}))))))
+

@@ -127,10 +127,7 @@ never `INITIALLY DEFERRED`: the immediate check fires inside the transaction
 that catches the violation and retries; the deferred one fires at commit,
 outside the catch.
 
-The runbook ends by verifying the end state (column, pending rows, index and
-constraint shape) and marking the migration step as applied
-(`INSERT INTO migrations (module, step) ...`), so the body does not run at
-startup. The marker is the only thing that skips the migration.
+The runbook verifies the end state (columns, pending rows, indexes, and constraints) before the target serves traffic. Register a step in `migrations` at the point the runbook specifies: the registry entry skips the automatic migration at startup but does not apply its SQL.
 
 A backfill that removes a key an old reader uses (for example a JSONB pointer
 that the previous GC scans) must run with the old code stopped. Otherwise the
@@ -148,6 +145,22 @@ using postgresql:
 # (in the devenv environment)
 pg_dump -h postgres -s  > schema.sql
 ```
+
+## File history bases
+
+`file` owns the live `(revn, vern)` and `file_data` (`type = 'main'`) stores the live document. The head trigger mirrors the counters on `file_branch`. The same branch row holds `replay_base_revn` and `replay_base_vern`: the earliest cursor eligible for catch-up in that version. Both are null for a file without an established base. File metadata does not store the replay base.
+
+`revn` orders revisions; `vern` distinguishes the current base from the one it replaced. A History restore increments the live `vern` under the file lock. It is a signed 32-bit counter: `2147483647` wraps to `-2147483648`. Compare `vern` for equality, not order. Existing files keep their value until the next restore; the upgrade does not renumber files or historical revisions.
+
+A base revision is a `file_change` row with `kind = 2` and `base_snapshot_id` pointing to a snapshot of the same file. The paired `file_data` row stores the historical `vern` in metadata but has no blob or external object. The revision records the installed format version, features, and ordered migrations. Advancing the branch base does not change that revision or its snapshot. The foreign keys protect those rows from independent physical deletion, not from a deletion mark, and do not guarantee that referenced fragments or media are available.
+
+New files, including duplicates and imports, start at `(0, 0)` with a `system` snapshot and a base revision. A restore writes a base revision at the next live revision and points to the selected snapshot without copying it. In P7.1, the first accepted editor save of a file without a base normally creates a snapshot of the saved result and records a base revision instead of retaining that save's commits. The save still returns the ordinary acknowledgement and publishes the normal WebSocket edit. A later read cannot replay across the base; it needs a full file read. An occupied destination snapshot slot preserves the ordinary save and leaves adoption for a later save.
+
+The v3 importer ignores `deleted-at` from the source package. It imports the file as active and records its base from the final stored document after remapping its references.
+
+Base snapshots created by the writers have no expiry and do not count toward the user snapshot quota unless promoted. P7.1 does not certify replay deltas or enable `file-catch-up`. Keep offload disabled until it can skip the base revisions that have no blob. The rolling runbook must apply and verify the same schema as the automatic migration before the target build serves traffic.
+
+The debug repair action (`/dbg/actions/file-repair`) does not create a backup snapshot. In P7.1 it also does not record a reproducible revision for the repair. It leaves existing snapshots and revisions in place.
 
 ## Linter ##
 

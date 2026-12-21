@@ -18,6 +18,7 @@
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
+   [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dc]
    [app.main.data.event :as ev]
@@ -71,7 +72,20 @@
           (assoc ::update-shapes-buffer false)
           (dissoc ::update-shapes-buffer-undo-group)))))
 
-(defn- get-buffered-text-reflow-event
+(defn- get-text-reflow
+  [page-id ids]
+  (when (seq ids)
+    {:page-id page-id :ids ids :attempt-id (uuid/next)}))
+
+(defn- commit-with-text-reflow
+  [changes {:keys [attempt-id]}]
+  (if attempt-id
+    (dwmp/commit-with-follow-up
+     changes (constantly (rx/empty))
+     #(rx/of (ptk/data-event :text/reflow-cancel {:attempt-id attempt-id})))
+    (dch/commit-changes changes)))
+
+(defn- get-buffered-text-reflow
   [state page-id ids]
   (when (= page-id (get state :current-page-id))
     ;; Analyze accumulated objects through the same path as immediate updates.
@@ -80,8 +94,7 @@
                               (pcb/lookup-objects))
           {:keys [text-ids]}
           (wrfs/reflow-ids state page-id objects changed-objects ids nil)]
-      (when text-ids
-        (ptk/data-event :text/reflow {:ids text-ids :page-id page-id})))))
+      (get-text-reflow page-id text-ids))))
 
 (defn wait-buffer-commit
   "Completes, without emitting, once the open shape-update buffer commits
@@ -90,25 +103,52 @@
   (->> stream
        (rx/filter (ptk/type? ::update-shapes-buffer-commit))
        (rx/take 1)
-       (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream))
+       (rx/take-until (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                      (ptk/type? ::dw/initialize-workspace %))
+                                 stream))
        (rx/ignore)))
+
+(defn gesture-context-current?
+  "A gesture must finish on its original page, opening and base. Unlike
+  derived edits, a gesture cannot join a restore drain."
+  [state page-id context]
+  (let [file-id (:current-file-id state)]
+    (and (= page-id (:current-page-id state))
+         (= context (dch/get-commit-context state file-id))
+         (not (dch/restore-edit-blocked? state file-id)))))
+
+(defn- shape-update-allowed?
+  [state file-id page-id props]
+  (and (dch/restore-allows-commit? state file-id (::dch/derived-from props))
+       (if-let [context (::gesture-context props)]
+         (and (= file-id (:current-file-id state))
+              (gesture-context-current? state page-id context))
+         true)))
 
 (defn update-shapes-buffer-commit
   []
   (ptk/reify ::update-shapes-buffer-commit
     ptk/WatchEvent
     (watch [_ state _]
-      (let [text-reflow-events
-            (->> (get state ::update-shapes-buffer-text-candidates)
-                 (keep (fn [[page-id ids]]
-                         (get-buffered-text-reflow-event state page-id ids))))
+      (let [file-id (:current-file-id state)
+            changes (into {}
+                          (filter (fn [[page-id changes]]
+                                    (shape-update-allowed? state file-id page-id changes)))
+                          (get state ::update-shapes-buffer-changes))
+            text-reflows
+            (into {}
+                  (keep (fn [[page-id ids]]
+                          (when (seq (get-in changes [page-id :redo-changes]))
+                            (when-let [reflow (get-buffered-text-reflow state page-id ids)]
+                              [page-id reflow]))))
+                  (get state ::update-shapes-buffer-text-candidates))
 
             commits
-            (->> (get state ::update-shapes-buffer-changes)
-                 (vals)
-                 (map dch/commit-changes))]
+            (map (fn [[page-id changes]]
+                   (commit-with-text-reflow changes (get text-reflows page-id)))
+                 changes)]
         ;; Open bridges before commits start rendering.
-        (rx/concat (rx/from text-reflow-events)
+        (rx/concat (rx/map #(ptk/data-event :text/reflow %) (rx/from (vals text-reflows)))
                    (rx/from commits))))))
 
 ;; Looks for the objects data in the state, if there is an "in progress"
@@ -120,6 +160,34 @@
         (-> (get-in state [::update-shapes-buffer-changes page-id])
             (pcb/lookup-objects))]
     (or changes-objects (dsh/lookup-page-objects state page-id))))
+
+(defn- resolve-revision-props
+  [props resolve-group objects redo from]
+  (if (some? resolve-group)
+    (assoc props :revision-undo-group (resolve-group objects (subvec redo from)))
+    props))
+
+(defn- accumulate-revision
+  "Track the provenance of the redo actually added to a buffered commit."
+  [before after objects props]
+  (let [from (count (:redo-changes before))
+        redo (:redo-changes after)]
+    (if (> (count redo) from)
+      (let [props (resolve-revision-props props (::resolve-revision-group props) objects redo from)
+            group (get props :revision-undo-group (:undo-group props))
+            group (when (or (not (contains? before :revision-undo-group))
+                            (= group (:revision-undo-group before)))
+                    group)]
+        (cond-> (assoc after :revision-undo-group group
+                       ::dch/derived-from (when (or (zero? from)
+                                                    (= (::dch/derived-from before) (::dch/derived-from props)))
+                                            (::dch/derived-from props)))
+          (::gesture-context props)
+          (assoc ::gesture-context (::gesture-context props))
+
+          (seq (:revision-tags props))
+          (update :revision-tags (fnil into #{}) (:revision-tags props))))
+      after)))
 
 ;; Accumulates the update shapes changes into a single commit-changes
 ;; The accumulation is marked between the events `start` and `stop` in between
@@ -142,10 +210,23 @@
      (ptk/reify ::update-shapes-buffer
        ptk/UpdateEvent
        (update [it state]
-         (if (nil? (::update-shapes-buffer-event state))
+         (cond
+           (not (shape-update-allowed? state (:current-file-id state) page-id props))
+           state
+
+           (nil? (::update-shapes-buffer-event state))
            (assoc state ::update-shapes-buffer-event cur-event)
 
+           :else
            (let [page-id (or page-id (get state :current-page-id))
+                 ;; An admitted worker can reach a buffer containing an
+                 ;; uncommitted edit. Do not incorporate that draft.
+                 previous (get-in state [::update-shapes-buffer-changes page-id])
+                 state    (cond-> state
+                            (and previous
+                                 (not (shape-update-allowed? state (:current-file-id state) page-id previous)))
+                            (-> (update ::update-shapes-buffer-changes dissoc page-id)
+                                (update ::update-shapes-buffer-text-candidates dissoc page-id)))
                  objects (lookup-changed-objects state page-id)
                  undo-group (or undo-group (::update-shapes-buffer-undo-group state))
                  text-ids
@@ -157,28 +238,30 @@
                   state
                   [::update-shapes-buffer-changes page-id]
                   (fn [changes]
-                    (-> (or changes
-                            (-> (pcb/empty-changes it page-id)
-                                (pcb/with-objects objects)
-                                (pcb/set-save-undo? save-undo?)
-                                (pcb/set-stack-undo? stack-undo?)
-                                (cond-> undo-group
-                                  (pcb/set-undo-group undo-group))))
-                        (cls/generate-update-shapes
-                         ids
-                         update-fn
-                         nil
-                         {:attrs attrs
-                          :changed-sub-attr changed-sub-attr
-                          :changed-item-index changed-item-index
-                          :ignore-tree ignore-tree
-                          :ignore-touched ignore-touched
-                          :with-objects? with-objects?
-                          :skip-grid-reassignment? skip-grid-reassignment?
-                          :skip-validation? skip-validation?})
-                        (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
-                        (pcb/set-translation? translation?)
-                        (pcb/set-skip-component-sync? skip-component-sync?))))]
+                    (let [updated
+                          (-> (or changes
+                                  (-> (pcb/empty-changes it page-id)
+                                      (pcb/with-objects objects)
+                                      (pcb/set-save-undo? save-undo?)
+                                      (pcb/set-stack-undo? stack-undo?)
+                                      (cond-> undo-group
+                                        (pcb/set-undo-group undo-group))))
+                              (cls/generate-update-shapes
+                               ids
+                               update-fn
+                               nil
+                               {:attrs attrs
+                                :changed-sub-attr changed-sub-attr
+                                :changed-item-index changed-item-index
+                                :ignore-tree ignore-tree
+                                :ignore-touched ignore-touched
+                                :with-objects? with-objects?
+                                :skip-grid-reassignment? skip-grid-reassignment?
+                                :skip-validation? skip-validation?})
+                              (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
+                              (pcb/set-translation? translation?)
+                              (pcb/set-skip-component-sync? skip-component-sync?))]
+                      (accumulate-revision changes updated objects props))))]
              ;; Check buffered text candidates when the buffer is committed.
              (if (or (empty? text-ids)
                      (not (wrfs/text-reflow-candidate? state props)))
@@ -232,7 +315,7 @@
    (update-shapes ids update-fn nil))
   ([ids update-fn
     {:as props
-     :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
+     :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree file-id page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index translation?
             skip-grid-reassignment? skip-component-sync? resize-ids skip-validation? extra-context]
      :or {reg-objects? false
@@ -248,66 +331,97 @@
      ptk/WatchEvent
      (watch [it state _]
 
-       (if (::update-shapes-buffer state)
-         (rx/of (update-shapes-buffer ids update-fn props))
+       (let [current-file-id (:current-file-id state)
+             file-id         (or file-id current-file-id)
+             local-file?     (= file-id current-file-id)]
+         (cond
+           (not (shape-update-allowed? state file-id page-id props))
+           (rx/empty)
 
-         (let [page-id   (or page-id (get state :current-page-id))
-               objects   (dsh/lookup-page-objects state page-id)
-               ids       (into [] (filter some?) ids)
+           (and local-file? (::update-shapes-buffer state))
+           (rx/of (update-shapes-buffer ids update-fn props))
 
-               ;; Parent resizing only reads the builder objects for groups
-               skip-local?
-               (and translation? (not (any-group-like? objects ids)))
+           :else
+           (let [page-id   (or page-id (get state :current-page-id))
+                 objects   (dsh/lookup-page-objects state file-id page-id)
+                 ids       (into [] (filter some?) ids)
 
-               changes
-               (-> (pcb/empty-changes it page-id)
-                   (pcb/set-save-undo? save-undo?)
-                   (pcb/set-stack-undo? stack-undo?)
-                   (pcb/skip-local skip-local?)
-                   (cls/generate-update-shapes ids
-                                               update-fn
-                                               objects
-                                               {:attrs attrs
-                                                :changed-sub-attr changed-sub-attr
-                                                :changed-item-index changed-item-index
-                                                :ignore-tree ignore-tree
-                                                :ignore-touched ignore-touched
-                                                :with-objects? with-objects?
-                                                :translation? translation?
-                                                :skip-grid-reassignment? skip-grid-reassignment?
-                                                :skip-validation? skip-validation?
-                                                :extra-context extra-context})
-                   (cond-> undo-group
-                     (pcb/set-undo-group undo-group))
-                   (pcb/set-translation? translation?)
-                   (pcb/set-skip-component-sync? skip-component-sync?))
+                 ;; Parent resizing only reads the builder objects for groups
+                 skip-local?
+                 (and translation? (not (any-group-like? objects ids)))
 
-               changed-objects
-               (pcb/lookup-objects changes)
+                 changes
+                 (-> (pcb/empty-changes it page-id)
+                     (pcb/set-save-undo? save-undo?)
+                     (pcb/set-stack-undo? stack-undo?)
+                     (pcb/skip-local skip-local?)
+                     (cls/generate-update-shapes ids
+                                                 update-fn
+                                                 objects
+                                                 {:attrs attrs
+                                                  :changed-sub-attr changed-sub-attr
+                                                  :changed-item-index changed-item-index
+                                                  :ignore-tree ignore-tree
+                                                  :ignore-touched ignore-touched
+                                                  :with-objects? with-objects?
+                                                  :translation? translation?
+                                                  :skip-grid-reassignment? skip-grid-reassignment?
+                                                  :skip-validation? skip-validation?
+                                                  :extra-context extra-context})
+                     (cond-> undo-group
+                       (pcb/set-undo-group undo-group))
+                     (pcb/set-translation? translation?)
+                     (pcb/set-skip-component-sync? skip-component-sync?))
 
-               {:keys [layout-ids text-ids]}
-               (wrfs/reflow-ids state page-id objects changed-objects ids props)
+                 changed-objects
+                 (pcb/lookup-objects changes)
 
-               changes
-               (add-undo-group changes state)]
+                 {:keys [layout-ids text-ids]}
+                 (when local-file?
+                   (wrfs/reflow-ids state page-id objects changed-objects ids props))
 
-           (rx/concat
-            ;; Announces the texts still to be re-measured, so a reflow wait
-            ;; covers the render that measures them. Goes before the commit,
-            ;; which is what triggers that render.
-            (if text-ids
-              (rx/of (ptk/data-event :text/reflow {:ids text-ids :page-id page-id}))
-              (rx/empty))
+                 changes
+                 (-> (cond-> changes
+                       (not (or (::dch/undo-origin props) (::dch/mixed-undo-origins props))) (add-undo-group state))
+                     (merge (select-keys props [:revision-tags :revision-undo-group ::dch/derived-from
+                                                ::dch/undo-origin ::dch/mixed-undo-origins]))
+                     (assoc :file-id file-id :ignore-wasm? (not local-file?)))
 
-            (if (seq (:redo-changes changes))
-              (let [changes (cond-> changes reg-objects? (pcb/resize-parents (or resize-ids ids)))]
-                (rx/of (dch/commit-changes changes)))
-              (rx/empty))
+                 text-reflow
+                 (when (seq (:redo-changes changes))
+                   (get-text-reflow page-id text-ids))]
 
-            ;; Update layouts for properties marked
-            (if layout-ids
-              (rx/of (ptk/data-event :layout/update {:ids layout-ids}))
-              (rx/empty)))))))))
+             (rx/concat
+              ;; Announces the texts still to be re-measured, so a reflow wait
+              ;; covers the render that measures them. Goes before the commit,
+              ;; which is what triggers that render.
+              (if text-reflow
+                (rx/of (ptk/data-event :text/reflow text-reflow))
+                (rx/empty))
+
+              (if (seq (:redo-changes changes))
+                (let [changes (cond-> changes reg-objects? (pcb/resize-parents (or resize-ids ids)))
+                      changes (resolve-revision-props
+                               changes (::resolve-revision-group props)
+                               objects (:redo-changes changes) 0)]
+                  (rx/of (commit-with-text-reflow changes text-reflow)))
+                (rx/empty))
+
+              ;; Update layouts for properties marked
+              (if layout-ids
+                (rx/of (ptk/data-event :layout/update
+                                       (cond-> {:ids layout-ids}
+                                         (::dch/derived-from props)
+                                         (assoc ::dch/derived-from (::dch/derived-from props))
+
+                                         (::dch/undo-origin props)
+                                         (assoc ::dch/undo-origin (::dch/undo-origin props))
+
+                                         (or (contains? changes :revision-undo-group)
+                                             (some? (:undo-group changes)))
+                                         (assoc :revision-undo-group (get changes :revision-undo-group
+                                                                          (:undo-group changes))))))
+                (rx/empty))))))))))
 
 (defn add-shape
   ([shape]
@@ -522,23 +636,27 @@
 
              undo-id (js/Symbol)
 
-             {:keys [changes layout-ids events]}
+             {:keys [changes layout-ids follow-up]}
              (when changes
                (dwmp/propagate-main-changes state changes page-id))]
 
          (when changes
-           (rx/concat
-            (rx/of
-             (dwu/start-undo-transaction undo-id)
-             (dch/commit-changes changes))
-            events
-            (rx/of
-             (dws/select-shapes (d/ordered-set (:id frame-shape)))
-             (when layout-update? (ptk/data-event :layout/update {:ids (into [(:id frame-shape)] layout-ids)}))
-             (ev/event {::ev/name "create-board"
-                        :converted-from (cfh/get-selected-type objects shapes)
-                        :parent-type (cfh/get-shape-type objects (:parent-id frame-shape))})
-             (dwu/commit-undo-transaction undo-id)))))))))
+           (rx/of
+            (dwu/start-undo-transaction undo-id)
+            (dwmp/commit-with-follow-up
+             changes
+             (fn [commit]
+               (rx/concat
+                (follow-up commit)
+                (rx/of
+                 (dws/select-shapes (d/ordered-set (:id frame-shape)))
+                 (when layout-update?
+                   (dwmp/layout-update commit {:page-id page-id
+                                               :ids (into [(:id frame-shape)] layout-ids)}))
+                 (ev/event {::ev/name "create-board"
+                            :converted-from (cfh/get-selected-type objects shapes)
+                            :parent-type (cfh/get-shape-type objects (:parent-id frame-shape))})))))
+            (dwu/commit-undo-transaction undo-id))))))))
 
 (defn create-artboard-from-selection
   ([]
@@ -708,17 +826,20 @@
 
             undo-id (js/Symbol)
 
-            {:keys [changes layout-ids events]}
+            {:keys [changes layout-ids follow-up]}
             (dwmp/propagate-main-changes state changes page-id)]
 
-        (rx/concat
-         (rx/of (dwu/start-undo-transaction undo-id)
-                (dch/commit-changes changes))
-         events
-         (rx/of (dwco/expand-collapse parent-id)
-                (ptk/data-event :layout/update {:ids (concat all-parents ids layout-ids)})
-                (dwu/commit-undo-transaction undo-id)
-                (when add-component-to-variant?
-                  (ev/event {::ev/name "add-component-to-variant"}))
-                (when add-new-variant?
-                  (ev/event {::ev/name "add-new-variant" ::ev/origin "workspace:move-shapes-in-layers-tab"}))))))))
+        (rx/of
+         (dwu/start-undo-transaction undo-id)
+         (dwmp/commit-with-follow-up
+          changes
+          (fn [commit]
+            (rx/concat
+             (follow-up commit)
+             (rx/of (dwco/expand-collapse parent-id)
+                    (dwmp/layout-update commit {:page-id page-id :ids (concat all-parents ids layout-ids)})
+                    (when add-component-to-variant?
+                      (ev/event {::ev/name "add-component-to-variant"}))
+                    (when add-new-variant?
+                      (ev/event {::ev/name "add-new-variant" ::ev/origin "workspace:move-shapes-in-layers-tab"}))))))
+         (dwu/commit-undo-transaction undo-id))))))
