@@ -28,6 +28,17 @@
   color: var(--color-foreground-primary);
 }
 
+.modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  color: var(--color-foreground-secondary);
+}
+
+.modal-text {
+  margin: 0;
+}
+
 .modal-footer {
   margin-block-start: var(--sp-m);
   justify-self: end;
