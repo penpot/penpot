@@ -26,6 +26,7 @@
    [app.common.types.typography :as types.typography]
    [app.util.zip :as zip]
    [cuerdas.core :as str]
+   [lib.builder :as builder]
    [promesa.core :as p]))
 
 (def ^:private schema:file
@@ -380,12 +381,11 @@
 
 (defn- generate-units
   [state version chunk-size]
-  (let [state (deref state)]
-    (concat
-     [(entry-unit "manifest.json" #(json/encode (manifest-params state version)))]
-     (mapcat #(generate-file-units state version % chunk-size)
-             (vals (get state ::fb/files)))
-     (generate-media-units state version chunk-size))))
+  (concat
+   [(entry-unit "manifest.json" #(json/encode (manifest-params state version)))]
+   (mapcat #(generate-file-units state version % chunk-size)
+           (vals (get state ::fb/files)))
+   (generate-media-units state version chunk-size)))
 
 ;; --- Export driver
 ;;
@@ -425,12 +425,18 @@
                            ", expected a positive integer no greater than "
                            pc/default-chunk-size)))))
 
-(defn- export
-  [state writer progress-fn version chunk-size]
-  (when-not (or (= version 1) (= version 2))
-    (throw (js/Error. (str "export: invalid version " version ", expected 1 or 2"))))
-  (check-chunk-size chunk-size)
-  (let [total (count (generate-units state version chunk-size))]
+(defn- ^:async export-snapshot
+  [state create-writer progress-fn version chunk-size]
+  (try
+    (doseq [file (vals (get state ::fb/files))
+            page (vals (get-in file [:data :pages-index]))]
+      (types.page/check-object-identities page :file-id (:id file))
+      (types.page/check-flow-destinations page))
+    (catch :default cause
+      (throw (builder/->builder-error cause))))
+
+  (let [writer (zip/writer (create-writer))
+        total  (count (generate-units state version chunk-size))]
     (letfn [(step [writer units index]
               (if-let [unit (first units)]
                 (p/then (write-entries writer ((:entries unit)))
@@ -444,9 +450,18 @@
               (fn [writer]
                 (zip/close writer))))))
 
+(defn- export
+  [context create-writer progress-fn version chunk-size]
+  ;; Reject invalid options synchronously, but reject invalid file data
+  ;; through the export promise before creating the writer.
+  (when-not (or (= version 1) (= version 2))
+    (throw (js/Error. (str "export: invalid version " version ", expected 1 or 2"))))
+  (check-chunk-size chunk-size)
+  (export-snapshot @context create-writer progress-fn version chunk-size))
+
 (defn export-bytes
   ([state]
-   (export state (zip/writer (zip/bytes-writer)) noop-fn 1 pc/default-chunk-size))
+   (export state zip/bytes-writer noop-fn 1 pc/default-chunk-size))
   ([state options]
    (let [options
          (if (object? options)
@@ -462,11 +477,11 @@
          chunk-size
          (get options :chunk-size pc/default-chunk-size)]
 
-     (export state (zip/writer (zip/bytes-writer)) progress-fn version chunk-size))))
+     (export state zip/bytes-writer progress-fn version chunk-size))))
 
 (defn export-blob
   ([state]
-   (export state (zip/writer (zip/blob-writer)) noop-fn 1 pc/default-chunk-size))
+   (export state zip/blob-writer noop-fn 1 pc/default-chunk-size))
   ([state options]
    (let [options
          (if (object? options)
@@ -482,11 +497,11 @@
          chunk-size
          (get options :chunk-size pc/default-chunk-size)]
 
-     (export state (zip/writer (zip/blob-writer)) progress-fn version chunk-size))))
+     (export state zip/blob-writer progress-fn version chunk-size))))
 
 (defn export-stream
   ([state stream]
-   (export state (zip/writer stream) noop-fn 1 pc/default-chunk-size))
+   (export state (constantly stream) noop-fn 1 pc/default-chunk-size))
   ([state stream options]
    (let [options
          (if (object? options)
@@ -502,4 +517,4 @@
          chunk-size
          (get options :chunk-size pc/default-chunk-size)]
 
-     (export state (zip/writer stream) progress-fn version chunk-size))))
+     (export state (constantly stream) progress-fn version chunk-size))))

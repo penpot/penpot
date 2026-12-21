@@ -346,19 +346,6 @@
                                  interactions))))
                (vals objects))
 
-         changes
-         (->> (:flows page)
-              (reduce
-               (fn [changes [id flow]]
-                 (if (and (id-to-delete? (:starting-frame flow))
-                          (not (contains? ignore-flows-for (:starting-frame flow))))
-                   (-> changes
-                       (pcb/with-page page)
-                       (pcb/set-flow id nil))
-                   changes))
-               changes))
-
-
          all-parents
          (reduce (fn [res id]
                    ;; All parents of any deleted shape must be resized.
@@ -416,6 +403,17 @@
          (-> (set ids-to-delete)
              (into descendants-to-delete)
              (into empty-parents))
+
+         changes
+         (reduce (fn [changes [id flow]]
+                   (if (and (contains? all-deleted-ids (:starting-frame flow))
+                            (not (contains? ignore-flows-for (:starting-frame flow))))
+                     (-> changes
+                         (pcb/with-page page)
+                         (pcb/set-flow id nil))
+                     changes))
+                 changes
+                 (:flows page))
 
          pages-index
          (when data

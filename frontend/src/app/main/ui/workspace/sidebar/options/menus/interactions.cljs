@@ -677,6 +677,7 @@
   [{:keys [flows]}]
   (let [show-content* (mf/use-state true)
         show-content? (deref show-content*)
+        ordered-flows (mf/with-memo [flows] (ctp/get-ordered-flows flows))
 
         toggle-content
         (mf/use-fn
@@ -691,7 +692,7 @@
                       :class        (stl/css :title-bar)}]]
      (when show-content?
        [:div {:class (stl/css :content)}
-        (for [[id flow] flows]
+        (for [[id flow] ordered-flows]
           [:> flow-item* {:key id
                           :flow flow}])])]))
 

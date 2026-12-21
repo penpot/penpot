@@ -15,6 +15,7 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.migrations :as fmg]
    [app.common.fressian :as fres]
    [app.common.logging :as l]
    [app.common.spec :as us]
@@ -539,11 +540,12 @@
                   :file-id (str file-id)
                   ::l/sync? true)
 
-          (let [file-id'   (bfc/lookup-index file-id)
-                file       (-> file
-                               (bfc/clean-file-features)
-                               (update :data bfl/remove-file-plugin-data))
-                thumbnails (:thumbnails file)]
+          (let [file-id'        (bfc/lookup-index file-id)
+                recover-legacy? (fmg/legacy-page-flows-pending? file)
+                file            (-> file
+                                    (bfc/clean-file-features)
+                                    (update :data bfl/remove-file-plugin-data))
+                thumbnails      (:thumbnails file)]
 
             (vswap! imported conj file-id)
 
@@ -576,7 +578,8 @@
                            (cond-> (and (= idx 0) (some? name))
                              (assoc :name name))
                            (assoc :project-id project-id)
-                           (dissoc :thumbnails))
+                           (dissoc :thumbnails)
+                           (bfl/clean-page-flows recover-legacy?))
                   file (bfc/process-file system file)]
 
               ;; All features that are enabled and requires explicit migration

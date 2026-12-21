@@ -33,7 +33,7 @@ The applier uses the same `process-operation` multimethod as production (`common
 
 ## :touched and geometry
 
-For component touched semantics and sync groups, read `mem:common/component-data-model`. For the exact `set-shape-attr` / second-pass behavior during change application, read `mem:common/file-change-validation-migration-subtleties`. For transform-specific ignore-geometry behavior, read `mem:frontend/workspace-transform-subtleties`.
+For component touched semantics and sync groups, read `mem:common/components`. For `set-shape-attr` and validation during change application, read `mem:common/changes`. For transform-specific behavior, read `mem:frontend/workspace-transforms`.
 
 ## Inspection
 

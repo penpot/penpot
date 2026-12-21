@@ -1737,3 +1737,20 @@
          (await (async/wait-for #(= 2 (count @requests)) "the buffered edit is sent" {:signal requests$}))
          (await (thp/answer! response answers {:revn 2}))
          (await (async/wait-for released? "the waiters are released")))))))
+
+;; Scenario: async work an earlier test left behind reaches the transport
+;; stub while this test runs. Proves: the fixture counts only the requests
+;; of its own store, so leftovers cannot make the request counts flaky.
+(t/deftest ^:async requests-from-outside-the-test-are-not-counted
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id requests store]}]
+       ;; A save of a commit this store never queued, and a command on a
+       ;; file it does not hold
+       (rp/cmd! :update-file {:id (uuid/next) :commit-id (uuid/next)})
+       (rp/cmd! :delete-file-object-thumbnails {:file-id (uuid/next)})
+       (t/is (empty? @requests))
+       (ptk/emit! store (local-commit file-id) ::dps/force-persist)
+       (await (async/wait-for #(= 1 (count @requests)) "the own save is counted"))
+       (t/is (= :update-file (ffirst @requests))))
+     (fn [_ _] (rx/of {:revn 1})))))

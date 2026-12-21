@@ -542,6 +542,46 @@
         (ctkl/set-component-modified data component-id)
         data))))
 
+(def ^:private valid-flow?
+  (sm/validator ctp/schema:flow))
+
+(defn- get-invalid-flows
+  [page]
+  (let [flows (:flows page)]
+    (if (or (not (contains? page :flows)) (map? flows))
+      (into #{}
+            (keep (fn [[id {:keys [starting-frame] :as flow}]]
+                    (let [board (get-in page [:objects starting-frame])]
+                      (when-not (and (uuid? id)
+                                     (valid-flow? flow)
+                                     (= id (:id flow))
+                                     (not= uuid/zero starting-frame)
+                                     (= :frame (:type board))
+                                     (= starting-frame (:id board)))
+                        [id (:id flow) starting-frame]))))
+            flows)
+      #{[::invalid-flows]})))
+
+(defn- check-flow-destination-changes
+  [before after items]
+  (let [page-ids (into #{}
+                       (keep (fn [{:keys [type page-id id name page]}]
+                               (case type
+                                 (:set-flow :add-obj :del-obj :mod-obj :fix-obj) page-id
+                                 :add-page (if (and (uuid? id) (string? name)) id (:id page))
+                                 nil)))
+                       items)]
+    (doseq [page-id page-ids
+            :let [before-page (get-in before [:pages-index page-id])
+                  after-page  (get-in after [:pages-index page-id])]
+            :when (and after-page
+                       (seq (set/difference (get-invalid-flows after-page)
+                                            (get-invalid-flows before-page))))]
+      (ex/raise :type :validation
+                :code :invalid-flow-data
+                :hint "invalid flow data"
+                :page-id page-id))))
+
 (defn process-changes
   ([data items]
    (process-changes data items true nil))
@@ -557,6 +597,8 @@
 
    (binding [*touched-changes* (volatile! #{})]
      (let [result (reduce #(or (process-change %1 %2 libraries) %1) data items)]
+       (when verify?
+         (check-flow-destination-changes data result items))
        (reduce process-touched-change result @*touched-changes*)))))
 
 (defn- get-frame-descendant-ids
@@ -1142,6 +1184,9 @@
 
 (defmethod process-change :mod-component
   [data params _]
+  #?(:clj (when (and (map? (:objects params))
+                     (get-in data [:components (:id params)]))
+            (run! cts/check-shape-gradients (vals (:objects params)))))
   (ctkl/mod-component data params))
 
 (defmethod process-change :del-component

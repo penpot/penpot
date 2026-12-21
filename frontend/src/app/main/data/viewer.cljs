@@ -14,6 +14,7 @@
    [app.common.geom.point :as gpt]
    [app.common.schema :as sm]
    [app.common.transit :as t]
+   [app.common.types.page :as ctp]
    [app.common.types.shape-tree :as ctt]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.uuid :as uuid]
@@ -462,15 +463,18 @@
 
             frames  (dm/get-in state [:viewer :pages page-id :frames])
             index   (min (or index 0) (max 0 (dec (count frames))))
-            srect   (-> (nth frames index)
+            srect   (-> (get frames index)
                         (get :selrect))
-            osize   (dm/get-in state [:viewer-local :viewport-size])
-            wdiff   (/ (:width osize) (:width srect))
-            hdiff   (/ (:height osize) (:height srect))
-            minzoom (min wdiff hdiff)]
-        (-> state
-            (assoc-in  [:viewer-local :zoom] minzoom)
-            (assoc-in  [:viewer-local :zoom-type] :fit))))
+            osize   (dm/get-in state [:viewer-local :viewport-size])]
+        ;; a page without boards has nothing to fit
+        (if (some? srect)
+          (let [wdiff   (/ (:width osize) (:width srect))
+                hdiff   (/ (:height osize) (:height srect))
+                minzoom (min wdiff hdiff)]
+            (-> state
+                (assoc-in  [:viewer-local :zoom] minzoom)
+                (assoc-in  [:viewer-local :zoom-type] :fit)))
+          state)))
 
     ptk/WatchEvent
     (watch [_ _ _] (rx/of update-zoom-querystring))))
@@ -486,18 +490,19 @@
 
             frames  (dm/get-in state [:viewer :pages page-id :frames])
             index   (min (or index 0) (max 0 (dec (count frames))))
-            srect   (-> (nth frames index)
+            srect   (-> (get frames index)
                         (get :selrect))
 
-            osize   (dm/get-in state [:viewer-local :viewport-size])
-
-            wdiff   (/ (:width osize) (:width srect))
-            hdiff   (/ (:height osize) (:height srect))
-
-            maxzoom (max wdiff hdiff)]
-        (-> state
-            (assoc-in  [:viewer-local :zoom] maxzoom)
-            (assoc-in  [:viewer-local :zoom-type] :fill))))
+            osize   (dm/get-in state [:viewer-local :viewport-size])]
+        ;; a page without boards has nothing to fill
+        (if (some? srect)
+          (let [wdiff   (/ (:width osize) (:width srect))
+                hdiff   (/ (:height osize) (:height srect))
+                maxzoom (max wdiff hdiff)]
+            (-> state
+                (assoc-in  [:viewer-local :zoom] maxzoom)
+                (assoc-in  [:viewer-local :zoom-type] :fill)))
+          state)))
 
     ptk/WatchEvent
     (watch [_ _ _] (rx/of update-zoom-querystring))))
@@ -770,10 +775,14 @@
       (let [route   (:route state)
             qparams (:query-params route)
             page-id (some-> (:page-id qparams) uuid/parse)
-            flows   (get-in state [:viewer :pages page-id :options :flows])]
-        (if (seq flows)
-          (let [frame-id (:starting-frame (first flows))]
-            (rx/of (go-to-frame frame-id)))
+            {:keys [flows frames]} (get-in state [:viewer :pages page-id])
+
+            frame-id
+            (when (seq flows)
+              (let [frame-ids (into #{} (map :id) frames)]
+                (some frame-ids (map (comp :starting-frame val) (ctp/get-ordered-flows flows)))))]
+        (if (some? frame-id)
+          (rx/of (go-to-frame frame-id))
           (rx/of (go-to-frame-by-index 0)))))))
 
 (defn go-to-section
