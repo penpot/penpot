@@ -12,6 +12,7 @@
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
+   [app.common.json :as json]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
@@ -311,17 +312,20 @@
                (brc/row-keys item (get (:cascades model) (dwcp/item-key item)))
                (contains? excluded (:key item))))))
 
+(defn diff->json
+  "The text of the file the diff `diff` is downloaded as. The ids are
+  written as plain text: `clj->js` writes the object that holds each one."
+  [diff]
+  (json/encode (select-keys diff [:stats :changes :conflicts :copies])
+               :key-fn #(if (keyword? %) (name %) (str %))
+               :indent 2))
+
 (defn export-diff
   "Download the diff of the comparison as a JSON file named after the
   branch."
   [{:keys [branch diff]}]
-  (let [payload (clj->js {:stats (:stats diff)
-                          :changes (:changes diff)
-                          :conflicts (:conflicts diff)
-                          :copies (:copies diff)})
-        text    (js/JSON.stringify payload nil 2)]
-    (dom/trigger-download (str (:name branch) "-diff.json")
-                          (wapi/create-blob text "application/json"))))
+  (dom/trigger-download (str (:name branch) "-diff.json")
+                        (wapi/create-blob (diff->json diff) "application/json")))
 
 ;; --- Deciding a conflict
 
