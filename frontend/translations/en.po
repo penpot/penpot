@@ -7144,6 +7144,10 @@ msgstr "Typography"
 msgid "workspace.branches.compare.value-false"
 msgstr "false"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.value-no-token"
+msgstr "No token"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:204
 msgid "workspace.branches.compare.value-true"
 msgstr "true"
@@ -7344,6 +7348,10 @@ msgstr "On branch %s from main"
 #: src/app/main/ui/workspace/branch_switcher.cljs:98, src/app/main/ui/workspace/branch_switcher.cljs:315
 msgid "workspace.branches.header.archived"
 msgstr "Archived, read only"
+
+#: src/app/main/ui/workspace/branch_switcher.cljs
+msgid "workspace.branches.header.create"
+msgstr "Create branch (%s)"
 
 #: src/app/main/ui/workspace/branch_switcher.cljs:97, src/app/main/ui/workspace/branch_switcher.cljs:309
 msgid "workspace.branches.header.merged"
@@ -7732,14 +7740,6 @@ msgstr "Unknown user"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:787
 msgid "workspace.branches.search.placeholder"
 msgstr "Search branch…"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:805
-msgid "workspace.branches.section.current"
-msgstr "Current branch"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:816
-msgid "workspace.branches.section.others"
-msgstr "Other branches"
 
 #, unused
 msgid "workspace.branches.status.added"
@@ -11780,6 +11780,18 @@ msgstr[1] "%s edits"
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.text"
 msgstr "Text rewritten"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.token-removed"
+msgstr "Token removed"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.token-changed"
+msgstr "Token changed"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.token-applied"
+msgstr "Token applied"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.renamed"

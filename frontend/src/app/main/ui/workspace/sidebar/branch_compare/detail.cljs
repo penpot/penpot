@@ -136,16 +136,18 @@
 ;; --- A change
 
 (mf/defc changed-block*
-  "What a change did, property by property, as `before → after`.
-  `incoming` says the change is the source's, going to the branch: its
-  new value is then the source's."
+  "What a change did, property by property (`brc/prop-rows`), as
+  `before → after`. `incoming` says the change is the source's, going to
+  the branch: its new value is then the source's."
   {::mf/private true}
-  [{:keys [attrs incoming]}]
+  [{:keys [rows incoming]}]
   [:> brl/block* {:title (tr "workspace.compare.section.changed")}
-   (for [[attr {:keys [source branch]}] attrs]
-     [:> brl/prop-row* {:key (str attr) :label (brc/attr-label attr)}
-      [:> brl/step* {:before (if incoming branch source)
-                     :after (if incoming source branch)}]])])
+   (for [{:keys [key label source branch]} rows]
+     (let [before   (if incoming branch source)
+           after    (if incoming source branch)
+           stacked? (brc/stacked-step? before after)]
+       [:> brl/prop-row* {:key key :label label :is-stacked stacked?}
+        [:> brl/step* {:before before :after after :is-stacked stacked?}]]))])
 
 (mf/defc in-conflict-block*
   "The properties of a conflict both sides changed, main's value beside
@@ -183,7 +185,9 @@
   the head and a `verdict` before the buttons."
   [{:keys [item items inner copies data open-side incoming excluded branch-name is-review
            navigator verdict toggle-key on-edit on-toggle on-resolve]}]
-  (let [visible   (brc/visible-attrs (:changed-attrs item))
+  (let [rows      (mf/with-memo [item data]
+                    (brc/prop-rows (:changed-attrs item)
+                                   (get-in data [:pages-index (:page-id item) :objects (:id item)])))
         conflict? (brc/conflict? item)
         settled?  (bm/settled? item)
         copies-of (mf/with-memo [copies item data]
@@ -192,7 +196,7 @@
     [:div {:class (stl/css :detail)}
      [:> detail-head* {:title (:label item)
                        :place (place item data)
-                       :summary (when-not settled? (brc/change-summary item))
+                       :summary (when-not settled? (brc/change-summary item incoming))
                        :navigator navigator}
       [:> status-tag* {:status (:status item)}]
       (when excluded
@@ -209,8 +213,8 @@
        settled?
        nil
 
-       (seq visible)
-       [:> changed-block* {:attrs visible :incoming incoming}]
+       (seq rows)
+       [:> changed-block* {:rows rows :incoming incoming}]
 
        (= :modified (:status item))
        [:> text* {:as "p" :typography t/body-small :class (stl/css :summary)}

@@ -70,6 +70,7 @@
              :role "dialog"
              :aria-label (tr "dashboard.branches-badge" (dm/str n))}
        [:> branch-row* {:label (tr "workspace.branches.main")
+                        :is-main true
                         :data-branch (dm/str (:id file))
                         :on-click on-open-branch}
         (tr "workspace.branches.main-subtitle")]

@@ -126,7 +126,7 @@
     [:> brl/prop-row* {:label name}
      (if moved
        [:> brl/field* {:label (tr "workspace.branches.compare.effects.moved" (i18n/c moved))}]
-       [:> brl/step* {:before (size-line from) :after (size-line to)}])]))
+       [:> brl/step* {:before {:label (size-line from)} :after {:label (size-line to)}}])]))
 
 (mf/defc effects*
   "What else changes with an added or deleted layer (`brc/shape-effects`):

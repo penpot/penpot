@@ -8,7 +8,8 @@
   "The branch row under the workspace left header: a chip naming the
   branch the open file is, its status next to it, and a popover to switch
   branch, create one or reach the full list. It only exists once the file
-  has branches; before that the first branch comes from the main menu."
+  has branches; before that a button beside the main menu creates the
+  first one."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
@@ -17,8 +18,11 @@
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
+   [app.main.data.workspace.shortcuts :as sc]
    [app.main.refs :as refs]
    [app.main.store :as st]
+   [app.main.ui.context :as ctx]
+   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.foundations.typography :as t]
@@ -41,6 +45,9 @@
   "True when the open file is a branch or has branches; the branch row and
   its chip only show then."
   (l/derived dwb/has-branches? st/state))
+
+(def ^:private without-branches
+  (l/derived dwb/without-branches? st/state))
 
 (def ^:private count-failed
   (l/derived dwb/branch-count-failed? st/state))
@@ -89,12 +96,30 @@
 
 ;; --- Popover
 
+(defn switcher-branches
+  "The branches the switcher lists, out of `rows`, the listing of the file
+  (nil while it loads), and `current`, the open branch or main: the open
+  ones (`:open`), with the open file first, and the archived ones apart
+  (`:archived`). Main is in none: it has a place of its own. Only the ones
+  whose name holds `filter-v`, whatever its case."
+  [rows current filter-v]
+  (let [needle   (str/lower (or filter-v ""))
+        matches? #(or (str/blank? needle)
+                      (str/includes? (str/lower (or (:name %) "")) needle))
+        others   (remove #(= (:id %) (:id current)) rows)
+        with     (fn [status]
+                   (filter #(= status (:status %)) others))]
+    {:open     (filterv matches? (cond->> (with "open")
+                                   (not (:is-main current)) (cons current)))
+     :archived (filterv matches? (with "archived"))}))
+
 (mf/defc switcher-row*
   {::mf/private true}
   [{:keys [row pr current on-open]}]
   [:li
    [:> branch-row* {:label (:name row)
                     :is-current (boolean current)
+                    :is-main (boolean (:is-main row))
                     :data-branch (dm/str (:branch-file-id row))
                     :on-click on-open}
     ;; merged and archived branches carry no change counts
@@ -142,31 +167,20 @@
         filter*        (mf/use-state "")
         filter-v       (deref filter*)
 
-        matches?
-        (fn [row]
-          (or (str/blank? filter-v)
-              (str/includes? (str/lower (or (:name row) "")) (str/lower filter-v))))
+        ;; main is no branch: it keeps the first place, out of the list
+        ;; and of its count, whether it is the open file or a target
+        on-main? (boolean (:is-main current))
+        main-row (if on-main?
+                   current
+                   {:name (tr "workspace.branches.main")
+                    :is-main true
+                    :is-library (boolean (:source-is-shared current))
+                    :branch-file-id (:source-file-id current)})
 
-        ;; on a branch, main is a switch target too and goes first
-        main-row
-        (when-not (:is-main current)
-          {:name (tr "workspace.branches.main")
-           :is-main true
-           :is-library (boolean (:source-is-shared current))
-           :branch-file-id (:source-file-id current)})
-
-        rows
-        (mf/with-memo [data current]
-          (remove #(= (:id %) (:id current)) data))
-
-        others
-        (cond->> (filter #(= "open" (:status %)) rows)
-          main-row (cons main-row)
-          :always  (filter matches?))
-
-        with-status
-        (fn [status]
-          (filter #(and (= status (:status %)) (matches? %)) rows))
+        ;; the open branch shows while the others load
+        {:keys [open archived]}
+        (mf/with-memo [data status current filter-v]
+          (switcher-branches (when (= :loaded status) data) current filter-v))
 
         on-filter-change
         (mf/use-fn #(reset! filter* (dom/get-target-val %)))
@@ -222,11 +236,25 @@
                  :value filter-v
                  :on-change on-filter-change}]
 
-     [:div {:class (stl/css :section)} (tr "workspace.branches.section.current")]
      [:ul {:class (stl/css :rows)}
-      [:> switcher-row* {:row current
-                         :pr (get prs-by-branch (:id current))
-                         :current true}]]
+      [:> switcher-row* {:row main-row
+                         :current on-main?
+                         :on-open on-open}]]
+
+     (when (seq open)
+       [:*
+        [:div {:class (stl/css :section)}
+         [:span (tr "workspace.branches.menu")]
+         ;; the number of a list that is still loading is not known
+         (when (= :loaded status)
+           [:span (dm/str (count open))])]
+        [:ul {:class (stl/css :rows)}
+         (for [row open]
+           [:> switcher-row* {:key (dm/str (:branch-file-id row))
+                              :row row
+                              :pr (get prs-by-branch (:id row))
+                              :current (= (:id row) (:id current))
+                              :on-open on-open}])]])
 
      (case status
        :loading
@@ -247,22 +275,9 @@
          [:> i/icon* {:icon-id i/reload :size "s"}]
          [:span {:class (stl/css :action-label)} (tr "labels.retry")]]]
 
-       [:*
-        (when (seq others)
-          [:*
-           [:div {:class (stl/css :section)}
-            [:span (tr "workspace.branches.section.others")]
-            [:span (dm/str (count others))]]
-           [:ul {:class (stl/css :rows)}
-            (for [row others]
-              [:> switcher-row* {:key (dm/str (:branch-file-id row))
-                                 :row row
-                                 :pr (get prs-by-branch (:id row))
-                                 :on-open on-open}])]])
-
-        [:> closed-group* {:label (tr "workspace.branches.archived")
-                           :rows (with-status "archived")
-                           :on-open on-open}]])
+       [:> closed-group* {:label (tr "workspace.branches.archived")
+                          :rows archived
+                          :on-open on-open}])
 
      [:hr {:class (stl/css :divider)}]
 
@@ -282,6 +297,29 @@
       [:> i/icon* {:icon-id i/git-graph :size "s"}]
       [:span {:class (stl/css :action-label)} (tr "workspace.branches.switcher.all")]
       [:> shortcuts* {:id :open-branches}]]]))
+
+;; --- The first branch
+
+(defn- on-create-first
+  []
+  (modal/show! :create-branch {}))
+
+(mf/defc first-branch-button*
+  "The way to the first branch of a file, beside the main menu: a file
+  without branches has no branch row to start from. It shows only to who
+  can create one, and gives way to the branch row with the first branch."
+  []
+  (let [without-branches? (mf/deref without-branches)
+        can-edit?         (mf/use-ctx ctx/can-edit?)
+        read-only?        (mf/use-ctx ctx/workspace-read-only?)]
+    (when (and ^boolean without-branches?
+               ^boolean can-edit?
+               (not ^boolean read-only?))
+      [:> icon-button* {:variant "ghost"
+                        :icon i/git-branch-plus
+                        :aria-label (tr "workspace.branches.header.create" (sc/get-tooltip :open-branches))
+                        :tooltip-placement "bottom"
+                        :on-click on-create-first}])))
 
 ;; --- Branch row under the header
 

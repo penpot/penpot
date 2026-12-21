@@ -23,6 +23,15 @@
 (def ^:private catalogue
   #js {"workspace.branches.compare.attr.corner-radius" "Radio de esquina"
        "workspace.branches.compare.attr.name" "Nombre"
+       "workspace.branches.compare.attr.fill" "Relleno"
+       "workspace.branches.compare.attr.padding" "Margen interior"
+       "workspace.branches.compare.summary.attr" "%s cambiado"
+       "workspace.branches.compare.summary.moved" "Movido"
+       "workspace.branches.compare.summary.more" #js ["y 1 más" "y %s más"]
+       "workspace.branches.compare.summary.token-removed" "Token quitado"
+       "workspace.branches.compare.summary.token-changed" "Token cambiado"
+       "workspace.branches.compare.summary.token-applied" "Token aplicado"
+       "workspace.branches.compare.value-no-token" "Sin token"
        "workspace.branches.compare.attr.component-reference" "Referencia de componente"
        "workspace.branches.compare.value-true" "verdadero"
        "workspace.branches.compare.value-false" "falso"
@@ -98,3 +107,72 @@
 (t/deftest a-change-of-main-is-left-out-of-the-update
   (t/is (= "Dejar fuera de la actualización" (brcd/toggle-label false true)))
   (t/is (= "Incluir en la actualización" (brcd/toggle-label true true))))
+
+;; --- The tokens of a change
+
+(def ^:private white [{:fill-color "#ffffff" :fill-opacity 1}])
+(def ^:private grey [{:fill-color "#b1b2b5" :fill-opacity 1}])
+
+(def ^:private repainted
+  "A fill typed by hand over the one a token gave."
+  {:fills {:source white :branch grey}
+   :applied-tokens {:source {:fill "color.bg"} :branch {}}})
+
+(defn- summary
+  [changed-attrs & [incoming]]
+  (brc/change-summary {:kind :shape :status :modified :changed-attrs changed-attrs} incoming))
+
+(t/deftest a-value-says-the-token-it-comes-from
+  (t/is (= [{:key "fills" :label "Relleno"
+             :source {:value white :token "color.bg"}
+             :branch {:value grey :token nil}}]
+           (brc/prop-rows repainted nil))
+        "in the row of its property: it is one edit"))
+
+(t/deftest a-token-the-change-does-not-touch-is-not-said
+  (t/is (= [{:key "fills" :label "Relleno"
+             :source {:value white :token nil}
+             :branch {:value grey :token nil}}]
+           (brc/prop-rows {:fills {:source white :branch grey}} nil))))
+
+(t/deftest a-token-removed-with-the-same-value-is-a-change
+  (t/is (= [{:key "token-fill" :label "Relleno"
+             :source {:value white :token "color.bg"}
+             :branch {:value white :token nil}}]
+           (brc/prop-rows (dissoc repainted :fills) {:fills white}))
+        "the value comes from the layer: the diff only carries what differs"))
+
+(t/deftest a-side-with-nothing-to-show-says-it-has-no-token
+  (t/is (= {:value nil :token nil :label "Sin token"}
+           (-> (brc/prop-rows (dissoc repainted :fills) nil) first :branch))))
+
+(t/deftest a-token-on-every-side-of-a-padding-shows-once
+  (t/is (= [{:label "Margen interior"
+             :source {:value nil :token "space.m"}
+             :branch {:value nil :token nil :label "Sin token"}}]
+           (map #(dissoc % :key)
+                (brc/prop-rows {:applied-tokens {:source {:p1 "space.m" :p2 "space.m"
+                                                          :p3 "space.m" :p4 "space.m"}
+                                                 :branch nil}}
+                               nil)))))
+
+(t/deftest the-summary-says-what-happened-to-the-token
+  (t/is (= "Relleno cambiado, token quitado" (summary repainted)))
+  (t/is (= "Token quitado" (summary (dissoc repainted :fills))))
+  (t/is (= "Token cambiado"
+           (summary {:applied-tokens {:source {:fill "a"} :branch {:fill "b"}}})))
+  (t/is (= "Token aplicado"
+           (summary {:applied-tokens {:source nil :branch {:fill "b"}}}))))
+
+(t/deftest the-summary-of-a-change-of-main-reads-the-other-way
+  (t/is (= "Relleno cambiado, token aplicado" (summary repainted true))))
+
+(t/deftest the-token-is-never-left-to-the-rest-of-the-summary
+  (t/is (= "Relleno cambiado, token quitado y 1 más"
+           (summary (assoc repainted :x {:source 1 :branch 2})))))
+
+(t/deftest a-step-with-a-token-or-a-long-value-takes-two-lines
+  (t/is (true? (brc/stacked-step? {:value white :token "color.bg"} {:value grey})))
+  (t/is (true? (brc/stacked-step? {:value "How much light gets in?"} {:value "Light"})))
+  (t/is (false? (brc/stacked-step? {:value white} {:value grey})))
+  (t/is (false? (brc/stacked-step? {:value 642} {:value 216}))))

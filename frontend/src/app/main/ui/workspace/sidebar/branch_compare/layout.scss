@@ -111,6 +111,15 @@
   min-block-size: $sz-32;
 }
 
+// the values take two lines: the name stays beside the first
+.prop-row.is-stacked {
+  align-items: flex-start;
+
+  .prop-name {
+    line-height: $sz-28;
+  }
+}
+
 .prop-name {
   @include text-ellipsis;
 
@@ -125,6 +134,26 @@
   align-items: center;
   gap: var(--sp-xs);
   min-inline-size: 0;
+}
+
+.prop-values.is-stacked {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+// the arrow goes with the value after it, on the same line or on the next.
+// Side by side, both values keep the same width: what the arrow, its gap
+// and the padding of the value take counts apart
+.step-after {
+  display: flex;
+  flex: 1 1 calc(#{$sz-16} + var(--sp-xs) + 2 * var(--sp-s));
+  align-items: center;
+  gap: var(--sp-xs);
+  min-inline-size: 0;
+
+  .prop-values.is-stacked > & {
+    flex: none;
+  }
 }
 
 // who gave the value that merges
@@ -152,6 +181,16 @@
 
   &.is-old {
     color: var(--color-foreground-secondary);
+  }
+
+  // a value that comes from a token, as the design tab draws it
+  &.is-token {
+    border: $b-1 solid var(--color-token-border);
+    color: var(--color-token-foreground);
+  }
+
+  .prop-values.is-stacked > & {
+    flex: none;
   }
 
   // one side of a `before → after` row: half of what the arrow and

@@ -31,7 +31,7 @@
   {::mf/private true}
   [{:keys [item excluded viewed]}]
   (let [status (:status item)
-        edits  (count (brc/visible-attrs (:changed-attrs item)))]
+        edits  (count (brc/prop-rows (:changed-attrs item) nil))]
     (cond
       (= :conflict status)
       [:> tag* {:tone "warning" :variant "pill"}
@@ -74,6 +74,11 @@
   (its layer on the canvas), for its row to say so."
   (mf/create-context nil))
 
+(def ^:private incoming-list
+  "Whether the changes a list shows are the source's, on their way to the
+  branch: what a change ties or unties reads the other way round."
+  (mf/create-context false))
+
 (mf/defc item-row*
   "One change. `inner` are the layers added or deleted with it, folded
   under it: the row counts them and its checkbox takes them along.
@@ -83,7 +88,7 @@
   (let [item-key    (dwcp/item-key item)
         selectable? (and (some? on-toggle) (brc/selectable-item? item))
         toggle-keys (brc/row-keys item inner)
-        subtitle    (cond-> (brc/change-summary item)
+        subtitle    (cond-> (brc/change-summary item (mf/use-ctx incoming-list))
                       (seq inner)
                       (dm/str " - " (tr "workspace.branches.compare.facts.layers"
                                         (i18n/c (count inner))))
@@ -199,13 +204,13 @@
 (mf/defc change-list*
   "The list of a comparison (`model`, a `brc/change-model`): the changes
   both sides made, which wait for a decision, and then the clean ones by
-  page and board."
-  [{:keys [model follow-counts selected excluded viewed collapsed
+  page and board. `incoming` says that the changes are the source's."
+  [{:keys [model incoming follow-counts selected excluded viewed collapsed
            on-select on-toggle on-fold]}]
   (let [{:keys [conflicts groups cascades]} model
         open?     (not (contains? collapsed "decisions"))
         on-header (mf/use-fn (mf/deps on-fold) #(on-fold "decisions"))]
-    [:*
+    [:> (mf/provider incoming-list) {:value (boolean incoming)}
      (when (seq conflicts)
        [:div {:class (stl/css :group)}
         [:> brl/group-head* {:label (tr "workspace.branches.compare.group.decisions"

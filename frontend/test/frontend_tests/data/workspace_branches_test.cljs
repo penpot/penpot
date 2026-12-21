@@ -911,6 +911,39 @@
                (rx/push! stopper nil)
                (rx/dispose! store))))))
 
+;;; --- The way to the first branch
+
+(def ^:private main-known-without-branches
+  {:current-file-id file-id
+   :workspace-branch-context {:file-id file-id :loaded? true :info nil}
+   :workspace-branch-count {:file-id file-id :count 0}})
+
+(t/deftest main-with-no-branch-offers-the-first-one
+  (t/is (true? (dwb/without-branches? main-known-without-branches))))
+
+(t/deftest main-with-a-branch-does-not-offer-the-first-one
+  (t/is (false? (dwb/without-branches?
+                 (assoc-in main-known-without-branches [:workspace-branch-count :count] 1)))))
+
+(t/deftest a-branch-does-not-offer-the-first-one
+  (t/is (false? (dwb/without-branches?
+                 (assoc-in main-known-without-branches [:workspace-branch-context :info] {:id (uuid/next)})))))
+
+(t/deftest nothing-is-offered-while-the-count-loads
+  (t/is (false? (dwb/without-branches? (dissoc main-known-without-branches :workspace-branch-count)))))
+
+(t/deftest nothing-is-offered-while-the-context-loads
+  (t/is (false? (dwb/without-branches? (dissoc main-known-without-branches :workspace-branch-context)))))
+
+(t/deftest a-failed-count-does-not-offer-the-first-branch
+  (t/is (false? (dwb/without-branches?
+                 (assoc main-known-without-branches
+                        :workspace-branch-count {:file-id file-id :status :error})))))
+
+(t/deftest the-count-of-another-file-does-not-offer-the-first-branch
+  (t/is (false? (dwb/without-branches?
+                 (assoc-in main-known-without-branches [:workspace-branch-count :file-id] (uuid/next))))))
+
 ;;; --- The name of a branch tells it apart
 
 (def ^:private named-rows

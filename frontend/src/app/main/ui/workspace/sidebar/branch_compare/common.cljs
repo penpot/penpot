@@ -12,6 +12,7 @@
   side touched, and what the copy rule decides for the copies of a changed
   component."
   (:require
+   [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.branch-merge :as bm]
    [app.common.time :as ct]
@@ -273,6 +274,128 @@
   [changed-attrs]
   (into [] (remove (fn [[attr _]] (contains? technical-attrs attr))) changed-attrs))
 
+;; --- The properties of a change, with their tokens
+
+(defn- slot-attr
+  "The property whose value the token slot `slot` gives as it is, so the
+  token can stand for that value. Nil for a slot that gives a part of one
+  (a side of the padding, the font of a text)."
+  [slot]
+  (case slot
+    :fill         :fills
+    :stroke-color :strokes
+    (:x :y :width :height :rotation :opacity :shadow :r1 :r2 :r3 :r4) slot
+    nil))
+
+(defn- slot-label
+  "The name of a token slot that gives a part of a property: the one of
+  the property."
+  [slot]
+  (case slot
+    (:p1 :p2 :p3 :p4)
+    (tr "workspace.branches.compare.attr.padding")
+
+    (:row-gap :column-gap)
+    (tr "workspace.branches.compare.attr.gap")
+
+    (:stroke-width :stroke-width-top :stroke-width-right :stroke-width-bottom :stroke-width-left)
+    (tr "workspace.branches.compare.attr.stroke")
+
+    (:typography :font-family :font-size :font-weight)
+    (tr "workspace.branches.compare.copies.group.font")
+
+    (:letter-spacing :line-height :text-case :text-decoration)
+    (tr "workspace.branches.compare.copies.group.text-display")
+
+    (if (or (contains? #{:m1 :m2 :m3 :m4} slot)
+            (str/starts-with? (name slot) "layout-item"))
+      (tr "workspace.branches.compare.copies.group.layout-item")
+      (attr-label slot))))
+
+(defn- token-changes
+  "The token slots a change ties, unties or ties to another token, each
+  as `{:slot :source :branch}` with the name of the token on each side,
+  nil on the side that has none."
+  [changed-attrs]
+  (let [{:keys [source branch]} (:applied-tokens changed-attrs)]
+    (into []
+          (comp (distinct)
+                (map (fn [slot] {:slot slot :source (get source slot) :branch (get branch slot)}))
+                (remove #(= (:source %) (:branch %))))
+          (sort (concat (keys source) (keys branch))))))
+
+(defn prop-rows
+  "The properties a change shows, one row each: `{:key :label :source
+  :branch}`, where each side is `{:value :token :label}`. `:token` is the
+  name of the token the value comes from, for a property whose token the
+  change touches. A change that touches only the token has the same value
+  on both sides, and the diff does not carry it: it comes from `shape`,
+  the layer in the open file. A side with nothing to show says that it
+  has no token (`:label`)."
+  [changed-attrs shape]
+  (let [visible  (visible-attrs changed-attrs)
+        tokens   (token-changes changed-attrs)
+        by-attr  (into {}
+                       (keep (fn [{:keys [slot] :as change}]
+                               (when-let [attr (slot-attr slot)]
+                                 [attr change])))
+                       tokens)
+        side     (fn [value token]
+                   (cond-> {:value value :token token}
+                     (and (nil? value) (nil? token))
+                     (assoc :label (tr "workspace.branches.compare.value-no-token"))))
+        with-value (into #{} (map first) visible)]
+    (into (mapv (fn [[attr {:keys [source branch]}]]
+                  (let [change (get by-attr attr)]
+                    {:key (name attr)
+                     :label (attr-label attr)
+                     :source {:value source :token (:source change)}
+                     :branch {:value branch :token (:branch change)}}))
+                visible)
+          (comp (remove (comp with-value slot-attr :slot))
+                (map (fn [{:keys [slot source branch]}]
+                       (let [attr  (slot-attr slot)
+                             value (when (some? attr) (get shape attr))]
+                         {:key (dm/str "token-" (name slot))
+                          :label (if (some? attr) (attr-label attr) (slot-label slot))
+                          :source (side value source)
+                          :branch (side value branch)})))
+                ;; the four sides of a padding tied to one token say it once
+                (d/distinct-xf #(dissoc % :key)))
+          tokens)))
+
+(defn text-side?
+  "Whether a side of a property row is a text, shown as it is."
+  [{:keys [value token label]}]
+  (and (nil? token)
+       (nil? label)
+       (or (text-content? value)
+           (and (string? value) (nil? (hex-color value))))))
+
+(defn side-text
+  "A side of a property row in words, whole."
+  [{:keys [value token label]}]
+  (cond
+    (some? token)         token
+    (some? label)         label
+    (text-content? value) (str/join " " (content-paragraphs value))
+    (string? value)       value
+    (some? (hex-color value)) (hex-color value)
+    :else                 (display-val value)))
+
+(def ^:private half-row-chars
+  "How many characters of a value fit in half a row of the detail."
+  12)
+
+(defn stacked-step?
+  "Whether `before → after` takes a line for each side: when one of them
+  comes from a token, whose name says it, or does not fit in half a row.
+  Cut there, two long values can read the same."
+  [before after]
+  (boolean (or (:token before)
+               (:token after)
+               (some #(> (count (side-text %)) half-row-chars) [before after]))))
+
 ;; --- Scope
 
 (def ^:private page-kinds
@@ -320,16 +443,42 @@
     (tr "workspace.branches.compare.summary.layout")
     (tr "workspace.branches.compare.summary.attr" (attr-label attr))))
 
+(defn- token-phrase
+  "What a change did to the tokens of its layer, or nil when it left them
+  as they were. A token removed says it first: the layer stops following
+  it without its look telling so."
+  [changed-attrs incoming]
+  (let [[before after] (if incoming [:branch :source] [:source :branch])
+        changes        (token-changes changed-attrs)]
+    (cond
+      (empty? changes)
+      nil
+
+      (some #(and (some? (before %)) (nil? (after %))) changes)
+      (tr "workspace.branches.compare.summary.token-removed")
+
+      (some #(and (some? (before %)) (some? (after %))) changes)
+      (tr "workspace.branches.compare.summary.token-changed")
+
+      :else
+      (tr "workspace.branches.compare.summary.token-applied"))))
+
 (defn change-summary
   "One line that says what a change did, in words: what was added or
   deleted, or the kinds of change a modification made (\"Fill changed\",
-  \"Moved\"), two at most and a count of the rest. The values belong to
-  the detail pane."
-  [item]
+  \"Moved\"), two at most and a count of the rest. What happened to its
+  tokens is always one of the two. The values belong to the detail pane.
+  `incoming` says that the change is the source's."
+  [item incoming]
   (let [status  (:status item)
         attrs   (visible-attrs (:changed-attrs item))
         lbl     (type-label item)
+        token   (token-phrase (:changed-attrs item) incoming)
         phrases (into [] (comp (map (comp change-phrase first)) (distinct)) attrs)
+        phrases (cond
+                  (nil? token)     phrases
+                  (empty? phrases) [token]
+                  :else            (into [(first phrases) (str/lower token)] (rest phrases)))
         shown   (take 2 phrases)
         more    (- (count phrases) (count shown))]
     (case status

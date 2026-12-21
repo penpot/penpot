@@ -7247,6 +7247,10 @@ msgstr "Tipografía"
 msgid "workspace.branches.compare.value-false"
 msgstr "no"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.value-no-token"
+msgstr "Sin token"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:204
 msgid "workspace.branches.compare.value-true"
 msgstr "sí"
@@ -7447,6 +7451,10 @@ msgstr "En la rama %s, creada desde main"
 #: src/app/main/ui/workspace/branch_switcher.cljs:98, src/app/main/ui/workspace/branch_switcher.cljs:315
 msgid "workspace.branches.header.archived"
 msgstr "Archivada, solo lectura"
+
+#: src/app/main/ui/workspace/branch_switcher.cljs
+msgid "workspace.branches.header.create"
+msgstr "Crear rama (%s)"
 
 #: src/app/main/ui/workspace/branch_switcher.cljs:97, src/app/main/ui/workspace/branch_switcher.cljs:309
 msgid "workspace.branches.header.merged"
@@ -7841,14 +7849,6 @@ msgstr "Usuario desconocido"
 msgid "workspace.branches.search.placeholder"
 msgstr "Buscar rama…"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:805
-msgid "workspace.branches.section.current"
-msgstr "Rama actual"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:816
-msgid "workspace.branches.section.others"
-msgstr "Otras ramas"
-
 #, unused
 msgid "workspace.branches.status.added"
 msgstr "Añadido"
@@ -8122,6 +8122,18 @@ msgstr[1] "%s ediciones"
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.text"
 msgstr "Texto reescrito"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.token-removed"
+msgstr "Token quitado"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.token-changed"
+msgstr "Token cambiado"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.summary.token-applied"
+msgstr "Token aplicado"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
 msgid "workspace.branches.compare.summary.renamed"

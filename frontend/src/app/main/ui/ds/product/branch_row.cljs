@@ -18,15 +18,17 @@
   [:map
    [:class {:optional true} [:maybe :string]]
    [:label :string]
-   [:is-current {:optional true} [:maybe :boolean]]])
+   [:is-current {:optional true} [:maybe :boolean]]
+   [:is-main {:optional true} [:maybe :boolean]]])
 
 (mf/defc branch-row*
-  "A branch in a short list, as a button that opens it. The current one is
-  marked and cannot be opened again. `children` go to the end of the row:
+  "A branch in a short list, as a button that opens it, or main with
+  `is-main`, by its own icon. The current one is marked and cannot be
+  opened again. `children` go to the end of the row:
   usually a `branch-status*`. A label cut short by the row's width shows
   in full on hover."
   {::mf/schema schema:branch-row}
-  [{:keys [class label is-current children] :rest props}]
+  [{:keys [class label is-current is-main children] :rest props}]
   (let [is-current  (d/nilv is-current false)
 
         label-ref   (mf/use-ref nil)
@@ -57,7 +59,10 @@
           #(.disconnect observer))))
 
     [:> :button props
-     [:> icon* {:icon-id (if is-current i/tick i/git-branch)
+     [:> icon* {:icon-id (cond
+                           is-current i/tick
+                           is-main    i/git-commit-vertical
+                           :else      i/git-branch)
                 :size "s"
                 :class (stl/css :icon)}]
      [:> text* {:as "span"
