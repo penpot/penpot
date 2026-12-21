@@ -400,35 +400,45 @@
             :else
             (rx/of [resolved-tokens nil]))))))
 
-(defn- mark-unassigned-pages
-  "Event that makes the unassigned shapes of the pages other than the
-  current one that apply the `changed` tokens keep the values of their
-  tokens, with the changed ones stale: the readers set them until the
-  pages are set."
-  [resolved-tokens changed]
-  (ptk/reify ::mark-unassigned-pages
+(defn- mark-unassigned-page
+  "Event that makes the unassigned shapes of the page `page-id` that apply
+  the `changed` tokens keep the values of their tokens, with the changed
+  ones stale: the readers set them until the page is set. A page that is
+  gone or became the current one is left alone."
+  [page-id resolved-tokens changed]
+  (ptk/reify ::mark-unassigned-page
     ptk/WatchEvent
     (watch [it state _]
-      (let [fdata   (dsh/lookup-file-data state)
-            current (:current-page-id state)
-            names   (token-names changed)]
-        (rx/from
-         (for [page-id (:pages fdata)
-               :when   (not= page-id current)
-               :let    [page    (dsh/get-page fdata page-id)
-                        objects (:objects page)
-                        changes (-> (pcb/empty-changes it)
-                                    (pcb/with-page page)
-                                    (pcb/set-save-undo? false)
-                                    (cltp/mark-unassigned objects
-                                                          (candidate-ids objects changed)
-                                                          resolved-tokens
-                                                          names))]
-               :when   (seq (:redo-changes changes))]
-           (dch/commit-changes (assoc changes
-                                      :tags #{:token-propagation}
-                                      ;; Follows the tokens already committed
-                                      :ignore-save-lock true))))))))
+      (let [page (dsh/get-page (dsh/lookup-file-data state) page-id)]
+        (if (or (nil? page) (= page-id (:current-page-id state)))
+          (rx/empty)
+          (let [objects (:objects page)
+                changes (-> (pcb/empty-changes it)
+                            (pcb/with-page page)
+                            (pcb/set-save-undo? false)
+                            (cltp/mark-unassigned objects
+                                                  (candidate-ids objects changed)
+                                                  resolved-tokens
+                                                  (token-names changed)))]
+            (if (seq (:redo-changes changes))
+              (rx/of (dch/commit-changes (assoc changes
+                                                :tags #{:token-propagation}
+                                                ;; Follows the tokens already committed
+                                                :ignore-save-lock true)))
+              (rx/empty))))))))
+
+(defn- mark-unassigned-pages
+  "Observable of the events that mark the unassigned shapes of the pages of
+  `state` other than the current one (`mark-unassigned-page`), one page per
+  task: finding them decodes the shapes of the page, so the browser paints
+  and handles input between the pages."
+  [state resolved-tokens changed]
+  (let [current (:current-page-id state)]
+    (->> (rx/from (remove #(= % current) (:pages (dsh/lookup-file-data state))))
+         (rx/mapcat (fn [page-id]
+                      (rx/concat
+                       (rx/ignore (tm/next-task))
+                       (rx/of (mark-unassigned-page page-id resolved-tokens changed))))))))
 
 (defn- propagate
   "Events that set the shapes to `resolved-tokens`, for the `changed` tokens,
@@ -465,7 +475,7 @@
           (rx/of (dwtpr/add-work units))
           undo-start
           (run-scopes stream resolved-tokens changed (take 1 scopes) tags)
-          (if mark? (rx/of (mark-unassigned-pages resolved-tokens changed)) (rx/empty))
+          (if mark? (mark-unassigned-pages state resolved-tokens changed) (rx/empty))
           (if background? undo-end (rx/empty))
           ;; The texts of the current page are laid out before the other
           ;; pages are set

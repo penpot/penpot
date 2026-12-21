@@ -30,6 +30,7 @@
    [app.main.data.workspace.tokens.typography :as dwtt]
    [app.main.features :as features]
    [app.util.activity :as activity]
+   [app.util.timers :as tm]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
@@ -93,6 +94,41 @@
        (t/is (= {} (:token-values shape)) "its token is stale, for the readers")
        (t/is (= {:r1 50} (:token-values (cths/get-shape (ths/get-file-from-state state) :other :page-label :page2)))
              "an assigned shape keeps its values")))))
+
+(t/deftest ^:async lazy-changes-mark-each-other-page-in-a-task-of-its-own
+  (let [base      (tohp/setup-file-with-pages)
+        ;; from before the values were kept, on the second and third pages
+        file      (-> base
+                      (vary-meta assoc :current-page-id (cthi/id :page2))
+                      (ctho/add-frame :legacy-second)
+                      (ctht/apply-token-to-shape :legacy-second "radius" [:r1] [:r1] 50)
+                      (cthf/add-sample-page :page3)
+                      (ctho/add-frame :legacy-third)
+                      (ctht/apply-token-to-shape :legacy-third "radius" [:r1] [:r1] 50)
+                      (vary-meta assoc :current-page-id (cthf/current-page-id base)))
+        store*    (atom nil)
+        marked?   (fn [label page-label]
+                    (contains? (cths/get-shape (ths/get-file-from-state @@store*) label :page-label page-label)
+                               :token-values))
+        ;; Which pages are marked each time the browser gets a task
+        snapshots (atom [])]
+    (await
+     (mock/with-mocks* {cf/flags (tohp/flags-without-drain)
+                        features/global-enabled-features tohp/token-values-features
+                        tm/next-task (fn []
+                                       (swap! snapshots conj [(marked? :legacy-second :page2)
+                                                              (marked? :legacy-third :page3)])
+                                       (rx/of nil))}
+       (let [store (reset! store* (ths/setup-store file))
+             token (ctob/get-token (ctht/get-tokens-lib file) (cthi/id :set) (cthi/id :radius))
+             state (await (tohs/run-store*
+                           store [(dwtl/update-token (cthi/id :set) (cthi/id :radius) (assoc token :value 70))]
+                           (tohs/stop-on-propagations-done store)))
+             file' (ths/get-file-from-state state)]
+         (t/is (= {} (:token-values (cths/get-shape file' :legacy-second :page-label :page2))))
+         (t/is (= {} (:token-values (cths/get-shape file' :legacy-third :page-label :page3))))
+         (t/is (some #{[true false]} @snapshots)
+               "the browser gets a task between the second page and the third"))))))
 
 (t/deftest ^:async lazy-pages-are-set-when-opened
   (await
