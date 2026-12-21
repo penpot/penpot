@@ -110,21 +110,75 @@
     (t/is (not (contains? (get-in result [:data :pages-index]) nil)))
     (t/is (not-any? nil? (get-in result [:data :pages])))))
 
-(t/deftest rejects-invalid-canonical-with-valid-deprecated-copy
+(t/deftest does-not-restore-deprecated-copy-after-removing-invalid-canonical-flow
   (let [{:keys [file path legacy canonical]} (sample)
         file (-> file
                  (update :migrations disj "legacy-55")
                  (assoc-in (conj path :flows) [(assoc canonical :starting-frame (uuid/next))])
-                 (assoc-in (conj path :options :flows) [legacy]))]
-    (t/is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
-                            #"invalid file data"
-                            (cfm/migrate-file file {})))))
+                 (assoc-in (conj path :options :flows) [legacy]))
+        result (cfm/migrate-file file {})]
+    (t/is (= {} (get-in result (conj path :flows))))
+    (t/is (not (contains? (get-in result path) :options)))))
 
-(t/deftest rejects-duplicate-legacy-flow-id-with-55-pending
+(t/deftest repairs-duplicate-legacy-flow-id-with-55-pending
   (let [{:keys [file path legacy canonical]} (sample)
         file (-> file
                  (update :migrations disj "legacy-55")
-                 (assoc-in (conj path :options :flows) [legacy canonical]))]
-    (t/is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
-                            #"invalid file data"
-                            (cfm/migrate-file file {})))))
+                 (assoc-in (conj path :options :flows) [legacy canonical]))
+        flows-a (get-in (cfm/migrate-file file {}) (conj path :flows))
+        flows-b (get-in (cfm/migrate-file file {}) (conj path :flows))]
+    (t/is (= flows-a flows-b))
+    (t/is (= 2 (count flows-a)))
+    (t/is (= legacy (get flows-a (:id legacy))))
+    (t/is (= #{"Legacy" "Canonical"} (into #{} (map :name) (vals flows-a))))))
+
+(t/deftest migration-drops-flows-with-missing-boards
+  (let [{:keys [file path canonical]} (sample)
+        missing (assoc canonical :id (uuid/next) :starting-frame (uuid/next))
+        result  (cfm/migrate-file (assoc-in file (conj path :flows) [canonical missing]) {})]
+    (t/is (= {(:id canonical) canonical} (get-in result (conj path :flows))))))
+
+(t/deftest migration-preserves-flows-sharing-a-board
+  (let [{:keys [file path canonical]} (sample)
+        other  (assoc canonical :id (uuid/next) :name "Other")
+        result (cfm/migrate-file (assoc-in file (conj path :flows) [canonical other]) {})]
+    (t/is (= {(:id canonical) canonical (:id other) other}
+             (get-in result (conj path :flows))))))
+
+(t/deftest migration-drops-incomplete-flow-entries
+  (let [{:keys [file path canonical]} (sample)
+        flows  [nil (dissoc canonical :name) (assoc canonical :id "invalid")
+                (assoc canonical :starting-frame nil) canonical]
+        result (cfm/migrate-file (assoc-in file (conj path :flows) flows) {})]
+    (t/is (= {(:id canonical) canonical} (get-in result (conj path :flows))))))
+
+(t/deftest migration-corrects-mismatched-map-flow-id
+  (let [{:keys [file path canonical]} (sample)
+        key-id (uuid/next)
+        flows  {key-id canonical}
+        result (cfm/migrate-file (assoc-in file (conj path :flows) flows) {})]
+    (t/is (= {key-id (assoc canonical :id key-id)}
+             (get-in result (conj path :flows))))))
+
+(t/deftest repair-migration-reaches-files-with-0043-already-recorded
+  (let [{:keys [file path canonical]} (sample)
+        key-id (uuid/next)
+        file   (-> file
+                   (update :migrations conj migration-id)
+                   (update :migrations disj "0044-repair-stored-page-flows")
+                   (assoc-in (conj path :flows) {key-id canonical}))
+        result (cfm/migrate-file file {})]
+    (t/is (= {key-id (assoc canonical :id key-id)}
+             (get-in result (conj path :flows))))
+    (t/is (contains? (:migrations result) "0044-repair-stored-page-flows"))
+    (t/is (= result (cfm/migrate-file result {})))))
+
+(t/deftest migration-does-not-resurrect-invalid-flow-containers
+  (let [{:keys [file path legacy]} (sample)
+        file   (-> file
+                   (update :migrations disj "legacy-55")
+                   (assoc-in (conj path :flows) nil)
+                   (assoc-in (conj path :options :flows) [legacy]))
+        result (cfm/migrate-file file {})]
+    (t/is (not (contains? (get-in result path) :flows)))
+    (t/is (not (contains? (get-in result path) :options)))))

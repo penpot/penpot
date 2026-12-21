@@ -1054,10 +1054,27 @@
                                         (if (#{:flows :options} (json/read-kebab-key key))
                                           [(vswap! position inc) value]
                                           value)))
-        source   (if canonical? page (get-last-raw-field page :options))]
-    (doseq [flow (get-last-raw-field source :flows)
-            :when (map? flow)]
-      (ctp/check-flow-keys (keys flow)))))
+        source   (if canonical? page (get-last-raw-field page :options))
+        flows    (get-last-raw-field source :flows)]
+    (if (map? flows)
+      ;; Check map identities before the schema decoder can merge UUID aliases.
+      (ctp/decode-flow-map
+       (map (fn [[id flow]]
+              [id (if (map? flow)
+                    (do
+                      (ctp/check-flow-keys (keys flow))
+                      (reduce-kv (fn [result key value]
+                                   (let [key (json/read-kebab-key key)]
+                                     (if (#{:id :name :starting-frame} key)
+                                       (assoc result key value)
+                                       result)))
+                                 {}
+                                 flow))
+                    flow)])
+            flows))
+      (doseq [flow flows
+              :when (map? flow)]
+        (ctp/check-flow-keys (keys flow))))))
 
 (defn- raise-invalid-page-identity
   [file-id reason hint]
@@ -1106,7 +1123,7 @@
         legacy-options (when (and recover-legacy? (not canonical?) (map? options))
                          (select-keys options [:flows]))
         flows          (if canonical? (:flows page) (:flows legacy-options))]
-    (when (and (vector? flows) (seq flows))
+    (when (and (or (vector? flows) (map? flows)) (seq flows))
       (check-raw-page-flow-keys text canonical?))
     (cond-> page
       (seq legacy-options) (assoc :options legacy-options))))

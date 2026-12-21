@@ -33,10 +33,36 @@
 (def schema:flows
   [:map-of {:gen/max 2} ::sm/uuid schema:flow])
 
+(defn- compare-flow-names
+  [a b]
+  (loop [left  (re-seq #"[0-9]+|[^0-9]+" a)
+         right (re-seq #"[0-9]+|[^0-9]+" b)]
+    (cond
+      (nil? left)  (if (nil? right) 0 -1)
+      (nil? right) 1
+      :else
+      (let [x      (first left)
+            y      (first right)
+            number? (fn [s] (boolean (re-matches #"[0-9]+" s)))
+            result (if (and (number? x) (number? y))
+                     (let [x      (str/replace x #"^0+" "")
+                           y      (str/replace y #"^0+" "")
+                           length (compare (count x) (count y))]
+                       (if (zero? length) (compare x y) length))
+                     (compare x y))]
+        (if (zero? result)
+          (recur (next left) (next right))
+          result)))))
+
 (defn get-ordered-flows
-  "Return flow entries in lexicographic name and map-key UUID order."
+  "Return flows in natural name order, with ties broken by map-key UUID."
   [flows]
-  (sort-by (fn [[id flow]] [(or (:name flow) "") (str id)]) flows))
+  (sort (fn [[id-a a] [id-b b]]
+          (let [result (compare-flow-names (or (:name a) "") (or (:name b) ""))]
+            (if (zero? result)
+              (compare (str id-a) (str id-b))
+              result)))
+        flows))
 
 (def schema:guide
   [:map {:title "Guide"}
@@ -218,6 +244,93 @@
              (assoc page :options options)
              (dissoc page :options)))
          page)))))
+
+(defn- decode-recoverable-flow
+  [flow]
+  (try
+    (when (map? flow)
+      (let [flow (-> flow
+                     (d/update-when :id lowercase-uuid-string)
+                     (d/update-when :starting-frame lowercase-uuid-string)
+                     (decode-flow))]
+        (when (valid-flow? flow) flow)))
+    (catch #?(:clj Exception :cljs :default) _
+      nil)))
+
+(defn- recoverable-flow?
+  [objects {:keys [starting-frame]}]
+  (let [board (get objects starting-frame)]
+    (and (not= uuid/zero starting-frame)
+         (= :frame (:type board))
+         (= starting-frame (:id board)))))
+
+(defn- get-recovery-id
+  [page-id index used]
+  (let [page-id (str page-id)
+        prefix  (str (subs page-id 0 14) "4" (subs page-id 15 19)
+                     "8" (subs page-id 20 28))]
+    (loop [counter index]
+      (when (>= counter 4294967296)
+        (invalid-flows :recovery-id-space-exhausted))
+      (let [hex    #?(:clj  (Long/toHexString (long counter))
+                      :cljs (.toString counter 16))
+            padded (str "00000000" hex)
+            id     (uuid/parse (str prefix (subs padded (- (count padded) 8))))]
+        (if (contains? used id)
+          (recur (inc counter))
+          id)))))
+
+(defn- recover-flow-entries
+  [{:keys [id objects]} flows]
+  (let [map-input? (map? flows)
+        entries    (if map-input?
+                     (sort-by (fn [[key _]] [(str key) (if (uuid? key) 0 1)]) flows)
+                     (map-indexed vector flows))
+        entries    (into []
+                         (keep (fn [[key value]]
+                                 (let [flow (decode-recoverable-flow value)
+                                       id   (if map-input?
+                                              (if (uuid? key) key (uuid/parse* (lowercase-uuid-string key)))
+                                              (:id flow))]
+                                   (when (and flow id (recoverable-flow? objects flow))
+                                     (assoc flow :id id)))))
+                         entries)
+        reserved   (into #{} (map :id) entries)]
+    (:flows
+     (reduce (fn [{:keys [flows used] :as state} [index flow]]
+               (let [id (if (contains? flows (:id flow))
+                          (get-recovery-id id index used)
+                          (:id flow))]
+                 (-> state
+                     (assoc-in [:flows id] (assoc flow :id id))
+                     (update :used conj id))))
+             {:flows (d/ordered-map) :used reserved}
+             (map-indexed vector entries)))))
+
+(defn recover-page-flows
+  "Repair stored page flows without changing the policy for imported data."
+  ([page]
+   (recover-page-flows page false))
+  ([page recover-legacy?]
+   (if-not (map? page)
+     page
+     (let [options    (:options page)
+           legacy?    (and (map? options) (contains? options :flows))
+           canonical? (contains? page :flows)
+           selected?  (or canonical? (and recover-legacy? legacy?))
+           flows      (if canonical? (:flows page) (:flows options))
+           updated    (cond-> page
+                        (and selected? (or (map? flows) (vector? flows)))
+                        (assoc :flows (recover-flow-entries page flows))
+                        (and selected? (not (or (map? flows) (vector? flows))))
+                        (dissoc :flows))
+           updated    (if (and legacy? (or canonical? recover-legacy?))
+                        (let [options (dissoc options :flows)]
+                          (if (seq options)
+                            (assoc updated :options options)
+                            (dissoc updated :options)))
+                        updated)]
+       (if (= page updated) page updated)))))
 
 (defn normalize-page-name
   [name]

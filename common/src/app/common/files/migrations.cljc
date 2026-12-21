@@ -99,7 +99,7 @@
         data
         (reduce (fn [data migration]
                   (if (and recover-legacy-flows? (= migration normalize-page-flows-id))
-                    (normalize-file-page-flows data #(ctp/normalize-page-flows % true))
+                    (normalize-file-page-flows data #(ctp/recover-page-flows % true))
                     (migrate-data data migration)))
                 data
                 diff)
@@ -112,7 +112,7 @@
                                      (fn [page]
                                        (if (contains? page :flows)
                                          page
-                                         (ctp/normalize-page-flows page true))))
+                                         (ctp/recover-page-flows page true))))
           data)
 
         data
@@ -2565,7 +2565,11 @@
 
 (defmethod migrate-data normalize-page-flows-id
   [data _]
-  (normalize-file-page-flows data ctp/normalize-page-flows))
+  (normalize-file-page-flows data ctp/recover-page-flows))
+
+(defmethod migrate-data "0044-repair-stored-page-flows"
+  [data _]
+  (normalize-file-page-flows data ctp/recover-page-flows))
 
 (def available-migrations
   (into (d/ordered-set)
@@ -2664,4 +2668,5 @@
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"
          "0042-deprecate-image-type"
-         normalize-page-flows-id]))
+         normalize-page-flows-id
+         "0044-repair-stored-page-flows"]))

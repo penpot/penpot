@@ -42,10 +42,21 @@
         ids   (mapv #(uuid/custom 1 %) (range 1 13))
         flows (into {} (reverse (mapv (fn [id name] [id {:id uuid/zero :name name}])
                                       ids names)))
-        order [10 11 9 7 8 6 5 4 3 12 1 2]]
+        order [10 11 9 7 8 5 6 4 3 12 1 2]]
     (t/is (= (mapv #(nth ids (dec %)) order)
              (mapv first (ctp/get-ordered-flows flows))))
     (t/is (= flows (into {} (ctp/get-ordered-flows flows))))))
+
+(t/deftest orders-flow-entries-with-large-numeric-segments
+  (let [names ["Flow 999999999999999999999999"
+               "Flow 10" "Flow 002" "Flow 2" "Flow 000"
+               "Flow 0" "Flow 9007199254740993" "Flow 9007199254740992"]
+        ids   (mapv #(uuid/custom 1 %) (range 1 9))
+        flows (into {} (map (fn [id name] [id {:id id :name name}]) ids names))]
+    (t/is (= ["Flow 000" "Flow 0" "Flow 002" "Flow 2" "Flow 10"
+              "Flow 9007199254740992" "Flow 9007199254740993"
+              "Flow 999999999999999999999999"]
+             (mapv (comp :name val) (ctp/get-ordered-flows flows))))))
 
 (t/deftest orders-empty-and-absent-flows
   (t/is (empty? (ctp/get-ordered-flows {})))
@@ -114,6 +125,39 @@
 
 (t/deftest normalizes-empty-flow-list
   (t/is (= {:flows {}} (ctp/normalize-page-flows {:flows []}))))
+
+(t/deftest recovery-assigns-stable-ids-without-overwriting-originals
+  (let [page-id   (uuid/parse "11111111-1111-4111-8111-111111111111")
+        original  (uuid/parse "22222222-2222-4222-8222-222222222222")
+        reserved  (uuid/parse "11111111-1111-4111-8111-111100000001")
+        generated (uuid/parse "11111111-1111-4111-8111-111100000002")
+        board-id  (uuid/next)
+        page      {:id page-id
+                   :objects {board-id (top-level board-id)}
+                   :flows [{:id original :name "First" :starting-frame board-id}
+                           {:id original :name "Second" :starting-frame board-id}
+                           {:id reserved :name "Third" :starting-frame board-id}]}
+        recovered (ctp/recover-page-flows page)]
+    (t/is (= [original generated reserved] (vec (keys (:flows recovered)))))
+    (t/is (= ["First" "Second" "Third"] (mapv :name (vals (:flows recovered)))))
+    (t/is (= recovered (ctp/recover-page-flows page)))
+    (t/is (identical? recovered (ctp/recover-page-flows recovered)))))
+
+(t/deftest recovery-resolves-map-key-aliases-deterministically
+  (let [page-id  (uuid/parse "11111111-1111-4111-8111-111111111111")
+        flow-id  (uuid/parse "abcdefab-cdef-4abc-8def-abcdefabcdef")
+        board-id (uuid/next)
+        upper    (str/upper (str flow-id))
+        lower    (str flow-id)
+        entries  [[lower {:id flow-id :name "Lower" :starting-frame board-id}]
+                  [upper {:id flow-id :name "Upper" :starting-frame board-id}]]
+        page     {:id page-id :objects {board-id (top-level board-id)}}
+        left     (ctp/recover-page-flows (assoc page :flows (into {} entries)))
+        right    (ctp/recover-page-flows (assoc page :flows (into {} (reverse entries))))]
+    (t/is (= left right))
+    (t/is (= 2 (count (:flows left))))
+    (t/is (= "Upper" (get-in left [:flows flow-id :name])))
+    (t/is (every? (fn [[id flow]] (= id (:id flow))) (:flows left)))))
 
 (t/deftest removes-deprecated-flows-only-after-selecting-source
   (let [[page legacy canonical] (flow-fixture)

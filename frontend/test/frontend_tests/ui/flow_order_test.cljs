@@ -12,9 +12,11 @@
    ["react-dom/client" :as rdc]
    ["react-dom/server" :as rds]
    [app.common.data :as d]
+   [app.common.types.page :as ctp]
    [app.common.uuid :as uuid]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :as dropdown]
+   [app.main.ui.shapes.export :as export]
    [app.main.ui.viewer.interactions :as viewer]
    [app.main.ui.workspace.sidebar.options.menus.interactions :as workspace]
    [app.util.globals :as globals]
@@ -61,6 +63,24 @@
              (mapv first (re-seq #">(Alpha|Beta)</span>" markup))))
     (t/is (= [">Aardvark</span>" ">Alpha</span>"]
              (mapv first (re-seq #">(Aardvark|Alpha)</span>" renamed))))))
+
+(t/deftest flow-menus-order-numeric-names-naturally
+  (let [flows {first-id {:id first-id :name "Flow 10" :starting-frame board-id}
+               second-id {:id second-id :name "Flow 2" :starting-frame board-id}}
+        expected [">Flow 2</span>" ">Flow 10</span>"]
+        names #(mapv first (re-seq #">Flow (2|10)</span>" %))
+        viewer (get-viewer-markup flows)]
+    (t/is (= expected (names (subs viewer (.indexOf viewer "<ul")))))
+    (t/is (= expected (names (get-workspace-markup flows))))))
+
+(t/deftest exported-flow-metadata-uses-the-recovered-key
+  (let [page   {:id (uuid/custom 3 1)
+                :objects {board-id {:id board-id :type :frame}}
+                :flows {first-id {:id second-id :name "Recovered" :starting-frame board-id}}}
+        flows  (:flows (ctp/recover-page-flows page))
+        markup (rds/renderToStaticMarkup (mf/element export/export-flows* #js {:flows flows}))]
+    (t/is (some? (re-find (re-pattern (str first-id)) markup)))
+    (t/is (nil? (re-find (re-pattern (str second-id)) markup)))))
 
 (def ^:private third-id (uuid/custom 1 3))
 (def ^:private other-board-id (uuid/custom 2 2))

@@ -9,6 +9,7 @@
   for recently imported shapes."
   (:require
    [app.common.data :as d]
+   [app.common.exceptions :as ex]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
@@ -361,11 +362,43 @@
       (d/update-when :objects dissoc nil)
       (d/update-when :objects d/update-vals clean-shape-post-decode)))
 
+(defn- clean-page-flow-entries
+  [page flows]
+  (let [entries (cond
+                  (map? flows) flows
+                  (vector? flows) (map (juxt :id identity) flows)
+                  :else (ex/raise :type :assertion
+                                  :code :data-validation
+                                  :hint "invalid file data"
+                                  :field :flows
+                                  :reason :invalid-flow-list))]
+    (-> page
+        (assoc :flows (ctp/decode-flow-map entries))
+        (ctp/check-flow-destinations))))
+
+(defn- clean-page-flow
+  [page recover-legacy?]
+  (if-not (map? page)
+    page
+    (let [options    (:options page)
+          legacy?    (and (map? options) (contains? options :flows))
+          canonical? (contains? page :flows)
+          selected?  (or canonical? (and recover-legacy? legacy?))
+          page       (if selected?
+                       (clean-page-flow-entries page (if canonical? (:flows page) (:flows options)))
+                       page)]
+      (if (and legacy? selected?)
+        (let [options (dissoc options :flows)]
+          (if (seq options)
+            (assoc page :options options)
+            (dissoc page :options)))
+        page))))
+
 (defn clean-page-flows
-  "Normalize flows on assembled pages in both binfile formats."
+  "Validate and normalize flows on assembled pages in both binfile formats."
   [file recover-legacy?]
   (d/update-in-when file [:data :pages-index] d/update-vals
-                    #(ctp/normalize-page-flows % recover-legacy?)))
+                    #(clean-page-flow % recover-legacy?)))
 
 (defn clean-file
   [file & {:as _opts}]

@@ -208,15 +208,17 @@ V3 import requires at least one page per file. The file and page UUIDs in each p
 | `flows` | object | No | Prototype flows keyed by their UUIDs |
 | `guides` | object | No | Ruler guides |
 
-When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. For compatibility, v3 import does not check key-to-`id` equality or board references for flows already stored as an object.
+When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. Both v1 and v3 imports check flow identity and board references for objects and lists.
 
 V3 import can convert a list in page-level `flows` without changing its order or destinations. Each entry must have a distinct flow ID and start on a distinct board on the same page. If page-level `flows` is present, it takes precedence even if invalid. If it is absent, Penpot recovers a list from `options.flows` only when the file's migration history shows that `legacy-55` was still pending. The importer uses the migration IDs from the file, not the manifest. If the file has no migration IDs, it uses the file's numeric version: 54 is before `legacy-55`, and 55 already includes it. A leftover copy from a migrated file does not restore deleted flows.
 
 The binary v1 importer applies the same recovery to the decoded data and preserves other legacy page options, as does the migration for saved files. V3 still discards those other options.
 
-If Penpot cannot convert the selected list, import fails rather than dropping a flow or changing its starting board. For files already saved in Penpot, the migration leaves the stored data unchanged if it cannot convert the list.
+If Penpot cannot convert the selected list, import fails rather than dropping a flow or changing its starting board. Stored files follow the separate recovery rules below.
 
-The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. The viewer and workspace lists sort flows by name using a case-sensitive, locale-independent lexicographic order, with the flow UUID as a tie-breaker. Renaming a flow can change the default board on the next viewer opening. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
+When reading stored files, Penpot removes incomplete flows and flows whose starting board no longer exists. It keeps complete flows that share a board, and assigns deterministic new IDs to duplicate IDs. If a flow object's key and internal ID differ, Penpot keeps the key and changes the internal ID. This changes the ID in later exports and can affect external consumers that saved the previous ID. The removed flows cannot be recovered from the migrated data.
+
+The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. The viewer and workspace lists sort flows by name using a case-sensitive, locale-independent natural order, with the flow UUID as a tie-breaker. Numeric segments compare by value, so `Flow 2` comes before `Flow 10`. Renaming a flow can change the default board on the next viewer opening. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
 
 ### Shapes
 
