@@ -110,6 +110,7 @@
 
 (def ^:private schema:search-params
   [:map {:closed true}
+   [:team-id ::sm/uuid]
    [:search-term [:maybe :string]]])
 
 (def ^:private check-search-params
@@ -124,12 +125,10 @@
         (dissoc state :search-result))
 
       ptk/WatchEvent
-      (watch [_ state _]
-        (let [team-id (:current-team-id state)
-              params  (assoc params :team-id team-id)]
-          (->> (rp/cmd! :search-files params)
-               (rx/map (fn [result]
-                         #(assoc % :search-result result)))))))))
+      (watch [_ _ _]
+        (->> (rp/cmd! :search-files params)
+             (rx/map (fn [result]
+                       #(assoc % :search-result result))))))))
 
 ;; --- EVENT: recent-files
 
