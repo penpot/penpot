@@ -398,6 +398,22 @@
 
 ;; --- Drain
 
+(defn- drain-with
+  "Observable of the drain event `drain-event` makes of the current tokens
+  of `state` resolved, when the drain is on for this session."
+  [state drain-event]
+  (when-let [sets (and (editor? state)
+                       (dwta/lazy? state)
+                       (drain/enabled?)
+                       (dwta/active-tokens state))]
+    (->> (if-let [resolved (current-resolution state)]
+           (rx/of resolved)
+           (dwta/resolve-sets sets (dwta/base-font-size state)))
+         (rx/map drain-event)
+         (rx/catch (fn [cause]
+                     (l/err :hint "unable to drain the other pages" :cause cause)
+                     (rx/empty))))))
+
 (defn- drain-other-pages
   "Event that sets in the background the pages other than the current one
   that the tokens may leave out of date, when the drain is on for this
@@ -406,19 +422,19 @@
   (ptk/reify ::drain-other-pages
     ptk/WatchEvent
     (watch [_ state _]
-      (when-let [sets (and (editor? state)
-                           (dwta/lazy? state)
-                           (drain/enabled?)
-                           (dwta/active-tokens state))]
-        (let [current (:current-page-id state)
-              pages   (into [] (remove #(= % current)) (:pages (dsh/lookup-file-data state)))]
-          (->> (if-let [resolved (current-resolution state)]
-                 (rx/of resolved)
-                 (dwta/resolve-sets sets (dwta/base-font-size state)))
-               (rx/map #(drain/restart % pages))
-               (rx/catch (fn [cause]
-                           (l/err :hint "unable to drain the other pages" :cause cause)
-                           (rx/empty)))))))))
+      (let [current (:current-page-id state)
+            pages   (into [] (remove #(= % current)) (:pages (dsh/lookup-file-data state)))]
+        (drain-with state #(drain/restart % pages))))))
+
+(defn- resume-drain
+  "Event that drains, with the current tokens, the pages that a drain of
+  this session stopped by a change of the tokens of another session left
+  (see `drain/resume`)."
+  []
+  (ptk/reify ::resume-drain
+    ptk/WatchEvent
+    (watch [_ state _]
+      (drain-with state drain/resume))))
 
 ;; --- Watcher
 
@@ -508,6 +524,14 @@
                (rx/filter #(and (:local? %) (:tokens? %)))
                (rx/debounce leader/settle-ms)
                (rx/map (fn [_] (drain-other-pages))))
+
+          ;; A change of the tokens by another session stops the drain too:
+          ;; that session drains only its own change, so this one goes on
+          ;; with what it left
+          (->> commits
+               (rx/filter #(and (:remote? %) (:tokens? %)))
+               (rx/debounce leader/settle-ms)
+               (rx/map (fn [_] (resume-drain))))
 
           (->> commits
                (rx/tap (fn [{:keys [ids tokens? remote? undo-group]}]

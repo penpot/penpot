@@ -32,6 +32,7 @@
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
+   [frontend-tests.helpers.persistence :as thps]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.propagation :as tohp]
@@ -87,13 +88,14 @@
   "Runs `body`, an async function, with the lazy propagation, its drain, no
   waits and `request` as the worker that sets the pages; returns a promise
   that restores them once `body` settles. Options: `:thumbnails`, the worker
-  that looks for their thumbnails, and `:chunk-size` of the drain.
+  that looks for their thumbnails, `:chunk-size` of the drain and
+  `:retry-ms`, its wait before it tries again a run that failed.
 
   When the drain cleared thumbnails, it also waits for their deletion, so
   its request does not reach the mocks of the tests that follow."
   ([request body]
    (with-drain request nil body))
-  ([request {:keys [thumbnails chunk-size] :or {thumbnails inline-thumbnails}} body]
+  ([request {:keys [thumbnails chunk-size retry-ms] :or {thumbnails inline-thumbnails}} body]
    (let [cleared? (volatile! false)
          clear    dwt/clear-stale-thumbnails]
      (mock/with-mocks*
@@ -103,6 +105,7 @@
                                       (thumbnails %)
                                       (request %))
         drain/chunk-size           (or chunk-size drain/chunk-size)
+        drain/retry-ms             (or retry-ms drain/retry-ms)
         dwt/clear-stale-thumbnails (fn [& args]
                                      (vreset! cleared? true)
                                      (apply clear args))}
@@ -330,7 +333,67 @@
          (let [state @store]
            (t/is (nil? (::drain/drain state)))
            (t/is (empty? @commits) "the page is left for the editors")
-           (t/is (= 10 (r1 state :other)))))))))
+           (t/is (= 10 (r1 state :other)))
+           (t/is (= [(page2-id file)] (:page-ids (::drain/left state)))
+                 "the page is kept for the next run")))))))
+
+(t/deftest ^:async a-worker-answer-with-no-result-stops-the-drain
+  ;; A job that throws in the worker ends its request with no value
+  (await
+   (with-drain
+     (fn [_] (rx/empty))
+     (^:async fn []
+       (let [file  (setup-file)
+             store (ths/setup-store file)
+             state (await (tohs/run-store*
+                           store [(drain/start {"radius" {:resolved-value 70}} {"radius" {}} [(page2-id file)])]
+                           stopped?))]
+         (t/is (nil? (::drain/drain state)) "the run does not wait forever")
+         (t/is (= [(page2-id file)] (:page-ids (::drain/left state)))))))))
+
+(t/deftest ^:async a-failed-run-is-tried-again-with-its-pages
+  (let [requests (atom [])
+        failed?  (volatile! false)]
+    (await
+     (with-drain
+       (fn [message]
+         (if @failed?
+           ((inline-worker requests) message)
+           (do (vreset! failed? true)
+               (rx/throw (ex-info "worker gone" {})))))
+       {:retry-ms 1}
+       (^:async fn []
+         (let [file  (setup-file)
+               store (ths/setup-store file)
+               state (await (tohs/run-store*
+                             store [(drain/start {"radius" {:resolved-value 70}} {"radius" {}} [(page2-id file)])]
+                             drained?))]
+           (t/is (= [{:values {"radius" 70} :token-names ["radius"]}] @requests)
+                 "the page is asked again")
+           (t/is (= 70 (r1 state :other)))
+           (t/is (nil? (::drain/left state)))))))))
+
+(t/deftest ^:async a-run-that-fails-again-is-not-tried-a-third-time
+  (let [asks (atom 0)]
+    (await
+     (with-drain
+       (fn [_]
+         (swap! asks inc)
+         (rx/throw (ex-info "worker gone" {})))
+       {:retry-ms 1}
+       (^:async fn []
+         (let [file  (setup-file)
+               store (ths/setup-store file)]
+           (await (tohs/run-store*
+                   store [(drain/start {"radius" {:resolved-value 70}} {"radius" {}} [(page2-id file)])]
+                   #(->> (stopped? %) (rx/skip 1))))
+           (await (js/Promise. #(js/setTimeout % 50)))
+           (let [state @store]
+             (t/is (= 2 @asks) "once more, not again")
+             (t/is (nil? (::drain/drain state)))
+             (t/is (= 10 (r1 state :other)))
+             (t/is (= [(page2-id file)] (:page-ids (::drain/left state)))
+                   "the page waits for the next change or opening"))))))))
 
 (t/deftest ^:async the-drain-stops-when-the-tokens-change
   (let [answer (rx/subject)]
@@ -641,6 +704,35 @@
                  "the next run looks for the tokens of both changes")
            (t/is (= 70 (r1 state :other)))
            (t/is (= 70 (third state)))
+           (t/is (nil? (::drain/left state)))))))))
+
+(defn- remote-token-change
+  "A commit of another session that sets the token `radius` of `file` to
+  `value`."
+  [file value]
+  (thps/remote-commit (:id file) 1
+                      [{:type :set-token
+                        :set-id (cthi/id :set)
+                        :token-id (cthi/id :radius)
+                        :attrs (into {} (assoc (radius-token file) :value value))}]))
+
+(t/deftest ^:async a-change-of-another-session-resumes-the-pages-the-stopped-run-left
+  (let [requests (atom [])]
+    (await
+     (with-drain
+       (held-worker requests {"radius" 70} (rx/subject))
+       (^:async fn []
+         (let [file  (setup-file)
+               store (ths/setup-store file)
+               state (await (tohs/run-store*
+                             store [(dwtc/initialize (:id file))
+                                    (drain/start {"radius" {:resolved-value 70}} {"radius" {}} [(page2-id file)])
+                                    ;; Another session sets the token while the page is in the worker
+                                    (remote-token-change file 80)]
+                             drained?))]
+           (t/is (= [{:values {"radius" 80} :token-names ["radius"]}] @requests)
+                 "the run goes on with the tokens of the other session")
+           (t/is (= 80 (r1 state :other)))
            (t/is (nil? (::drain/left state)))))))))
 
 (t/deftest ^:async newer-tokens-keep-the-token-names-of-the-run-they-follow

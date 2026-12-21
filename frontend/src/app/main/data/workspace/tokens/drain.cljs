@@ -14,7 +14,8 @@
   first pass asks the worker for the thumbnails that each page leaves out of
   date and clears them, so they are right before the pages are set. The
   drain is optional: a page it doesn't set is set when it is opened or read,
-  so an error, a timeout or a dead worker only stop it.
+  so an error, a timeout or a dead worker only stop it; the run is tried
+  once more after a while, with a new worker.
 
   Each request carries the version of the tokens it is for, the resolved
   values: a request for the same version adds only the pages that are not
@@ -23,7 +24,9 @@
   older one is discarded. A page is applied only when its shapes still hold
   the values the worker read; otherwise it is left for the editors. A
   failed save that reverts commits of the file stops the run, as the change
-  of the tokens it follows may be one of them."
+  of the tokens it follows may be one of them. A change of the tokens by
+  another session stops it too, and it goes on with the new tokens
+  (`resume`): that session drains only the pages of its own change."
   (:require
    [app.common.logging :as l]
    [app.common.logic.tokens-propagation :as cltp]
@@ -59,6 +62,15 @@
 (def idle-terminate-ms
   "Time without pages to drain before the worker is stopped."
   30000)
+
+(def retry-ms
+  "Wait before a run stopped by a failure of the worker is tried again."
+  30000)
+
+(def max-attempts
+  "Runs of the same pages after failures of the worker: the first one and
+  its retry."
+  2)
 
 (def chunk-size
   "Shapes set in each commit of a drained page, so the main thread paints
@@ -147,15 +159,18 @@
 ;; --- Queue
 ;;
 ;; The drain of the state (`::drain`) is a run, `{:run-id :version
-;; :token-names :thumbnails :queue :current :pass}`: the pages of
+;; :token-names :thumbnails :queue :current :pass :attempt}`: the pages of
 ;; `:thumbnails` go first, to clear their stale thumbnails, and then the ones
 ;; of `:queue`, to set them. Every event of its loop carries the run id and
 ;; does nothing once the run is not the one of the state. A run stopped by
-;; another change of the tokens leaves its pages not set yet in `::left`,
-;; `{:file-id :token-names :page-ids}`, for the run that follows. The
-;; version of the last run started is kept in `::last`, `{:file-id :version}`.
+;; another change of the tokens or a failure leaves its pages not set yet in
+;; `::left`, `{:file-id :token-names :page-ids :attempt}`, for the run that
+;; follows. The version of the last run started is kept in `::last`,
+;; `{:file-id :version}`.
 
 (declare next-page)
+(declare retry)
+(declare leaves-file?)
 
 (defn- current-run?
   [state run-id]
@@ -181,10 +196,14 @@
                   (and (= pass :values) (some? current)) (conj current))})
 
 (defn- stop
-  "Event that ends the run `run-id`; its pages not set yet are left for the
-  next run, or forgotten with `terminate?`, which stops the worker too."
-  [run-id terminate?]
-  (let [stopped? (volatile! false)]
+  "Event that ends the run `run-id` for `reason`: `:replaced`, by a change
+  of the tokens or a failed save; `:failed`, by a failure of the worker; or
+  `:closed`, when the file is closed or loaded again. Its pages not set yet
+  are left for the next run unless `:closed`. The worker stops when it
+  failed or the file closes, and a failed run is tried again after
+  `retry-ms`, unless another run starts first."
+  [run-id reason]
+  (let [stopped (volatile! nil)]
     (ptk/reify ::stop
       cljs.core/IDeref
       (-deref [_] run-id)
@@ -192,16 +211,25 @@
       ptk/UpdateEvent
       (update [_ state]
         (if (current-run? state run-id)
-          (do (vreset! stopped? true)
-              (cond-> (dissoc state ::drain)
-                (not terminate?)
-                (assoc ::left (assoc (not-set (::drain state))
-                                     :file-id (:current-file-id state)))))
+          (let [drain (::drain state)]
+            (vreset! stopped drain)
+            (cond-> (dissoc state ::drain)
+              (not= reason :closed)
+              (assoc ::left (assoc (not-set drain)
+                                   :file-id (:current-file-id state)
+                                   :attempt (:attempt drain)))))
           state))
+
+      ptk/WatchEvent
+      (watch [_ _ stream]
+        (when-let [{:keys [version]} (and (= reason :failed) @stopped)]
+          (->> (rx/timer retry-ms)
+               (rx/map (fn [_] (retry version)))
+               (rx/take-until (rx/filter #(or (ptk/type? ::start %) (leaves-file? %)) stream)))))
 
       ptk/EffectEvent
       (effect [_ _ _]
-        (when (and terminate? @stopped?)
+        (when (and (not= reason :replaced) @stopped)
           (terminate-worker))))))
 
 (defn- terminate-when-idle
@@ -254,7 +282,7 @@
   (->> stream
        (rx/filter #(or (tokens-commit? %) (rolled-back? file-id %) (leaves-file? %)))
        (rx/take 1)
-       (rx/map #(stop run-id (leaves-file? %)))
+       (rx/map #(stop run-id (if (leaves-file? %) :closed :replaced)))
        (rx/take-until (rx/filter #(and (ptk/type? ::run-ended %) (= run-id (deref %))) stream))))
 
 (defn- run-ended
@@ -374,6 +402,13 @@
            :token-names token-names}
     (= cmd :tokens/drain-page) (assoc :custom-fonts (fonts/custom-fonts))))
 
+(defn- ask-page
+  "Observable of the answer of the worker to `message`, that fails when the
+  request ends with none: a job that throws in the worker ends it so."
+  [message]
+  (->> (rx/defer #(ask-worker message))
+       (rx/throw-if-empty #(ex-info "no answer from the drain worker" {:cmd (:cmd message)}))))
+
 (defn- encode-changed
   "Observable that completes once the shapes of `objects` changed in memory
   are encoded again, `chunk-size` of them per task: the message to the
@@ -426,26 +461,33 @@
                 (encode-changed (:objects page))
                 ;; Asked once the shapes are encoded
                 (if (= pass :thumbnails)
-                  (->> (rx/defer #(ask-worker (page-message :tokens/stale-thumbnails page version token-names)))
+                  (->> (ask-page (page-message :tokens/stale-thumbnails page version token-names))
                        (rx/map #(thumbnails-found run-id current version %)))
-                  (->> (rx/defer #(ask-worker (page-message :tokens/drain-page page version token-names)))
+                  (->> (ask-page (page-message :tokens/drain-page page version token-names))
                        (rx/mapcat (fn [result]
                                     (rx/concat (rx/ignore (activity/pause))
                                                (rx/of (page-drained run-id current version (:objects page) result))))))))
                (rx/catch (fn [cause]
                            (l/wrn :hint "drain stopped" :page-id (str current) :cause cause)
-                           (rx/of (stop run-id true))))
+                           (rx/of (stop run-id :failed))))
                ;; A run stopped leaves its page
                (rx/take-until (rx/filter #(and (ptk/type? ::stop %) (= run-id (deref %))) stream))))))))
 
-(defn start
-  "Event that drains the pages `page-ids`, left out of date with
-  `resolved-tokens` by a lazy change of the tokens `changed` (a map of
-  token name to token, nil for any token)."
-  [resolved-tokens changed page-ids]
-  (let [version     (cltp/resolved-values resolved-tokens)
-        token-names (when (some? changed) (vec (keys changed)))
-        new-run-id  (random-uuid)]
+(defn- left-pages
+  "The pages that a stopped run of the current file left, if any."
+  [state]
+  (let [left (::left state)]
+    (when (and (= (:file-id left) (:current-file-id state))
+               (seq (:page-ids left)))
+      left)))
+
+(defn- start-run
+  "Event that drains the pages `page-ids`, out of date with the tokens
+  `version` (token name to resolved value), for the token names
+  `token-names` (nil for any token); a new run takes the pages a stopped
+  run left too, and is the attempt `attempt` of its pages."
+  [version token-names page-ids attempt]
+  (let [new-run-id (random-uuid)]
     (ptk/reify ::start
       ptk/UpdateEvent
       (update [_ state]
@@ -460,6 +502,7 @@
             (nil? drain)
             (let [pages (merge-pages page-ids (:page-ids left))]
               (assoc state ::drain {:run-id new-run-id
+                                    :attempt attempt
                                     :version version
                                     :token-names (if (some? left)
                                                    (merge-names token-names (:token-names left))
@@ -496,6 +539,16 @@
            (stopper stream (:current-file-id state) new-run-id)
            (rx/of (next-page new-run-id))))))))
 
+(defn start
+  "Event that drains the pages `page-ids`, left out of date with
+  `resolved-tokens` by a lazy change of the tokens `changed` (a map of
+  token name to token, nil for any token)."
+  [resolved-tokens changed page-ids]
+  (start-run (cltp/resolved-values resolved-tokens)
+             (when (some? changed) (vec (keys changed)))
+             page-ids
+             1))
+
 (defn restart
   "Event that drains again `page-ids`, for any token, after a change of the
   tokens that sets no page, when `resolved-tokens` differ from the ones of
@@ -505,15 +558,38 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-id (:current-file-id state)
-            version (cltp/resolved-values resolved-tokens)
-            left    (::left state)]
+            version (cltp/resolved-values resolved-tokens)]
         (cond
           (not= {:file-id file-id :version version} (::last state))
           (rx/of (start resolved-tokens nil page-ids))
 
-          (and (= file-id (:file-id left)) (seq (:page-ids left)))
+          (left-pages state)
           ;; No changed token: the run takes the token names of the pages left
           (rx/of (start resolved-tokens {} []))
 
           :else
           (rx/empty))))))
+
+(defn resume
+  "Event that drains, with `resolved-tokens`, the pages that a run stopped
+  by a change of the tokens of another session left, if any: that session
+  drains only the pages of its own change."
+  [resolved-tokens]
+  (ptk/reify ::resume
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (left-pages state)
+        ;; No changed token: the run takes the token names of the pages left
+        (rx/of (start resolved-tokens {} []))))))
+
+(defn- retry
+  "Event that drains again, for the tokens `version`, the pages that a run
+  stopped by a failure of the worker left, when no run started since and
+  they have attempts left."
+  [version]
+  (ptk/reify ::retry
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when-let [{:keys [attempt]} (and (nil? (::drain state)) (left-pages state))]
+        (when (< attempt max-attempts)
+          (rx/of (start-run version [] [] (inc attempt))))))))
