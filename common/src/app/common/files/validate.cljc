@@ -1238,6 +1238,21 @@
 
        (-> *errors* deref not-empty)))))
 
+(defn- get-shape-context
+  "Context for `check-shape` when validation starts at the shape with
+   `shape-id`: components are classified by the nearest instance head above
+   the shape, so a shape inside a copy or a main is checked with the rules
+   of that structure instead of the `:not-component` default."
+  [page shape-id]
+  (let [objects (:objects page)
+        shape   (ctst/get-shape page shape-id)
+        parent  (get objects (:parent-id shape))
+        head    (ctn/get-head-shape objects parent {:allow-main? true})]
+    (cond
+      (nil? head)               :not-component
+      (ctk/main-instance? head) :main-any
+      :else                     :copy-any)))
+
 (defn validate-shape
   "Validate a shape and all its children. Returns a list of errors.
 
@@ -1250,7 +1265,8 @@
              *children-sets* (build-children-sets (:objects page))
              *reported-pending-components* (volatile! #{})
              *validate-touched* (boolean (:validate-touched options))]
-     (check-shape shape-id file page libraries)
+     (check-shape shape-id file page libraries
+                  :context (get-shape-context page shape-id))
      (deref *errors*))))
 
 (defn validate-component

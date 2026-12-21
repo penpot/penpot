@@ -2655,3 +2655,48 @@
           errors (cfv/validate-file file {(:id library) library}
                                     {:validate-touched true})]
       (t/is (= [:missing-touched-groups] (mapv :code errors))))))
+
+;; ============================================================
+;; VALIDATE-SHAPE STARTING CONTEXT
+;; ============================================================
+
+(t/deftest validate-shape-checks-shape-inside-a-copy
+  (t/testing "a shape inside a copy is checked under the copy context"
+    (let [file   (-> (simple-component-with-copy)
+                     (tho/update-color :copy-child "#ff0000")
+                     (remove-touched :copy-child))
+          page   (thf/current-page file)
+          shape  (ths/get-shape file :copy-child)
+          errors (cfv/validate-shape (:id shape) file page {}
+                                     {:validate-touched true})]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= (:id shape) (:shape-id (first errors)))))))
+
+(t/deftest validate-shape-checks-shape-inside-a-main
+  (t/testing "a shape inside a main is checked under the main context"
+    (let [file   (simple-component-with-copy)
+          page   (thf/current-page file)
+          shape  (ths/get-shape file :main-child)
+          errors (cfv/validate-shape (:id shape) file page {})]
+      (t/is (empty? errors)))))
+
+(t/deftest validate-shape-checks-a-nested-copy-head
+  (t/testing "a nested copy head is checked instead of rejected as not allowed"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (tho/add-nested-component-with-copy
+                      :component1 :main1-root :main1-child
+                      :component2 :main2-root :nested-head
+                      :copy2-root
+                      :copy2-root-params {:children-labels [:copy-nested-head]}))
+          page   (thf/current-page file)
+          shape  (ths/get-shape file :copy-nested-head)
+          errors (cfv/validate-shape (:id shape) file page {})]
+      (t/is (empty? errors)))))
+
+(t/deftest validate-shape-keeps-context-of-a-top-copy-root
+  (t/testing "a top instance root is still checked as a top instance"
+    (let [file   (simple-component-with-copy)
+          page   (thf/current-page file)
+          shape  (ths/get-shape file :copy-root)
+          errors (cfv/validate-shape (:id shape) file page {})]
+      (t/is (empty? errors)))))
