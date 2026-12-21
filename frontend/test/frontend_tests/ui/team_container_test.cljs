@@ -172,6 +172,7 @@
         prev-events @st/last-events
         prev-window (.-window js/globalThis)
         prev-doc    (.-document js/globalThis)
+        prev-ro     (.-ResizeObserver js/globalThis)
         prev-add    (.-addEventListener js/globalThis)
         prev-remove (.-removeEventListener js/globalThis)
         window      (.-window (JSDOM. "<!doctype html><html><body><div id=\"root\"></div></body></html>"))
@@ -186,6 +187,8 @@
         searches    #(filter (fn [[cmd _]] (= cmd :search-files)) @calls)]
     (set! (.-window js/globalThis) window)
     (set! (.-document js/globalThis) document)
+    (set! (.-ResizeObserver js/globalThis)
+          (fn [_] #js {:observe (fn [_]) :disconnect (fn [])}))
     (set! (.-addEventListener js/globalThis) (.bind (.-addEventListener window) window))
     (set! (.-removeEventListener js/globalThis) (.bind (.-removeEventListener window) window))
     (reset! st/on-error #(swap! errors conj %))
@@ -245,6 +248,7 @@
         (reset! st/last-events prev-events)
         (set! (.-window js/globalThis) prev-window)
         (set! (.-document js/globalThis) prev-doc)
+        (set! (.-ResizeObserver js/globalThis) prev-ro)
         (set! (.-addEventListener js/globalThis) prev-add)
         (set! (.-removeEventListener js/globalThis) prev-remove)
         (.close window)))))
