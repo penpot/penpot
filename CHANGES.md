@@ -1,5 +1,29 @@
 # CHANGELOG
 
+## 2.20.1
+
+### :bug: Bugs
+
+- Fix file export failing and storage GC stalling when media references point to storage objects of another bucket [#12272](https://github.com/penpot/penpot/issues/12272) (PR: [#12273](https://github.com/penpot/penpot/pull/12273))
+- Fix copy actions failing silently and reporting false success across settings, inspect, viewer and workspace on insecure origins (e.g. plain HTTP deployments) [#12648](https://github.com/penpot/penpot/issues/12648) (PR: [#13556](https://github.com/penpot/penpot/pull/13556))
+- Fix saves being rejected with params-validation when a prototype flow has no starting board [#13244](https://github.com/penpot/penpot/issues/13244) (PR: [#13626](https://github.com/penpot/penpot/pull/13626))
+- Fix workspace saving stopping when a main boolean becomes a group and its copy was moved [#13336](https://github.com/penpot/penpot/issues/13336) (PR: [#13630](https://github.com/penpot/penpot/pull/13630))
+- Fix design panel crashing when the path being edited is deleted [#13369](https://github.com/penpot/penpot/issues/13369) (PR: [#13500](https://github.com/penpot/penpot/pull/13500))
+- Close path edit mode when the edited path is deleted by another user [#13372](https://github.com/penpot/penpot/issues/13372) (PR: [#13500](https://github.com/penpot/penpot/pull/13500))
+- Fix Plugin API findShapes() returning the page root and remove() deleting it, leaving the page without a root frame [#13416](https://github.com/penpot/penpot/issues/13416) (PR: [#13507](https://github.com/penpot/penpot/pull/13507))
+- Fix Esc closing the import and export dialogs without cancelling the running process [#13422](https://github.com/penpot/penpot/issues/13422) (PR: [#13503](https://github.com/penpot/penpot/pull/13503))
+- Fix backend accepting deletion of a page's root frame and leaving pages stored without a root uneditable [#13438](https://github.com/penpot/penpot/issues/13438)
+- Speed up profile deletion on large databases [#13525](https://github.com/penpot/penpot/issues/13525) (PR: [#13526](https://github.com/penpot/penpot/pull/13526))
+- Fix dashboard and workspace showing the error page after the 2.20 update when check-nitrate-sso gets the old url param [#13552](https://github.com/penpot/penpot/issues/13552) (PR: [#13589](https://github.com/penpot/penpot/pull/13589))
+- Fix image imports causing server errors when URLs are malformed [#13560](https://github.com/penpot/penpot/issues/13560) (PR: [#13561](https://github.com/penpot/penpot/pull/13561))
+- Fix backend update-file RPC returning 500 when path content contains command arrays [#13581](https://github.com/penpot/penpot/issues/13581) (PR: [#13582](https://github.com/penpot/penpot/pull/13582))
+- Fix workspace measures menu crashing when selecting legacy image shapes [#13583](https://github.com/penpot/penpot/issues/13583) (PR: [#13585](https://github.com/penpot/penpot/pull/13585))
+- Fix dashboard search sending a nil team id before the team initializes [#13608](https://github.com/penpot/penpot/issues/13608) (PR: [#13619](https://github.com/penpot/penpot/pull/13619))
+- Fix toggling a token theme making the save fail with an invalid active set id [#13627](https://github.com/penpot/penpot/issues/13627) (PR: [#13634](https://github.com/penpot/penpot/pull/13634))
+- Fix grid layout throwing Index out of bounds when a cell spans past the last flex track [#13648](https://github.com/penpot/penpot/issues/13648) (PR: [#13651](https://github.com/penpot/penpot/pull/13651))
+- Fix prototype tab failing to save interactions added to shapes outside any board [#13706](https://github.com/penpot/penpot/issues/13706)
+- Fix dashboard showing an error when files are dropped on a project with no file selected [#13709](https://github.com/penpot/penpot/issues/13709) (PR: [#13712](https://github.com/penpot/penpot/pull/13712))
+
 ## 2.20.0
 
 ### :boom: Breaking changes & Deprecations
