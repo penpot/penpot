@@ -478,7 +478,7 @@
   ([changes file libraries container shape-id reset? subtree-id]
    (shape-log :debug shape-id container
               :msg "Sync shape direct" :shape-inst (str shape-id) :reset? reset?)
-   (let [changes    (if (pcb/get-objects changes)
+   (let [changes    (if (pcb/has-objects? changes)
                       changes
                       (-> changes
                           (pcb/with-container container)
@@ -1823,7 +1823,8 @@
         ;; from the bottom up
         ids     (reverse (into [(:id shape)] (cfh/get-children-ids objects (:id shape))))
         ;; the builder's objects, when it applies its changes as it goes
-        local   (pcb/get-objects changes)]
+        local   (when (pcb/has-objects? changes)
+                  (pcb/get-objects changes))]
     (pcb/add-changes changes container
                      (conj (mapv del-obj-change ids)
                            {:type :reg-objects :shapes (vec parents)})

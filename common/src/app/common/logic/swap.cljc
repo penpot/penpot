@@ -475,6 +475,20 @@
                                              :fixed-scroll (:fixed-scroll position)})
                          {:ignore-touched true}))))
 
+(defn- validate-new-instance
+  "Validate `new-shape`, the copy a swap creates, or the root of the
+  instance it is nested in."
+  [changes page new-shape]
+  (let [objects (pcb/get-objects changes)
+        shape   (get objects (:id new-shape))
+        ids     (if (ctk/instance-root? shape)
+                  [(:id shape)]
+                  (ctn/get-all-instance-roots objects [(:parent-id shape)]))]
+    (cond-> changes
+      (seq ids)
+      (pcb/validate-shapes (:id page) ids
+                           (str "generate-new-shape-for-swap: " (:id shape))))))
+
 (defn generate-new-shape-for-swap
   [changes shape file page libraries id-new-component index target-cell keep-props-values]
   (let [objects      (:objects page)
@@ -501,7 +515,7 @@
                                             {(:id shape) (:id shape)} ;; keep the id of the original shape
                                             ;; in its place, so the grid reorder keeps the
                                             ;; index of the children without a cell
-                                            {:force-frame? true :index index})
+                                            {:force-frame? true :index index :skip-validation? true})
 
         changes
         (cond-> changes
@@ -531,7 +545,11 @@
 
                    ;; We need to set the same index as the original shape
                    (pcb/change-parent (:parent-id shape) [new-shape] index {:allow-altering-copies true
-                                                                            :ignore-touched true}))]))
+                                                                            :ignore-touched true})
+
+                   ;; The new copy is complete only now that it is in the place of
+                   ;; the old one: validate the instance it belongs to
+                   (validate-new-instance page new-shape))]))
 
 (defn outer-swapped-ids
   "The ids of the copy heads below the copy `shape` of `container` that a
