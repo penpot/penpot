@@ -338,6 +338,8 @@
          parent-id     (d/nilv (:id parent) parent-id)
          frame-id      (d/nilv (:frame-id parent) frame-id)
 
+         parent-in-component? (and (some? parent) (ctn/in-any-component? objects parent))
+
          ;; A copy created by a swap keeps the slot of the shape it
          ;; replaces. Set it from the start, so the validation below sees
          ;; the copy complete
@@ -367,8 +369,10 @@
            (assoc :frame-id (:id parent))
            (and (not (nil? parent)) (not= :frame (:type parent)))
            (assoc :frame-id (:frame-id parent))
-           (and (not (nil? parent)) (ctn/in-any-component? objects parent))
+           parent-in-component?
            (dissoc :component-root)
+           (and (some? parent) (not parent-in-component?))
+           (assoc :component-root true)
            (and (nil? parent) (not (nil? frame-id)))
            (assoc :frame-id frame-id))
 
