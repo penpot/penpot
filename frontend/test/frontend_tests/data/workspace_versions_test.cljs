@@ -251,7 +251,7 @@
                           rx/timeout (mock/stub (fn [_ fallback source]
                                                   (if (= failure :timeout) fallback source)))
                           dwpg/initialize-page (mock/stub
-                                                (fn [_ _]
+                                                (fn [_ _ & _]
                                                   (fn [state]
                                                     (swap! initialized conj (get-in state [:files file-id]))
                                                     state)))]
@@ -298,6 +298,56 @@
         (t/is (nil? (get-in result [:workspace-versions :backup]))))
       (finally
         (rx/dispose! sub)))))
+
+(t/deftest ^:async initialize-version-reinitializes-page-waiting-for-paint
+  (let [file-id    (uuid/next)
+        page-id    (uuid/next)
+        team-id    (uuid/next)
+        state      {:current-file-id file-id
+                    :current-page-id page-id
+                    :current-team-id team-id
+                    :workspace-global {:read-only? true :preview-id (uuid/next)}
+                    :workspace-versions {:backup {:id file-id}}}
+        stream     (rx/subject)
+        init-calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {dwpg/initialize-page
+        (fn [fid pid & opts]
+          (swap! init-calls conj {:file-id fid :page-id pid :opts (vec opts)})
+          (ptk/data-event ::stub-initialize-page))}
+       (let [sub (->> (ptk/watch (#'versions/initialize-version) state stream)
+                      (rx/subs! (fn [_])))]
+         (try
+           (rx/push! stream (ptk/data-event ::dw/bundle-fetched nil))
+           (t/is (= 1 (count @init-calls)))
+           (t/is (= file-id (:file-id (first @init-calls))))
+           (t/is (= page-id (:page-id (first @init-calls))))
+           (t/is (empty? (:opts (first @init-calls)))
+                 "must wait for page-painted; do not pass :wait-paint? false")
+           (finally
+             (rx/dispose! sub))))))))
+
+(t/deftest ^:async exit-preview-reinitializes-page-waiting-for-paint
+  (let [file-id    (uuid/next)
+        page-id    (uuid/next)
+        state      {:current-file-id file-id
+                    :current-page-id page-id
+                    :workspace-versions {:backup {:id file-id}}}
+        init-calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {dwpg/initialize-page
+        (fn [fid pid & opts]
+          (swap! init-calls conj {:file-id fid :page-id pid :opts (vec opts)})
+          (ptk/data-event ::stub-initialize-page))}
+       (->> (ptk/watch (versions/exit-preview) state (rx/empty))
+            (rx/subs! (fn [_])))
+       (t/is (= 1 (count @init-calls)))
+       (t/is (= file-id (:file-id (first @init-calls))))
+       (t/is (= page-id (:page-id (first @init-calls))))
+       (t/is (empty? (:opts (first @init-calls)))
+             "must wait for page-painted; do not pass :wait-paint? false")))))
 
 ;; The snapshot RPC commands require the `file-id` (they use it to prune the
 ;; partitions of `file_change`), so every workspace version event sends the
