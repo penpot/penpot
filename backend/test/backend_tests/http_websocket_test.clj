@@ -770,7 +770,7 @@
                         th/*system* (:id editor))))
           (t/is (some? (subscribed-file conn))))))))
 
-(defn- set-team-member-can-edit!
+(defn- set-team-member-can-edit
   "Changes the edit permission of `profile-id` in `team-id` with a direct
   row update, which announces nothing."
   [team-id profile-id can-edit]
@@ -778,7 +778,7 @@
             ["update team_profile_rel set can_edit = ? where team_id = ? and profile_id = ?"
              can-edit team-id profile-id]))
 
-(defn- editor-of-owner-file!
+(defn- create-editor-of-owner-file
   "Builds an owner and a team editor, and a project and file of the
   owner in that team, so the editor edits it only through its team role."
   [owner-i editor-i]
@@ -795,7 +795,7 @@
       {:owner owner :editor editor :team team :file file})))
 
 (t/deftest revalidation-announces-a-changed-edit-permission
-  (let [{:keys [editor team file]} (editor-of-owner-file! 1 2)
+  (let [{:keys [editor team file]} (create-editor-of-owner-file 1 2)
         file-id   (:id file)
         page-id   (uuid/next)
         published (atom [])
@@ -815,7 +815,7 @@
         (t/is (empty? @published)))
 
       (t/testing "losing edition updates the subscription and tells the file"
-        (set-team-member-can-edit! (:id team) (:id editor) false)
+        (set-team-member-can-edit (:id team) (:id editor) false)
         (t/is (zero? (ws/revalidate-profile-subscriptions th/*system* (:id editor))))
         (t/is (= file-id (subscribed-file conn)))
         (t/is (false? (-> @(:state conn) ::ws/file-subscription :can-edit)))
@@ -833,7 +833,7 @@
         (t/is (empty? @published)))
 
       (t/testing "regaining edition is announced too"
-        (set-team-member-can-edit! (:id team) (:id editor) true)
+        (set-team-member-can-edit (:id team) (:id editor) true)
         (ws/revalidate-profile-subscriptions th/*system* (:id editor))
         (t/is (true? (-> @(:state conn) ::ws/file-subscription :can-edit)))
         (t/is (= [true] (map :can-edit @published)))))
@@ -841,7 +841,7 @@
     (some-> @(:state conn) ::ws/file-subscription :channel sp/close!)))
 
 (t/deftest demoting-an-editor-tells-the-other-sessions-of-the-file
-  (let [{:keys [owner editor team file]} (editor-of-owner-file! 1 2)
+  (let [{:keys [owner editor team file]} (create-editor-of-owner-file 1 2)
         file-id  (:id file)
         received (atom [])
         editor-c (-> (open-registered-connection (:id editor))

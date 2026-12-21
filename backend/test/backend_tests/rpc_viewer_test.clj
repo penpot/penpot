@@ -1121,7 +1121,7 @@
       :obj (-> (cts/setup-shape {:id rect-id :name "rect" :type :rect})
                (assoc :applied-tokens applied-tokens))}]))
 
-(defn- add-frame-thumbnail!
+(defn- add-frame-thumbnail
   [prof file-id page-id frame-id]
   (let [out (th/multipart-command!
              {::th/type :create-file-object-thumbnail
@@ -1178,9 +1178,9 @@
                             (frame-changes own-page (second tokens) {:r1 "radius"})
                             (frame-changes own-page (second plain) {})))
     (doseq [id [(first tokens) (first plain)]]
-      (add-frame-thumbnail! prof (:id file) page-id id))
+      (add-frame-thumbnail prof (:id file) page-id id))
     (doseq [id [(second tokens) (second plain)]]
-      (add-frame-thumbnail! prof (:id own) own-page id))
+      (add-frame-thumbnail prof (:id own) own-page id))
 
     (t/testing "with the tokens of a library, the frames that apply tokens are rendered from their shapes"
       (t/is (= #{(first plain)} (thumbnail-ids prof (:id file)))))
@@ -1190,49 +1190,49 @@
 
 (t/deftest files-without-token-values-send-no-tokens
   (without-token-values
-    (let [prof     (th/create-profile* 1 {:is-active true})
-          library  (th/create-file* 1 {:profile-id (:id prof)
-                                       :project-id (:default-project-id prof)
-                                       :is-shared true})
-          file     (th/create-file* 2 {:profile-id (:id prof)
-                                       :project-id (:default-project-id prof)})
-          page-id  (get-in file [:data :pages 0])
-          set-id   (uuid/next)
-          frame-id (uuid/next)]
-      (update-file! :profile-id (:id prof)
-                    :file-id (:id library)
-                    :changes (token-changes set-id {"radius" [:border-radius "12"]}))
-      (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
-      (update-file! :profile-id (:id prof)
-                    :file-id (:id file)
-                    :changes (concat
-                              [{:type :set-tokens-source :file-id (:id file) :library-id (:id library)}
-                               {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]
-                              (frame-changes page-id frame-id {:r1 "radius"})))
-      (add-frame-thumbnail! prof (:id file) page-id frame-id)
+   (let [prof     (th/create-profile* 1 {:is-active true})
+         library  (th/create-file* 1 {:profile-id (:id prof)
+                                      :project-id (:default-project-id prof)
+                                      :is-shared true})
+         file     (th/create-file* 2 {:profile-id (:id prof)
+                                      :project-id (:default-project-id prof)})
+         page-id  (get-in file [:data :pages 0])
+         set-id   (uuid/next)
+         frame-id (uuid/next)]
+     (update-file! :profile-id (:id prof)
+                   :file-id (:id library)
+                   :changes (token-changes set-id {"radius" [:border-radius "12"]}))
+     (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+     (update-file! :profile-id (:id prof)
+                   :file-id (:id file)
+                   :changes (concat
+                             [{:type :set-tokens-source :file-id (:id file) :library-id (:id library)}
+                              {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]
+                             (frame-changes page-id frame-id {:r1 "radius"})))
+     (add-frame-thumbnail prof (:id file) page-id frame-id)
 
-      (t/is (not (contains? (-> (th/db-get :file {:id (:id file)}) :features (db/decode-pgarray #{}))
-                            "token-values/v1")))
+     (t/is (not (contains? (-> (th/db-get :file {:id (:id file)}) :features (db/decode-pgarray #{}))
+                           "token-values/v1")))
 
-      (t/testing "the view only bundle carries no tokens"
-        (let [{:keys [result error]} (th/command! {::th/type :get-view-only-bundle
-                                                   ::rpc/profile-id (:id prof)
-                                                   :file-id (:id file)})]
-          (t/is (nil? error))
-          (t/is (nil? (:tokens result)))))
+     (t/testing "the view only bundle carries no tokens"
+       (let [{:keys [result error]} (th/command! {::th/type :get-view-only-bundle
+                                                  ::rpc/profile-id (:id prof)
+                                                  :file-id (:id file)})]
+         (t/is (nil? error))
+         (t/is (nil? (:tokens result)))))
 
-      (t/testing "get-page carries no tokens, and an object comes with its children only"
-        (let [{:keys [result error]} (th/command! {::th/type :get-page
-                                                   ::rpc/profile-id (:id prof)
-                                                   :file-id (:id file)
-                                                   :page-id page-id
-                                                   :object-id frame-id})]
-          (t/is (nil? error))
-          (t/is (nil? (:tokens result)))
-          (t/is (not (contains? (:objects result) uuid/zero)))))
+     (t/testing "get-page carries no tokens, and an object comes with its children only"
+       (let [{:keys [result error]} (th/command! {::th/type :get-page
+                                                  ::rpc/profile-id (:id prof)
+                                                  :file-id (:id file)
+                                                  :page-id page-id
+                                                  :object-id frame-id})]
+         (t/is (nil? error))
+         (t/is (nil? (:tokens result)))
+         (t/is (not (contains? (:objects result) uuid/zero)))))
 
-      (t/testing "the frames keep their thumbnails"
-        (t/is (= #{frame-id} (thumbnail-ids prof (:id file))))))))
+     (t/testing "the frames keep their thumbnails"
+       (t/is (= #{frame-id} (thumbnail-ids prof (:id file))))))))
 
 (defn- main-component-changes
   "Changes that add a component whose main, the board `main-id` on
@@ -1318,21 +1318,101 @@
     (t/is (= {"radius" {:name "radius" :type :border-radius :value "12"}}
              (:tokens (shared-library-summary prof (:id library)))))))
 
+(defn- unlinked-tokens-source
+  "A shared library of `prof` that takes its tokens from a file of another
+  team, not linked to it, and applies its token `radius` to a main
+  component. Returns the library and its page id."
+  [prof]
+  (let [other   (th/create-profile* 2 {:is-active true})
+        foreign (th/create-file* 2 {:profile-id (:id other)
+                                    :project-id (:default-project-id other)})
+        library (th/create-file* 1 {:profile-id (:id prof)
+                                    :project-id (:default-project-id prof)
+                                    :is-shared true})
+        page-id (get-in library [:data :pages 0])
+        set-id  (uuid/next)]
+    (update-file! :profile-id (:id other)
+                  :file-id (:id foreign)
+                  :changes (token-changes set-id {"radius" [:border-radius "12"]}))
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id library)
+                  :changes (concat
+                            [{:type :set-tokens-source :file-id (:id library) :library-id (:id foreign)}
+                             {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]
+                            (main-component-changes (:id library) page-id (uuid/next) {:r1 "radius"})))
+    {:library library :page-id page-id}))
+
+(t/deftest get-page-carries-no-tokens-of-an-unlinked-tokens-source
+  (let [prof                      (th/create-profile* 1 {:is-active true})
+        {:keys [library page-id]} (unlinked-tokens-source prof)
+        {:keys [result error]}    (th/command! {::th/type :get-page
+                                                ::rpc/profile-id (:id prof)
+                                                :file-id (:id library)
+                                                :page-id page-id})]
+    (t/is (nil? error))
+    (t/is (empty? (:tokens result)))))
+
+(t/deftest share-links-carry-no-tokens-of-an-unlinked-tokens-source
+  (let [prof                      (th/create-profile* 1 {:is-active true})
+        {:keys [library page-id]} (unlinked-tokens-source prof)
+        link                      (th/command! {::th/type :create-share-link
+                                                ::rpc/profile-id (:id prof)
+                                                :file-id (:id library)
+                                                :pages #{page-id}
+                                                :who-comment "all"
+                                                :who-inspect "all"})
+        {:keys [result error]}    (th/command! {::th/type :get-view-only-bundle
+                                                :share-id (get-in link [:result :id])
+                                                :file-id (:id library)})]
+    (t/is (nil? error))
+    (t/is (empty? (:tokens result)))))
+
+(t/deftest library-summaries-carry-no-tokens-of-an-unlinked-tokens-source
+  (let [prof              (th/create-profile* 1 {:is-active true})
+        {:keys [library]} (unlinked-tokens-source prof)]
+    (t/is (empty? (:tokens (shared-library-summary prof (:id library)))))))
+
+(t/deftest share-links-carry-only-the-tokens-and-names-of-their-pages
+  (let [prof                   (th/create-profile* 1 {:is-active true})
+        file                   (th/create-file* 1 {:profile-id (:id prof)
+                                                   :project-id (:default-project-id prof)})
+        page-id                (get-in file [:data :pages 0])
+        other-id               (uuid/next)
+        _                      (update-file! :profile-id (:id prof)
+                                             :file-id (:id file)
+                                             :changes (concat
+                                                       (token-changes (uuid/next) tokens)
+                                                       [{:type :add-page :id other-id :name "Hidden"}
+                                                        (rect-change page-id (uuid/next) {:r1 "radius"})
+                                                        (rect-change other-id (uuid/next) {:fill "brand"})]))
+        link                   (th/command! {::th/type :create-share-link
+                                             ::rpc/profile-id (:id prof)
+                                             :file-id (:id file)
+                                             :pages #{page-id}
+                                             :who-comment "all"
+                                             :who-inspect "all"})
+        {:keys [result error]} (th/command! {::th/type :get-view-only-bundle
+                                             :share-id (get-in link [:result :id])
+                                             :file-id (:id file)})]
+    (t/is (nil? error))
+    (t/is (= #{"radius" "base"} (set (keys (:tokens result)))))
+    (t/is (= {page-id "Page 1"} (:page-names result)))))
+
 (t/deftest library-summaries-without-token-values-carry-no-tokens
   (without-token-values
-    (let [prof    (th/create-profile* 1 {:is-active true})
-          library (th/create-file* 1 {:profile-id (:id prof)
-                                      :project-id (:default-project-id prof)
-                                      :is-shared true})
-          page-id (get-in library [:data :pages 0])]
-      (update-file! :profile-id (:id prof)
-                    :file-id (:id library)
-                    :changes (concat (token-changes (uuid/next) tokens)
-                                     (main-component-changes (:id library) page-id (uuid/next) {:r1 "radius"})))
-      (let [summary (shared-library-summary prof (:id library))]
-        (t/is (= 1 (get-in summary [:components :count])))
-        (t/is (not (contains? summary :tokens)))
-        (t/is (not (contains? summary :base-font-size)))))))
+   (let [prof    (th/create-profile* 1 {:is-active true})
+         library (th/create-file* 1 {:profile-id (:id prof)
+                                     :project-id (:default-project-id prof)
+                                     :is-shared true})
+         page-id (get-in library [:data :pages 0])]
+     (update-file! :profile-id (:id prof)
+                   :file-id (:id library)
+                   :changes (concat (token-changes (uuid/next) tokens)
+                                    (main-component-changes (:id library) page-id (uuid/next) {:r1 "radius"})))
+     (let [summary (shared-library-summary prof (:id library))]
+       (t/is (= 1 (get-in summary [:components :count])))
+       (t/is (not (contains? summary :tokens)))
+       (t/is (not (contains? summary :base-font-size)))))))
 
 (t/deftest view-only-bundle-does-not-expose-the-storage-pointer
   ;; Both the file and its libraries are moved to cold storage, so their file

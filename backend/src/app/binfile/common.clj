@@ -926,11 +926,15 @@
 (defn get-tokens-source-lib
   "The tokens lib of the tokens source of the file of `data`: its own, or the
   one of the library it takes the tokens from. Nil when that library no
-  longer exists."
+  longer exists or is not linked to the file: only a linked library is
+  readable by those who read the file."
   [cfg data]
   (let [source-id (cfo/get-tokens-source data)]
-    (if (or (nil? source-id) (= source-id (:id data)))
+    (cond
+      (or (nil? source-id) (= source-id (:id data)))
       (cfo/get-tokens-lib data)
+
+      (contains? (get-libraries cfg [(:id data)]) source-id)
       (some-> (get-file cfg source-id :read-only? true :throw-if-not-exists? false)
               :data
               cfo/get-tokens-lib))))

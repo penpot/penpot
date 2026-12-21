@@ -3758,7 +3758,11 @@
     (t/is (= [] (get-in (bfc/get-file th/*system* (:id file) :realize? true) root))
           "the repaired data is stored")))
 
-(t/deftest get-file-changes-returns-the-changes-after-a-revn
+(defn- file-with-two-changes
+  "A file with two saved changes, each adding a rect, at revn 2. Returns
+  the profile, the file, the session that saved them, the ids of the rects
+  and a function that gets the changes after a revn."
+  []
   (let [prof    (th/create-profile* 1 {:is-active true})
         file    (th/create-file* 1 {:profile-id (:id prof)
                                     :project-id (:default-project-id prof)})
@@ -3777,13 +3781,20 @@
                                                  :frame-id uuid/zero
                                                  :obj (cts/setup-shape {:id id :name "rect" :type :rect})}]})
                     id))
-        first-id  (add 0)
-        second-id (add 1)
-        changes   (fn [revn]
-                    (th/command! {::th/type :get-file-changes
-                                  ::rpc/profile-id (:id prof)
-                                  :file-id (:id file)
-                                  :revn revn}))]
+        ids     [(add 0) (add 1)]]
+    {:prof    prof
+     :file    file
+     :session session
+     :ids     ids
+     :changes (fn [revn]
+                (th/command! {::th/type :get-file-changes
+                              ::rpc/profile-id (:id prof)
+                              :file-id (:id file)
+                              :revn revn}))}))
+
+(t/deftest get-file-changes-returns-the-changes-after-a-revn
+  (let [{:keys [file session ids changes]} (file-with-two-changes)
+        [first-id second-id]                 ids]
 
     (t/testing "every change after the revn, in order"
       (let [{:keys [result error]} (changes 0)]
@@ -3806,6 +3817,41 @@
                                           :file-id (:id file)
                                           :revn 0})]
         (t/is (= :not-found (th/ex-type error)))))))
+
+(t/deftest get-file-changes-is-incomplete-with-too-many-changes
+  (let [{:keys [file changes]} (file-with-two-changes)]
+    (db/update! th/*system* :file {:revn 203} {:id (:id file)})
+    (let [{:keys [result error]} (changes 2)]
+      (t/is (nil? error))
+      (t/is (false? (:complete result)))
+      (t/is (empty? (:changes result))))))
+
+(t/deftest get-file-changes-is-incomplete-with-too-large-changes
+  (let [{:keys [changes]} (file-with-two-changes)]
+    (with-redefs-fn {#'files/max-file-changes-size 1}
+      (fn []
+        (let [{:keys [result error]} (changes 0)]
+          (t/is (nil? error))
+          (t/is (false? (:complete result)))
+          (t/is (empty? (:changes result))))))))
+
+(t/deftest get-file-changes-is-incomplete-with-a-missing-change
+  ;; A snapshot restore leaves the file without some of its changes
+  (let [{:keys [file changes]} (file-with-two-changes)]
+    (db/update! th/*system* :file-change {:changes nil} {:file-id (:id file) :revn 1})
+    (let [{:keys [result error]} (changes 0)]
+      (t/is (nil? error))
+      (t/is (false? (:complete result)))
+      (t/is (= [2] (mapv :revn (:changes result)))))))
+
+(t/deftest get-file-changes-is-incomplete-past-the-revn-of-the-file
+  ;; A snapshot restore takes the file back to an older revn
+  (let [{:keys [changes]}      (file-with-two-changes)
+        {:keys [result error]} (changes 5)]
+    (t/is (nil? error))
+    (t/is (false? (:complete result)))
+    (t/is (= 2 (:revn result)))
+    (t/is (empty? (:changes result)))))
 
 (t/deftest clients-without-token-values-cant-save
   (let [prof     (th/create-profile* 1 {:is-active true})
