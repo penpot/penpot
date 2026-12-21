@@ -167,7 +167,7 @@
                    (->> ids (filter (partial ctl/grid-layout? objects))))
         hidden-grid-ids
         (when-not (or translation? skip-grid-reassignment?)
-          (let [after (pcb/get-objects changes)]
+          (let [after (pcb/lookup-objects changes)]
             (into (d/ordered-set)
                   (keep (fn [id]
                           (let [old (get before id)

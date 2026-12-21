@@ -30,13 +30,14 @@
 (defn generate-instantiate-component
   "Generate changes to create a new instance from a component. With `:index`,
   the instance takes that place among the children of its parent; else it
-  goes on top of them."
+  goes on top of them. With `:skip-validation?`, the new instance is not
+  validated, for callers that change it further and validate it after."
   ([changes objects file-id component-id position page libraries]
    (generate-instantiate-component changes objects file-id component-id position page libraries nil nil nil {}))
   ([changes objects file-id component-id position page libraries old-id parent-id frame-id params]
    (generate-instantiate-component changes objects file-id component-id position page libraries old-id parent-id frame-id {} params))
   ([changes objects file-id component-id position page libraries old-id parent-id frame-id ids-map
-    {:keys [force-frame? index]
+    {:keys [force-frame? index skip-validation?]
      :or {force-frame? false}}]
 
    (let [component     (ctf/get-component libraries file-id component-id)
@@ -128,7 +129,9 @@
                              (conj (:parent-id first-shape)))
                            (ctn/get-all-instance-roots objects [(:parent-id first-shape)]))
 
-         changes (if (seq ids-to-validate)
+         ;; skip-validation? is for callers that keep editing the new copy
+         ;; and validate it once they are done
+         changes (if (and (seq ids-to-validate) (not skip-validation?))
                    (pcb/validate-shapes changes
                                         (:id page)
                                         ids-to-validate
