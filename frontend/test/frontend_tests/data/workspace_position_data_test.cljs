@@ -11,7 +11,9 @@
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
+   [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.pages :as dwpg]
    [app.render-wasm.api :as wasm.api]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -146,3 +148,150 @@
        (await (tha/wait-for #(= 2 (count @commits)) "two chunk commits"))))
     (rx/dispose! sub)
     (t/is (= 2 (count @commits)))))
+
+(t/deftest ^:async schedule-page-position-data-stops-on-finalize-page
+  (let [file    (cthf/sample-file :file1 :page-label :page1)
+        store   (ths/setup-store file {:renderer :wasm})
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        events  (atom [])
+        stream  (rx/subject)
+        sub     (->> (ptk/watch (dw/schedule-page-position-data file-id page-id)
+                                @store
+                                stream)
+                     (rx/subs! #(swap! events conj %)))]
+    (try
+      (rx/push! stream (dwpg/finalize-page file-id page-id))
+      (rx/push! stream (ptk/data-event ::wasm.api/page-painted page-id))
+      (await (tha/settle))
+      (t/is (empty? @events)
+            "a waiter stopped by finalize-page must ignore a later paint")
+      (finally
+        (rx/dispose! sub)))))
+
+(t/deftest ^:async schedule-page-position-data-stops-on-finalize-workspace
+  (let [file    (cthf/sample-file :file1 :page-label :page1)
+        store   (ths/setup-store file {:renderer :wasm})
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        team-id (random-uuid)
+        events  (atom [])
+        stream  (rx/subject)
+        sub     (->> (ptk/watch (dw/schedule-page-position-data file-id page-id)
+                                @store
+                                stream)
+                     (rx/subs! #(swap! events conj %)))]
+    (try
+      (rx/push! stream (dw/finalize-workspace team-id file-id))
+      (rx/push! stream (ptk/data-event ::wasm.api/page-painted page-id))
+      (await (tha/settle))
+      (t/is (empty? @events)
+            "a waiter stopped by finalize-workspace must ignore a later paint")
+      (finally
+        (rx/dispose! sub)))))
+
+(t/deftest ^:async schedule-page-position-data-stops-on-initialize-workspace
+  (let [file    (cthf/sample-file :file1 :page-label :page1)
+        store   (ths/setup-store file {:renderer :wasm})
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        team-id (random-uuid)
+        events  (atom [])
+        stream  (rx/subject)
+        sub     (->> (ptk/watch (dw/schedule-page-position-data file-id page-id)
+                                @store
+                                stream)
+                     (rx/subs! #(swap! events conj %)))]
+    (try
+      (rx/push! stream (dw/initialize-workspace team-id file-id))
+      (rx/push! stream (ptk/data-event ::wasm.api/page-painted page-id))
+      (await (tha/settle))
+      (t/is (empty? @events)
+            "a waiter stopped by a newer workspace init must ignore a later paint")
+      (finally
+        (rx/dispose! sub)))))
+
+(t/deftest ^:async update-page-position-data-stops-after-page-finalize
+  (let [n        17
+        file     (file-with-texts-missing-position-data n)
+        store    (ths/setup-store file {:renderer :wasm})
+        file-id  (:id file)
+        page-id  (cthf/current-page-id file)
+        commits  (atom [])
+        sub      (->> (ptk/input-stream store)
+                      (rx/filter (ptk/type? :app.main.data.changes/commit-changes))
+                      (rx/subs! #(swap! commits conj %)))]
+    (await
+     (mock/with-mocks*
+       {wasm.api/calculate-position-data (mock/stub (fn [_] position-data))}
+       (ptk/emit! store (dw/update-page-position-data file-id page-id))
+       (await (tha/wait-for #(= 1 (count @commits)) "first chunk commit"))
+       (ptk/emit! store (dwpg/finalize-page file-id page-id))
+       (await (tha/settle))
+       (t/is (= 1 (count @commits))
+             "later chunks must not commit after leaving the page")))
+    (rx/dispose! sub)))
+
+(t/deftest ^:async update-page-position-data-keeps-newer-same-page-data
+  (let [n         17
+        file      (file-with-texts-missing-position-data n)
+        store     (ths/setup-store file {:renderer :wasm})
+        file-id   (:id file)
+        page-id   (cthf/current-page-id file)
+        commits   (atom [])
+        calls     (atom 0)
+        newer     [{:x 1 :y 2 :width 10 :height 8 :text "edited"}]
+        sub       (->> (ptk/input-stream store)
+                       (rx/filter (ptk/type? :app.main.data.changes/commit-changes))
+                       (rx/subs! #(swap! commits conj %)))]
+    (await
+     (mock/with-mocks*
+       {wasm.api/calculate-position-data
+        (mock/stub (fn [_]
+                     (swap! calls inc)
+                     position-data))}
+       (ptk/emit! store (dw/update-page-position-data file-id page-id))
+       (await (tha/wait-for #(= 1 (count @commits)) "first chunk commit"))
+       (let [objects (dsh/lookup-page-objects @store file-id page-id)
+             pending (->> (vals objects)
+                          (filter #(and (= :text (:type %))
+                                        (nil? (:position-data %))))
+                          first)
+             text-id (:id pending)]
+         (t/is (some? text-id) "a later-chunk text is still missing data")
+         (swap! store assoc-in
+                [:files file-id :data :pages-index page-id :objects text-id :position-data]
+                newer)
+         (await (tha/settle))
+         (await (tha/settle))
+         (t/is (= 16 @calls)
+               "the later chunk must not remeasure a text that already has data")
+         (t/is (= 1 (count @commits))
+               "the later chunk must skip a text that already has data")
+         (t/is (= newer (:position-data
+                         (get (dsh/lookup-page-objects @store file-id page-id)
+                              text-id)))
+               "a later chunk must not overwrite newer position-data"))))
+    (rx/dispose! sub)))
+
+(t/deftest ^:async update-page-position-data-commits-ignore-wasm
+  (let [n        17
+        file     (file-with-texts-missing-position-data n)
+        store    (ths/setup-store file {:renderer :wasm})
+        file-id  (:id file)
+        commits  (atom [])
+        sub      (->> (ptk/input-stream store)
+                      (rx/filter (ptk/type? :app.main.data.changes/commit))
+                      (rx/map deref)
+                      (rx/filter #(contains? (:tags %) :position-data))
+                      (rx/subs! #(swap! commits conj %)))]
+    (await
+     (mock/with-mocks*
+       {wasm.api/calculate-position-data (mock/stub (fn [_] position-data))}
+       (ptk/emit! store (dw/update-page-position-data))
+       (await (tha/wait-for #(= 2 (count @commits)) "two chunk commits"))))
+    (rx/dispose! sub)
+    (t/is (every? :ignore-wasm? @commits)
+          "position-data commits must skip WASM shape sync")
+    (t/is (every? #(= file-id (:file-id %)) @commits)
+          "position-data commits must target the walked file")))

@@ -226,6 +226,14 @@
   (and (cfh/text-shape? shape)
        (nil? (:position-data shape))))
 
+(defn- shape-ready-for-position-data?
+  "True when the shape still needs layout and, if WASM is up, is in the pool.
+  Checking `has-shape` avoids `use-shape` creating a missing id as a Rect."
+  [shape]
+  (and (text-needs-position-data? shape)
+       (or (not (wasm.api/initialized?))
+           (true? (wasm.api/has-shape (:id shape))))))
+
 (defn- position-data-change
   [page-id shape]
   {:type :mod-obj
@@ -239,14 +247,17 @@
      :ignore-geometry true}]})
 
 (defn- commit-position-data-changes
-  [it changes]
+  [it file-id changes]
   (dch/commit-changes
    {:redo-changes changes
     :undo-changes []
     :save-undo? false
     :origin it
+    :file-id file-id
     :tags #{:position-data}
     :skip-component-sync? true
+    ;; position-data is not a WASM attribute; skip the no-op sync/render
+    :ignore-wasm? true
     ;; Derived from the text, so it follows it while saves fail
     :ignore-save-lock true}))
 
@@ -259,6 +270,38 @@
    []
    objects))
 
+(defn- position-data-stopper
+  "Stop paint waits and chunk fills when the page or workspace goes away.
+  Reload initializes the workspace again without finalizing it."
+  [stream]
+  (rx/filter
+   (fn [event]
+     (let [event-type (ptk/type event)]
+       (or (= event-type ::dwpg/finalize-page)
+           (= event-type ::dwpg/initialize-page)
+           (= event-type ::finalize-workspace)
+           (= event-type ::initialize-workspace))))
+   stream))
+
+(defn- fill-position-data-chunk
+  "Re-read each id from current state so a later chunk cannot commit a
+  stale snapshot after a page change or a newer text edit."
+  [origin file-id page-id ids]
+  (ptk/reify ::fill-position-data-chunk
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if-not (and (= file-id (:current-file-id state))
+                   (= page-id (:current-page-id state)))
+        (rx/empty)
+        (let [objects (dsh/lookup-page-objects state file-id page-id)
+              changes (->> ids
+                           (keep #(get objects %))
+                           (filter shape-ready-for-position-data?)
+                           (mapv #(position-data-change page-id %)))]
+          (if (d/not-empty? changes)
+            (rx/of (commit-position-data-changes origin file-id changes))
+            (rx/empty)))))))
+
 (defn update-page-position-data
   "Fill missing text `:position-data` via WASM layout. Work is split into
   small chunks with async yields so a large page does not freeze the UI
@@ -268,20 +311,20 @@
   ([file-id page-id]
    (ptk/reify ::update-page-position-data
      ptk/WatchEvent
-     (watch [it state _]
+     (watch [it state stream]
        (let [file-id (or file-id (:current-file-id state))
              page-id (or page-id (:current-page-id state))
-             shapes  (shapes-missing-position-data
-                      (dsh/lookup-page-objects state file-id page-id))]
-         (if (empty? shapes)
+             ids     (->> (shapes-missing-position-data
+                           (dsh/lookup-page-objects state file-id page-id))
+                          (mapv :id))]
+         (if (empty? ids)
            (rx/empty)
-           (->> (rx/from (partition-all position-data-chunk-size shapes))
+           (->> (rx/from (partition-all position-data-chunk-size ids))
                 (rx/mapcat
                  (fn [chunk]
-                   (->> (rx/of (commit-position-data-changes
-                                it
-                                (mapv #(position-data-change page-id %) chunk)))
-                        (rx/observe-on :async)))))))))))
+                   (->> (rx/of (fill-position-data-chunk it file-id page-id chunk))
+                        (rx/observe-on :async))))
+                (rx/take-until (position-data-stopper stream)))))))))
 
 (defn schedule-page-position-data
   "Run `update-page-position-data` after the first WASM paint so reveal is
@@ -295,6 +338,7 @@
              (rx/filter (ptk/type? ::wasm.api/page-painted))
              (rx/filter #(= page-id (deref %)))
              (rx/take 1)
+             (rx/take-until (position-data-stopper stream))
              (rx/map (fn [_] (update-page-position-data file-id page-id))))
         (rx/of (update-page-position-data file-id page-id))))))
 
