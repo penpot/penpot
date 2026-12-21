@@ -4,8 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the modal placeholders (%modal-*), which move with
-// the modals refactor, and the input placeholder (%input-with-label).
+// refactor/ stays only for the input placeholder (%input-with-label),
+// which moves with the forms group.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "ds/mixins.scss" as *;
 @use "ds/typography.scss" as *;
@@ -58,31 +58,6 @@
   color: var(--color-foreground-primary);
 }
 
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-container {
-  @extend %modal-container-base;
-}
-
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-title {
-  @include use-typography("headline-small");
-
-  color: var(--color-foreground-primary);
-}
-
-// Tooltip wrapper of the close button: it places it in the corner.
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
-
 .modal-content {
   @include use-typography("body-small");
 }
@@ -92,8 +67,4 @@
   @include use-typography("body-small");
 
   margin-block-end: var(--sp-s);
-}
-
-.action-buttons {
-  @extend %modal-action-btns;
 }
