@@ -277,7 +277,7 @@
        [:h3 {:class (stl/css :limits-section-title)} (tr "workspace.branches.limits.merge.title")]
        [:ul {:class (stl/css :limits-list)}
         [:> limits-item* {:text (tr "workspace.branches.limits.merge.whole-entities")}]
-        [:> limits-item* {:text (tr "workspace.branches.limits.merge.no-partial")}]
+        [:> limits-item* {:text (tr "workspace.branches.limits.merge.choose-changes")}]
         [:> limits-item* {:text (tr "workspace.branches.limits.merge.main-moved")}]
         [:> limits-item* {:text (tr "workspace.branches.limits.merge.base-missing")}]]]
 
@@ -671,17 +671,6 @@
         (mf/with-memo [diff excluded]
           (apply-counts diff excluded))
 
-        ;; The branch name and "main" are highlighted (foreground-primary)
-        ;; within the otherwise secondary-colored prompt. We wrap each of
-        ;; them with a sentinel in the `tr` args and split on it, so the
-        ;; whole sentence stays in a single translation and the (user
-        ;; controlled) branch name is rendered as escaped text, not HTML.
-        message-parts
-        (let [sep  ""
-              name (str sep "\"" (:name branch) "\"" sep)
-              main (str sep (tr "workspace.branches.main") sep)]
-          (str/split (tr "workspace.branches.apply.confirm-message" name main) sep))
-
         on-comment-change
         (mf/use-fn #(reset! comment* (dom/get-target-val %)))
 
@@ -720,6 +709,21 @@
                                            :remaining left-out}))))
 
         offers-end (and (not counting?) (offers-end? state left-out can-edit?))
+
+        ;; The branch name and "main" are highlighted (foreground-primary)
+        ;; within the otherwise secondary-colored prompt. We wrap each of
+        ;; them with a sentinel in the `tr` args and split on it, so the
+        ;; whole sentence stays in a single translation and the (user
+        ;; controlled) branch name is rendered as escaped text, not HTML. It
+        ;; says what becomes of the branch, as the checkbox below decides.
+        message-parts
+        (let [sep  ""
+              name (str sep "\"" (:name branch) "\"" sep)
+              main (str sep (tr "workspace.branches.main") sep)]
+          (str/split (if (and offers-end end?)
+                       (tr "workspace.branches.apply.confirm-message-end" name main)
+                       (tr "workspace.branches.apply.confirm-message" name main))
+                     sep))
 
         on-submit
         (mf/use-fn

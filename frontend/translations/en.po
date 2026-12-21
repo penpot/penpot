@@ -6850,6 +6850,10 @@ msgstr ""
 "working on it."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.confirm-message-end"
+msgstr "Apply the changes of %s to %s? The branch ends afterwards."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.confirm-title"
 msgstr "Apply to main"
 
@@ -7175,8 +7179,8 @@ msgstr "Resolve conflicts"
 #: src/app/main/data/workspace/branches.cljs, src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.conflicts.resolve-first"
 msgstr ""
-"This branch has conflicts with main. Resolve them on the branch, then "
-"merge or apply it."
+"This branch has conflicts with main. Resolve them on the branch before you "
+"apply its changes."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:593, src/app/main/ui/workspace/sidebar/branches.cljs:824, src/app/main/ui/workspace/sidebar/branches.cljs:1933
 msgid "workspace.branches.counts.ahead"
@@ -7220,13 +7224,14 @@ msgstr "Could not create the branch"
 msgid "workspace.branches.create.info"
 msgstr ""
 "Your branch is a complete, isolated copy. Nothing you do affects main until "
-"you merge it."
+"you apply its changes."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:283
 msgid "workspace.branches.create.info-library"
 msgstr ""
-"Your branch is a complete copy. Nothing you do affects main until you merge "
-"it, and files that use this library can adopt changes from main only."
+"Your branch is a complete copy. Nothing you do affects main until you apply "
+"its changes, and files that use this library can adopt changes from main "
+"only."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:283
 msgid "workspace.branches.create.name-label"
@@ -7437,7 +7442,7 @@ msgstr "A file with more than %s pages can't be branched."
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.size.changes"
 msgstr ""
-"A branch that has collected more than %s changes can't be compared, merged "
+"A branch that has collected more than %s changes can't be compared, applied "
 "or updated from main. Turn it into an ordinary file to keep its content."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
@@ -7465,12 +7470,12 @@ msgstr "Comments and comment threads stay on the file they were written on."
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.scope.page-attrs"
 msgstr ""
-"A few page settings are reported as changed but not merged. The comparison "
+"A few page settings are reported as changed but not applied. The comparison "
 "names them so nothing is lost silently."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.title"
-msgstr "What a merge won't decide for you"
+msgstr "What an apply won't decide for you"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.whole-entities"
@@ -7479,8 +7484,10 @@ msgstr ""
 "version or main's."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.limits.merge.no-partial"
-msgstr "A merge takes the whole branch. There's no partial merge yet."
+msgid "workspace.branches.limits.merge.choose-changes"
+msgstr ""
+"You choose the changes that go into main. The ones you leave out stay on the "
+"branch."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.main-moved"
@@ -7492,7 +7499,7 @@ msgstr ""
 msgid "workspace.branches.limits.merge.base-missing"
 msgstr ""
 "If the point this branch started from is no longer available, the branch can "
-"still be turned into an ordinary file, but it can't be merged."
+"still be turned into an ordinary file, but its changes can't be applied."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.exit"
@@ -7514,7 +7521,7 @@ msgstr "This file has more pages than branching supports (%s)."
 msgid "workspace.branches.limits.refuse-changes"
 msgstr ""
 "This branch has collected more changes than branching supports (%s). It "
-"can't be compared, merged or updated from main. Turn it into an ordinary "
+"can't be compared, applied or updated from main. Turn it into an ordinary "
 "file to keep its content, or delete it."
 
 #: src/app/main/data/workspace/branches.cljs
@@ -7525,7 +7532,7 @@ msgstr "A branch can't be branched again. Branch from main instead."
 msgid "workspace.branches.limits.refuse-base-missing"
 msgstr ""
 "The point this branch started from is no longer available, so it can't be "
-"compared or merged. It can still become an ordinary file."
+"compared or applied. It can still become an ordinary file."
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.limits.refuse-stale"
@@ -7536,7 +7543,7 @@ msgstr ""
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.limits.refuse-source-not-open"
 msgstr ""
-"The branch to branch from, merge into, or update from is archived or gone. "
+"The branch to branch from, apply to, or update from is archived or gone. "
 "Restore it first."
 
 #: src/app/main/data/workspace/branches.cljs
@@ -7569,7 +7576,7 @@ msgstr "Loading branches…"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:337, src/app/main/ui/workspace/sidebar/branches.cljs:494, src/app/main/ui/workspace/sidebar/branches.cljs:723, src/app/main/ui/workspace/sidebar/branches.cljs:760, src/app/main/ui/workspace/sidebar/branches.cljs:1011, src/app/main/ui/workspace/sidebar/branches.cljs:1031
 msgid "workspace.branches.main"
-msgstr "Main"
+msgstr "main"
 
 #: src/app/main/data/workspace/branches.cljs:336
 msgid "workspace.branches.main-advanced"
@@ -7594,7 +7601,7 @@ msgstr "Turn into an ordinary file"
 msgid "workspace.branches.materialize.message"
 msgstr ""
 "Branch \"%s\" keeps its content. The file stops being a branch, so it can no "
-"longer be compared with main or merged into main."
+"longer be compared with main or applied to it."
 
 #: src/app/main/data/workspace/branches.cljs:232
 msgid "workspace.branches.materialize.success"
@@ -7646,12 +7653,12 @@ msgstr ""
 
 #: src/app/main/data/workspace/branches.cljs:149
 msgid "workspace.branches.merge.nothing-selected"
-msgstr "Select at least one change to merge"
+msgstr "Select at least one change"
 
 #: src/app/main/data/workspace/branches.cljs:450
 msgid "workspace.branches.merge.unsupported"
 msgstr ""
-"This branch changes elements that can't be merged automatically yet "
+"This branch changes elements that can't be applied automatically yet "
 "(components, pages or tokens)"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
@@ -7677,7 +7684,7 @@ msgid "workspace.branches.reviews.design.empty"
 msgstr "No branch reviews yet"
 
 msgid "workspace.branches.reviews.error"
-msgstr "Couldn't load the merges"
+msgstr "Couldn't load what was applied to main"
 
 msgid "workspace.branches.reviews.from-review"
 msgstr "From the branch review \"%s\""
@@ -7686,10 +7693,10 @@ msgid "workspace.branches.reviews.loading"
 msgstr "Loading reviews…"
 
 msgid "workspace.branches.reviews.merged"
-msgstr "Merged"
+msgstr "Ended"
 
 msgid "workspace.branches.reviews.merges.empty"
-msgstr "No branch has been merged into main yet"
+msgstr "Nothing has been applied to main yet"
 
 msgid "workspace.branches.reviews.no-comment"
 msgstr "No comment"
@@ -7710,7 +7717,7 @@ msgid "workspace.branches.reviews.tab.design"
 msgstr "Branch reviews"
 
 msgid "workspace.branches.reviews.tab.merges"
-msgstr "Merges"
+msgstr "Applied to main"
 
 msgid "workspace.branches.reviews.title"
 msgstr "Reviews"
@@ -7776,8 +7783,8 @@ msgstr "Update"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:402
 msgid "workspace.branches.update.confirm-message"
 msgstr ""
-"Update \"%s\" with the latest changes from main? This may overwrite "
-"conflicting changes on the branch."
+"Update \"%s\" with the latest changes from main? If there are conflicts, you "
+"decide them before anything changes."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:401
 msgid "workspace.branches.update.confirm-title"
@@ -11618,6 +11625,50 @@ msgstr "Conflict"
 msgid "workspace.branches.compare.attr.fill"
 msgstr "Fill"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.blur"
+msgstr "Blur"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.exports"
+msgstr "Exports"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.height"
+msgstr "Height"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.interactions"
+msgstr "Interactions"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.name"
+msgstr "Name"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.opacity"
+msgstr "Opacity"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.rotation"
+msgstr "Rotation"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.shadow"
+msgstr "Shadow"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.width"
+msgstr "Width"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.x"
+msgstr "X"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.y"
+msgstr "Y"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs:143
 msgid "workspace.branches.compare.attr.gap"
 msgstr "Gap between items"
@@ -11668,7 +11719,7 @@ msgstr "Branch"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:221
 msgid "workspace.branches.compare.side.main"
-msgstr "Main"
+msgstr "main"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs:321
 msgid "workspace.branches.compare.summary.changed"
@@ -11838,7 +11889,7 @@ msgstr "This page goes away"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.page-goes-merge"
-msgstr "Merging deletes this page and everything on it: %s and %s."
+msgstr "Applying this change deletes the page and everything on it: %s and %s."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.page-goes-update"
@@ -11901,8 +11952,8 @@ msgstr[1] "%s copies"
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.copies-orphaned-merge"
 msgid_plural "workspace.branches.compare.facts.copies-orphaned-merge"
-msgstr[0] "1 copy in this file points at a component the merge deletes."
-msgstr[1] "%s copies in this file point at a component the merge deletes."
+msgstr[0] "1 copy in this file points at a component this change deletes."
+msgstr[1] "%s copies in this file point at a component this change deletes."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.copies-orphaned-update"
@@ -12556,7 +12607,7 @@ msgstr "%s restored %s"
 
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.event.moved-to-main"
-msgstr "Moved to main with the merge of %s"
+msgstr "Moved to main when %s ended"
 
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.event.relinked"
@@ -12769,8 +12820,8 @@ msgstr[1] "Needs %s more approvals."
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.details.open-tasks-dont-block"
 msgid_plural "workspace.review.details.open-tasks-dont-block"
-msgstr[0] "1 open task won't block the merge."
-msgstr[1] "%s open tasks won't block the merge."
+msgstr[0] "1 open task won't keep you from applying."
+msgstr[1] "%s open tasks won't keep you from applying."
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.linked-tasks"
@@ -12825,7 +12876,7 @@ msgstr "In conflict"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
 msgid "workspace.compare.section.merges"
-msgstr "Merges as it is"
+msgstr "Goes in as it is"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
 msgid "workspace.compare.section.needs-choice"

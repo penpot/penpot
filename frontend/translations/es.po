@@ -6953,6 +6953,10 @@ msgstr ""
 "seguir trabajando en ella."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.confirm-message-end"
+msgstr "¿Aplicar los cambios de %s a %s? La rama termina después."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.confirm-title"
 msgstr "Aplicar a main"
 
@@ -6998,7 +7002,7 @@ msgstr "Archivar rama"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:836
 msgid "workspace.branches.archived"
-msgstr "Archivada"
+msgstr "Archivadas"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1840
 msgid "workspace.branches.banner.archived"
@@ -7278,8 +7282,8 @@ msgstr "Resolver conflictos"
 #: src/app/main/data/workspace/branches.cljs, src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.conflicts.resolve-first"
 msgstr ""
-"Esta rama tiene conflictos con main. Resuelve los conflictos en la rama "
-"antes de fusionar o aplicar sus cambios."
+"Esta rama tiene conflictos con main. Resuélvelos en la rama antes de aplicar "
+"sus cambios."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:593, src/app/main/ui/workspace/sidebar/branches.cljs:824, src/app/main/ui/workspace/sidebar/branches.cljs:1933
 msgid "workspace.branches.counts.ahead"
@@ -7323,14 +7327,14 @@ msgstr "No se ha podido crear la rama"
 msgid "workspace.branches.create.info"
 msgstr ""
 "Tu rama es una copia completa y aislada. Nada de lo que hagas afecta a main "
-"hasta que la fusiones."
+"hasta que apliques sus cambios."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:283
 msgid "workspace.branches.create.info-library"
 msgstr ""
 "Tu rama es una copia completa. Nada de lo que hagas afecta a main hasta que "
-"la fusiones, y los archivos que usan esta biblioteca solo pueden adoptar "
-"cambios de main."
+"apliques sus cambios, y los archivos que usan esta biblioteca solo pueden "
+"adoptar cambios de main."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:283
 msgid "workspace.branches.create.name-label"
@@ -7543,7 +7547,7 @@ msgstr "No se puede crear una rama de un archivo con más de %s páginas."
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.size.changes"
 msgstr ""
-"Una rama que ha acumulado más de %s cambios no se puede comparar, fusionar ni "
+"Una rama que ha acumulado más de %s cambios no se puede comparar, aplicar ni "
 "actualizar desde main. Conviértela en un archivo normal para conservar su "
 "contenido."
 
@@ -7573,12 +7577,12 @@ msgstr ""
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.scope.page-attrs"
 msgstr ""
-"Algunos ajustes de página aparecen como cambiados pero no se fusionan. La "
+"Algunos ajustes de página aparecen como cambiados pero no se aplican. La "
 "comparación los nombra para que no se pierda nada sin avisar."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.title"
-msgstr "Lo que una fusión no decide por ti"
+msgstr "Lo que decides tú al aplicar"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.whole-entities"
@@ -7587,8 +7591,10 @@ msgstr ""
 "o la de main."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.limits.merge.no-partial"
-msgstr "Una fusión se lleva la rama entera. Todavía no hay fusiones parciales."
+msgid "workspace.branches.limits.merge.choose-changes"
+msgstr ""
+"Tú eliges qué cambios entran en main. Los que dejas fuera se quedan en la "
+"rama."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.main-moved"
@@ -7599,8 +7605,9 @@ msgstr ""
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.merge.base-missing"
 msgstr ""
-"Si el punto del que partió esta rama ya no está disponible, la rama aún puede "
-"convertirse en un archivo normal, pero no se puede fusionar."
+"Si el punto del que partió esta rama ya no está disponible, la rama aún "
+"puede convertirse en un archivo normal, pero sus cambios no se pueden "
+"aplicar."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.limits.exit"
@@ -7622,7 +7629,7 @@ msgstr "Este archivo tiene más páginas de las que admiten las ramas (%s)."
 msgid "workspace.branches.limits.refuse-changes"
 msgstr ""
 "Esta rama ha acumulado más cambios de los que admiten las ramas (%s). No se "
-"puede comparar, fusionar ni actualizar desde main. Conviértela en un archivo "
+"puede comparar, aplicar ni actualizar desde main. Conviértela en un archivo "
 "normal para conservar su contenido, o elimínala."
 
 #: src/app/main/data/workspace/branches.cljs
@@ -7633,7 +7640,7 @@ msgstr "No se puede crear una rama de otra rama. Créala desde main."
 msgid "workspace.branches.limits.refuse-base-missing"
 msgstr ""
 "El punto del que partió esta rama ya no está disponible, así que no se puede "
-"comparar ni fusionar. Aún puede convertirse en un archivo normal."
+"comparar ni aplicar. Aún puede convertirse en un archivo normal."
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.limits.refuse-stale"
@@ -7644,8 +7651,8 @@ msgstr ""
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.limits.refuse-source-not-open"
 msgstr ""
-"La rama desde la que quieres crear, en la que quieres fusionar o desde la que "
-"quieres actualizar está archivada o ya no existe. Restáurala primero."
+"La rama desde la que quieres crear, a la que quieres aplicar cambios o desde "
+"la que quieres actualizar está archivada o ya no existe. Restáurala primero."
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.limits.refuse-name"
@@ -7677,7 +7684,7 @@ msgstr "Cargando ramas…"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:337, src/app/main/ui/workspace/sidebar/branches.cljs:494, src/app/main/ui/workspace/sidebar/branches.cljs:723, src/app/main/ui/workspace/sidebar/branches.cljs:760, src/app/main/ui/workspace/sidebar/branches.cljs:1011, src/app/main/ui/workspace/sidebar/branches.cljs:1031
 msgid "workspace.branches.main"
-msgstr "Main"
+msgstr "main"
 
 #: src/app/main/data/workspace/branches.cljs:336
 msgid "workspace.branches.main-advanced"
@@ -7702,7 +7709,7 @@ msgstr "Convertir en un archivo normal"
 msgid "workspace.branches.materialize.message"
 msgstr ""
 "La rama \"%s\" conserva su contenido. El archivo deja de ser una rama, así "
-"que ya no se podrá comparar con main ni fusionar en main."
+"que ya no se podrá comparar con main ni aplicar a main."
 
 #: src/app/main/data/workspace/branches.cljs:232
 msgid "workspace.branches.materialize.success"
@@ -7754,12 +7761,12 @@ msgstr ""
 
 #: src/app/main/data/workspace/branches.cljs:149
 msgid "workspace.branches.merge.nothing-selected"
-msgstr "Elige al menos un cambio para fusionar"
+msgstr "Elige al menos un cambio"
 
 #: src/app/main/data/workspace/branches.cljs:450
 msgid "workspace.branches.merge.unsupported"
 msgstr ""
-"Esta rama cambia elementos que todavía no se pueden fusionar de forma "
+"Esta rama cambia elementos que todavía no se pueden aplicar de forma "
 "automática (componentes, páginas o tokens)"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
@@ -7785,7 +7792,7 @@ msgid "workspace.branches.reviews.design.empty"
 msgstr "Todavía no hay revisiones de rama"
 
 msgid "workspace.branches.reviews.error"
-msgstr "No se han podido cargar las fusiones"
+msgstr "No se ha podido cargar lo aplicado a main"
 
 msgid "workspace.branches.reviews.from-review"
 msgstr "De la revisión de rama \"%s\""
@@ -7794,10 +7801,10 @@ msgid "workspace.branches.reviews.loading"
 msgstr "Cargando revisiones…"
 
 msgid "workspace.branches.reviews.merged"
-msgstr "Fusionada"
+msgstr "Terminada"
 
 msgid "workspace.branches.reviews.merges.empty"
-msgstr "Todavía no se ha fusionado ninguna rama en main"
+msgstr "Todavía no se ha aplicado nada a main"
 
 msgid "workspace.branches.reviews.no-comment"
 msgstr "Sin comentario"
@@ -7818,7 +7825,7 @@ msgid "workspace.branches.reviews.tab.design"
 msgstr "Revisiones de rama"
 
 msgid "workspace.branches.reviews.tab.merges"
-msgstr "Fusiones"
+msgstr "Aplicado a main"
 
 msgid "workspace.branches.reviews.title"
 msgstr "Revisiones"
@@ -8054,7 +8061,7 @@ msgstr "Rama"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:221
 msgid "workspace.branches.compare.side.main"
-msgstr "Main"
+msgstr "main"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs:321
 msgid "workspace.branches.compare.summary.changed"
@@ -8224,7 +8231,8 @@ msgstr "Esta página desaparece"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.page-goes-merge"
-msgstr "La fusión elimina esta página y todo lo que contiene: %s y %s."
+msgstr ""
+"Al aplicar este cambio se elimina la página y todo lo que contiene: %s y %s."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.page-goes-update"
@@ -8288,9 +8296,9 @@ msgstr[1] "%s copias"
 msgid "workspace.branches.compare.facts.copies-orphaned-merge"
 msgid_plural "workspace.branches.compare.facts.copies-orphaned-merge"
 msgstr[0] ""
-"1 copia de este archivo apunta a un componente que la fusión elimina."
+"1 copia de este archivo apunta a un componente que este cambio elimina."
 msgstr[1] ""
-"%s copias de este archivo apuntan a un componente que la fusión elimina."
+"%s copias de este archivo apuntan a un componente que este cambio elimina."
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/facts.cljs
 msgid "workspace.branches.compare.facts.copies-orphaned-update"
@@ -8395,8 +8403,8 @@ msgstr "Actualizar"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:402
 msgid "workspace.branches.update.confirm-message"
 msgstr ""
-"¿Actualizar \"%s\" con los últimos cambios de main? Puede sobrescribir los "
-"cambios de la rama que entren en conflicto."
+"¿Actualizar \"%s\" con los últimos cambios de main? Si hay conflictos, los "
+"decides tú antes de que cambie nada."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:401
 msgid "workspace.branches.update.confirm-title"
@@ -12053,6 +12061,50 @@ msgstr "Conflicto"
 msgid "workspace.branches.compare.attr.fill"
 msgstr "Relleno"
 
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.blur"
+msgstr "Desenfoque"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.exports"
+msgstr "Exportaciones"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.height"
+msgstr "Alto"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.interactions"
+msgstr "Interacciones"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.name"
+msgstr "Nombre"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.opacity"
+msgstr "Opacidad"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.rotation"
+msgstr "Rotación"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.shadow"
+msgstr "Sombra"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.width"
+msgstr "Ancho"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.x"
+msgstr "X"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.compare.attr.y"
+msgstr "Y"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs:143
 msgid "workspace.branches.compare.attr.gap"
 msgstr "Separación entre elementos"
@@ -12702,7 +12754,7 @@ msgstr "%s restauró %s"
 
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.event.moved-to-main"
-msgstr "Pasó a main con la fusión de %s"
+msgstr "Pasó a main al terminar %s"
 
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.event.relinked"
@@ -12915,8 +12967,8 @@ msgstr[1] "Faltan %s aprobaciones."
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.details.open-tasks-dont-block"
 msgid_plural "workspace.review.details.open-tasks-dont-block"
-msgstr[0] "1 tarea abierta no bloqueará la fusión."
-msgstr[1] "%s tareas abiertas no bloquearán la fusión."
+msgstr[0] "1 tarea abierta no impide aplicar."
+msgstr[1] "%s tareas abiertas no impiden aplicar."
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.linked-tasks"
@@ -12971,7 +13023,7 @@ msgstr "En conflicto"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
 msgid "workspace.compare.section.merges"
-msgstr "Se fusiona tal cual"
+msgstr "Entra tal cual"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
 msgid "workspace.compare.section.needs-choice"

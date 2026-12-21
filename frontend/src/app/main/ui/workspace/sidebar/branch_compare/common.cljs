@@ -152,8 +152,8 @@
 
 (defn attr-label
   "Human-readable label for a changed property key. The named attrs are
-  the ones whose raw key means nothing to a user, so each carries a
-  catalogue entry. Every other attr keeps its own key, humanised
+  the ones a user changes from the interface, or whose raw key means
+  nothing to them, so each carries a catalogue entry. Every other attr keeps its own key, humanised
   (kebab-case -> Capitalized words): a technical identifier rather than
   prose, and the last resort for an attr the catalogue does not name."
   [attr]
@@ -174,6 +174,17 @@
     :proportion-lock (tr "workspace.branches.compare.attr.lock-proportions")
     :parent-id       (tr "workspace.branches.compare.attr.parent")
     :frame-id        (tr "workspace.branches.compare.attr.container")
+    :name            (tr "workspace.branches.compare.attr.name")
+    :x               (tr "workspace.branches.compare.attr.x")
+    :y               (tr "workspace.branches.compare.attr.y")
+    :width           (tr "workspace.branches.compare.attr.width")
+    :height          (tr "workspace.branches.compare.attr.height")
+    :rotation        (tr "workspace.branches.compare.attr.rotation")
+    :opacity         (tr "workspace.branches.compare.attr.opacity")
+    :shadow          (tr "workspace.branches.compare.attr.shadow")
+    :blur            (tr "workspace.branches.compare.attr.blur")
+    :interactions    (tr "workspace.branches.compare.attr.interactions")
+    :exports         (tr "workspace.branches.compare.attr.exports")
     (-> (name attr) (str/replace #"-" " ") str/capital)))
 
 (defn hex-color

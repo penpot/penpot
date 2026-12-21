@@ -22,6 +22,7 @@
 
 (def ^:private catalogue
   #js {"workspace.branches.compare.attr.corner-radius" "Radio de esquina"
+       "workspace.branches.compare.attr.name" "Nombre"
        "workspace.branches.compare.attr.component-reference" "Referencia de componente"
        "workspace.branches.compare.value-true" "verdadero"
        "workspace.branches.compare.value-false" "falso"
@@ -49,6 +50,7 @@
 (t/deftest property-labels-come-from-the-catalogue
   (t/is (= "Radio de esquina" (attr-label :rx)))
   (t/is (= "Radio de esquina" (attr-label :ry)))
+  (t/is (= "Nombre" (attr-label :name)))
   (t/is (= "Referencia de componente" (attr-label :shape-ref))))
 
 (t/deftest an-attr-with-no-name-of-its-own-falls-back-to-its-key
