@@ -85,8 +85,6 @@
 
 .modal-content {
   @include use-typography("body-small");
-
-  margin-block-end: var(--sp-xxl);
 }
 
 .input-wrapper {
