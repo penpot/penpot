@@ -16,13 +16,12 @@
    [app.main.data.workspace.grid-layout.editor :as dwge]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.store :as st]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.hooks :as hooks]
-   [app.main.ui.icons :as deprecated-icon]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [rumext.v2 :as mf]))
@@ -234,62 +233,56 @@
         (when (and (not multiple?) (= :auto cell-mode))
           [:div {:class (stl/css :row)}
            [:div {:class (stl/css :grid-coord-group)}
-            [:span {:class (stl/css :icon)} deprecated-icon/flex-vertical]
-            [:div {:class (stl/css :coord-input)}
-             [:> deprecated-input/numeric-input*
-              {:placeholder "--"
-               :title "Column"
-               :on-click #(dom/select-target %)
-               :on-change (partial on-grid-coordinates :all :column)
-               :is-integer true
-               :value column}]]]
+            [:> icon* {:icon-id i/flex-vertical
+                       :class (stl/css :coord-icon)
+                       :aria-hidden true}]
+            [:> numeric-input* {:class (stl/css :coord-input)
+                                :placeholder "--"
+                                :property "Column"
+                                :on-change (partial on-grid-coordinates :all :column)
+                                :value column}]]
 
            [:div {:class (stl/css :grid-coord-group)}
-            [:span {:class (stl/css :icon)} deprecated-icon/flex-horizontal]
-            [:div {:class (stl/css :coord-input)}
-             [:> deprecated-input/numeric-input*
-              {:placeholder "--"
-               :title "Row"
-               :on-click #(dom/select-target %)
-               :on-change (partial on-grid-coordinates :all :row)
-               :is-integer true
-               :value row}]]]])
+            [:> icon* {:icon-id i/flex-horizontal
+                       :class (stl/css :coord-icon)
+                       :aria-hidden true}]
+            [:> numeric-input* {:class (stl/css :coord-input)
+                                :placeholder "--"
+                                :property "Row"
+                                :on-change (partial on-grid-coordinates :all :row)
+                                :value row}]]])
 
         (when (and (not multiple?) (or (= :manual cell-mode) (= :area cell-mode)))
           [:div {:class (stl/css :row)}
            [:div {:class (stl/css :grid-coord-group)}
-            [:span {:class (stl/css :icon)} deprecated-icon/flex-vertical]
-            [:div {:class (stl/css :coord-input)}
-             [:> deprecated-input/numeric-input*
-              {:placeholder "--"
-               :on-pointer-down #(dom/select-target %)
-               :on-change (partial on-grid-coordinates :start :column)
-               :is-integer true
-               :value column}]]
-            [:div {:class (stl/css :coord-input)}
-             [:> deprecated-input/numeric-input*
-              {:placeholder "--"
-               :on-pointer-down #(dom/select-target %)
-               :on-change (partial on-grid-coordinates :end :column)
-               :is-integer true
-               :value column-end}]]]
+            [:> icon* {:icon-id i/flex-vertical
+                       :class (stl/css :coord-icon)
+                       :aria-hidden true}]
+            [:> numeric-input* {:class (stl/css :coord-input :coord-input-start)
+                                :placeholder "--"
+                                :property "Column start"
+                                :on-change (partial on-grid-coordinates :start :column)
+                                :value column}]
+            [:> numeric-input* {:class (stl/css :coord-input)
+                                :placeholder "--"
+                                :property "Column end"
+                                :on-change (partial on-grid-coordinates :end :column)
+                                :value column-end}]]
 
            [:div {:class (stl/css :grid-coord-group)}
-            [:span {:class (stl/css :icon)} deprecated-icon/flex-horizontal]
-            [:div {:class (stl/css :coord-input :double)}
-             [:> deprecated-input/numeric-input*
-              {:placeholder "--"
-               :on-pointer-down #(dom/select-target %)
-               :on-change (partial on-grid-coordinates :start :row)
-               :is-integer true
-               :value row}]]
-            [:div {:class (stl/css :coord-input)}
-             [:> deprecated-input/numeric-input*
-              {:placeholder "--"
-               :on-pointer-down #(dom/select-target %)
-               :on-change (partial on-grid-coordinates :end :row)
-               :is-integer true
-               :value row-end}]]]])
+            [:> icon* {:icon-id i/flex-horizontal
+                       :class (stl/css :coord-icon)
+                       :aria-hidden true}]
+            [:> numeric-input* {:class (stl/css :coord-input :coord-input-start)
+                                :placeholder "--"
+                                :property "Row start"
+                                :on-change (partial on-grid-coordinates :start :row)
+                                :value row}]
+            [:> numeric-input* {:class (stl/css :coord-input)
+                                :placeholder "--"
+                                :property "Row end"
+                                :on-change (partial on-grid-coordinates :end :row)
+                                :value row-end}]]])
 
         [:div {:class (stl/css :row)}
          [:& set-self-alignment {:is-col? false
