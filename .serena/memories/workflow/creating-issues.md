@@ -38,7 +38,7 @@ Command what should be built. Format: `[Imperative verb] [what] in/on [where]`.
 | **Labels** | `community contribution` (PRs from non-core) · `breaking change` when the change breaks compatibility (see below) · skip workflow labels (`backport candidate`, `team-qa`) · do **not** add `bug` or `enhancement` labels (use Issue Type instead) |
 | **Milestone** | Use the current or next planned milestone when clear. Issues created from PRs inherit that PR's milestone, or none. Fetch available milestones: `gh api repos/penpot/penpot/milestones --jq '.[].title'`. If unsure, omit; assign a known milestone later with `gh issue edit --milestone`. The `create-issue` helper has no milestone option. |
 | **Project** | Always `Main` (project number 8). Use `--project "Main"` flag. |
-| **Issue Type** | `Bug` for broken behavior, `Enhancement` for improvements and ordinary feature requests, `Feature` for feature-level work, and `EPIC` for an umbrella tracking issue. Use `Question` or `Docs` when appropriate and `Task` for other work. Parentage does not decide type: fixing a bug under an epic is still a Bug. See the mapping and IDs below. |
+| **Issue Type** | `Bug` for broken behavior, `Enhancement` for improvements and ordinary feature requests, `Feature` for feature-level work, and `EPIC` for an umbrella tracking issue. Use `Task` for other work, including docs (add the `docs` label); the org has no `Docs` or `Question` type. Parentage does not decide type: fixing a bug under an epic is still a Bug. See the mapping and IDs below. |
 
 ## Breaking changes
 
@@ -139,8 +139,6 @@ Output: `https://github.com/penpot/penpot/issues/<NUMBER>`
 | Enhancement | `IT_kwDOAcyBPM4B_IQN` |
 | Feature | `IT_kwDOAcyBPM4AX5Nf` |
 | Task | `IT_kwDOAcyBPM4AX5NY` |
-| Question | `IT_kwDOAcyBPM4B_IQj` |
-| Docs | `IT_kwDOAcyBPM4B_IQz` |
 | EPIC | `IT_kwDOAcyBPM4CEMzF` |
 
 **Map:**
@@ -148,7 +146,7 @@ Output: `https://github.com/penpot/penpot/issues/<NUMBER>`
 - Enhancement / new feature → Enhancement
 - Feature-level work → Feature
 - Umbrella/EPIC tracking issue that groups sub-issues → EPIC
-- Docs → Docs
+- Docs → Task, with the `docs` label
 - None of the above → Task
 
 **Set it:**
