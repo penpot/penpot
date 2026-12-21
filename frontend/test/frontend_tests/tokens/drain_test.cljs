@@ -463,6 +463,36 @@
                       @requests)
                    "drained again for any token"))))))))
 
+(defn- tokens-ready?
+  "Stopper of `run-store*` once the current page holds its values."
+  [stream]
+  (rx/filter (ptk/type? ::dwtc/tokens-ready) stream))
+
+(t/deftest ^:async opening-the-file-drains-the-pages-a-drain-left
+  (let [requests (atom [])]
+    (await
+     (with-drain
+       (inline-worker requests)
+       (^:async fn []
+         (let [file  (setup-file)
+               store (ths/setup-store file)]
+           ;; The page opens first: its tokens are resolved, so the check
+           ;; that follows the libraries answers at once
+           (await (tohs/run-store*
+                   store [(dwtc/initialize (:id file))
+                          (dwtc/check-page {:opening? true})]
+                   tokens-ready?))
+           (t/is (empty? @requests) "nothing is drained before the libraries")
+           ;; The other page holds 10, a value of an older version of the
+           ;; token, as a drain that didn't end leaves it
+           (let [state (await (tohs/run-store*
+                               store [(ptk/data-event :app.main.data.workspace/all-libraries-resolved
+                                                      {:file-id (:id file)})]
+                               drained?))]
+             (t/is (= 50 (r1 state :other)) "the other page is set")
+             (t/is (= [{:values {"radius" 50} :token-names nil}] @requests)
+                   "once, for any token"))))))))
+
 (t/deftest ^:async a-new-token-set-drains-the-pages-the-stopped-run-left
   (let [requests (atom [])
         file     (setup-file)

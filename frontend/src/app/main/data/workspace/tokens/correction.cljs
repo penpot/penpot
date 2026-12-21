@@ -16,7 +16,9 @@
 
   A local change of the tokens that sets no page (undo, redo, a new set...)
   stops the drain of the other pages; editors start it again
-  (`app.main.data.workspace.tokens.drain`)."
+  (`app.main.data.workspace.tokens.drain`). Editors also drain the other
+  pages when the file opens, as a drain that didn't end leaves them out of
+  date."
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.logging :as l]
@@ -456,6 +458,9 @@
                                  stream)
             pending*  (volatile! {:ids #{} :remote? false})
             author*   (volatile! nil)
+            ;; The libraries of the file, and the tokens of a library used
+            ;; as tokens source, are loaded
+            libraries?* (volatile! false)
 
             infos
             (->> stream
@@ -547,7 +552,20 @@
           (->> stream
                (rx/filter (ptk/type? ::dw/all-libraries-resolved))
                (rx/filter #(= file-id (:file-id (deref %))))
-               (rx/map (fn [_] (check-page {:opening? true})))))
+               (rx/tap (fn [_] (vreset! libraries?* true)))
+               (rx/map (fn [_] (check-page {:opening? true}))))
+
+          ;; A drain that didn't end (the tab closed, the drain was off) left
+          ;; pages out of date, the main components among them, and nothing
+          ;; else sets them: they are drained once the opened page holds its
+          ;; values, with the tokens of the libraries already there. The
+          ;; check of the page may answer at once, so this watches from the
+          ;; start instead of from the libraries
+          (->> stream
+               (rx/filter (ptk/type? ::tokens-ready))
+               (rx/filter (fn [_] @libraries?*))
+               (rx/take 1)
+               (rx/map (fn [_] (drain-other-pages)))))
          (rx/take-until stopper))))))
 
 (defn finalize
