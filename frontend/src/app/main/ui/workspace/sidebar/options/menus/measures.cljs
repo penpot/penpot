@@ -72,6 +72,7 @@
     :circle  generic-options
     :frame   frame-options
     :group   generic-options
+    :image   rect-options
     :path    generic-options
     :rect    rect-options
     :svg-raw generic-options

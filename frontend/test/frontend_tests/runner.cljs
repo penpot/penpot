@@ -42,6 +42,7 @@
    [frontend-tests.data.workspace-align-test]
    [frontend-tests.data.workspace-board-link-test]
    [frontend-tests.data.workspace-clipboard-copy-test]
+   [frontend-tests.data.workspace-clipboard-image-test]
    [frontend-tests.data.workspace-clipboard-text-test]
    [frontend-tests.data.workspace-colors-test]
    [frontend-tests.data.workspace-comments-test]
@@ -208,6 +209,7 @@
    [frontend-tests.ui.copy-button-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-linking-test]
+   [frontend-tests.ui.dashboard-search-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-combobox-disabled-reason-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
@@ -342,6 +344,7 @@
    'frontend-tests.data.workspace-align-test
    'frontend-tests.data.workspace-board-link-test
    'frontend-tests.data.workspace-clipboard-copy-test
+   'frontend-tests.data.workspace-clipboard-image-test
    'frontend-tests.data.workspace-clipboard-text-test
    'frontend-tests.data.workspace-colors-test
    'frontend-tests.data.workspace-comments-test
@@ -505,6 +508,7 @@
    'frontend-tests.ui.copy-button-test
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-linking-test
+   'frontend-tests.ui.dashboard-search-test
    'frontend-tests.ui.drawarea-test
    'frontend-tests.ui.ds-combobox-disabled-reason-test
    'frontend-tests.ui.ds-controls-numeric-input-test
