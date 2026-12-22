@@ -685,3 +685,51 @@ test("The grid area name is saved on the cell", async ({ page }) => {
     "header",
   );
 });
+
+test("The z-index of a flex layout element can be typed and cleared", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-7760.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-7760.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-create-rect.json",
+  );
+
+  await workspacePage.goToWorkspace({
+    fileId: "cd90e028-326a-80b4-8004-7cdec16ffad5",
+    pageId: "cd90e028-326a-80b4-8004-7cdec16ffad6",
+  });
+
+  await workspacePage.clickToggableLayer("Flex Board");
+  await workspacePage.clickLeafLayer("Rectangle");
+
+  const zIndex = workspacePage.rightSidebar
+    .getByRole("region", { name: "Layout item section" })
+    .getByRole("textbox", { name: "z-index" });
+  await expect(zIndex).toHaveValue("");
+
+  // Select the rectangle again, so the field shows the stored value and
+  // not only what was typed.
+  const reselect = async () => {
+    await workspacePage.clickLeafLayer("Flex Board");
+    await expect(zIndex).not.toBeVisible();
+    await workspacePage.clickLeafLayer("Rectangle");
+  };
+
+  await zIndex.fill("3+2");
+  await zIndex.press("Enter");
+  await reselect();
+  await expect(zIndex).toHaveValue("5");
+
+  // An empty value removes the z-index.
+  await zIndex.fill("");
+  await zIndex.press("Enter");
+  await reselect();
+  await expect(zIndex).toHaveValue("");
+});
