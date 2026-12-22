@@ -63,6 +63,41 @@ test("The grid layout editor shows the track options and its unit dropdown", asy
   });
 });
 
+test("A grid track value can be typed and is disabled for auto tracks", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-9042.json",
+  );
+
+  await workspacePage.goToWorkspace({
+    fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+    pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+  });
+  await workspacePage.clickLeafLayer("Board");
+  await page
+    .getByTestId("inspect-layout")
+    .getByRole("button", { name: "Edit grid" })
+    .click();
+
+  const rows = page.getByTestId("inspect-layout-rows");
+  await rows.click();
+
+  const value = page.getByRole("textbox", { name: "Track value" }).first();
+  await value.fill("2");
+  await value.press("Enter");
+  await expect(rows).toContainText("2fr, 1fr");
+
+  await page.getByRole("combobox").filter({ hasText: "FR" }).first().click();
+  await page.getByRole("option", { name: "Auto" }).click();
+  await expect(rows).toContainText("auto, 1fr");
+  await expect(value).toBeDisabled();
+});
+
 test("[Taiga #9116] Copy CSS background color in the selected format in the INSPECT tab", async ({
   page,
   context,

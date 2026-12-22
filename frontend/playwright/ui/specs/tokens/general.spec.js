@@ -20,3 +20,23 @@ test.describe("Tokens tab - common tests", () => {
     await expect(tokensTabPanel).toHaveText(/Themes/);
   });
 });
+
+test.describe("Tokens tab - tools menu", () => {
+  test("The tools menu opens from the keyboard and runs Export", async ({
+    page,
+  }) => {
+    await setupEmptyTokensFileRender(page);
+
+    const tools = page.getByRole("button", { name: "Tools" });
+    await tools.focus();
+    await page.keyboard.press("Enter");
+
+    const exportItem = page.getByRole("menuitem", { name: "Export" });
+    await expect(exportItem).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Import" })).toBeVisible();
+
+    await exportItem.click();
+    await expect(page.getByRole("menu")).toBeHidden();
+    await expect(page.getByText("Export tokens")).toBeVisible();
+  });
+});

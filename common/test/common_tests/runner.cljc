@@ -20,10 +20,12 @@
    [common-tests.colors-test]
    [common-tests.data-macros-test]
    [common-tests.data-test]
+   [common-tests.data.object-diff-test]
    [common-tests.exceptions-test]
    [common-tests.features-test]
    [common-tests.files-builder-test]
    [common-tests.files-changes-test]
+   [common-tests.files-migrations-0023-test]
    [common-tests.files-migrations-0025-test]
    [common-tests.files-migrations-0026-test]
    [common-tests.files-migrations-0033-test]
@@ -35,7 +37,10 @@
    [common-tests.files-migrations-0039-test]
    [common-tests.files-migrations-0040-test]
    [common-tests.files-migrations-0041-test]
+   [common-tests.files-migrations-0043-test]
    [common-tests.files-migrations-test]
+   [common-tests.files-page-chunks-test]
+   [common-tests.files-shape-compact-test]
    [common-tests.files.changes-builder-test]
    [common-tests.files.comp-processors-test]
    [common-tests.files.helpers-test]
@@ -102,6 +107,7 @@
    [common-tests.logic.token-apply-test]
    [common-tests.logic.token-rename-test]
    [common-tests.logic.token-test]
+   [common-tests.logic.variant-properties-test]
    [common-tests.logic.variants-paste-test]
    [common-tests.logic.variants-reparent-test]
    [common-tests.logic.variants-switch-test]
@@ -116,6 +122,7 @@
    [common-tests.svg-path-test]
    [common-tests.svg-test]
    [common-tests.text-test]
+   [common-tests.thumbnails-test]
    [common-tests.time-test]
    [common-tests.token-test]
    [common-tests.transit-test]
@@ -159,12 +166,14 @@
    'common-tests.colors-test
    'common-tests.data-macros-test
    'common-tests.data-test
+   'common-tests.data.object-diff-test
    'common-tests.exceptions-test
    'common-tests.features-test
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
    'common-tests.files-changes-test
+   'common-tests.files-migrations-0023-test
    'common-tests.files-migrations-0025-test
    'common-tests.files-migrations-0026-test
    'common-tests.files-migrations-0033-test
@@ -176,11 +185,14 @@
    'common-tests.files-migrations-0039-test
    'common-tests.files-migrations-0040-test
    'common-tests.files-migrations-0041-test
+   'common-tests.files-migrations-0043-test
    'common-tests.files-migrations-test
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test
    'common-tests.files.helpers-test
    'common-tests.files.indices-test
+   'common-tests.files-page-chunks-test
+   'common-tests.files-shape-compact-test
    'common-tests.files.page-diff-test
    'common-tests.files.repair-test
    'common-tests.files.shapes-builder-test
@@ -245,9 +257,11 @@
    'common-tests.logic.token-test
    'common-tests.logic.variants-paste-test
    'common-tests.logic.variants-reparent-test
+   'common-tests.logic.variant-properties-test
    'common-tests.logic.variants-switch-test
    'common-tests.logic.variants-test
    'common-tests.math-test
+   'common-tests.types.variant-test
    'common-tests.media-test
    'common-tests.path-names-test
    'common-tests.path-names-tree-test
@@ -257,6 +271,7 @@
    'common-tests.svg-path-test
    'common-tests.svg-test
    'common-tests.text-test
+   'common-tests.thumbnails-test
    'common-tests.time-test
    'common-tests.token-test
    'common-tests.transit-test

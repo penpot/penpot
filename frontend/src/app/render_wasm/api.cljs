@@ -144,6 +144,16 @@
   (reset! viewport-dirty-during-transition? false)
   (swap! transition-epoch* inc))
 
+(defn emit-page-painted
+  "Signal that the current page's shapes are in WASM and safe for
+  post-load work (e.g. deleted-font scan). Used after page transitions
+  and after vern-driven viewport reloads that skip the transition."
+  ([]
+   (when-let [page-id (:current-page-id @st/state)]
+     (emit-page-painted page-id)))
+  ([page-id]
+   (st/emit! (ptk/data-event ::page-painted page-id))))
+
 (defn end-page-transition!
   []
   (reset! page-transition? false)
@@ -154,7 +164,10 @@
   ;; Keyboard/wheel may have moved workspace-local while WASM was frozen.
   (when (and (initialized?) @viewport-dirty-during-transition?)
     (reset! viewport-dirty-during-transition? false)
-    (sync-workspace-local-viewport! @st/state)))
+    (sync-workspace-local-viewport! @st/state))
+  ;; First full tile pass for this page is on screen; page-open work that
+  ;; must not race upload (deleted-font scan) can start now.
+  (emit-page-painted))
 
 (defn- set-transition-tiles-complete-handler!
   "Installs a tiles-complete handler bound to the current transition epoch.
@@ -638,14 +651,15 @@
     (cancel)))
 
 (defn- stop-progressive-render!
-  "Cancel the pending tile-pass rAF and invalidate any follow-ups it may schedule."
+  "Cancels the pending tile pass and invalidates its follow-up work."
   []
   (swap! render-seq* inc)
-  (when-let [frame-id wasm/internal-frame-id]
-    (timers/cancel-af! frame-id)
-    (set! wasm/internal-frame-id nil))
-  (reset! pending-render false)
-  (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE))
+  (let [frame-id wasm/internal-frame-id]
+    (set! wasm/internal-frame-id nil)
+    (reset! pending-render false)
+    (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE)
+    (when frame-id
+      (timers/cancel-af! frame-id))))
 
 (defn- register-deferred-render!
   []
@@ -865,29 +879,26 @@
   (str/starts-with? (.-type blob) "image/svg"))
 
 (defn- store-svg-image
-  "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
-   Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path. Bytes that arrive after the renderer is torn down
-   are dropped, as in `store-image-texture`."
+  "Sends raw SVG bytes to the renderer that owns the request."
   [shape-id image-id thumbnail? ^js blob]
-  (-> (.arrayBuffer blob)
-      (p/then
-       (fn [buffer]
-         ;; The renderer may have been torn down while the bytes loaded.
-         (when (wasm/live?)
-           (let [image-bytes (js/Uint8Array. buffer)
-                 ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-                 ;; + 4 bytes thumbnail flag, then the raw SVG payload.
-                 offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
-                 heap   (mem/get-heap-u8)
-                 dview  (mem/get-data-view)]
-             (-> offset
-                 (mem/write-uuid dview shape-id)
-                 (mem/write-uuid dview image-id)
-                 (mem/write-u32 dview (if thumbnail? 1 0))
-                 (mem/write-buffer heap image-bytes))
-             (h/call wasm/internal-module "_store_image")
-             true))))))
+  (let [generation @load-generation]
+    (-> (.arrayBuffer blob)
+        (p/then
+         (fn [buffer]
+           (when (and (= generation @load-generation) (wasm/live?))
+             (let [image-bytes (js/Uint8Array. buffer)
+                   ;; Header: 16 bytes shape uuid + 16 bytes image uuid
+                   ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                   offset      (mem/alloc (+ 36 (.-byteLength image-bytes)))
+                   heap        (mem/get-heap-u8)
+                   dview       (mem/get-data-view)]
+               (-> offset
+                   (mem/write-uuid dview shape-id)
+                   (mem/write-uuid dview image-id)
+                   (mem/write-u32 dview (if thumbnail? 1 0))
+                   (mem/write-buffer heap image-bytes))
+               (h/call wasm/internal-module "_store_image")
+               true)))))))
 
 (defn- store-image-url!
   "Registers the public URL an image was loaded from so SVG export can emit a
@@ -969,61 +980,70 @@
     true))
 
 (defn- store-downscaled-image
-  "Asks the browser to scale an image over the GPU texture limit down to it,
-   off the main thread, and shares the result as a texture together with the
-   original bytes. Browsers that ignore the resize options keep the thumbnail."
+  "Shares a scaled texture and the original image bytes with the renderer."
   [^js gl shape-id image-id thumbnail? ^js blob ^js img]
-  (let [[width height] (fit-to-max-side (.-width img) (.-height img) (get-max-texture-size gl))]
-    (.close img)
-    (-> (p/all [(js/createImageBitmap blob #js {:resizeWidth   width
-                                                :resizeHeight  height
-                                                :resizeQuality "high"})
-                (.arrayBuffer blob)])
+  (let [generation     @load-generation
+        current?       #(and (= generation @load-generation) (wasm/live?))
+        [width height] (fit-to-max-side (.-width img) (.-height img) (get-max-texture-size gl))]
+    (-> (js/createImageBitmap blob #js {:resizeWidth   width
+                                        :resizeHeight  height
+                                        :resizeQuality "high"})
         (p/then
-         (fn [[^js scaled buffer]]
-           ;; The renderer may have been torn down while the image scaled.
-           (if (and (wasm/live?) (fits-texture? gl scaled))
-             (store-image-texture gl shape-id image-id thumbnail? scaled (js/Uint8Array. buffer))
-             (.close scaled)))))))
+         (^:async fn [^js scaled]
+           (try
+             (when (and (current?) (fits-texture? gl scaled))
+               (let [buffer (await (.arrayBuffer blob))]
+                 (when (current?)
+                   (store-image-texture gl shape-id image-id thumbnail? scaled (js/Uint8Array. buffer)))))
+             (finally
+               (.close scaled))))))))
 
 (defn- store-raster-image
-  "Shares a decoded image as a WebGL texture. Images over the GPU texture
-   limit are scaled down to it first."
+  "Shares a decoded image as a WebGL texture within the GPU texture limit."
   [shape-id image-id thumbnail? ^js blob ^js img]
-  (if-let [gl (webgl/get-webgl-context)]
-    (if (fits-texture? gl img)
-      (store-image-texture gl shape-id image-id thumbnail? img nil)
-      (store-downscaled-image gl shape-id image-id thumbnail? blob img))
-    (.close img)))
+  (try
+    (when-let [gl (webgl/get-webgl-context)]
+      (if (fits-texture? gl img)
+        (store-image-texture gl shape-id image-id thumbnail? img nil)
+        (store-downscaled-image gl shape-id image-id thumbnail? blob img)))
+    (finally
+      (.close img))))
 
 (defn- fetch-image
-  "Loads an image and hands it to WASM. Raster images are decoded by the
-   browser and shared as a WebGL texture; SVG images are sent as raw bytes
-   so Skia rasterizes them."
+  "Loads an image into the renderer that owns the request."
   [shape-id image-id thumbnail?]
-  (let [url (cf/resolve-file-media {:id image-id} thumbnail?)]
+  (let [url        (cf/resolve-file-media {:id image-id} thumbnail?)
+        generation @load-generation
+        current?   #(= generation @load-generation)]
     (store-image-url! image-id url)
     {:key url
      :thumbnail? thumbnail?
      :callback
      (fn []
-       (->> (rx/from (-> (js/fetch url)
-                         (p/then (fn [^js response] (.blob response)))))
-            (rx/mapcat
-             (fn [^js blob]
-               (rx/from
-                (if (svg-blob? blob)
-                  (store-svg-image shape-id image-id thumbnail? blob)
-                  (p/then (js/createImageBitmap blob)
-                          (partial store-raster-image shape-id image-id thumbnail? blob))))))
-            (rx/catch
-             (fn [cause]
-               (log/error :hint "Could not fetch image"
-                          :image-id image-id
-                          :thumbnail? thumbnail?
-                          :url url
-                          :cause cause)
-               (rx/empty)))))}))
+       (if (current?)
+         (->> (rx/from (-> (js/fetch url)
+                           (p/then (fn [^js response] (.blob response)))))
+              (rx/mapcat
+               (fn [^js blob]
+                 (if (current?)
+                   (rx/from
+                    (if (svg-blob? blob)
+                      (store-svg-image shape-id image-id thumbnail? blob)
+                      (p/then (js/createImageBitmap blob)
+                              (fn [^js bitmap]
+                                (if (current?)
+                                  (store-raster-image shape-id image-id thumbnail? blob bitmap)
+                                  (.close bitmap))))))
+                   (rx/empty))))
+              (rx/catch
+               (fn [cause]
+                 (log/error :hint "Could not fetch image"
+                            :image-id image-id
+                            :thumbnail? thumbnail?
+                            :url url
+                            :cause cause)
+                 (rx/empty))))
+         (rx/empty)))}))
 
 (defn- get-fill-images
   [leaf]
@@ -1785,7 +1805,8 @@
 
 (defn process-pending
   [shapes thumbnails full text-font-state on-complete]
-  (let [pending-thumbnails
+  (let [generation @load-generation
+        pending-thumbnails
         (d/index-by :key :callback thumbnails)
 
         pending-full
@@ -1813,8 +1834,9 @@
               ;; Callers wait on `on-complete` (worker jobs hold the serial
               ;; queue), so it must run even when the relayout throws.
               (try
-                (relayout-after-fonts! shapes text-font-state)
-                (request-render "images-loaded")
+                (when (= generation @load-generation)
+                  (relayout-after-fonts! shapes text-font-state)
+                  (request-render "images-loaded"))
                 (finally
                   (when (fn? on-complete) (on-complete)))))))
       ;; No pending images — complete immediately.
@@ -2021,7 +2043,8 @@
 (defn- set-objects-sync
   "Synchronously process all shapes (for small shape counts)."
   [shapes objects render-callback on-shapes-ready]
-  (let [prepared     (serialize-shape/serialize-shapes-batch
+  (let [generation   @load-generation
+        prepared     (serialize-shape/serialize-shapes-batch
                       shapes
                       {:include-layout? true
                        :include-fills-strokes? true})
@@ -2054,10 +2077,11 @@
       (reset! view-interaction-active? false)
       (process-pending shapes thumbnails full text-font-state
                        (fn []
-                         (if render-callback
-                           (render-callback)
-                           (request-render "set-objects-sync-complete"))
-                         (ug/dispatch! (ug/event "penpot:wasm:set-objects"))))
+                         (when render-callback (render-callback))
+                         (when (= generation @load-generation)
+                           (when-not render-callback
+                             (request-render "set-objects-sync-complete"))
+                           (ug/dispatch! (ug/event "penpot:wasm:set-objects")))))
       (sync-loaded-text-selrects shapes text-font-state))))
 
 (defn get-render-shape
@@ -2510,37 +2534,44 @@
       context-init?)))
 
 (defn clear-canvas
+  "Releases the renderer and attempts to dispose of its browser context.
+  Returns false when renderer cleanup fails."
   ([]
    (clear-canvas {}))
   ([{:keys [lose-browser-context?]
      :or {lose-browser-context? true}}]
-   ;; Stop async loads still writing into the renderer torn down here.
-   (swap! load-generation inc)
-   (try
+   (let [cleared? (volatile! true)
+         attempt  #(try
+                     (%)
+                     (catch :default cause
+                       (vreset! cleared? false)
+                       (log/error :hint "could not tear down the WASM renderer"
+                                  :cause cause)))]
+     ;; Invalidate pending uploads that check the renderer generation.
+     (swap! load-generation inc)
      ;; Release GPU objects while the context is still current.
-     (free-gpu-resources)
-
+     (attempt free-gpu-resources)
      (set! wasm/context-initialized? false)
+     (attempt stop-progressive-render!)
 
-     (stop-progressive-render!)
+     (attempt
+      (fn []
+        (reset! shapes-loading? false)
+        (reset! deferred-render? false)
+        (reset! view-interaction-active? false)
+        (when wasm/canvas
+          (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
+          (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
+        (stop-canvas-snapshot-listener!)))
 
-     ;; Reset remaining render flags so teardown cannot schedule work.
-     (reset! shapes-loading? false)
-     (reset! deferred-render? false)
-     (reset! view-interaction-active? false)
-     (text-editor/clear-cached-contents)
+     (attempt text-editor/clear-cached-contents)
 
-     ;; Remove listener before losing/deleting context.
-     (when wasm/canvas
-       (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
-       (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
-     (stop-canvas-snapshot-listener!)
+     (attempt
+      (fn []
+        (when (wasm/module-ready?)
+          (h/call wasm/internal-module "_clean_up"))))
 
-     (when (wasm/module-ready?)
-       (h/call wasm/internal-module "_clean_up"))
-
-     ;; Ensure the WebGL context is properly disposed so browsers do not keep
-     ;; accumulating active contexts between page switches.
+     ;; Browsers limit the number of active WebGL contexts.
      (when-let [handle wasm/gl-context-handle]
        (try
          ;; For hard teardown we can explicitly lose browser context.
@@ -2550,21 +2581,15 @@
            (when-let [ctx wasm/gl-context]
              (when-let [lose-ext (.getExtension ^js ctx "WEBGL_lose_context")]
                (.loseContext ^js lose-ext))))
-         (webgl/delete-context! wasm/internal-module handle)
-         (catch :default dispose-error
-           (.error js/console dispose-error))))
+         (catch :default cause
+           (log/error :hint "could not release the WebGL context"
+                      :cause cause))
+         (finally
+           (webgl/delete-context! wasm/internal-module handle))))
 
-     (wasm-gesture/reset-after-wasm-reload!)
+     (attempt wasm-gesture/reset-after-wasm-reload!)
      (wasm/reset-context-state!)
-     true
-
-     ;; If this panics we don't want to crash. This happens sometimes with
-     ;; hot-reload in development.
-     (catch :default error
-       (.error js/console error)
-       (wasm-gesture/reset-after-wasm-reload!)
-       (wasm/reset-context-state!)
-       false))))
+     @cleared?)))
 
 (defn reload-renderer!
   [{:keys [canvas

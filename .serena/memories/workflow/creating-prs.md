@@ -113,4 +113,6 @@ python3 scripts/gh.py create-pr \
 rm -f /tmp/pr-body.md
 ```
 
+If the invocation says `no issue` / `without issue` / `sin issue`, pass no `--issue` and, after creation, add the `no issue required` label with `gh pr edit <NUMBER> --repo penpot/penpot --add-label "no issue required"` — a non-draft PR with neither a linked issue nor that label fails `Require Linked Issue`.
+
 Do not pre-check authentication, push state or an existing PR: the command and `gh` report those errors. If the command reports that the branch was not pushed, report that blocker. Do not infer authorization to push from the PR request.

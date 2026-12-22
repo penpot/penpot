@@ -37,6 +37,13 @@
   padding-inline-start: var(--sp-xs);
 }
 
+// Keeps the two parts of a shortened path in one row inside the tooltip.
+.group-title .path-tooltip {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+}
+
 .pre-path {
   margin-inline-start: var(--sp-xxs);
   text-transform: initial;

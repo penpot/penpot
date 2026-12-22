@@ -1404,6 +1404,26 @@
         (t/is (contains? (-> @captured first :theme :sets) "Primitives"))
         (t/is (not (contains? (-> @captured second :theme :sets) "Primitives")))))))
 
+(t/deftest theme-active-sets-skips-the-sets-the-library-does-not-have
+  (let [file-id  (cthi/new-id! :file)
+        theme-id (cthi/new-id! :theme)
+        set-id   (cthi/new-id! :set)
+        lib      (-> (ctob/make-tokens-lib)
+                     (ctob/add-set (ctob/make-token-set :id set-id :name "Primitives")))]
+    (with-redefs [u/locate-tokens-lib (constantly lib)
+                  u/locate-token-set (fn [_file id] (ctob/get-set lib id))
+                  u/locate-token-theme
+                  (fn [_file _theme]
+                    (ctob/make-token-theme :id theme-id
+                                           :name "Theme"
+                                           :sets #{"Primitives" "Missing"}))]
+      (let [theme (ptok/token-theme-proxy "plugin-id" file-id theme-id)
+            sets  (.-activeSets theme)]
+        (t/is (= 1 (.-length sets))
+              "only the sets of the library are active")
+        (t/is (= (str set-id) (.-id (aget sets 0))))
+        (t/is (= "Primitives" (.-name (aget sets 0))))))))
+
 (t/deftest font-family-token-value-accepts-a-string
   ;; The setter validates the candidate token against the file tokens library,
   ;; so the token has to live in a real library.

@@ -11,8 +11,7 @@ Fast, smart recursive search. Respects `.gitignore` by default.
 
 ## When to use
 
-- Searching file contents across the repo for regex patterns — the
-  default code search, respects `.gitignore`.
+- Searching file contents across the repo for regex patterns — the default code search, respects `.gitignore`.
 
 ## Quick Start
 
@@ -151,5 +150,5 @@ rg -C 2 --color always "error" | less -R
 
 ## Documentation
 
-GitHub: https://github.com/BurntSushi/ripgrep
-User Guide: https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md
+- GitHub: https://github.com/BurntSushi/ripgrep
+- User guide: https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md

@@ -5,28 +5,16 @@ description: Conflict resolution flow — understand the local git conflicts, pr
 
 # Resolve Git Conflicts
 
-Resolve conflicts in the local repository. When you present the resolution plan,
-ask for approval and what comes next in the same question: approve and stop, or
-approve and continue the operation with `GIT_EDITOR=true`. If a rebase is in
-progress, also establish whether the final merge preserves individual commits
-or squashes them, because this changes when full CI must run. Never run
-`git rebase --skip` or any abort command unless the user explicitly asks.
+Resolve conflicts in the local repository. When you present the resolution plan, ask for approval and what comes next in the same question: approve and stop, or approve and continue the operation with `GIT_EDITOR=true`. If a rebase is in progress, also establish whether the final merge preserves individual commits or squashes them, because this changes when full checks must run. Run the step's checks after staging and continue only when they pass (for a squash-bound rebase, defer full checks until after the rebase completes). Never run `git rebase --skip` or any abort command unless the user explicitly asks.
 
 ## When to use
 
-- The repository has unresolved conflicts — during a rebase, merge, or
-  cherry-pick — whether the user asks about them or not.
-- The user asks to resolve conflicts, in any phrasing: "fix the merge
-  conflicts", "resolve these", "what's conflicting here?".
+- The repository has unresolved conflicts — during a rebase, merge, or cherry-pick — whether the user asks about them or not.
+- The user asks to resolve conflicts, in any phrasing: "fix the merge conflicts", "resolve these", "what's conflicting here?".
 
 ## Phase 1 — Understand the problem (read-only)
 
-1. Run `git status` to detect the conflict state (rebase, merge, cherry-pick, etc.) and list conflicted files.
-   If a rebase is in progress, inspect the commits being replayed and determine
-   whether the intended merge strategy is known from the context. If it is not
-   clear whether the commits will be preserved individually or squashed, ask
-   the user in Phase 2; do not infer the eventual merge strategy from the
-   rebase state alone.
+1. Run `git status` to detect the conflict state (rebase, merge, cherry-pick, etc.) and list conflicted files. If a rebase is in progress, inspect the commits being replayed and determine whether the intended merge strategy is known from the context. If it is not clear whether the commits will be preserved individually or squashed, ask the user in Phase 2; do not infer the eventual merge strategy from the rebase state alone.
 2. For each conflicted (unmerged) file, understand the situation **without modifying anything**:
    - Read the file and identify the conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`).
    - Inspect both sides — `git show <ours>:<file>` and `git show <theirs>:<file>` — plus `git log`/`git show` on the commits involved to understand intent.
@@ -39,11 +27,9 @@ or squashes them, because this changes when full CI must run. Never run
    - Your proposed resolution and the reasoning behind it.
    - How the two sides are combined (both additive → merge; both modify the same code → keep the semantically correct version, merging intent from both sides when clear from code and context).
 4. For a rebase, state the CI strategy in the plan:
-   - **Preserve individual commits (no squash):** run full CI for the affected
-     modules at each resolved rebase step before continuing. This keeps every
-     commit that will remain in history independently verified.
-   - **Squash commits:** do not run full CI at each rebase step. Run full CI
-     once for all affected modules after the rebase completes.
+   - **Preserve individual commits (no squash):** run full CI for the affected modules at each resolved rebase step before continuing. This keeps every commit that will remain in history independently verified.
+   - **Squash commits:** do not run full CI at each rebase step. Run full CI once for all affected modules after the rebase completes.
+
    In either strategy, always perform the conflict-integrity checks in Phase 4.
 5. **Ask the user only when genuinely unclear.** Do not ask about anything you can determine yourself from the code, commit messages, or context. Only decisions that are not determinable and change the outcome warrant a question. If rebase strategy is unclear, ask whether commits will be preserved individually or squashed. **Collect all open questions together at the end of the plan.**
 6. **Ask for approval together with what comes next.** Ask open questions, including the rebase strategy when needed, and approval in the same `question` call (in chat if the tool is unavailable): **Approve and stop** (default) or **Approve and continue**. Wait for the answer before editing, staging, or otherwise modifying anything. When the user asks for changes, rework the plan and ask again. If the answer approves without choosing, treat it as **Approve and stop** and say so in the report.
@@ -56,32 +42,17 @@ or squashes them, because this changes when full CI must run. Never run
 
 7. **Stage every resolved file** with `git add <file>`. Do not stage unrelated untracked files unless clearly part of the resolution.
 8. Verify no conflict markers remain (search for `<<<<<<<` / `>>>>>>>` in resolved files) and that `git status` shows no unmerged paths.
-9. Select module CI based on the operation and the agreed strategy:
-   - Rebase preserving individual commits: after each resolved step, run
-     `./scripts/ci MODULE...` for the affected modules before continuing.
-   - Rebase that will be squashed: do not run full CI at intermediate steps;
-     defer `./scripts/ci MODULE...` for all affected modules until after the
-     rebase completes.
-   - Other operations: run the checks relevant to the resolved step; use
-     `./scripts/ci MODULE...` for affected modules when appropriate.
-   Follow `mem:scripts/ci` (entry point: the `local-ci` skill), and wait for
-   each run to finish. Do not overlap resource-heavy CI runs.
-10. If any check fails, report the failed `module:task` and its `.ci-logs/`
-    path, diagnose the likely cause, and present a concrete proposal to fix it.
-    Do not leave the failure as a bare report. Do not make corrective edits
-    without the user's approval. Ask whether the user approves the proposed
-    fix; wait for the answer before editing or continuing. For a rebase
-    preserving commits, do not continue past a failing step until the user
-    approves and the proposed fix is verified. For a squash rebase, finish the
-    rebase before final CI; if final CI fails, the rebase is complete but
-    unverified, and present the diagnosis and fix proposal.
+9. Select the checks of the modules the step touches based on the operation and the agreed strategy, using the commands the project declares for them (follow its required memory reads), and wait for each run to end without overlapping resource-heavy checks:
+   - Rebase preserving individual commits: after each resolved step, run the declared checks for the affected modules before continuing.
+   - Rebase that will be squashed: do not run full checks at intermediate steps; defer the declared checks for all affected modules until after the rebase completes.
+   - Other operations: run the checks relevant to the resolved step.
+
+   If a run moves to the background, wait for its completion notification instead of polling. When the step touches no code module (documentation only), there is no module check to run; say so in the report. When the project declares no checks, ask the user how to verify instead of inventing commands.
+10. If any check fails, stop and report the failed check with its log path, diagnose the likely cause, and present a concrete proposal to fix it; ask the user whether they approve the proposed fix and wait for the answer before editing or continuing — never continue past a failing step or make corrective edits without that approval. After an approved fix, rerun the failed checks and require them to pass before continuing (commit-preserving) or reporting the result verified (squash-bound final checks). For a squash-bound rebase, finish the rebase before final checks; if final checks fail, the rebase is complete but unverified — present the diagnosis, the fix proposal, and the approval question.
 
 ## Phase 5 — Continue the operation
 
-11. When the answer was **Approve and continue** and the required checks for
-    this step passed (conflict-integrity checks for intermediate squash-rebase
-    steps), run the continuation command for the state detected in Phase 1
-    with `GIT_EDITOR=true`:
+11. When the answer was **Approve and continue** and the required checks for this step passed (conflict-integrity checks for intermediate squash-rebase steps), run the continuation command for the state detected in Phase 1 with `GIT_EDITOR=true`:
     - rebase → `GIT_EDITOR=true git rebase --continue`
     - cherry-pick → `GIT_EDITOR=true git cherry-pick --continue`
     - merge → `GIT_EDITOR=true git merge --continue`
@@ -89,17 +60,10 @@ or squashes them, because this changes when full CI must run. Never run
 
     `GIT_EDITOR=true` takes the commit message git would ask you to confirm instead of opening an editor.
 12. If the command refuses to progress (nothing staged, empty commit, a message it needs to edit), stop and report. Never `--skip` or invent changes; skipping and aborting need an explicit request from the user.
-13. If it stops on another conflict, go back to Phase 1 for that step: same
-    read-only analysis, resolution plan, approval question, and checks. For a
-    rebase, keep applying the agreed commit-preserving or squash CI strategy.
-14. When a squash rebase completes, run full CI for all affected modules now.
-    If a module fails, follow step 10: diagnose and propose a fix; report the
-    rebase as complete but unverified until the failure is resolved and checks
-    pass.
+13. If it stops on another conflict, go back to Phase 1 for that step: same read-only analysis, resolution plan, approval question, and checks. For a rebase, keep applying the agreed commit-preserving or squash CI strategy.
+14. When a squash rebase completes, run full CI for all affected modules now. If a module fails, follow step 10: diagnose and propose a fix; report the rebase as complete but unverified until the failure is resolved and checks pass.
 15. When the operation finishes, or the answer was **Approve and stop**, report and stop.
 
 ## Phase 6 — Report
 
-16. Briefly report the conflict state, how each conflicted file was resolved
-    (and any answers received to open questions), the approval answer, the
-    checks result, and what the continuation did.
+16. Briefly report the conflict state, how each conflicted file was resolved (and any answers received to open questions), the approval answer, the checks result, and what the continuation did.

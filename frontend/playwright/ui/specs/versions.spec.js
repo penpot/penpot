@@ -91,7 +91,7 @@ test("Save and restore version", async ({ page }) => {
 
 
   await page.getByRole("button", { name: "Open version menu" }).click();
-  await page.getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("menuitem", { name: "Restore" }).click();
   await page.getByRole("button", { name: "Restore" }).click();
 
   // check that the history panel is closed after restore
@@ -140,7 +140,7 @@ test("BUG 13385 - Fix viewport not updating when restoring version", async ({ pa
   // request to restore the version
   await workspacePage.rightSidebar.getByRole("button", { name: "History" }).click();
   await workspacePage.rightSidebar.getByRole("button", { name: "Open version menu" }).click();
-  await workspacePage.rightSidebar.getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("menuitem", { name: "Restore" }).click();
   // confirm modal
   await workspacePage.page.getByRole("button", { name: /Restore/i }).click();
 
@@ -159,11 +159,138 @@ test("BUG 14289 - Fix WASM crash when restoring version directly without preview
 
   await workspacePage.rightSidebar.getByRole("button", { name: "History" }).click();
   await workspacePage.rightSidebar.getByRole("button", { name: "Open version menu" }).click();
-  await workspacePage.rightSidebar.getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("menuitem", { name: "Restore" }).click();
 
   const dismissButton = workspacePage.page.getByRole("button", { name: /Dismiss/i });
   await dismissButton.click();
 
   await expect(dismissButton).toBeHidden();
   await expect(workspacePage.viewport).toBeVisible();
+});
+
+test("The History filter shows the versions of the chosen author", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  const leia = "c7ce0794-0992-8105-8004-38e630f29a9b";
+  const han = "c7ce0794-0992-8105-8004-38e630f29a9c";
+  const version = (id, label, profileId) => ({
+    "~:id": `~u406b7b01-d3e2-80e4-8005-3140249a2f${id}`,
+    "~:label": label,
+    "~:revn": 2,
+    "~:created-at": "~m1730199694953",
+    "~:created-by": "user",
+    "~:profile-id": `~u${profileId}`,
+  });
+  const json = (body) => (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/transit+json",
+      body: JSON.stringify(body),
+    });
+
+  await page.route(
+    /get-file-snapshots\?/,
+    json([
+      version("01", "Leia version", leia),
+      version("02", "Han version", han),
+    ]),
+  );
+  await page.route(
+    /get-profiles-for-file-comments\?/,
+    json([
+      { "~:id": `~u${leia}`, "~:fullname": "Princesa Leia" },
+      { "~:id": `~u${han}`, "~:fullname": "Han Solo" },
+    ]),
+  );
+
+  await workspacePage.goToWorkspace();
+  await workspacePage.rightSidebar
+    .getByRole("button", { name: "History" })
+    .click();
+
+  const leiaVersion = page.getByText("Leia version");
+  const hanVersion = page.getByText("Han version");
+  await expect(leiaVersion).toBeVisible();
+  await expect(hanVersion).toBeVisible();
+
+  const filter = page.getByRole("combobox", { name: "Versions filter" });
+  await filter.click();
+  await page.getByRole("option", { name: "Han Solo's versions" }).click();
+  await expect(filter).toHaveText("Han Solo's versions");
+  await expect(hanVersion).toBeVisible();
+  await expect(leiaVersion).toHaveCount(0);
+
+  await filter.click();
+  await page.getByRole("option", { name: "My versions" }).click();
+  await expect(filter).toHaveText("My versions");
+  await expect(leiaVersion).toBeVisible();
+  await expect(hanVersion).toHaveCount(0);
+});
+
+test("A version menu works from the keyboard", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.mockRPC(
+    "get-file-snapshots?file-id=*",
+    "workspace/versions-snapshot-3.json",
+  );
+  await workspacePage.goToWorkspace();
+  await page.keyboard.press("ControlOrMeta+Alt+h");
+  await page.getByRole("button", { name: "Save version" }).waitFor();
+
+  const menuButton = page.getByRole("button", { name: "Open version menu" });
+  await menuButton.focus();
+  await page.keyboard.press("Enter");
+
+  const rename = page.getByRole("menuitem", { name: "Rename" });
+  await expect(rename).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    page.getByRole("menuitem", { name: "Preview version" }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("textbox")).toBeFocused();
+  await expect(page.getByRole("textbox")).toHaveValue("INIT");
+});
+
+test("A snapshot menu opens in a group of several snapshots", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  const snapshot = (id, time) => ({
+    "~:id": `~u406b7b01-d3e2-80e4-8005-3140249a2f${id}`,
+    "~:label": `snapshot-${id}`,
+    "~:revn": 3,
+    "~:created-at": `~m${time}`,
+    "~:created-by": "system",
+  });
+  await page.route(/get-file-snapshots\?/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/transit+json",
+      body: JSON.stringify([
+        snapshot("02", 1730299694953),
+        snapshot("03", 1730299794953),
+      ]),
+    }),
+  );
+  await workspacePage.goToWorkspace();
+  await page.keyboard.press("ControlOrMeta+Alt+h");
+  await page.getByRole("button", { name: "Expand snapshots" }).click();
+
+  // The menu button of a snapshot only shows while its row is hovered.
+  const firstSnapshot = page.getByRole("listitem").locator("time").first();
+  await firstSnapshot.hover();
+  await page
+    .getByRole("button", { name: "Open version menu" })
+    .filter({ visible: true })
+    .first()
+    .click();
+
+  const pin = page.waitForRequest(/update-file-snapshot/);
+  await page.getByRole("menuitem", { name: "Pin version" }).click();
+  await pin;
 });

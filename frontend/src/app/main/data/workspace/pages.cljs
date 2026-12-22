@@ -77,7 +77,9 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
+      ;; Lazy: the first `get-frames` builds the index.
+      (let [state (dsh/update-page state file-id page-id
+                                   #(update % :objects ctst/update-page-index))
             page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 
@@ -105,7 +107,7 @@
               (rx/ignore)))))))
 
 (defn initialize-page
-  [file-id page-id]
+  [file-id page-id & {:keys [wait-paint?] :or {wait-paint? true}}]
   (assert (uuid? file-id) "expected valid uuid for `file-id`")
   (assert (uuid? page-id) "expected valid uuid for `page-id`")
 
@@ -115,7 +117,8 @@
       (if (dsh/lookup-page state file-id page-id)
         (rx/concat
          (rx/of (initialize-page* file-id page-id)
-                (fdf/fix-deleted-fonts-for-page file-id page-id))
+                (fdf/fix-deleted-fonts-for-page file-id page-id
+                                                :wait-paint? wait-paint?))
 
          ;; Disable thumbnail generation in wasm renderer
          (if (features/active-feature? state "render-wasm/v1")

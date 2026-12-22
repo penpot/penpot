@@ -54,6 +54,7 @@ desc: Learn how to import and export files in Penpot, the free, open-source desi
   <li><strong>Upload</strong>: the files are sent to Penpot, with a progress bar.</li>
   <li><strong>Import</strong>: Penpot rebuilds the pages, components and assets in your project. Large files can take several minutes.</li>
 </ol>
+<p>When importing a v3 file, Penpot can skip a fill if it contains only a gradient with no color stops and has no link to a library color. The layer and its other fills stay in place. If the skipped fill was the layer’s only fill, the layer is imported without a fill. Penpot cannot recover the missing colors.</p>
 <p>If you cancel an import, files that are still importing are not added. Files that already finished stay in your project.</p>
 
 <h3 id="import-limits">Import limits</h3>

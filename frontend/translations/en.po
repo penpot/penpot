@@ -1907,6 +1907,12 @@ msgstr ""
 "Your profile settings are too large to save. Remove some plugins and try "
 "again."
 
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"The change was not applied because it would leave the file in an invalid "
+"state."
+
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
 msgstr "The registration is currently disabled."
@@ -3296,6 +3302,10 @@ msgstr "Hide"
 #: src/app/main/ui/viewer/comments.cljs:119, src/app/main/ui/workspace/comments.cljs:78
 msgid "labels.hide-resolved-comments"
 msgstr "Hide resolved comments"
+
+#: src/app/main/ui/inspect/code.cljs:215
+msgid "labels.html"
+msgstr "HTML"
 
 #: src/app/main/ui/settings/shortcuts.cljs:595, src/app/main/ui/workspace/tokens/sidebar.cljs:142
 msgid "labels.import"
@@ -5658,6 +5668,10 @@ msgstr "Select previous layer"
 msgid "shortcuts.separate-nodes"
 msgstr "Separate nodes"
 
+#: src/app/main/data/viewer/shortcuts.cljs:77
+msgid "shortcuts.show-chrome"
+msgstr "Show interface"
+
 #: src/app/main/data/workspace/shortcuts.cljs:169
 msgid "shortcuts.show-measure"
 msgstr "Show measurements"
@@ -5758,6 +5772,10 @@ msgstr "Toggle dynamic alignment"
 #: src/app/main/data/workspace/shortcuts.cljs:647
 msgid "shortcuts.toggle-assets"
 msgstr "Toggle assets"
+
+#: src/app/main/data/viewer/shortcuts.cljs:70
+msgid "shortcuts.toggle-chrome-hidden"
+msgstr "Toggle interface"
 
 #: src/app/main/data/workspace/shortcuts.cljs:663
 msgid "shortcuts.toggle-colorpalette"
@@ -6421,6 +6439,10 @@ msgstr "Don't show interactions"
 msgid "viewer.header.fullscreen"
 msgstr "Full Screen"
 
+#: src/app/main/ui/viewer/header.cljs:144, src/app/main/ui/viewer/header.cljs:167
+msgid "viewer.header.hide-interface"
+msgstr "Hide interface"
+
 #: src/app/main/ui/viewer/header.cljs:376
 msgid "viewer.header.inspect-section"
 msgstr "Inspect (%s)"
@@ -6445,9 +6467,17 @@ msgstr "Show interactions"
 msgid "viewer.header.show-interactions-on-click"
 msgstr "Show interactions on click"
 
+#: src/app/main/ui/viewer/header.cljs:166
+msgid "viewer.header.show-interface"
+msgstr "Show interface"
+
 #: src/app/main/ui/viewer/header.cljs:248
 msgid "viewer.header.sitemap"
 msgstr "Sitemap"
+
+#: src/app/main/data/viewer.cljs:517
+msgid "viewer.interface-hidden-hint"
+msgstr "Interface hidden. Press Escape to show it again."
 
 #: src/app/main/ui/viewer/thumbnails.cljs:70
 msgid "viewer.thumbnails.scroll-left"
@@ -6488,6 +6518,10 @@ msgstr "Follow our "
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL troubleshooting guide"
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "The canvas renderer couldn't start. Reload the page to try again."
 
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
@@ -7209,6 +7243,10 @@ msgstr "Locate grid layout"
 msgid "workspace.layout-grid.editor.track-options"
 msgstr "Track options"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "Track value"
+
 #: src/app/main/ui/workspace/libraries.cljs:921
 msgid "workspace.libraries.add-shared-library"
 msgstr "Add a shared library"
@@ -7828,13 +7866,21 @@ msgstr ""
 "The font used by this text (%s) is no longer available. Reupload the font "
 "to create a typography style"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "Area"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34, src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:181
 msgid "workspace.options.grid.auto"
 msgstr "Auto"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:207
 msgid "workspace.options.grid.column"
 msgstr "Columns"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "Manual"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:249, src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:283
 msgid "workspace.options.grid.params.color"
@@ -7988,6 +8034,22 @@ msgstr "Delay"
 msgid "workspace.options.interaction-destination"
 msgstr "Destination"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "Down"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "Left"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "Right"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "Up"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:624
 msgid "workspace.options.interaction-duration"
 msgstr "Duration"
@@ -8128,6 +8190,14 @@ msgstr "Trigger"
 msgid "workspace.options.interaction-url"
 msgstr "URL"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "In"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "Out"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:39, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:335
 msgid "workspace.options.interaction-while-hovering"
 msgstr "While Hovering"
@@ -8216,6 +8286,10 @@ msgstr "Layer menu section"
 msgid "workspace.options.layer-options.toggle-layer"
 msgstr "Toggle layer visibility"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "Absolute"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
 msgstr "Max height"
@@ -8231,6 +8305,10 @@ msgstr "Min height"
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:609, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:617
 msgid "workspace.options.layout-item.layout-item-min-w"
 msgstr "Min width"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "Static"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/color_selection.cljs:273
 msgid "workspace.options.more-colors"
@@ -8255,6 +8333,14 @@ msgstr "No matching size preset"
 #: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:241, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:298
 msgid "workspace.options.opacity"
 msgstr "Opacity"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:406
+msgid "workspace.options.orientation.horizontal"
+msgstr "Horizontal"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:402
+msgid "workspace.options.orientation.vertical"
+msgstr "Vertical"
 
 #: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
 msgid "workspace.options.pixel-grid-color"

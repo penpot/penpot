@@ -16,6 +16,7 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.fix-deleted-fonts :as fdf]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.thumbnails :as th]
    [app.main.features :as features]
@@ -156,6 +157,8 @@
               ;; Keep historical content read-only until the restored file
               ;; has loaded, including when saving or loading fails.
               (rx/mapcat #(rx/of (clear-preview-state)
+                                 ;; Vern reload emits page-painted when shapes
+                                 ;; are ready (see viewport_wasm).
                                  (dwpg/initialize-page file-id page-id))))
 
          (rx/of (ntf/hide :tag :restore-dialog)
@@ -163,6 +166,9 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
+      ;; Restored snapshots must be scanned again; the page may still be
+      ;; marked scanned from before the restore.
+      (fdf/clear-fixed-pages-state)
       (th/clear-queue!))))
 
 (defn delete-version
@@ -247,6 +253,7 @@
         (let [file-id (:current-file-id state)
               page-id (:current-page-id state)]
           (rx/of (exit-preview-cleanup)
+                 ;; Vern reload emits page-painted when shapes are ready.
                  (dwpg/initialize-page file-id page-id)))))))
 
 (defn- restore-version
@@ -380,8 +387,8 @@
                   ;; causes the WASM viewport to reload its shape buffer.
                   (apply-snapshot snapshot)
                   ;; Re-initialize the page to rebuild its search index
-                  ;; and page-local state with the new snapshot
-                  ;; objects.
+                  ;; and page-local state with the new snapshot objects.
+                  ;; Vern reload emits page-painted when shapes are ready.
                   (dwpg/initialize-page file-id page-id))))
 
               (rx/catch (fn [err]

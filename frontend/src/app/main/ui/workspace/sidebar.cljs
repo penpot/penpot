@@ -280,6 +280,12 @@
         on-key-down
         (hooks/use-escape-to-close on-close-document-history dismiss-nested)
 
+        ;; The DS select keeps its own keys, so the panel takes the focus
+        ;; back when the filter list closes, and gets the next Escape.
+        focus-panel
+        (mf/use-fn
+         #(some-> (mf/ref-val panel-ref) (dom/focus!)))
+
         on-change-tab
         (mf/use-fn
          #(reset! selected* %))
@@ -313,7 +319,7 @@
       (case selected
         "history"
         [:article {:class (stl/css :history-tab)}
-         [:> versions-toolbox* {}]]
+         [:> versions-toolbox* {:on-focus-lost focus-panel}]]
 
         "actions"
         [:article {:class (stl/css :versions-tab)}

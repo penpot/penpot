@@ -59,28 +59,27 @@
                           :frame-id (::current-frame-id state)))]
       (update-in state [::files file-id :data] ch/process-changes [change] false))))
 
+(declare get-current-objects)
+
 (defn- commit-shape
   [state shape]
-  (let [parent-id
-        (-> state ::parent-stack peek)
-
-        frame-id
-        (get state ::current-frame-id)
-
-        page-id
-        (get state ::current-page-id)
-
-        change
-        {:type :add-obj
-         :id (:id shape)
-         :ignore-touched true
-         :obj shape
-         :parent-id parent-id
-         :frame-id frame-id
-         :page-id page-id}]
-
+  (let [shape-id (:id shape)
+        page-id  (get state ::current-page-id)]
+    (when (or (= root-id shape-id)
+              (contains? (get-current-objects state) shape-id))
+      (ex/raise :type :validation
+                :code :duplicate-shape-id
+                :hint "shape ID is already in use on this page or reserved for its root"
+                :shape-id shape-id
+                :page-id page-id))
     (-> state
-        (commit-change change)
+        (commit-change {:type :add-obj
+                        :id shape-id
+                        :ignore-touched true
+                        :obj shape
+                        :parent-id (-> state ::parent-stack peek)
+                        :frame-id (get state ::current-frame-id)
+                        :page-id page-id})
         (track-used-name (:name shape)))))
 
 (defn- unique-name
@@ -238,6 +237,8 @@
 (defn add-page
   [state params]
   (let [page   (-> (types.page/make-empty-page params)
+                   (cond-> (contains? params :flows)
+                     (assoc :flows (:flows params)))
                    (types.page/check-page))
         change {:type :add-page
                 :page page}]
@@ -310,7 +311,11 @@
                       (into [] (keep (partial get-shape state)))
                       (not-empty))]
 
-    (assert (some? children) "group expect to have at least 1 children")
+    (when-not children
+      (ex/raise :type :validation
+                :code :empty-children
+                :hint "expected a group with at least one shape"
+                :group-id group-id))
 
     (let [state (if (:masked-group group)
                   (let [mask  (first children)
@@ -423,7 +428,8 @@
                 (cond-> (= :svg-raw (:type params))
                   (d/update-when :content csvg/kebabize-content-node))
                 (types.shape/setup-shape)
-                (assign-shape-name state))]
+                (assign-shape-name state)
+                (types.shape/check-shape))]
     (-> state
         (commit-shape obj)
         (assoc ::last-id (:id obj)))))
@@ -599,7 +605,37 @@
         {:keys [id width height name]}
         (-> params
             (update :id default-uuid)
-            (check-add-file-media))]
+            (check-add-file-media))
+
+        previous
+        (get-in state [::file-media id])
+
+        descriptor
+        {:id id
+         :created-at (dt/now)
+         :name name
+         :width width
+         :height height
+         :file-id file-id
+         :media-id media-id
+         :is-local true
+         :mtype (get blob :mtype)}]
+
+    ;; The model is one storage object shared by many file_media_object rows,
+    ;; each with its own id and its own file. A link with no file is never
+    ;; exported, and a repeated id would leave two files owning the same link:
+    ;; in version 1 the descriptor of the old file would point at a storage
+    ;; object the package does not carry.
+    (when-not (uuid? file-id)
+      (ex/raise :type :validation
+                :code :media-without-file
+                :hint "expected a current file before adding media"))
+
+    (when (some? previous)
+      (ex/raise :type :validation
+                :code :media-id-in-use
+                :hint "the media id already exists"
+                :file-id (:file-id previous)))
 
     (-> state
         (update ::blobs assoc media-id blob)
@@ -608,15 +644,11 @@
                  :bucket "file-media-object"
                  :content-type (get blob :mtype)
                  :size (get blob :size)})
-        (update ::file-media assoc id
-                {:id id
-                 :created-at (dt/now)
-                 :name name
-                 :width width
-                 :height height
-                 :file-id file-id
-                 :media-id media-id
-                 :is-local true
-                 :mtype (get blob :mtype)})
+        (update ::file-media assoc id descriptor)
+        ;; A media descriptor has one canonical file, so the exporters can ask
+        ;; for the descriptors of a file instead of filtering the flat map once
+        ;; per file. The index is maintained here, where the file is already
+        ;; known, and nobody rebuilds it.
+        (assoc-in [::file-media-by-file file-id id] descriptor)
 
         (assoc ::last-id id))))

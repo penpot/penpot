@@ -13,8 +13,6 @@
    [app.main.data.workspace.path.shortcuts :as psc]
    [app.main.data.workspace.shortcuts :as wsc]
    [app.main.store :as st]
-   [app.main.ui.components.dropdown-menu :refer [dropdown-menu*
-                                                 dropdown-menu-item*]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
@@ -22,6 +20,7 @@
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.menu :refer [menu* menu-item*]]
    [app.main.ui.ds.layout.tab-switcher :refer [tab-switcher*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
    [app.main.ui.settings.import-shortcuts-diff-modal]
@@ -322,17 +321,16 @@
         show-menu* (mf/use-state false)
         show-menu? (deref show-menu*)
 
-        open-menu
+        toggle-menu
         (mf/use-fn
          (fn [event]
            (dom/stop-propagation event)
-           (reset! show-menu* true)))
+           (swap! show-menu* not)))
 
-        close-menu
+        on-menu-open-change
         (mf/use-fn
-         (fn [event]
-           (dom/stop-propagation event)
-           (reset! show-menu* false)))
+         (fn [open]
+           (reset! show-menu* open)))
 
         input-ref (mf/use-ref nil)
 
@@ -581,21 +579,24 @@
 
         [:div {:class (stl/css :export-wrapper)}
 
-         [:> button* {:variant "secondary"
-                      :on-click open-menu
-                      :icon i/import-export}
-          (tr "shortcuts.import-export")]
-         [:> dropdown-menu* {:show show-menu?
-                             :on-close close-menu
-                             :id "tokens-menu"
-                             :class (stl/css :import-export-menu)}
-          [:> dropdown-menu-item* {:class (stl/css :import-export-menu-item)
-                                   :on-click on-import-file}
-           [:div {:class (stl/css :import-menu-item)}
-            [:div (tr "labels.import")]]]
+         [:> menu* {:is-open show-menu?
+                    :on-open-change on-menu-open-change
+                    :placement "top end"
+                    :is-dense true
+                    :class (stl/css :import-export-menu)
+                    :trigger
+                    (mf/html
+                     [:> button* {:variant "secondary"
+                                  :type "button"
+                                  :on-click toggle-menu
+                                  :icon i/import-export}
+                      (tr "shortcuts.import-export")])}
+          [:> menu-item* {:id "import"
+                          :on-action on-import-file}
+           (tr "labels.import")]
           (when has-custom-shortcuts
-            [:> dropdown-menu-item* {:class (stl/css :import-export-menu-item)
-                                     :on-click on-export}
+            [:> menu-item* {:id "export"
+                            :on-action on-export}
              (tr "labels.export")])]]
 
         [:input

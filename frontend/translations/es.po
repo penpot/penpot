@@ -1939,6 +1939,12 @@ msgstr ""
 "La configuración de tu perfil es demasiado grande y no se puede guardar. "
 "Elimina algunas extensiones e inténtalo de nuevo."
 
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"El cambio no se ha aplicado porque dejaría el archivo en un estado "
+"inválido."
+
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
 msgstr "El registro está actualmente desactivado."
@@ -2253,7 +2259,7 @@ msgstr "WebGL ha dejado de funcionar. Por favor, recarga la página para restaur
 
 #: src/app/main/ui/static.cljs:384
 msgid "errors.webgl-context-lost.main-message"
-msgstr "Ups! Se ha perdido el contexto del canvas"
+msgstr "Ups! Se ha perdido el contexto del lienzo"
 
 #: src/app/main/ui/dashboard/team.cljs:1307, src/app/main/ui/dashboard/team.cljs:1313
 msgid "errors.webhooks.connection"
@@ -3348,6 +3354,10 @@ msgstr "Ocultar"
 #: src/app/main/ui/viewer/comments.cljs:119, src/app/main/ui/workspace/comments.cljs:78
 msgid "labels.hide-resolved-comments"
 msgstr "Ocultar comentarios resueltos"
+
+#: src/app/main/ui/inspect/code.cljs:215
+msgid "labels.html"
+msgstr "HTML"
 
 #: src/app/main/ui/settings/shortcuts.cljs:595, src/app/main/ui/workspace/tokens/sidebar.cljs:142
 msgid "labels.import"
@@ -5223,19 +5233,19 @@ msgstr "Unión"
 
 #: src/app/main/data/workspace/shortcuts.cljs:281
 msgid "shortcuts.bring-back"
-msgstr "Enviar detrás"
+msgstr "Enviar al fondo"
 
 #: src/app/main/data/workspace/shortcuts.cljs:267
 msgid "shortcuts.bring-backward"
-msgstr "Enviar al fondo"
+msgstr "Enviar atrás"
 
 #: src/app/main/data/workspace/shortcuts.cljs:260
 msgid "shortcuts.bring-forward"
-msgstr "Mover al frente"
+msgstr "Mover hacia delante"
 
 #: src/app/main/data/workspace/shortcuts.cljs:274
 msgid "shortcuts.bring-front"
-msgstr "Mover hacia adelante"
+msgstr "Mover al frente"
 
 #: src/app/main/data/workspace/shortcuts.cljs:87
 msgid "shortcuts.clear-undo"
@@ -5708,6 +5718,10 @@ msgstr "Seleccionar capa anterior"
 msgid "shortcuts.separate-nodes"
 msgstr "Separar nodos"
 
+#: src/app/main/data/viewer/shortcuts.cljs:77
+msgid "shortcuts.show-chrome"
+msgstr "Mostrar interfaz"
+
 #: src/app/main/data/workspace/shortcuts.cljs:169
 msgid "shortcuts.show-measure"
 msgstr "Mostrar medidas"
@@ -5808,6 +5822,10 @@ msgstr "Alternar alineación"
 #: src/app/main/data/workspace/shortcuts.cljs:647
 msgid "shortcuts.toggle-assets"
 msgstr "Mostrar/ocultar recursos"
+
+#: src/app/main/data/viewer/shortcuts.cljs:70
+msgid "shortcuts.toggle-chrome-hidden"
+msgstr "Mostrar/ocultar interfaz"
 
 #: src/app/main/data/workspace/shortcuts.cljs:663
 msgid "shortcuts.toggle-colorpalette"
@@ -6490,6 +6508,10 @@ msgstr "No mostrar interacciones"
 msgid "viewer.header.fullscreen"
 msgstr "Pantalla completa"
 
+#: src/app/main/ui/viewer/header.cljs:144, src/app/main/ui/viewer/header.cljs:167
+msgid "viewer.header.hide-interface"
+msgstr "Ocultar interfaz"
+
 #: src/app/main/ui/viewer/header.cljs:376
 msgid "viewer.header.inspect-section"
 msgstr "Inspector (%s)"
@@ -6514,9 +6536,17 @@ msgstr "Mostrar interacciones"
 msgid "viewer.header.show-interactions-on-click"
 msgstr "Mostrar interacciones al hacer click"
 
+#: src/app/main/ui/viewer/header.cljs:166
+msgid "viewer.header.show-interface"
+msgstr "Mostrar interfaz"
+
 #: src/app/main/ui/viewer/header.cljs:248
 msgid "viewer.header.sitemap"
 msgstr "Mapa del sitio"
+
+#: src/app/main/data/viewer.cljs:517
+msgid "viewer.interface-hidden-hint"
+msgstr "Interfaz oculta. Pulsa Escape para volver a mostrarla."
 
 #: src/app/main/ui/viewer/thumbnails.cljs:70
 msgid "viewer.thumbnails.scroll-left"
@@ -6558,6 +6588,12 @@ msgstr "Consulta nuestra "
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guía de solución de problemas de WebGL"
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"No se pudo iniciar el renderizado WebGL del lienzo. "
+"Recarga la página y prueba de nuevo."
 
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
@@ -7283,6 +7319,10 @@ msgstr "Mostrar grid layout"
 msgid "workspace.layout-grid.editor.track-options"
 msgstr "Opciones de la pista"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "Valor de la pista"
+
 #: src/app/main/ui/workspace/libraries.cljs:921
 msgid "workspace.libraries.add-shared-library"
 msgstr "Añadir una biblioteca compartida"
@@ -7909,13 +7949,21 @@ msgstr ""
 "La fuente utilizada por este texto (%s) ya no está disponible. Vuelve a "
 "subir la fuente para crear un estilo de tipografía"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "Área"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34, src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:181
 msgid "workspace.options.grid.auto"
 msgstr "Automático"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:207
 msgid "workspace.options.grid.column"
 msgstr "Columnas"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "Manual"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:249, src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:283
 msgid "workspace.options.grid.params.color"
@@ -8069,6 +8117,22 @@ msgstr "Tiempo"
 msgid "workspace.options.interaction-destination"
 msgstr "Destino"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "Abajo"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "Izquierda"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "Derecha"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "Arriba"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:624
 msgid "workspace.options.interaction-duration"
 msgstr "Duración"
@@ -8209,6 +8273,14 @@ msgstr "Disparador"
 msgid "workspace.options.interaction-url"
 msgstr "URL"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "Entrada"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "Salida"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:39, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:335
 msgid "workspace.options.interaction-while-hovering"
 msgstr "Mientras pasa encima"
@@ -8297,6 +8369,10 @@ msgstr "Sección del menú de capas"
 msgid "workspace.options.layer-options.toggle-layer"
 msgstr "Mostrar/ocultar capa"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "Absoluta"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
 msgstr "Altura máx."
@@ -8312,6 +8388,10 @@ msgstr "Altura mín."
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:609, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:617
 msgid "workspace.options.layout-item.layout-item-min-w"
 msgstr "Ancho mín."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "Estática"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/color_selection.cljs:273
 msgid "workspace.options.more-colors"
@@ -8336,6 +8416,14 @@ msgstr "No hay tamaños predefinidos coincidentes"
 #: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:241, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:298
 msgid "workspace.options.opacity"
 msgstr "Opacidad"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:406
+msgid "workspace.options.orientation.horizontal"
+msgstr "Horizontal"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:402
+msgid "workspace.options.orientation.vertical"
+msgstr "Vertical"
 
 #: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
 msgid "workspace.options.pixel-grid-color"

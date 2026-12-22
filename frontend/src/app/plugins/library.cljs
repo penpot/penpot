@@ -232,10 +232,10 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setPluginData-non-local-library file-id)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -268,13 +268,13 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setSharedPluginData-non-local-library file-id)
 
-        (not (string? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -631,10 +631,10 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setPluginData-non-local-library file-id)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -667,13 +667,13 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setSharedPluginData-non-local-library file-id)
 
-        (not (string? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -956,10 +956,10 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setPluginData-non-local-library file-id)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -992,13 +992,13 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setSharedPluginData-non-local-library file-id)
 
-        (not (string? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -1153,7 +1153,7 @@
              components (->> data
                              :components
                              (remove (comp :deleted second))
-                             (remove (comp #(cfv/is-secondary-variant? % data) second))
+                             (remove (comp #(cfv/is-secondary-variant? data %) second))
                              (map first)
                              (map #(lib-component-proxy plugin-id file-id %)))]
          (apply array components)))}
@@ -1233,10 +1233,10 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setPluginData-non-local-library file-id)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))
@@ -1269,13 +1269,13 @@
         (not= file-id (:current-file-id @st/state))
         (u/not-valid plugin-id :setSharedPluginData-non-local-library file-id)
 
-        (not (string? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
         (not (r/check-permission plugin-id "library:write"))

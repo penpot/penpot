@@ -4,7 +4,7 @@
   "license": "MPL-2.0",
   "author": "Kaleidos INC Sucursal en España SL",
   "private": true,
-  "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975",
+  "packageManager": "pnpm@12.30.1+sha512.d097715d3b7b03933428fe0674dbcebd8feba73d08a05d9e0280138846b4aefecf56d8bf809fca0cd7e7362f28e16cb5fdd5fcd9effd5b44269da9895d4ac7a9",
   "browserslist": [
     "defaults"
   ],
@@ -33,9 +33,9 @@
     "fmt:clj": "cljfmt fix --parallel=true src/ performance/ test/ dev/asset_release.clj",
     "fmt:js": "prettier -c src/**/*.stories.jsx -c playwright/**/*.js -c scripts/**/*.js -w",
     "fmt:scss": "prettier -c resources/styles -c src/**/*.scss -w",
-    "lint:clj": "clj-kondo --fail-level error --config-dir ../.clj-kondo --lint ../common/src src/ performance/ test/performance_tests/render_wasm/ dev/asset_release.clj",
+    "lint:clj": "clj-kondo --parallel --fail-level warning --config-dir ../.clj-kondo --lint ../common/src src/ performance/ test/performance_tests/render_wasm/ dev/asset_release.clj",
     "lint:js": "exit 0",
-    "lint:renderer-benchmarks": "clj-kondo --config-dir ../.clj-kondo --lint performance/ test/performance_tests/render_wasm/",
+    "lint:renderer-benchmarks": "clj-kondo --parallel --fail-level warning --config-dir ../.clj-kondo --lint performance/ test/performance_tests/render_wasm/",
     "lint:scss": "pnpm exec stylelint '{src,resources}/**/*.scss'",
     "build:test": "pnpm run build:wasm && clojure -M:dev:shadow-cljs compile test",
     "build:renderer-benchmarks:tests": "clojure -M:dev:shadow-cljs compile performance-tests",

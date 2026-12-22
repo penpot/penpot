@@ -7,7 +7,8 @@ use crate::shapes::{
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
 
-use std::collections::{HashMap, VecDeque};
+use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
 
 use super::common::{clamp_size, has_in_flow_children, GetBounds, MIN_SIZE};
 
@@ -222,7 +223,7 @@ fn initialize_tracks(
     layout_axis: &LayoutAxis,
     flex_data: &FlexData,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let mut tracks = Vec::<TrackData>::new();
     let mut current_track = TrackData::default();
@@ -506,7 +507,7 @@ fn calculate_track_data(
     layout_bounds: &Bounds,
     layout_axis: &LayoutAxis,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let mut tracks =
         initialize_tracks(shape, layout_bounds, layout_axis, flex_data, shapes, bounds);
@@ -648,7 +649,7 @@ pub fn reflow_flex_layout(
     layout_data: &LayoutData,
     flex_data: &FlexData,
     shapes: ShapesPoolRef,
-    bounds: &mut HashMap<Uuid, Bounds>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
     // Flat bounds have no axis to lay out on nor a size to scale from.

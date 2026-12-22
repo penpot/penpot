@@ -135,6 +135,24 @@ test("Escape closes the History filter before the panel", async ({ page }) => {
   await expect(saveVersionButton(page)).toHaveCount(0);
 });
 
+test("Picking a History filter option with Enter keeps the focus on the filter", async ({
+  page,
+}) => {
+  await page.keyboard.press("ControlOrMeta+Alt+h");
+  await openHistoryAssertion(page);
+  const filter = page.getByRole("combobox", { name: "Versions filter" });
+  await filter.focus();
+  await page.keyboard.press("Enter");
+  const option = page.getByRole("option", { name: "My versions" });
+  await expect(option).toBeVisible();
+
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(option).toHaveCount(0);
+  await expect(filter).toHaveText("My versions");
+  await expect(filter).toBeFocused();
+});
+
 test("Escape closes the version menu before the History panel", async ({
   page,
 }) => {
@@ -147,14 +165,13 @@ test("Escape closes the version menu before the History panel", async ({
   await openHistoryAssertion(page);
   const menuButton = page.getByRole("button", { name: "Open version menu" });
   await menuButton.click();
-  const restoreItem = page.getByRole("button", { name: "Restore" });
+  const restoreItem = page.getByRole("menuitem", { name: "Restore" });
   await expect(restoreItem).toBeVisible();
-  await expect(menuButton).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(restoreItem).toHaveCount(0);
   await openHistoryAssertion(page);
-  await expect(menuButton).not.toBeFocused();
+  await expect(menuButton).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(saveVersionButton(page)).toHaveCount(0);
@@ -171,7 +188,7 @@ test("Escape cancels a version rename and keeps History open", async ({
   await page.keyboard.press("ControlOrMeta+Alt+h");
   await openHistoryAssertion(page);
   await page.getByRole("button", { name: "Open version menu" }).click();
-  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
   const nameInput = page.getByRole("textbox");
   await expect(nameInput).toBeFocused();
 
@@ -198,7 +215,7 @@ test("Escape closes History after a rename confirmed with Enter", async ({
   await page.keyboard.press("ControlOrMeta+Alt+h");
   await openHistoryAssertion(page);
   await page.getByRole("button", { name: "Open version menu" }).click();
-  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
   const nameInput = page.getByRole("textbox");
   await nameInput.fill("Renamed");
 
@@ -224,7 +241,7 @@ test("Escape closes History after a version is deleted", async ({ page }) => {
     "workspace/versions-snapshot-1.json",
   );
 
-  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await expect(page.getByText("There are no versions yet")).toBeVisible();
 
   await page.keyboard.press("Escape");
@@ -246,14 +263,13 @@ test("Escape closes the autosave menu before the History panel", async ({
   await page.getByRole("listitem").locator("time").hover();
   const menuButton = page.getByRole("button", { name: "Open version menu" });
   await menuButton.click();
-  const pinItem = page.getByRole("button", { name: "Pin version" });
+  const pinItem = page.getByRole("menuitem", { name: "Pin version" });
   await expect(pinItem).toBeVisible();
-  await expect(menuButton).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(pinItem).toHaveCount(0);
   await openHistoryAssertion(page);
-  await expect(menuButton).not.toBeFocused();
+  await expect(menuButton).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(saveVersionButton(page)).toHaveCount(0);

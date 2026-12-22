@@ -1,0 +1,111 @@
+name: "Preview: Follow branch"
+
+run-name: >-
+  Preview: Follow branch (${{ github.ref_name }})
+
+# Rebuilds the preview environments of a branch when it gets commits.
+#
+# They are found the way the create workflow finds them, by the ref each
+# environment's config.yaml records, and every one of them is dispatched:
+# a branch can have several environments, and there is nothing to choose
+# between when all of them are meant to follow it.
+#
+# An environment whose config.yaml says auto_update: false is left alone, and
+# so is every environment on the repository's default branch: that one is
+# written to all day, and following it would be a build per push for as many
+# environments as point at it. Those are redeployed on request.
+#
+# This builds nothing itself. preview-create reuses the images of a commit
+# that was already built, so a push that changes no code costs a dispatch and
+# a few seconds.
+
+on:
+  push:
+    branches: ['**']
+
+concurrency:
+  # Per branch, cancelling: three pushes in a minute are one deployment of
+  # the last of them. The create runs this dispatches have a group of their
+  # own, so nothing is cancelled once it is building.
+  group: preview-follow-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  follow:
+    # A deleted branch arrives as a push too, and has nothing to rebuild. The
+    # default branch is excluded here rather than in `on:` so that it cannot
+    # be re-enabled by ticking a box on one environment.
+    if: >-
+      github.event.deleted != true
+      && github.ref_name != github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - id: find
+        env:
+          BRANCH: ${{ github.ref_name }}
+          STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
+          STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
+          STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          git clone --quiet --depth 1 \
+            "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" \
+            "$RUNNER_TEMP/state"
+          previews="$RUNNER_TEMP/state/cluster/previews"
+
+          # No environment on this branch is the normal case, not a failure.
+          match=$(grep -lFx "ref: \"${BRANCH}\"" "$previews"/*/config.yaml \
+                    2>/dev/null || true)
+
+          : > "$RUNNER_TEMP/targets"
+          while read -r config; do
+            [ -n "$config" ] || continue
+            # Absent in environments created before the flag existed, and
+            # following the branch is what those already did.
+            case "$(sed -n 's/^auto_update: *//p' "$config" | head -1)" in
+              false) continue ;;
+            esac
+
+            name=$(basename "$(dirname "$config")")
+            admin_console=$(sed -n 's/^admin_console_ref: *//p' "$config" |
+                              tr -d '"' | head -1)
+            keep=$(sed -n 's/^keep: *//p' "$config" | head -1)
+            printf '%s\t%s\t%s\n' \
+              "$name" "${admin_console:-develop}" "${keep:-false}" \
+              >> "$RUNNER_TEMP/targets"
+          done <<< "$match"
+
+          count=$(wc -l < "$RUNNER_TEMP/targets")
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          [ "$count" -eq 0 ] || cut -f1 "$RUNNER_TEMP/targets" | sort
+
+      - name: Rebuild them
+        if: steps.find.outputs.count != '0'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          # Dispatching from a workflow needs a token of its own: a run
+          # started with GITHUB_TOKEN does not start further runs.
+          GH_TOKEN: ${{ secrets.ORG_WORKFLOW_TOKEN }}
+          # Where the workflow file is read from, which is not the branch
+          # being deployed.
+          DISPATCH_REF: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          while IFS=$'\t' read -r name admin_console keep; do
+            echo "::notice::rebuilding ${name} from ${BRANCH}"
+            # settings_given stays out: the settings of an environment are
+            # not this workflow's to carry, and left alone they are kept.
+            gh workflow run preview-create.yml \
+              --repo "$GITHUB_REPOSITORY" \
+              --ref "$DISPATCH_REF" \
+              -f gh_ref="$BRANCH" \
+              -f name="$name" \
+              -f nitrate_ref="$admin_console" \
+              -f auto_update=true \
+              -f keep="$keep" \
+              -f requested_by=follow-branch
+          done < "$RUNNER_TEMP/targets"

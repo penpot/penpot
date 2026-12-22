@@ -86,8 +86,9 @@
     (reduce check-shape changes mod-obj-changes)))
 
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment?]}]
-  (let [changes   (reduce
+  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? skip-validation? extra-context]}]
+  (let [redo-count (count (:redo-changes changes))
+        changes   (reduce
                    (fn [changes id]
                      (let [opts {:attrs attrs
                                  :ignore-geometry? (get ignore-tree id)
@@ -107,7 +108,32 @@
                       (pcb/reorder-grid-children ids))
 
                   (not ignore-touched)
-                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))]
+                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))
+
+        ;; Only validate changes on a page (not on a component container)
+        page-id (when (pcb/has-page-id? changes)
+                  (pcb/get-page-id changes))
+
+        ;; Only validate when the update actually produced changes: an
+        ;; otherwise no-op update would add a commit of its own.
+        changed? (> (count (:redo-changes changes)) redo-count)
+
+        ;; skip-validation? is for updates that can't break the references
+        ;; between components (e.g. geometry only). The validation covers
+        ;; the whole instance, so it could stop on copies that other
+        ;; changes have not synced yet. Computing the instance roots is only
+        ;; worth it when the validation is going to run.
+        modified-components (when (and changed? page-id (not skip-validation?))
+                              (ctn/get-all-instance-roots objects ids))
+
+        changes (if (seq modified-components)
+                  (pcb/validate-shapes changes
+                                       page-id
+                                       modified-components
+                                       (cond-> (str "generate-update-shapes: " ids " " attrs)
+                                         (some? extra-context)
+                                         (str " \n  -> from " extra-context)))
+                  changes)]
     changes))
 
 (defn- generate-update-shape-flags
@@ -257,10 +283,11 @@
    (let [objects (pcb/get-objects changes)
          data    (pcb/get-library-data changes)
          page-id (pcb/get-page-id changes)
-         page    (or (pcb/get-page changes)
-                     (ctpl/get-page data page-id))
-
+         page    (if (pcb/has-page? changes)
+                   (pcb/get-page changes)
+                   (ctpl/get-page data page-id))
          ids     (cfh/clean-loops objects ids)
+
          in-component-copy?
          (fn [shape-id]
            ;; Look for shapes that are inside a component copy, but are
@@ -269,7 +296,7 @@
            ;; If we want to specifically allow altering the copies, this is
            ;; a special case, like a component swap, in which case we want
            ;; to delete the old shape
-           (let [shape           (get objects shape-id)]
+           (let [shape (get objects shape-id)]
              (and (ctn/has-any-copy-parent? objects shape)
                   (not allow-altering-copies))))
 
@@ -318,19 +345,6 @@
                                        (id-to-delete? (:destination %)))
                                  interactions))))
                (vals objects))
-
-         changes
-         (->> (:flows page)
-              (reduce
-               (fn [changes [id flow]]
-                 (if (and (id-to-delete? (:starting-frame flow))
-                          (not (contains? ignore-flows-for (:starting-frame flow))))
-                   (-> changes
-                       (pcb/with-page page)
-                       (pcb/set-flow id nil))
-                   changes))
-               changes))
-
 
          all-parents
          (reduce (fn [res id]
@@ -390,6 +404,17 @@
              (into descendants-to-delete)
              (into empty-parents))
 
+         changes
+         (reduce (fn [changes [id flow]]
+                   (if (and (contains? all-deleted-ids (:starting-frame flow))
+                            (not (contains? ignore-flows-for (:starting-frame flow))))
+                     (-> changes
+                         (pcb/with-page page)
+                         (pcb/set-flow id nil))
+                     changes))
+                 changes
+                 (:flows page))
+
          pages-index
          (when data
            (or (:pages-index data)
@@ -448,7 +473,20 @@
                                                            (into []
                                                                  (remove #(and (ctsi/has-destination %)
                                                                                (id-to-delete? (:destination %))))
-                                                                 interactions))))))]
+                                                                 interactions))))))
+
+         modified-components (ctn/get-all-instance-roots objects all-deleted-ids)
+
+         ;; There is no need to validate deleted objects. Probably also no need to validate hidden or unmasked objects,
+         ;; but we may think of it
+
+         changes (if (seq modified-components)
+                   (pcb/validate-shapes changes
+                                        page-id
+                                        modified-components
+                                        (str "generate-delete-shapes: " ids))
+                   changes)]
+
      [all-parents changes])))
 
 
@@ -570,7 +608,19 @@
 
 
         ;; Parents that are a variant-container that becomes empty
-        empty-variant-cont (find-empty-variant-containers objects parent-id ids all-parents)]
+        empty-variant-cont (find-empty-variant-containers objects parent-id ids all-parents)
+
+        ;; Variant containers changed by the move: the ones the variants come
+        ;; from (unless they are deleted for being empty) and the one they go
+        ;; into. The shapes taken out of a variant are validated by
+        ;; generate-make-shapes-no-variant
+        variant-cont-to-validate
+        (cond-> (into #{}
+                      (comp (keep :variant-id)
+                            (remove empty-variant-cont))
+                      variant-shapes)
+          (ctk/is-variant-container? parent)
+          (conj parent-id))]
 
     (if (and (ctk/is-variant-container? parent)
              (not (every? ctk/main-instance? shapes)))
@@ -691,7 +741,12 @@
 
           ;; Remove parents when are a variant-container that becomes empty
           (cond-> (seq empty-variant-cont)
-            (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
+            (#(second (generate-delete-shapes % empty-variant-cont {}))))
+
+          (cond-> (seq variant-cont-to-validate)
+            (pcb/validate-shapes (pcb/get-page-id changes)
+                                 variant-cont-to-validate
+                                 (str "generate-relocate: " (vec ids) " to parent " parent-id)))))))
 
 (defn generate-relocate
   "Move `ids` into `parent-id`, with the changes that keep components,

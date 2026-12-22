@@ -7,11 +7,14 @@
 (ns frontend-tests.data.viewer-test
   (:require
    [app.common.uuid :as uuid]
+   [app.main.data.notifications :as ntf]
    [app.main.data.viewer :as dv]
    [app.main.router :as rt]
+   [app.util.browser-history :as bhistory]
    [beicon.v2.core :as rx]
-   [cljs.test :as t]
+   [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 (def ^:private page-id
@@ -48,6 +51,12 @@
       (t/is (= (get-in result [:viewer-local :zoom-type]) :fit))
       (t/is (number? (get-in result [:viewer-local :zoom]))))))
 
+(t/deftest zoom-to-fit-and-fill-keep-the-zoom-on-a-page-without-boards
+  (let [state (-> (base-state {:frames [] :index 0})
+                  (assoc-in [:viewer-local :zoom] 1))]
+    (t/is (= state (ptk/update dv/zoom-to-fit state)))
+    (t/is (= state (ptk/update dv/zoom-to-fill state)))))
+
 (t/deftest zoom-to-fill-clamps-out-of-bounds-index
   (t/testing "index exceeds frame count"
     (let [state (base-state {:frames [{:selrect {:width 100 :height 100}}]
@@ -78,6 +87,14 @@
     (await (async/observe (or (ptk/watch event state nil) (rx/empty))
                           :on-next #(swap! out conj %)))
     @out))
+
+(defn- watch-events-after-update
+  "Collect the events an event's watch emits, with the state the store
+   would hand it: the store runs `update` first, so `watch` sees the
+   result of the event's own update."
+  [event state]
+  (let [state (if (ptk/update? event) (ptk/update event state) state)]
+    (watch-events event state)))
 
 (defn- zoom-state
   "Build a viewer state with the given `:zoom` query param and zoom type."
@@ -283,3 +300,165 @@
       (t/is (= 1 (count events)))
       (t/is (= first-page (:page-id params)))
       (t/is (true? (::rt/replace options))))))
+
+(t/deftest toggle-chrome-hidden-hides-the-chrome-and-closes-thumbnails
+  (let [state {:viewer-local {:chrome-hidden? false
+                              :show-thumbnails true}}
+        result (ptk/update dv/toggle-chrome-hidden state)]
+    (t/is (true? (get-in result [:viewer-local :chrome-hidden?])))
+    (t/is (false? (get-in result [:viewer-local :show-thumbnails])))))
+
+(t/deftest toggle-chrome-hidden-toggles-back-and-defaults-to-visible
+  (t/testing "a hidden chrome is shown again"
+    (let [result (ptk/update dv/toggle-chrome-hidden
+                             {:viewer-local {:chrome-hidden? true}})]
+      (t/is (false? (get-in result [:viewer-local :chrome-hidden?])))))
+
+  (t/testing "a viewer-local state without the key starts visible"
+    (let [result (ptk/update dv/toggle-chrome-hidden {:viewer-local {}})]
+      (t/is (true? (get-in result [:viewer-local :chrome-hidden?]))))))
+
+(t/deftest ^:async toggle-chrome-hidden-hints-only-when-the-chrome-disappears
+  (t/testing "hiding emits the hint"
+    (let [events (await (watch-events-after-update dv/toggle-chrome-hidden
+                                                   {:viewer-local {:chrome-hidden? false}}))]
+      (t/is (= 1 (count events)))
+      (t/is (ptk/type? ::ntf/show (first events)))))
+
+  (t/testing "showing emits nothing"
+    (t/is (empty? (await (watch-events-after-update dv/toggle-chrome-hidden
+                                                    {:viewer-local {:chrome-hidden? true}}))))))
+
+(t/deftest toggle-chrome-hidden-does-nothing-in-the-inspect-section
+  (let [state {:route {:query-params {:section "inspect"}}
+               :viewer-local {:chrome-hidden? false}}]
+    (t/is (= state (ptk/update dv/toggle-chrome-hidden state)))))
+
+(t/deftest ^:async toggle-chrome-hidden-in-the-inspect-section-emits-no-hint
+  ;; A chrome hidden in another section stays hidden in the state when
+  ;; the route changes; the inspect section shows no chrome, so the
+  ;; shortcut must not hint there either.
+  (let [state {:route {:query-params {:section "inspect"}}
+               :viewer-local {:chrome-hidden? true}}]
+    (t/is (empty? (await (watch-events-after-update dv/toggle-chrome-hidden state))))))
+
+(t/deftest show-chrome-only-acts-when-the-chrome-is-hidden
+  (t/testing "visible chrome: escape leaves the state untouched"
+    (let [state {:viewer-local {:chrome-hidden? false}}]
+      (t/is (= state (ptk/update dv/show-chrome state)))))
+
+  (t/testing "hidden chrome: escape brings it back"
+    (let [result (ptk/update dv/show-chrome {:viewer-local {:chrome-hidden? true}})]
+      (t/is (false? (get-in result [:viewer-local :chrome-hidden?]))))))
+
+(t/deftest show-chrome-does-nothing-in-the-inspect-section
+  (let [state {:route {:query-params {:section "inspect"}}
+               :viewer-local {:chrome-hidden? true}}]
+    (t/is (= state (ptk/update dv/show-chrome state)))))
+
+(t/deftest initialize-resets-chrome-hidden
+  (t/testing "a new viewer visit starts with the chrome visible"
+    (let [state {:viewer-local {:chrome-hidden? true}}
+          event (dv/initialize {:file-id page-id})
+          result (ptk/update event state)]
+      (t/is (false? (get-in result [:viewer-local :chrome-hidden?]))))))
+
+(def ^:private first-board (uuid/custom 4 1))
+(def ^:private second-board (uuid/custom 4 2))
+(def ^:private third-board (uuid/custom 4 3))
+(def ^:private hidden-board (uuid/custom 4 4))
+(def ^:private missing-board (uuid/custom 4 5))
+
+(defn- make-flow
+  [frame-id]
+  {:id (uuid/next) :name "Prototype flow" :starting-frame frame-id})
+
+(defn- bundle-with-flows
+  [starting-frames legacy-start]
+  (let [boards  [hidden-board third-board second-board first-board]
+        objects (into {uuid/zero {:id uuid/zero :type :frame :shapes boards}}
+                      (map (fn [id]
+                             [id {:id id :type :frame :parent-id uuid/zero
+                                  :hide-in-viewer (= id hidden-board)}]))
+                      boards)
+        page    (cond-> {:objects objects}
+                  (some? starting-frames)
+                  (assoc :flows (into {}
+                                      (map-indexed (fn [index frame-id]
+                                                     (let [id (uuid/custom 5 (inc index))]
+                                                       [id {:id id
+                                                            :name (str "Flow " index)
+                                                            :starting-frame frame-id}])))
+                                      starting-frames))
+
+                  (some? legacy-start)
+                  (assoc :options {:flows [(make-flow legacy-start)]}))]
+    (assoc-in (minimal-bundle [page-id]) [:file :data :pages-index page-id] page)))
+
+(defn- ^:async get-initial-frame-index
+  [bundle params]
+  (let [routes #{:viewer}
+        query  (assoc params :page-id (str page-id))
+        route  (rt/match routes (rt/resolve routes :viewer query))
+        store  (ptk/store {:state {:router routes :route route}
+                           :on-error #(t/is false (str %))})
+        token  (atom nil)]
+    (await
+     (mock/with-mocks*
+       {bhistory/set-token! (mock/stub (fn [_ value] (reset! token value)))}
+       (ptk/emit! store (dv/bundle-fetched bundle))
+       (await (async/wait-for #(some? @token) "the viewer route receives a frame index"))))
+    (some-> (rt/match routes @token) :query-params :index parse-long)))
+
+(t/deftest ^:async opens-first-canonical-flow-instead-of-legacy-flow
+  (let [bundle (bundle-with-flows [third-board first-board] second-board)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 2 index))))
+
+(t/deftest ^:async opens-first-navigable-flow-by-name-then-key
+  (let [bundle (bundle-with-flows [] nil)
+        ids    (mapv #(uuid/custom 8 %) (range 1 11))
+        names  ["Same" "Same" "A hidden" "Zulu" "Z1" "Z2" "Z3" "Z4" "Z5" "Z6"]
+        boards [second-board third-board hidden-board first-board first-board
+                first-board first-board first-board first-board first-board]
+        flows  (into {} (reverse (mapv (fn [id name board]
+                                         [id {:id id :name name :starting-frame board}])
+                                       ids names boards)))
+        bundle (assoc-in bundle [:file :data :pages-index page-id :flows] flows)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 1 index))))
+
+(t/deftest ^:async opens-first-flow-in-natural-name-order
+  (let [bundle (bundle-with-flows [] nil)
+        id-a   (uuid/custom 8 1)
+        id-b   (uuid/custom 8 2)
+        flows  {id-a {:id id-a :name "Flow 10" :starting-frame third-board}
+                id-b {:id id-b :name "Flow 2" :starting-frame second-board}}
+        bundle (assoc-in bundle [:file :data :pages-index page-id :flows] flows)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 1 index))))
+
+(t/deftest ^:async skips-hidden-and-missing-flow-starts
+  (let [bundle (bundle-with-flows [hidden-board missing-board second-board] nil)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 1 index))))
+
+(t/deftest ^:async opens-index-zero-when-all-canonical-flow-starts-are-unavailable
+  (let [bundle (bundle-with-flows [hidden-board missing-board] second-board)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 0 index))))
+
+(t/deftest ^:async opens-index-zero-when-only-a-legacy-flow-exists
+  (let [bundle (bundle-with-flows nil second-board)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 0 index))))
+
+(t/deftest ^:async opens-explicit-frame-id-over-index-and-flow
+  (let [bundle (bundle-with-flows [third-board] nil)
+        index  (await (get-initial-frame-index bundle {:frame-id (str second-board) :index "0"}))]
+    (t/is (= 1 index))))
+
+(t/deftest ^:async opens-explicit-index-over-flow
+  (let [bundle (bundle-with-flows [third-board] nil)
+        index  (await (get-initial-frame-index bundle {:index "1"}))]
+    (t/is (= 1 index))))

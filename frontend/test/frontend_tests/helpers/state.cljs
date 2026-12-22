@@ -59,6 +59,18 @@
     ptk/WatchEvent
     (watch [_ _ _] (rx/empty))))
 
+(defonce ^:private thumbnail-rendering-original (atom nil))
+
+(defn stub-thumbnail-rendering
+  "Replaces `dwth/update-thumbnail` with a no-op event for the whole test
+  process. The thumbnail queue is global and deferred, so work enqueued in
+  one test can render in another one; rendering needs a DOM that the headless
+  runner lacks. Installed once by the test runner before any test runs."
+  []
+  (when (nil? @thumbnail-rendering-original)
+    (reset! thumbnail-rendering-original dwth/update-thumbnail)
+    (set! dwth/update-thumbnail (fn [& _] (noop-thumbnail-event)))))
+
 (defn- noop-update-thumbnail
   [_file-id _page-id _frame-id _tag _requester]
   (noop-thumbnail-event))

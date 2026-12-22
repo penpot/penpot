@@ -1,6 +1,7 @@
 # Frontend dashboard
 
 - Start at `app.main.data.dashboard`, `app.main.data.team` and `app.main.ui.dashboard.team`. Dashboard initialization fetches projects and fonts, subscribes to the team and processes WebSocket messages for the global, profile, team and present organization topics.
+- `search-page*` takes the team ID from its `team` prop, not `:current-team-id`: the previous `team-container*` can clear the store ID during navigation before the new container initializes it. Skip the effect without an ID and retry when it returns; `dd/search` requires a valid ID. `frontend-tests.ui.dashboard-search-test` covers team loss and restoration in the page, and `frontend-tests.ui.team-container-test` covers dashboard unmount/remount on finalize/initialize. Neither reproduces browser Back.
 - Project fetch replaces each project map rather than merging, so a removed `deleted-at` does not linger. File summaries from creation or duplication omit `:data`. Mutations can be optimistic; bulk permanent deletion and restoration use SSE progress.
 - Pending invitations are visible only to team admins, including owners. On `insufficient-permissions`, `fetch-invitations` clears the cached list so a demoted admin cannot keep seeing email addresses or invitation controls.
 - The organization send-invitations policy does not gate listing, but gates inviting, role changes, selection, resend, deletion and link copying. Owner invitation links additionally require the team owner. Backend permission boundaries are in `mem:backend/permissions`.

@@ -16,7 +16,7 @@ mod view;
 mod wapi;
 mod wasm;
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 #[allow(unused_imports)]
 use crate::error::{Error, Result};
@@ -63,10 +63,15 @@ pub extern "C" fn set_canvas_background(raw_color: u32) -> Result<()> {
     Ok(())
 }
 
+/// Advances page rendering. Returns `FrameType::None` before the page root is loaded.
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn render(timestamp: i32, flags: u8) -> Result<FrameType> {
     with_state!(state, {
+        if !state.shapes.has(&Uuid::nil()) {
+            return Ok(FrameType::None);
+        }
+
         let render_state = get_render_state();
         state.rebuild_touched_tiles();
         // Drain the throttled modifier-tile invalidation accumulated
@@ -672,8 +677,8 @@ pub extern "C" fn set_structure_modifiers() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
 
     with_state!(state, {
-        let mut structure = HashMap::new();
-        let mut scale_content = HashMap::new();
+        let mut structure = FxHashMap::default();
+        let mut scale_content = FxHashMap::default();
         for entry in entries {
             match entry.entry_type {
                 StructureEntryType::ScaleContent => {
@@ -734,7 +739,7 @@ pub extern "C" fn set_modifiers() -> Result<()> {
         .map(|data| TransformEntry::try_from(data).map_err(|e| Error::CriticalError(e.to_string())))
         .collect::<Result<Vec<_>>>()?;
 
-    let mut modifiers = HashMap::new();
+    let mut modifiers = FxHashMap::default();
     let mut ids = Vec::<Uuid>::new();
     for entry in entries {
         modifiers.insert(entry.id, entry.transform);
@@ -770,6 +775,7 @@ pub extern "C" fn get_shape_extrect(a: u32, b: u32, c: u32, d: u32) -> Result<*m
     let id = uuid_from_u32_quartet(a, b, c, d);
 
     with_state!(state, {
+        state.shapes.lay_out_texts(&id);
         let Some(shape) = state.shapes.get(&id) else {
             return Err(Error::CriticalError("Shape not found".to_string()));
         };
@@ -828,6 +834,7 @@ pub extern "C" fn export_target(a: u32, b: u32, c: u32, d: u32, scale: f32, form
     };
 
     with_state!(state, {
+        state.shapes.lay_out_texts(&id);
         let Some(shape) = state.shapes.get(&id) else {
             return 1;
         };

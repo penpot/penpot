@@ -37,6 +37,25 @@ const optionsIcon = [
   },
 ];
 
+// The vertical sizing buttons reuse the horizontal icons turned 90°.
+const optionsRotated = [
+  {
+    id: "fix-height",
+    label: "Fix height",
+    value: "fix",
+    icon: "fixed-width",
+    iconClass: "story-rotated",
+  },
+  {
+    id: "fill-height",
+    label: "Height 100%",
+    value: "fill",
+    icon: "fill-content",
+    iconClass: "story-rotated",
+  },
+  { id: "fix-width", label: "Fix width", value: "fix-w", icon: "fixed-width" },
+];
+
 export default {
   title: "Controls/Radio Buttons",
   component: RadioButtons,
@@ -106,4 +125,19 @@ export const WithOptionDisabled = {
   args: {
     options: optionsDisabled,
   },
+};
+
+export const WithIconClass = {
+  args: {
+    options: optionsRotated,
+    selected: "fix",
+  },
+  decorators: [
+    (Story) => (
+      <>
+        <style>{".story-rotated { transform: rotate(90deg); }"}</style>
+        <Story />
+      </>
+    ),
+  ],
 };

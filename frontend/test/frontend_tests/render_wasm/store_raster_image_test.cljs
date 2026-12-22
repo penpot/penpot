@@ -11,7 +11,9 @@
   (:require
    [app.common.render-wasm.wasm :as wasm]
    [app.render-wasm.api :as wasm.api]
-   [cljs.test :as t :include-macros true]))
+   [beicon.v2.core :as rx]
+   [cljs.test :as t :include-macros true]
+   [promesa.core :as p]))
 
 (def ^:private max-texture-size 8192)
 
@@ -31,6 +33,8 @@
   #js {"_alloc_bytes"              (fn [size] (swap! calls conj [:alloc-bytes size]) 0)
        "_store_image"              (fn [] (swap! calls conj :store-image))
        "_store_image_from_texture" (fn [] (swap! calls conj :store-image-from-texture))
+       "_is_image_cached"           (fn [& _] 0)
+       "_store_image_url"           (fn [& _])
        "_read_error_code"          (fn [] 0)
        "HEAPU8"                    (js/Uint8Array. 1024)
        "HEAPU32"                   (js/Uint32Array. 64)
@@ -91,10 +95,15 @@
         initialized wasm/context-initialized?
         lost        @wasm/context-lost?
         calls       (atom [])]
-    (install-live-module calls)
-    (await (store-raster-image (fake-bitmap calls max-texture-size 100)))
-    (t/is (= [[:alloc-bytes 48] :store-image-from-texture] @calls))
-    (restore-module module initialized lost)))
+    (try
+      (install-live-module calls)
+      (await (store-raster-image (fake-bitmap calls max-texture-size 100)))
+      (t/is (= {[:alloc-bytes 48]                1
+                :store-image-from-texture        1
+                [:close max-texture-size 100]    1}
+               (frequencies @calls)))
+      (finally
+        (restore-module module initialized lost)))))
 
 (t/deftest ^:async image-over-texture-limit-goes-as-scaled-texture-with-original
   (let [module      wasm/internal-module
@@ -103,17 +112,20 @@
         create      js/globalThis.createImageBitmap
         calls       (atom [])
         size        (+ 48 (count encoded-image))]
-    (install-live-module calls)
-    (set! js/globalThis.createImageBitmap (fake-create-image-bitmap calls nil))
-    (await (store-raster-image (fake-bitmap calls 20000 100)))
-    (t/is (= [[:close 20000 100]
-              [:resize 8192 41]
-              [:alloc-bytes size]
-              :store-image-from-texture]
-             @calls))
-    (t/is (= encoded-image (heap-text 48 size)))
-    (set! js/globalThis.createImageBitmap create)
-    (restore-module module initialized lost)))
+    (try
+      (install-live-module calls)
+      (set! js/globalThis.createImageBitmap (fake-create-image-bitmap calls nil))
+      (await (store-raster-image (fake-bitmap calls 20000 100)))
+      (t/is (= {[:resize 8192 41]          1
+                [:alloc-bytes size]       1
+                :store-image-from-texture 1
+                [:close 20000 100]        1
+                [:close 8192 41]          1}
+               (frequencies @calls)))
+      (t/is (= encoded-image (heap-text 48 size)))
+      (finally
+        (set! js/globalThis.createImageBitmap create)
+        (restore-module module initialized lost)))))
 
 (t/deftest ^:async image-the-browser-cannot-scale-keeps-the-thumbnail
   (let [module      wasm/internal-module
@@ -121,12 +133,59 @@
         lost        @wasm/context-lost?
         create      js/globalThis.createImageBitmap
         calls       (atom [])]
-    (install-live-module calls)
-    (set! js/globalThis.createImageBitmap (fake-create-image-bitmap calls [20000 100]))
-    (await (store-raster-image (fake-bitmap calls 20000 100)))
-    (t/is (= [[:close 20000 100]
-              [:resize 8192 41]
-              [:close 20000 100]]
-             @calls))
-    (set! js/globalThis.createImageBitmap create)
-    (restore-module module initialized lost)))
+    (try
+      (install-live-module calls)
+      (set! js/globalThis.createImageBitmap (fake-create-image-bitmap calls [20000 100]))
+      (await (store-raster-image (fake-bitmap calls 20000 100)))
+      (t/is (= {[:resize 8192 41]   1
+                [:close 20000 100] 2}
+               (frequencies @calls)))
+      (finally
+        (set! js/globalThis.createImageBitmap create)
+        (restore-module module initialized lost)))))
+
+(t/deftest ^:async replacement-renderer-only-receives-its-own-raster-image
+  (let [module       wasm/internal-module
+        initialized  wasm/context-initialized?
+        lost         @wasm/context-lost?
+        fetch        js/globalThis.fetch
+        create       js/globalThis.createImageBitmap
+        old-calls    (atom [])
+        next-calls   (atom [])
+        resizing     (p/deferred)
+        resized      (p/deferred)
+        load-image
+        (fn []
+          (let [fill                 {:fill-image {:id (random-uuid)}}
+                content              {:children [{:children [{:children [{:fills [fill]}]}]}]}
+                [{:keys [callback]}] (wasm.api/set-shape-text-images (random-uuid) content)]
+            (p/create
+             (fn [resolve reject]
+               (->> (callback)
+                    (rx/subs! (constantly nil) reject resolve))))))]
+    (try
+      (install-live-module old-calls)
+      (set! js/globalThis.fetch (fn [_] (p/resolved (js/Response. (make-blob)))))
+      (set! js/globalThis.createImageBitmap
+            (fn [_ opts]
+              (if opts
+                (do
+                  (p/resolve resizing :resizing)
+                  resized)
+                (p/resolved (fake-bitmap old-calls 20000 100)))))
+      (let [pending (load-image)]
+        (t/is (= :resizing (await (p/race [resizing pending]))))
+        (wasm.api/clear-canvas)
+        (install-live-module next-calls)
+        (p/resolve resized (fake-bitmap old-calls 8192 41))
+        (await pending)
+        (t/is (some #{[:close 8192 41]} @old-calls))
+        (t/is (not-any? #{:store-image-from-texture} @next-calls))
+        (set! js/globalThis.createImageBitmap
+              (fn [_] (p/resolved (fake-bitmap next-calls 160 100))))
+        (await (load-image))
+        (t/is (= 1 (count (filter #{:store-image-from-texture} @next-calls)))))
+      (finally
+        (set! js/globalThis.fetch fetch)
+        (set! js/globalThis.createImageBitmap create)
+        (restore-module module initialized lost)))))

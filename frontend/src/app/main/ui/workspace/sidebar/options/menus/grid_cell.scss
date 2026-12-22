@@ -4,8 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for %input-element and %button-icon: the inputs and their icons move
-// to the DS in their own plan.
+// Only for %input-element of the area name: it moves to the DS with the text
+// inputs group.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_borders.scss" as *;
 @use "ds/_utils.scss" as *;
@@ -26,17 +26,12 @@
 
 .grid-cell-menu-title {
   grid-column: span 8;
-  font-size: px2rem(11);
 }
 
 .row {
   display: flex;
   align-items: center;
   gap: var(--sp-xs);
-}
-
-.cell-mode :global(label) {
-  padding: 0 var(--sp-m);
 }
 
 .edit-grid-btn {
@@ -61,17 +56,21 @@
   background-color: var(--color-background-tertiary);
 }
 
-// The legacy icon is a raw svg with no class of its own.
-.icon svg {
-  @extend %button-icon;
-
-  stroke: var(--color-foreground-secondary);
+.coord-icon {
+  flex-shrink: 0;
+  color: var(--color-foreground-secondary);
 }
 
+// Joined segments: square corners inside the group, a separator before each
+// field.
 .coord-input {
-  @extend %input-element;
-  @include use-typography("body-small");
+  --input-border-radius: 0 #{$br-8} #{$br-8} 0;
 
-  border-radius: 0 $br-8 $br-8 0;
+  flex: 1;
+  min-inline-size: 0;
   border-inline-start: $b-1 solid var(--color-background-primary);
+}
+
+.coord-input-start {
+  --input-border-radius: 0;
 }

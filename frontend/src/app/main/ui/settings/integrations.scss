@@ -187,6 +187,11 @@
   color: var(--color-foreground-primary);
 }
 
+// The name is cut here, so its tooltip knows when it is cut.
+.item-title-text {
+  @include text-ellipsis;
+}
+
 .item-subtitle {
   align-content: center;
   block-size: $sz-64;

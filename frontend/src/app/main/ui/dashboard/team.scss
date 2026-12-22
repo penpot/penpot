@@ -4,8 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the component-family placeholders: %input-checkbox
-// and %checkbox-icon (checkboxes, #12380) and %modal-* (modals).
+// refactor/ stays for the component-family placeholders %modal-* (modals).
 @use "refactor/common-refactor.scss" as deprecated;
 @use "dashboard/common/header";
 @use "ds/_utils.scss" as *;
@@ -336,13 +335,6 @@
 }
 
 // MEMBER ACTIONS
-.input-checkbox {
-  // TODO: remove this extended class.
-  @extend %input-checkbox;
-
-  cursor: pointer;
-}
-
 .actions-dropdown {
   box-shadow: var(--el-shadow-dark);
   display: flex;
@@ -465,6 +457,16 @@
   display: flex;
   gap: var(--sp-l);
   align-items: center;
+}
+
+.invitation-select {
+  display: flex;
+  align-items: center;
+}
+
+.invitation-email {
+  cursor: pointer;
+  color: var(--color-foreground-primary);
 }
 
 // WEBHOOKS SECTION
@@ -758,51 +760,6 @@
 
   .cancel-button {
     @extend %modal-cancel-btn;
-  }
-}
-
-// FIXME: This does not conform to our CSS Guidelines. Need to unnest and to use
-// custom properties to handle state changes.
-.input-wrapper {
-  display: flex;
-  align-items: center;
-
-  @include use-typography("body-large");
-
-  label {
-    display: flex;
-    align-items: center;
-    gap: px2rem(6);
-    cursor: pointer;
-    color: var(--color-foreground-primary);
-
-    &:focus,
-    &:focus-within {
-      span {
-        border-color: var(--color-accent-primary);
-      }
-    }
-
-    &:hover {
-      span {
-        border-color: var(--color-accent-primary-muted);
-      }
-    }
-  }
-
-  span {
-    @extend %checkbox-icon;
-    @include use-typography("body-small");
-
-    color: var(--color-foreground-secondary);
-  }
-
-  input {
-    margin: 0;
-
-    @include use-typography("body-small");
-
-    color: var(--color-foreground-secondary);
   }
 }
 
