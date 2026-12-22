@@ -9,13 +9,11 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
-   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.forms :as fc]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.forms :as fm]
    [app.util.i18n :refer [tr]]
-   [app.util.keyboard :as kbd]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
@@ -63,31 +61,31 @@
                         new-path
                         path)))]
 
-    [:> fc/form* {:class (stl/css :form-wrapper)
-                  :form form
-                  :on-submit on-submit}
-     [:> heading* {:level 2
-                   :typography "headline-medium"
-                   :class (stl/css :form-modal-title)}
-      (if (= variant "rename")
-        (tr "workspace.tokens.rename-group")
-        (tr "workspace.tokens.duplicate-group"))]
-     [:> fc/form-input* {:id "rename-node"
-                         :name :name
-                         :label (tr "workspace.tokens.token-name")
-                         :placeholder (tr "workspace.tokens.token-name")
-                         :max-length 255
-                         :variant "comfortable"
-                         :hint-type "hint"
-                         :hint-message (when (= variant "rename") (tr "workspace.tokens.rename-group-name-hint" hint-path))
-                         :auto-focus true}]
-     [:div {:class (stl/css :form-actions)}
+    [:*
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:> fc/form* {:class (stl/css :form-wrapper)
+                    :form form
+                    :on-submit on-submit}
+       [:> fc/form-input* {:id "rename-node"
+                           :name :name
+                           :label (tr "workspace.tokens.token-name")
+                           :placeholder (tr "workspace.tokens.token-name")
+                           :max-length 255
+                           :variant "comfortable"
+                           :hint-type "hint"
+                           :hint-message (when (= variant "rename") (tr "workspace.tokens.rename-group-name-hint" hint-path))
+                           :auto-focus true}]]]
+
+     [:> modal-footer* {}
       [:> button* {:variant "secondary"
+                   :type "button"
                    :name "cancel"
                    :on-click on-close} (tr "labels.cancel")]
-      [:> fc/form-submit* {:variant "primary"
-                           :disabled is-disabled?
-                           :name "rename"} (if (= variant "rename") (tr "labels.rename") (tr "labels.duplicate"))]]]))
+      [:> button* {:variant "primary"
+                   :type "button"
+                   :disabled is-disabled?
+                   :name "rename"
+                   :on-click on-submit} (if (= variant "rename") (tr "labels.rename") (tr "labels.duplicate"))]]]))
 
 (mf/defc rename-node-modal
   {::mf/register modal/components
@@ -110,30 +108,20 @@
         (mf/use-fn
          (mf/deps on-rename)
          (fn [new-name]
-           (on-rename new-name)))
+           (on-rename new-name)))]
 
-        on-key-down
-        (mf/use-fn
-         (mf/deps [close-modal])
-         (fn [event]
-           (when (kbd/esc? event)
-             (close-modal))))]
-
-    [:div {:class (stl/css :modal-overlay)
-           :on-key-down on-key-down
-           :data-testid "token-rename-node-modal"}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:class (stl/css :close-btn)
-                        :on-click close-modal
-                        :aria-label (tr "labels.close")
-                        :variant "ghost"
-                        :icon i/close}]
-      [:> rename-node-form* {:new-node-name new-node-name
-                             :node node
-                             :type type
-                             :set-id set-id
-                             :variant variant
-                             :active-tokens tokens-in-active-set
-                             :tokens-tree tokens-tree-in-selected-set
-                             :on-close close-modal
-                             :on-submit rename}]]]))
+    [:> dialog* {:size "medium"
+                 :data-testid "token-rename-node-modal"
+                 :on-close close-modal}
+     [:> modal-header* {:title (if (= variant "rename")
+                                 (tr "workspace.tokens.rename-group")
+                                 (tr "workspace.tokens.duplicate-group"))}]
+     [:> rename-node-form* {:new-node-name new-node-name
+                            :node node
+                            :type type
+                            :set-id set-id
+                            :variant variant
+                            :active-tokens tokens-in-active-set
+                            :tokens-tree tokens-tree-in-selected-set
+                            :on-close close-modal
+                            :on-submit rename}]]))
