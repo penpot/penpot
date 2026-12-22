@@ -106,6 +106,7 @@
    [common-tests.logic.text-sync-test]
    [common-tests.logic.text-touched-test]
    [common-tests.logic.token-apply-test]
+   [common-tests.logic.token-rename-test]
    [common-tests.logic.token-test]
    [common-tests.logic.token-values-test]
    [common-tests.logic.tokens-propagation-test]
@@ -256,6 +257,7 @@
    'common-tests.logic.text-sync-test
    'common-tests.logic.text-touched-test
    'common-tests.logic.token-apply-test
+   'common-tests.logic.token-rename-test
    'common-tests.logic.token-test
    'common-tests.logic.token-values-test
    'common-tests.logic.tokens-propagation-test

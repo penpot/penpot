@@ -1117,7 +1117,7 @@
                        (filter #(= % "test-token-2"))
                        (count))]
     (t/is (= 8 expected))
-    (t/is (= expected (remap/count-token-references file-data "test-token-2")))))
+    (t/is (= expected (remap/count-token-references file-data ["test-token-2"])))))
 
 (defn- setup-file-with-stale-components
   "Adds :component1 (from :frame1) and :component2 (from :frame2), and a

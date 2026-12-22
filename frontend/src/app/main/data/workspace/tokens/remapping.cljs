@@ -10,11 +10,13 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cft]
    [app.common.logging :as log]
+   [app.common.logic.tokens :as clo]
    [app.common.types.container :as ctn :refer [shapes-seq]]
    [app.common.types.file :refer [object-containers-seq]]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dh]
    [app.main.data.workspace.tokens.lookup :as lookup]
@@ -168,12 +170,18 @@
       (assoc :undo-group undo-group))))
 
 (defn- commit-remap
-  [old-token-name new-token-name undo-group]
+  [old-token-name new-token-name {:keys [undo-group scope set-id]}]
   (ptk/reify ::commit-remap
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-data     (dh/lookup-file-data state)
-            token-changes (build-remap-changes file-data old-token-name new-token-name :undo-group undo-group)]
+            token-changes (if (contains? cf/flags :tokenscript)
+                            (cond-> (-> (pcb/empty-changes)
+                                        (pcb/with-library-data file-data)
+                                        (clo/generate-rename-token-references {old-token-name new-token-name}
+                                                                              {:scope scope :set-id set-id}))
+                              (some? undo-group) (assoc :undo-group undo-group))
+                            (build-remap-changes file-data old-token-name new-token-name :undo-group undo-group))]
         (log/info :hint "token-remapping"
                   :old-name old-token-name
                   :new-name new-token-name)
@@ -182,21 +190,24 @@
 (defn- remap-all
   "Events that remap the references of each token of `renames`, pairs of old
   and new name, then set the shapes that apply the new names to their
-  values, on every page. One undo step reverts it all."
-  [renames undo-group]
-  (let [undo-group (or undo-group (uuid/next))]
+  values, on every page. One undo step reverts it all. With tokenscript,
+  `:scope` picks the sets it reaches (see `cft/rename-scope`)."
+  [renames {:keys [undo-group] :as opts}]
+  (let [undo-group (or undo-group (uuid/next))
+        opts       (assoc opts :undo-group undo-group)]
     (rx/concat
-     (rx/from (map (fn [[old-name new-name]] (commit-remap old-name new-name undo-group)) renames))
+     (rx/from (map (fn [[old-name new-name]] (commit-remap old-name new-name opts)) renames))
      (rx/of (dwtp/propagate-workspace-tokens {:token-names (into #{} (map second) renames)
                                               :undo-group undo-group})))))
 
 (defn remap-tokens
   "Main function to remap all token references when a token name changes"
-  [old-token-name new-token-name & {:keys [undo-group]}]
+  [old-token-name new-token-name & {:keys [undo-group scope set-id]}]
   (ptk/reify ::remap-tokens
     ptk/WatchEvent
     (watch [_ _ _]
-      (remap-all [[old-token-name new-token-name]] undo-group))))
+      (remap-all [[old-token-name new-token-name]]
+                 {:undo-group undo-group :scope scope :set-id set-id}))))
 
 (defn bulk-remap-tokens
   "Helper function to remap a batch of tokens, used for node renaming"
@@ -207,7 +218,7 @@
       (remap-all (map (fn [old-token new-token] [(:name old-token) (:name new-token)])
                       tokens-in-path
                       new-tokens)
-                 undo-group))))
+                 {:undo-group undo-group}))))
 
 (defn validate-token-remapping
   "Validate that a token remapping operation is safe to perform"
@@ -224,8 +235,7 @@
     :else
     {:valid? true}))
 
-(defn count-token-references
-  "Count the number of references to a token in the workspace"
+(defn- count-token-references*
   [file-data token-name]
   (let [scan-results (scan-workspace-token-references file-data token-name)]
     (log/info :hint "token-reference-scan"
@@ -234,3 +244,10 @@
               :alias-refs (count (:token-aliases scan-results))
               :total (:total-references scan-results))
     (:total-references scan-results)))
+
+(defn count-token-references
+  "Count the number of references to the tokens `token-names` in the workspace"
+  [file-data token-names]
+  (if (contains? cf/flags :tokenscript)
+    (clo/count-token-references file-data token-names)
+    (transduce (map #(count-token-references* file-data %)) + token-names)))
