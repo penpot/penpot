@@ -123,7 +123,8 @@
      error handlers do not report it again when the same error also
      reaches them as an uncaught exception or rejection."
      [cause]
-     (when (object? cause)
+     ;; Not `object?`: that is true only for plain objects, not errors.
+     (when (c/instance? js/Object cause)
        (.add ^js handled-causes cause))
      cause))
 
