@@ -242,17 +242,18 @@
 ;; --- Conflicts
 
 (defn- row-subtitle
-  [conflict res]
-  (let [conflicting (into [] (comp (map :label) (distinct)) (brc/conflict-choices conflict))
-        drops       (brc/dropped-values conflict res)]
+  "What the row of a conflict says: the side each of its questions
+  takes once it is decided (`brc/choice-summary`), what both sides
+  changed while it waits."
+  [conflict res branch-name]
+  (let [conflicting (into [] (comp (map :label) (distinct)) (brc/conflict-choices conflict))]
     (cond
       (bm/conflict-resolved? conflict res)
       (cond
         (= res :source) (tr "workspace.branches.resolve.row.kept-main")
         (= res :branch) (tr "workspace.branches.resolve.row.kept-branch")
-        (seq drops)     (tr "workspace.branches.resolve.row.drops"
-                            (str/lower (str/join ", " (distinct (map (comp brc/attr-label :attr) drops)))))
-        :else           (tr "workspace.branches.resolve.row.kept-both"))
+        :else           (or (brc/choice-summary conflict res branch-name)
+                            (tr "workspace.branches.resolve.row.kept-both")))
 
       (seq conflicting)
       (tr "workspace.branches.resolve.row.both-changed"
@@ -263,13 +264,13 @@
 
 (mf/defc conflict-row*
   {::mf/private true}
-  [{:keys [conflict selected res on-select]}]
+  [{:keys [conflict selected res branch-name on-select]}]
   (let [item-key  (dwcp/item-key conflict)
         resolved? (bm/conflict-resolved? conflict res)
         pointed?  (= item-key (mf/use-ctx pointed-row))
         on-click  (mf/use-fn (mf/deps item-key on-select) #(on-select item-key))]
     [:> change-row* {:title (or (:label conflict) "")
-                     :subtitle (row-subtitle conflict res)
+                     :subtitle (row-subtitle conflict res branch-name)
                      :icon (brc/entry-icon conflict)
                      :tone (if resolved? "success" "warning")
                      :is-selected (= selected item-key)
@@ -290,7 +291,7 @@
 
 (mf/defc conflict-group*
   {::mf/private true}
-  [{:keys [id label conflicts resolutions selected collapsed on-select on-fold]}]
+  [{:keys [id label conflicts resolutions branch-name selected collapsed on-select on-fold]}]
   (let [open?     (not (contains? collapsed id))
         on-header (mf/use-fn (mf/deps id on-fold) #(on-fold id))]
     (when (seq conflicts)
@@ -302,19 +303,22 @@
                               :conflict conflict
                               :selected selected
                               :res (get resolutions (:id conflict))
+                              :branch-name branch-name
                               :on-select on-select}]))])))
 
 (mf/defc conflict-list*
   "The conflicts of a merge or an update (`model`, a
   `brc/conflict-model`): the ones that wait for a choice, then the ones
-  decided."
-  [{:keys [model resolutions selected collapsed on-select on-fold]}]
+  decided. A decided one says which side each of its questions takes;
+  the branch is called `branch-name`."
+  [{:keys [model resolutions branch-name selected collapsed on-select on-fold]}]
   (let [{:keys [pending decided]} model]
     [:*
      [:> conflict-group* {:id "pending"
                           :label (tr "workspace.branches.resolve.group.pending" (str (count pending)))
                           :conflicts pending
                           :resolutions resolutions
+                          :branch-name branch-name
                           :selected selected
                           :collapsed collapsed
                           :on-select on-select
@@ -323,6 +327,7 @@
                           :label (tr "workspace.branches.resolve.group.decided" (str (count decided)))
                           :conflicts decided
                           :resolutions resolutions
+                          :branch-name branch-name
                           :selected selected
                           :collapsed collapsed
                           :on-select on-select

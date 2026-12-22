@@ -9,6 +9,7 @@
   as the store has it, and the actions the list, the navigator, the
   and the banner share."
   (:require
+   [app.common.data :as d]
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
@@ -42,7 +43,8 @@
                    `:phase`, `:selected` and `:hovered`;
     `:status`      of the diff (`:loading`, `:loaded`, `:error`);
     `:incoming`    true when the changes listed are main's;
-    `:excluded`, `:viewed`, `:resolutions`  the marks on the diff;
+    `:excluded`, `:viewed`, `:resolutions`  the marks on the diff, and
+                   `:by-hand` what was picked one by one on conflicts;
     `:diff`, `:data`, `:copies`  what the detail and the export read;
     `:model`       the list of changes (`brc/change-model`);
     `:conflicts`   the list of conflicts (`brc/conflict-model`);
@@ -65,7 +67,7 @@
         reviews   (mf/deref refs/branch-reviews)
 
         {:keys [branch phase selected]} mode
-        {:keys [status diff resolutions]} diff-st
+        {:keys [status diff resolutions by-hand]} diff-st
         incoming? (= :source->branch (:direction diff-st))
         excluded  (dwb/diff-excluded diff-st)
         viewed    (or (:viewed diff-st) #{})
@@ -97,6 +99,7 @@
      :excluded    excluded
      :viewed    viewed
      :resolutions (or resolutions {})
+     :by-hand     (or by-hand {})
      :diff        diff
      :data        data
      :copies      (:copies diff)
@@ -235,6 +238,20 @@
                   (:other-changes mode)
                   false)))
 
+(defn titled-objects
+  "The layers of the page whose names the canvas writes over its boards,
+  from `objects`, while comparing (`mode`, with the state of its diff,
+  `diff-st`): the board chosen goes without its name, as the tag of its
+  mark says it in that place (`app.main.ui.workspace.compare.overlays`)."
+  [mode {:keys [diff]} objects]
+  (let [selected (:selected mode)
+        item     (when (and (some? selected) (not (:hidden mode)) (not (:peek mode)))
+                   (d/seek #(= selected (dwcp/item-key %))
+                           (concat (:changes diff) (:conflicts diff))))]
+    (if (and (some? item) (contains? objects (:id item)) (brc/top-board? objects item))
+      (assoc-in objects [(:id item) :name] "")
+      objects)))
+
 (defn chosen-marks
   "The marks of `marks` the canvas shows with the entry `selected`
   chosen: its own, the ones of the layers that use it (`:usage`) and the
@@ -361,24 +378,28 @@
 (defn pick-attrs
   "Keep `side` for the properties `attrs` of the conflict chosen: the ones
   a question of it asks about at once (`brc/conflict-choices`)."
-  [{:keys [item res]} attrs side]
+  [{:keys [item res by-hand]} attrs side]
   (when (some? item)
-    (st/emit! (dwb/set-conflict-resolutions
-               {(:id item) (reduce #(brc/choose-attr item %1 %2 side) res attrs)}))))
+    (let [id (:id item)]
+      (st/emit! (dwb/set-conflict-resolutions
+                 {id (reduce #(brc/choose-attr item %1 %2 side) res attrs)}
+                 {id (brc/picked-by-hand (get by-hand id) attrs side)})))))
 
 (defn choose-side
   "Keep `side` for the whole conflict chosen."
   [{:keys [item]} side]
   (when (some? item)
-    (st/emit! (dwb/set-conflict-resolution (:id item) side))))
+    (st/emit! (dwb/set-conflict-resolutions {(:id item) side} {(:id item) side}))))
 
-(defn keep-all
-  "Keep `side` for every conflict; the edits one side made alone stay
-  with the side that made them."
-  [{:keys [conflicts]} side]
+(defn keep-rest
+  "Keep `side` for every conflict but the ones the user picked by hand,
+  which stay as they are; the edits one side made alone stay with the
+  side that made them."
+  [{:keys [conflicts by-hand]} side]
   (st/emit! (dwb/set-conflict-resolutions
              (into {}
-                   (map (fn [conflict] [(:id conflict) (brc/choose-side conflict side)]))
+                   (map (fn [{:keys [id] :as conflict}]
+                          [id (brc/keep-rest conflict (get by-hand id) side)]))
                    (:conflicts conflicts)))))
 
 (defn pending-target
@@ -448,13 +469,15 @@
      :title  (if (and incoming loaded?)
                (tr "workspace.branches.banner.status.behind" (i18n/c total))
                (tr "workspace.compare.bar.comparing-main"))
+     ;; listing main's changes, the title already counts them
      :detail (cond
                (= status :error) (tr "workspace.branches.compare.error")
                (not loaded?)     (tr "workspace.branches.compare.loading")
                :else
                (str/join " - "
                          (remove nil?
-                                 [(tr "workspace.branches.compare.footer-changes" (i18n/c total))
+                                 [(when-not incoming
+                                    (tr "workspace.branches.compare.footer-changes" (i18n/c total)))
                                   (when (pos? left-out)
                                     (tr "workspace.branches.compare.footer.left-out" (i18n/c left-out)))
                                   (when (pos? viewed-n)

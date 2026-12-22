@@ -7046,6 +7046,14 @@ msgstr[1] "%s conflictos con main"
 msgid "workspace.branches.banner.status.in-review"
 msgstr "En revisión - %s de %s aprobaciones"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.updating"
+msgstr "Actualizando la rama desde main…"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.applying"
+msgstr "Aplicando los cambios a main…"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1858
 msgid "workspace.branches.banner.status.up-to-date"
 msgstr "Al día con main"
@@ -8431,11 +8439,36 @@ msgstr "Actualizar desde main"
 msgid "workspace.branches.update.confirm-accept"
 msgstr "Actualizar"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:402
-msgid "workspace.branches.update.confirm-message"
-msgstr ""
-"¿Actualizar \"%s\" con los últimos cambios de main? Si hay conflictos, los "
-"decides tú antes de que cambie nada."
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.update.confirm-question"
+msgstr "¿Traer los cambios de main a %s?"
+
+#. Goes after the number: "2 changes come in from main"
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.update.count-in"
+msgid_plural "workspace.branches.update.count-in"
+msgstr[0] "cambio llega de main"
+msgstr[1] "cambios llegan de main"
+
+#. Goes after the number: "3 conflicts to decide first"
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.update.count-conflicts"
+msgid_plural "workspace.branches.update.count-conflicts"
+msgstr[0] "conflicto que decidir antes"
+msgstr[1] "conflictos que decidir antes"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.copy-text-of"
+msgstr "Copiar el texto de %s"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.loses-text"
+msgstr "Se pierde \"%s\""
+
+#. What a decided conflict keeps: "Fill from new-lobby, text from main"
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.resolve.row.from"
+msgstr "%s de %s"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:401
 msgid "workspace.branches.update.confirm-title"
@@ -8444,10 +8477,6 @@ msgstr "Actualizar desde main"
 #: src/app/main/data/workspace/branches.cljs:362, src/app/main/data/workspace/branches.cljs:364
 msgid "workspace.branches.update.error"
 msgstr "No se ha podido actualizar la rama"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
-msgid "workspace.branches.update.left-out-kept"
-msgstr "Los cambios de main que dejaste fuera no entran en la rama."
 
 #: src/app/main/data/workspace/branches.cljs:358
 msgid "workspace.branches.update.success"
@@ -12018,10 +12047,6 @@ msgstr "Si quieres aumentar este límite, contáctanos en [support@penpot.app](%
 msgid "workspace.versions.warning.text"
 msgstr "Los autoguardados duran %s días."
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:241
-msgid "workspace.branches.resolve.copy-dropped"
-msgstr "Copiar el texto descartado"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:99
 msgid "workspace.branches.resolve.decided"
 msgstr "Decidido"
@@ -12029,10 +12054,6 @@ msgstr "Decidido"
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:259
 msgid "workspace.branches.resolve.deletes-it"
 msgstr "Esta versión lo elimina"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:232
-msgid "workspace.branches.resolve.drops-paragraphs"
-msgstr "Descarta %s del otro lado"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:306
 msgid "workspace.branches.resolve.intro-whole"
@@ -12048,6 +12069,16 @@ msgstr "Mantener todo de la rama"
 msgid "workspace.branches.resolve.keep-all-main"
 msgstr "Mantener todo de main"
 
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-branch"
+msgstr "Mantener el resto de la rama"
+
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-main"
+msgstr "Mantener el resto de main"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:254
 msgid "workspace.branches.resolve.keep-branch-version"
 msgstr "Mantener tu versión"
@@ -12056,17 +12087,9 @@ msgstr "Mantener tu versión"
 msgid "workspace.branches.resolve.keep-main-version"
 msgstr "Mantener la versión de main"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:239
-msgid "workspace.branches.resolve.keep-safe"
-msgstr "Guarda a salvo la edición descartada:"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:79
 msgid "workspace.branches.resolve.row.both-changed"
 msgstr "%s - cambiado en los dos lados"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:74
-msgid "workspace.branches.resolve.row.drops"
-msgstr "Descarta %s del otro lado"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:76
 msgid "workspace.branches.resolve.row.kept-both"

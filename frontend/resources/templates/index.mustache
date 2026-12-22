@@ -49,6 +49,21 @@
     <!--cookie-consent-->
   </head>
   <body>
+    <script>
+      // The theme of the profile from the first paint: a reload that waits
+      // for the app (an update of a branch ends with one) is not a white
+      // flash in the dark theme. The app sets the class again once it runs.
+      (function () {
+        try {
+          var stored = localStorage.getItem("penpot-user:/profile") || "";
+          var found = stored.match(/"~:theme","([a-z]+)"/);
+          var theme = found ? found[1] : "system";
+          var dark = theme === "default" || theme === "dark" ||
+              (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.body.className = dark ? "default" : "light";
+        } catch (_) {}
+      })();
+    </script>
     {{> ../public/images/sprites/symbol/icons.svg }}
     {{> ../public/images/sprites/symbol/cursors.svg }}
     {{> ../public/images/sprites/assets.svg }}

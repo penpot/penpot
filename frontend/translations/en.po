@@ -6943,6 +6943,14 @@ msgstr[1] "%s conflicts with main"
 msgid "workspace.branches.banner.status.in-review"
 msgstr "In review - %s of %s approved"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.updating"
+msgstr "Updating the branch from main…"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.applying"
+msgstr "Applying the changes to main…"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1858
 msgid "workspace.branches.banner.status.up-to-date"
 msgstr "Up to date with main"
@@ -7795,11 +7803,36 @@ msgstr "Update from main"
 msgid "workspace.branches.update.confirm-accept"
 msgstr "Update"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:402
-msgid "workspace.branches.update.confirm-message"
-msgstr ""
-"Update \"%s\" with the latest changes from main? If there are conflicts, you "
-"decide them before anything changes."
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.update.confirm-question"
+msgstr "Bring the changes of main into %s?"
+
+#. Goes after the number: "2 changes come in from main"
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.update.count-in"
+msgid_plural "workspace.branches.update.count-in"
+msgstr[0] "change comes in from main"
+msgstr[1] "changes come in from main"
+
+#. Goes after the number: "3 conflicts to decide first"
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.update.count-conflicts"
+msgid_plural "workspace.branches.update.count-conflicts"
+msgstr[0] "conflict to decide first"
+msgstr[1] "conflicts to decide first"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.copy-text-of"
+msgstr "Copy the text of %s"
+
+#: src/app/main/ui/workspace/sidebar/branch_compare/detail.cljs
+msgid "workspace.branches.resolve.loses-text"
+msgstr "Loses \"%s\""
+
+#. What a decided conflict keeps: "Fill from new-lobby, text from main"
+#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
+msgid "workspace.branches.resolve.row.from"
+msgstr "%s from %s"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:401
 msgid "workspace.branches.update.confirm-title"
@@ -7808,10 +7841,6 @@ msgstr "Update from main"
 #: src/app/main/data/workspace/branches.cljs:362, src/app/main/data/workspace/branches.cljs:364
 msgid "workspace.branches.update.error"
 msgstr "Could not update the branch"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/common.cljs
-msgid "workspace.branches.update.left-out-kept"
-msgstr "The changes of main you left out stay out of the branch."
 
 #: src/app/main/data/workspace/branches.cljs:358
 msgid "workspace.branches.update.success"
@@ -11568,10 +11597,6 @@ msgstr ""
 msgid "workspace.versions.warning.text"
 msgstr "Autosaved versions will be kept for %s days."
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:241
-msgid "workspace.branches.resolve.copy-dropped"
-msgstr "Copy dropped text"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:99
 msgid "workspace.branches.resolve.decided"
 msgstr "Decided"
@@ -11579,10 +11604,6 @@ msgstr "Decided"
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:259
 msgid "workspace.branches.resolve.deletes-it"
 msgstr "This version deletes it"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:232
-msgid "workspace.branches.resolve.drops-paragraphs"
-msgstr "Drops the other side's %s"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:306
 msgid "workspace.branches.resolve.intro-whole"
@@ -11596,6 +11617,16 @@ msgstr "Keep all branch"
 msgid "workspace.branches.resolve.keep-all-main"
 msgstr "Keep all main"
 
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-branch"
+msgstr "Keep the rest from the branch"
+
+#. Decides at once the conflicts the user did not pick one by one
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.branches.resolve.keep-rest-main"
+msgstr "Keep the rest from main"
+
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:254
 msgid "workspace.branches.resolve.keep-branch-version"
 msgstr "Keep your version"
@@ -11604,17 +11635,9 @@ msgstr "Keep your version"
 msgid "workspace.branches.resolve.keep-main-version"
 msgstr "Keep main's version"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:239
-msgid "workspace.branches.resolve.keep-safe"
-msgstr "Keep the dropped edit safe:"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:79
 msgid "workspace.branches.resolve.row.both-changed"
 msgstr "%s - both changed"
-
-#: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:74
-msgid "workspace.branches.resolve.row.drops"
-msgstr "Drops the other side's %s"
 
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs:76
 msgid "workspace.branches.resolve.row.kept-both"

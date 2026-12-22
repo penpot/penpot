@@ -102,6 +102,13 @@
     (t/is (nil? (:secondary bar)))
     (t/is (some? (:exit bar)) "the way out stays")))
 
+(t/deftest listing-main-s-changes-the-bar-counts-them-once
+  (let [bar (cc/bar (comparison :incoming true :writable true))]
+    (t/is (= "" (:detail bar)) "the title already counts them"))
+  (let [bar (cc/bar (comparison :incoming true :writable true
+                                :model (assoc three-changes :left-out 1 :kept 2)))]
+    (t/is (not (re-find #"3" (:detail bar))) "only what is left out")))
+
 ;;; --- The file the diff is downloaded as
 
 (t/deftest the-diff-downloaded-names-ids-and-values-in-plain-text

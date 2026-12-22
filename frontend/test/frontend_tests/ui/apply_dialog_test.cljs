@@ -107,3 +107,19 @@
 
 (t/deftest a-verdict-on-an-earlier-version-is-stale
   (t/is (= :stale (brs/reviewer-state {:verdict "approved" :stale true}))))
+
+;;; --- How many changes come in from main
+
+(t/deftest an-update-counts-what-comes-in-what-stays-and-the-conflicts
+  (let [incoming (assoc diff :conflicts [{:kind :shape :status :conflict :id 4 :key "shape//b/4"}])]
+    (t/is (= {:coming-in 2 :left-out 1 :conflicts 1}
+             (select-keys (brs/update-counts incoming #{"color//a/2"}) [:coming-in :left-out :conflicts])))
+    (t/is (= {:coming-in nil :left-out 1 :conflicts nil}
+             (brs/update-counts nil #{"color//a/2"}))
+          "without the diff the selection still says something stays")))
+
+(t/deftest the-update-counts-main-s-changes-of-the-comparison
+  (let [incoming (assoc loaded :direction :source->branch)]
+    (t/is (= diff (brs/compared-diff branch {:branch branch} incoming :source->branch)))
+    (t/is (nil? (brs/compared-diff branch {:branch branch} loaded :source->branch))
+          "the changes of the branch are not main's")))

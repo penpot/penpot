@@ -56,6 +56,9 @@
 (def ^:private branches
   (l/derived :workspace-branches st/state))
 
+(def ^:private branch-integration
+  (l/derived :workspace-branch-integration st/state))
+
 (def ^:private branch-context
   ;; see refs/branch-context: the state entry wraps the row under :info
   (l/derived #(get-in % [:workspace-branch-context :info]) st/state))
@@ -467,24 +470,37 @@
 ;; --- Apply dialog (modal)
 
 (mf/defc change-counts*
-  "How many changes go into main and how many are left out, with the
-  arrow and the figure the branch counts use everywhere else
-  (`branch-status*`)."
+  "How many changes go into main (`going-in`) or come in from it
+  (`coming-in`), how many are left out and how many conflicts wait to be
+  decided first, with the arrow and the figure the branch counts use
+  everywhere else (`branch-status*`)."
   {::mf/private true}
-  [{:keys [going-in left-out]}]
+  [{:keys [going-in coming-in left-out conflicts]}]
   [:div {:class (stl/css :change-counts)}
    (when (pos? going-in)
      [:div {:class (stl/css :change-count)}
       [:> branch-status* {:ahead going-in}]
       [:span {:class (stl/css :change-count-text)}
        (tr "workspace.branches.merge.count-in" (i18n/c going-in))]])
+   (when (pos? coming-in)
+     [:div {:class (stl/css :change-count)}
+      [:> branch-status* {:behind coming-in}]
+      [:span {:class (stl/css :change-count-text)}
+       (tr "workspace.branches.update.count-in" (i18n/c coming-in))]])
    (when (pos? left-out)
      [:div {:class (stl/css :change-count)}
       [:span {:class (stl/css :change-count-left-out)}
        [:> i/icon* {:icon-id i/remove :size "s"}]
        (dm/str left-out)]
       [:span {:class (stl/css :change-count-text)}
-       (tr "workspace.branches.merge.count-out" (i18n/c left-out))]])])
+       (tr "workspace.branches.merge.count-out" (i18n/c left-out))]])
+   (when (pos? conflicts)
+     [:div {:class (stl/css :change-count)}
+      [:span {:class (stl/css :change-count-conflicts)}
+       [:> i/icon* {:icon-id i/triangle-alert :size "s"}]
+       (dm/str conflicts)]
+      [:span {:class (stl/css :change-count-text)}
+       (tr "workspace.branches.update.count-conflicts" (i18n/c conflicts))]])])
 
 (defn apply-dialog
   "What the apply dialog offers for the branch counts `counts` and the
@@ -512,17 +528,19 @@
      :empty (zero? (or ahead 0))}))
 
 (defn compared-diff
-  "The diff of `branch` the open comparison shows, for the apply dialog to
-  count: the changes of the branch, loaded. Nil when the dialog has to ask
-  for it: nothing is compared, the comparison is of another branch, or it
-  lists the changes of main. A diff left in the store by a comparison
-  already closed can be older than the branch, so it does not count."
-  [branch mode diff-st]
-  (when (and (= (:id branch) (get-in mode [:branch :id]))
-             (= (:id branch) (:branch-id diff-st))
-             (= :branch->source (:direction diff-st :branch->source))
-             (= :loaded (:status diff-st)))
-    (:diff diff-st)))
+  "The diff of `branch` the open comparison shows, for a dialog to count:
+  the changes of `direction` (the branch's own by default), loaded. Nil
+  when the dialog has to ask for it: nothing is compared, the comparison
+  is of another branch, or it lists the changes of the other direction. A
+  diff left in the store by a comparison already closed can be older than
+  the branch, so it does not count."
+  ([branch mode diff-st] (compared-diff branch mode diff-st :branch->source))
+  ([branch mode diff-st direction]
+   (when (and (= (:id branch) (get-in mode [:branch :id]))
+              (= (:id branch) (:branch-id diff-st))
+              (= direction (:direction diff-st :branch->source))
+              (= :loaded (:status diff-st)))
+     (:diff diff-st))))
 
 (defn apply-counts
   "How many changes an apply that leaves `excluded` out takes into main
@@ -534,6 +552,111 @@
     (let [{:keys [kept left-out]} (brc/change-model diff {:excluded excluded})]
       {:going-in kept :left-out left-out})
     {:going-in nil :left-out (count excluded)}))
+
+(defn update-counts
+  "How many changes an update from main that leaves `excluded` out brings
+  into the branch (`:coming-in`), how many stay out (`:left-out`) and how
+  many conflicts are decided first (`:conflicts`), counted as the list of
+  main's changes shows them in `diff`. Without it nobody knows (nil), and
+  the selection still says something stays out."
+  [diff excluded]
+  (if (some? diff)
+    (let [{:keys [kept left-out decisions]} (brc/change-model diff {:excluded excluded})]
+      {:coming-in kept :left-out left-out :conflicts decisions})
+    {:coming-in nil :left-out (count excluded) :conflicts nil}))
+
+(defn- emphasized-parts
+  "The parts of `text`, split where the sentinel marks the names it
+  stresses: the odd ones are those names."
+  [text]
+  (map-indexed vector (str/split text "\u0001")))
+
+(mf/defc update-branch-dialog*
+  "Bring the changes of main into a branch: how many come in, how many
+  stay out and, when some wait, how many conflicts are decided first, on
+  the branch, where the main button takes the user. The comparison of
+  main's changes counts them when it is open; the dialog asks for them
+  otherwise, and offers the update without them when they cannot be had.
+  `excluded` are the changes of main left out."
+  {::mf/register modal/components
+   ::mf/register-as :update-branch}
+  [{:keys [branch excluded]}]
+  (let [diff-st   (mf/deref refs/branch-diff)
+        mode      (mf/deref refs/compare-mode)
+        compared  (compared-diff branch mode diff-st :source->branch)
+        fetched*  (mf/use-state nil)
+        fetched   (deref fetched*)
+        counting? (and (nil? compared) (nil? fetched))
+        diff      (or compared (:diff fetched))
+
+        {:keys [coming-in left-out conflicts]}
+        (mf/with-memo [diff excluded]
+          (update-counts diff excluded))
+
+        on-close
+        (mf/use-fn #(st/emit! (modal/hide)))
+
+        on-update
+        (mf/use-fn
+         (mf/deps branch excluded)
+         (fn [_]
+           (st/emit! (modal/hide)
+                     (dwb/update-branch-from-main branch {:excluded excluded}))))
+
+        ;; asking for the update is what takes the user to the conflicts:
+        ;; its answer carries the set the server resolves against, which a
+        ;; comparison left in the store may not have yet
+        on-resolve on-update
+
+        ;; the branch name is stressed within the question, as the apply
+        ;; dialog does: one translation, the name escaped as text
+        message
+        (tr "workspace.branches.update.confirm-question"
+            (str "\u0001\"" (:name branch) "\"\u0001"))]
+
+    (mf/with-effect [compared (:id branch)]
+      (when (nil? compared)
+        (let [sub (->> (rp/cmd! :get-file-branch-diff {:branch-id (:id branch)
+                                                       :direction :source->branch})
+                       (rx/subs! #(reset! fetched* {:diff %})
+                                 (fn [_] (reset! fetched* {:diff nil}))))]
+          (fn [] (rx/dispose! sub)))))
+
+    [:> modal* {:is-open true
+                :on-open-change (brui/on-dismiss on-close)}
+     [:> modal-header* {:title (tr "workspace.branches.update.confirm-title")}]
+
+     [:> modal-content* {:class (stl/css :dialog-content)}
+      [:p {:class (stl/css :modal-message)}
+       (for [[idx part] (emphasized-parts message)]
+         (if (odd? idx)
+           [:span {:key idx :class (stl/css :modal-message-emphasis)} part]
+           [:span {:key idx} part]))]
+
+      (cond
+        counting?
+        [:p {:class (stl/css :field-hint)}
+         (tr "workspace.branches.compare.loading")]
+
+        (some? coming-in)
+        [:> change-counts* {:coming-in coming-in
+                            :left-out left-out
+                            :conflicts conflicts}])]
+
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary" :on-click on-close}
+       (tr "labels.cancel")]
+      (if (pos? conflicts)
+        [:> button* {:variant "primary"
+                     :icon i/git-merge-conflict
+                     :on-click on-resolve}
+         (tr "workspace.branches.conflicts.resolve")]
+        [:> button* {:variant "primary"
+                     :icon i/status-update
+                     ;; with every change of main left out, nothing comes in
+                     :disabled (or counting? (= 0 coming-in))
+                     :on-click on-update}
+         (tr "workspace.branches.update.confirm-accept")])]]))
 
 (defn offers-new-review?
   "Whether, after an apply that closed `review` and left `left-out`
@@ -1756,6 +1879,18 @@
        :icon i/git-branch
        :label (tr "workspace.branches.banner.status.up-to-date")})))
 
+(defn integration-label
+  "What the bottom banner says while an update from main or an apply of
+  the open branch `ctx` is in flight (`integration`, the store entry of
+  the one running); nil when none is. The window reloads once it went
+  in, so the banner says what it waits for meanwhile."
+  [integration ctx]
+  (when (= (:id ctx) (:branch-id integration))
+    (case (:op integration)
+      :update (tr "workspace.branches.banner.updating")
+      :apply  (tr "workspace.branches.banner.applying")
+      nil)))
+
 (def ^:private banner-margin
   "The room, in pixels, the banner leaves free of the canvas at its
   widest: the rulers and as much on the other side."
@@ -1879,6 +2014,7 @@
              nil)))
 
         status     (banner-status ctx open-pr)
+        integrating (integration-label (mf/deref branch-integration) ctx)
 
         ;; a branch an apply took whole into main says so, and offers to end
         merges     (:data (mf/deref branch-merges))
@@ -1926,6 +2062,12 @@
       (when (and (= :saved pstatus) (contains? cf/flags :branching))
         (st/emit! (dwb/fetch-branch-context))))
 
+    ;; and now and then, so main moving on shows while the user works
+    (mf/with-effect [file-id]
+      (when (contains? cf/flags :branching)
+        (st/emit! (dwb/watch-source))
+        (fn [] (st/emit! (dwb/stop-watching-source)))))
+
     (mf/with-effect []
       (let [key (events/listen globals/window "focus"
                                (fn [_]
@@ -1957,8 +2099,20 @@
        ;; the header row names the branch; the banner says where it
        ;; stands and offers what to do next. While it is compared with
        ;; main, the banner belongs to the comparison
-       (if comparing?
+       (cond
+         ;; nothing to offer while the branch is being updated or applied
+         (some? integrating)
+         [:div {:class (stl/css :branch-banner-content)
+                :role "status"}
+          [:div {:class (stl/css :branch-banner-icon)}
+           [:> i/icon* {:icon-id i/status-update}]]
+          [:div {:class (stl/css :branch-banner-text)}
+           [:span {:class (stl/css :branch-banner-title)} integrating]]]
+
+         comparing?
          [:> compare-banner-content* {}]
+
+         :else
          [:div {:class (stl/css :branch-banner-content)}
           [:div {:class (stl/css-case :branch-banner-icon true
                                       :branch-banner-icon-warning (contains? #{:conflicts :counts-error} (:id status)))}

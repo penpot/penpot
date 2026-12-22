@@ -337,10 +337,13 @@
         compare-mode      (mf/deref refs/compare-mode)
         comparing?        (some? compare-mode)
         branch-diff       (mf/deref refs/branch-diff)
-        ;; the canvas shows main while M is held, and so do the names
+        ;; the canvas shows main while M is held, and so do the names;
+        ;; the tag of a board chosen in the comparison takes its name's place
         titled-objects    (mf/with-memo [compare-mode branch-diff objects page-id objects-modified]
                             (or (cc/peeked-objects compare-mode branch-diff objects page-id)
-                                objects-modified))
+                                (cond->> objects-modified
+                                  (some? compare-mode)
+                                  (cc/titled-objects compare-mode branch-diff))))
         ;; comparing, the canvas answers for the layers with a change
         ;; alone: no layer is selected, and a click picks a change. A
         ;; commenting tool takes the canvas back

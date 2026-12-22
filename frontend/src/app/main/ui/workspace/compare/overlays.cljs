@@ -53,12 +53,23 @@
     :decided  (tr "workspace.branches.resolve.decided")
     (tr "workspace.branches.status.modified")))
 
+(defn mark-label
+  "What the tag of the mark `mark` says. Chosen, a board at the top of
+  the page says its name and status, in the place of the name the canvas
+  writes over it; any other layer says its status alone, as the list and
+  the detail name it, so the tag does not run over its neighbours."
+  [{:keys [label status board]} active?]
+  (cond
+    (= :usage status)        label
+    (and active? board)      (tr "workspace.review.text-and-detail" label (status-label status))
+    :else                    (status-label status)))
+
 (mf/defc mark*
   "The mark of one change. Its tag chooses the change, without moving
   the canvas: it is already in sight."
   {::mf/private true}
   [{:keys [mark zoom is-active]}]
-  (let [{:keys [label status rect]} mark
+  (let [{:keys [status rect]} mark
         mark-key (:key mark)
         usage?   (= :usage status)
         on-click (mf/use-fn
@@ -69,11 +80,7 @@
     [:> rvo/change-box* {:rect rect
                          :zoom zoom
                          :tone (status-tone status)
-                         :label (cond
-                                  usage?    label
-                                  is-active (tr "workspace.review.text-and-detail"
-                                                label (status-label status))
-                                  :else     (status-label status))
+                         :label (mark-label mark is-active)
                          :is-active is-active
                          ;; a layer that only uses the change is no row
                          ;; of the list
