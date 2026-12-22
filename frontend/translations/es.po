@@ -10028,6 +10028,17 @@ msgstr ""
 msgid "workspace.tokens.unsupported-token-data-section"
 msgstr "'%s' no está soportado (%s):"
 
+#: src/app/main/data/workspace/tokens/import_export.cljs
+msgid "workspace.tokens.invalid-token-data-message"
+msgstr ""
+"La importación se ha realizado correctamente, pero algunos datos de los "
+"tokens fueron omitidos porque no son válidos. Expande los detalles para "
+"ver qué se omitió."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs
+msgid "workspace.tokens.invalid-token-data-section"
+msgstr "'%s' apunta a un grupo que no existe o a un bucle (%s):"
+
 #: src/app/main/ui/workspace/tokens/management/forms/shadow.cljs:316, src/app/main/ui/workspace/tokens/management/forms/typography.cljs:270
 msgid "workspace.tokens.use-reference"
 msgstr "Usa una referencia"
