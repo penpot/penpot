@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.config :as cfg]
    [app.main.refs :as refs]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.timers :as tm]
    [rumext.v2 :as mf]))
@@ -23,11 +24,12 @@
         full-name     (:fullname profile)]
     [:li {:class (stl/css :session-icon)
           :style {:z-index (dm/str (+ 2 (* -1 index)))
-                  :background-color color}
-          :title full-name}
-     [:img {:alt full-name
-            :style {:background-color color}
-            :src (cfg/resolve-profile-photo-url profile)}]]))
+                  :background-color color}}
+     [:> tooltip* {:content full-name
+                   :placement "bottom"}
+      [:img {:alt full-name
+             :style {:background-color color}
+             :src (cfg/resolve-profile-photo-url profile)}]]]))
 
 (mf/defc active-sessions*
   {::mf/memo true}
