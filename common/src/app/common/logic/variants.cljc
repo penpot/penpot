@@ -622,7 +622,7 @@
         ;; the old main's shapes turned as the old copy turns them, so the
         ;; switch compares them with the new copy's in one frame
         orient-ref          (or (when orig-base-ref-shape
-                                  (cll/orient-like orig-base-ref-shape original-shape
+                                  (ctk/orient-like orig-base-ref-shape original-shape
                                                    (gsh/shape->center orig-base-ref-shape)))
                                 identity)
         ;; `ref-shape` turned too as the copy turns the parent of `old` below
@@ -633,13 +633,13 @@
                                     ref-parent  (get ref-objects (:parent-id old-ref))
                                     old-parent  (get page-objects (:parent-id old))
                                     root-turn   (when (and ref-root ref-parent)
-                                                  (cll/orient-like ref-root original-shape
+                                                  (ctk/orient-like ref-root original-shape
                                                                    (gsh/shape->center ref-root)))
                                     turned      (when ref-parent
                                                   (cond-> ref-parent (some? root-turn) root-turn))
                                     turn        (when (and turned old-parent
                                                            (not= (:id old-parent) (:id original-shape)))
-                                                  (cll/orient-like turned old-parent (gsh/shape->center turned)))]
+                                                  (ctk/orient-like turned old-parent (gsh/shape->center turned)))]
                                 (cond-> ref-shape (some? turn) turn)))
 
         ;; A swapped child is kept as it is, or dropped when it has no place

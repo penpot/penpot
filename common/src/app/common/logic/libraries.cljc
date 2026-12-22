@@ -33,7 +33,6 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.modifiers :as ctm]
-   [app.common.types.path.segment :as segment]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctsl]
@@ -121,9 +120,7 @@
 (declare reorder-copy-children)
 (declare add-shape-to-instance)
 (declare add-shape-to-main)
-(declare axes-matrix)
 (declare layout-skewed?)
-(declare unskewed)
 (declare remove-shape)
 (declare move-shape)
 (declare reorder-main-children)
@@ -134,9 +131,7 @@
 (declare update-grid-copy-attrs)
 (declare update-layout-children)
 (declare update-swapped-placement)
-(declare orient-like)
 (declare token-attrs-by-sync-attr)
-(declare reposition-shape)
 
 (defn pretty-file
   [file-id libraries current-file-id]
@@ -367,10 +362,10 @@
         origin (if swapped? shape-main main-parent)
         ;; a head that the layout skews takes the turn it skews
         target (if swapped?
-                 (cond-> shape-inst (layout-skewed? (:objects container) shape-inst) (unskewed))
+                 (cond-> shape-inst (layout-skewed? (:objects container) shape-inst) (ctk/unskewed))
                  parent)
         ;; the axes only: a tiny shape's transform carries its rounding
-        relative (gmt/multiply (axes-matrix target) (gmt/inverse (axes-matrix origin)))]
+        relative (gmt/multiply (ctk/axes-matrix target) (gmt/inverse (ctk/axes-matrix origin)))]
     (if (or (nil? target) (and (:shape-ref parent) (not reset?) (not swapped?))
             (gmt/unit? relative))
       main-container
@@ -640,28 +635,27 @@
       (-> (set-touched shape-inst container nil)
           (change-remote-synced shape-inst container nil)))))
 
-(declare flips)
 
 (defn- mirrored-on-own-axes
   "`shape` mirrored around its center on its own axes: across its vertical
    axis with `x?`, its horizontal one with `y?`. Its corners, size and turn
    stay; its flips and content change."
   [shape x? y?]
-  (let [axes   (axes-matrix shape)
+  (let [axes   (ctk/axes-matrix shape)
         target (-> shape
                    (assoc :transform (gmt/multiply axes (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))))
                    (cond-> (= :group (:type shape)) (assoc :flip-x (not= x? y?) :flip-y false))
                    (cond-> (not= :group (:type shape))
                      (-> (update :flip-x #(cond-> (boolean %) x? not))
                          (update :flip-y #(cond-> (boolean %) y? not)))))]
-    (if-let [turn (orient-like shape target (gsh/shape->center shape))]
+    (if-let [turn (ctk/orient-like shape target (gsh/shape->center shape))]
       (assoc (turn shape) :rotation (:rotation shape))
       shape)))
 
 (defn- flip-difference
   "The axes, [x? y?], on which `shape` and `other` show different flips."
   [shape other]
-  (let [a (flips shape) b (flips other)]
+  (let [a (ctk/flips shape) b (ctk/flips other)]
     [(not= (:flip-x a) (:flip-x b)) (not= (:flip-y a) (:flip-y b))]))
 
 (defn- mirror-difference
@@ -715,7 +709,7 @@
       (let [main  (or (constraint-sized-main container shape-inst shape-main) shape-main)
             attrs (cond-> placement-geometry-attrs (= :path (:type shape-inst)) (conj :content))
             moved (merge shape-inst
-                         (select-keys (reposition-shape main shape-main shape-inst) attrs))]
+                         (select-keys (ctk/reposition-shape main shape-main shape-inst) attrs))]
         (-> (cond-> moved (or x? y?) (mirrored-on-own-axes x? y?))
             (update :touched ctk/set-touched-group :geometry-group))))))
 
@@ -726,7 +720,7 @@
   roots' offset."
   [shape-inst root-inst root-main]
   (let [turn  (when (ctk/touched-group? root-inst :geometry-group)
-                (orient-like root-inst root-main (grc/rect->center (:selrect root-inst))))
+                (ctk/orient-like root-inst root-main (grc/rect->center (:selrect root-inst))))
         shape (cond-> shape-inst (some? turn) turn)
         delta (gpt/subtract (gpt/point (-> root-main :selrect :x) (-> root-main :selrect :y))
                             (gpt/point (-> root-inst :selrect :x) (-> root-inst :selrect :y)))]
@@ -742,7 +736,7 @@
         (gsh/close-attrs? :points (:points shape) (:points other) precision)
         (mth/close? (:content-scale shape 1) (:content-scale other 1))
         (or (not (#{:group :bool} (:type shape)))
-            (= (flips shape) (flips other))))))
+            (= (ctk/flips shape) (ctk/flips other))))))
 
 (defn- authored-constraints
   "The constraints that the copy shapes `ids` author, by the id of the main
@@ -794,45 +788,18 @@
                   (let [modifiers (ctm/scale-content (ctm/empty) scale)]
                     (reduce #(update %1 %2 gsh/transform-shape modifiers) objects ids)))
         resized (get objects (:id shape-main))
-        turn    (orient-like resized placed (grc/rect->center (:selrect resized)))
+        turn    (ctk/orient-like resized placed (grc/rect->center (:selrect resized)))
         objects (cond-> objects
                   (some? turn) (as-> objects (reduce #(update %1 %2 turn) objects ids)))
         delta   (gpt/subtract (grc/rect->center (:selrect placed))
                               (grc/rect->center (:selrect (get objects (:id shape-main)))))]
     (reduce #(update %1 %2 gsh/move delta) objects ids)))
 
-(defn axes-matrix
-  "The directions of the axes of the transform of `shape`, without their
-   lengths: the transform of a tiny shape scales them by its rounding."
-  [shape]
-  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))
-        horizontal (gpt/unit (gpt/point a b))
-        vertical   (gpt/unit (gpt/point c d))]
-    (gmt/matrix (:x horizontal) (:y horizontal) (:x vertical) (:y vertical) 0 0)))
-
 (defn- skewed?
   "Whether the axes of the transform of `shape` are not perpendicular."
   [shape]
-  (let [{:keys [a b c d]} (axes-matrix shape)]
+  (let [{:keys [a b c d]} (ctk/axes-matrix shape)]
     (not (mth/close? (+ (* a c) (* b d)) 0 0.0001))))
-
-(defn unskewed
-  "`shape` with the transform that its rotation and flips give it, without
-  the skew a layout gives a turned child that it resizes along its parent's
-  axes. Of a turn before or after the flips, the one nearer its axes."
-  [shape]
-  (let [turn      (gmt/rotate-matrix (d/nilv (:rotation shape) 0))
-        flips     (gmt/scale-matrix (gpt/point (if (:flip-x shape) -1 1) (if (:flip-y shape) -1 1)))
-        axes      (axes-matrix shape)
-        ;; how close the axes of `m` are to those of the shape
-        closeness (fn [m] (+ (* (:a m) (:a axes)) (* (:b m) (:b axes))
-                             (* (:c m) (:c axes)) (* (:d m) (:d axes))))
-        turned    (gmt/multiply turn flips)
-        flipped   (gmt/multiply flips turn)
-        ;; axes that tell neither apart, as those of a bool fitting resets,
-        ;; take the turn before the flips, as a flip of a turned shape stores
-        transform (if (>= (closeness turned) (- (closeness flipped) 1e-9)) turned flipped)]
-    (assoc shape :transform transform :transform-inverse (gmt/inverse transform))))
 
 (defn- layout-skewed?
   "Whether the layout of its parent skews the copy shape `shape` of
@@ -882,9 +849,9 @@
 
       (seq ids)
       (let [orientation (fn [shape]
-                          (let [matrix (axes-matrix shape)]
+                          (let [matrix (ctk/axes-matrix shape)]
                             (assoc shape :transform matrix :transform-inverse (gmt/inverse matrix))))
-            turn        (orient-like (orientation before) (orientation after) (gsh/shape->center before))
+            turn        (ctk/orient-like (orientation before) (orientation after) (gsh/shape->center before))
             delta       (gpt/subtract (gsh/shape->center after) (gsh/shape->center before))
             ;; the subtree as the sync left it, under the parent placed as
             ;; before the sync, its grid holding the children the sync left
@@ -1204,14 +1171,14 @@
                                                              (not (ctk/touched-group? shape-inst :geometry-group)))
                                                       (let [[x? y?] (when (ctk/touched-group? shape-inst :flip-group)
                                                                       (flip-difference shape-inst root-main))]
-                                                        (orient-like shape-inst
-                                                                     (cond-> root-main
-                                                                       (or x? y?) (mirrored-on-own-axes x? y?))
-                                                                     center))
+                                                        (ctk/orient-like shape-inst
+                                                                         (cond-> root-main
+                                                                           (or x? y?) (mirrored-on-own-axes x? y?))
+                                                                         center))
                                                       (when-let [parent (ctn/get-shape container (:parent-id shape-inst))]
-                                                        (orient-like parent
-                                                                     (or (ctn/get-shape main-container (:parent-id root-main)) {})
-                                                                     center)))
+                                                        (ctk/orient-like parent
+                                                                         (or (ctn/get-shape main-container (:parent-id root-main)) {})
+                                                                         center)))
                                     :remote-synced  (when-not (:component-root shape-inst) true)
                                     :synced-ids     synced-ids}
                                    shape-inst
@@ -1247,7 +1214,7 @@
   [shape-inst shape-main root-inst root-main]
   (let [attrs (cond-> placement-geometry-attrs
                 (= :path (:type shape-inst)) (conj :content))]
-    (merge shape-inst (select-keys (reposition-shape shape-main root-main root-inst) attrs))))
+    (merge shape-inst (select-keys (ctk/reposition-shape shape-main root-main root-inst) attrs))))
 
 (defn- set-sizing
   "Set the layout `sizing` of `shape` of `container`, with its undo."
@@ -1275,9 +1242,9 @@
                           (ctsl/any-layout? shape-main)))
         ;; the axes of a shape relative to its parent's
         in-parent (fn [objects shape]
-                    (cond-> (axes-matrix shape)
+                    (cond-> (ctk/axes-matrix shape)
                       (cfh/frame-shape? (get objects (:parent-id shape)))
-                      (gmt/multiply (gmt/inverse (axes-matrix (get objects (:parent-id shape)))))))
+                      (gmt/multiply (gmt/inverse (ctk/axes-matrix (get objects (:parent-id shape)))))))
         turned?  (not (gmt/unit? (gmt/multiply (in-parent inst-objects shape-inst)
                                                (gmt/inverse (in-parent objects shape-main)))))
         ;; whether the copy's own layout gives it its size on an axis
@@ -1613,7 +1580,7 @@
 
         ;; a new shape is synced with its main shape
         update-new-shape (fn [new-shape original-shape]
-                           (-> (reposition-shape new-shape root-main root-inst)
+                           (-> (ctk/reposition-shape new-shape root-main root-inst)
                                (assoc :shape-ref (:id original-shape))
                                (dissoc :touched)))
 
@@ -1646,8 +1613,8 @@
         ;; a mirrored shape can store another rotation for the same axes
         groups   (when expected
                    (kept-orientation-groups shape (flip-difference shape expected)
-                                            #(gmt/unit? (gmt/multiply (axes-matrix expected)
-                                                                      (gmt/inverse (axes-matrix %))))))]
+                                            #(gmt/unit? (gmt/multiply (ctk/axes-matrix expected)
+                                                                      (gmt/inverse (ctk/axes-matrix %))))))]
     (cond-> shape
       (seq groups)
       (update :touched #(reduce ctk/set-touched-group % groups))
@@ -1732,8 +1699,8 @@
         ;; copy shapes in the main's orientation, without the turn the copy inherits
         in-main          (fn [shape]
                            (-> (cond-> shape (some? inherited-turn) inherited-turn)
-                               (reposition-shape (cond-> root-inst (some? inherited-turn) inherited-turn)
-                                                 root-main)))
+                               (ctk/reposition-shape (cond-> root-inst (some? inherited-turn) inherited-turn)
+                                                     root-main)))
 
         ;; The parent's inverse sync already pushed its geometry. Compare
         ;; against that frame, rather than its original container value.
@@ -2226,13 +2193,6 @@
            [[] '()]
            attrs)))
 
-(defn- automatic-name
-  "The name the editors give a text after its `content`, or nil when it has
-  no letters."
-  [content]
-  (let [name (txt/generate-shape-name (txt/content->text content))]
-    (when (not= name "") name)))
-
 (defn- synced-text-name
   "The name an untouched copy text takes from `origin-shape`, its main: the
   main's own name, or, when that one follows the main's letters, the name
@@ -2240,13 +2200,13 @@
   [dest-shape origin-shape touched omit-touched?]
   (let [origin-name (:name origin-shape)]
     (if (and (some? origin-name)
-             (= origin-name (automatic-name (:content origin-shape))))
+             (= origin-name (txt/automatic-name (:content origin-shape))))
       (let [content (if (and omit-touched? (touched :content-group))
                       (txt/merge-overrides (:content dest-shape)
                                            (:content origin-shape)
                                            (txt/text-overrides touched))
                       (:content origin-shape))]
-        (or (automatic-name content) origin-name))
+        (or (txt/automatic-name content) origin-name))
       origin-name)))
 
 (defn- same-sync-value?
@@ -2393,7 +2353,7 @@
         ;; the dest root before syncing.
         ;; In case of subinstances, the comparison is always done with the
         ;; near component, because this is that we are syncing with.
-        origin-shape  (reposition-shape origin-shape origin-root dest-root)
+        origin-shape  (ctk/reposition-shape origin-shape origin-root dest-root)
         touched       (get dest-shape :touched #{})
         ;; a shape that authors its geometry but takes its flips from the
         ;; main gets its own placement mirrored, as its main shape is placed
@@ -2499,12 +2459,12 @@
                            placement-attrs)
 
         orient     (when (untouched? :rotation)
-                     (orient-like unmirrored placed (gsh/shape->center shape-inst)))
+                     (ctk/orient-like unmirrored placed (gsh/shape->center shape-inst)))
         oriented   (cond-> unmirrored (some? orient) (orient))
         ;; turned alike, both take their place at their first corner
         turned?    (and (some? (:transform placed))
-                        (not (gmt/unit? (axes-matrix placed)))
-                        (gmt/close? (axes-matrix placed) (axes-matrix oriented)))
+                        (not (gmt/unit? (ctk/axes-matrix placed)))
+                        (gmt/close? (ctk/axes-matrix placed) (ctk/axes-matrix oriented)))
         position   (fn [shape]
                      (or (when turned? (first (:points shape)))
                          (gpt/point (dm/get-in shape [:selrect :x])
@@ -2566,10 +2526,10 @@
      ;; sizes are pixels: a hundredth of one is float noise
      (and (or (contains? sized :width) (mth/close? (-> shape :selrect :width) (-> main :selrect :width) 0.01))
           (or (contains? sized :height) (mth/close? (-> shape :selrect :height) (-> main :selrect :height) 0.01))
-          (gmt/close? (axes-matrix shape)
-                      (gmt/multiply (axes-matrix parent)
-                                    (gmt/inverse (axes-matrix main-parent))
-                                    (axes-matrix main)))
+          (gmt/close? (ctk/axes-matrix shape)
+                      (gmt/multiply (ctk/axes-matrix parent)
+                                    (gmt/inverse (ctk/axes-matrix main-parent))
+                                    (ctk/axes-matrix main)))
           (= (boolean (:flip-x shape)) (flip? :flip-x))
           (= (boolean (:flip-y shape)) (flip? :flip-y))))))
 
@@ -2651,7 +2611,7 @@
   turn of that shape, which the layout then skews as it skewed the shape."
   [changes {:keys [root-inst root-main container file libraries]} shape-inst shape-main]
   (let [objects  (:objects container)
-        placed   (reposition-shape shape-main root-main root-inst)
+        placed   (ctk/reposition-shape shape-main root-main root-inst)
         sizings  [:layout-item-h-sizing :layout-item-v-sizing]
         ;; whether the layout may have sized the head
         filling? (and (not (ctk/touched-group? shape-inst :geometry-group))
@@ -2669,7 +2629,7 @@
         objects  (if skew? (pcb/get-objects changes) objects)
         changes  (generate-take-placement changes
                                           (get objects (:id shape-inst))
-                                          (cond-> placed skew? (unskewed))
+                                          (cond-> placed skew? (ctk/unskewed))
                                           objects
                                           layout-placed?)]
     (if filling?
@@ -2949,121 +2909,6 @@
                  (assoc shape-main :layout-grid-cells new-cells)))
              {:ignore-touched true}))]
     (pcb/concat-changes changes new-changes)))
-
-(defn reposition-shape
-  "Expresses the shape (belonging to the origin-root instance) in the frame of the
-  dest-root instance, making the geometry of both instances directly comparable —
-  and copyable.
-
-  If the dest root's geometry is NOT overridden (touched), the instance follows
-  the origin's transformation verbatim (including rotation and flips), so a
-  translation by the roots' (untransformed) position delta suffices — position is
-  free per-instance placement.
-
-  A turned or flipped instance lines up with the origin at their first
-  corner, the one a resize keeps, so it follows a resize in its own frame.
-
-  If the dest root's geometry IS overridden (e.g. the user rotated the copy as a
-  whole), the instance keeps its own placement transform, so the origin shape is
-  additionally transformed by the roots' relative transformation (rotation /
-  flips) around the dest root center — geometric changes then land expressed in
-  the dest instance's own frame instead of wiping its placement."
-  [shape origin-root dest-root]
-  (let [touched?         (ctk/touched-group? dest-root :geometry-group)
-        oriented?        (and (not touched?)
-                              (some? (:transform dest-root))
-                              (not (gmt/unit? (:transform dest-root)))
-                              (gmt/close? (or (:transform origin-root) (gmt/matrix))
-                                          (:transform dest-root)))
-        shape-pos        (fn [shape]
-                           (or (when oriented? (first (:points shape)))
-                               (gpt/point (dm/get-in shape [:selrect :x])
-                                          (dm/get-in shape [:selrect :y]))))
-
-        origin-root-pos  (shape-pos origin-root)
-        dest-root-pos    (shape-pos dest-root)
-        delta            (gpt/subtract dest-root-pos origin-root-pos)
-
-        shape            (gsh/move shape delta)]
-    (if-not touched?
-      shape
-      (if-let [turn (orient-like origin-root dest-root
-                                 (grc/rect->center (:selrect dest-root)))]
-        (turn shape)
-        shape))))
-
-(defn- stored-turn
-  "The rotation that `shape`, just turned by `angle` with its subtree, stores:
-   `rotation` plus `angle`, or minus it when only that one decomposes its
-   transform with its flips. A mirror that flips after its turn turns the
-   other way. When neither does, as when the turn changes its flips, the
-   rotation its transform decomposes into."
-  [shape rotation angle]
-  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))
-        mirrored (not= (boolean (:flip-x shape)) (boolean (:flip-y shape)))
-        sign     (if (:flip-x shape) -1 1)
-        turn     (mth/degrees (mth/atan2 (* sign b) (* sign a)))
-        same?    #(mth/close? (mod (- %1 %2 -180) 360) 180 0.01)
-        stores?  (fn [value]
-                   (or (same? value turn)
-                       (and mirrored (same? value (- turn)))
-                       (and (:flip-x shape) (:flip-y shape) (same? value (+ turn 180)))))
-        plus     (mod (+ rotation angle) 360)
-        minus    (mod (- rotation angle) 360)]
-    (cond
-      (and (= mirrored (neg? (- (* a d) (* b c))))
-           (not (stores? plus)) (stores? minus))
-      minus
-
-      ;; a turn that drops or adds a flip leaves neither; the transform decides
-      (and (not (stores? plus)) (not (stores? minus)))
-      (mod turn 360)
-
-      :else
-      plus)))
-
-(defn- flips
-  "The flips of `shape`: its flags, or for a group, which takes its bounds
-   from its children and clears its flags while its transform keeps the
-   mirror, whether its transform mirrors, as a horizontal flip. A bool keeps
-   its flags while fitting it resets its transform."
-  [shape]
-  (if (= :group (:type shape))
-    (let [{:keys [a b c d]} (axes-matrix shape)]
-      {:flip-x (neg? (- (* a d) (* b c))) :flip-y false})
-    {:flip-x (boolean (:flip-x shape)) :flip-y (boolean (:flip-y shape))}))
-
-(defn orient-like
-  "Turn the subtree of `head` around `center` so its axes point like
-   `target`'s; the lengths of the axes are left to constraints. Compose flip
-   flags with the roots, independent of rotation step size."
-  [head target center]
-  (let [;; a bool keeps its turn and flips while fitting it resets its
-        ;; transform, so its orientation comes from them
-        head         (cond-> head (= :bool (:type head)) (unskewed))
-        target       (cond-> target (= :bool (:type target)) (unskewed))
-        head-flips   (flips head)
-        target-flips (flips target)
-        flip-x?      (not= (:flip-x head-flips) (:flip-x target-flips))
-        flip-y?      (not= (:flip-y head-flips) (:flip-y target-flips))]
-    (when-not (and (= (:transform head) (:transform target))
-                   (mth/close? (or (:rotation head) 0) (or (:rotation target) 0) 0.01)
-                   (not flip-x?) (not flip-y?))
-      (let [relative (gmt/multiply (axes-matrix target) (gmt/inverse (axes-matrix head)))
-            transform (gmt/transform-in center relative)
-            turned (gsh/apply-transform head transform)
-            angle (- (or (:rotation target) 0) (or (:rotation turned) 0))]
-        (when (or (not (gmt/unit? relative)) (not (mth/close? (mod angle 360) 0 0.01))
-                  flip-x? flip-y?)
-          (fn [shape]
-            (let [flip-x (cond-> (:flip-x shape) flip-x? not)
-                  flip-y (cond-> (:flip-y shape) flip-y? not)
-                  turned (-> shape
-                             (assoc-in [:modifiers :rotation] angle)
-                             (gsh/apply-transform transform)
-                             (dissoc :modifiers)
-                             (assoc :flip-x flip-x :flip-y flip-y))]
-              (assoc turned :rotation (stored-turn turned (or (:rotation shape) 0) angle)))))))))
 
 (defn generate-sync-file-changes
   "Add to `changes` the sync of the file `file-id` with the assets of

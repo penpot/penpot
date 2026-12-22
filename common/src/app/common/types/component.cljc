@@ -18,6 +18,7 @@
    [app.common.types.page :as ctp]
    [app.common.types.path.segment :as segment]
    [app.common.types.plugins :as ctpg]
+   [app.common.types.text :as txt]
    [app.common.types.variant :as ctv]
    [clojure.walk :as walk]
    [cuerdas.core :as str]))
@@ -424,50 +425,147 @@
           :else
           false))))
 
+(defn axes-matrix
+  "The directions of the axes of the transform of `shape`, without their
+   lengths: the transform of a tiny shape scales them by its rounding."
+  [shape]
+  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))
+        horizontal (gpt/unit (gpt/point a b))
+        vertical   (gpt/unit (gpt/point c d))]
+    (gmt/matrix (:x horizontal) (:y horizontal) (:x vertical) (:y vertical) 0 0)))
+
+(defn unskewed
+  "`shape` with the transform that its rotation and flips give it, without
+  the skew a layout gives a turned child that it resizes along its parent's
+  axes. Of a turn before or after the flips, the one nearer its axes."
+  [shape]
+  (let [turn      (gmt/rotate-matrix (d/nilv (:rotation shape) 0))
+        flips     (gmt/scale-matrix (gpt/point (if (:flip-x shape) -1 1) (if (:flip-y shape) -1 1)))
+        axes      (axes-matrix shape)
+        ;; how close the axes of `m` are to those of the shape
+        closeness (fn [m] (+ (* (:a m) (:a axes)) (* (:b m) (:b axes))
+                             (* (:c m) (:c axes)) (* (:d m) (:d axes))))
+        turned    (gmt/multiply turn flips)
+        flipped   (gmt/multiply flips turn)
+        ;; axes that tell neither apart, as those of a bool fitting resets,
+        ;; take the turn before the flips, as a flip of a turned shape stores
+        transform (if (>= (closeness turned) (- (closeness flipped) 1e-9)) turned flipped)]
+    (assoc shape :transform transform :transform-inverse (gmt/inverse transform))))
+
+(defn flips
+  "The flips of `shape`: its flags, or for a group, which takes its bounds
+   from its children and clears its flags while its transform keeps the
+   mirror, whether its transform mirrors, as a horizontal flip. A bool keeps
+   its flags while fitting it resets its transform."
+  [shape]
+  (if (= :group (:type shape))
+    (let [{:keys [a b c d]} (axes-matrix shape)]
+      {:flip-x (neg? (- (* a d) (* b c))) :flip-y false})
+    {:flip-x (boolean (:flip-x shape)) :flip-y (boolean (:flip-y shape))}))
+
+(defn- stored-turn
+  "The rotation that `shape`, just turned by `angle` with its subtree, stores:
+   `rotation` plus `angle`, or minus it when only that one decomposes its
+   transform with its flips. A mirror that flips after its turn turns the
+   other way. When neither does, as when the turn changes its flips, the
+   rotation its transform decomposes into."
+  [shape rotation angle]
+  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))
+        mirrored (not= (boolean (:flip-x shape)) (boolean (:flip-y shape)))
+        sign     (if (:flip-x shape) -1 1)
+        turn     (mth/degrees (mth/atan2 (* sign b) (* sign a)))
+        same?    #(mth/close? (mod (- %1 %2 -180) 360) 180 0.01)
+        stores?  (fn [value]
+                   (or (same? value turn)
+                       (and mirrored (same? value (- turn)))
+                       (and (:flip-x shape) (:flip-y shape) (same? value (+ turn 180)))))
+        plus     (mod (+ rotation angle) 360)
+        minus    (mod (- rotation angle) 360)]
+    (cond
+      (and (= mirrored (neg? (- (* a d) (* b c))))
+           (not (stores? plus)) (stores? minus))
+      minus
+
+      ;; a turn that drops or adds a flip leaves neither; the transform decides
+      (and (not (stores? plus)) (not (stores? minus)))
+      (mod turn 360)
+
+      :else
+      plus)))
+
+(defn orient-like
+  "Turn the subtree of `head` around `center` so its axes point like
+   `target`'s; the lengths of the axes are left to constraints. Compose flip
+   flags with the roots, independent of rotation step size."
+  [head target center]
+  (let [;; a bool keeps its turn and flips while fitting it resets its
+        ;; transform, so its orientation comes from them
+        head         (cond-> head (= :bool (:type head)) (unskewed))
+        target       (cond-> target (= :bool (:type target)) (unskewed))
+        head-flips   (flips head)
+        target-flips (flips target)
+        flip-x?      (not= (:flip-x head-flips) (:flip-x target-flips))
+        flip-y?      (not= (:flip-y head-flips) (:flip-y target-flips))]
+    (when-not (and (= (:transform head) (:transform target))
+                   (mth/close? (or (:rotation head) 0) (or (:rotation target) 0) 0.01)
+                   (not flip-x?) (not flip-y?))
+      (let [relative (gmt/multiply (axes-matrix target) (gmt/inverse (axes-matrix head)))
+            transform (gmt/transform-in center relative)
+            turned (gsh/apply-transform head transform)
+            angle (- (or (:rotation target) 0) (or (:rotation turned) 0))]
+        (when (or (not (gmt/unit? relative)) (not (mth/close? (mod angle 360) 0 0.01))
+                  flip-x? flip-y?)
+          (fn [shape]
+            (let [flip-x (cond-> (:flip-x shape) flip-x? not)
+                  flip-y (cond-> (:flip-y shape) flip-y? not)
+                  turned (-> shape
+                             (assoc-in [:modifiers :rotation] angle)
+                             (gsh/apply-transform transform)
+                             (dissoc :modifiers)
+                             (assoc :flip-x flip-x :flip-y flip-y))]
+              (assoc turned :rotation (stored-turn turned (or (:rotation shape) 0) angle)))))))))
+
 (defn reposition-shape
   "Expresses the shape (belonging to the origin-root instance) in the frame of the
-   dest-root instance, making the geometry of both instances directly comparable —
-   and copyable.
+  dest-root instance, making the geometry of both instances directly comparable —
+  and copyable.
 
-   If the dest root's geometry is NOT overridden (touched), the instance follows
-   the origin's transformation verbatim (including rotation and flips), so a
-   translation by the roots' (untransformed) position delta suffices — position is
-   free per-instance placement.
+  If the dest root's geometry is NOT overridden (touched), the instance follows
+  the origin's transformation verbatim (including rotation and flips), so a
+  translation by the roots' (untransformed) position delta suffices — position is
+  free per-instance placement.
 
-   If the dest root's geometry IS overridden (e.g. the user rotated the copy as a
-   whole), the instance keeps its own placement transform, so the origin shape is
-   additionally transformed by the roots' relative transformation (rotation /
-   flips) around the dest root center — geometric changes then land expressed in
-   the dest instance's own frame instead of wiping its placement."
+  A turned or flipped instance lines up with the origin at their first
+  corner, the one a resize keeps, so it follows a resize in its own frame.
+
+  If the dest root's geometry IS overridden (e.g. the user rotated the copy as a
+  whole), the instance keeps its own placement transform, so the origin shape is
+  additionally transformed by the roots' relative transformation (rotation /
+  flips) around the dest root center — geometric changes then land expressed in
+  the dest instance's own frame instead of wiping its placement."
   [shape origin-root dest-root]
-  (let [shape-pos        (fn [shape]
-                           (gpt/point (dm/get-in shape [:selrect :x])
-                                      (dm/get-in shape [:selrect :y])))
+  (let [touched?         (touched-group? dest-root :geometry-group)
+        oriented?        (and (not touched?)
+                              (some? (:transform dest-root))
+                              (not (gmt/unit? (:transform dest-root)))
+                              (gmt/close? (or (:transform origin-root) (gmt/matrix))
+                                          (:transform dest-root)))
+        shape-pos        (fn [shape]
+                           (or (when oriented? (first (:points shape)))
+                               (gpt/point (dm/get-in shape [:selrect :x])
+                                          (dm/get-in shape [:selrect :y]))))
 
         origin-root-pos  (shape-pos origin-root)
         dest-root-pos    (shape-pos dest-root)
         delta            (gpt/subtract dest-root-pos origin-root-pos)
 
         shape            (gsh/move shape delta)]
-    (if-not (touched-group? dest-root :geometry-group)
+    (if-not touched?
       shape
-      (let [origin-transform (d/nilv (:transform origin-root) (gmt/matrix))
-            dest-transform   (d/nilv (:transform dest-root) (gmt/matrix))
-            rel-transform    (gmt/multiply dest-transform (gmt/inverse origin-transform))]
-        (if ^boolean (gmt/unit? rel-transform)
-          shape
-          ;; The roots differ in rotation/flips: rotate the whole (already moved)
-          ;; shape around the dest root center by the roots' relative transform.
-          ;; The :rotation attribute delta is fed through the :modifiers path so
-          ;; apply-transform keeps it consistent with the resulting matrix.
-          (let [center       (grc/rect->center (:selrect dest-root))
-                rel-rotation (mod (- (d/nilv (:rotation dest-root) 0)
-                                     (d/nilv (:rotation origin-root) 0))
-                                  360)]
-            (-> shape
-                (assoc-in [:modifiers :rotation] rel-rotation)
-                (gsh/apply-transform (gmt/transform-in center rel-transform))
-                (dissoc :modifiers))))))))
+      (if-let [turn (orient-like origin-root dest-root
+                                 (grc/rect->center (:selrect dest-root)))]
+        (turn shape)
+        shape))))
 
 (defn- strip-image-ids
   "Recursively remove the :id of every :fill-image and :stroke-image in the
@@ -493,10 +591,17 @@
   (or
    ;; Geometry cannot be analyzed: when a copy is put in a layout or a
    ;; constrained container it changes size, but that does not mean it's
-   ;; touched. The position data of texts is derived, so it cannot be
+   ;; touched. The same goes for flips, which the children of a flipped copy
+   ;; inherit. The position data of texts is derived, so it cannot be
    ;; analyzed either.
-   (= :geometry-group group)
+   (contains? #{:geometry-group :flip-group} group)
    (= :position-data attr)
+
+   ;; A text named after its letters follows the letters of the copy
+   (and (= :name attr)
+        (= :text (:type shape-main) (:type shape-inst))
+        (= (:name shape-main) (txt/automatic-name (:content shape-main)))
+        (= (:name shape-inst) (txt/automatic-name (:content shape-inst))))
 
    ;; The :id of an image may differ between the copy and the main, because
    ;; each copy may reference its own copy of the image media. That is not an
@@ -506,26 +611,45 @@
         (= (strip-image-ids (get shape-main attr))
            (strip-image-ids (get shape-inst attr))))))
 
+(defn- missing-text-groups
+  "The override groups that the copy text `shape-inst` must hold for its
+   content against `shape-main` and that are not in `touched`: the text
+   groups of what differs (`txt/override-groups`), with `:content-group`."
+  [shape-main shape-inst touched]
+  (let [groups (txt/override-groups (strip-image-ids (:content shape-main))
+                                    (strip-image-ids (:content shape-inst)))]
+    (cond-> (into #{} (remove touched) groups)
+      (and (seq groups) (not (touched :content-group)))
+      (conj :content-group))))
+
 (defn find-missing-touched-groups
   "Return the set of sync groups whose attributes differ between the copy
    `shape-inst` and its main `shape-main`, after repositioning the main into
    the copy's root frame, and are not marked in the copy's `:touched`. An
-   empty set means the copy keeps no untracked override.
+   empty set means the copy keeps no untracked override. The content of a
+   text gives the text override groups that differ, with `:content-group`.
 
    `root-inst` and `root-main` are the roots of the copy and main instances,
    used to normalize the geometry of both shapes as sync does."
   [shape-inst shape-main root-inst root-main]
   (let [shape-main (reposition-shape shape-main root-main root-inst)
-        touched    (get shape-inst :touched #{})]
+        touched    (get shape-inst :touched #{})
+        text?      (= :text (:type shape-main) (:type shape-inst))]
     (persistent!
      (reduce (fn [result attr]
                (let [group (or (resolve-sync-group (:type shape-main) attr)
                                (resolve-sync-group (:type shape-inst) attr))]
-                 (if (and (some? group)
-                          (not (touched group))
-                          (not (attr-equal? attr shape-main shape-inst))
-                          (not (ignore-group-difference? attr group shape-main shape-inst)))
+                 (cond
+                   (and text? (= :content attr))
+                   (reduce conj! result (missing-text-groups shape-main shape-inst touched))
+
+                   (and (some? group)
+                        (not (touched group))
+                        (not (attr-equal? attr shape-main shape-inst))
+                        (not (ignore-group-difference? attr group shape-main shape-inst)))
                    (conj! result group)
+
+                   :else
                    result)))
              (transient #{})
              updatable-attrs))))
