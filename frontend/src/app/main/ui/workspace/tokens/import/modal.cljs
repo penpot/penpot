@@ -18,8 +18,8 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.controls.shared.options-dropdown :refer [options-dropdown*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
-   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
@@ -231,21 +231,19 @@
          (fn [option]
            (tr "workspace.tokens.import-button-prefix" (:label option))))]
 
-    [:div {:class (stl/css :import-modal-wrapper)}
-     [:> heading* {:level 2 :typography "headline-medium" :class (stl/css :import-modal-title)}
-      (tr "workspace.tokens.import-tokens")]
+    [:*
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:> text* {:as "ul" :typography "body-medium" :class (stl/css :import-description)}
+       [:li (tr "workspace.tokens.import-single-file")]
+       [:li (tr "workspace.tokens.import-multiple-files")]]
 
-     [:> text* {:as "ul" :typography "body-medium" :class (stl/css :import-description)}
-      [:li (tr "workspace.tokens.import-single-file")]
-      [:li (tr "workspace.tokens.import-multiple-files")]]
+      [:> context-notification* {:type :context
+                                 :appearance "neutral"
+                                 :level "default"
+                                 :is-html true}
+       (tr "workspace.tokens.import-warning")]]
 
-     [:> context-notification* {:type :context
-                                :appearance "neutral"
-                                :level "default"
-                                :is-html true}
-      (tr "workspace.tokens.import-warning")]
-
-     [:div {:class (stl/css :import-actions)}
+     [:> modal-footer* {}
       [:input {:type "file"
                :ref file-input-ref
                :style {:display "none"}

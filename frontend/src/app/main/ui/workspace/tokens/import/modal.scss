@@ -18,6 +18,12 @@
   color: var(--color-foreground-primary);
 }
 
+.modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxl);
+}
+
 .import-description {
   display: flex;
   flex-direction: column;
@@ -51,6 +57,9 @@
 }
 
 .dropdown-btn-wrapper {
+  --dropdown-start: auto;
+  --dropdown-end: #{$sz-36};
+
   position: relative;
   display: flex;
 }
