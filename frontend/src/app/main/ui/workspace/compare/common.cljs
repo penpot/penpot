@@ -507,8 +507,9 @@
 
                ;; a branch without a review asks for one first: applying
                ;; stays one step away, as the secondary action
+               ;; with nothing to apply there is nothing to review
                (and reviews (nil? review))
-               (request-review-action branch)
+               (when (pos? kept) (request-review-action branch))
 
                :else
                (apply-action branch excluded kept))

@@ -89,7 +89,7 @@
 
 (t/deftest without-changes-the-comparison-offers-no-apply
   (let [bar (cc/bar (comparison :writable true :reviews true :model nothing-to-apply))]
-    (t/is (= :request-review (:id (:action bar))))
+    (t/is (nil? (:action bar)) "nothing to review either")
     (t/is (nil? (:secondary bar)) "no apply until there is a change to apply"))
   (let [bar (cc/bar (comparison :writable true :reviews false :model nothing-to-apply))]
     (t/is (nil? (:action bar)))

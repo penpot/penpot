@@ -129,3 +129,22 @@
     (t/is (nil? (brs/integration-label {:branch-id :other :op :update} ctx))
           "another branch's")
     (t/is (nil? (brs/integration-label nil ctx)) "nothing in flight")))
+
+;;; --- Reviews: what is offered
+
+(t/deftest a-branch-without-changes-offers-no-review
+  (let [clean (assoc ahead-branch :ahead 0)]
+    (t/is (not-any? #{"request-review"}
+                    (brs/banner-menu clean nil nil {:reviews true :can-edit true})))
+    (t/is (not-any? #{"request-review"}
+                    (brs/entry-menu clean nil {:reviews true :can-edit true})))))
+
+(t/deftest a-review-closed-by-hand-can-be-reopened-from-the-banner
+  (t/is (some #{"reopen-review"}
+              (brs/banner-menu ahead-branch nil :compare {:reviews true :can-edit true :reopen true})))
+  (t/is (not-any? #{"reopen-review"}
+                  (brs/banner-menu ahead-branch review nil {:reviews true :can-edit true :reopen true}))
+        "not while another review is open")
+  (t/is (not-any? #{"reopen-review"}
+                  (brs/banner-menu ahead-branch nil :compare {:reviews true :can-edit true}))
+        "not for who cannot reopen it"))

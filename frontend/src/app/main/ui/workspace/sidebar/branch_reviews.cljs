@@ -15,7 +15,6 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.main.data.modal :as modal]
    [app.main.data.team :as dtm]
@@ -41,6 +40,7 @@
    [app.main.ui.ds.product.branch-status :refer [branch-status*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.review.common :as rvc]
+   [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [cuerdas.core :as str]
@@ -299,7 +299,8 @@
         ;; `reviewers` comes picked when the review follows an earlier one
         selected*   (mf/use-state (set reviewers))
         selected    (deref selected*)
-        valid?      (not (str/blank? title))
+        ;; a review nobody is asked to look at would wait for nothing
+        valid?      (and (not (str/blank? title)) (seq selected))
 
         ;; the dialog waits for the server: it closes on success, and a
         ;; refusal keeps every field and is said inside the dialog
@@ -340,8 +341,12 @@
                         {:title (str/trim title)
                          :description (str/trim description)
                          :reviewers (vec selected)}
+                        ;; asked from the comparison, the review is
+                        ;; what comes next: the comparison closes, and
+                        ;; the bar says the branch is in review
                         {:on-success (fn []
-                                       (st/emit! (modal/hide)))
+                                       (st/emit! (modal/hide)
+                                                 (dwcp/exit)))
                          :on-error   (fn [cause]
                                        (reset! sending* false)
                                        ;; a network failure carries no code
@@ -391,7 +396,8 @@
        (if (empty? members)
          [:span {:class (stl/css :reviewers-empty)}
           (tr "workspace.branch-review.create.no-members")]
-         [:ul {:class (stl/css :reviewers-list)}
+         [:ul {:class (stl/css :reviewers-list)
+               :aria-describedby (when (empty? selected) "reviewers-needed")}
           (for [member members]
             [:li {:key (dm/str (:id member))}
              [:button {:class (stl/css-case :reviewer-option true
@@ -405,7 +411,10 @@
               [:> avatar* {:profile member :variant "S"}]
               [:span {:class (stl/css :reviewer-name)} (:fullname member)]
               (when (contains? selected (:id member))
-                [:> i/icon* {:icon-id i/tick :size "s" :class (stl/css :reviewer-tick)}])]])])]
+                [:> i/icon* {:icon-id i/tick :size "s" :class (stl/css :reviewer-tick)}])]])])
+       (when (and (seq members) (empty? selected))
+         [:span {:id "reviewers-needed" :class (stl/css :reviewers-empty)}
+          (tr "workspace.branch-review.create.reviewer-needed")])]
 
       [:> context-notification* {:level :info :type :context}
        (tr "workspace.branch-review.create.info")]
@@ -645,7 +654,7 @@
         [:div {:class (stl/css :pr-info-item)}
          [:span {:class (stl/css :field-label)} (tr "workspace.branch-review.info.created-at")]
          [:div {:class (stl/css :pr-info-value)}
-          [:span (ct/format-inst (:created-at pr) :localized-date-time)]]]
+          [:span (brc/date-time (:created-at pr))]]]
 
         [:div {:class (stl/css :pr-info-item)}
          [:span {:class (stl/css :field-label)} (tr "workspace.branch-review.info.approvals")]

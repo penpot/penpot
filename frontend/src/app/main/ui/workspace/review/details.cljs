@@ -174,7 +174,7 @@
               [:> text* {:as "span" :typography t/body-small :class (stl/css :strong)}
                (rvc/profile-name profiles (:profile-id review))]
               [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
-               (ct/format-inst (:updated-at review) :localized-date-time)]
+               (brc/date-time (:updated-at review))]
               [:> tag* {:variant "pill"
                         :tone (verdict-tone review)
                         :class (stl/css :push-end)}
@@ -218,7 +218,7 @@
        [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
         (tr "workspace.review.details.opened")]
        [:> text* {:as "span" :typography t/body-small :class (stl/css :fact-value)}
-        (ct/format-inst (:created-at pr) :localized-date-time)]]
+        (brc/date-time (:created-at pr))]]
       [:div {:class (stl/css :fact)}
        [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
         (tr "workspace.review.details.last-change")]
@@ -548,7 +548,7 @@
         [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
          (tr "workspace.review.activity.opened"
              (rvc/profile-name profiles (:created-by pr))
-             (ct/format-inst (:created-at pr) :localized-date-time))]]]
+             (brc/date-time (:created-at pr)))]]]
 
       :error
       [:> empty-state* {:icon i/triangle-alert

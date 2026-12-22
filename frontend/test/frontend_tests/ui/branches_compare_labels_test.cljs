@@ -373,3 +373,8 @@
   (t/is (= :all (brc/group-inclusion #{"a" "b"} #{})))
   (t/is (= :some (brc/group-inclusion #{"a" "b"} #{"a" "other"})))
   (t/is (= :none (brc/group-inclusion #{"a" "b"} #{"a" "b"}))))
+
+(t/deftest a-date-of-branching-is-written-without-a-dot
+  (let [text (brc/date-time (js/Date. 2026 11 22 11 47))]
+    (t/is (not (re-find #" \. " text)))
+    (t/is (re-find #"2026, " text) "the time follows the date after a comma")))

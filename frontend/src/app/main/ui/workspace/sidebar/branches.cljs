@@ -1163,7 +1163,7 @@
          [:div {:class (stl/css :info-row)}
           [:dt {:class (stl/css :info-key)} (tr "workspace.branches.info.created")]
           [:dd {:class (stl/css :info-val)}
-           (-> (:created-at branch) ct/inst (ct/format-inst :localized-date-time))]])
+           (-> (:created-at branch) ct/inst brc/date-time)]])
 
        (when (:updated-at branch)
          [:div {:class (stl/css :info-row)}
@@ -1194,7 +1194,7 @@
          [:div {:class (stl/css :info-row)}
           [:dt {:class (stl/css :info-key)} (tr "workspace.branches.info.merged")]
           [:dd {:class (stl/css :info-val)}
-           (-> (:merged-at branch) ct/inst (ct/format-inst :localized-date-time))]])]]
+           (-> (:merged-at branch) ct/inst brc/date-time)]])]]
 
      ;; the dialog closes from its header; the footer only acts on the
      ;; branch. The work of a merged branch is in main: there is nothing
@@ -1253,16 +1253,23 @@
 
 (defn banner-menu
   "The ids of the entries of the bottom banner's options menu, in order,
-  without the action the banner already offers as `primary`. A
-  \"separator\" goes before the delete entry."
-  [{:keys [status behind]} review primary {:keys [reviews can-edit can-close]}]
+  without the action the banner already offers as `primary`. `reopen`
+  says that the user can reopen the last review of the branch, closed
+  without an apply. A \"separator\" goes before the delete entry."
+  [{:keys [status ahead behind]} review primary {:keys [reviews can-edit can-close reopen]}]
   (let [open? (= "open" status)]
     (cond-> ["info"]
       (and can-edit open? (pos? (or behind 0)) (not= primary :update))
       (conj "update")
 
-      (and can-edit open? reviews (nil? review) (not= primary :request-review))
+      ;; a branch without changes has nothing to review
+      (and can-edit open? reviews (nil? review) (pos? (or ahead 0))
+           (not= primary :request-review))
       (conj "request-review")
+
+      ;; the review closed by hand comes back where it was closed
+      (and open? reviews (nil? review) reopen)
+      (conj "reopen-review")
 
       (and (some? review) (not= primary :open-review))
       (conj "open-review")
@@ -1290,7 +1297,7 @@
   open branch, which is compared rather than opened. The \"archive\"
   entry restores an archived branch. A \"separator\" goes before the
   delete entry."
-  [{:keys [status behind]} review {:keys [current reviews can-edit can-close]}]
+  [{:keys [status ahead behind]} review {:keys [current reviews can-edit can-close]}]
   (let [merged? (= "merged" status)
         closed? (or merged? (= "archived" status))]
     (cond-> ["info"]
@@ -1300,7 +1307,8 @@
       (and can-edit (not closed?) (pos? (or behind 0)))
       (conj "update")
 
-      (and can-edit (not closed?) reviews (nil? review))
+      ;; a branch without changes has nothing to review
+      (and can-edit (not closed?) reviews (nil? review) (pos? (or ahead 0)))
       (conj "request-review")
 
       (some? review)
@@ -1335,6 +1343,7 @@
     "update"         (tr "workspace.branches.update")
     "request-review" (tr "workspace.branch-review.menu.request-review")
     "open-review"    (tr "workspace.branch-review.actions.open-review")
+    "reopen-review"  (tr "workspace.branch-review.actions.reopen")
     "review-details" (tr "workspace.branch-review.menu.review-details")
     "merge"          (tr "workspace.branches.apply.confirm-title")
     "merge-review"   (tr "workspace.branches.apply.confirm-title")
@@ -1954,12 +1963,22 @@
         ;; kebab menu and requesting a review becomes the primary action
         ;; (or opening the branch's already-open branch review)
         prs-enabled? (dwbr/enabled?)
+        ;; read on every render, whatever is shown: hooks keep their order
+        reviews-data (:data (mf/deref refs/branch-reviews))
         open-pr      (when prs-enabled?
-                       (->> (:data (mf/deref refs/branch-reviews))
+                       (->> reviews-data
                             (filter #(and (= "open" (:status %))
                                           (= (:id ctx) (:file-branch-id %))))
                             (first)))
         open-pr      (brui/use-live-verdicts open-pr)
+        ;; the last review closed by hand, for its author or an admin to
+        ;; reopen while no other one is open
+        closed-pr    (when (and prs-enabled? (nil? open-pr))
+                       (->> reviews-data
+                            (filter #(and (= "closed" (:status %))
+                                          (= (:id ctx) (:file-branch-id %))))
+                            (sort-by :updated-at)
+                            (last)))
 
         profile      (mf/deref refs/profile)
         team         (mf/deref refs/team)
@@ -1968,7 +1987,9 @@
         can-edit?    (boolean (get-in team [:permissions :can-edit]))
         allowed      {:reviews prs-enabled?
                       :can-edit can-edit?
-                      :can-close (or pr-author? admin?)}
+                      :can-close (or pr-author? admin?)
+                      :reopen (and (some? closed-pr)
+                                   (or admin? (= (:created-by closed-pr) (:id profile))))}
 
         ;; the one action an open branch offers as its primary button, most
         ;; pressing first; the options menu leaves it out
@@ -1996,13 +2017,14 @@
         ;; deleting the open branch lands on the file it comes from
         on-menu-action
         (mf/use-fn
-         (mf/deps ctx open-pr)
+         (mf/deps ctx open-pr closed-pr)
          (fn [action]
            (case action
              "info"           (modal/show! :branch-info {:branch ctx})
              "update"         (brc/confirm-update! ctx)
              "request-review" (modal/show! :create-branch-review {:branch ctx})
              "open-review"    (st/emit! (dwbr/open-branch-review open-pr))
+             "reopen-review"  (st/emit! (dwbr/reopen-branch-review (:id closed-pr)))
              "review-details" (modal/show! :branch-review-info {:pr open-pr})
              "merge"          (brc/open-apply-dialog ctx)
              "close-review"  (brui/confirm-close! open-pr)

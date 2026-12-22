@@ -284,7 +284,9 @@ msgstr "Añadir como Biblioteca Compartida"
 
 #: src/app/main/ui/dashboard/branches_popover.cljs:65
 msgid "dashboard.branches-badge"
-msgstr "%s ramas"
+msgid_plural "dashboard.branches-badge"
+msgstr[0] "%s rama"
+msgstr[1] "%s ramas"
 
 #: src/app/main/ui/settings/profile.cljs:79
 msgid "dashboard.change-email"
@@ -12357,10 +12359,7 @@ msgstr "Se ha producido un error al crear la revisión de rama"
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:193
 msgid "workspace.branch-review.create.info"
-msgstr ""
-"Quienes revisan abren la propia rama, así que cualquier edición suya cambia "
-"la rama, y el modo Ver reproduce la rama tal como está ahora. Puedes seguir "
-"trabajando en la rama: quienes revisan siempre ven sus últimos cambios."
+msgstr "Quienes revisan ven la rama tal como está, en un modo de solo lectura: comentan y crean tareas, pero no la editan. Mientras tanto puedes seguir trabajando en ella."
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:159
 msgid "workspace.branch-review.create.name-label"
@@ -12373,6 +12372,10 @@ msgstr "¿De qué trata esta revisión?"
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:179
 msgid "workspace.branch-review.create.no-members"
 msgstr "No hay más miembros del equipo a quienes pedir una revisión"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.reviewer-needed"
+msgstr "Elige al menos un revisor."
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:176
 msgid "workspace.branch-review.create.reviewers-label"
@@ -12893,6 +12896,10 @@ msgstr "Convertir en tarea"
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.make-task.hint"
 msgstr "Título tomado del comentario. El hilo queda unido a la tarea."
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.new-task"
+msgstr "Nueva tarea"
 
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.new-task.hint"

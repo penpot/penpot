@@ -18,7 +18,7 @@
    [app.main.ui.ds.product.branch-row :refer [branch-row*]]
    [app.main.ui.ds.product.branch-status :refer [branch-status*]]
    [app.util.dom :as dom]
-   [app.util.i18n :refer [tr]]
+   [app.util.i18n :as i18n :refer [tr]]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
 
@@ -59,7 +59,7 @@
            :on-click (fn [e] (dom/stop-propagation e))}
      [:div {:class (stl/css :branches-badge)
             :role "button"
-            :aria-label (tr "dashboard.branches-badge" (dm/str n))
+            :aria-label (tr "dashboard.branches-badge" (i18n/c n))
             :on-click on-toggle}
       [:> i/icon* {:icon-id i/git-branch :size "s"}]
       [:span (dm/str n)]]
@@ -68,7 +68,7 @@
      [:> popover* {:is-open show? :on-close on-close}
       [:div {:class (stl/css :branches-popover)
              :role "dialog"
-             :aria-label (tr "dashboard.branches-badge" (dm/str n))}
+             :aria-label (tr "dashboard.branches-badge" (i18n/c n))}
        [:> branch-row* {:label (tr "workspace.branches.main")
                         :is-main true
                         :data-branch (dm/str (:id file))

@@ -235,6 +235,12 @@
     (str/split (txt/content->text content) "\n")
     []))
 
+(defn date-time
+  "The date and the time of `inst` as the branching screens write them:
+  \"22 December 2026, 11:47\" in the words of the active language."
+  [inst]
+  (ct/format-inst inst "PPP, p"))
+
 (defn display-val
   "Compact, human-readable rendering of a property value. Raw uuids and
   collections are summarized rather than dumped (they carry no meaning to
@@ -249,7 +255,7 @@
                        (tr "workspace.branches.compare.value-true")
                        (tr "workspace.branches.compare.value-false"))
     (keyword? v)     (name v)
-    (ct/inst? v)     (ct/format-inst v :localized-date-time)
+    (ct/inst? v)     (date-time v)
     (uuid? v)        (str (subs (str v) 0 8) "…")
     (sequential? v)  (or (hex-color v)
                          (tr "workspace.branches.compare.n-items" (i18n/c (count v))))

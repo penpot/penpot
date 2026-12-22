@@ -31,6 +31,7 @@
    [app.main.ui.ds.product.avatar :refer [avatar*]]
    [app.main.ui.ds.product.branch-pill :refer [branch-pill*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
+   [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.sidebar.branch-reviews :as brui :refer [review-state-badge*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
@@ -101,7 +102,7 @@
     (let [date (ct/inst date)]
       [:time {:class (stl/css :entry-date)
               :date-time (ct/format-inst date :iso)
-              :title (ct/format-inst date :localized-date-time)}
+              :title (brc/date-time date)}
        (ct/timeago date)])))
 
 (mf/defc route*

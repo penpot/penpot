@@ -278,7 +278,9 @@ msgstr "Add as Shared Library"
 
 #: src/app/main/ui/dashboard/branches_popover.cljs:65
 msgid "dashboard.branches-badge"
-msgstr "%s branches"
+msgid_plural "dashboard.branches-badge"
+msgstr[0] "%s branch"
+msgstr[1] "%s branches"
 
 #: src/app/main/ui/settings/profile.cljs:79
 msgid "dashboard.change-email"
@@ -10047,10 +10049,7 @@ msgstr "An error occurred while creating the branch review"
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:193
 msgid "workspace.branch-review.create.info"
-msgstr ""
-"Reviewers open the branch itself, so any edit they make changes the branch, "
-"and View mode plays the branch as it is now. You can keep working on the "
-"branch: reviewers always see its latest changes."
+msgstr "Reviewers see the branch as it is now, in a read-only mode: they comment and create tasks, and do not edit it. You can go on working on the branch meanwhile."
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:159
 msgid "workspace.branch-review.create.name-label"
@@ -10063,6 +10062,10 @@ msgstr "What is this review about?"
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:179
 msgid "workspace.branch-review.create.no-members"
 msgstr "There are no other team members to request a review from"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.reviewer-needed"
+msgstr "Choose at least one reviewer."
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:176
 msgid "workspace.branch-review.create.reviewers-label"
@@ -12746,6 +12749,10 @@ msgstr "Make it a task"
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.make-task.hint"
 msgstr "Title taken from the comment. The thread stays attached to the task."
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.new-task"
+msgstr "New task"
 
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.new-task.hint"
