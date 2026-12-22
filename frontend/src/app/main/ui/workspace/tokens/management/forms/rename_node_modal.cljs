@@ -62,7 +62,7 @@
                         path)))]
 
     [:*
-     [:> modal-content* {:class (stl/css :modal-content)}
+     [:> modal-content* {}
       [:> fc/form* {:class (stl/css :form-wrapper)
                     :form form
                     :on-submit on-submit}
