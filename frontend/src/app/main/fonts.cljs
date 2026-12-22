@@ -12,6 +12,7 @@
    [app.common.fonts :as cfnt]
    [app.common.logging :as log]
    [app.common.types.text :as txt]
+   [app.common.types.typography :as cty]
    [app.common.uri :as u]
    [app.config :as cf]
    [app.util.dom :as dom]
@@ -93,14 +94,9 @@
    (vals @fontsdb)))
 
 (defn find-font-family
-  "Case insensitive lookup of font-family. Matches the font's `:family` first,
-  then its display `:name`: the built-in font has family `sourcesanspro` but
-  name `Source Sans Pro`, which is what users type in a font family token."
+  "Lookup family in `fontsdb`."
   [family]
-  (let [family' (str/lower family)
-        fonts'  (vals @fontsdb)]
-    (or (d/seek #(= family' (str/lower (:family %))) fonts')
-        (d/seek #(= family' (some-> (:name %) str/lower)) fonts'))))
+  (cty/find-font-family (vals @fontsdb) family))
 
 (defn resolve-variants
   [id]

@@ -198,7 +198,12 @@
   {"inter" {:id "inter"
             :family "Inter"
             :variants [{:id "regular" :weight "400" :style "normal"}
-                       {:id "bold" :weight "700" :style "normal"}]}})
+                       {:id "bold" :weight "700" :style "normal"}]}
+   "sourcesanspro" {:id "sourcesanspro"
+                    :name "Source Sans Pro"
+                    :family "sourcesanspro"
+                    :variants [{:id "regular" :weight "400" :style "normal"}
+                               {:id "bold" :weight "700" :style "normal"}]}})
 
 (t/deftest font-tokens
   (let [file  (-> (thf/sample-file :file1)
@@ -224,6 +229,18 @@
         text  (ths/get-shape file' :text1)]
     (t/is (every? #(and (= "sourcesanspro" (:font-id %))
                         (= "sourcesanspro" (:font-family %)))
+                  (text-nodes text)))))
+
+(t/deftest font-tokens-match-the-display-name
+  (let [file  (-> (thf/sample-file :file1)
+                  (tho/add-text :text1 "Hello")
+                  (apply-tokens :text1 {:font-family "family" :font-weight "weight"}))
+        file' (propagate file {"family" ["Source Sans Pro"] "weight" "bold"} :fonts fonts)
+        text  (ths/get-shape file' :text1)]
+    (t/is (every? #(and (= "sourcesanspro" (:font-id %))
+                        (= "sourcesanspro" (:font-family %))
+                        (= "700" (:font-weight %))
+                        (= "bold" (:font-variant-id %)))
                   (text-nodes text)))))
 
 (t/deftest size-tokens
