@@ -6,6 +6,7 @@
 
 import * as React from "react";
 import Components from "@target/components";
+import { expect, userEvent, within } from "storybook/test";
 
 const { Tooltip } = Components;
 
@@ -190,4 +191,28 @@ export const Corners = {
       </Tooltip>
     </div>
   ),
+};
+
+export const TestFocusTooltipLetsPointerThrough = {
+  args: { delay: 0 },
+  render: (args) => (
+    <>
+      <button>Previous</button>
+      <Tooltip {...args}>
+        <button>Options</button>
+      </Tooltip>
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    const doc = canvasElement.ownerDocument;
+    const canvas = within(canvasElement);
+    canvas.getByRole("button", { name: "Previous" }).focus();
+    await userEvent.tab();
+    const tooltip = await within(doc.body).findByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    const { x, y, width, height } = tooltip.getBoundingClientRect();
+    const target = doc.elementFromPoint(x + width / 2, y + height / 2);
+    await expect(target).not.toBeNull();
+    await expect(tooltip).not.toContainElement(target);
+  },
 };
