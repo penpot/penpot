@@ -281,7 +281,7 @@
     @dpr-key))
 
 (defn- use-viewer-wasm-layers!
-  [page-id page-objects size scale frame-id not-fixed-ref fixed-ref
+  [page-key page-objects size scale frame-id not-fixed-ref fixed-ref
    not-fixed-include-ids fixed-include-ids fixed-clear-fills-ids delta dpr-key]
   ;; The hot-areas SVG shifts every object by `-(size + delta)` so the frame
   ;; `selrect` lands flush against the overlay snap side, ignoring the extra
@@ -292,7 +292,7 @@
                         (update :x + (:x delta 0))
                         (update :y + (:y delta 0)))]
     (mf/use-layout-effect
-     (mf/deps page-id page-objects render-size scale frame-id dpr-key
+     (mf/deps page-key page-objects render-size scale frame-id dpr-key
               not-fixed-include-ids fixed-include-ids fixed-clear-fills-ids)
      (fn []
        (when (get page-objects frame-id)
@@ -321,19 +321,22 @@
                           (reduce (fn [chain {:keys [canvas opts]}]
                                     (p/then chain
                                             #(when (.-isConnected ^js canvas)
-                                               (render-viewer-frame* page-id page-objects
+                                               (render-viewer-frame* page-key page-objects
                                                                      canvas render-size scale frame-id opts))))
                                   (p/resolved nil)
                                   passes))))))))))))))
 
 (defn use-viewer-wasm-viewport!
-  "WASM render passes and fixed-scroll DOM sync for the viewer viewport."
-  [page-id page-objects size scale frame-id
+  "WASM render passes and fixed-scroll DOM sync for the viewer viewport.
+  `page-key` names the shapes the renderer holds: the objects of the page,
+  so a page whose objects change, as when its texts are laid out after it
+  is shown, is loaded again instead of drawn from the shapes of before."
+  [page-key page-objects size scale frame-id
    not-fixed-ref fixed-ref fixed-scroll-layer-ref
    not-fixed-include-ids fixed-include-ids fixed-clear-fills-ids delta]
   (use-fixed-scroll-sync! (some? fixed-scroll-layer-ref) fixed-scroll-layer-ref)
   (let [dpr-key (use-viewer-dpr-key)]
-    (use-viewer-wasm-layers! page-id page-objects size scale frame-id
+    (use-viewer-wasm-layers! page-key page-objects size scale frame-id
                              not-fixed-ref fixed-ref
                              not-fixed-include-ids fixed-include-ids fixed-clear-fills-ids
                              delta dpr-key)))

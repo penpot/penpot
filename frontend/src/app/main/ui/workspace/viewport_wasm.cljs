@@ -576,7 +576,8 @@
                                             ;; Position-data waits for `::page-painted` so
                                             ;; WASM text layout does not contest the reveal.
                                             (wasm.api/arm-page-transition-end!)
-                                            (st/emit! (dw/schedule-page-position-data
+                                            (st/emit! (dw/page-shapes-loaded page-id)
+                                                      (dw/schedule-page-position-data
                                                        file-id page-id))))
             (reset! initialized? true))
 

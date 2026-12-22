@@ -96,10 +96,11 @@
         not-fixed-wasm-ref   (mf/use-ref nil)
         fixed-wasm-ref       (mf/use-ref nil)
 
-        objects  (:objects page)
+        ;; The objects of the page, before the changes of a fixed frame
+        page-key (:objects page)
+        objects  page-key
         frame-id (:id frame)
         scale    (vpc/viewer-scale size)
-        page-id  (:id page)
 
         frame   (cond-> frame is-fixed (assoc :fixed-scroll true))
         objects (cond-> objects is-fixed (assoc-in [frame-id :fixed-scroll] true))
@@ -149,7 +150,7 @@
                    :shape-filter #(contains? fixed-mask-set %)})]
 
     (rwv/use-viewer-wasm-viewport!
-     page-id objects size scale frame-id
+     page-key objects size scale frame-id
      not-fixed-wasm-ref fixed-wasm-ref
      (when has-fixed? fixed-layer-ref)
      not-fixed-include-ids fixed-include-ids fixed-clear-fills-ids
