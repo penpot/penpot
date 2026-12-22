@@ -589,6 +589,16 @@
     (reset! export-ready-page* page-id)
     (st/emit! (ptk/data-event ::page-export-ready page-id))))
 
+(defn announce-page-export-ready
+  "Emit export readiness again when a page is already marked ready.
+
+  A reload can mark the page ready while `initialized?` is still false.
+  Waiters drop that event, so the ready signal is sent again once reload
+  has finished and the renderer is usable."
+  []
+  (when-let [page-id @export-ready-page*]
+    (mark-page-export-ready page-id)))
+
 ;; Each `request-render` captures this number. `stop-progressive-render!`
 ;; increments it so already-scheduled rAFs become no-ops.
 ;;
@@ -2693,6 +2703,7 @@
            (request-render "reload-renderer")
            (ug/dispatch! (ug/event "penpot:wasm:reload-complete"))
            (reset! wasm/reloading? false)
+           (announce-page-export-ready)
            payload))
         (p/catch
          (fn [cause]

@@ -1,5 +1,6 @@
 import { expect, expectReject } from '../framework/expect';
 import { describe, test } from '../framework/registry';
+import type { TestContext } from '../framework/types';
 import { PNG_1X1 } from './fixtures';
 
 // Media uploads and exports.
@@ -178,7 +179,19 @@ describe('Exports', () => {
 });
 
 describe('Shape export readiness', () => {
+  // The mocked CI job opens the workspace on the classic renderer.
+  // These cases cover the WebGL wait and the closed-page reject, so they
+  // assert only when that renderer is active. CI runs them again with
+  // RENDER_WASM=true.
+  function webglRendererActive(ctx: TestContext): boolean {
+    return (
+      ctx.penpot.currentFile?.features?.includes('render-wasm/v1') === true
+    );
+  }
+
   test('export right after openPage returns a PNG', async (ctx) => {
+    if (!webglRendererActive(ctx)) return;
+
     const original = ctx.penpot.currentPage;
     const page = ctx.penpot.createPage();
     try {
@@ -199,6 +212,8 @@ describe('Shape export readiness', () => {
   });
 
   test('export of a shape on a page that is not open rejects', async (ctx) => {
+    if (!webglRendererActive(ctx)) return;
+
     const original = ctx.penpot.currentPage;
     expect(original).not.toBeNull();
     if (!original) return;

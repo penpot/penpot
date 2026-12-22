@@ -4516,8 +4516,8 @@ export interface ShapeBase extends PluginData {
 
   /**
    * Generates an export from the current shape.
-   * Rejects when the shape's page is not the open page, and when the
-   * renderer returns an empty or invalid image.
+   * With the WebGL renderer, rejects when the shape's page is not the
+   * open page. Rejects when the renderer returns an empty or invalid image.
    *
    * @example
    * ```js
