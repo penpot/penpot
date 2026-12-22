@@ -8,7 +8,10 @@ test.beforeEach(async ({ page }) => {
 test("The access token dialog picks an expiration from its select", async ({
   page,
 }) => {
-  await DashboardPage.mockConfigFlags(page, ["enable-access-tokens"]);
+  await DashboardPage.mockConfigFlags(page, [
+    "disable-onboarding",
+    "enable-access-tokens",
+  ]);
   const dashboardPage = new DashboardPage(page);
   await dashboardPage.setupAccessTokensEmpty();
   await dashboardPage.createAccessToken();
