@@ -6560,6 +6560,18 @@ msgstr "Desplazar a la derecha"
 msgid "webgl.modals.renderer-load-failed.download-failed"
 msgstr "Penpot no ha podido descargar los archivos que necesita para dibujar el lienzo. Revisa tu conexión, las extensiones del navegador o el proxy y recarga la página."
 
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:42
+msgid "webgl.modals.renderer-load-failed.help.after"
+msgstr " explica este error y qué puedes hacer."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:40
+msgid "webgl.modals.renderer-load-failed.help.before"
+msgstr "Nuestra "
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:41
+msgid "webgl.modals.renderer-load-failed.help.link"
+msgstr "guía de solución de problemas"
+
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:56
 msgid "webgl.modals.renderer-load-failed.out-of-memory"
 msgstr "Tu navegador no ha tenido memoria suficiente para iniciar el lienzo. Cierra otras pestañas o aplicaciones y recarga la página."

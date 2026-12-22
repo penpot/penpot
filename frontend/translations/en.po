@@ -6491,6 +6491,18 @@ msgstr "Scroll right"
 msgid "webgl.modals.renderer-load-failed.download-failed"
 msgstr "Penpot could not download the files it needs to draw the canvas. Check your connection, browser extensions or proxy, then reload the page."
 
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:42
+msgid "webgl.modals.renderer-load-failed.help.after"
+msgstr " explains this error and what you can do."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:40
+msgid "webgl.modals.renderer-load-failed.help.before"
+msgstr "Our "
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:41
+msgid "webgl.modals.renderer-load-failed.help.link"
+msgstr "troubleshooting guide"
+
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:56
 msgid "webgl.modals.renderer-load-failed.out-of-memory"
 msgstr "Your browser did not have enough memory to start the canvas. Close other tabs or apps, then reload the page."

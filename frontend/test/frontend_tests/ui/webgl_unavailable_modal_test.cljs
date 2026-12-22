@@ -23,9 +23,12 @@
     (modal/get-content reason)))
 
 (t/deftest content-without-reason
-  (t/is (= {:title    "webgl.modals.webgl-unavailable.title"
-            :message  "webgl.modals.webgl-unavailable.message"
-            :help-url guide}
+  (t/is (= {:title       "webgl.modals.webgl-unavailable.title"
+            :message     "webgl.modals.webgl-unavailable.message"
+            :help-url    guide
+            :help-before "webgl.modals.webgl-unavailable.troubleshooting.before"
+            :help-link   "webgl.modals.webgl-unavailable.troubleshooting.link"
+            :help-after  "webgl.modals.webgl-unavailable.troubleshooting.after"}
            (get-content nil))))
 
 (t/deftest content-per-reason
@@ -35,7 +38,10 @@
            [:download-failed  "download-failed"  "#download-failed"]
            [:unknown          "unknown"          "#canvas-could-not-start"]]]
     (t/testing (name reason)
-      (t/is (= {:title    "webgl.modals.renderer-load-failed.title"
-                :message  (str "webgl.modals.renderer-load-failed." message)
-                :help-url (str guide anchor)}
+      (t/is (= {:title       "webgl.modals.renderer-load-failed.title"
+                :message     (str "webgl.modals.renderer-load-failed." message)
+                :help-url    (str guide anchor)
+                :help-before "webgl.modals.renderer-load-failed.help.before"
+                :help-link   "webgl.modals.renderer-load-failed.help.link"
+                :help-after  "webgl.modals.renderer-load-failed.help.after"}
                (get-content reason))))))
