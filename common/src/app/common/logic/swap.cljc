@@ -189,7 +189,7 @@
       (and (= attr :rotation)
            (mirrored? a)
            (mirrored? b)
-           (gmt/close? (cll/axes-matrix a) (cll/axes-matrix b)))))
+           (gmt/close? (ctk/axes-matrix a) (ctk/axes-matrix b)))))
 
 (defn- same-attr?
   "Whether `a` and `b` hold the same `attr` of `sync-group`: geometry within
@@ -353,10 +353,10 @@
     (let [carried  (reduce (fn [shape {:keys [attr val]}] (assoc shape attr val))
                            current-shape roperations)
           values   (if (cfh/path-shape? current-shape)
-                     (let [orient (cll/orient-like current-shape previous-shape (gsh/shape->center current-shape))]
+                     (let [orient (ctk/orient-like current-shape previous-shape (gsh/shape->center current-shape))]
                        (select-keys (cond-> current-shape (some? orient) (orient))
                                     [:content :selrect :points :transform :transform-inverse]))
-                     (let [oriented (cll/unskewed (assoc carried :transform (:transform previous-shape)))]
+                     (let [oriented (ctk/unskewed (assoc carried :transform (:transform previous-shape)))]
                        {:transform         (:transform oriented)
                         :transform-inverse (:transform-inverse oriented)
                         :points            (sized-geometry-value oriented (:width carried) (:height carried) :points)}))
@@ -383,7 +383,7 @@
         previous-shape (-> previous-shape
                            (cll/resize-with-parent (get (:objects container) (:parent-id previous-shape))
                                                    (get (pcb/get-objects changes) (:parent-id current-shape)))
-                           (cll/reposition-shape prev-root current-root))
+                           (ctk/reposition-shape prev-root current-root))
         touched        (get previous-shape :touched #{})
         text-auto?     (and (cfh/text-shape? current-shape)
                             (contains? #{:auto-height :auto-width} (:grow-type current-shape)))
@@ -439,7 +439,7 @@
   corner, so it turns rigidly with its parent, also when it already has
   the old one's orientation."
   [changes new-shape shape]
-  (let [orient (cll/orient-like new-shape shape (gsh/shape->center new-shape))
+  (let [orient (ctk/orient-like new-shape shape (gsh/shape->center new-shape))
         ids    (cfh/get-children-ids-with-self (pcb/get-objects changes) (:id new-shape))
         delta  (gpt/subtract (first (:points shape))
                              (first (:points (cond-> new-shape (some? orient) (orient)))))]

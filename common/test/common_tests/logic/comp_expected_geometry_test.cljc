@@ -33,6 +33,7 @@
    [app.common.test-helpers.normalize :as thn]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.texts :as thtx]
+   [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
@@ -598,7 +599,7 @@
                        :transform mirror :transform-inverse (gmt/inverse mirror)
                        :rotation 270 :flip-y true
                        :points [(gpt/point 25 25) (gpt/point 25 75) (gpt/point 75 75) (gpt/point 75 25)])
-        turned  ((cll/orient-like head target (gsh/shape->center head)) child)
+        turned  ((ctk/orient-like head target (gsh/shape->center head)) child)
         {:keys [a b c d]} (:transform turned)]
     (t/is (mth/close? 225 (:rotation turned) 0.01))
     (t/is (every? true? (map #(mth/close? %1 %2 1e-6)
@@ -612,7 +613,7 @@
         scaled  (gmt/matrix 0 1 (- (/ 6 7)) 0 0 0)
         target  (assoc head :transform scaled :transform-inverse (gmt/inverse scaled) :rotation 90)
         child   (cts/setup-shape {:type :rect :x 10 :y 10 :width 20 :height 20})
-        turned  ((cll/orient-like head target (gsh/shape->center head)) child)
+        turned  ((ctk/orient-like head target (gsh/shape->center head)) child)
         [p1 p2 _ p4] (:points turned)]
     (t/is (mth/close? 90 (:rotation turned) 0.01))
     (t/is (mth/close? 20 (gpt/distance p1 p2) 1e-6))
@@ -629,7 +630,7 @@
                         [0.7071067690849304 0.7071067690849304 -0.7071067690849304 0.7071067690849304]]]
       (let [shape     {:rotation 45 :flip-x true :flip-y false
                        :transform (gmt/matrix a b cc d 0 0)}
-            transform (:transform (cll/unskewed shape))]
+            transform (:transform (ctk/unskewed shape))]
         (t/is (gmt/close? (gmt/multiply (gmt/rotate-matrix 45) (gmt/scale-matrix (gpt/point -1 1)))
                           transform)
               (pr-str [a b cc d transform]))))))

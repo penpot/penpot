@@ -1308,6 +1308,13 @@
          (map #(str/join "" %))
          (str/join "\n"))))
 
+(defn automatic-name
+  "The name the editors give a text after its `content`, or nil when it has
+  no letters."
+  [content]
+  (let [name (generate-shape-name (content->text content))]
+    (when (not= name "") name)))
+
 (defn content->text+styles
   "Given a root node of a text content extracts the texts with its associated styles"
   [node]
