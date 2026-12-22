@@ -30,7 +30,7 @@
 
      [:> modal-content* {:class (stl/css :modal-content)}
 
-      [:div {:class (stl/css :help-text)}
+      [:div {:class (stl/css :help-content)}
 
        [:> text* {:typography t/body-large}
         (tr "workspace.options.component.variants-help-modal.intro")]
@@ -69,7 +69,8 @@
           [:span {:class (stl/css :rule-item-highlight)} (tr "workspace.options.component.variants-help-modal.rule3")]
           (tr "workspace.options.component.variants-help-modal.rule3.detail")]]]
 
-       [:> text* {:typography t/body-large}
+       [:> text* {:typography t/body-large
+                  :class (stl/css :help-content-text)}
         (tr "workspace.options.component.variants-help-modal.outro")]]
 
       [:div {:class (stl/css :help-image)}
