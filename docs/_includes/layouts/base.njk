@@ -21,7 +21,6 @@
     <script src="/js/elasticlunr.min.js"></script>
     <script src="/js/search.js"></script>
     <script src="/js/toc.js"></script>
-    <script src="/js/github-star.js"></script>
     <!-- Penpot cookie consent banner -->
     <script async defer src="https://penpot.app/scripts/cookie-consent.js?gtm=GTM-KVPFPMP7&amp;matomo=21&amp;v=2"></script>
   </head>
@@ -161,9 +160,11 @@
              &nbsp;
               <span>Star</span>
             </a>
-            <a class="social-count" href="https://github.com/penpot/penpot/stargazers" rel="noopener" target="_blank" aria-label="32532 stargazers on GitHub">
-              <span id="repo-stars"></span>
+            {% if githubStars %}
+            <a class="social-count" href="https://github.com/penpot/penpot/stargazers" rel="noopener" target="_blank" aria-label="{{ githubStars }} stargazers on GitHub">
+              <span>{{ githubStars }}</span>
             </a>
+            {% endif %}
           </div>
         <ul class="footer-icon-list">
           <li><a href="https://github.com/penpot" target="_blank" title="GitHub"><img src="/img/github.svg" alt="GitHub"/></a></li>
