@@ -7,21 +7,12 @@
 @use "ds/typography.scss" as t;
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
-
-.export-modal-wrapper {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xxl);
-}
-
-.export-modal-title {
-  color: var(--color-foreground-primary);
-}
+@use "ds/_utils.scss" as *;
 
 .modal-content {
-  --modal-width: 32rem;
+  --modal-width: #{$sz-512};
   --modal-padding: var(--sp-xxxl);
-  --container-max-height: 16rem;
+  --container-max-height: #{px2rem(256)};
 
   display: flex;
   flex-direction: column;
@@ -33,8 +24,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-m);
-  padding-top: var(--sp-m);
-  max-width: calc(var(--modal-width) - var(--modal-padding) * 2);
+  padding-block-start: var(--sp-m);
+  max-inline-size: calc(var(--modal-width) - var(--modal-padding) * 2);
 }
 
 .preview-label {
@@ -44,21 +35,21 @@
 .preview-container {
   border: $b-1 solid var(--color-background-quaternary);
   border-radius: $br-8;
-  overflow-y: auto;
+  overflow-block: auto;
   padding: var(--sp-xs) var(--sp-m);
-  max-height: var(--container-max-height);
+  max-block-size: var(--container-max-height);
 }
 
 .file-list {
-  width: 100%;
-  margin-bottom: 0;
-  overflow-y: auto;
+  inline-size: 100%;
+  margin-block-end: 0;
+  overflow-block: auto;
 }
 
 .file-item {
   display: flex;
   align-items: center;
-  width: 100%;
+  inline-size: 100%;
   cursor: default;
   color: var(--color-foreground-secondary);
   border: $b-2 solid transparent;
@@ -72,7 +63,7 @@
 
 .file-name {
   display: block;
-  max-width: 99%;
+  max-inline-size: 99%;
 
   @include t.use-typography("body-medium");
 
@@ -83,21 +74,15 @@
   white-space: nowrap;
 }
 
-.export-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-s);
-}
-
 .json-preview {
-  width: 100%;
+  inline-size: 100%;
 }
 
-.json-preview pre {
+.json-preview-code {
   border: $b-1 solid var(--color-background-quaternary);
   border-radius: $br-8;
   margin: 0;
-  max-height: var(--container-max-height);
+  max-block-size: var(--container-max-height);
   overflow: auto;
   overflow-wrap: normal;
   white-space: pre;
@@ -112,7 +97,7 @@
   justify-content: center;
   border: $b-1 solid var(--color-background-quaternary);
   border-radius: $br-8;
-  overflow-y: auto;
+  overflow-block: auto;
   padding: var(--sp-s) var(--sp-m);
-  max-height: var(--container-max-height);
+  max-block-size: var(--container-max-height);
 }

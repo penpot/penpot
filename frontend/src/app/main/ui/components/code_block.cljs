@@ -17,9 +17,11 @@
   (delay (modules/load-fn 'app.util.code-highlight/highlight!)))
 
 (mf/defc code-block*
-  [{:keys [code type]}]
+  [{:keys [code type class]}]
   (let [block-ref (mf/use-ref)
-        code      (str/trim code)]
+        code      (str/trim code)
+        class     (dm/str type " " (stl/css :code-display)
+                          (if class (dm/str " " class) ""))]
 
     (mf/with-effect [code type]
       (when-let [node (mf/ref-val block-ref)]
@@ -30,5 +32,5 @@
                          (js/console.error cause)
                          (f node)))))))
 
-    [:pre {:class (dm/str type " " (stl/css :code-display)) :ref block-ref} code]))
+    [:pre {:class class :ref block-ref} code]))
 

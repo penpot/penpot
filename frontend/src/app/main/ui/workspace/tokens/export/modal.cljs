@@ -65,7 +65,9 @@
   [{:keys [tokens-json]}]
   [:> export-preview* {:is-disabled (nil? tokens-json)}
    [:div {:class (stl/css :json-preview)}
-    [:> code-block* {:code tokens-json :type "json"}]]])
+    [:> code-block* {:code tokens-json
+                     :type "json"
+                     :class (stl/css :json-preview-code)}]]])
 
 (mf/defc multi-file-tab*
   {::mf/private true}
