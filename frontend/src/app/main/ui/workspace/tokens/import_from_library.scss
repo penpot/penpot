@@ -59,7 +59,7 @@
 .modal-content {
   @include t.use-typography("body-large");
 
-  color: var(--modal-text-foreground-color);
+  color: var(--color-foreground-secondary);
 }
 
 .modal-footer {
