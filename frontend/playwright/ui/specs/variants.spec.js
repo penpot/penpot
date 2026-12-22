@@ -270,7 +270,7 @@ test("User cut paste a variant container", async ({ page }) => {
   await validateVariant(variantPasted);
 });
 
-test("User cut paste a variant container into a board, and undo twice", async ({
+test("User cut paste a variant container into a board, and undo once", async ({
   page,
 }) => {
   const workspacePage = new WasmWorkspacePage(page);
@@ -290,6 +290,8 @@ test("User cut paste a variant container into a board, and undo twice", async ({
   // await variant.container.click();
   await workspacePage.clickLeafLayer("Rectangle");
 
+  const originalId = await variant.container.getAttribute("id");
+
   //Cut the variant container
   await workspacePage.cut("keyboard");
   await expect(variant.container).not.toBeVisible();
@@ -300,14 +302,12 @@ test("User cut paste a variant container into a board, and undo twice", async ({
   //Paste the variant container inside the board
   await workspacePage.paste("keyboard");
   await expect(variant.container).toBeVisible();
+  await expect(variant.container).not.toHaveAttribute("id", originalId);
 
-  //Undo twice
+  // The cut and its paste are one undo step: a single undo removes the pasted
+  // container and brings the original back.
   await workspacePage.page.keyboard.press("ControlOrMeta+z");
-
-  await expect(variant.container).not.toBeVisible();
-
-  await workspacePage.page.keyboard.press("ControlOrMeta+z");
-  await expect(variant.container).toBeVisible();
+  await expect(variant.container).toHaveAttribute("id", originalId);
 
   const variantAfterUndo = await findVariant(workspacePage, 0);
 
