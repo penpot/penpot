@@ -1380,8 +1380,17 @@
   "Ids of the pages `changes` modify, or nil if a change has a type not
   known here."
   [changes]
-  (reduce (fn [page-ids {:keys [type page-id id page object-type object-id]}]
+  (reduce (fn [page-ids {:keys [type page-id id page object-type object-id section] :as change}]
             (case type
+              :patch-data
+              (if (cfc/writes-page-index? change) (reduced nil) page-ids)
+
+              :patch-entry
+              (cond
+                (= section :pages-index) (conj page-ids id)
+                (some? page-id) (conj page-ids page-id)
+                :else page-ids)
+
               (:add-obj :mod-obj :del-obj :fix-obj :mov-objects :reorder-children :reg-objects
                         :set-guide :set-flow :set-default-grid :set-comment-thread-position)
               (cond-> page-ids (some? page-id) (conj page-id))

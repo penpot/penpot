@@ -28,13 +28,16 @@
    [app.db :as db]
    [app.features.deletion-model :as deletion-model]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-lifecycle :as lifecycle]
    [app.features.file-migrations :as fmigr]
+   [app.features.file-revisions :as frev]
    [app.features.library-purge :as libraries]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
    [app.nitrate :as nitrate]
+   [app.rpc.notifications :as notifications]
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -370,8 +373,13 @@
      LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id)
     INNER JOIN project AS p ON (p.id = f.project_id)")
 
-(def sql:get-file
+(def ^:private sql:get-file-without-migrations
   (str sql:files-with-data " WHERE f.id = ?"))
+
+(def sql:get-file
+  ;; Read the payload and migration IDs in the same statement snapshot.
+  (str "SELECT f.*, " (format fmigr/sql:applied-migrations-column "f.id")
+       " FROM (" sql:get-file-without-migrations ") AS f"))
 
 (def sql:get-file-without-data
   "SELECT f.id,
@@ -393,6 +401,20 @@
     INNER JOIN project AS p ON (p.id = f.project_id)
     WHERE f.id = ?")
 
+(defn record-transition
+  "Finish a locked autonomous write with its effective registrations.
+  The materialized step stays separate from the reattached write map."
+  [cfg {:keys [before] :as step} file written]
+  (let [row (frev/effective-row step (:migrations file))
+        row (cond-> row
+              (and (:is-shared file) (some fchanges/library-effect? (:redo-changes row)))
+              (assoc :library-change true))]
+    (frev/insert-revision cfg row)
+    (if (:replay-vern row)
+      (notifications/notify-revision cfg file row
+                                     (frev/document-attrs (frev/document-fields before) file written))
+      (notifications/notify-file-invalidated cfg file))))
+
 (defn- migrate-file
   "Apply the pending migrations to the file.
 
@@ -413,29 +435,30 @@
           ;; ones on persist.
           original            (fdata/original-pointers (:data file))
           objects-map-before? (contains? (:features file) "fdata/objects-map")
-          realized            (-> (fdata/realize cfg file)
-                                  (fmg/migrate-file libs))
+          before              (fdata/realize cfg file)
+          realized            (fmg/migrate-file before libs)
           objects-map-added?  (and (not objects-map-before?)
                                    (contains? (:features realized) "fdata/objects-map"))]
 
       (if persist-after-migration?
-        (let [file    (if objects-map-added?
-                        realized
-                        (fdata/reattach-unchanged original realized))
-              written (update-file! cfg file)]
-          ;; When the file is migrated, we break the rule of not
-          ;; performing mutations on get operations and update the file
-          ;; with all migrations applied. The reattached map is also what
-          ;; the read returns: the caller realizes it only when it asks.
-          (assoc (fmigr/resolve-applied-migrations cfg file)
-                 :storage-object-id (:storage-object-id written)))
+        (if-let [{target :file :keys [emitted-content] :as step}
+                 (frev/migration-transition before realized (fmg/get-emitted-changes realized))]
+          (let [target  (cond-> target
+                          (not objects-map-added?)
+                          (->> (fdata/reattach-after-migration original emitted-content)))
+                written (update-file! cfg target)
+                target  (fmigr/resolve-applied-migrations cfg target)]
+            (record-transition cfg step target written)
+            (assoc target :storage-object-id (:storage-object-id written)))
+          file)
         realized))))
 
 (defn- fetch-row
   "Read the file row. With `load-data?` the file data columns come along, but
   they are not resolved nor decoded (see `attach-file-data`). With
-  `load-migrations?` the applied migrations are resolved, which is what
-  `need-migration?` expects. A skip-locked read answers nil instead of raising
+  `load-migrations?` the applied migrations come from the same statement
+  as the payload. A row-only read resolves them separately, after taking
+  any requested lock. A skip-locked read answers nil instead of raising
   when the row is gone."
   [{:keys [::db/conn] :as cfg} id
    {:keys [include-deleted?
@@ -446,31 +469,28 @@
            load-migrations?
            load-data?]}]
 
-  (let [sql  (if load-data?
-               sql:get-file
-               sql:get-file-without-data)
-        sql  (cond
-               lock-for-update?
-               (str sql " FOR UPDATE of f")
-
-               lock-for-share?
-               (str sql " FOR SHARE of f")
-
-               :else
-               sql)
-
-        sql  (if (and skip-locked? (or lock-for-share? lock-for-update?))
-               (str sql " SKIP LOCKED")
-               sql)
-
-        file (db/get-with-sql conn [sql id] {::db/throw-if-not-exists false
-                                             ::db/remove-deleted (not include-deleted?)})
+  (let [lock (cond
+               lock-for-update? " FOR UPDATE of f"
+               lock-for-share?  " FOR SHARE of f")
+        lock (cond-> lock
+               (and lock skip-locked?) (str " SKIP LOCKED"))
+        opts {::db/throw-if-not-exists false
+              ::db/remove-deleted (not include-deleted?)}
+        file (if load-data?
+               ;; In READ COMMITTED a joined SELECT FOR UPDATE can return
+               ;; the latest locked file row but the old file_data row.
+               (when (or (nil? lock)
+                         (db/get-with-sql conn [(str sql:get-minimal-file lock) id] opts))
+                 (let [sql (if load-migrations? sql:get-file sql:get-file-without-migrations)]
+                   (db/get-with-sql conn [sql id] opts)))
+               (db/get-with-sql conn [(str sql:get-file-without-data lock) id] opts))
         file (some-> file
                      (d/update-when :features db/decode-pgarray #{})
                      (d/update-when :metadata fdata/decode-metadata))
-        file (if (and file load-migrations?)
-               (fmigr/resolve-applied-migrations cfg file)
-               file)]
+        file (cond
+               (or (nil? file) (not load-migrations?)) file
+               load-data? (fmigr/decode-applied-migrations file)
+               :else (fmigr/resolve-applied-migrations cfg file))]
 
     (or file
         (when-not (or skip-locked? (not throw-if-not-exists?))
@@ -479,7 +499,6 @@
                     :hint "database object not found"
                     :table :file
                     :file-id id)))))
-
 
 (defn- attach-file-data
   "Resolve the data of an already read row and decode it when `decode?`. It
@@ -515,6 +534,7 @@
                 realize?
                 decode?
                 load-data?
+                lock-for-update?
                 lock-for-share?
                 read-only?]
          :as options}
@@ -529,6 +549,9 @@
     (when (and lock-for-share? load-data?)
       (throw (IllegalArgumentException. "invalid options, `:lock-for-share?` is only allowed on row-only reads")))
 
+    (when (and load-data? lock-for-update? (.getAutoCommit ^java.sql.Connection conn))
+      (throw (IllegalArgumentException. "a locked payload read requires an active transaction")))
+
     (cond
       ;; The caller only wants the row: that read is the answer.
       (not load-data?)
@@ -537,7 +560,9 @@
       (and migrate? decode? (not read-only?))
       (when-let [file (fetch-row cfg id options)]
         (if (fmg/need-migration? file)
-          (when-let [file (fetch-file cfg id (assoc options :lock-for-update? true))]
+          (when-let [file (if lock-for-update?
+                            (attach-file-data cfg file options)
+                            (fetch-file cfg id (assoc options :lock-for-update? true)))]
             (cond-> file
               (fmg/need-migration? file)
               (as-> $ (migrate-file cfg $ options))
@@ -566,7 +591,8 @@
   carries a connection and opens one otherwise, so the migration write
   commits with the read. `:read-only?` prevents migration writes and runs
   on a plain connection rather than opening a transaction; it still uses
-  the caller's connection when present. Explicit locks require a caller
+  the caller's connection when present. A locked payload read locks the
+  file row before selecting its data in a separate statement. It requires a
   transaction. Accepts a cfg map only: a bare pool or a connection raises
   `IllegalArgumentException`.
 
@@ -892,10 +918,22 @@
       AND file_id != ?")
 
 (defn update-media-references!
-  "Given a file and a coll of media-refs, check if all provided
-  references are correct or fix them in-place"
-  [{:keys [::db/conn] :as cfg} {file-id :id :as file} media-refs]
-  (let [missing-index
+  "Relink final media references at the candidate page/shape positions.
+  The collected IDs can describe transient shapes and are not used."
+  [{:keys [::db/conn]} {file-id :id :as file} media-refs]
+  (let [positions
+        (into #{} (comp (filter :page-id) (map (juxt :page-id :shape-id))) media-refs)
+
+        shapes
+        (into {} (keep (fn [[page-id shape-id :as position]]
+                         (when-let [shape (get-in file [:data :pages-index page-id :objects shape-id])]
+                           [position shape])))
+              positions)
+
+        ids
+        (into #{} (mapcat cfh/collect-shape-media-refs) (vals shapes))
+
+        missing-index
         (reduce (fn [result {:keys [id] :as fmo}]
                   (assoc result id
                          (-> fmo
@@ -904,37 +942,36 @@
                              (dissoc :created-at)
                              (dissoc :deleted-at))))
                 {}
-                (db/exec! conn [sql:get-missing-media-references
-                                (->> (into #{} xf-map-id media-refs)
-                                     (db/create-array conn "uuid"))
-                                file-id]))
+                (when (seq ids)
+                  (db/exec! conn [sql:get-missing-media-references
+                                  (db/create-array conn "uuid" ids)
+                                  file-id])))
+
+        used
+        (volatile! #{})
 
         lookup-index
         (fn [id]
-          (if-let [mobj (get missing-index id)]
+          (if-let [new-id (get-in missing-index [id :id])]
             (do
-              (l/trc :hint "lookup index"
-                     :file-id (str file-id)
-                     :id (str id)
-                     :result (str (get mobj :id)))
-              (get mobj :id))
-
+              (vswap! used conj id)
+              new-id)
             id))
 
-        update-shapes
-        (fn [data {:keys [page-id shape-id]}]
-          (d/update-in-when data [:pages-index page-id :objects shape-id] cfh/relink-refs lookup-index))
-
         file
-        (update file :data #(reduce update-shapes % media-refs))]
+        (if (seq missing-index)
+          (reduce-kv (fn [file [page-id shape-id] shape]
+                       (if (some missing-index (cfh/collect-shape-media-refs shape))
+                         (let [relinked (cfh/relink-media-refs shape lookup-index)]
+                           (cond-> file
+                             (not= shape relinked)
+                             (assoc-in [:data :pages-index page-id :objects shape-id] relinked)))
+                         file))
+                     file shapes)
+          file)]
 
-    (doseq [[old-id item] missing-index]
-      (l/dbg :hint "create missing references"
-             :file-id (str file-id)
-             :old-id (str old-id)
-             :id (str (:id item)))
-      (db/insert! conn :file-media-object item
-                  {::db/return-keys false}))
+    (doseq [id @used]
+      (db/insert! conn :file-media-object (get missing-index id) {::db/return-keys false}))
 
     file))
 

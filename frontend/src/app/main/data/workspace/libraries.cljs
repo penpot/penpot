@@ -793,47 +793,110 @@
               (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil}))))))
 
 (defn fetch-library-thumbnails
-  [library-id]
-  (ptk/reify ::fetch-library-thumbnails
+  ([library-id] (fetch-library-thumbnails library-id nil))
+  ([library-id current?]
+   (ptk/reify ::fetch-library-thumbnails
+     ptk/WatchEvent
+     (watch [_ state _]
+       (when (or (nil? current?) (current? state))
+         (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
+              (rx/map (fn [thumbnails]
+                        (let [fetched (library-thumbnails-fetched thumbnails)]
+                          (if current?
+                            (fn [state]
+                              (if (current? state)
+                                (ptk/update fetched state)
+                                state))
+                            fetched))))))))))
+
+(defn- apply-library-effects
+  [library-id get-effects current?]
+  (ptk/reify ::library-change-effects
+    IDeref
+    (-deref [_] library-id)
     ptk/WatchEvent
-    (watch [_ _ _]
-      (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
-           (rx/map library-thumbnails-fetched)))))
+    (watch [_ state stream]
+      (when-let [{:keys [context thumbnails tokens token-notice sync previous-tokens]} (get-effects state)]
+        (let [stopper-s (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                        (ptk/type? ::dw/initialize-workspace %)
+                                        (and (ptk/type? ::library-change-effects %)
+                                             (= library-id @%)))
+                                   stream)
+              opts      {:previous-tokens previous-tokens :context context :recovery (some? context)
+                         :current? current?}]
+          (->>
+           (rx/merge
+            (when (and thumbnails (nil? (get-in state [:files library-id :deleted-at])))
+              (->> (rx/of library-id)
+                   (rx/delay 5000)
+                   (rx/map (fn [_]
+                             (ptk/reify ::refresh-library-thumbnails
+                               ptk/WatchEvent
+                               (watch [_ state _]
+                                 (when (and (get-effects state)
+                                            (nil? (get-in state [:files library-id :deleted-at])))
+                                   (rx/of (fetch-library-thumbnails library-id current?)))))))))
+            (when tokens
+              (if (dwta/lazy? state)
+                (rx/concat
+                 ;; The file-topic event already drives the open file's page check.
+                 (when (not= library-id (:current-file-id state))
+                   (rx/of (dwtc/check-page {:ids #{} :remote? true :current? current?})))
+                 (when (leader/file-leader? (:workspace-presence state) (:session-id state))
+                   (rx/of (dwtp/propagate-workspace-tokens (assoc opts :thumbnails-only? true)))))
+                (rx/of (dwtp/propagate-workspace-tokens opts))))
+            (when token-notice (rx/of (ntf/info (tr "workspace.tokens.notifications.source-sets-or-themes-updated"))))
+            (when sync (rx/of (notify-sync-file))))
+           (rx/take-until stopper-s)))))))
 
 (defn library-change-effects
   "Refreshes the effects of a library delta after the store has applied it."
   ([library-id changes notify-token-update?]
    (library-change-effects library-id changes notify-token-update? nil))
-  ([library-id changes notify-token-update? {:keys [previous-tokens context]}]
-   (ptk/reify ::library-change-effects
-     IDeref
-     (-deref [_] library-id)
-     ptk/WatchEvent
-     (watch [_ state stream]
-       (let [stopper-s (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
-                                       (ptk/type? ::dw/initialize-workspace %)
-                                       (and (ptk/type? ::library-change-effects %)
-                                            (= library-id @%)))
-                                  stream)
-             opts      {:previous-tokens previous-tokens :context context}]
-         (->>
-          (rx/merge
-           (->> (rx/of library-id)
-                (rx/delay 5000)
-                (rx/map fetch-library-thumbnails))
-           (when (and (ch/tokens-lib-changed? changes)
-                      (or (nil? context) (dwtp/reconciliation-context-current? state context)))
-             (if (dwta/lazy? state)
-               (rx/concat
-                ;; The file-topic notification already drives the open file's page check.
-                (when (not= library-id (:current-file-id state))
-                  (rx/of (dwtc/check-page {:ids #{} :remote? true})))
-                (when (leader/file-leader? (:workspace-presence state) (:session-id state))
-                  (rx/of (dwtp/propagate-workspace-tokens (assoc opts :thumbnails-only? true)))))
-               (rx/of (dwtp/propagate-workspace-tokens opts))))
-           (when (and notify-token-update? (ch/notifiable-token-change-occured? changes))
-             (rx/of (ntf/info (tr "workspace.tokens.notifications.source-sets-or-themes-updated")))))
-          (rx/take-until stopper-s)))))))
+  ([library-id changes notify-token-update? {:keys [before previous-tokens context]}]
+   (let [current? (when context #(dwtp/reconciliation-context-current? % context))]
+     (apply-library-effects
+      library-id
+      (fn [state]
+        (when (or (nil? current?) (current? state))
+          {:context context
+           :previous-tokens previous-tokens
+           :thumbnails true
+           :tokens (ch/tokens-lib-changed? changes)
+           :token-notice (and notify-token-update?
+                              (ch/notifiable-token-change-occured?
+                               changes before (:tokens-lib (dsh/lookup-file-data state library-id))))}))
+      current?))))
+
+(defmethod ptk/resolve ::recovered-changes
+  [_ {:keys [file-id library-id library-vern library-base-id changes repaired before
+             thumbnails tokens token-notice sync] :as context}]
+  (ptk/reify ::recovered-changes
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if library-id
+        (let [current? #(and (dwtp/reconciliation-context-current? % context)
+                             (dps/library-link-current? % library-id context)
+                             (= library-vern (:vern (dsh/lookup-file % library-id)))
+                             (or (nil? library-base-id)
+                                 (= library-base-id (get-in % [:persistence :file-order library-id :base-id]))))]
+          (cond
+            (not (current? state)) (rx/empty)
+            (or thumbnails tokens token-notice)
+            (rx/of (apply-library-effects
+                    library-id
+                    (fn [state]
+                      (when (current? state)
+                        (assoc context :context (select-keys context [:file-id :vern :load-id]))))
+                    current?))
+            sync (rx/of (notify-sync-file))
+            :else (rx/empty)))
+        (if (dwtp/reconciliation-context-current? state context)
+          (rx/of (library-change-effects file-id changes (not repaired)
+                                         {:before before :previous-tokens (:previous-tokens context)
+                                          :context (select-keys context [:file-id :vern :load-id])})
+                 (notify-sync-file))
+          (rx/empty))))))
 
 (defn reset-component
   "Cancels all modifications in the shape with the given id, and all its children, in
@@ -1700,10 +1763,10 @@
 
                                do-update
                                #(st/emit! (update-libraries file-id (map :id libraries-with-changes))
-                                          (ntf/hide))
+                                          (ntf/hide :tag :sync-dialog))
 
                                do-dismiss
-                               #(st/emit! ignore-sync (ntf/hide))]
+                               #(st/emit! ignore-sync (ntf/hide :tag :sync-dialog))]
 
                            (ntf/dialog
                             :content (tr "workspace.updates.there-are-updates")
@@ -1825,6 +1888,32 @@
                               (contains? ids (:id main)))))
                       ids)))
           (group-by :page-id (filter #(= :mod-obj (:type %)) changes))))
+
+(defn- get-rebase-thumbnail-components
+  [before after {:keys [type section id sections] :as change}]
+  (if (ch/resolved-change? change)
+    (let [page-id (dch/get-change-page-id change)
+          pages   (cond
+                    page-id [page-id]
+                    (contains? sections :pages-index)
+                    (dch/get-changed-entry-ids (:pages-index before) (:pages-index after)))
+          affected (fn [effect]
+                     (concat (ch/affected-components before effect)
+                             (ch/affected-components after effect)))]
+      (concat
+       (when (and (= :patch-entry type) (= :components section)) [id])
+       (when (contains? sections :components)
+         (dch/get-changed-entry-ids (:components before) (:components after)))
+       (when (or (contains? change :page-id) (contains? change :component-id))
+         (affected change))
+       (mapcat (fn [page-id]
+                 (when (dch/page-objects-replaced? page-id change)
+                   (let [old (get-in before [:pages-index page-id :objects])
+                         new (get-in after [:pages-index page-id :objects])]
+                     (mapcat #(affected {:page-id page-id :id %})
+                             (dch/get-changed-entry-ids old new)))))
+               pages)))
+    (ch/components-changed before change)))
 
 (defn watch-component-changes
   "Watch the state for changes that affect to any main instance. If a change is detected will call
@@ -2016,7 +2105,9 @@
                  (rx/mapcat
                   (fn [[{:keys [file-id changes]} old-data]]
                     (let [ids (when (= file-id (:id old-data))
-                                (into #{} (mapcat (partial ch/components-changed old-data)) changes))]
+                                (into #{}
+                                      (mapcat #(get-rebase-thumbnail-components old-data @refs/workspace-data %))
+                                      changes))]
                       (if (seq ids)
                         (rx/of (update-component-thumbnails (map #(vector % file-id) ids)))
                         (rx/empty))))))]
@@ -2196,15 +2287,17 @@
                                   (rx/share)))))))
 
 (defn- get-library-file
-  [file-id {:keys [id deleted-at synced-at]} features fresh]
-  (->> (if (some? deleted-at)
-         (->> (rp/cmd! :get-linked-library {:file-id file-id :library-id id :features features})
-              (rx/mapcat (partial fpmap/resolve-linked-library file-id)))
-         (let [params (cond-> {:id id :features features}
-                        fresh (with-meta {::rp/cache "no-store"}))]
-           (->> (rp/cmd! :get-file params)
-                (rx/mapcat fpmap/resolve-file))))
-       (rx/map #(assoc % :synced-at synced-at))))
+  [file-id {:keys [id deleted-at synced-at]} features]
+  (let [no-store {::rp/cache "no-store"}]
+    (->> (if (some? deleted-at)
+           (->> (rp/cmd! :get-linked-library (with-meta {:file-id file-id :library-id id :features features} no-store))
+                (rx/mapcat (partial fpmap/resolve-linked-library file-id)))
+           (->> (rp/cmd! :get-file (with-meta {:id id :features features} no-store))
+                (rx/mapcat fpmap/resolve-file)
+                (rx/map #(vary-meta % assoc ::dps/direct-file-read true))))
+         (rx/map #(-> %
+                      (assoc :synced-at synced-at)
+                      (vary-meta assoc ::dps/fresh-file-read true))))))
 
 (defn- get-library-thumbnails
   [{:keys [id deleted-at]}]
@@ -2251,7 +2344,7 @@
 
 (defn load-library
   "Load one dependency, refreshing its inventory at most once after a direct read misses."
-  [{file-id :library-consumer :as scope} {:keys [id deleted-at] :as library} features refresh-inventory]
+  [{file-id :library-consumer :as scope} {:keys [id deleted-at] :as library} features refresh-inventory & [reopening]]
   (let [current?         #(dps/library-link-current? % id scope)
         skip-thumbnails? (volatile! false)
         not-found?       #(= :not-found (:type (ex-data %)))]
@@ -2264,7 +2357,7 @@
                 (propagate-error cause)))
 
             (read-library [entry previous]
-              (->> (get-library-file file-id entry features (some? previous))
+              (->> (get-library-file file-id entry features)
                    (rx/map
                     (fn [file]
                       (let [file (assoc file :library-of file-id :is-indirect (:is-indirect entry))
@@ -2275,7 +2368,7 @@
                                                        :synced-at (:synced-at entry)
                                                        :deleted-at (:deleted-at file)}})
                                    file)]
-                        (dps/linked-library-loaded scope file))))))
+                        (dps/linked-library-loaded scope file {:reopening (and reopening (nil? (:deleted-at entry)))}))))))
 
             (retry-read [previous entries]
               (with-current-library

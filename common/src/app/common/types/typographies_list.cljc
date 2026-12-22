@@ -16,7 +16,7 @@
 
 (defn- touch
   [typography]
-  (assoc typography :modified-at (dt/now)))
+  (assoc typography :modified-at (dt/get-asset-change-instant)))
 
 (defn add-typography
   [file-data typography]

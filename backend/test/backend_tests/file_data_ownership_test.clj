@@ -97,8 +97,8 @@
                         :features cfeat/supported-features
                         :commits [(th/editor-commit [(th/add-rect-change page-id (uuid/next))])]}]
     (with-redefs [cf/flags (disj cf/flags :auto-file-snapshot)
-                  fdata/upsert! (fn [cfg params]
-                                  (let [result (upsert cfg params)]
+                  fdata/upsert! (fn [cfg params & opts]
+                                  (let [result (apply upsert cfg params opts)]
                                     (when (= "revision" (:type params))
                                       (reset! reached true)
                                       (throw (ex-info "Abort revision" {})))

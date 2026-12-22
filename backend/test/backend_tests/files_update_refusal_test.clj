@@ -272,7 +272,9 @@
         result  (:result (save ctx {:commits [good bad later]}))
         rows    (revisions file-id)]
     (t/is (= (mapv :commit-id [bad later]) (get-in result [:rejected :commit-ids])))
-    (t/is (= [(:changes good)] (mapv (comp blob/decode :changes) rows)))
+    (t/is (= [[{:type :patch-entry :section :pages-index :id page-id
+                :op :modify :set {:name "Accepted"}}]]
+             (mapv (comp blob/decode :changes) rows)))
     (t/is (= 1 (-> result :written peek :revn)))
     (t/is (= (mapv :id rows) (mapv :id (:written result))))
     (t/is (= (inc partial) (refused "changes" "data-validation" "partial")))

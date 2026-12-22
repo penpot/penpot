@@ -344,11 +344,7 @@
         ;; Check that the new file has a correct file media objects
         (let [rows       (th/db-query :file-media-object {:file-id file-id})
               item       (first rows)
-              snapshot   (assert-initial-base file-id)
               live       (bfc/get-file th/*system* file-id :migrate? false :realize? true)
-              saved      (->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
-                              (#(assoc % :id file-id))
-                              (fdata/realize th/*system*))
               migrations (:migrations (db/run! th/*system* fmigr/resolve-applied-migrations live))
               image-id   (get-in live [:data :pages-index page-id :objects shape-id
                                        :fills 0 :fill-image :id])]
@@ -365,18 +361,36 @@
           ;; The response carries the file metadata only
           (t/is (not (contains? result :data)))
           (t/is (= [0 0] ((juxt :revn :vern) result) ((juxt :revn :vern) live)))
+          (t/is (= 3 (count (th/db-query :file {:project-id (:id project)}))))
 
-          (t/testing "the base captures the duplicated document and its restore context"
-            (t/is (= file-id (get-in live [:data :id])))
-            (t/is (= (:data live) (:data saved)))
-            (t/is (= (:version live) (:version saved)))
-            (t/is (= (:features live) (:features saved)))
-            (t/is (seq migrations))
-            (t/is (= (vec migrations) (vec (:migrations saved))))))
-
-        ;; Check the total number of files
-        (let [rows (th/db-query :file {:project-id (:id project)})]
-          (t/is (= 3 (count rows))))))))
+          (t/testing "the exact duplicated base remains readable after purging the source"
+            (let [source-id (:id file1)
+                  deleted   (th/command! {::th/type :delete-file
+                                          ::rpc/profile-id (:id profile)
+                                          :id source-id})]
+              (t/is (th/success? deleted))
+              (binding [ct/*clock* (ct/fixed-clock (:now (th/db-exec-one! ["SELECT clock_timestamp() AS now"])))]
+                (let [out (th/command! {::th/type :permanently-delete-team-files
+                                        ::rpc/profile-id (:id profile)
+                                        :team-id (:default-team-id profile)
+                                        :ids #{source-id}})]
+                  (t/is (th/success? out))
+                  (t/is (= [:end #{source-id}] (last (th/consume-sse (:result out)))))))
+              (t/is (= {:admitted 1} (th/run-task! :purge-file-scheduler)))
+              (let [job (th/db-get :job {:name "purge-file" :label (str "file:" source-id) :status "new"})]
+                (t/is (= {:deleted true} (:result (th/execute-job th/*system* job)))))
+              (t/is (nil? (th/db-get :file {:id source-id} {::db/remove-deleted false})))
+              (t/is (empty? (th/db-query :file-data {:file-id source-id})))
+              (let [snapshot (assert-initial-base file-id)
+                    saved    (some->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+                                      (#(assoc % :id file-id))
+                                      (fdata/realize th/*system*))]
+                (t/is (= file-id (get-in live [:data :id])))
+                (t/is (= (:data live) (:data saved)))
+                (t/is (= (:version live) (:version saved)))
+                (t/is (= (:features live) (:features saved)))
+                (t/is (seq migrations))
+                (t/is (= (vec migrations) (vec (:migrations saved))))))))))))
 
 (t/deftest duplicate-file-does-not-touch-the-source-storage-object
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -394,9 +408,13 @@
       (t/is (nil? (:touched-at (th/db-get :storage-object {:id sobject}
                                           {::db/remove-deleted false}))))
 
-      (let [out (th/command! {::th/type :duplicate-file
-                              ::rpc/profile-id (:id profile)
-                              :file-id (:id file1)})]
+      (th/db-delete! :file-migration {:file-id (:id file1) :name "0031-migrate-stroke-width-token-attr"})
+      (let [history (fn [] (set (map (juxt :id :kind :revn) (th/db-query :file-change {:file-id (:id file1)}))))
+            before  (history)
+            out     (th/command! {::th/type :duplicate-file
+                                  ::rpc/profile-id (:id profile)
+                                  :file-id (:id file1)})]
+        (t/is (= before (history)))
         (t/is (nil? (:error out)))
         (t/is (not (contains? (:result out) :storage-object-id)))
 

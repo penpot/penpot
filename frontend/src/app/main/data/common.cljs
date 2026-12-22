@@ -73,7 +73,7 @@
 
 (defn hide-notifications!
   []
-  (st/emit! (ntf/hide)))
+  (st/emit! (ntf/hide :tag :notification)))
 
 (defn handle-notification
   [{:keys [message code] :as params}]

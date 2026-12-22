@@ -308,8 +308,7 @@
         profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
-                                    :is-shared false
-                                    :revn 3})
+                                    :is-shared false})
 
         data1   {::th/type :create-file-thumbnail
                  ::rpc/profile-id (:id profile)
@@ -328,6 +327,8 @@
                          :size 312043
                          :path (th/tempfile "backend_tests/test_files/sample.jpg")
                          :mtype "image/jpeg"}}]
+
+    (th/db-update! :file {:revn 3} {:id (:id file)})
 
     (let [out (th/multipart-command! data1)]
       ;; (th/print-result! out)
@@ -435,8 +436,8 @@
         profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
-                                    :is-shared false
-                                    :revn 1})]
+                                    :is-shared false})]
+    (th/db-update! :file {:revn 1} {:id (:id file)})
     (th/with-temp-file [path evil-svg]
       (let [data {::th/type :create-file-thumbnail
                   ::rpc/profile-id (:id profile)
@@ -464,8 +465,8 @@
         viewer (th/create-profile* 2)
         file   (th/create-file* 1 {:profile-id (:id owner)
                                    :project-id (:default-project-id owner)
-                                   :is-shared false
-                                   :revn 1})
+                                   :is-shared false})
+        _      (th/db-update! :file {:revn 1} {:id (:id file)})
         _      (th/create-file-role* {:file-id (:id file)
                                       :profile-id (:id viewer)
                                       :role :viewer})
@@ -490,9 +491,7 @@
         profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
-                                    :is-shared false
-                                    :revn 3
-                                    :vern 0})
+                                    :is-shared false})
 
         data1   {::th/type :create-file-thumbnail
                  ::rpc/profile-id (:id profile)
@@ -502,6 +501,8 @@
                          :size 7923
                          :path (th/tempfile "backend_tests/test_files/sample2.jpg")
                          :mtype "image/jpeg"}}]
+
+    (th/db-update! :file {:revn 3} {:id (:id file)})
 
     (let [out (th/multipart-command! data1)]
       ;; (th/print-result! out)

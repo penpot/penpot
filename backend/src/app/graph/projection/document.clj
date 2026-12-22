@@ -25,7 +25,7 @@
 (def root-frame-id
   uuid/zero)
 
-(defn- document-attrs
+(defn document-attrs
   "The Document node's attrs: the file row, minus its data blob.
 
   `:options` is lifted out of the blob before it goes: it is file-level
@@ -36,13 +36,13 @@
       (cond-> (:options data) (assoc :options (:options data)))
       (dissoc :data)))
 
-(defn- page-attrs
+(defn page-attrs
   [page index]
   (-> page
       (dissoc :objects)
       (cond-> (some? index) (assoc :index (long index)))))
 
-(defn- component-attrs
+(defn component-attrs
   [component]
   (-> component
       (dissoc :objects)
@@ -62,10 +62,6 @@
   (cond-> (assoc shape :page-id page-id)
     (and (uuid? component-ctx) (nil? (:component-id shape)))
     (assoc :component-id component-ctx)))
-
-(defn- shape-node-attrs
-  [table shape page-id component-ctx]
-  (nodes/project-attrs table (denormalized-shape shape page-id component-ctx)))
 
 (defn descend-component-ctx
   "The component context to pass to `shape`'s children.
@@ -101,51 +97,43 @@
    :edges []
    :stats {:documents 0 :pages 0 :components 0 :shapes 0}})
 
-(declare project-shape-ids)
+(defn reduce-shapes
+  "Visit reachable shapes once, in projection order. Inheritance always
+  consults the source shape, never its denormalized component-id."
+  [f init {:keys [id objects]}]
+  (let [seen (volatile! #{root-frame-id})]
+    (letfn [(walk [acc parent table parent-id ctx]
+              (reduce-kv
+               (fn [acc position child-id]
+                 (if (contains? @seen child-id)
+                   acc
+                   (let [shape (get objects child-id)
+                         label (shape-table shape)]
+                     (vswap! seen conj child-id)
+                     (if label
+                       (let [edge {:from-table label :from-id child-id
+                                   :to-table table :to-id parent-id :position position}
+                             acc  (f acc edge (denormalized-shape shape id ctx))]
+                         (if (container-table? label)
+                           (walk acc shape label child-id (descend-component-ctx label shape ctx))
+                           acc))
+                       (do
+                         (l/wrn :hint "missing or unsupported shape in page objects"
+                                :shape-id (str child-id) :type (:type shape))
+                         acc)))))
+               acc (child-shape-ids parent)))]
+      (walk init (get objects root-frame-id) "Page" id nil))))
 
 (defn- project-shape
-  [objects acc table shape parent-table parent-id position page-id component-ctx]
-  (let [shape-id (:id shape)
-        acc'     (-> acc
-                     (update-in [:nodes table] (fnil conj [])
-                                (shape-node-attrs table shape page-id component-ctx))
-                     (update :edges conj {:from-table table
-                                          :from-id    shape-id
-                                          :to-table   parent-table
-                                          :to-id      parent-id
-                                          :position   position})
-                     (update-in [:stats :shapes] inc))]
-    (if-let [child-ids (when (container-table? table)
-                         (child-shape-ids shape))]
-      (project-shape-ids objects acc' table shape-id child-ids page-id
-                         (descend-component-ctx table shape component-ctx))
-      acc')))
-
-(defn- project-shape-ids
-  [objects acc parent-table parent-id child-ids page-id component-ctx]
-  (reduce
-   (fn [acc [position shape-id]]
-     (if-let [shape (get objects shape-id)]
-       (if-let [table (shape-table shape)]
-         (project-shape objects acc table shape parent-table parent-id position
-                        page-id component-ctx)
-         (do
-           (l/wrn :hint "unsupported shape type for graph slice"
-                  :shape-id (str shape-id)
-                  :type (:type shape))
-           acc))
-       (do
-         (l/wrn :hint "missing shape in page objects"
-                :shape-id (str shape-id))
-         acc)))
-   acc
-   (map-indexed vector child-ids)))
+  [acc {:keys [from-table] :as edge} shape]
+  (-> acc
+      (update-in [:nodes from-table] (fnil conj []) (nodes/project-attrs from-table shape))
+      (update :edges conj edge)
+      (update-in [:stats :shapes] inc)))
 
 (defn- project-page
   [acc doc-id page position]
   (let [page-id     (:id page)
-        objects     (:objects page)
-        root        (get objects root-frame-id)
         page-node   (nodes/project-attrs "Page" (page-attrs page position))
         acc'        (-> acc
                         (update-in [:nodes "Page"] (fnil conj []) page-node)
@@ -155,9 +143,7 @@
                                              :to-id      doc-id
                                              :position   position})
                         (update-in [:stats :pages] inc))]
-    (if-let [top-level-ids (child-shape-ids root)]
-      (project-shape-ids objects acc' "Page" page-id top-level-ids page-id nil)
-      acc')))
+    (reduce-shapes project-shape acc' page)))
 
 (defn- project-component
   [acc doc-id component position]
@@ -188,6 +174,9 @@
   [data file]
   (let [doc-id   (or (:id data) (:id file))
         doc-node (nodes/project-attrs "Document" (document-attrs file data))
+        ;; Validate the ordered set as stored, then keep its order through
+        ;; the codec (ordinary sets such as features are sorted there).
+        doc-node (cond-> doc-node (:migrations doc-node) (update :migrations vec))
         ;; `:pages` is the tab order the user sees, and `Page.index` and the
         ;; page's `IsChildOf.position` are that order. Child shapes are
         ;; reversed on the way in (`child-shape-ids`) because their stored

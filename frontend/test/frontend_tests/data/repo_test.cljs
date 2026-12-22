@@ -12,6 +12,7 @@
    [app.config :as cf]
    [app.main.data.event :as-alias ev]
    [app.main.data.persistence :as dps]
+   [app.main.data.persistence.order :as order]
    [app.main.repo :as repo]
    [app.main.store :as st]
    [app.util.globals :as globals]
@@ -185,6 +186,103 @@
                              :query {"id" (str id)}})
                   (mapv #(select-keys % [:path :method :query]) @requests))
                "the cache option is not an RPC query parameter"))))))
+
+(t/deftest ^:async catch-up-json-returns-only-the-requested-range
+  (let [id (uuid/next)]
+    (await
+     (with-captured-requests
+       (^:async fn [requests]
+         (let [reply (await (async/->promise (repo/cmd! :get-file-changes
+                                                        {:since 5 :until 5 :expected-next-revision-id id})))]
+           (t/is (= (str id) (get-in (peek @requests) [:query "expected-next-revision-id"])))
+           (t/is (= 6000 (inst-ms (:head-modified-at reply))))
+           (t/is (not (contains? reply :confirmed-row)))
+           (t/is (= [] (order/get-catch-up-rows (order/loaded 0 5) 5 5 reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:head 6 :vern 0 :through 5 :rows []
+           "headModifiedAt" "1970-01-01T00:00:06Z"}))))))
+
+(t/deftest ^:async a-caller-owned-get-spends-one-fetch-but-ordinary-gets-still-retry
+  (await
+   (mock/with-mocks*
+     {rx/timer (mock/stub (constantly (rx/of :tick)))}
+     (await
+      (with-captured-requests
+        (^:async fn [requests]
+          (let [result (await (async/->promise
+                               (->> (repo/cmd! :get-file-changes (with-meta {} {::repo/retry false}))
+                                    (rx/catch (fn [cause] (rx/of (:type (ex-data cause))))))))]
+            (t/is (= :service-unavailable result))
+            (t/is (= 1 (count @requests))))
+          (t/is (= {:loaded true} (await (async/->promise (repo/cmd! :get-file {})))))
+          (t/is (= ["/api/main/methods/get-file-changes"
+                    "/api/main/methods/get-file"
+                    "/api/main/methods/get-file"]
+                   (mapv :path @requests))))
+        (fn [attempt]
+          (if (< attempt 3)
+            (js/Response. "Unavailable" #js {:status 503})
+            (http-mock/make-transit-response {:loaded true}))))))))
+
+(t/deftest ^:async catch-up-json-keeps-the-revision-floor-for-an-unreadable-row
+  (let [id      (uuid/next)
+        session (uuid/next)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :get-file-changes {:since 5})))]
+           (t/is (= 6 (:head reply)))
+           (t/is (= session (get-in reply [:rows 0 :session-id])))
+           (t/is (nil? (order/get-catch-up-rows (order/loaded 0 5) 5 nil reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:head 6 :vern 0 :through 6
+           :rows [{:id (str id) :revn 6 "sessionId" (str session)
+                   :changes [{:type "unknown"}]}]}))))))
+
+(t/deftest ^:async json-save-reply-keeps-the-acknowledgement-when-optional-evidence-is-unreadable
+  (let [{:keys [revn vern] :as params} (make-save-params)
+        row-id (uuid/next)
+        target (inc revn)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :update-file-v2 params)))]
+           (t/is (order/valid-save-response? params reply))
+           (t/is (= row-id (get-in reply [:written 0 :id])))
+           (t/is (nil? (order/get-inline-repair reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:vern vern :revn revn :written [{:id (str row-id) :revn target :kind "edit"}]
+           :repair {:id (str row-id) :revn target :position "replace-edit"
+                    :changes [{:type "unknown"}]}}))))))
+
+(t/deftest ^:async json-save-reply-decodes-a-replacement-and-the-rejected-suffix
+  (let [{:keys [revn vern] :as params} (make-save-params)
+        row-id      (uuid/next)
+        page-id     (uuid/next)
+        id          (uuid/next)
+        target      (inc revn)
+        rejected-id (-> params :commits peek :commit-id)]
+    (await
+     (with-captured-requests
+       (^:async fn [_]
+         (let [reply (await (async/->promise (repo/cmd! :update-file-v2 params)))]
+           (t/is (order/valid-save-response? params reply))
+           (t/is (= {:commit-ids [rejected-id] :error {:type :validation}}
+                    (:rejected reply)))
+           (t/is (= {:id row-id :revn target :vern vern :position :replace-edit :repaired true
+                     :changes [{:type :patch-entry :op :replace :page-id page-id
+                                :id id :value {:name "Repaired"}}]}
+                    (order/get-inline-repair reply)))))
+       (fn [_]
+         (http-mock/make-json-response
+          {:vern vern :revn revn :written [{:id (str row-id) :revn target :kind "edit"}]
+           :rejected {"commitIds" [(str rejected-id)] :error {:type "validation"}}
+           :repair {:id (str row-id) :revn target :position "replace-edit" :repaired true
+                    :changes [{:type "patch-entry" :op "replace" "pageId" (str page-id)
+                               :id (str id) :value {:name "Repaired"}}]}}))))))
 
 (t/deftest ^:async update-file-v2-posts-transit-with-id-in-query-and-body
   (await

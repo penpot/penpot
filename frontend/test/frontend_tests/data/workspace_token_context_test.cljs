@@ -310,6 +310,40 @@
 (t/deftest ^:async delayed-token-resolution-from-a-visible-read-cannot-write-into-a-restored-file
   (await (with-delayed-token-resolution :live assert-no-stale-edit-after-restore)))
 
+(t/deftest ^:async delayed-resolution-rechecks-the-source-epoch-even-with-identical-input
+  (await
+   (with-delayed-token-resolution :linked
+     (^:async fn [{:keys [store library-id] :as fixture}]
+       (ptk/emit! store #(update-in % [:files library-id :vern] inc))
+       (await (release-resolution fixture))
+       (assert-no-token-edit fixture)))))
+
+(t/deftest ^:async delayed-resolution-rechecks-the-source-link-confirmation
+  (await
+   (with-delayed-token-resolution :linked
+     (^:async fn [{:keys [store library-id] :as fixture}]
+       (ptk/emit! store #(assoc-in % [:workspace-library-link-confirmations library-id] (uuid/next)))
+       (await (release-resolution fixture))
+       (assert-no-token-edit fixture)))))
+
+(t/deftest ^:async delayed-live-delta-resolution-rechecks-the-library-link
+  (await
+   (with-delayed-token-resolution :linked
+     (^:async fn [{:keys [store library-id resolutions] :as fixture}]
+       (let [state @store
+             {:keys [current-file-id workspace-load-id]} state
+             scope (dps/get-library-link-scope state library-id)]
+         (ptk/emit! store (ptk/event ::dwl/recovered-changes
+                                     (assoc scope :library-id library-id :file-id current-file-id
+                                            :vern (get-in state [:files current-file-id :vern])
+                                            :library-vern (get-in state [:files library-id :vern])
+                                            :load-id workspace-load-id :tokens true)))
+         (await (async/settle))
+         (t/is (= 2 (count @resolutions)))
+         (ptk/emit! store #(update-in % [:files library-id] dissoc :library-of))
+         (await (release-resolution fixture 1))
+         (assert-no-token-edit fixture))))))
+
 (t/deftest ^:async delayed-token-resolution-cannot-write-into-another-opening-of-the-same-file
   (await
    (with-delayed-token-resolution :preview
@@ -494,11 +528,14 @@
   (await
    (with-delayed-token-resolution :linked
      (^:async fn [{:keys [library library-id store resolutions] :as fixture}]
-       (let [tokens  (:tokens-lib library)
-             set-id  (ctob/get-id (first (ctob/get-sets tokens)))
-             library (assoc library :tokens-lib
-                            (ctob/update-set (get-in @store [:files library-id :data :tokens-lib])
-                                             set-id #(ctob/set-description % "New description")))]
-         (await (recover-library fixture 5 library)))
+       (let [base-path [:persistence :file-order library-id :base-id]
+             prior     (get-in @store base-path)
+             tokens    (get-in @store [:files library-id :data :tokens-lib])
+             set-id    (ctob/get-id (first (ctob/get-sets tokens)))
+             library   (assoc library :tokens-lib
+                              (ctob/update-set tokens set-id #(ctob/set-description % "New description")))]
+         (await (recover-library fixture 5 library))
+         (t/is (some? prior))
+         (t/is (not= prior (get-in @store base-path)) "the full read renews the library proof"))
        (t/is (= 1 (count @resolutions)) "the newer metadata does not restart resolution")
        (await (assert-resolved-opacity-is-saved fixture))))))

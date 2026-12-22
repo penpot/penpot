@@ -69,9 +69,9 @@
    [app.main.data.persistence :as-alias dps]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.undo-history :as history]
    [app.main.data.workspace.versions :as-alias dwv]
    [beicon.v2.core :as rx]
-   [clojure.set :as set]
    [potok.v2.core :as ptk]))
 
 ;; Change this to :info :debug or :trace to debug this module
@@ -130,32 +130,16 @@
                      :translation (boolean translation?))
        :stack stack-undo?})))
 
-(defn- get-entry-groups
-  [{:keys [undo-group undo-groups]}]
-  (cond-> (or undo-groups #{}) undo-group (conj undo-group)))
-
 (defn- get-action-range
   "Gets the consecutive [start end] rows of the action containing `row`."
   [items row]
   (when (get items row)
-    (loop [start 0, end 0, groups (get-entry-groups (first items))]
-      (let [next-groups (get-entry-groups (get items (inc end)))]
+    (loop [start 0, end 0, groups (history/get-entry-groups (first items))]
+      (let [next-groups (history/get-entry-groups (get items (inc end)))]
         (cond
           (some groups next-groups) (recur start (inc end) (into groups next-groups))
           (<= start row end) [start end]
           :else (recur (inc end) (inc end) next-groups))))))
-
-(defn- get-provenance-groups
-  [entry]
-  (into (get-entry-groups entry) (map #(nth % 2)) (:origins entry)))
-
-(defn- invalidate-groups
-  [undo groups]
-  (cond-> undo
-    (seq groups)
-    (-> (update :actions #(set/difference % groups))
-        (update :late-actions #(set/difference % groups))
-        (update :invalidated-groups (fnil into #{}) groups))))
 
 (defn- conj-undo-entry
   [undo data]
@@ -203,9 +187,9 @@
       (update state :workspace-undo
               (fn [undo]
                 (let [active (into (:actions undo #{}) (:late-actions undo))
-                      groups (into #{} (comp (mapcat get-provenance-groups) (filter active)) cut)]
+                      groups (into #{} (comp (mapcat history/get-provenance-groups) (filter active)) cut)]
                   (-> undo
-                      (invalidate-groups groups)
+                      (history/invalidate-groups groups)
                       (assoc :items kept
                              :history-generation (or (:history-generation undo) (uuid/next))
                              :index (dec (count kept))))))))
@@ -221,6 +205,7 @@
 (defn- combine-entry
   [item {:keys [undo-changes redo-changes undo-group origins selected-after translation] :as entry}]
   (-> item
+      (history/combine entry)
       (update :undo-changes #(into undo-changes %))
       (update :redo-changes #(into % redo-changes))
       (assoc :contributions (into (vec (get-contributions item)) (get-contributions entry)))
@@ -427,9 +412,10 @@
             origin         (::dch/undo-origin entry)
             mixed-origins  (::dch/mixed-undo-origins entry)
             selected-after (dm/get-in state [:workspace-local :selected])
-            entry          (assoc entry
-                                  :selected-after selected-after
-                                  :undo-groups #{group})
+            entry          (-> entry
+                               (assoc :selected-after selected-after
+                                      :undo-groups #{group})
+                               (history/track state))
             index          (or index (dec (count items)))]
         (cond
           (seq mixed-origins)
@@ -448,7 +434,7 @@
           ;; existing contract: it joins only the current action or starts
           ;; its own history entry after an intervening edit.
           (contains? late-actions group)
-          (if (and (contains? (get-entry-groups (get items index)) group)
+          (if (and (contains? (history/get-entry-groups (get items index)) group)
                    (empty? (:undo-changes transaction))
                    (empty? (:redo-changes transaction)))
             (append-derived-entry state entry group false)
@@ -461,9 +447,9 @@
           ;; Some producers name the original action with its local group,
           ;; without an explicit origin. Do not stack across unsafe edits.
           (and group
-               (not (contains? (get-entry-groups transaction) group))
+               (not (contains? (history/get-entry-groups transaction) group))
                (or stack? transaction (not= group (:undo-group (get items index))))
-               (some #(contains? (get-entry-groups %) group) (take (inc index) items)))
+               (some #(contains? (history/get-entry-groups %) group) (take (inc index) items)))
           (append-derived-entry state entry group false)
 
           (and transaction
@@ -490,8 +476,7 @@
                       (rx/of (append-undo entry stack) (dch/changes-recorded transition))
                       (rx/of (dch/changes-recorded transition)))))))
 
-(def empty-tx
-  {:undo-changes [] :redo-changes [] :translation true})
+(def empty-tx history/empty-tx)
 
 (declare check-open-transactions)
 
@@ -541,22 +526,10 @@
         pending-tx (get undo-state :transactions-pending)]
     (if (and (some? current-tx)
              (empty? pending-tx))
-      (-> state
-          (add-undo-entry (dissoc current-tx :commit-group))
-          (update :workspace-undo dissoc :transaction))
+      (cond-> state
+        (not (:invalidated current-tx)) (add-undo-entry (dissoc current-tx :commit-group))
+        true (update :workspace-undo dissoc :transaction))
       state)))
-
-(defn- get-rollback-index
-  [{:keys [items history-generation]} cursor]
-  (if (map? cursor)
-    (let [{:keys [applied entries generation]} cursor
-          ids    (mapv :history-id items)
-          prefix (count (take-while applied ids))]
-      (when (and (= generation history-generation)
-                 (or (empty? items) (some entries ids))
-                 (not-any? applied (subvec ids prefix)))
-        (dec prefix)))
-    cursor))
 
 (defn commit-undo-transaction
   [id]
@@ -581,7 +554,7 @@
     (update [_ state]
       (update state :workspace-undo
               (fn [{:keys [items index transaction] :as undo}]
-                (let [undo-index  (get-rollback-index undo undo-index)
+                (let [undo-index  (history/resolve-boundary undo undo-index)
                       reverted?   #(some undo-groups (:undo-groups %))
                       first-index (d/index-of-pred items reverted?)
                       last-index  (dec (count items))
@@ -615,7 +588,7 @@
 
 (defn- get-restore-footprint
   [file-id vern {:keys [origins] :as entry}]
-  (let [groups    (get-provenance-groups entry)
+  (let [groups    (history/get-provenance-groups entry)
         obsolete? #(and (= file-id (first %)) (not= vern (second %)))
         paths     (get-entry-footprint entry)
         relevant  (fn [path] (= file-id (first path)))]
@@ -691,24 +664,8 @@
 (defn- remove-undo-entries
   "Removes whole actions without replaying them, preserving the applied prefix."
   [state entries removed]
-  (if (seq removed)
-    (let [{:keys [items index transaction] :as undo} (:workspace-undo state)
-          end    (count items)
-          index  (or index (dec end))
-          groups (into #{} (comp (map entries) (mapcat get-provenance-groups)) removed)
-          keep?  (fn [i] (not (contains? removed i)))
-          tx?    (contains? removed end)
-          group  (or (:undo-group transaction) (:commit-group transaction))
-          groups (cond-> groups
-                   (and tx? (:commit-group transaction)) (conj (:commit-group transaction))
-                   (and tx? group) (conj group))]
-      (assoc state :workspace-undo
-             (cond-> (-> undo
-                         (assoc :items (into [] (keep-indexed #(when (keep? %1) %2)) items)
-                                :index (dec (count (filter keep? (range (inc index))))))
-                         (invalidate-groups groups))
-               tx? (assoc :transaction (assoc empty-tx :commit-group group :invalidated true)))))
-    state))
+  (cond-> state
+    (seq removed) (update :workspace-undo history/remove-entries entries removed)))
 
 (defn- get-order-footprint
   [entry]
@@ -717,7 +674,7 @@
         (update :reads into order-uncertain)
         (update :writes into order-uncertain)
         (update :writes into order-writes)
-        (assoc :groups (get-provenance-groups entry)))))
+        (assoc :groups (history/get-provenance-groups entry)))))
 
 (defn- drop-unsafe-derived-actions
   [state entry origins]
@@ -732,17 +689,17 @@
         items   (or items [])
         index   (or index (dec (count items)))
         applied (subvec items 0 (inc index))
-        row     (d/index-of-pred applied #(contains? (get-entry-groups %) origin))
+        row     (d/index-of-pred applied #(contains? (history/get-entry-groups %) origin))
         end     (when (some? row) (second (get-action-range items row)))
         suffix  (inc index)
         entries (get-entries-with-transaction undo)
         held?   (not (contains? invalidated-groups origin))]
     (cond
       (and held? (not (:invalidated transaction))
-           (contains? (get-entry-groups transaction) origin))
+           (contains? (history/get-entry-groups transaction) origin))
       (accumulate-undo-entry state entry)
 
-      (and pending (nil? row) (not-any? #(contains? (get-entry-groups %) origin) (subvec items suffix)))
+      (and pending (nil? row) (not-any? #(contains? (history/get-entry-groups %) origin) (subvec items suffix)))
       (add-undo-entry state entry)
 
       :else
@@ -837,7 +794,7 @@
 
 (defn- replay-to-index
   [state origin dest-index selection]
-  (let [{:keys [items index history-generation] :as undo} (:workspace-undo state)
+  (let [{:keys [items index] :as undo} (:workspace-undo state)
         index   (or index (dec (count items)))
         opening (get-opening state)]
     (when (and (not= index dest-index) (replay-allowed? state))
@@ -853,9 +810,7 @@
                    :undo-group (uuid/next)
                    :translation (every? :translation entries)
                    :after (assure-valid-current-page)
-                   :undo-index {:generation history-generation
-                                :applied (into #{} (map :history-id) (take (inc index) items))
-                                :entries (into #{} (map :history-id) items)}})))))))
+                   :undo-index (history/boundary undo index)})))))))
 
 (defn- replay-to-entry
   [origin opening entry-id]

@@ -10,6 +10,7 @@
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.migrations :as fmg]
+   [app.common.files.revision-replay :as replay]
    [app.common.files.tokens :as cfo]
    [app.common.pprint :as pp]
    [app.common.thumbnails :as thc]
@@ -451,7 +452,8 @@
           fmo2    (add-file-media-object :profile-id (:id profile) :file-id (:id file))
           shid    (uuid/random)
 
-          page-id (first (get-in file [:data :pages]))]
+          page-id (first (get-in file [:data :pages]))
+          base    (bfc/get-file th/*system* (:id file) :realize? true)]
 
 
       ;; Update file inserting a new image object
@@ -527,16 +529,13 @@
                                  {::db/remove-deleted false})))
 
       (t/testing "media named only by a retained revision survives fragment and storage GC"
-        (let [head  (bfc/get-file th/*system* (:id file) :realize? true)
-              rows  (th/db-query :file-data {:file-id (:id file)
-                                             :type "revision"
-                                             :deleted-at nil})
-              edits (sequence (comp (map (comp blob/decode :data))
-                                    (mapcat :commits)
-                                    (mapcat :redo-changes))
-                              rows)]
-          (t/is (nil? (get-in head [:data :pages-index page-id :objects shid])))
-          (t/is (some #(= (:id fmo1) (get-in % [:obj :fills 0 :fill-image :id])) edits)))
+        (let [head    (bfc/get-file th/*system* (:id file) :realize? true)
+              row     (th/db-get :file-change {:file-id (:id file) :kind 2 :revn 1})
+              payload (th/db-get :file-data {:file-id (:id file) :id (:id row) :type "revision"})
+              added   (replay/apply-revision base (blob/decode (:data payload)))
+              path    [:data :pages-index page-id :objects shid]]
+          (t/is (nil? (get-in head path)))
+          (t/is (= (:id fmo1) (get-in added (into path [:fills 0 :fill-image :id])))))
 
         (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         ;; Orphaned page fragments remain until their future collector runs.
@@ -2152,9 +2151,9 @@
   (let [prof (th/create-profile* 1 {:is-active true})
         file (th/create-file* 1 {:profile-id (:id prof)
                                  :project-id (:default-project-id prof)
-                                 :revn 2
-                                 :vern 0
                                  :is-shared false})]
+
+    (th/db-update! :file {:revn 2} {:id (:id file)})
 
     (t/testing "create a file thumbnail"
       ;; insert object snapshot for known frame
@@ -4519,6 +4518,42 @@
                             :fragment-id (:id fragment)})]
       (t/is (th/ex-of-type? (:error out) :not-found)))))
 
+(t/deftest library-history-requires-live-direct-read-permission
+  (binding [cf/flags (conj cf/flags :file-catch-up)]
+    (let [{:keys [profile source library]} (create-linked-library)
+          library-id (:id library)
+          viewer     (th/create-profile* 2)
+          outsider   (th/create-profile* 3)
+          member     {:profile-id (:id viewer) :team-id (:default-team-id profile)}
+          request    {::th/type :get-file-changes :file-id library-id :vern 0 :since 0}
+          history    #(th/command! (assoc request ::rpc/profile-id (:id %1) :since %2))
+          linked     {::th/type :get-linked-library ::rpc/profile-id (:id profile)
+                      :file-id (:id source) :library-id library-id}
+          edit       {:type :mod-page :id (first (get-in library [:data :pages])) :name "Library revision"}
+          write      {::th/type :update-file-v2 ::rpc/profile-id (:id viewer)
+                      :id library-id :session-id (uuid/next) :revn 1 :vern 0
+                      :commits [(th/editor-commit [(assoc edit :name "Read only")] 1)]}]
+      (th/db-insert! :team-profile-rel member)
+      (t/is (= [1] (mapv :revn (:written (update-file! :profile-id (:id profile) :file-id library-id :changes [edit])))))
+      (t/is (= [1] (mapv :revn (get-in (history viewer 0) [:result :rows]))))
+      (t/is (= [] (get-in (history viewer 1) [:result :rows])))
+      (t/is (th/ex-of-type? (:error (th/command! write)) :not-found))
+      (let [denied (history outsider 0)
+            empty  (history outsider 1)]
+        (t/is (th/ex-of-type? (:error denied) :not-found))
+        (t/is (th/ex-of-type? (:error empty) :not-found))
+        (t/is (nil? (:result denied)))
+        (t/is (nil? (:result empty))))
+      (db/delete! th/*system* :team-profile-rel member)
+      (let [denied (history viewer 1)]
+        (t/is (th/ex-of-type? (:error denied) :not-found))
+        (t/is (nil? (:result denied))))
+      (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+      (t/is (= library-id (get-in (th/command! linked) [:result :id])))
+      (let [denied (history profile 0)]
+        (t/is (th/ex-of-type? (:error denied) :not-found))
+        (t/is (nil? (:result denied)))))))
+
 (t/deftest linked-library-fragment-rejects-pointers-outside-the-current-library
   (let [{:keys [profile source library]} (create-linked-library)
         old-page (first (th/db-query :file-data {:file-id (:id library) :type "fragment"}))
@@ -4879,6 +4914,8 @@
     ;; The event points at the change row of this save.
     (t/is (uuid? change-id))
     (t/is (= (:id revision) change-id))
+    (t/is (= 0 (:revn result)))
+    (t/is (= [{:id change-id :revn 1 :kind :edit}] (:written result)))
     ;; The prop survives `clean-props`: a plain key with a uuid value.
     (t/is (= change-id
              (:file-change-id (audit/clean-props props))))))
@@ -4996,7 +5033,11 @@
                                  :file-id (:id file)
                                  :revn 0
                                  :changes [(th/add-rect-change page-id (uuid/random))]))]
-    (t/is (some #(= (str bfc/sql:get-file " FOR UPDATE of f") %) sqls))
+    (t/is (some (fn [[lock payload]]
+                  (and (str/ends-with? lock "FOR UPDATE of f")
+                       (not (str/includes? lock "JOIN file_data"))
+                       (str/includes? payload "JOIN file_data")))
+                (partition 2 1 sqls)))
     (t/is (not-any? #(str/includes? % "FOR SHARE") sqls))))
 
 (t/deftest get-team-shared-files-does-not-return-the-applied-migrations
@@ -5020,8 +5061,10 @@
     (with-redefs [cf/flags (conj cf/flags :redis-cache)]
       (let [[miss sqls-miss] (th/read-recording-sql shared)
             [hit  sqls-hit]  (th/read-recording-sql shared)]
-        (t/is (= [bfc/sql:get-file] sqls-miss))
-        (t/is (= [bfc/sql:get-file-without-data] sqls-hit))
+        (t/is (= 1 (count sqls-miss)))
+        (t/is (str/includes? (first sqls-miss) "JOIN file_data"))
+        (t/is (= 1 (count sqls-hit)))
+        (t/is (not (str/includes? (first sqls-hit) "JOIN file_data")))
 
         (t/testing "the cache miss does not carry the applied migrations"
           (t/is (nil? (:error miss)))

@@ -225,15 +225,15 @@
         row-3   (uuid/next)
         required [{:revn 2 :id row-2} {:revn 3 :id row-3}]
         answer  {:revn 3 :written [] :recovery (thp/recovery :wait 1 required)}
-        base    (porder/rejected-base 1 answer)
+        base    (porder/unwritten-base 1 answer)
         message (fn [revn id] {:revn revn :revision-ids [id]})
         loaded  (porder/loaded 0 1)
         applied (fn [id]
                   (-> loaded
                       (porder/applied (message 2 id))
                       (porder/applied (message 3 row-3))))]
-    (t/is (nil? (porder/rejected-base 1 (update-in answer [:recovery :required] pop))))
-    (t/is (nil? (porder/rejected-base 1 (assoc-in answer [:recovery :required 1 :revn] 2))))
+    (t/is (nil? (porder/unwritten-base 1 (update-in answer [:recovery :required] pop))))
+    (t/is (nil? (porder/unwritten-base 1 (assoc-in answer [:recovery :required 1 :revn] 2))))
     (t/is (= :wait (porder/save-decision loaded base)))
     (t/is (= :reconcile (porder/save-decision (applied (uuid/next)) base)))
     (t/is (= :apply (porder/save-decision (applied row-2) base)))))
@@ -305,6 +305,20 @@
     (t/is (empty? (:buffer cleaned)))
     (t/is (= [:accepted] (mapv :id (get-in cleaned [:index :accepted :commits])))
           "the confirmed prefix stays in the head until discard")))
+
+(t/deftest a-no-effect-prefix-stays-optimistic-without-becoming-compensable
+  (let [accepted {:id :accepted :file-id :file :file-vern 0 :undo-group :shared}
+        rejected {:id :rejected :file-id :file :file-vern 0 :undo-group :shared}
+        real     {:id :real :file-id :library :file-vern 0 :undo-group :shared}
+        separate {:id :separate :file-id :other :file-vern 0 :undo-group :separate}
+        head     (pcm/queue-entry [accepted rejected])
+        pstate   (assoc (queued head) :saved [real separate])
+        plan     (pcm/rollback-plan pstate head {:commit-ids [:rejected] :accepted-no-effect true})
+        cleaned  (pcm/without-rolled-back pstate head plan)]
+    (t/is (= [:real] (mapv :id (:compensate plan))))
+    (t/is (= #{:shared} (:groups plan)))
+    (t/is (= [:accepted] (mapv :id (get-in cleaned [:index :accepted :commits]))))
+    (t/is (= [:separate] (mapv :id (:saved cleaned))))))
 
 (t/deftest a-file-awaiting-reconciliation-cannot-be-compensated-on-its-old-base
   (let [rejected   {:id :rejected :file-id :file :file-vern 0 :undo-group :bad}

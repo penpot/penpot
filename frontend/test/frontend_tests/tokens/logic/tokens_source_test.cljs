@@ -6,7 +6,6 @@
 
 (ns frontend-tests.tokens.logic.tokens-source-test
   (:require
-   [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
    [app.common.logic.tokens-propagation :as cltp]
    [app.common.test-helpers.compositions :as ctho]
@@ -18,8 +17,10 @@
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence :as dps]
+   [app.main.data.websocket :as dws]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.notifications :as dwntf]
    [app.main.data.workspace.tokens.correction :as dwtc]
@@ -594,42 +595,60 @@
     (-> (get objects (cthi/id label)) :fills first :fill-color)))
 
 (t/deftest ^:async lazy-library-change-sets-the-other-pages-when-opened
-  (let [library (setup-library)
-        file    (setup-file-with-pages)
+  (let [file    (setup-file-with-pages)
+        load-id (uuid/next)
+        team-id (uuid/next)
+        library (-> (setup-library)
+                    (assoc :library-of (:id file) :library-link-id [load-id (uuid/next)]
+                           :revn 0 :vern 0)
+                    (vary-meta assoc ::dps/fresh-file-read true ::dps/direct-file-read true))
         store   (ths/setup-store file {:libraries [library]})
-        token   (ctob/get-token (ctht/get-tokens-lib library) (cthi/id :library-set) (cthi/id :library-red))
-        changes (-> (pcb/empty-changes nil)
-                    (pcb/with-library-data (:data library))
-                    (pcb/set-token (cthi/id :library-set) (cthi/id :library-red)
-                                   (assoc token :value "#0000ff")))]
-    (await (use-library-tokens store library))
-    (await (async/wait-for #(= "#00ff00" (page2-fill store :rect2))
-                           "without the feature every page is set" {:max-ticks 200}))
+        updated (ctob/update-token (ctht/get-tokens-lib library) (cthi/id :library-set) (cthi/id :library-red)
+                                   #(assoc % :value "#0000ff"))
+        read    (rx/subject)
+        calls   (atom [])]
+    (try
+      (await (use-library-tokens store library))
+      (await (async/wait-for #(= "#00ff00" (page2-fill store :rect2))
+                             "without the feature every page is set" {:max-ticks 200}))
 
-    (ptk/emit! store #(update % :features conj "token-values/v1"))
-    (ptk/emit! store (dwntf/handle-library-change
-                      {:type :library-change :file-id (:id library) :modified-at (ct/now)
-                       :profile-id (uuid/next) :session-id (uuid/next) :revn (inc (:revn library))
-                       :changes (:redo-changes changes)}))
-    (await (async/wait-for #(= "#0000ff" (fill-color store))
-                           "the current page is set"
-                           {:max-ticks 300}))
+      (await
+       (mock/with-mocks*
+         {cf/flags (conj cf/flags :file-catch-up)
+          rp/cmd! (mock/stub
+                   (fn [command params]
+                     (case command
+                       :get-file-changes (do (swap! calls conj params) (rx/observe-on :async read))
+                       :get-file-object-thumbnails (rx/of {})
+                       (rx/throw (ex-info "Unexpected RPC" {:command command})))))}
+         (ptk/emit! store #(-> %
+                               (assoc :workspace-load-id load-id)
+                               (update :features conj "token-values/v1")
+                               (dps/file-base-loaded library))
+                    (dwntf/initialize team-id (:id file))
+                    (ptk/data-event ::dws/message {:type :library-revision :topic team-id
+                                                   :file-id (:id library) :revn 1 :vern 0}))
+         (await (async/wait-for #(seq @calls) "the notice requests the library revision"))
+         (t/is (= [{:file-id (:id library) :vern 0 :since 0}] @calls))
+         (rx/push! read {:head 1 :through 1 :vern 0 :head-modified-at (ct/now)
+                         :rows [{:id (uuid/next) :revn 1 :session-id (uuid/next)
+                                 :changes [{:type :patch-data :set {:tokens-lib updated}}]}]})
+         (await (async/wait-for #(= "#0000ff" (fill-color store))
+                                "the current page is set" {:max-ticks 300}))
 
-    (t/testing "a reader sees the other page set"
-      (await (async/wait-for #(= "#0000ff" (page2-read-fill store :rect2))
-                             "the tokens are resolved again"
-                             {:max-ticks 300}))
-      (t/is (= "#0000ff" (page2-read-fill store :rect2))))
+         (t/testing "a reader sees the other page set"
+           (await (async/wait-for #(= "#0000ff" (page2-read-fill store :rect2))
+                                  "the tokens are resolved again" {:max-ticks 300}))
+           (t/is (= "#0000ff" (page2-read-fill store :rect2))))
 
-    (t/is (= "#00ff00" (page2-fill store :rect2)) "the other pages wait")
-    (t/is (= "#00ff00" (page2-fill store :main-root)) "their main components too")
+         (t/is (= "#00ff00" (page2-fill store :rect2)) "the other pages wait")
+         (t/is (= "#00ff00" (page2-fill store :main-root)) "their main components too")
 
-    (ptk/emit! store
-               #(assoc % :current-page-id (cthi/id :page2))
-               (dwtc/check-page {:opening? true}))
-    (await (async/wait-for #(= "#0000ff" (page2-fill store :rect2))
-                           "opening the page sets it"
-                           {:max-ticks 300}))
-    (t/is (= "#0000ff" (page2-fill store :rect2)))
-
-    (rx/dispose! store)))
+         (ptk/emit! store
+                    #(assoc % :current-page-id (cthi/id :page2))
+                    (dwtc/check-page {:opening? true}))
+         (await (async/wait-for #(= "#0000ff" (page2-fill store :rect2))
+                                "opening the page sets it" {:max-ticks 300}))
+         (t/is (= "#0000ff" (page2-fill store :rect2)))))
+      (finally
+        (rx/dispose! store)))))

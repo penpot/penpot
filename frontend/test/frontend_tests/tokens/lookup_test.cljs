@@ -60,6 +60,29 @@
                       :operations [{:type :set :attr :r1 :val 4}]}])
     (t/is (identical? index (lookup/token-shape-ids objects')))))
 
+(t/deftest advance-follows-editor-token-assignment-operations
+  (let [objects  (sample-objects)
+        _        (lookup/token-shape-ids objects)
+        objects' (assoc-in objects [id-b :applied-tokens] {:fill "blue"})]
+    (lookup/advance page-id objects objects'
+                    [{:type :mod-obj :page-id page-id :id id-b
+                      :operations [{:type :patch-applied-tokens :set {:fill "blue"}}]}])
+    (t/is (= #{id-a} (lookup/shapes-using objects' ["red"])))
+    (t/is (= #{id-b} (lookup/shapes-using objects' ["blue"])))))
+
+(t/deftest advance-follows-resolved-shape-patches
+  (let [objects  (sample-objects)
+        _        (lookup/token-shape-ids objects)
+        objects' (-> objects
+                     (assoc-in [id-b :applied-tokens] {:fill "blue"})
+                     (dissoc id-a))]
+    (lookup/advance page-id objects objects'
+                    [{:type :patch-entry :page-id page-id :id id-b :op :modify
+                      :tokens {:set {:fill "blue"}}}
+                     {:type :patch-entry :page-id page-id :id id-a :op :delete}])
+    (t/is (empty? (lookup/shapes-using objects' ["red" "radius"])))
+    (t/is (= #{id-b} (lookup/shapes-using objects' ["blue"])))))
+
 (t/deftest parent-of-an-encoded-shape
   (let [parent-id (uuid/next)
         objects   (omap/create (omap/wrap {id-a {:id id-a :parent-id parent-id :name "a"}

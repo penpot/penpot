@@ -181,8 +181,8 @@
                               :code :file-locked
                               :hint "the file is currently locked by another operation, retry later"))
                   (lock-editable-file-path cfg profile-id file-id)
-                  (let [snapshot (fsnap/get-minimal-snapshot cfg file-id id)
-                        head     (fsnap/restore cfg file-id id :expected-revn expected-revn)]
+                  (let [{:keys [revn vern created-at created-by label]}
+                        (fsnap/restore cfg file-id id :expected-revn expected-revn :with-version-info true)]
                     ;; Peers name the restored version by its label when a
                     ;; user named it, else by its date
                     (db/after-commit
@@ -192,11 +192,11 @@
                                                    :session-id session-id
                                                    :profile-id profile-id
                                                    :file-id file-id
-                                                   :revn (:revn head)
-                                                   :vern (:vern head)
-                                                   :created-at (:created-at snapshot)}
-                                            (= "user" (:created-by snapshot))
-                                            (assoc :label (:label snapshot)))))
+                                                   :revn revn
+                                                   :vern vern
+                                                   :created-at created-at}
+                                            (and (= "user" created-by) (some? label))
+                                            (assoc :label label))))
                     nil)))))
 
 (def ^:private schema:update-file-snapshot

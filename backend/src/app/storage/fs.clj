@@ -162,6 +162,21 @@
                 :hint "storage object bytes are missing"
                 :cause cause))))
 
+(defmethod impl/get-object-bytes-bounded :fs
+  [backend {:keys [id size]}]
+  (assert (valid-backend? backend) "expected a valid backend instance")
+  (try
+    (with-open [^InputStream input (io/input-stream (get-object-path backend id))]
+      (let [data (.readNBytes input (int (inc size)))]
+        (when (= (alength data) size)
+          data)))
+    (catch NoSuchFileException cause
+      (check-root-access (fs/path (::directory backend)))
+      (ex/raise :type :internal
+                :code ::impl/object-bytes-not-found
+                :hint "storage object bytes are missing"
+                :cause cause))))
+
 (defmethod impl/get-object-url :fs
   [{:keys [::uri] :as backend} {:keys [id] :as object} _]
   (assert (valid-backend? backend) "expected a valid backend instance")

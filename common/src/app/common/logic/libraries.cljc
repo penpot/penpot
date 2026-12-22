@@ -2060,22 +2060,21 @@
                            (map (fn [attr] [attr (get-in dest-shape [:token-values attr])]))
                            (keys values))
 
-        operations   (fn [tokens values]
+        [redo undo]  (when (not= dest-tokens dest-tokens')
+                       (pcb/token-operations dest-shape (assoc dest-shape :applied-tokens dest-tokens') true))
+        operations   (fn [assignment values]
                        (cond-> []
-                         (not= dest-tokens dest-tokens')
-                         (conj {:type :set
-                                :attr :applied-tokens
-                                :val tokens
-                                :ignore-touched true})
+                         assignment
+                         (conj assignment)
                          (seq values)
                          (conj {:type :set-token-values
                                 :values values})))
-        redo-ops     (operations dest-tokens' values)]
+        redo-ops     (operations redo values)]
     (if (empty? redo-ops)
       changes
       (pcb/add-changes changes container
                        [{:type :mod-obj :id (:id dest-shape) :operations redo-ops}]
-                       [{:type :mod-obj :id (:id dest-shape) :operations (operations (:applied-tokens dest-shape) old-values)}]))))
+                       [{:type :mod-obj :id (:id dest-shape) :operations (operations undo old-values)}]))))
 
 ;; The token attributes of each attribute whose tokens sync; the
 ;; `layout-grid-cells` are not synced automatically.

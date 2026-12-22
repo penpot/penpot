@@ -47,29 +47,35 @@
   [profile-id]
   (str profile-id))
 
+(defn- get-active-session
+  "A reader can have waited on the lock while the session was unloaded."
+  [profile-id conn]
+  (let [session (get @sessions (session-key profile-id))]
+    (if (identical? conn (:conn session))
+      session
+      (ex/raise :type :not-found :code :graph-session-not-loaded))))
+
 (defn- destroy-session!
   "Close a session's Ladybug resources.
 
   The Arrow allocator outlives the connection: Ladybug keeps the staged
   buffers until its tables are dropped, no later than connection close, so
   the allocator closes last — see `app.graph.arrow/with-allocator!`."
-  [{:keys [conn db allocator sync-ch msgbus]}]
+  [{:keys [conn db allocator sync-ch msgbus lock]}]
   (when sync-ch
     (sp/close! sync-ch)
     (when msgbus
       (mbus/purge! msgbus [sync-ch])))
-  (when conn
-    (ex/ignoring (.close ^Connection conn)))
-  (when db
-    (ex/ignoring (.close ^Database db)))
-  (when allocator
-    (ex/ignoring (.close ^BufferAllocator allocator))))
+  (locking lock
+    (when conn
+      (ex/ignoring (.close ^Connection conn)))
+    (when db
+      (ex/ignoring (.close ^Database db)))
+    (when allocator
+      (ex/ignoring (.close ^BufferAllocator allocator)))))
 
 (defn- slim-ingest-meta
-  "Drop full projection rows from session meta.
-
-  `build-index` needs `:nodes`/`:edges` once; keeping them in the session
-  duplicates the entire graph on the JVM heap for every Load."
+  "Keep the sync seed private and out of the console response."
   [meta]
   (update meta :projection #(select-keys % [:stats])))
 
@@ -89,55 +95,57 @@
    :truncated? truncated?
    :row-count (count rows)})
 
+(defn- stale
+  [session revn reason]
+  (assoc-in session [:meta :sync]
+            {:stale true :error (name reason) :last-at (ct/now)
+             :last-skipped [{:revn revn :reason reason}]}))
+
+(defn- sync-message
+  [{:keys [index conn] :as session}
+   {:keys [type revn vern changes document-attrs]}]
+  (cond
+    (get-in session [:meta :sync :stale]) session
+    (not (nat-int? revn)) (stale session revn :missing-revision)
+    (<= revn (:revn index)) session
+    (not= :file-change type) (stale session revn type)
+    (not= vern (get-in index [:document :vern])) (stale session revn :different-epoch)
+    (not= revn (inc (:revn index))) (stale session revn :revision-gap)
+    :else
+    (try
+      (let [result (graph.sync/apply-changes! conn index changes revn document-attrs)]
+        (-> session
+            (assoc :index (:index result))
+            (assoc-in [:meta :revn] revn)
+            (assoc-in [:meta :sync] {:last-at (ct/now) :last-applied (:applied result)
+                                     :last-skipped (:skipped result)})))
+      (catch Throwable cause
+        ;; Ladybug may already have executed part of the row. Only a
+        ;; reload can establish a new base, even for a retry of this revn.
+        (l/wrn :hint "graph sync failed" :file-id (str (:file-id session)) :cause cause)
+        (stale session revn :incomplete-revision)))))
+
 (defn- apply-file-change!
-  [conn profile-id {:keys [changes revn file-id]}]
-  (try
-    (some-> (get @sessions (session-key profile-id))
-            (as-> current
-                  (when (= file-id (:file-id current))
-                    (let [lock   (:lock current)
-                          result (locking lock
-                                   (graph.sync/apply-changes!
-                                    conn (:index current) changes revn))
-                          sync-at (ct/now)]
-                      (swap! sessions assoc-in [(session-key profile-id) :index]
-                             (:index result))
-                      (swap! sessions update-in [(session-key profile-id) :meta]
-                             (fn [meta]
-                               (cond-> (-> meta
-                                           (update :sync dissoc :error)
-                                           (assoc-in [:sync :last-at] sync-at)
-                                           (assoc-in [:sync :last-applied] (:applied result))
-                                           (assoc-in [:sync :last-skipped] (:skipped result)))
-                                 (seq (:applied result))
-                                 (assoc :revn (:revn result)))))
-                      (when (seq (:skipped result))
-                        (l/dbg :hint "graph sync skipped changes"
-                               :file-id (str file-id)
-                               :revn revn
-                               :skipped (:skipped result)))))))
-    (catch Throwable cause
-      (l/wrn :hint "graph sync failed"
-             :file-id (str file-id)
-             :cause cause)
-      (swap! sessions assoc-in [(session-key profile-id) :meta :sync :error]
-             (ex-message cause)))))
+  [conn profile-id {:keys [file-id] :as message}]
+  (let [k (session-key profile-id)]
+    (when-let [lock (:lock (get @sessions k))]
+      (locking lock
+        (let [current (get @sessions k)]
+          (when (and (identical? conn (:conn current))
+                     (= file-id (:file-id current)))
+            (let [next (sync-message current message)]
+              ;; Replacement may have detached us while waiting for the
+              ;; native operation. Never install results in its session.
+              (swap! sessions #(if (identical? current (get % k)) (assoc % k next) %)))))))))
 
 (defn- start-sync-loop!
-  [{:keys [conn profile-id file-id] :as session}]
-  (if-let [msgbus (:msgbus session)]
-    (let [sync-ch (sp/chan :buf (sp/dropping-buffer 64))]
-      (mbus/sub! msgbus :topic file-id :chan sync-ch)
-      ;; Recur ONLY while the channel is open. A bare `(recur)` after
-      ;; `take!` returns nil would spin forever and pin this Connection
-      ;; (and its Ladybug Database native memory) across every Load.
-      (sp/go-loop []
-        (when-let [message (sp/take! sync-ch)]
-          (when (= :file-change (:type message))
-            (apply-file-change! conn profile-id message))
-          (recur)))
-      (assoc session :sync-ch sync-ch))
-    session))
+  [{:keys [conn profile-id sync-ch]}]
+  (when sync-ch
+    (sp/go-loop []
+      (when-let [message (sp/take! sync-ch)]
+        (when (#{:file-change :file-invalidated :file-restored} (:type message))
+          (apply-file-change! conn profile-id message))
+        (recur)))))
 
 (defn session-info
   "Return a public view of the current session for `profile-id`, if any."
@@ -166,9 +174,10 @@
 (defn unload-session!
   "Close and discard the in-memory graph for `profile-id`."
   [profile-id]
-  (when-let [session (get @sessions (session-key profile-id))]
-    (destroy-session! session))
-  (swap! sessions dissoc (session-key profile-id)))
+  (let [k          (session-key profile-id)
+        [previous] (swap-vals! sessions dissoc k)]
+    (when-let [session (get previous k)]
+      (destroy-session! session))))
 
 (defn load-session!
   "Ingest `file-id` into a new in-memory Ladybug database for `profile-id`.
@@ -181,38 +190,40 @@
   (let [^BufferAllocator allocator (RootAllocator.)
         ^Database db (Database.)
         ^Connection conn (Connection. db)
-        msgbus     (::mbus/msgbus cfg)]
-    (.setQueryTimeout conn 0)
-    (ladybug/ensure-extensions! conn)
+        msgbus     (::mbus/msgbus cfg)
+        sync-ch    (when msgbus (sp/chan :buf (sp/dropping-buffer 64)))
+        resources  {:db db :conn conn :allocator allocator :lock (Object.)
+                    :sync-ch sync-ch :msgbus msgbus}]
     (try
-      (let [meta  (graph.ingest/ingest-on-connection! cfg conn file-id
-                                                      :db-path ":memory:"
-                                                      :skip-stats? true
-                                                      :skip-validation? true
-                                                      :arrow-alloc allocator)
-            index (graph.sync/build-index file-id (:revn meta) (:projection meta))
-            ;; Discard projection rows after indexing — they are only needed
-            ;; to seed the sync index and would otherwise leak heap on each Load.
-            meta  (slim-ingest-meta meta)
-            session
-            ;; :lock serializes access to the shared Connection between the
-            ;; msgbus sync loop (writes) and HTTP handlers (reads); the Java
-            ;; binding gives no thread-safety guarantee for one Connection.
-            (-> {:db db
-                 :conn conn
-                 :allocator allocator
-                 :lock (Object.)
-                 :file-id file-id
-                 :meta meta
-                 :index index
-                 :msgbus msgbus
-                 :profile-id profile-id
-                 :loaded-at (ct/now)}
-                start-sync-loop!)]
-        (swap! sessions assoc (session-key profile-id) session)
+      (.setQueryTimeout conn 0)
+      (ladybug/ensure-extensions! conn)
+      ;; Subscribe before reading the base. Changes already included in
+      ;; that read are duplicates, not gaps.
+      (when msgbus
+        (let [ready (sp/chan :buf 1)]
+          (mbus/subscribe-confirmed msgbus file-id sync-ch ready)
+          (when-not (true? (sp/take! ready))
+            (ex/raise :type :internal :code :graph-subscription-failed))))
+      (let [meta       (graph.ingest/ingest-on-connection! cfg conn file-id
+                                                           :db-path ":memory:"
+                                                           :skip-stats? true
+                                                           :skip-validation? true
+                                                           :sync-index? true
+                                                           :arrow-alloc allocator)
+            index      (get-in meta [:projection :index])
+            meta       (slim-ingest-meta meta)
+            session    (assoc resources :file-id file-id :profile-id profile-id
+                              :meta meta :index index :loaded-at (ct/now))
+            k          (session-key profile-id)
+            [previous] (swap-vals! sessions assoc k session)]
+        (when-let [old (get previous k)]
+          (destroy-session! old))
+        (start-sync-loop! session)
         meta)
       (catch Throwable cause
-        (destroy-session! {:conn conn :db db :allocator allocator :msgbus msgbus})
+        (swap! sessions #(if (identical? conn (:conn (get % (session-key profile-id))))
+                           (dissoc % (session-key profile-id)) %))
+        (destroy-session! resources)
         (throw cause)))))
 
 (defn query-session!
@@ -231,6 +242,7 @@
               :hint "cypher query is required"))
   (if-let [{:keys [conn lock]} (get @sessions (session-key profile-id))]
     (locking lock
+      (get-active-session profile-id conn)
       (let [{:keys [ok? error read-only?]} (ladybug/validate-on-connection! conn statement)]
         (when-not ok?
           (ex/raise :type :validation
@@ -321,9 +333,10 @@
   loaded. Queries the Ladybug database (not the sync index) so the view
   reflects actual DB state, including drift."
   [profile-id]
-  (when-let [{:keys [conn lock file-id index]} (get @sessions (session-key profile-id))]
+  (when-let [{:keys [conn lock file-id]} (get @sessions (session-key profile-id))]
     (locking lock
-      (let [{:keys [nodes] nodes-truncated? :truncated?} (export-nodes conn)
+      (let [index (:index (get-active-session profile-id conn))
+            {:keys [nodes] nodes-truncated? :truncated?} (export-nodes conn)
             {:keys [edges] edges-truncated? :truncated?} (export-edges conn)]
         {:file-id   (str file-id)
          :revn      (:revn index)
@@ -362,6 +375,7 @@
                                     (str file-id "-session-" stamp ".lbug")))]
       (try
         (locking lock
+          (get-active-session profile-id conn)
           (ladybug/exec-on-connection!
            conn [(str "EXPORT DATABASE '" (.getAbsolutePath staging)
                       "' (format='parquet');")]))

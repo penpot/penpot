@@ -89,6 +89,11 @@
       AND p.deleted_at IS NULL
       AND t.deleted_at IS NULL")
 
+(defn get-live-file-path
+  "Read the file's live hierarchy without acquiring more locks."
+  [cfg file-id]
+  (db/exec-one! cfg [(str sql:get-live-file-path " AND f.id = ?") file-id]))
+
 (defn lock-live-file-path
   "Return the live file's path and hold the selected locks until the caller's
    transaction ends. Save modes lock only the team and require the file row

@@ -5029,14 +5029,16 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})]
-    (doseq [[opt sql] {:lock-for-share?  (str bfc/sql:get-file-without-data " FOR SHARE of f")
-                       :lock-for-update? (str bfc/sql:get-file-without-data " FOR UPDATE of f")
-                       :skip-locked?     bfc/sql:get-file-without-data}]
+    (doseq [[opt lock] {:lock-for-share?  " FOR SHARE of f"
+                        :lock-for-update? " FOR UPDATE of f"
+                        :skip-locked?     nil}]
       (let [[row sqls] (th/read-recording-sql
                         #(bfc/get-file th/*system* (:id file) :load-data? false opt true))]
         (t/is (= (:id file) (:id row)))
         (t/is (nil? (:data row)))
-        (t/is (= [sql] sqls))))))
+        (t/is (seq (:migrations row)))
+        (t/is (= (vec (:migrations file)) (vec (:migrations row))))
+        (t/is (= [(str bfc/sql:get-file-without-data lock)] sqls))))))
 
 (t/deftest get-file-rejects-realize-without-data
   ;; `:realize?` walks the decoded data; asking for it without loading or

@@ -34,6 +34,7 @@
    (io.prometheus.client
     Counter
     Counter$Child)
+   java.io.ByteArrayInputStream
    (java.util.concurrent
     CompletableFuture
     TimeoutException)
@@ -43,12 +44,16 @@
     ResponseInputStream)
    (software.amazon.awssdk.core.async
     AsyncResponseTransformer)
+   (software.amazon.awssdk.http
+    Abortable
+    AbortableInputStream)
    (software.amazon.awssdk.services.s3
     S3AsyncClient)
    (software.amazon.awssdk.services.s3.model
     DeleteObjectsRequest
     DeleteObjectsResponse
     GetObjectRequest
+    GetObjectResponse
     HeadObjectResponse
     NoSuchBucketException
     NoSuchKeyException
@@ -1823,6 +1828,22 @@
         backend (fake-s3-bulk-delete (CompletableFuture/failedFuture cause))]
     (t/is (= #{id} (impl/del-objects-in-bulk backend #{id})))))
 
+(t/deftest s3-bounded-download-aborts-a-short-body
+  (let [aborted (atom false)
+        body    (AbortableInputStream/create
+                 (ByteArrayInputStream. (byte-array [1 2 3]))
+                 (reify Abortable (abort [_] (reset! aborted true))))
+        headers (.. (GetObjectResponse/builder)
+                    (contentLength (long 4))
+                    (contentRange "bytes 0-3/4")
+                    (build))
+        client  (reify S3AsyncClient
+                  (^CompletableFuture getObject [_ ^GetObjectRequest _request ^AsyncResponseTransformer _transformer]
+                    (CompletableFuture/completedFuture (ResponseInputStream. headers body))))
+        backend (assoc (fake-s3-backend) ::sto.s3/client client)]
+    (t/is (nil? (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})))
+    (t/is (true? @aborted))))
+
 (t/deftest filesystem-readable-probe-checks-blob-and-root
   (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
         object  (sto/put-object! storage {::sto/content (sto/content "data")
@@ -1834,6 +1855,19 @@
                          ::sto.fs/directory "/nonexistent-storage-root-for-probe")]
       (t/is (thrown? java.nio.file.NoSuchFileException
                      (impl/readable-object? backend object))))))
+
+(t/deftest filesystem-bounded-byte-read-only-normalizes-a-missing-blob
+  (let [storage (configure-storage-backend (::sto/storage th/*system*))
+        backend (impl/resolve-backend storage :fs)
+        object  (sto/put-object! storage {::sto/content (sto/content "data")
+                                          :content-type "text/plain"})
+        _       (fs/delete (sto/get-object-path storage object))
+        missing (ex/try! (impl/get-object-bytes-bounded backend object))]
+    (t/is (th/ex-of-code? missing ::impl/object-bytes-not-found))
+    (t/is (thrown? java.nio.file.NoSuchFileException
+                   (impl/get-object-bytes-bounded
+                    (assoc backend ::sto.fs/directory "/nonexistent-storage-root-for-bounded-read")
+                    object)))))
 
 (t/deftest s3-readable-probe-identifies-missing-key
   (with-mocks [_ {:target 'app.storage.s3/probe-object

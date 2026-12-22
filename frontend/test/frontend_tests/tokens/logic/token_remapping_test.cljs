@@ -120,6 +120,20 @@
       (let [result (dwtr/validate-token-remapping "color.primary" "brand.primary")]
         (t/is (true? (:valid? result)))))))
 
+(t/deftest remapping-patches-only-the-renamed-assignment
+  (let [file   (-> (setup-file-with-tokens)
+                   (update-in [:data :tokens-lib]
+                              ctob/update-token (cthi/id :set-a) (cthi/id :color-primary)
+                              #(assoc % :name "brand.primary")))
+        result (dwtr/build-remap-changes (:data file) "color.primary" "brand.primary")
+        first-op (fn [items] (first (mapcat :operations items)))
+        redo   (first-op (:redo-changes result))
+        undo   (first-op (:undo-changes result))]
+    (t/is (= :patch-applied-tokens (:type redo) (:type undo)))
+    (t/is (:ignore-touched redo))
+    (t/is (= {:fill "brand.primary"} (:set redo)))
+    (t/is (= {:fill "color.primary"} (:set undo)))))
+
 (t/deftest test-remap-keeps-applied-attributes-per-shape
   (t/testing "renaming a token only renames the attributes each shape already had"
     (let [stroke-token {:id (cthi/new-id! :sw-10)

@@ -12,7 +12,12 @@
   continuous revision proved from that base; :latest is the highest revision
   recorded, even when there is a gap. A revision number locates a delta, but
   only a row ID identifies it. Callers apply changes and check the file,
-  version, and workspace opening.")
+  version, and workspace opening."
+  (:require
+   [app.common.files.changes :as cpc]
+   [app.common.files.revision-replay :as replay]
+   [app.common.transit :as transit]
+   [app.main.data.persistence.replay :as pending]))
 
 (def ^:private history-limit
   "Bound the row IDs remembered for ordering and repair notices, and the
@@ -89,9 +94,60 @@
 
 (defn proven-base?
   "True when `revn` is the current end of a continuous revision proof, with no
-  recorded gap."
-  [{:keys [through gap]} revn]
-  (and (not gap) (= through revn)))
+  recorded gap or filtered delta."
+  [{:keys [through gap filtered]} revn]
+  (and (not (or gap filtered)) (= through revn)))
+
+(defn- unique-position?
+  [seen revn id]
+  (not-any? (fn [[n other]] (and (= other id) (not= n revn))) seen))
+
+(defn- valid-origin?
+  [{:keys [origin session-id profile-id] :as row} socket?]
+  (if (contains? row :origin)
+    (and (= origin :system) (not (contains? row :session-id)) (not (contains? row :profile-id)))
+    (and (uuid? session-id) (or (not socket?) (uuid? profile-id)))))
+
+(defn exact-socket-row?
+  "These messages describe one identifiable row, unlike v1 notifications
+  and older aggregate repairs. Verification is not a kind of edit."
+  [message]
+  (or (contains? message :origin)
+      (true? (:catch-up-verified message))
+      (pending/needs-pending-proof? (:changes message))))
+
+(defn valid-socket-identity?
+  [{:keys [vern revision-ids] :as message}]
+  (and (valid-origin? message true)
+       (or (not (exact-socket-row? message))
+           (and (int? vern) (vector? revision-ids) (= 1 (count revision-ids))
+                (uuid? (first revision-ids))
+                (not (contains? message :repair-base-revn))))))
+
+(defn- readable-row?
+  [{:keys [changes] :as row} socket?]
+  (let [resolved? (or (contains? row :origin) (some cpc/resolved-change? changes))
+        sensitive? (pending/needs-pending-proof? changes)]
+    (and (every? #(or (not (contains? row %)) (boolean? (get row %)))
+                 [:repaired :library-change :catch-up-verified])
+         (if socket?
+           (or (not (exact-socket-row? row)) (valid-socket-identity? row))
+           (and (valid-origin? row false) (not (contains? row :repair-base-revn))))
+         (cond
+           resolved?
+           (replay/valid-resolved-projection? changes)
+
+           sensitive?
+           (and socket? (not (:catch-up-verified row))
+                (vector? changes) (seq changes) (every? cpc/valid-change? changes))
+
+           socket?
+           (or (not (:catch-up-verified row))
+               (and (vector? changes) (seq changes) (every? cpc/valid-change? changes)))
+
+           :else
+           (and (not-any? #(contains? row %) [:repaired :library-change])
+                (every? cpc/valid-change? changes))))))
 
 (defn decision
   "Return :ignore for a known delta, :apply if it can follow the current state,
@@ -103,8 +159,17 @@
   [{:keys [latest] :as order}
    {:keys [revn repaired repair-base-revn revision-ids] :as message} library?]
   (cond
+    (or (not (readable-row? message true))
+        (not-every? (fn [[n id]] (unique-position? (:seen order) n id)) (revision-rows message)))
+    :reconcile
+
     (known? order message)
     :ignore
+
+    (and (pending/needs-pending-proof? (:changes message))
+         (or (not= revn (inc latest))
+             (and (not library?) (not (proven-base? order latest)))))
+    :reconcile
 
     (some? repair-base-revn)
     (if (if library?
@@ -140,10 +205,14 @@
   when the predecessor and row count match. Keep incremental eligibility only
   for a verified delta."
   [{:keys [latest] :as order} {:keys [revn] :as message}]
-  (let [base (message-base message)]
+  (let [base     (message-base message)
+        ;; Even a legacy team projection can carry the complete row's ID.
+        filtered (= :library-change (:type message))]
     (cond-> (assoc (update order :latest max revn)
-                   :incremental-base (and (:incremental-base order) (:catch-up-verified message)))
-      (and (= base latest)
+                   :incremental-base (and (not filtered) (:incremental-base order) (:catch-up-verified message)))
+      filtered (assoc :filtered true)
+
+      (and (not filtered) (= base latest)
            (proven-base? order base)
            (= (- revn base) (count (:revision-ids message))))
       (assoc :through revn)
@@ -166,10 +235,13 @@
   (when (map? response)
     (let [{end :through :keys [head rows]} response]
       (when (and (= vern (:vern response))
-                 (not (:reload response))
+                 (not (contains? response :status))
                  (proven-base? order (:latest order))
                  (int? head) (int? end)
-                 (<= since through end head)
+                 (<= since through)
+                 (<= since end head)
+                 ;; Only an unbounded reconnect may finish behind WebSocket.
+                 (or (nil? until) (<= through end))
                  (= end (or until head))
                  (vector? rows)
                  (<= (count rows) history-limit)
@@ -179,6 +251,8 @@
                            (let [revn (:revn row)
                                  id   (:id row)]
                              (and (= revn n) (uuid? id) (vector? (:changes row))
+                                  (unique-position? seen revn id)
+                                  (readable-row? row false)
                                   (or (> revn through) (= id (get seen revn))))))
                          (map vector (range (inc since) (inc end)) rows)))
         (into [] (filter #(> (:revn %) through)) rows)))))
@@ -192,50 +266,23 @@
        (= commit-ids (mapv :commit-id (subvec commits (- (count commits) (count commit-ids)))))
        (keyword? (:type error))))
 
-(defn- matches-repair-row?
-  "Check that an inline repair identifies the given written row and carries a
-  vector of changes."
-  [repair row]
-  (and (map? repair)
-       (= (select-keys repair [:id :revn]) (select-keys row [:id :revn]))
-       (vector? (:changes repair))))
-
 (defn- written-rows?
   "Check that the written rows match the accepted prefix. Validate their count,
-  identities, and consecutive revisions, and keep old two-row repair replies
-  distinct from inline repairs."
-  [commits {:keys [revn written rejected repair media-relinked] :as answer}]
+   identities, and consecutive revisions. Inline effects are separate proof."
+  [commits {:keys [revn written rejected media-relinked accepted-no-effect] :as answer}]
   (when (and (vector? written) (<= (count written) 2))
-    (let [accepted (if rejected
-                     (subvec commits 0 (- (count commits) (count (:commit-ids rejected))))
-                     commits)
-          saved?   (or (not rejected) (boolean (some (comp seq :changes) accepted)))
-          kinds    (mapv :kind written)]
-      (and (= saved? (boolean (seq written)))
+    (let [accepted? (> (count commits) (count (:commit-ids rejected)))
+          saved?    (and accepted? (not accepted-no-effect))]
+      (and (or (not (contains? answer :accepted-no-effect))
+               (and (true? accepted-no-effect) accepted? (empty? written)
+                    (not (or (contains? answer :repair) (contains? answer :media-relinked)))))
+           (= saved? (boolean (seq written)))
            (every? uuid? (map :id written))
            (= (count written) (count (into #{} (map :id) written)))
            (= (map :revn written) (range (inc revn) (+ revn 1 (count written))))
            (or (not (contains? answer :media-relinked)) (boolean? media-relinked))
-           (case kinds
-             [:edit]
-             (if (contains? answer :repair)
-               (and (matches-repair-row? repair (peek written))
-                    (contains? #{:before-edit :after-edit} (:position repair)))
-               (not media-relinked))
-
-             ;; In-flight saves from a two-row backend retain their old proof.
-             [:edit :repair]
-             (and (matches-repair-row? repair (peek written))
-                  (not (contains? repair :position))
-                  (not media-relinked))
-
-             [:repair :edit]
-             (not (contains? answer :repair))
-
-             []
-             (not (or (contains? answer :repair) media-relinked))
-
-             false)))))
+           (or saved? (not media-relinked))
+           (contains? #{[] [:edit] [:edit :repair] [:repair :edit]} (mapv :kind written))))))
 
 (defn get-saved-revn
   "Read the last revision written by a validated save response."
@@ -244,9 +291,8 @@
 
 (defn valid-save-response?
   "Check a save acknowledgement against the submitted POST, including its
-  version, rejection suffix, and written rows. Validate recovery evidence
-  separately: missing or invalid recovery evidence does not undo a confirmed
-  write."
+   version, rejection suffix, and written rows. Missing or invalid recovery
+   or inline effect evidence does not undo a confirmed write."
   [{sent :revn sent-vern :vern :keys [commits]} answer]
   (when (map? answer)
     (let [{:keys [revn vern rejected]} answer]
@@ -255,6 +301,51 @@
            (or (not (contains? answer :rejected))
                (and (map? rejected) (rejected-suffix? commits rejected)))
            (written-rows? commits answer)))))
+
+(defn- inline-repair-row?
+  [{:keys [written repair]}]
+  (and (vector? written) (map? repair)
+       (= (select-keys repair [:id :revn]) (select-keys (peek written) [:id :revn]))
+       (case (mapv :kind written)
+         [:edit] (contains? #{:before-edit :after-edit :replace-edit} (:position repair))
+         ;; Older replies could write a separate repair after the edit.
+         [:edit :repair] (not (contains? repair :position))
+         false)))
+
+(defn get-repair-notice
+  "Return the identity of an actual repair, even if its changes need a read."
+  [{:keys [written repair] :as answer}]
+  (or (when (and (inline-repair-row? answer)
+                 (or (not= :replace-edit (:position repair)) (true? (:repaired repair))))
+        [(:revn repair) (:id repair)])
+      (some (fn [{:keys [id revn kind]}]
+              (when (= :repair kind) [revn id]))
+            written)))
+
+(defn get-inline-repair
+  "Validate optional effect evidence separately from the acknowledgement.
+   Only a complete resolved edit may replace the optimistic prefix."
+  [{:keys [repair vern] :as answer}]
+  (when (inline-repair-row? answer)
+    (try
+      (let [{:keys [changes position repaired]} repair]
+        (if (= :replace-edit position)
+          (when (and (= repair (cond-> (select-keys repair [:id :revn :position :changes])
+                                 (true? repaired) (assoc :repaired true)))
+                     (replay/valid-resolved-projection? changes)
+                     (<= (.-byteLength (.encode (js/TextEncoder.) (transit/encode-str changes)))
+                         (* 16 1024 1024)))
+            (assoc repair :vern vern))
+          (when (and (vector? changes) (every? cpc/valid-change? changes))
+            repair)))
+      (catch :default _ nil))))
+
+(defn replacement-current?
+  "Check the resolved row's identity against the current version and proof."
+  [{:keys [seen vern]} {:keys [revn id] :as row}]
+  (and (= vern (:vern row))
+       (= id (get seen revn id))
+       (unique-position? seen revn id)))
 
 (defn- get-required-revisions
   "Read the exact predecessor IDs between the sent cursor and the pre-save
@@ -278,13 +369,14 @@
                 (count (into #{} (map :id) (concat required written)))))
         (into {} (map (juxt :revn :id)) required)))))
 
-(defn rejected-base
-  "Describe the base a fully rejected save needs before it can settle. The
-  save has no row of its own; return nil if the predecessor interval is
-  unproved."
-  [sent {:keys [revn] :as answer}]
+(defn unwritten-base
+  "Describe the predecessor proof for a save that wrote no edit. An accepted
+  no-effect prefix can settle on a later contiguous base without undoing
+  any installed revisions."
+  [sent {:keys [revn accepted-no-effect] :as answer}]
   (when-let [required (get-required-revisions sent answer)]
-    {:target revn :required required}))
+    (cond-> {:target revn :required required}
+      accepted-no-effect (assoc :allow-advanced true))))
 
 (defn save-revisions
   "Describe the predecessor proof and row IDs needed to settle a confirmed
@@ -292,7 +384,7 @@
   edit row; an older repair row written before the edit counts as a
   predecessor."
   [sent {:keys [written] :as answer}]
-  (when-let [required (get-required-revisions sent answer)]
+  (when-let [required (and (seq written) (get-required-revisions sent answer))]
     (let [[first-row second-row] written
           repair-first (= :repair (:kind first-row))
           edit         (if repair-first second-row first-row)]
@@ -304,15 +396,16 @@
 
 (defn save-decision
   "Return :apply once the required predecessor IDs match the proof, :wait
-  while it can still reach the target, or :reconcile if a gap or contradiction
-  makes it unsafe to settle."
-  [{:keys [latest through seen gap]} {:keys [target required]}]
+  while it can still reach the target, or :reconcile if a gap, filtered delta,
+  or contradiction makes it unsafe to settle."
+  [{:keys [latest through seen gap filtered] :as order} {:keys [target required allow-advanced]}]
   (cond
-    (or gap (> latest target)
+    (or gap filtered (and (> latest target) (not allow-advanced))
         (some (fn [[n id]] (and (<= n through) (not= id (get seen n)))) required))
     :reconcile
 
-    (= target through)
+    (or (= target through)
+        (and allow-advanced (> through target) (proven-base? order latest)))
     :apply
 
     :else

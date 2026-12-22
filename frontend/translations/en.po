@@ -1959,7 +1959,23 @@ msgstr ""
 "successful save cannot be saved. Download the report to help us fix it, then "
 "reload the page, or leave this file and open it again, to keep editing."
 
-#: src/app/main/errors.cljs:775
+#: src/app/main/data/persistence.cljs:3205
+msgid "errors.save-library-restored-in-file"
+msgstr ""
+"Changes to “%s” couldn't be saved because a different version of that file "
+"was restored."
+
+#: src/app/main/data/persistence.cljs:3206
+msgid "errors.save-library-unavailable-after-uncertain-attempt"
+msgstr ""
+"The pending save for “%s” was removed because the file isn't available. "
+"We couldn't confirm whether the earlier attempt saved your changes."
+
+#: src/app/main/data/persistence.cljs:3207
+msgid "errors.save-library-unavailable-in-file"
+msgstr "Changes to “%s” were discarded because the file isn't available."
+
+#: src/app/main/errors.cljs:778
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"
 msgstr[0] ""

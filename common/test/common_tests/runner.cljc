@@ -25,7 +25,10 @@
    [common-tests.exceptions-test]
    [common-tests.features-test]
    [common-tests.files-builder-test]
+   [common-tests.files-change-properties-test]
+   [common-tests.files-changes-json-test]
    [common-tests.files-changes-test]
+   [common-tests.files-migration-catalog-test]
    [common-tests.files-migrations-0023-test]
    [common-tests.files-migrations-0025-test]
    [common-tests.files-migrations-0026-test]
@@ -40,8 +43,13 @@
    [common-tests.files-migrations-0041-test]
    [common-tests.files-migrations-0043-test]
    [common-tests.files-migrations-0048-test]
+   [common-tests.files-migrations-early-objects-test]
+   [common-tests.files-migrations-legacy-catalog-test]
+   [common-tests.files-migrations-middle-replay-test]
+   [common-tests.files-migrations-named-catalog-test]
    [common-tests.files-migrations-test]
    [common-tests.files-page-chunks-test]
+   [common-tests.files-revision-replay-test]
    [common-tests.files-shape-compact-test]
    [common-tests.files.changes-builder-test]
    [common-tests.files.comp-processors-test]
@@ -203,6 +211,8 @@
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
+   'common-tests.files-change-properties-test
+   'common-tests.files-changes-json-test
    #?(:cljs 'common-tests.geom-modifiers-layout-test)
    'common-tests.files-changes-test
    'common-tests.files-migrations-0023-test
@@ -217,9 +227,15 @@
    'common-tests.files-migrations-0039-test
    'common-tests.files-migrations-0040-test
    'common-tests.files-migrations-0041-test
+   'common-tests.files-migration-catalog-test
+   'common-tests.files-migrations-early-objects-test
+   'common-tests.files-migrations-legacy-catalog-test
+   'common-tests.files-migrations-middle-replay-test
+   'common-tests.files-migrations-named-catalog-test
    'common-tests.files-migrations-0043-test
    'common-tests.files-migrations-0048-test
    'common-tests.files-migrations-test
+   'common-tests.files-revision-replay-test
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test
    'common-tests.files.convert-component-overrides-test

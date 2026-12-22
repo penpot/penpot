@@ -4,3 +4,4 @@
 - `check-fn` returns a reusable validator that raises `ex-info` with default `:type :assertion`, `:code :data-validation` and `::explain`. Prefer a reusable checker in repeated or hot paths; `sm/check` creates one on each call.
 - `check-fn` resolves its schema through `app.common.data.macros/lazy-delay`: an invalid schema can fail on namespace load in development and JVM tests, but on first use in production CLJS. See the macro docstring and target closure defines.
 - Use `[::sm/one-of #{...}]` rather than Malli `:enum` for a new scalar field constrained to a fixed vocabulary. `::sm/set-of-*` schemas validate a collection, not a single member of the vocabulary.
+- `app.rpc.doc` uses Malli generators for OpenAPI examples. For Change schemas with mutually exclusive fields, supply valid examples with `:gen/elements` on the compound schema rather than relying on Malli to sample fields independently and then filter. Keep validation separate from example generation.

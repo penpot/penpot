@@ -9,9 +9,7 @@
    [app.common.attrs :as attrs]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
-   [app.common.files.focus :as cff]
    [app.common.files.helpers :as cfh]
    [app.common.files.variant :as cfv]
    [app.common.geom.align :as gal]
@@ -24,7 +22,6 @@
    [app.common.render-wasm.wasm :as wasm-state]
    [app.common.thumbnails :as thc]
    [app.common.transit :as t]
-   [app.common.types.color :as clr]
    [app.common.types.component :as ctc]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
@@ -147,16 +144,22 @@
                                         (rx/of [k v])))))))
        (rx/reduce conj {})))
 
-(defn- resolve-file
-  [file]
-  (log/inf :hint "resolve file"
-           :file-id (str (:id file))
-           :features (str/join " " (:features file)))
-  ;; fpmap/resolve-file guarantees resolved data or an error; there is
-  ;; no leftover-pointer case to handle here.
-  (->> (fpmap/resolve-file file)
-       (rx/map :data)
-       (rx/map #(assoc file :data %))))
+(defn- fetch-file
+  "Live changes need a fresh base even when incremental reads are disabled."
+  [file-id features]
+  (->> (rp/cmd! :get-file (with-meta {:id file-id :features features} {::rp/cache "no-store"}))
+       (rx/mapcat (fn [file]
+                    (log/inf :hint "resolve file"
+                             :file-id (str (:id file))
+                             :features (str/join " " (:features file)))
+                    (fpmap/resolve-file file)))
+       (rx/map #(vary-meta % assoc ::dps/fresh-file-read true))))
+
+(defn- workspace-stopper
+  [stream]
+  (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                  (ptk/type? ::initialize-workspace %))
+             stream))
 
 (defn- check-libraries-synchronization
   [file-id libraries]
@@ -185,9 +188,7 @@
             confirmations     (:workspace-library-link-confirmations state {})
             inventory-order   (get-in state [::dwl/inventory-order :sequence] 0)
             refresh-inventory (dwl/get-library-dependency-refresh file-id)
-            stopper-s         (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                              (ptk/type? ::initialize-workspace %))
-                                         stream)]
+            stopper-s         (workspace-stopper stream)]
         (->> (rx/concat
               (->> (dwl/get-library-dependencies file-id)
                    (rx/mapcat
@@ -205,7 +206,7 @@
                           (->> (rx/from libraries)
                                (rx/merge-map
                                 (fn [library]
-                                  (dwl/load-library (scope library) library features refresh-inventory))))
+                                  (dwl/load-library (scope library) library features refresh-inventory true))))
                           (rx/of (check-libraries-synchronization file-id libraries))))))))
 
               ;; This events marks that all the libraries have been resolved
@@ -488,24 +489,18 @@
                                 :team-id team-id
                                 :renderer (features/get-active-renderer state))))))))
 
-(defn- restore-pending-changes
-  "Applies the edits still waiting to be saved to a freshly loaded `file`.
-  An edit that no longer applies to the loaded data leaves the file as the
-  server sent it; the save queue keeps the edits either way."
-  [state file]
-  (let [changes (dps/pending-file-changes state file)]
-    (if (empty? changes)
-      file
-      (try
-        (update file :data cpc/process-changes changes false)
-        (catch :default cause
-          (log/wrn :hint "unable to restore pending changes"
-                   :file-id (dm/str (:id file))
-                   :cause cause)
-          file)))))
+(defn- install-file
+  [state file compensation-skipped]
+  (let [[state skipped?] (dps/prepare-file-load state file)
+        restored         (dps/restore-pending-changes state file)]
+    (vreset! compensation-skipped skipped?)
+    (-> state
+        (assoc-in [:files (:id file)] restored)
+        (dps/forget-other-versions file)
+        (dps/file-base-loaded file))))
 
 (defn- bundle-fetched
-  [{:keys [file file-id thumbnails] :as bundle}]
+  [{:keys [file thumbnails] :as bundle}]
   (let [compensation-skipped (volatile! false)]
     (ptk/reify ::bundle-fetched
       IDeref
@@ -513,14 +508,9 @@
 
       ptk/UpdateEvent
       (update [_ state]
-        (let [[state skipped?] (dps/prepare-file-load state file)
-              restored         (restore-pending-changes state file)]
-          (vreset! compensation-skipped skipped?)
-          (-> state
-              (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-              (update :files assoc file-id restored)
-              (dps/forget-other-versions file)
-              (dps/file-base-loaded file))))
+        (-> state
+            (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
+            (install-file file compensation-skipped)))
 
       ptk/WatchEvent
       (watch [_ _ _]
@@ -684,7 +674,6 @@
         (rx/of (dws/select-shapes frames-id)
                dwz/zoom-to-selected-shape)))))
 
-;; FIXME: rename to `fetch-file`
 (defn- fetch-bundle
   "Multi-stage file bundle fetch coordinator"
   [file-id features restore-read]
@@ -694,28 +683,22 @@
       (when (or (nil? restore-read) (restore-read-current? state restore-read))
         (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
 
-        (let [stopper-s (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                        (and restore-read (ptk/type? ::initialize-workspace %)))
-                                   stream)
+        (let [stopper-s    (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                           (and restore-read (ptk/type? ::initialize-workspace %)))
+                                      stream)
               restore-read (when restore-read
                              (assoc restore-read :covered-plugin
-                                    (get-in state [:workspace-versions :plugin-restore :id])))
-              fresh-read (or restore-read (contains? cf/flags :file-catch-up))
-              params    (cond-> {:id file-id :features features}
-                          fresh-read (with-meta {::rp/cache "no-store"}))]
-          (->> (rx/zip (rp/cmd! :get-file params)
-                       (get-file-object-thumbnails file-id))
+                                    (get-in state [:workspace-versions :plugin-restore :id])))]
+          (->> (rx/defer #(rx/zip (fetch-file file-id features)
+                                  (get-file-object-thumbnails file-id)))
                (rx/take 1)
-               (rx/mapcat
+               (rx/map
                 (fn [[file thumbnails]]
-                  (->> (resolve-file file)
-                       (rx/map (fn [file]
-                                 (log/trace :hint "file resolved" :file-id file-id)
-                                 {:file (cond-> file
-                                          fresh-read (vary-meta assoc ::dps/fresh-file-read true))
-                                  :file-id file-id
-                                  :features features
-                                  :thumbnails thumbnails})))))
+                  (log/trace :hint "file resolved" :file-id file-id)
+                  {:file file
+                   :file-id file-id
+                   :features features
+                   :thumbnails thumbnails}))
                (rx/map #(if restore-read
                           (restored-bundle-fetched restore-read %)
                           (bundle-fetched %)))
@@ -916,9 +899,7 @@
       ;; Fresh deleted-font scan memo for this file open (also covers reload).
       (fdf/clear-fixed-pages-state)
       (let [;; A reload starts a new `initialize-workspace`, which replaces these streams
-            stoper-s     (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                         (ptk/type? ::initialize-workspace %))
-                                    stream)
+            stoper-s     (workspace-stopper stream)
             rparams      (rt/get-params state)
             features     (features/get-enabled-features state team-id)
             render-wasm-enabled? (features/active-feature? state "render-wasm/v1")]
@@ -947,7 +928,7 @@
                       (rx/take 1)
                       (rx/ignore))
 
-                 (rx/of (ntf/hide)
+                 (rx/of (ntf/hide :legacy true)
                         (dcmt/retrieve-comment-threads file-id)
                         (dcmt/fetch-profiles)
                         (df/fetch-fonts team-id)))
@@ -1067,7 +1048,7 @@
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
-               (ntf/hide))))
+               (ntf/hide :legacy true))))
     ptk/EffectEvent
     (effect [_ _ _]
       (cf/clear-current-media-file-id :workspace file-id))))
@@ -1083,31 +1064,6 @@
 
 ;; Make this event callable through dynamic resolution
 (defmethod ptk/resolve ::reload-current-file [_ _] (reload-current-file))
-
-(defn- refresh-reconciled-viewport
-  [file-id page-id load-id]
-  (ptk/reify ::refresh-reconciled-viewport
-    ptk/EffectEvent
-    (effect [_ state _]
-      (when (and (= file-id (:current-file-id state))
-                 (= page-id (:current-page-id state))
-                 (= load-id (:workspace-load-id state))
-                 (not (dm/get-in state [:workspace-global :preview-id]))
-                 (wasm.api/initialized?))
-        (let [page           (dsh/lookup-page state file-id page-id)
-              {:keys [zoom vbox]} (:workspace-local state)]
-          (when (and page vbox)
-            (let [objects (:objects page)
-                  focus   (into (d/ordered-set)
-                                (filter #(contains? objects %))
-                                (:workspace-focus-selected state))]
-              (wasm.api/initialize-viewport
-               (cff/focus-objects objects focus)
-               (d/check-num zoom 1) vbox
-               :background (get page :background clr/canvas)
-               ;; A new local or remote edit must not be overwritten by a
-               ;; later chunk from this snapshot.
-               :force-sync true))))))))
 
 (defn- refresh-reconciled-thumbnails
   [state file-id wasm? missing-thumbnail-ids]
@@ -1148,7 +1104,7 @@
           (rx/empty))))))
 
 (defmethod ptk/resolve ::reconciled-file
-  [_ {:keys [file-id tokens-changed consumer-context missing-thumbnail-ids] :as params}]
+  [_ {:keys [file-id tokens-changed consumer-context library-scope missing-thumbnail-ids vern] :as params}]
   (ptk/reify ::reconciled-file
     ptk/UpdateEvent
     (update [_ state]
@@ -1181,16 +1137,7 @@
                       (->> (mw/ask! {:cmd :index/initialize :page page})
                            (rx/ignore)))
                     (when (and page wasm? (wasm.api/initialized?))
-                      (let [refresh (refresh-reconciled-viewport file-id page-id (:workspace-load-id state))]
-                        (if @wasm.api/shapes-loading?
-                          ;; Finish any bulk load of the old shapes before
-                          ;; replacing the pool with the live page.
-                          (->> (rx/from-event ug/document "penpot:wasm:set-objects")
-                               (rx/filter (fn [_] (not @wasm.api/shapes-loading?)))
-                               (rx/take 1)
-                               (rx/map (constantly refresh))
-                               (rx/take-until (rx/filter (ptk/type? ::dwpg/finalize-page) stream)))
-                          (rx/of refresh))))
+                      (dch/rebuild-wasm-page file-id page-id (:workspace-load-id state) stream))
                     (refresh-reconciled-thumbnails state file-id wasm? missing-thumbnail-ids)
                     (rx/of (ptk/event ::reconciled-library-effects params))
                     (when (and page-id (nil? page))
@@ -1198,15 +1145,26 @@
                         (rx/of (dcm/go-to-workspace :file-id file-id :page-id next-page-id ::rt/replace true)))))
                    (rx/take-until stopper-s))))
 
-          (= current-file-id (:library-of file))
-          (->> (rx/merge
-                (when-not (dm/get-in state [:workspace-global :preview-id])
-                  (rx/of (dwl/notify-sync-file)))
-                (when (and tokens-changed consumer-context)
-                  (rx/of (dwtp/propagate-workspace-tokens {:context consumer-context :recovery true})))
-                (->> (ptk/watch (dwl/fetch-library-thumbnails file-id) state stream)
-                     (rx/catch rx/empty)))
-               (rx/take-until stopper-s))
+          (and (= current-file-id (:library-of file))
+               (or (nil? library-scope) (dps/library-link-current? state file-id library-scope)))
+          (let [link-current? (when library-scope
+                                #(and (dps/library-link-current? % file-id library-scope)
+                                      (= vern (:vern (dsh/lookup-file % file-id)))))
+                read-current? (when link-current?
+                                #(and (link-current? %)
+                                      (= (:library-base-id library-scope)
+                                         (get-in % [:persistence :file-order file-id :base-id]))))]
+            (->> (rx/merge
+                  (when-not (dm/get-in state [:workspace-global :preview-id])
+                    (rx/of (dwl/notify-sync-file)))
+                  (when (and tokens-changed consumer-context)
+                    ;; Propagation validates semantic input independently of the read's proof.
+                    (rx/of (dwtp/propagate-workspace-tokens {:context consumer-context :recovery true
+                                                             :current? link-current?})))
+                  (when-not (:deleted-at file)
+                    (->> (ptk/watch (dwl/fetch-library-thumbnails file-id read-current?) state stream)
+                         (rx/catch rx/empty))))
+                 (rx/take-until stopper-s)))
 
           :else
           (rx/empty))))))

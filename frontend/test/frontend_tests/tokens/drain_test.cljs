@@ -16,6 +16,7 @@
    [app.common.test-helpers.tokens :as ctht]
    [app.common.types.objects-map :as omap]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
@@ -48,6 +49,14 @@
    :after  (fn []
              (thw/teardown-wasm-mocks!)
              (tohp/restore-features))})
+
+(t/deftest a-resolved-base-font-size-change-refreshes-token-values
+  (t/is (pv/tokens-change? [{:type :patch-data :set {:options {:base-font-size "20"}}}])))
+
+(t/deftest a-resolved-assignment-does-not-change-token-definitions
+  (t/is (not (pv/tokens-change? [{:type :patch-entry :page-id (uuid/next)
+                                  :id (uuid/next) :op :modify
+                                  :tokens {:set {:r1 "radius"}}}]))))
 
 (defn- setup-file
   "A file with the token `radius` (50) on the current page and a second page

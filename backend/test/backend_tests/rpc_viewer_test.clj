@@ -924,10 +924,7 @@
                  :file-id (:id file)
                  :changes [{:type :add-page
                             :id page-b
-                            :page {:id page-b
-                                   :name "Hidden"
-                                   :options {}
-                                   :objects {}}}])
+                            :name "Hidden"}])
 
         ;; Instance the library component only on the disallowed page.
         _       (update-file!
@@ -1775,10 +1772,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Hidden"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Hidden"}
                                         {:type :add-obj
                                          :page-id page-b
                                          :id shape
@@ -1883,10 +1877,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Hidden"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Hidden"}
                                         ;; X's main instance on the excluded page,
                                         ;; containing an instance of Y.
                                         {:type :add-obj
@@ -2128,10 +2119,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Hidden"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Hidden"}
                                         {:type :add-obj
                                          :page-id page-b
                                          :id shape
@@ -2244,10 +2232,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Hidden"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Hidden"}
                                         {:type :add-obj
                                          :page-id page-b
                                          :id main
@@ -2341,10 +2326,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Hidden"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Hidden"}
                                         ;; X on the excluded page, containing Y.
                                         {:type :add-obj
                                          :page-id page-b
@@ -2455,10 +2437,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Hidden"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Hidden"}
                                         ;; E: live component, main instance on
                                         ;; the excluded page; referenced only
                                         ;; inside deleted D's stored shapes.
@@ -2671,10 +2650,7 @@
                   :file-id file-id
                   :changes [{:type :add-page
                              :id page-b
-                             :page {:id page-b
-                                    :name "Hidden"
-                                    :options {}
-                                    :objects {}}}
+                             :name "Hidden"}
                             ;; The deleted component's stored subtree
                             ;; instances both library components.
                             {:type :add-obj
@@ -2774,10 +2750,7 @@
                               :file-id file-id
                               :changes [{:type :add-page
                                          :id page-b
-                                         :page {:id page-b
-                                                :name "Second"
-                                                :options {}
-                                                :objects {}}}
+                                         :name "Second"}
                                         {:type :add-obj
                                          :page-id page-b
                                          :id main

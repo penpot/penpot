@@ -6,12 +6,18 @@
 
 (ns backend-tests.files-update-add-page-validation-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
+   [app.common.files.change-patches :as patches]
+   [app.common.files.revision-replay :as replay]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.features.fdata :as fdata]
+   [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
+   [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -63,9 +69,8 @@
       (get-in [:result :data :pages-index page-id])))
 
 (t/deftest update-file-checks-a-whole-page-add-page-as-the-flags-say
-  ;; The page goes through the same affected check as every other page a
-  ;; save touches, so the deployment's validation flags decide whether an
-  ;; invalid page is refused or only logged.
+  ;; Referential validation may refuse a damaged page or log the
+  ;; finding and leave certification for the revision writer.
   (doseq [[mode flags refused?]
           [["hard" (conj cf/flags :file-validation) true]
            ["soft" (-> cf/flags (disj :file-validation) (conj :soft-file-validation)) false]]
@@ -84,8 +89,57 @@
                    (t/is (= :referential-integrity (get-in out [:result :rejected :error :code])))
                    (t/is (nil? (stored-page profile file page-id))))
                  (do
+                   (t/is (th/success? out))
                    (t/is (seq (get-in out [:result :written])))
                    (t/is (some? (stored-page profile file page-id)))))))))))))
+
+(t/deftest soft-validation-preserves-exact-history-without-certifying-damaged-links
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        file-id (:id file)
+        before  (bfc/get-file th/*system* file-id :realize? true)
+        page-id (uuid/next)
+        change  {:type :add-page :page (page-with-dangling-parent page-id)}
+        events  (atom [])]
+    (binding [cf/flags (-> cf/flags (disj :file-validation) (conj :soft-file-validation))]
+      (let [out     (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! events conj message))]
+                      (add-page! profile file change))
+            id      (get-in out [:result :written 0 :id])
+            row     (th/db-get :file-data {:file-id file-id :id id})
+            payload (some-> row :data blob/decode)
+            after   (bfc/get-file th/*system* file-id :realize? true)
+            range   (th/command-raw! {::th/type :get-file-changes
+                                      ::rpc/profile-id (:id profile)
+                                      :file-id file-id :vern 0 :since 0})]
+        (t/is (th/success? out))
+        (t/is (= 1 (:revn after)))
+        (t/is (nil? (:replay-vern (fdata/decode-metadata (:metadata row)))))
+        (t/is (patches/same-data? (:data after) (:data (replay/apply-revision before payload))))
+        (t/is (= [:file-invalidated] (mapv :type @events)))
+        (t/is (= {:status :unavailable :reason :history-unavailable :head 1 :vern 0} range))))))
+
+(t/deftest soft-validation-still-aborts-an-incomplete-canonical-effect
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        revisions #(mapv :id (th/db-query :file-data {:file-id (:id file) :type "revision"}))
+        before   (revisions)
+        page-id  (uuid/next)
+        change   {:type :add-page :page (page-with-dangling-parent page-id)}
+        describe replay/describe-effect]
+    (binding [cf/flags (-> cf/flags (disj :file-validation) (conj :soft-file-validation))]
+      (let [out (with-redefs [replay/describe-effect (fn [before after]
+                                                       (mapv (fn [{:keys [section id] :as item}]
+                                                               (cond-> item
+                                                                 (and (= :pages-index section) (= page-id id))
+                                                                 (assoc-in [:value :name] "Wrong name")))
+                                                             (describe before after)))]
+                  (add-page! profile file change))]
+        (t/is (= :invalid-revision (th/ex-code (:error out))))
+        (t/is (nil? (stored-page profile file page-id)))
+        (t/is (= 0 (:revn (th/db-get :file {:id (:id file)}))))
+        (t/is (= before (revisions)))))))
 
 (t/deftest update-file-rejects-the-commit-of-an-invalid-whole-page-add-page
   ;; A save that names its commits is not refused whole: the answer lists

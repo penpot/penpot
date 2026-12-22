@@ -16,6 +16,7 @@
    [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
    [app.http.debug :as debug]
+   [app.http.session :as session]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.string :as str]
@@ -25,6 +26,18 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(t/deftest raw-upload-cannot-replace-an-existing-file
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        result  (#'debug/download-file-data th/*system* {:params {:file-id (str (:id file))
+                                                                  :download true}})]
+    (with-redefs [io/read* (constantly (::yres/body result))]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"raw imports cannot replace"
+                              (#'debug/upload-file-data th/*system*
+                                                        {::session/profile-id (:id profile)
+                                                         :params {:reuseid true :file {:path "upload" :filename (str (:id file))}}}))))))
 
 (t/deftest validate-file-action-resolves-pointer-mapped-data
   (let [profile (th/create-profile* 1)
@@ -38,12 +51,14 @@
     (t/is (= "NO VALIDATION ERRORS FOUND" (::yres/body result)))))
 
 (defn- history-state
-  [file-id]
+  [file-id & [except-revision-id]]
   {:changes (th/db-exec! ["SELECT to_jsonb(c)::text AS state FROM file_change c
-                          WHERE c.file_id = ? ORDER BY c.id" file-id])
+                          WHERE c.file_id = ? AND c.id IS DISTINCT FROM ?::uuid ORDER BY c.id"
+                          file-id except-revision-id])
    :payloads (th/db-exec! ["SELECT to_jsonb(d)::text AS state FROM file_data d
-                           WHERE d.file_id = ? AND d.type IN ('snapshot', 'revision') ORDER BY d.id"
-                           file-id])})
+                            WHERE d.file_id = ? AND d.id IS DISTINCT FROM ?::uuid
+                              AND d.type IN ('snapshot', 'revision') ORDER BY d.id"
+                           file-id except-revision-id])})
 
 (defn- setup-broken-rectangle
   []
@@ -72,6 +87,17 @@
   (let [handler (deref #'debug/repair-file)]
     (handler th/*system* {:params {:file-id (str file-id)}})))
 
+(defn- assert-only-repair-appended
+  [before updated]
+  (let [file-id (:id updated)
+        row     (th/db-get :file-change {:file-id file-id :branch-id uuid/zero :kind 2 :revn (:revn updated)})
+        id      (:id row)
+        payload (th/db-get :file-data {:file-id file-id :id id :type "revision"})]
+    (t/is (= 2 (:revn updated)))
+    (t/is (uuid? id))
+    (t/is (bytes? (:data payload)))
+    (t/is (= before (history-state file-id id)))))
+
 (t/deftest repair-file-does-not-write-a-backup-snapshot
   (let [{:keys [file-id frame-path]} (setup-broken-rectangle)
         before  (history-state file-id)
@@ -79,7 +105,7 @@
         updated (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
     (t/is (= 200 (::yres/status result)))
     (t/is (= uuid/zero (get-in updated frame-path)))
-    (t/is (= before (history-state file-id)))))
+    (assert-only-repair-appended before updated)))
 
 (t/deftest repair-file-leaves-an-occupied-snapshot-slot-intact
   (let [{:keys [file-id profile-id frame-path]} (setup-broken-rectangle)]
@@ -93,7 +119,7 @@
           updated (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
       (t/is (= 200 (::yres/status result)))
       (t/is (= uuid/zero (get-in updated frame-path)))
-      (t/is (= before (history-state file-id))))))
+      (assert-only-repair-appended before updated))))
 
 (t/deftest debug-download-does-not-expose-the-storage-object-id
   (let [profile (th/create-profile* 1)

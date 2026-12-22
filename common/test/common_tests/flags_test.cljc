@@ -19,6 +19,10 @@
   (t/is (not (contains? (flags/parse flags/default [:disable-file-gc-scheduler])
                         :file-gc-scheduler))))
 
+(t/deftest file-catch-up-default-can-be-disabled
+  (t/is (contains? (flags/parse flags/default) :file-catch-up))
+  (t/is (not (contains? (flags/parse flags/default [:disable-file-catch-up])
+                        :file-catch-up))))
 (t/deftest gc-pause-metrics-is-optional
   (t/is (contains? flags/all-flags :gc-pause-metrics))
   (t/is (not (contains? (flags/parse flags/default) :gc-pause-metrics)))

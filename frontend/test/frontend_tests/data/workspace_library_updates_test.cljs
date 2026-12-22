@@ -220,7 +220,7 @@
 (t/deftest ^:async library-change-from-the-server
   (await
    (mock/with-mocks*
-     {dwl/fetch-library-thumbnails (mock/stub (fn [_] (ptk/data-event ::no-thumbnails)))}
+     {dwl/fetch-library-thumbnails (mock/stub (fn [_ _] (ptk/data-event ::no-thumbnails)))}
      (let [library (install-with-library true 6)
            message {:type :library-change
                     :library-change true
@@ -238,7 +238,7 @@
          (t/is (= "Renamed" (:name (cths/get-shape library' :lib-main-child)))))))))
 
 (defn- no-thumbnails
-  [_]
+  [_ _]
   (ptk/reify ::no-thumbnails
     ptk/WatchEvent
     (watch [_ _ _] (rx/empty))))

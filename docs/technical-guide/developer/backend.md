@@ -148,6 +148,20 @@ Use a private PostgreSQL database when testing `:jobs-gc`: a test tenant on a sh
 
 `:storage-gc-pending` marks unpromoted objects at least 24 hours old as `deleting`; it does not delete their blobs. `:storage-gc-deleted` removes the blob and retires the row only once the storage backend confirms deletion or absence. An interrupted or failed batch can be retried from its retained rows. A new upload promotes only a `pending` row. If the collector already claimed its ID, an upload with readable source content creates a fresh object instead of reviving the old ID. The former job name `:storage-pending-gc` still resolves for existing jobs; cron submits only `:storage-gc-pending`.
 
+## File revisions and recovery
+
+`update-file-v2` advances `revn` when an accepted edit changes the document or its versioned context. It stores one canonical redo: the changes that reproduce the persisted result from the same base. JSON and Transit carry that same effect. Server-generated values, such as an asset's modification time, are part of the redo. A restore sets a new base rather than providing an edit to replay.
+
+The POST returns the pre-edit `revn` and `vern`, the edit row in `written` if it wrote one, and the ordered rejected suffix, if any. A nonempty prefix with no edit effect returns `accepted-no-effect: true` and an empty `written`. An effective migration can still advance the pre-edit head. Use only `written` to identify a revision saved by the POST; neither a GET nor a WebSocket notice resolves an uncertain POST. A save that persists neither an edit nor a migration does not schedule file cleanup.
+
+`get-file-changes` uses the same direct read permission as `get-file` and returns a complete contiguous range from one database snapshot. With `until`, `expected-next-revision-id` can check the next row's identity and metadata without reading its redo. The response contains only the requested deltas, the observed head and that head's modification time. It reports an unavailable range without partial changes. Exact stored redo can still fail a delivery check, for example when soft validation admits damaged shape links. The editor decides whether to retry or fetch the file. The 24-hour window for missing deltas limits delivery, not retention.
+
+The file's WebSocket channel can carry the complete revision. For an edit to a shared library, the team channel sends `library-revision` with the file ID, `revn` and `vern`, but no changes. Linking a library does not grant access to its history; a consumer that can read the library directly uses `get-file-changes` for its missing revisions.
+
+A History restore publishes `file-restored` on the file channel with the new `revn` and `vern`, the selected snapshot's `created-at`, and its label if it is a named user version. The notice carries no redo. A shared library also sends `library-restored` on the team channel with the new revision and version, but no snapshot date or label.
+
+Catch-up is on by default. `disable-file-catch-up` turns off incremental reads and the reconnect handshake, but does not change stored revisions, save acknowledgements or WebSocket notices. A linked consumer falls back to a full file read rather than receiving the old filtered team delta.
+
 ## Migrations ##
 
 The database migrations are located in two directories:
@@ -235,17 +249,21 @@ pg_dump -h postgres -s  > schema.sql
 
 `revn` orders revisions; `vern` distinguishes the current base from the one it replaced. A History restore increments the live `vern` under the file lock. It is a signed 32-bit counter: `2147483647` wraps to `-2147483648`. Compare `vern` for equality, not order. Existing files keep their value until the next restore; the upgrade does not renumber files or historical revisions.
 
-A Genesis (base revision) starts a new change sequence. Its `file_change` row has `kind = 2` and `base_source_change_id` points to the history row that supplied the starting state. The reference stays within the file. The schema accepts either a snapshot or a revision as the source; `Restore` in P7.1 selects only snapshots of `main`. The source kind lives on the source row. The base records the installed format version, features, and ordered migrations, and its paired `file_data` row has no blob or external object. The foreign keys protect the source and its payload from independent physical deletion, not from being marked for deletion, and do not guarantee that referenced fragments or media are available.
+A Genesis (base revision) starts a new change sequence. Its `file_change` row has `kind = 2` and `base_source_change_id` points to the history row that supplied the starting state. The reference stays within the file. The schema accepts either a snapshot or a revision as the source; History restore selects only snapshots of `main`. The source kind lives on the source row. The base records the installed format version, features, and ordered migrations. For creation and restore, its paired `file_data` row has no blob or external object. The foreign keys protect the source and its payload from independent physical deletion, not from being marked for deletion, and do not guarantee that referenced fragments or media are available.
 
 Each new revision records its effective `vern` in `file_change`; the migration leaves older rows and snapshots without a recorded value. For example, if the file is at `(2, 0)` and you restore snapshot `S0`, revision `3` points to `S0` and records `vern = 1`. The branch's new replay base is `(3, 1)`, and the next ordinary revision also records `vern = 1`. Advancing the branch base leaves those historical values in place. A historical `vern` does not prove that the revision contains replayable changes.
 
-New files, including duplicates and imports, start at `(0, 0)` with a `system` snapshot and a base revision. A restore writes a base revision at the next live revision and points to the selected snapshot without copying it. In P7.1, the first accepted editor save of a file without a base normally creates a snapshot of the saved result and records a base revision instead of retaining that save's commits. The save still returns the ordinary acknowledgement and publishes the normal WebSocket edit. A later read cannot replay across the base; it needs a full file read. An occupied destination snapshot slot preserves the ordinary save and leaves adoption for a later save.
+A history test reconstructs the old segment after a later restore. It takes the document from the referenced snapshot but uses the context recorded by the restore revision. It applies the following redo from `file_data` in order without reading `main` or applying current migrations. This is a test, not a public restore-by-revision API.
+
+New files, including duplicates and imports, start at `(0, 0)` with a `system` snapshot and a base revision. A restore writes a base revision at the next live revision and points to the selected snapshot without copying it. An effective save can adopt a file without a base by capturing its exact result. The edit keeps its canonical redo and the same revision row references the snapshot. A reader starting at that snapshot does not apply the edit again, and a client with a cursor before the base needs a full read. An occupied destination snapshot slot leaves adoption for a later save without blocking the edit.
 
 The v3 importer ignores `deleted-at` from the source package. It imports the file as active and records its base from the final stored document after remapping its references.
 
-Base snapshots created by the writers have no expiry and do not count toward the user snapshot quota unless promoted. P7.1 does not certify replay deltas or enable `file-catch-up`. Keep offload disabled until it can skip the base revisions that have no blob. The rolling runbook must apply and verify the same schema as the automatic migration before the target build serves traffic.
+History lists the snapshots that creation and adoption write as autosaves, under the same permissions and list limit as other system snapshots. These base snapshots have no expiry and do not count toward the user quota unless Save version promotes the same row. `file-history-gc` keeps snapshots referenced by a branch origin or a base revision, even if the referencing row is marked for deletion. It rechecks both references under lock before deleting a snapshot and its payload.
 
-The debug repair action (`/dbg/actions/file-repair`) does not create a backup snapshot. In P7.1 it also does not record a reproducible revision for the repair. It leaves existing snapshots and revisions in place.
+Keep offload disabled until it can skip the base revisions that have no blob. The rolling runbook must apply and verify the same schema as the automatic migration before the target build serves traffic.
+
+The debug repair action (`/dbg/actions/file-repair`) records an effective repair without creating a backup snapshot. It leaves existing snapshots and revisions in place.
 
 ## File save acceptance
 

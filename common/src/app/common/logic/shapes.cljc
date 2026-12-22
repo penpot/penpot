@@ -27,8 +27,7 @@
    [app.common.types.shape.token :as ctst]
    [app.common.types.text :as ctt]
    [app.common.types.token :as cto]
-   [app.common.uuid :as uuid]
-   [clojure.set :as set]))
+   [app.common.uuid :as uuid]))
 
 (def text-typography-style-attrs (set ctt/text-typography-attrs))
 
@@ -44,14 +43,47 @@
          fbox  (some-> (points frame) grc/points->rect)]
      (- (get bbox axis) (get (or fbox frame) axis 0)))))
 
-(defn- generate-unapply-tokens
-  "When updating attributes that have a token applied, we must unapply it, because the value
-  of the attribute now has been given directly, and does not come from the token.
-  When applying a typography asset style we also unapply any typographic tokens."
-  [changes objects changed-sub-attr changed-item-index]
+(defn- unapply-edited-tokens
+  "Build the token inverse against the original overrides of the copy."
+  [shape updated {:keys [attrs changed-sub-attr changed-item-index]}]
+  (let [updated (if (and attrs (not (some #{:applied-tokens} attrs)))
+                  (assoc updated :applied-tokens (:applied-tokens shape))
+                  updated)
+        edited (fn [attr]
+                 (when (not= (get shape attr) (get updated attr))
+                   (cond
+                     ;; Position tokens depend on the result of moving a board
+                     ;; and all its children together, not just this shape.
+                     (#{:x :y} attr) nil
+
+                     (and (#{:fills :strokes} attr)
+                          (if (some? changed-item-index)
+                            (not (zero? changed-item-index))
+                            (= (first (get shape attr)) (first (get updated attr)))))
+                     nil
+
+                     (and (= :content attr) (cfh/text-shape? shape))
+                     (let [attrs (ctt/get-diff-attrs (:content shape) (:content updated))
+                           attrs (cond-> attrs
+                                   (some text-typography-style-attrs attrs) (into cto/typography-keys)
+                                   (and (:font-id attrs) (ctst/font-weight-applied? shape)) (conj :font-weight))]
+                       (mapcat cto/shape-attr->token-attrs attrs))
+
+                     :else
+                     (cto/shape-attr->token-attrs
+                      (if (#{:r1 :r2 :r3 :r4} attr) (ctsr/shown-corner shape attr) attr)
+                      changed-sub-attr))))
+        keys (into #{}
+                   (comp (mapcat edited) (filter #(contains? (:applied-tokens shape) %)))
+                   (or attrs (d/concat-set (keys shape) (keys updated))))]
+    (cond-> updated
+      (seq keys) (cto/unapply-tokens-from-shape keys))))
+
+(defn- unapply-moved-position-tokens
+  [changes objects redo-count ignore-tree]
   (let [new-objects     (pcb/get-objects changes)
-        mod-obj-changes (->> (:redo-changes changes)
-                             (filter #(= (:type %) :mod-obj)))
+        mod-obj-changes (filter #(= :mod-obj (:type %))
+                                (subvec (:redo-changes changes) redo-count))
 
         ;; The points the changes set, which the objects of the builder lack
         ;; when it skips applying them locally
@@ -66,63 +98,30 @@
         (fn [shape]
           (get new-points (:id shape) (:points shape)))
 
-        text-changed-attrs
-        (fn [shape]
-          (let [new-shape (get new-objects (:id shape))
-                attrs     (ctt/get-diff-attrs (:content shape) (:content new-shape))
-
-                attrs     (cond-> attrs
-                            ;; Unapply token when applying typography asset style
-                            (seq (set/intersection text-typography-style-attrs attrs))
-                            (into cto/typography-keys)
-
-                            ;; Unapply font-weight when changing the font-family attribute
-                            (and (:font-id attrs) (ctst/font-weight-applied? shape))
-                            (conj :font-weight))]
-            (apply set/union (map cto/shape-attr->token-attrs attrs))))
-
         check-attr
         (fn [shape changes attr]
-          (let [shape-id    (dm/get-prop shape :id)
-                tokens      (get shape :applied-tokens {})
-                ;; Fill and stroke tokens only ever live on the first item of
-                ;; the collection, so editing a later item or reordering items
-                ;; while the first one stays in place must not unapply them.
-                later-item? (and (contains? #{:fills :strokes} attr)
-                                 (if (some? changed-item-index)
-                                   (not (zero? changed-item-index))
-                                   (= (first (get shape attr))
-                                      (first (get (get new-objects shape-id) attr)))))
-                ;; Position tokens are relative to the parent board
-                same-place? (and (contains? #{:x :y} attr)
-                                 (if (contains? new-points shape-id)
-                                   (mth/close? (relative-position objects shape attr)
-                                               (relative-position objects shape attr points-after))
-                                   (when-let [new-shape (get new-objects shape-id)]
-                                     (mth/close? (relative-position objects shape attr)
-                                                 (relative-position new-objects new-shape attr)))))
-                ;; a radius token names a corner as the shape shows it
-                attr        (cond->> attr
-                              (contains? #{:r1 :r2 :r3 :r4} attr) (ctsr/shown-corner shape))
-                token-attrs (when-not (or later-item? same-place?)
-                              (if (and (cfh/text-shape? shape) (= attr :content))
-                                (text-changed-attrs shape)
-                                (cto/shape-attr->token-attrs attr changed-sub-attr)))]
-
-            (if (some #(contains? tokens %) token-attrs)
-              (pcb/update-shapes changes [shape-id] #(cto/unapply-tokens-from-shape % token-attrs))
+          (let [id          (:id shape)
+                token-attrs (cto/shape-attr->token-attrs attr)
+                same-place? (if (contains? new-points id)
+                              (mth/close? (relative-position objects shape attr)
+                                          (relative-position objects shape attr points-after))
+                              (when-let [updated (get new-objects id)]
+                                (mth/close? (relative-position objects shape attr)
+                                            (relative-position new-objects updated attr))))]
+            (if (and (not same-place?) (some #(contains? (:applied-tokens shape) %) token-attrs))
+              (pcb/update-shapes changes [id] #(cto/unapply-tokens-from-shape % token-attrs))
               changes)))
 
         check-shape
         (fn [changes mod-obj-change]
-          (let [shape (get objects (:id mod-obj-change))
-                attrs (into []
-                            (comp (filter #(= (:type %) :set))
-                                  (map :attr))
-                            (:operations mod-obj-change))]
-            (reduce (partial check-attr shape)
-                    changes
-                    attrs)))]
+          (let [id    (:id mod-obj-change)
+                shape (get objects id)]
+            (if (or (true? (get ignore-tree id)) (empty? (:applied-tokens shape)))
+              changes
+              (transduce (comp (filter #(= (:type %) :set))
+                               (keep #(#{:x :y} (:attr %))))
+                         (completing (partial check-attr shape))
+                         changes (:operations mod-obj-change)))))]
 
     (reduce check-shape changes mod-obj-changes)))
 
@@ -140,24 +139,30 @@
     shape))
 
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? skip-validation? extra-context derived?]}]
+  [changes ids update-fn objects {:keys [attrs ignore-tree ignore-touched with-objects? translation?
+                                         skip-grid-reassignment? skip-validation? extra-context derived?] :as options}]
   (let [redo-count (count (:redo-changes changes))
         before    (or objects (pcb/lookup-objects changes))
         changes   (reduce
                    (fn [changes id]
                      ;; a shape the transform leaves untouched changes only
                      ;; as a consequence of it: no attribute touches
-                     (let [ignore (or (true? (get ignore-tree id)) ignore-touched)
-                           opts {:attrs attrs
-                                 :ignore-geometry? (get ignore-tree id)
-                                 ;; the radius tokens a flip moves with their
-                                 ;; corners are no override
-                                 :ignore-touched (if (and (not ignore) (contains? attrs :applied-tokens))
-                                                   #{:applied-tokens}
-                                                   ignore)
-                                 :with-objects? with-objects?
-                                 :derived? derived?}]
-                       (pcb/update-shapes changes [id] update-fn (d/without-nils opts))))
+                     (let [ignore   (or (true? (get ignore-tree id)) ignore-touched)
+                           unapply? (and (not ignore) (seq (:applied-tokens (get before id))))
+                           opts     {:attrs (cond-> attrs (and unapply? attrs) (conj :applied-tokens))
+                                     :ignore-geometry? (get ignore-tree id)
+                                     ;; Radius tokens carried to their new corners by a flip
+                                     ;; are not overrides.
+                                     :ignore-touched (if (and (not ignore) (contains? attrs :applied-tokens))
+                                                       #{:applied-tokens}
+                                                       ignore)
+                                     :with-objects? with-objects?
+                                     :derived? derived?}
+                           f        (if unapply?
+                                      (fn [shape & args]
+                                        (unapply-edited-tokens shape (apply update-fn shape args) options))
+                                      update-fn)]
+                       (pcb/update-shapes changes [id] f (d/without-nils opts))))
                    (cond-> changes
                      (some? objects) (pcb/with-objects objects))
                    ids)
@@ -194,7 +199,7 @@
                       (pcb/reorder-grid-children hidden-grid-ids))
 
                   (not (true? ignore-touched))
-                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))
+                  (unapply-moved-position-tokens before redo-count ignore-tree))
 
         ;; Only validate changes on a page (not on a component container)
         page-id (when (pcb/has-page-id? changes)

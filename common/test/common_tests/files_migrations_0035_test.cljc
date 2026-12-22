@@ -7,6 +7,8 @@
 (ns common-tests.files-migrations-0035-test
   (:require
    [app.common.files.migrations :as cfm]
+   [app.common.files.revision-replay :as replay]
+   [app.common.transit :as transit]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
@@ -52,8 +54,14 @@
         data      (page-data page-id {uuid/zero (make-root [frame-id child-id])
                                       frame-id  frame})
         migrated  (cfm/migrate-data data migration)
-        objects'  (get-in migrated [:pages-index page-id :objects])]
+        objects'  (get-in migrated [:pages-index page-id :objects])
+        redo      (cfm/emit-migration data migration)
+        payload   (-> {:commits [{:redo-changes redo}]} transit/encode-str transit/decode-str)]
 
+    (t/is (= 2 (count redo)))
+    (t/is (every? #(= #{:shapes} (set (keys (:set %)))) redo))
+    (t/is (= migrated (:data (replay/apply-revision {:data data} payload))))
+    (t/is (= [] (cfm/emit-migration migrated migration)))
     (t/is (= [frame-id] (get-in objects' [uuid/zero :shapes]))
           "the dangling id is removed from the root children list")
     (t/is (= [] (get-in objects' [frame-id :shapes]))
