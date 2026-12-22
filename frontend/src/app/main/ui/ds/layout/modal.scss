@@ -12,8 +12,12 @@
   flex-shrink: 0;
 }
 
+// The end padding keeps the title clear of the close button, which sits
+// over the header, and a long word breaks instead of running under it.
 .modal-header-title {
   color: var(--color-foreground-primary);
+  padding-inline-end: var(--sp-xxl);
+  overflow-wrap: anywhere;
 }
 
 .modal-close {
