@@ -7,6 +7,7 @@
 (ns common-tests.logic.copying-and-duplicating-test
   (:require
    [app.common.files.changes-builder :as pcb]
+   [app.common.geom.point :as gpt]
    [app.common.logic.libraries :as cll]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -155,3 +156,74 @@
         changes (cll/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
     (t/is (empty? (:redo-changes changes)))
     (t/is (empty? (:undo-changes changes)))))
+
+;; ---------------------------------------------------------------------------
+;; A duplicated main becomes a copy. Its :component-root flag must follow the
+;; real parent, whatever main lies under the drop position.
+;; ---------------------------------------------------------------------------
+
+(defn- setup-mains-with-nested-board
+  "Main A at the page root, and main B holding a child board."
+  [file]
+  (-> file
+      (tho/add-frame :frame-a :x 0 :y 0 :width 100 :height 100)
+      (thc/make-component :comp-a :frame-a)
+
+      (tho/add-frame :frame-b :x 500 :y 0 :width 400 :height 400)
+      (tho/add-frame :frame-b-child :parent-label :frame-b
+                     :x 520 :y 20 :width 300 :height 300)
+      (thc/make-component :comp-b :frame-b)))
+
+(defn- duplicate-with-delta
+  [file shape-tag delta]
+  (let [page    (thf/current-page file)
+        shape   (ths/get-shape file shape-tag)
+        changes (-> (pcb/empty-changes nil)
+                    (cll/generate-duplicate-changes (:objects page)
+                                                    page
+                                                    #{(:id shape)}
+                                                    delta
+                                                    {(:id file) file}
+                                                    (:data file)
+                                                    (:id file))
+                    (cll/generate-duplicate-changes-update-indices (:objects page)
+                                                                   #{(:id shape)}))]
+    (thf/apply-changes file changes :validate? true)))
+
+(defn- find-new-copy
+  [file component-tag]
+  (let [component-id (thi/id component-tag)]
+    (->> (vals (:objects (thf/current-page file)))
+         (filter #(and (= component-id (:component-id %))
+                       (some? (:shape-ref %))))
+         first)))
+
+(t/deftest duplicate-main-over-empty-canvas-gives-root-copy
+  (let [file  (-> (thf/sample-file :file1)
+                  (setup-mains-with-nested-board)
+                  (duplicate-with-delta :frame-a (gpt/point 0 1000)))
+        copy  (find-new-copy file :comp-a)]
+    (t/is (some? copy))
+    (t/is (true? (:component-root copy)))))
+
+(t/deftest duplicate-main-over-child-board-of-other-main-gives-root-copy
+  (let [file  (-> (thf/sample-file :file1)
+                  (setup-mains-with-nested-board)
+                  (duplicate-with-delta :frame-a (gpt/point 540 40)))
+        copy  (find-new-copy file :comp-a)]
+    (t/is (some? copy))
+    (t/is (= uuid/zero (:parent-id copy)))
+    (t/is (true? (:component-root copy)))))
+
+(t/deftest duplicate-board-with-main-over-child-board-of-other-main-gives-root-copy
+  (let [file  (-> (thf/sample-file :file1)
+                  (setup-mains-with-nested-board)
+                  (tho/add-frame :board :x 0 :y 200 :width 200 :height 200)
+                  (tho/add-frame :frame-c :parent-label :board
+                                 :x 10 :y 210 :width 100 :height 100)
+                  (thc/make-component :comp-c :frame-c)
+                  (duplicate-with-delta :board (gpt/point 530 -170)))
+        copy  (find-new-copy file :comp-c)]
+    (t/is (some? copy))
+    (t/is (not= uuid/zero (:parent-id copy)))
+    (t/is (true? (:component-root copy)))))
