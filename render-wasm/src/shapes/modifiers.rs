@@ -2796,6 +2796,32 @@ mod tests {
         );
     }
 
+    /// Three tracks at y = 32,776 whose children are stored two `f32` steps (0.0078 px)
+    /// short, the most the measuring error allows: no child moves, so an auto-height board
+    /// keeps its size, including the deviation of its last track.
+    #[test]
+    fn test_tracks_short_by_the_measuring_error_keep_the_board_size() {
+        for kind in [Tracks::Wrap, Tracks::Grid] {
+            let board = TrackBoard {
+                kind,
+                top: 32760.0,
+                count: 3,
+                child_height: 103.9921875,
+                pitch: 120.0,
+                padding: 16.0,
+                layout_gap: 16.0,
+                height: 376.0,
+                off_grid: false,
+                fixed: false,
+                align: AlignItems::Start,
+                uneven: false,
+            };
+            let (state, board, children) = board.build();
+            let result = reflow(&state, children[0]);
+            assert_nothing_but_the_input_is_committed(&result, children[0], &children, board);
+        }
+    }
+
     #[test]
     fn test_wrapping_tracks_measured_short_do_not_drift() {
         let (state, board, children) = TrackBoard::tall(Tracks::Wrap, true).build();
@@ -3083,23 +3109,29 @@ mod tests {
 
     /// A gap edit leaves the children in place, so only the layout can add it up. Far from
     /// the origin, 0.02 px a gap is above the measuring error and must grow the board by
-    /// the sum of the gaps, within the `f32` rounding of each step there (0.0195 px).
-    fn assert_gap_edit_low_on_the_canvas_grows_the_board(state: &State, board: Uuid, first: Uuid) {
+    /// the sum of the gaps.
+    fn assert_gap_edit_low_on_the_canvas_grows_the_board(
+        state: &State,
+        board: Uuid,
+        first: Uuid,
+    ) -> Vec<TransformEntry> {
         let result = reflow(state, first);
         let (_, before) = size_after(state, &[], board);
         let (_, after) = size_after(state, &result, board);
-        let expected = 299.0 * 0.02;
         assert!(
-            (after - before - expected).abs() < 0.05 * expected,
+            (after - before - 299.0 * 0.02).abs() < 0.01,
             "board grew from {before} to {after}"
         );
+        result
     }
 
     #[test]
     fn test_gap_edit_grows_an_auto_column_low_on_the_canvas() {
         let (state, board, children) =
             add_short_column(50000.0, 300, 2.0, 2.02, JustifyContent::Start, false);
-        assert_gap_edit_low_on_the_canvas_grows_the_board(&state, board, children[0]);
+        let result = assert_gap_edit_low_on_the_canvas_grows_the_board(&state, board, children[0]);
+        // Steps add up relative to the track, not rounded to 0.0195 px each at y = 50,000
+        assert_last_moved_by(&state, &result, children[299], 299.0 * 0.02);
     }
 
     #[test]

@@ -887,10 +887,11 @@ fn place_child(
 }
 
 /// How far the tracks of an axis really sit from their computed anchors, per track, in
-/// the direction `axis`. Tracks add the errors of measuring their children's edges in `f32`
-/// up: when every child that starts in a track and spans only it is not resized and sits
-/// off its cell, along `axis`, by no more than that error, the next tracks start from
-/// where the children are. A resized child, a larger deviation, or a track without such
+/// the direction `axis`, followed by how far the end of the last track sits, which sizes
+/// a board by its content. Tracks add the errors of measuring their children's edges in
+/// `f32` up: when every child that starts in a track and spans only it is not resized and
+/// sits off its cell, along `axis`, by no more than that error, the next tracks start
+/// from where the children are. A resized child, a larger deviation, or a track without such
 /// children adds nothing, so a real change spread over the tracks still adds up. The
 /// position across `axis` is not checked: the other axis drifts the same way, and a
 /// child that really moves across still sits within the error along `axis`.
@@ -901,7 +902,7 @@ fn axis_shifts(axis: Vector, track_count: usize, placements: &[(usize, Placement
     }
 
     let mut shift = 0.0;
-    by_track
+    let mut shifts: Vec<f32> = by_track
         .iter()
         .map(|children| {
             let current = shift;
@@ -920,7 +921,9 @@ fn axis_shifts(axis: Vector, track_count: usize, placements: &[(usize, Placement
             }
             current
         })
-        .collect()
+        .collect();
+    shifts.push(shift);
+    shifts
 }
 
 /// The shifts of the column and row tracks (see `axis_shifts`) for the cells as they are
@@ -936,7 +939,10 @@ fn track_shifts(
     row_tracks: &[TrackData],
     bounds: &FxHashMap<Uuid, Bounds>,
 ) -> (Vec<f32>, Vec<f32>) {
-    let no_shift = (vec![0.0; column_tracks.len()], vec![0.0; row_tracks.len()]);
+    let no_shift = (
+        vec![0.0; column_tracks.len() + 1],
+        vec![0.0; row_tracks.len() + 1],
+    );
     if column_tracks.len() <= 1 && row_tracks.len() <= 1 {
         return no_shift;
     }

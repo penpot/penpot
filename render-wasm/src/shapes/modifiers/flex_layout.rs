@@ -535,19 +535,20 @@ fn calculate_track_data(
     tracks
 }
 
-fn first_anchor(
+/// The offset along the main axis, from the track's anchor, of its first child.
+fn first_offset(
     layout_data: &LayoutData,
     layout_axis: &LayoutAxis,
     track: &TrackData,
     total_shapes_size: f32,
-) -> Point {
+) -> f32 {
     if layout_axis.is_auto_main {
-        return track.anchor + layout_axis.main_v * layout_axis.padding_main_start;
+        return layout_axis.padding_main_start;
     }
 
     let slen = usize::max(track.shapes.len(), 1);
 
-    let delta = match layout_data.justify_content {
+    match layout_data.justify_content {
         JustifyContent::Center => (layout_axis.main_size - track.main_size) / 2.0,
         JustifyContent::End => {
             layout_axis.main_size - layout_axis.padding_main_end - track.main_size
@@ -562,27 +563,26 @@ fn first_anchor(
             layout_axis.padding_main_start + f32::max(layout_axis.gap_main, effective_gap)
         }
         _ => layout_axis.padding_main_start,
-    };
-    track.anchor + layout_axis.main_v * delta
+    }
 }
 
-fn next_anchor(
+/// How far along the main axis the next child starts after `child_axis`.
+fn next_step(
     layout_data: &LayoutData,
     layout_axis: &LayoutAxis,
     child_axis: &ChildAxis,
     track: &TrackData,
-    prev_anchor: Point,
     total_shapes_size: f32,
-) -> Point {
+) -> f32 {
     if layout_axis.is_auto_main {
         let delta = child_axis.margin_main_start
             + child_axis.margin_main_end
             + child_axis.main_size
             + layout_axis.gap_main;
-        return prev_anchor + layout_axis.main_v * delta;
+        return delta;
     }
 
-    let delta = child_axis.margin_main_start
+    child_axis.margin_main_start
         + child_axis.margin_main_end
         + match layout_data.justify_content {
             JustifyContent::SpaceBetween => {
@@ -604,16 +604,12 @@ fn next_anchor(
                 child_axis.main_size + f32::max(layout_axis.gap_main, effective_gap)
             }
             _ => child_axis.main_size + layout_axis.gap_main,
-        };
-    prev_anchor + layout_axis.main_v * delta
+        }
 }
 
-/// The anchor of the main axis at which `child_axis` really sits: the track's `anchor` moved
-/// along the main axis to the start of the child's margin box.
-fn actual_anchor(layout_axis: &LayoutAxis, child_axis: &ChildAxis, anchor: Point) -> Point {
-    let offset =
-        layout_axis.main_v.dot(child_axis.bounds.nw - anchor) - child_axis.margin_main_start;
-    anchor + layout_axis.main_v * offset
+/// How far along the main axis from `anchor` the margin box of `child_axis` really starts.
+fn actual_offset(layout_axis: &LayoutAxis, child_axis: &ChildAxis, anchor: Point) -> f32 {
+    layout_axis.main_v.dot(child_axis.bounds.nw - anchor) - child_axis.margin_main_start
 }
 
 fn child_position(
@@ -736,20 +732,20 @@ pub fn reflow_flex_layout(
     // The main size of the content as laid out, for a board sized by its content
     let mut laid_out_main: Option<f32> = None;
     // How far the tracks really sit from their computed positions along the across axis,
-    // from the tracks whose children sit within the measuring error across, and its value
-    // at the last track, which sizes a board by its content
+    // from the tracks whose children sit within the measuring error across. After the last
+    // track, it sizes a board by its content
     let mut across_shift = 0.0;
-    let mut across_shift_at_last_track = 0.0;
 
     for track in tracks.iter() {
-        across_shift_at_last_track = across_shift;
         let total_shapes_size = track
             .shapes
             .iter()
             .map(|s| s.main_size + s.margin_main_start + s.margin_main_end)
             .sum::<f32>();
-        let mut shape_anchor = first_anchor(layout_data, &layout_axis, track, total_shapes_size)
-            + layout_axis.across_v * across_shift;
+        let track_origin = track.anchor + layout_axis.across_v * across_shift;
+        // Offsets along the main axis add up relative to the track, so they do not round to
+        // the coarse `f32` steps of coordinates far from the origin at every child
+        let mut main_offset = first_offset(layout_data, &layout_axis, track, total_shapes_size);
         // The across deviation shared by the children of the track, while none is resized
         // and all sit within the measuring error across
         let mut track_deviation: Option<f32> = None;
@@ -760,6 +756,7 @@ pub fn reflow_flex_layout(
             let Some(child) = shapes.get(&child_id) else {
                 continue;
             };
+            let shape_anchor = track_origin + layout_axis.main_v * main_offset;
 
             let position = child_position(
                 child,
@@ -821,17 +818,14 @@ pub fn reflow_flex_layout(
                 }
                 _ => track_counts = false,
             }
-            let anchor_from = if in_place && measuring_error {
-                actual_anchor(&layout_axis, child_axis, shape_anchor)
-            } else {
-                shape_anchor
-            };
-            shape_anchor = next_anchor(
+            if in_place && measuring_error {
+                main_offset += actual_offset(&layout_axis, child_axis, shape_anchor);
+            }
+            main_offset += next_step(
                 layout_data,
                 &layout_axis,
                 child_axis,
                 track,
-                anchor_from,
                 total_shapes_size,
             );
         }
@@ -842,7 +836,7 @@ pub fn reflow_flex_layout(
 
         if layout_axis.is_auto_main && !track.shapes.is_empty() {
             // The track ends one gap before the anchor of the next child
-            let end = layout_axis.main_v.dot(shape_anchor - track.anchor) - layout_axis.gap_main;
+            let end = main_offset - layout_axis.gap_main;
             let main = end + layout_axis.padding_main_end;
             laid_out_main = Some(laid_out_main.map_or(main, |current| f32::max(current, main)));
         }
@@ -857,7 +851,7 @@ pub fn reflow_flex_layout(
         let auto_main_size = fixed_main.or(laid_out_main).unwrap_or(content_main);
         let laid_out_across = layout_axis
             .is_auto_across
-            .then_some(content_across + across_shift_at_last_track);
+            .then_some(content_across + across_shift);
         let auto_across_size = fixed_across.or(laid_out_across).unwrap_or(content_across);
 
         let (scale_width, scale_height) = if flex_data.is_row() {
