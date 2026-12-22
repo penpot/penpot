@@ -966,7 +966,7 @@
                     {:keys [id axis position frame-id]} guide]
                 (when guide
                   (when-let [viewport @uwvv/viewport-ref]
-                    (.setPointerCapture viewport (.-pointerId event)))
+                    (dom/set-pointer-capture viewport (.-pointerId event)))
                   (dom/stop-propagation event)
                   (emit-hover-axis axis)
                   (emit-hover-guide-id id)

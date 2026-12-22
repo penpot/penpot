@@ -32,3 +32,35 @@
   (let [{:keys [target released]} (fake-target true)]
     (dom/release-pointer #js {:pointerId 7 :target target})
     (t/is (= 1 @released))))
+
+(defn- dom-error
+  [name]
+  (doto (js/Error. "pointer error")
+    (aset "name" name)))
+
+(defn- capture-target
+  "A target whose setPointerCapture throws `error`, or records the captured
+  id when `error` is nil."
+  [error]
+  (let [captured (atom nil)]
+    {:captured captured
+     :target   #js {:setPointerCapture
+                    (fn [pointer-id]
+                      (if error
+                        (throw error)
+                        (reset! captured pointer-id)))}}))
+
+(t/deftest capture-pointer-with-an-unknown-pointer-id-does-not-throw
+  ;; Scripted pointerdown events can carry an id with no active pointer
+  (let [{:keys [target captured]} (capture-target (dom-error "NotFoundError"))]
+    (dom/capture-pointer #js {:pointerId 99 :target target})
+    (t/is (nil? @captured))))
+
+(t/deftest capture-pointer-captures-an-active-pointer
+  (let [{:keys [target captured]} (capture-target nil)]
+    (dom/capture-pointer #js {:pointerId 1 :target target})
+    (t/is (= 1 @captured))))
+
+(t/deftest set-pointer-capture-throws-other-errors
+  (let [{:keys [target]} (capture-target (dom-error "InvalidStateError"))]
+    (t/is (thrown? js/Error (dom/set-pointer-capture target 1)))))
