@@ -7,6 +7,8 @@
 (ns common-tests.logic.tokens-propagation-test
   (:require
    [app.common.files.changes-builder :as pcb]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
    [app.common.logic.tokens-propagation :as cltp]
    [app.common.math :as mth]
    [app.common.test-helpers.compositions :as tho]
@@ -451,15 +453,36 @@
   (let [objects   (text-objects)
         wide-id   (thi/id :wide)
         data      (get-in objects [wide-id :position-data])
-        dropped   (update objects wide-id dissoc :position-data)
-        resized   (cltp/resize-texts objects {wide-id {:width 82 :height 38}})]
+        dropped   (update objects wide-id dissoc :position-data)]
     (t/is (= {wide-id data} (cltp/dropped-position-data objects dropped)))
-    (t/is (= {} (cltp/dropped-position-data objects resized)) "only texts with the same box")
+    (t/is (= {} (cltp/dropped-position-data objects (update objects wide-id assoc :name "Renamed")))
+          "only texts that lose it")
     (t/is (= data (get-in (cltp/restore-position-data dropped {wide-id data}) [wide-id :position-data])))
     (t/is (= [{:x 1}] (get-in (cltp/restore-position-data (assoc-in dropped [wide-id :position-data] [{:x 1}])
                                                           {wide-id data})
                               [wide-id :position-data]))
           "texts with position data keep it")))
+
+(t/deftest readers-keep-the-position-data-of-a-resized-text
+  (let [objects (text-objects)
+        wide-id (thi/id :wide)
+        resized (cltp/resize-texts objects {wide-id {:width 82 :height 38}})
+        data    (first (get (cltp/dropped-position-data objects resized) wide-id))]
+    (t/is (nil? (get-in resized [wide-id :position-data])))
+    (t/is (= "Hello" (:text data)))
+    (t/is (mth/close? 0 (:x data)))
+    (t/is (mth/close? 19 (:y data)))
+    (t/is (mth/close? 42 (:width data)))))
+
+(t/deftest readers-move-the-position-data-with-the-box-of-its-text
+  (let [objects (text-objects)
+        wide-id (thi/id :wide)
+        moved   (update objects wide-id #(-> (gsh/move % (gpt/point 100 50))
+                                             (dissoc :position-data)))
+        data    (first (get (cltp/dropped-position-data objects moved) wide-id))]
+    (t/is (= "Hello" (:text data)))
+    (t/is (mth/close? 100 (:x data)))
+    (t/is (mth/close? 69 (:y data)))))
 
 ;; The flex layout only runs on the JS runtime.
 #?(:cljs

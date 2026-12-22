@@ -906,7 +906,8 @@
 
 (defn dropped-position-data
   "Map of the ids of the texts of `objects` without position data in
-  `corrected`, and with the same box, to the position data they had."
+  `corrected` to the position data they had, moved with their box. It is
+  approximate when the content or the size of the text changed."
   [objects corrected]
   (if (identical? objects corrected)
     {}
@@ -915,9 +916,10 @@
                   (when (and (cfh/text-shape? shape)
                              (nil? (:position-data shape)))
                     (let [stored (get objects id)]
-                      (when (and (some? (:position-data stored))
-                                 (= (:selrect stored) (:selrect shape)))
-                        [id (:position-data stored)])))))
+                      (when (some? (:position-data stored))
+                        (let [delta (gpt/subtract (gpt/point (:selrect shape))
+                                                  (gpt/point (:selrect stored)))]
+                          [id (gsh/move-position-data (:position-data stored) delta)]))))))
           corrected)))
 
 (defn restore-position-data

@@ -660,3 +660,53 @@
         text    (get (shown-objects @result) (cthi/id :text))]
     (t/is (= stored-data (:position-data text)))
     (t/is (mth/close? 42 (:width text)))))
+
+(defn- corrected-text-state
+  "Viewer state of a page with a fixed text set to `resolved`, the resolved
+  values of the tokens `applied-tokens` it applies."
+  [applied-tokens resolved]
+  (cthi/reset-idmap!)
+  (let [file    (-> (cthf/sample-file :file)
+                    (ctho/add-text :text "Hello" :text-params {:grow-type :fixed
+                                                               :x 0 :y 0 :width 42 :height 19
+                                                               :position-data stored-data})
+                    (cths/update-shape :text :applied-tokens applied-tokens)
+                    (cths/update-shape :text :token-values {}))
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        file    (update file :data #'dv/set-token-values page-id resolved)
+        query   {:file-id (str file-id) :page-id (str page-id)}]
+    {:route {:data {:name :viewer} :params {:query query} :query-params query}
+     :current-file-id file-id
+     :files {file-id file}
+     :viewer {:file file
+              :pages {page-id (get-in file [:data :pages-index page-id])}}}))
+
+(defn- ^:async shown-text-without-renderer
+  [state]
+  (let [result (atom nil)]
+    (await (mock/with-mocks*
+             {wasm.api/module (delay (js/Promise.resolve false))}
+             (reset! result (await (page-position-data state)))))
+    (get (shown-objects @result) (cthi/id :text))))
+
+(t/deftest ^:async without-the-renderer-the-viewer-shows-a-text-resized-by-a-token
+  (let [state (corrected-text-state {:font-size "size" :width "width"}
+                                    {"size"  {:name "size" :type :font-size :resolved-value 32}
+                                     "width" {:name "width" :type :sizing :resolved-value 82}})
+        _     (t/is (nil? (:position-data (get (shown-objects state) (cthi/id :text)))))
+        text  (await (shown-text-without-renderer state))]
+    (t/is (mth/close? 82 (:width text)))
+    (t/is (= stored-data (:position-data text)))))
+
+(t/deftest ^:async without-the-renderer-the-viewer-shows-a-text-moved-by-a-token
+  (let [state (corrected-text-state {:font-size "size" :x "x"}
+                                    {"size" {:name "size" :type :font-size :resolved-value 32}
+                                     "x"    {:name "x" :type :dimensions :resolved-value 100}})
+        _     (t/is (nil? (:position-data (get (shown-objects state) (cthi/id :text)))))
+        text  (await (shown-text-without-renderer state))
+        data  (first (:position-data text))]
+    (t/is (mth/close? 100 (:x text)))
+    (t/is (= "Hello" (:text data)))
+    (t/is (mth/close? 100 (:x data)) "the position data follows the box")
+    (t/is (mth/close? 19 (:y data)))))

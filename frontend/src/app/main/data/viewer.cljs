@@ -286,7 +286,7 @@
   to the values of their tokens without being measured: the ones that grow
   with their content are resized to it, with the layouts that hold them,
   and they all get their position data. Without the renderer the texts
-  that keep their box take the position data they had. The result applies
+  take the position data they had, moved with their box. The result applies
   only while the viewer still shows the page."
   [file-id page-id]
   (ptk/reify ::update-page-position-data
