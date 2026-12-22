@@ -30,7 +30,7 @@ These are the main options to configure your Penpot instance:
     - [Elestio][6]
     - [Truenas][7]
 
-Or you can try [other options][1], offered by Penpot community.
+Or you can try [other options][1], offered by Penpot community (including [NoctHost one-click VPS][8]).
 
 [1]: /technical-guide/getting-started/unofficial-options/
 [2]: /technical-guide/getting-started/docker/
@@ -39,3 +39,4 @@ Or you can try [other options][1], offered by Penpot community.
 [5]: /technical-guide/getting-started/kubernetes/#using-rancher%3F
 [6]: /technical-guide/getting-started/elestio/
 [7]: https://apps.truenas.com/catalog/penpot/
+[8]: /technical-guide/getting-started/nocthost/
