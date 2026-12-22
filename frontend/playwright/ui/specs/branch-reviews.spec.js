@@ -357,3 +357,18 @@ test("a card of the activity draws the layer as its sitting left it", async ({
   // layer as it is now
   await expect(card.getByText("Shown as it is now")).toBeVisible();
 });
+
+test("the main menu reaches the reviews of a file with no branch left", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  await setupBranchReview(workspacePage);
+  await workspacePage.goToWorkspace();
+
+  await page.getByRole("button", { name: "Main menu" }).click();
+  await page.getByText("Reviews", { exact: true }).click();
+
+  await expect(
+    page.getByRole("dialog").getByRole("heading", { name: "Reviews" }),
+  ).toBeVisible();
+});

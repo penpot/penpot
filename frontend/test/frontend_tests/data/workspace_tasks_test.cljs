@@ -42,6 +42,24 @@
   (t/is (= board-id (:id (dwtk/shape-at-position (objects) {:x 50 :y 50}))))
   (t/is (nil? (dwtk/shape-at-position (objects) {:x 900 :y 900}))))
 
+(t/deftest a-task-points-at-the-layer-a-click-selects
+  ;; an icon group with a path inside: the click selects the group, so
+  ;; the task goes there and not to the path deep inside it
+  (let [icon-id (uuid/custom 1 3)
+        path-id (uuid/custom 1 4)
+        icon    (cts/setup-shape {:id icon-id :type :group :name "Icon"
+                                  :x 20 :y 600 :width 48 :height 48
+                                  :parent-id board-id :frame-id board-id})
+        path    (cts/setup-shape {:id path-id :type :rect :name "plate"
+                                  :x 20 :y 600 :width 48 :height 48
+                                  :parent-id icon-id :frame-id board-id})
+        objs    (-> (objects)
+                    (assoc-in [board-id :shapes] [icon-id])
+                    (dissoc button-id)
+                    (assoc icon-id (assoc icon :shapes [path-id])
+                           path-id path))]
+    (t/is (= icon-id (:id (dwtk/shape-at-position objs {:x 30 :y 610}))))))
+
 (t/deftest anchor-position-falls-back-to-the-board-of-a-lost-layer
   (let [objs (objects)]
     (t/is (= (gpt/point 320 600)

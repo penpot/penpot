@@ -507,6 +507,12 @@
   align-items: center;
 }
 
+// why someone who is not a reviewer has no verdict to give
+.pr-banner-note {
+  color: var(--color-foreground-secondary);
+  white-space: nowrap;
+}
+
 .pr-banner-separator {
   align-self: stretch;
   border-inline-start: $b-1 solid var(--color-background-quaternary);

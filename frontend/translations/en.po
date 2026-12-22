@@ -7679,6 +7679,10 @@ msgstr "Archive"
 msgid "workspace.branches.menu.create"
 msgstr "Create branch"
 
+#: src/app/main/ui/workspace/main_menu.cljs
+msgid "workspace.branches.menu.reviews"
+msgstr "Reviews"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:682
 msgid "workspace.branches.menu.info"
 msgstr "Branch info"
@@ -12445,6 +12449,14 @@ msgid "workspace.review.approved-of"
 msgstr "%s of %s approved"
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.review.bar.not-reviewer"
+msgstr "You are not a reviewer"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.review.bar.not-reviewer-hint"
+msgstr "Only its reviewers give a verdict. The author or an admin can add you in the details."
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
 msgid "workspace.review.bar.details"
 msgstr "Details"
 
@@ -12756,6 +12768,66 @@ msgstr "This comment is a task already."
 msgid "workspace.tasks.error.layer-deleted"
 msgstr "The tasks of the deleted layers could not be updated. Reload the file to see them."
 
+#. The name of the assignee
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.assigned-by-you"
+msgstr "You assigned it to %s"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.assigned-yourself"
+msgstr "You took it"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.unassigned-by-you"
+msgstr "You left it without assignee"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.done-by-you"
+msgstr "You marked it as done"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.verified-by-you"
+msgstr "You verified it"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.reopened-by-you"
+msgstr "You reopened it"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.wont-do-by-you"
+msgstr "You marked it as won't do"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.status-by-you"
+msgstr "You changed its state"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.renamed-by-you"
+msgstr "You renamed it"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.relinked-area-by-you"
+msgstr "You placed it on the canvas, where its layer was"
+
+#. The name of the layer
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.relinked-by-you"
+msgstr "You linked it to %s"
+
+#. The name of the layer
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.layer-deleted-by-you"
+msgstr "You deleted %s"
+
+#. The name of the layer
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.layer-restored-by-you"
+msgstr "You restored %s"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.deleted-by-you"
+msgstr "You deleted the task"
+
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.event.assigned"
 msgstr "%s assigned it to %s"
@@ -12967,10 +13039,6 @@ msgstr "Show only open tasks"
 #: src/app/main/ui/workspace/review/panel.cljs
 msgid "workspace.tasks.view.to-verify"
 msgstr "Show only tasks to verify"
-
-#: src/app/main/ui/workspace/review/tasks.cljs
-msgid "workspace.tasks.you"
-msgstr "You"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.tasks.for-you-count"

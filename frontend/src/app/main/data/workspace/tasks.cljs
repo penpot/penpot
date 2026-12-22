@@ -105,10 +105,23 @@
 
 ;; --- Locating a task on the canvas
 
+(defn- selectable-layer
+  "The layer a click selects for `shape`: the outermost group or boolean
+  it is inside, below its board, or the shape itself."
+  [objects shape]
+  (loop [shape shape]
+    (let [parent (get objects (:parent-id shape))]
+      (if (and (some? parent)
+               (not (cfh/root? parent))
+               (not (cfh/frame-shape? parent)))
+        (recur parent)
+        shape))))
+
 (defn shape-at-position
-  "The topmost visible layer under `position` that is not a board, or
-  the innermost board when no other layer is there; nil on the empty
-  canvas."
+  "The layer under `position` as a click selects it: the topmost visible
+  layer that is not a board, taken up to the outermost group it is in
+  below its board, or the innermost board when no other layer is there;
+  nil on the empty canvas."
   [objects position]
   (let [hits (->> (vals objects)
                   (remove cfh/root?)
@@ -117,7 +130,9 @@
     (when (seq hits)
       (let [sorted (ctst/sort-z-index-objects objects hits {:bottom-frames? true})
             shapes (remove cfh/frame-shape? sorted)]
-        (or (last shapes) (last sorted))))))
+        (if-let [shape (last shapes)]
+          (selectable-layer objects shape)
+          (last sorted))))))
 
 (defn anchor-shape
   "The layer a task points at, or its board when the layer is gone. None

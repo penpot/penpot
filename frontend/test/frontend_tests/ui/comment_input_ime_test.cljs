@@ -127,3 +127,9 @@
     (t/is (= [:close] (run-thread! "Escape" {}))))
   (t/testing "other keys do nothing"
     (t/is (= [] (run-thread! "Enter" {})))))
+
+(t/deftest the-placeholders-of-the-editor-are-not-text
+  (t/is (= "Check the photo" (cmt/strip-placeholders "\u200BCheck the photo\u200B"))
+        "the zero width spaces of the empty spans never reach a comment or a task")
+  (t/is (= "" (cmt/strip-placeholders "\u200B")))
+  (t/is (nil? (cmt/strip-placeholders nil))))

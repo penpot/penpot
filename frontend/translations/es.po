@@ -7787,6 +7787,10 @@ msgstr "Archivar"
 msgid "workspace.branches.menu.create"
 msgstr "Crear rama"
 
+#: src/app/main/ui/workspace/main_menu.cljs
+msgid "workspace.branches.menu.reviews"
+msgstr "Revisiones"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:682
 msgid "workspace.branches.menu.info"
 msgstr "Información de la rama"
@@ -12592,6 +12596,14 @@ msgid "workspace.review.approved-of"
 msgstr "%s de %s aprobadas"
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.review.bar.not-reviewer"
+msgstr "No eres revisor"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.review.bar.not-reviewer-hint"
+msgstr "Solo sus revisores dan un veredicto. Quien la abrió o un administrador pueden añadirte en los detalles."
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
 msgid "workspace.review.bar.details"
 msgstr "Detalles"
 
@@ -12903,6 +12915,66 @@ msgstr "Este comentario ya es una tarea."
 msgid "workspace.tasks.error.layer-deleted"
 msgstr "No se pudieron actualizar las tareas de las capas borradas. Recarga el archivo para verlas."
 
+#. The name of the assignee
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.assigned-by-you"
+msgstr "Se la asignaste a %s"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.assigned-yourself"
+msgstr "Te la asignaste"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.unassigned-by-you"
+msgstr "La dejaste sin responsable"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.done-by-you"
+msgstr "La marcaste como hecha"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.verified-by-you"
+msgstr "La verificaste"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.reopened-by-you"
+msgstr "La reabriste"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.wont-do-by-you"
+msgstr "La marcaste como que no se hará"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.status-by-you"
+msgstr "Cambiaste su estado"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.renamed-by-you"
+msgstr "Le cambiaste el título"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.relinked-area-by-you"
+msgstr "La colocaste en el lienzo, donde estaba su capa"
+
+#. The name of the layer
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.relinked-by-you"
+msgstr "La enlazaste a %s"
+
+#. The name of the layer
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.layer-deleted-by-you"
+msgstr "Borraste %s"
+
+#. The name of the layer
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.layer-restored-by-you"
+msgstr "Restauraste %s"
+
+#: src/app/main/ui/workspace/review/tasks.cljs
+msgid "workspace.tasks.event.deleted-by-you"
+msgstr "Borraste la tarea"
+
 #: src/app/main/ui/workspace/review/tasks.cljs
 msgid "workspace.tasks.event.assigned"
 msgstr "%s se la asignó a %s"
@@ -13114,10 +13186,6 @@ msgstr "Mostrar solo las tareas abiertas"
 #: src/app/main/ui/workspace/review/panel.cljs
 msgid "workspace.tasks.view.to-verify"
 msgstr "Mostrar solo las tareas por verificar"
-
-#: src/app/main/ui/workspace/review/tasks.cljs
-msgid "workspace.tasks.you"
-msgstr "Tú"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.tasks.for-you-count"

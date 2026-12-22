@@ -261,43 +261,71 @@
 
 ;; --- What happened to a task
 
-(defn- actor-name
-  [profiles profile-id me]
-  (if (= profile-id me)
-    (tr "workspace.tasks.you")
-    (rvc/profile-name profiles profile-id)))
-
-(defn- event-text
+(defn event-text
   "What an event says. That a task was created says nothing the task itself
-  does not show."
+  does not show. What the user did reads in the first person: in many
+  languages the verb follows who did it."
   [{:keys [type profile-id payload]} profiles me]
-  (let [actor (actor-name profiles profile-id me)]
+  (let [mine?  (= profile-id me)
+        actor  (rvc/profile-name profiles profile-id)
+        target (fn [id] (rvc/profile-name profiles id))]
     (case type
       "assigned"       (let [assignee-id (:assignee-id payload)]
                          (cond
                            (nil? assignee-id)
-                           (tr "workspace.tasks.event.unassigned" actor)
+                           (if mine?
+                             (tr "workspace.tasks.event.unassigned-by-you")
+                             (tr "workspace.tasks.event.unassigned" actor))
 
                            (= assignee-id me)
-                           (tr "workspace.tasks.event.assigned-to-you" actor)
+                           (if mine?
+                             (tr "workspace.tasks.event.assigned-yourself")
+                             (tr "workspace.tasks.event.assigned-to-you" actor))
 
                            :else
-                           (tr "workspace.tasks.event.assigned" actor
-                               (rvc/profile-name profiles assignee-id))))
+                           (if mine?
+                             (tr "workspace.tasks.event.assigned-by-you" (target assignee-id))
+                             (tr "workspace.tasks.event.assigned" actor (target assignee-id)))))
       "status"         (case (:to payload)
-                         "done"     (tr "workspace.tasks.event.done" actor)
-                         "verified" (tr "workspace.tasks.event.verified" actor)
-                         "reopened" (tr "workspace.tasks.event.reopened" actor)
-                         "wont-do"  (tr "workspace.tasks.event.wont-do" actor)
-                         (tr "workspace.tasks.event.status" actor))
-      "renamed"        (tr "workspace.tasks.event.renamed" actor)
-      "relinked"       (if (some? (:area payload))
-                         (tr "workspace.tasks.event.relinked-area" actor)
+                         "done"     (if mine?
+                                      (tr "workspace.tasks.event.done-by-you")
+                                      (tr "workspace.tasks.event.done" actor))
+                         "verified" (if mine?
+                                      (tr "workspace.tasks.event.verified-by-you")
+                                      (tr "workspace.tasks.event.verified" actor))
+                         "reopened" (if mine?
+                                      (tr "workspace.tasks.event.reopened-by-you")
+                                      (tr "workspace.tasks.event.reopened" actor))
+                         "wont-do"  (if mine?
+                                      (tr "workspace.tasks.event.wont-do-by-you")
+                                      (tr "workspace.tasks.event.wont-do" actor))
+                         (if mine?
+                           (tr "workspace.tasks.event.status-by-you")
+                           (tr "workspace.tasks.event.status" actor)))
+      "renamed"        (if mine?
+                         (tr "workspace.tasks.event.renamed-by-you")
+                         (tr "workspace.tasks.event.renamed" actor))
+      "relinked"       (cond
+                         (some? (:area payload))
+                         (if mine?
+                           (tr "workspace.tasks.event.relinked-area-by-you")
+                           (tr "workspace.tasks.event.relinked-area" actor))
+
+                         mine?
+                         (tr "workspace.tasks.event.relinked-by-you" (:shape-name payload))
+
+                         :else
                          (tr "workspace.tasks.event.relinked" actor (:shape-name payload)))
-      "layer-deleted"  (tr "workspace.tasks.event.layer-deleted" actor (:shape-name payload))
-      "layer-restored" (tr "workspace.tasks.event.layer-restored" actor (:shape-name payload))
+      "layer-deleted"  (if mine?
+                         (tr "workspace.tasks.event.layer-deleted-by-you" (:shape-name payload))
+                         (tr "workspace.tasks.event.layer-deleted" actor (:shape-name payload)))
+      "layer-restored" (if mine?
+                         (tr "workspace.tasks.event.layer-restored-by-you" (:shape-name payload))
+                         (tr "workspace.tasks.event.layer-restored" actor (:shape-name payload)))
       "merged"         (tr "workspace.tasks.event.moved-to-main" (:branch-name payload))
-      "deleted"        (tr "workspace.tasks.event.deleted" actor)
+      "deleted"        (if mine?
+                         (tr "workspace.tasks.event.deleted-by-you")
+                         (tr "workspace.tasks.event.deleted" actor))
       nil)))
 
 (defn- event-icon

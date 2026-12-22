@@ -997,9 +997,17 @@
           [:div {:class (stl/css :pr-banner-actions)}
            [:> button* {:variant "secondary" :on-click on-details}
             (tr "workspace.review.bar.details")]
-           (when reviewer?
+           (if reviewer?
              [:> button* {:variant "primary" :on-click on-review}
-              (tr "workspace.review.submit")])
+              (tr "workspace.review.submit")]
+             ;; someone else reads the review: they see why there is no
+             ;; verdict to give
+             (when-not author?
+               [:> text* {:as "span"
+                          :typography t/body-small
+                          :class (stl/css :pr-banner-note)
+                          :title (tr "workspace.review.bar.not-reviewer-hint")}
+                (tr "workspace.review.bar.not-reviewer")]))
            [:> icon-button* {:variant "ghost"
                              :icon i/exit
                              :aria-label (tr "workspace.branch-review.banner.exit")

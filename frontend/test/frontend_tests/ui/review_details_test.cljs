@@ -13,6 +13,7 @@
    [app.main.repo :as rp]
    [app.main.ui.workspace.review.common :as rvc]
    [app.main.ui.workspace.review.details :as details]
+   [app.main.ui.workspace.review.tasks :as rvt]
    [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -194,3 +195,21 @@
     (t/is (= [:tasks :tasks :comments] (map :kind events))
           "the thread a task was made from is a comment of its own")
     (t/is (= [:from] (keep (comp :id :thread) events)))))
+
+(t/deftest what-the-user-did-reads-in-the-first-person
+  (with-redefs [i18n/tr (fn ([key] key) ([key & args] (str/join " " (cons key args))))]
+    (let [me       (uuid/next)
+          penelope (uuid/next)
+          profiles {penelope {:fullname "Penelope"}}
+          assigned {:type "assigned" :payload {:assignee-id penelope}}]
+      (t/is (= "workspace.tasks.event.assigned-by-you Penelope"
+               (rvt/event-text (assoc assigned :profile-id me) profiles me))
+            "never \"You assigned\" with the verb of someone else")
+      (t/is (= "workspace.tasks.event.assigned Penelope Penelope"
+               (rvt/event-text (assoc assigned :profile-id penelope) profiles me)))
+      (t/is (= "workspace.tasks.event.assigned-yourself"
+               (rvt/event-text {:type "assigned" :profile-id me :payload {:assignee-id me}}
+                               profiles me)))
+      (t/is (= "workspace.tasks.event.done-by-you"
+               (rvt/event-text {:type "status" :profile-id me :payload {:to "done"}}
+                               profiles me))))))

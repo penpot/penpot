@@ -996,6 +996,16 @@
            (reset! selected-sub-menu* nil)
            (st/emit! (dwb/show-branches))))
 
+        ;; the applies and the reviews of the file, also once no branch
+        ;; is left to reach them from
+        show-reviews
+        (mf/use-fn
+         (fn [event]
+           (dom/stop-propagation event)
+           (reset! show-menu* false)
+           (reset! selected-sub-menu* nil)
+           (st/emit! (modal/show :branch-reviews {}))))
+
         show-shortcuts
         (mf/use-fn
          (mf/deps layout)
@@ -1154,7 +1164,16 @@
            (if ^boolean has-branches?
              (tr "workspace.branches.menu")
              (tr "workspace.branches.menu.create"))]
-          [:> shortcuts* {:id :open-branches}]]])
+          [:> shortcuts* {:id :open-branches}]]
+         [:> dropdown-menu-item* {:class (stl/css :base-menu-item :submenu-item)
+                                  :on-click    show-reviews
+                                  :on-key-down (fn [event]
+                                                 (when (kbd/enter? event)
+                                                   (show-reviews event)))
+                                  :on-pointer-enter close-sub-menu
+                                  :id          "file-menu-reviews"}
+          [:span {:class (stl/css :item-name)}
+           (tr "workspace.branches.menu.reviews")]]])
 
       (when (show-main-menu-power-up? cf/flags subscription-type)
         [:> main-menu-power-up* {:close-sub-menu close-sub-menu}])]

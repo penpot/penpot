@@ -75,6 +75,12 @@
                      :data {:id id}}))))
        (mapcat parse-urls)))
 
+(defn strip-placeholders
+  "`text` without the zero width spaces the editor keeps in its empty
+  spans: they are not part of what the user wrote."
+  [text]
+  (some-> text (str/replace zero-width-space "")))
+
 (defn- parse-nodes
   "Parse the nodes to format a comment"
   [node]
@@ -87,7 +93,8 @@
 
             :else
             (.-textContent node))))
-       (str/join "")))
+       (str/join "")
+       (strip-placeholders)))
 
 (defn- create-text-node
   "Creates a text-only node"
@@ -1057,8 +1064,11 @@
          (mf/deps comment parent)
          (fn [event]
            (dom/stop-propagation event)
-           (let [text (str/trim (str/replace (or (:content comment) "")
-                                             #"@\[([^\]]*)\]\([^\)]*\)" "@$1"))]
+           (let [text (-> (or (:content comment) "")
+                          (str/replace #"@\[([^\]]*)\]\([^\)]*\)" "@$1")
+                          ;; a comment saved before the editor dropped them
+                          (strip-placeholders)
+                          (str/trim))]
              (st/emit! (dwtk/start-new-task
                         {:page-id (:page-id parent)
                          :frame-id (:frame-id parent)
