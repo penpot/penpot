@@ -1,5 +1,7 @@
 use skia_safe as skia;
 
+use crate::shapes::modifiers::common::MIN_SIZE;
+
 pub mod bools;
 
 pub type Rect = skia::Rect;
@@ -50,6 +52,28 @@ pub fn identitish(m: &Matrix) -> bool {
         && is_close_to(m.translate_y(), 0.0)
         && is_close_to(m.skew_x(), 0.0)
         && is_close_to(m.skew_y(), 0.0)
+}
+
+/// The noise of `ulps` `f32` ulps at coordinates up to `magnitude`.
+pub fn f32_noise(ulps: f32, magnitude: f32) -> f32 {
+    ulps * f32::EPSILON * magnitude
+}
+
+/// Whether `transform` moves no corner of `bounds` further than the noise of
+/// `f32` coordinates at that magnitude: four ulps of the largest corner
+/// coordinate, kept between `THRESHOLD` and `MIN_SIZE`. A NaN transform is
+/// never negligible. The `MIN_SIZE` cap keeps real moves above it; past about
+/// 65,000 px two ulps exceed it, so noise there is not caught.
+pub fn is_negligible_transform(bounds: &Bounds, transform: &Matrix) -> bool {
+    let corners = bounds.points();
+    let magnitude = corners
+        .iter()
+        .fold(0.0, |max, p| f32::max(max, f32::max(p.x.abs(), p.y.abs())));
+    let tolerance = f32_noise(4.0, magnitude).clamp(THRESHOLD, MIN_SIZE);
+
+    corners
+        .iter()
+        .all(|p| Point::distance(*p, transform.map_point(*p)) <= tolerance)
 }
 
 pub fn is_move_only_matrix(m: &Matrix) -> bool {
@@ -513,6 +537,26 @@ mod tests {
         let point = Bounds::new(p(5.0, 5.0), p(5.0, 5.0), p(5.0, 5.0), p(5.0, 5.0));
         let grown = point.with_min_size(0.01);
         assert!(are_close_points((grown.se.x, grown.se.y), (5.01, 5.01)));
+    }
+
+    #[test]
+    fn test_negligible_transform_scales_with_magnitude() {
+        let near = Bounds::from_rect(&Rect::from_xywh(10.0, 10.0, 100.0, 50.0));
+        let far = Bounds::from_rect(&Rect::from_xywh(0.0, 38000.0, 100.0, 600.0));
+        let tall = Bounds::from_rect(&Rect::from_xywh(0.0, 0.0, 100.0, 38000.0));
+        let up = |dy| Matrix::translate((0.0, dy));
+
+        assert!(is_negligible_transform(&near, &Matrix::new_identity()));
+        assert!(is_negligible_transform(&near, &up(0.0005)));
+        assert!(!is_negligible_transform(&near, &up(0.002)));
+        assert!(is_negligible_transform(&far, &up(0.002)));
+        assert!(!is_negligible_transform(&far, &up(0.02)));
+        assert!(is_negligible_transform(
+            &tall,
+            &Matrix::scale((1.0, 1.0 + 1e-7))
+        ));
+        assert!(!is_negligible_transform(&far, &Matrix::scale((1.0, 1.01))));
+        assert!(!is_negligible_transform(&near, &up(f32::NAN)));
     }
 
     #[test]
