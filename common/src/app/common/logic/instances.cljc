@@ -259,11 +259,11 @@
   (log/trace :msg "  -> advance-nesting-level")
   (let [detached-ids (atom #{})
         unchanged-ids (swapped-descendant-ids (:objects container) shape-id)
-        children  (->> (cfh/get-children-with-self (:objects container) shape-id)  ;; TODO: this function should be refactored to be a recursive tree traversal.
+        children  (->> (cfh/get-children-with-self (:objects container) shape-id)
                        (remove #(contains? unchanged-ids (:id %))))
-        skip-near (fn [changes shape]                                         ;;       this way we could shake the tree more easily when detaching shapes
-                    (cll/shape-log :trace (:id shape) container                   ;;       and perhaps even allow to recover nested instances that have been
-                                   :msg "     * advancing" :shape-id (:id shape)) ;;       swapped and so we can access the main instance again.
+        skip-near (fn [changes shape]
+                    (cll/shape-log :trace (:id shape) container
+                                   :msg "     * advancing" :shape-id (:id shape))
                     (if (contains? @detached-ids (:id shape))
                       (do (log/trace :msg "       (detached)")
                           changes)

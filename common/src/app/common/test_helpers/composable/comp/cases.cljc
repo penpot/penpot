@@ -44,7 +44,7 @@
      AA..AE — swap outcomes: a copy's swap survives main changes; reset of a
          nested swap; switching twice; update main with a swapped child;
          detach or duplicate of a swapped copy.
-     AF — a grid cell move in the main reaches a swapped copy child (F44).
+     AF — a grid cell move in the main reaches a swapped copy child.
      AG — a main reorder keeps the copy's nested copies aligned.
      AH, AI — a copy deleting a nested copy keeps the others aligned (AI also
          reflows, frontend only).
@@ -66,7 +66,7 @@
      AY — a border radius token on a main reaches untouched copies, and its
          removal too; a copy's own token survives.
      AZ — a nested copy pasted out of its main keeps the overrides the main
-         gave it (F17).
+         gave it.
      N — main edits reach rotated copies.
      Rotation — a touched copy child survives a main rotation."
   (:require
@@ -588,7 +588,7 @@
    then a single undo node undoes the three steps. Every rect is back to its
    first colour and no rect is touched. The components have a real size:
    with the minimal one, the frontend reflows after the remote change land in
-   undo entries of their own (F43), so three undos stop short."
+   undo entries of their own, so three undos stop short."
   []
   (let [m "main"]
     {:setup     setup/empty-situation
@@ -758,7 +758,7 @@
 ;; What a swap must give, asserted on values and structure, not on how the
 ;; swap is stored. Each case builds a component "main" whose main nests a
 ;; copy once, and a copy of it, whose nested head the case swaps. Real sizes
-;; keep the frontend reflows out of the undo entries (F43).
+;; keep the frontend reflows out of the undo entries.
 ;; ---------------------------------------------------------------------------
 
 (defn- head-component
@@ -860,7 +860,7 @@
    the main (update main). Per the swap model of decision (h), update main
    pushes the copy's component: the main's nested copy becomes an instance of
    it, and so do the nested copies of both copies; the first one references
-   the main's new nested copy and has nothing touched (F16)."
+   the main's new nested copy and has nothing touched."
   []
   (let [m             "main"
         main-nested   (n/nested-head-under (n/main-head-of m))
@@ -1537,7 +1537,7 @@
    Then the inner main changes that fill. The new copy keeps the fill the
    main gave it, as its own override, touched: the copy merges the touched
    groups of the ref chain it skips, the way a detach keeps the near main's
-   overrides (F17 does not show through paste)."
+   overrides."
   []
   (let [m      "main"
         inner  (fn [s] (:parent-id (tm/shape-by-id s ((n/main-rect-of m) s))))

@@ -1286,4 +1286,3 @@
           {:file-id file-id
            :is-legacy (not token-lib-sync?)
            :libraries linked-libraries}])]]]))
-

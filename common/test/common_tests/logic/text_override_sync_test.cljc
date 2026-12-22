@@ -212,7 +212,7 @@
   (t/is (= hello-bold
            (sync-text [[["Hello world"]]] hello-bold [[["Hello world" {:weight 300}]]]))))
 
-;; ---- Letters one side does not share (report TXT-01)
+;; ---- Letters one side does not share
 
 (t/deftest copy-words-keep-their-color-when-the-main-changes-the-size
   ;; "Goodbye" is the copy's own, so the main's colors do not reach it

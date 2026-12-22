@@ -930,8 +930,8 @@
              :library-accept (when selected (n/sync-from-library (:source-id selected)))
              :library-undo (when selected (n/undo))
              :library-redo (when selected (n/redo))
-             ;; a token edit does not reach the shapes deleted components store
-             ;; (F506), so none is made while one of them applies the token
+             ;; a token edit does not reach the shapes deleted components store,
+             ;; so none is made while one of them applies the token
              :token-value (when-not (some #(seq (n/token-corners % token-name))
                                           (for [component (vals (get-in (tm/file situation) [:data :components]))
                                                 :when (:deleted component)

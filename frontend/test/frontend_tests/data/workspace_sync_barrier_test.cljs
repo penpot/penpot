@@ -135,4 +135,3 @@
         (.then #(t/is (= red (ftm/fill-of :copy-child))))
         (.catch #(t/is false (str "the wait threw: " %)))
         (.finally done))))
-
