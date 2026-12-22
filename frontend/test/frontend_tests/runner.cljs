@@ -138,6 +138,7 @@
    [frontend-tests.plugins.register-test]
    [frontend-tests.plugins.runtime-unavailable-test]
    [frontend-tests.plugins.shape-bugfixes-test]
+   [frontend-tests.plugins.shape-export-test]
    [frontend-tests.plugins.system-events-test]
    [frontend-tests.plugins.text-test]
    [frontend-tests.plugins.tokens-test]
@@ -462,6 +463,7 @@
    'frontend-tests.plugins.register-test
    'frontend-tests.plugins.runtime-unavailable-test
    'frontend-tests.plugins.shape-bugfixes-test
+   'frontend-tests.plugins.shape-export-test
    'frontend-tests.plugins.system-events-test
    'frontend-tests.plugins.text-test
    'frontend-tests.plugins.tokens-test

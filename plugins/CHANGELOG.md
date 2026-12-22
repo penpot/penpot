@@ -4,6 +4,7 @@
 
 ### 🩹 Fixes
 
+- **plugin-runtime:** `openPage` resolves once the page can be exported. `shape.export` on a shape whose page is not open rejects with an error that the page must be open, and no export resolves with an empty or invalid image.
 - **plugin-types:** Plugin data setters accept `null` to delete entries.
 - **plugin-runtime:** Plugin data setters require non-empty ASCII letters, digits, `.`, `_` or `-` in keys and shared namespaces for non-null values. Existing names remain readable and can be deleted with `null`, including on files. Omitted or `undefined` values are rejected instead of deleting data.
 - **plugins-runtime:** Closing a plugin no longer fails with `Cannot delete property 'Object'` when a sandbox global property cannot be deleted, for example after plugin code made `Object` non-configurable on its global. The other globals are still removed, and the host is always told that the plugin closed. Closes #13916.

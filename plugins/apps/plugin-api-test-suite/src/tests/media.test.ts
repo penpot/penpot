@@ -176,3 +176,49 @@ describe('Exports', () => {
     }
   });
 });
+
+describe('Shape export readiness', () => {
+  test('export right after openPage returns a PNG', async (ctx) => {
+    const original = ctx.penpot.currentPage;
+    const page = ctx.penpot.createPage();
+    try {
+      await ctx.penpot.openPage(page);
+      const rect = ctx.penpot.createRectangle();
+      page.root.appendChild(rect);
+      rect.resize(20, 20);
+      const bytes = await rect.export({ type: 'png', scale: 1 });
+      expect(bytes.length).toBeGreaterThan(8);
+      expect(bytes[0]).toBe(0x89);
+      expect(bytes[1]).toBe(0x50);
+      expect(bytes[2]).toBe(0x4e);
+      expect(bytes[3]).toBe(0x47);
+    } finally {
+      if (original) await ctx.penpot.openPage(original);
+      page.remove();
+    }
+  });
+
+  test('export of a shape on a page that is not open rejects', async (ctx) => {
+    const original = ctx.penpot.currentPage;
+    expect(original).not.toBeNull();
+    if (!original) return;
+
+    const page = ctx.penpot.createPage();
+    try {
+      await ctx.penpot.openPage(page);
+      const rect = ctx.penpot.createRectangle();
+      page.root.appendChild(rect);
+      rect.resize(20, 20);
+      await ctx.penpot.openPage(original);
+      await expectReject(
+        () => rect.export({ type: 'png', scale: 1 }),
+        /page must be open/,
+      );
+    } finally {
+      if (original && ctx.penpot.currentPage?.id !== original.id) {
+        await ctx.penpot.openPage(original);
+      }
+      page.remove();
+    }
+  });
+});

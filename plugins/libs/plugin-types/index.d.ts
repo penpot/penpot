@@ -1574,7 +1574,9 @@ export interface Context {
    * The active page is the one all shape creation and structural operations
    * (`createBoard`, `appendChild`, `insertChild`, property setters, etc.) act upon,
    * so call this (and `await` it) after {@link Context.createPage} before adding
-   * shapes to the newly created page. Requires `content:read` permission.
+   * shapes to the newly created page. The promise resolves once the page is
+   * active and, with the WebGL renderer, once its shapes and pending images
+   * are ready to export. Requires `content:read` permission.
    * @param page the page to open (a Page object or a page UUID string)
    * @param newWindow if true opens the page in a new window, defaults to false
    *
@@ -4514,6 +4516,8 @@ export interface ShapeBase extends PluginData {
 
   /**
    * Generates an export from the current shape.
+   * Rejects when the shape's page is not the open page, and when the
+   * renderer returns an empty or invalid image.
    *
    * @example
    * ```js

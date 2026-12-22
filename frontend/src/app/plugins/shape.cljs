@@ -1676,27 +1676,37 @@
                    (if (and wasm-enabled?
                             (contains? #{:jpeg :webp :png :pdf :svg} export-type))
                      ;; Render in the browser with render-wasm.
-                     (let [export {:file-id   file-id
-                                   :page-id   page-id
-                                   :object-id id
-                                   :type      export-type
-                                   :scale     (:scale value 1)}
-                           uri (case export-type
-                                 :pdf (wasm.exports/export-pdf-uri export)
-                                 :svg (wasm.exports/export-svg-uri export)
-                                 (wasm.exports/export-image-uri export))]
-                       (js/Promise.
-                        (fn [resolve reject]
-                          (->> (http/send!
-                                {:method :get
-                                 :uri uri
-                                 :response-type :blob
-                                 :omit-default-headers true})
-                               (rx/map :body)
-                               (rx/mapcat #(.arrayBuffer %))
-                               (rx/map #(js/Uint8Array. %))
-                               (rx/tap #(st/emit! (se/event plugin-id "export-shapes" :method "wasm")))
-                               (rx/subs! resolve reject)))))
+                     (js/Promise.
+                      (fn [resolve reject]
+                        (cond
+                          (not (u/page-active? page-id))
+                          (u/reject-not-valid reject :export "The page must be open to export this shape")
+
+                          :else
+                          (-> (u/wait-page-export-ready page-id)
+                              (.then
+                               (fn [_]
+                                 (try
+                                   (cond
+                                     (not (u/page-active? page-id))
+                                     (u/reject-not-valid reject :export "The page must be open to export this shape")
+
+                                     :else
+                                     (let [export {:file-id   file-id
+                                                   :page-id   page-id
+                                                   :object-id id
+                                                   :type      export-type
+                                                   :scale     (:scale value 1)}
+                                           bytes  (wasm.exports/export-bytes export)]
+                                       (if (and (some? bytes)
+                                                (pos? (.-byteLength ^js bytes)))
+                                         (do
+                                           (st/emit! (se/event plugin-id "export-shapes" :method "wasm"))
+                                           (resolve (js/Uint8Array. bytes)))
+                                         (u/reject-not-valid reject :export "Export returned an empty or invalid image"))))
+                                   (catch :default cause
+                                     (reject cause)))))
+                              (.catch reject)))))
 
                      ;; Render via the exporter service.
                      (let [shape (u/locate-shape file-id page-id id)

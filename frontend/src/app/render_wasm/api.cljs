@@ -377,7 +377,8 @@
      :base-objects (cpf/focus-objects objects focus)
      :zoom zoom
      :vbox vbox
-     :background background}))
+     :background background
+     :page-id page-id}))
 
 (declare set-rulers-colors!
          set-rulers-visible!
@@ -565,6 +566,28 @@
 (defonce ^:private load-generation (atom 0))
 
 (defonce deferred-render? (atom false))
+
+;; Page whose shapes and pending images/fonts are in the WASM pool and can
+;; be exported. Cleared when the renderer tears down or a new page load starts.
+(defonce ^:private export-ready-page* (atom nil))
+
+(defn page-export-ready?
+  "True when `page-id` is loaded in WASM and its pending resources have
+  finished, so a shape export can return the page image."
+  [page-id]
+  (and (initialized?)
+       (some? page-id)
+       (= page-id @export-ready-page*)))
+
+(defn reset-page-export-ready
+  []
+  (reset! export-ready-page* nil))
+
+(defn mark-page-export-ready
+  [page-id]
+  (when (uuid? page-id)
+    (reset! export-ready-page* page-id)
+    (st/emit! (ptk/data-event ::page-export-ready page-id))))
 
 ;; Each `request-render` captures this number. `stop-progressive-render!`
 ;; increments it so already-scheduled rAFs become no-ops.
@@ -1912,7 +1935,7 @@
   "Asynchronously process shapes in time-budgeted chunks, yielding to the
    browser between chunks so the UI stays responsive.
    Returns a promise that resolves when all shapes are processed."
-  [shapes objects render-callback on-shapes-ready]
+  [shapes objects render-callback on-shapes-ready on-resources-ready]
   (let [total-shapes (count shapes)
         generation   @load-generation
         stale?       #(not= generation @load-generation)]
@@ -1969,10 +1992,17 @@
 
                          ;; Kick off image fetches in the background.
                          ;; The promise is already resolved so these don't
-                         ;; block the caller.
+                         ;; block the caller. Export waits for this work:
+                         ;; `on-resources-ready` runs only after the images
+                         ;; and fonts queued with the shapes have settled.
                          (let [pending-thumbnails (d/index-by :key :callback thumbnails-acc)
-                               pending-full       (d/index-by :key :callback full-acc)]
-                           (when (or (seq pending-thumbnails) (seq pending-full))
+                               pending-full       (d/index-by :key :callback full-acc)
+                               finish-resources
+                               (fn []
+                                 (when-not (stale?)
+                                   (when (fn? on-resources-ready)
+                                     (on-resources-ready))))]
+                           (if (or (seq pending-thumbnails) (seq pending-full))
                              (->> (rx/concat
                                    (->> (rx/from (vals pending-thumbnails))
                                         (rx/merge-map
@@ -1986,11 +2016,13 @@
                                         (rx/reduce conj [])))
                                   (rx/subs!
                                    noop-fn
-                                   noop-fn
+                                   (fn [_] (finish-resources))
                                    (fn []
                                      (when-not (stale?)
                                        (relayout-after-fonts! shapes text-font-state-acc)
-                                       (request-render "images-loaded"))))))))))))]
+                                       (request-render "images-loaded"))
+                                     (finish-resources))))
+                             (finish-resources))))))))]
          (process-next-chunk 0 [] [] empty-text-font-state))))))
 
 
@@ -2042,7 +2074,7 @@
 
 (defn- set-objects-sync
   "Synchronously process all shapes (for small shape counts)."
-  [shapes objects render-callback on-shapes-ready]
+  [shapes objects render-callback on-shapes-ready on-resources-ready]
   (let [generation   @load-generation
         prepared     (serialize-shape/serialize-shapes-batch
                       shapes
@@ -2081,7 +2113,9 @@
                          (when (= generation @load-generation)
                            (when-not render-callback
                              (request-render "set-objects-sync-complete"))
-                           (ug/dispatch! (ug/event "penpot:wasm:set-objects")))))
+                           (ug/dispatch! (ug/event "penpot:wasm:set-objects"))
+                           (when (fn? on-resources-ready)
+                             (on-resources-ready)))))
       (sync-loaded-text-selrects shapes text-font-state))))
 
 (defn get-render-shape
@@ -2131,6 +2165,8 @@
   ([objects render-callback]
    (set-objects objects render-callback nil false))
   ([objects render-callback on-shapes-ready force-sync]
+   (set-objects objects render-callback on-shapes-ready force-sync nil))
+  ([objects render-callback on-shapes-ready force-sync on-resources-ready]
    (when (wasm/live?)
      (perf/begin-measure "set-objects")
      ;; Pruned, not emptied: the texts kept on the page stay editable with
@@ -2139,7 +2175,7 @@
      (let [shapes (shapes-in-tree-order objects)
            total-shapes (count shapes)]
        (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
-         (set-objects-sync shapes objects render-callback on-shapes-ready)
+         (set-objects-sync shapes objects render-callback on-shapes-ready on-resources-ready)
          (do
            (begin-shapes-loading!)
            (h/call wasm/internal-module "_begin_loading")
@@ -2147,7 +2183,7 @@
            ;;  (when-not on-shapes-ready
            ;;    (h/call wasm/internal-module "_render_loading_overlay"))
            (try
-             (-> (set-objects-async shapes objects render-callback on-shapes-ready)
+             (-> (set-objects-async shapes objects render-callback on-shapes-ready on-resources-ready)
                  (p/catch (fn [error]
                             (h/call wasm/internal-module "_end_loading")
                             (end-shapes-loading!)
@@ -2282,18 +2318,24 @@
 
 (defn initialize-viewport
   [base-objects zoom vbox &
-   {:keys [background background-opacity on-render on-shapes-ready force-sync]
+   {:keys [background background-opacity on-render on-shapes-ready force-sync page-id]
     :or {background-opacity 1}}]
   (when (wasm/live?)
     (let [rgba (when background (sr-clr/hex->u32argb background background-opacity))
-          total-shapes (count (vals base-objects))]
+          total-shapes (count (vals base-objects))
+          generation @load-generation]
 
       ;; Stop Partial/ViewportReady follow-ups before we clear the shapes pool.
       (stop-progressive-render!)
+      (when page-id (reset-page-export-ready))
       (when rgba (h/call wasm/internal-module "_set_canvas_background" rgba))
       (h/call wasm/internal-module "_set_view" zoom (- (:x vbox)) (- (:y vbox)))
       (h/call wasm/internal-module "_init_shapes_pool" total-shapes)
-      (set-objects base-objects on-render on-shapes-ready force-sync))))
+      (set-objects base-objects on-render on-shapes-ready force-sync
+                   (when page-id
+                     (fn []
+                       (when (= generation @load-generation)
+                         (mark-page-export-ready page-id))))))))
 
 (defn- run-resource-callbacks!
   [entries]
@@ -2549,6 +2591,7 @@
                                   :cause cause)))]
      ;; Invalidate pending uploads that check the renderer generation.
      (swap! load-generation inc)
+     (reset-page-export-ready)
      ;; Release GPU objects while the context is still current.
      (attempt free-gpu-resources)
      (set! wasm/context-initialized? false)
@@ -2602,7 +2645,8 @@
            background-opacity
            on-render
            on-shapes-ready
-           force-sync]
+           force-sync
+           page-id]
     :or {fonts []
          image-resources []
          background-opacity 1
@@ -2642,7 +2686,8 @@
                                 :background-opacity background-opacity
                                 :on-render on-render
                                 :on-shapes-ready on-shapes-ready
-                                :force-sync force-sync)
+                                :force-sync force-sync
+                                :page-id page-id)
            (sync-rulers-to-wasm! (rulers-state/from-store @st/state))
            (sync-frame-grids-to-wasm (contains? (:workspace-layout @st/state) :display-guides))
            (request-render "reload-renderer")
