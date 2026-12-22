@@ -185,7 +185,10 @@ fn set_pixel_precision(
     // A move sets the translation to the whole-pixel target minus the start,
     // instead of adding a correction to the entry translation: at large
     // coordinates each `f32` addition would leave a sub-pixel remainder.
-    if !snap.resized() && transform.is_translate() {
+    // `snap` is not checked for a resize: a translation cannot change the
+    // size, but `f32` bounds that cross a power of two can measure a
+    // different width or height after the move.
+    if transform.is_translate() {
         if snap.x {
             let x = (before.min_x() + transform.translate_x()).round();
             transform.set_translate_x(x - before.min_x());
@@ -979,6 +982,59 @@ mod tests {
         );
 
         assert_eq!(transform.translate_x(), -15.0);
+        assert_eq!(transform.translate_y(), 0.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_axis_lock_keeps_the_other_axis_delta() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(256.0, 33512.0, 356.0, 33562.0);
+        }
+
+        let only_x = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((-14.6, 0.3)),
+            PixelPrecision::OnlyX,
+        );
+        assert_eq!(only_x.translate_x(), -15.0);
+        assert_eq!(only_x.translate_y(), 0.3);
+
+        let only_y = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((0.3, -14.6)),
+            PixelPrecision::OnlyY,
+        );
+        assert_eq!(only_y.translate_x(), 0.3);
+        assert_eq!(only_y.translate_y(), -15.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_move_across_f32_boundary_keeps_size() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            // The edges sit on both sides of 32768, where the f32 step
+            // doubles, so the moved bounds measure 100.501953 wide.
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(32767.0, 0.0, 32867.5, 50.3);
+        }
+
+        let transform = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((0.35, 0.0)),
+            PixelPrecision::Both,
+        );
+
+        assert!(transform.is_translate(), "a move became {:?}", transform);
+        assert_eq!(transform.translate_x(), 0.0);
         assert_eq!(transform.translate_y(), 0.0);
     }
 
