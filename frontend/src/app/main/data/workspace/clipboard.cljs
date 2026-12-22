@@ -970,7 +970,13 @@
                 (if (seq repair)
                   (do
                     (log/wrn :hint "repair pasted copies" :changes (count repair))
-                    (update changes :redo-changes into repair))
+                    ;; Repairs must apply before the validation changes,
+                    ;; which check the pasted shapes.
+                    (update changes :redo-changes
+                            (fn [redo-changes]
+                              (let [[before validate]
+                                    (split-with #(not= :validate-shapes (:type %)) redo-changes)]
+                                (into (vec before) (concat repair validate))))))
                   changes))
               changes))
 
