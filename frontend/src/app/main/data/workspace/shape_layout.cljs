@@ -453,7 +453,7 @@
                                     (cond-> options
                                       (seq padding-attrs)
                                       (assoc :changed-sub-attr padding-attrs)))
-                (ptk/data-event :layout/update {:ids ids})
+                (ptk/data-event :layout/update {:ids ids :page-id (:page-id options)})
                 (dwu/commit-undo-transaction undo-id)
                 (when (or (:layout-align-content changes) (:layout-justify-content changes))
                   (ev/event
@@ -716,7 +716,7 @@
                        (cond-> (ctl/grid-layout? parent)
                          (ctl/assign-cells objects))))
                  (merge options {:with-objects? true}))
-                (ptk/data-event :layout/update {:ids ids})
+                (ptk/data-event :layout/update {:ids ids :page-id (:page-id options)})
                 (dwu/commit-undo-transaction undo-id)))))))
 
 (defn update-grid-cells

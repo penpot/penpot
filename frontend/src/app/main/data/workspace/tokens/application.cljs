@@ -245,7 +245,7 @@
         (map :id))))
 
 (defn- shape-ids-with-layout-parent [state page-id shape-ids]
-  (let [objects (dsh/lookup-page-objects state)]
+  (let [objects (dsh/lookup-page-objects state page-id)]
     (->> (dsh/lookup-shapes state page-id shape-ids)
          (eduction
           (filter #(ctsl/any-layout-immediate-child? objects %))
