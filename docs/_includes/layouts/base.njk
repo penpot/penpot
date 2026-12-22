@@ -26,7 +26,7 @@
     <script src="/js/toc.js"></script>
     <script src="/js/github-star.js"></script>
     <!-- Penpot cookie consent banner -->
-    <script async defer src="https://penpot.app/scripts/cookie-consent.js?gtm=GTM-KVPFPMP7"></script>
+    <script async defer src="https://penpot.app/scripts/cookie-consent.js?gtm=GTM-KVPFPMP7&amp;matomo=21&amp;v=2"></script>
   </head>
   <body>
     <div class="preheader">
@@ -149,6 +149,7 @@
           <li><a href="https://penpot.app/terms">Terms & conditions</a></li>
           <li><a href="https://penpot.app/privacy-policy">Privacy policy</a></li>
           <li><a href="https://penpot.app/cookie">Cookie policy</a></li>
+          <li><a href="#cookie-settings">Cookie settings</a></li>
           <li><a href="https://penpot.app/dpa">Data processing agreement</a></li>
           <li><a href="https://penpot.app/whistleblowing">Whistleblowing</a></li>
         </ul>
@@ -183,21 +184,5 @@
     </footer>
 
     <!-- Current page: {{ page.url | url }} -->
-
-    <!-- Matomo -->
-    <script type="text/javascript">
-      var _paq = window._paq = window._paq || [];
-      /* tracker methods like "setCustomDimension" should be called before "trackPageView" */
-      _paq.push(['trackPageView']);
-      _paq.push(['enableLinkTracking']);
-      (function() {
-        var u="https://matomo.kaleidos.net/";
-        _paq.push(['setTrackerUrl', u+'matomo.php']);
-        _paq.push(['setSiteId', '21']);
-        var d=document, g=d.createElement('script'), s=d.getElementsByTagName('script')[0];
-        g.type='text/javascript'; g.async=true; g.src=u+'matomo.js'; s.parentNode.insertBefore(g,s);
-      })();
-    </script>
-    <!-- End Matomo Code -->
   </body>
 </html>
