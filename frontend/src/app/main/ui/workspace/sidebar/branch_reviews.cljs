@@ -55,8 +55,9 @@
   (`app.main.refs/open-file-revision`), and
   `app.main.data.persistence/update-file-revn` raises that `:revn` after
   each save of the file, its own or a peer's. The verdict is then stale
-  once the revision passes its `:verdict-revn`. Otherwise the `:stale`
-  the server computed stands."
+  once the revision passes its `:verdict-revn`, or once the server says
+  so: the saved revision the session keeps can lag behind its own saves.
+  Otherwise the `:stale` the server computed stands."
   [pr file review]
   (let [revn         (:revn file)
         verdict-revn (:verdict-revn review)]
@@ -64,7 +65,7 @@
              (= (:id file) (:source-file-id pr))
              (int? revn)
              (int? verdict-revn))
-      (> revn verdict-revn)
+      (or (> revn verdict-revn) (boolean (:stale review)))
       (boolean (:stale review)))))
 
 (defn- overall-verdict

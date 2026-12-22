@@ -522,13 +522,26 @@
 
 (defn- subtree-objects
   "The layer and its children, parents before children, as they are now:
-  what restoring the layer puts back."
+  what restoring the layer puts back. Each one comes back as it is added,
+  so a container keeps its list of children, empty, for them to fill."
   [objects shape-id]
   (into []
         (comp (map #(get objects %))
               (remove nil?)
-              (map #(dissoc % :shapes)))
+              (map #(cond-> % (contains? % :shapes) (assoc :shapes []))))
         (cfh/get-children-ids-with-self objects shape-id)))
+
+(defn restorable-shapes
+  "The layers kept by the deletion event of a task, ready to be added
+  again: a board, a group or a boolean needs a list of children, which
+  older events left out."
+  [shapes]
+  (mapv (fn [shape]
+          (cond-> shape
+            (and (contains? #{:frame :group :bool} (:type shape))
+                 (not (vector? (:shapes shape))))
+            (assoc :shapes [])))
+        shapes))
 
 (declare mark-layer-restored)
 (declare layer-deleted-dialog)
@@ -631,9 +644,25 @@
             deleted (->> events
                          (filter #(= "layer-deleted" (:type %)))
                          (last))
-            [root & children :as shapes] (get-in deleted [:payload :objects])]
-        (if (or (empty? shapes) (contains? objects (:id root)))
+            [root & children :as shapes] (restorable-shapes (get-in deleted [:payload :objects]))
+            existing (get objects (:id root))]
+        (cond
+          (empty? shapes)
           (rx/of (mark-layer-restored task))
+
+          ;; a layer of a component copy is hidden, not removed, when it
+          ;; is deleted: restoring it shows it again
+          (some? existing)
+          (if (:hidden existing)
+            (rx/of (dch/commit-changes
+                    (-> (pcb/empty-changes it page-id)
+                        (pcb/with-objects objects)
+                        (pcb/update-shapes [(:id root)] #(assoc % :hidden false))))
+                   (mark-layer-restored task)
+                   (ntf/success (tr "workspace.tasks.toast.layer-restored" (:name root))))
+            (rx/of (mark-layer-restored task)))
+
+          :else
           (let [parent-id (if (contains? objects (:parent-id root))
                             (:parent-id root)
                             (:frame-id task))

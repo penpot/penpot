@@ -148,3 +148,12 @@
   (t/is (not-any? #{"reopen-review"}
                   (brs/banner-menu ahead-branch nil :compare {:reviews true :can-edit true}))
         "not for who cannot reopen it"))
+
+(t/deftest the-banner-says-that-changes-were-requested
+  (let [pr {:overall-verdict "changes-requested"
+            :reviews [{:verdict "changes-requested" :stale false}]}]
+    (t/is (= :changes-requested (:id (brs/banner-status ahead-branch pr))))
+    (t/is (= :review (:id (brs/banner-status ahead-branch (assoc pr :overall-verdict "in-review"))))
+          "a review without that verdict is only in review")
+    (t/is (= :conflicts (:id (brs/banner-status (assoc ahead-branch :conflicts 1) pr)))
+          "conflicts still come first")))

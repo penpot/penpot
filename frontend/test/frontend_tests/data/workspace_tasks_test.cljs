@@ -9,6 +9,7 @@
    [app.common.geom.point :as gpt]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.comments :as dcmt]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.repo :as rp]
@@ -210,3 +211,33 @@
   (t/testing "a task named without a row was deleted"
     (let [{:keys [state]} (await (change-handled (change-message (uuid/next) [])))]
       (t/is (not (contains? (get-in state [:workspace-tasks :data]) task-id))))))
+
+(t/deftest a-deleted-board-comes-back-with-a-list-of-children
+  (let [[board text] (dwtk/restorable-shapes [{:id :board :type :frame}
+                                              {:id :text :type :text}])]
+    (t/is (= [] (:shapes board)) "older events kept the board without it")
+    (t/is (not (contains? text :shapes)) "a layer that holds nothing gets none")
+    (t/is (= [:a] (:shapes (first (dwtk/restorable-shapes [{:id :group :type :group :shapes [:a]}]))))
+          "a list it has is kept")))
+
+(t/deftest a-layer-a-copy-hid-comes-back-in-sight
+  ;; deleting a layer of a component copy hides it: restoring it shows it
+  (let [file-id (uuid/next)
+        page-id (uuid/next)
+        task    {:id (uuid/next) :page-id page-id :shape-id button-id :frame-id board-id}
+        objs    (assoc-in (objects) [button-id :hidden] true)
+        state   {:current-file-id file-id
+                 :files {file-id {:id file-id :data {:pages-index {page-id {:id page-id :objects objs}}}}}
+                 :workspace-task-events {(:id task) [{:type "layer-deleted"
+                                                      :payload {:objects [(get objs button-id)]}}]}}
+        changes (atom nil)]
+    (with-redefs [dch/commit-changes (mock/stub (fn [params]
+                                                  (reset! changes params)
+                                                  (ptk/data-event ::committed)))]
+      (rx/subs! identity (ptk/watch (dwtk/restore-task-layer task) state (rx/subject))))
+    (t/is (some? @changes))
+    (t/is (= [{:type :set :attr :hidden :val false}]
+             (->> (:redo-changes @changes)
+                  (mapcat :operations)
+                  (mapv #(select-keys % [:type :attr :val]))))
+          "only its visibility changes")))

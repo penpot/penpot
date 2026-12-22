@@ -7044,6 +7044,10 @@ msgid_plural "workspace.branches.banner.status.conflicts"
 msgstr[0] "1 conflicto con main"
 msgstr[1] "%s conflictos con main"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.status.changes-requested"
+msgstr "Cambios pedidos - %s de %s aprobaciones"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1847
 msgid "workspace.branches.banner.status.in-review"
 msgstr "En revisión - %s de %s aprobaciones"

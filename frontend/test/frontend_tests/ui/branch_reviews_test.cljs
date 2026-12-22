@@ -79,6 +79,10 @@
           "a stale approval only counts as in review")
     (t/is (= [0 1] (brui/current-approvals live)))))
 
+(t/deftest a-verdict-the-server-calls-stale-stays-stale
+  (t/is (true? (brui/verdict-stale? review {:id branch-id :revn 7} (assoc approval :stale true)))
+        "the saved revision the session keeps can lag behind its own saves"))
+
 (t/deftest another-open-file-keeps-the-server-staleness
   (let [file {:id (uuid/next) :revn 99}]
     (t/is (false? (brui/verdict-stale? review file approval)))

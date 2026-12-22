@@ -762,8 +762,13 @@
         counts    (if (= (:id branch) (:id context)) context branch)
 
         reviews?  (dwbr/enabled?)
+        ;; the reviews are read again when the dialog opens: the bar of
+        ;; the branch loads them, and the review mode, which the link of
+        ;; a review opens, has no such bar
+        reviews-st (mf/deref refs/branch-reviews)
+        reviews-loaded? (= :loaded (:status reviews-st))
         review    (when reviews?
-                    (->> (:data (mf/deref refs/branch-reviews))
+                    (->> (:data reviews-st)
                          (filter #(and (= "open" (:status %))
                                        (= (:id branch) (:file-branch-id %))))
                          (first)))
@@ -799,7 +804,8 @@
         asks?     (and (nil? compared) (= :apply action) (not empty))
         fetched*  (mf/use-state nil)
         fetched   (deref fetched*)
-        counting? (and asks? (nil? fetched))
+        counting? (or (and asks? (nil? fetched))
+                      (and reviews? (not reviews-loaded?)))
         diff      (or compared (:diff fetched))
 
         {:keys [going-in left-out]}
@@ -876,6 +882,10 @@
                                        (on-applied answer))
                          :on-error   (fn [_]
                                        (reset! sending* false))})))))]
+
+    (mf/with-effect []
+      (when reviews?
+        (st/emit! (dwbr/fetch-branch-reviews))))
 
     (mf/with-effect [asks? (:id branch) (:ahead counts)]
       (when asks?
@@ -1834,7 +1844,8 @@
 (defn banner-status
   "What the bottom banner says about the open branch, most pressing
   first and in the order of its primary action: merged, archived,
-  conflicts, main moved, an open review, branch work. What main did never
+  conflicts, main moved, an open review (changes requested first), branch
+  work. What main did never
   hides the work of the branch: conflicts and new changes of main say it
   after."
   [ctx pr]
@@ -1870,6 +1881,13 @@
       {:id :behind
        :icon i/arrow-down
        :label (with-work (tr "workspace.branches.banner.status.behind" (i18n/c behind)))}
+
+      (and (some? pr) (= "changes-requested" (:overall-verdict pr)))
+      (let [[approvals total] (brui/current-approvals pr)]
+        {:id :changes-requested
+         :icon i/triangle-alert
+         :label (tr "workspace.branches.banner.status.changes-requested"
+                    (dm/str approvals) (dm/str total))})
 
       (some? pr)
       (let [[approvals total] (brui/current-approvals pr)]
@@ -2082,7 +2100,10 @@
     ;; returning to the tab, so "main advanced" is surfaced too)
     (mf/with-effect [pstatus]
       (when (and (= :saved pstatus) (contains? cf/flags :branching))
-        (st/emit! (dwb/fetch-branch-context))))
+        (st/emit! (dwb/fetch-branch-context))
+        ;; an edit of the branch makes the verdicts given before it stale
+        (when (some? open-pr)
+          (st/emit! (dwbr/fetch-branch-reviews)))))
 
     ;; and now and then, so main moving on shows while the user works
     (mf/with-effect [file-id]
@@ -2137,7 +2158,7 @@
          :else
          [:div {:class (stl/css :branch-banner-content)}
           [:div {:class (stl/css-case :branch-banner-icon true
-                                      :branch-banner-icon-warning (contains? #{:conflicts :counts-error} (:id status)))}
+                                      :branch-banner-icon-warning (contains? #{:conflicts :counts-error :changes-requested} (:id status)))}
            [:> i/icon* {:icon-id (:icon status)}]]
           [:div {:class (stl/css :branch-banner-text)}
            [:span {:class (stl/css :branch-banner-title)
