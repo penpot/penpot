@@ -507,13 +507,17 @@
         (t/is (not (oracle/equivalent? (design file) (design fixed-width))))))))
 
 (t/deftest authored-child-orientation-follows-the-parent-frame
-  (let [model {:child {:geometry-group {:width 20 :height 30 :rotation 90}}}
+  (let [model {:child {:geometry-group {:width 20 :height 30 :rotation 90}
+                       :flip-group {:flip-x true :flip-y nil}}}
         before {:child {:id :child :parent-id :parent}
                 :parent {:rotation 45}}
         after {:child {:id :child :parent-id :parent :rotation 0 :width 20 :height 30}
                :parent {:rotation 135 :flip-x true :flip-y true}}
-        expected (get-in (shadow/parent-orientation model before after) [:child :geometry-group])]
-    (t/is (= {:width 20 :height 30 :rotation 180 :flip-x true :flip-y true} expected))
+        oriented (shadow/parent-orientation model before after)
+        expected (get-in oriented [:child :geometry-group])]
+    (t/is (= {:width 20 :height 30 :rotation 180} expected))
+    ;; its own flips stay relative to the parent
+    (t/is (= {:flip-x false :flip-y true} (get-in oriented [:child :flip-group])))
     (t/is (not (shadow/same-value? (:child after) :geometry-group expected)))))
 
 (t/deftest swapped-head-content-size-keeps-the-position-anchor-after-rotation

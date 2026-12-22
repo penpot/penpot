@@ -563,8 +563,9 @@
                  (ptk/data-event :layout/update {:page-id page-id :ids frames}))
                ;; the restored main takes the current values of the tokens it
                ;; applies, which no token edit reached while it was deleted
-               (when local?
-                 (dwtp/propagate-workspace-tokens)))))))
+               (if local?
+                 (dwtp/propagate-workspace-tokens)
+                 (dwtp/propagate-library-tokens library-id page-id [(:main-instance-id component)])))))))
 
 (defn restore-components
   "Restore multiple deleted component definded by a map with the component id as key and the component library as value"
@@ -1345,7 +1346,8 @@
 
   If it's known that only one asset has changed, you can give its
   type and id, and only shapes that use it will be synced, thus avoiding
-  a lot of unneeded checks."
+  a lot of unneeded checks. Only a sync of the whole library marks it as
+  synced, so the updates of its other assets are still offered."
   ([file-id library-id]
    (sync-file file-id library-id nil nil))
   ([file-id library-id asset-type asset-id]
@@ -1452,7 +1454,8 @@
                      (map #(sync-file current-file-id file-id :components % undo-group))
                      (rx/from)))
 
-              (when (not= file-id library-id)
+              ;; only a sync of the whole library marks it as synced
+              (when (and (not= file-id library-id) (nil? asset-id))
                 (let [stopper-s     (rx/filter (ptk/type? ::dw/finalize-workspace) stream)
                       rolled-back-s (->> stream
                                          (rx/filter (ptk/type? ::dps/rolled-back))

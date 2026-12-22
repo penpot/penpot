@@ -90,6 +90,48 @@
                   (sync-file :components (thi/id :component1)))]
     (t/is (= "#333333" (-> (ths/get-shape file' :copy-child) :fills first :fill-color)))))
 
+;; Scenario: a shape holds the library color with its hex in lower case,
+;; and the library stores it in upper case. Proves: the sync changes
+;; nothing, as both are the same color.
+(t/deftest library-color-sync-ignores-the-case-of-the-hex
+  (let [file    (-> (thf/sample-file :file1)
+                    (ths/add-sample-library-color :color1 :color "#1C2024")
+                    (tho/add-simple-component-with-copy :component1 :main-root :main-child :copy-root
+                                                        :main-child-params {:fills [(color-fill "#1c2024")]}
+                                                        :copy-root-params {:children-labels [:copy-child]}))
+        changes (cll/generate-sync-file-changes (pcb/empty-changes) nil :colors (:id file) nil (:id file)
+                                                {(:id file) file} (:id file))]
+    (t/is (empty? (:redo-changes changes)))))
+
+(defn- color-text
+  "A text with `text` filled, on every node, with the library color :color1
+   of value `color`."
+  [text color]
+  (->> (txt/change-text (:content (ths/sample-shape :tmp :type :text)) text)
+       (txt/transform-nodes txt/is-content-node? #(assoc % :fills [(color-fill color)]))))
+
+(defn- span-of
+  "The text and the fill color of each span of the text `shape`."
+  [shape]
+  (->> (txt/node-seq txt/is-text-node? (:content shape))
+       (mapv (juxt :text #(-> % :fills first :fill-color)))))
+
+;; Scenario: the main's text changes its letters and the library changes
+;; the color the text uses; then one sync brings both. Proves: the copy
+;; takes both, as the color pass reads the copy the component pass left.
+(t/deftest a-full-sync-takes-the-main-letters-and-the-library-color
+  (let [file  (-> (thf/sample-file :file1)
+                  (ths/add-sample-library-color :color1 :color "#111111")
+                  (tho/add-frame-with-text :main-root :main-child "hello"
+                                           :child-params {:content (color-text "hello" "#111111")})
+                  (thc/make-component :component1 :main-root)
+                  (thc/instantiate-component :component1 :copy-root :children-labels [:copy-child]))
+        file' (-> file
+                  (update-shape :main-child #(assoc % :content (color-text "howdy" "#111111")))
+                  (assoc-in [:data :colors (thi/id :color1) :color] "#222222")
+                  (sync-file nil nil))]
+    (t/is (= [["howdy" "#222222"]] (span-of (ths/get-shape file' :copy-child))))))
+
 ;; ---- Typographies
 
 (defn- typography-text
@@ -162,3 +204,16 @@
     (t/is (= "14" (font-size-of main)))
     (t/is (= pos-data (:position-data main)))))
 
+
+;; Scenario: the main's text changes its letters and the library changes
+;; the typography the text uses; then one sync brings both. Proves: the
+;; copy takes both, as the typography pass reads the copy the component
+;; pass left.
+(t/deftest a-full-sync-takes-the-main-letters-and-the-library-typography
+  (let [file' (-> (component-using-typography)
+                  (update-shape :main-child #(assoc % :content (txt/change-text (:content %) "howdy")))
+                  (update :data cttl/update-typography (thi/id :typography1) assoc :font-size "20")
+                  (sync-file nil nil))
+        copy  (ths/get-shape file' :copy-child)]
+    (t/is (= "howdy" (txt/content->text (:content copy))))
+    (t/is (= "20" (font-size-of copy)))))

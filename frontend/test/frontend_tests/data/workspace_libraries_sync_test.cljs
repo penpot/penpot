@@ -144,3 +144,23 @@
        ;; The role change that brings edit rights back releases the save
        (ptk/emit! store (ptk/data-event ::dps/rolled-back {:file-ids #{file-id}}))
        (await (async/wait-for #(= 1 @notified) "the release checks the update notice"))))))
+
+;; Scenario: "Update main component" in a consumer syncs the copies of one
+;; library component, and its commits are saved. Proves: the library is not
+;; marked as synced, so its other pending updates are still offered.
+(t/deftest ^:async a-component-sync-leaves-the-library-to-sync
+  (let [file-id    (uuid/next)
+        library-id (uuid/next)
+        store      (library-store file-id library-id)
+        commands   (atom [])]
+    (await
+     (mock/with-mocks*
+       {rx/timer           (mock/stub (fn [& _] (rx/of 0)))
+        dps/wait-persisted (mock/stub (fn [& _] (rx/of :saved)))
+        rp/cmd!            (mock/stub (fn [cmd _]
+                                        (swap! commands conj cmd)
+                                        (rx/of nil)))}
+       (ptk/emit! store (dwl/sync-file file-id library-id :components (uuid/next)))
+       (await (async/settle))
+       (t/is (empty? @commands))
+       (t/is (= synced-at (get-in @store [:files library-id :synced-at])))))))

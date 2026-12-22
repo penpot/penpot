@@ -191,7 +191,7 @@
                              :id)
 
         ;; Store the properties that need to be maintained when the component is swapped
-        keep-props-values (select-keys shape ctk/swap-keep-attrs)
+        keep-props-values (clsw/get-kept-values shape false)
 
         [new_shape _ changes]
         (-> (pcb/empty-changes nil (:id page))

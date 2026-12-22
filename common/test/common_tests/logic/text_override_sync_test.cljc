@@ -191,10 +191,10 @@
                       [[["Hello world" {:family "Roboto" :weight 700}]]]
                       [[["Hello world" {:weight 700 :color :blue}]]]))))
 
-(t/deftest copy-that-bolds-a-word-the-main-replaces-loses-the-bold
-  ;; "Goodbye" shares no stretch of 3 letters with "Hello", so it takes the
-  ;; style of the first shared letter after it, the regular space
-  (t/is (= [[["Goodbye world"]]]
+(t/deftest copy-that-bolds-a-word-the-main-replaces-keeps-the-bold
+  ;; "Goodbye" replaces "Hello" before the shared " world", so it takes the
+  ;; bold of the letters it replaces
+  (t/is (= [[["Goodbye" {:weight 700}] [" world"]]]
            (sync-text [[["Hello world"]]] hello-bold [[["Goodbye world"]]]))))
 
 (t/deftest copy-that-bolds-a-word-the-main-changes-by-one-letter
@@ -203,15 +203,50 @@
            (sync-text [[["Hello world"]]] hello-bold [[["Hallo world"]]]))))
 
 (t/deftest copy-that-bolds-a-letter-of-a-short-label
-  ;; a lone shared letter carries nothing: with no stretch of 3 shared, all
-  ;; letters take the style of the copy's first letter
+  ;; with no stretch of 3 shared, "Ok" replaces "OK" letter by letter
   (let [copy [[["O"] ["K" {:weight 700}]]]]
-    (t/is (= [[["Ok"]]] (sync-text [[["OK"]]] copy [[["Ok"]]])))))
+    (t/is (= [[["O"] ["k" {:weight 700}]]] (sync-text [[["OK"]]] copy [[["Ok"]]])))))
 
 (t/deftest copy-that-bolds-a-word-keeps-its-weights-when-the-main-is-light
   ;; an override covers the whole text, so "world" stays regular
   (t/is (= hello-bold
            (sync-text [[["Hello world"]]] hello-bold [[["Hello world" {:weight 300}]]]))))
+
+;; ---- Letters one side does not share (report TXT-01)
+
+(t/deftest copy-words-keep-their-color-when-the-main-changes-the-size
+  ;; "Goodbye" is the copy's own, so the main's colors do not reach it
+  (t/is (= [[["Goodbye " {:size 24}] ["world" {:color :blue :size 24}]]]
+           (sync-text [[["Hello "] ["world" {:color :blue}]]]
+                      [[["Goodbye "] ["world" {:color :blue}]]]
+                      [[["Hello " {:size 24}] ["world" {:color :blue :size 24}]]]))))
+
+(t/deftest copy-letters-the-main-lacks-keep-their-color
+  ;; "Replaced" shares nothing with the main, so it keeps its own color
+  (t/is (= [[["Replaced"]]]
+           (sync-text [[["Hello"]]] [[["Replaced"]]]
+                      [[["Hel" {:color :red}] ["lo"]]]))))
+
+(t/deftest a-paragraph-the-copy-adds-keeps-its-color
+  ;; "again" is the copy's own: the main's new blue reaches only "world"
+  (t/is (= [[["Hello "] ["world" {:color :blue}]] [["again" {:color :red}]]]
+           (sync-text [[["Hello "] ["world" {:color :red}]]]
+                      [[["Hello "] ["world" {:color :red}]] [["again" {:color :red}]]]
+                      [[["Hello "] ["world" {:color :blue}]]]))))
+
+(t/deftest main-letters-take-the-color-of-the-copy-letters-they-replace
+  ;; "Hi" replaces the blue "Hello" before the shared " world"
+  (t/is (= [[["Hi" {:color :blue}] [" world"]]]
+           (sync-text [[["Hello world"]]]
+                      [[["Hello" {:color :blue}] [" world"]]]
+                      [[["Hi world"]]]))))
+
+(t/deftest main-letters-inserted-take-the-color-of-the-letter-before
+  ;; "oo" replaces nothing, so it follows the blue "o" before it
+  (t/is (= [[["Hellooo" {:color :blue}] [" world"]]]
+           (sync-text [[["Hello world"]]]
+                      [[["Hello" {:color :blue}] [" world"]]]
+                      [[["Hellooo world"]]]))))
 
 ;; ---- Copies with their own letters
 
@@ -244,8 +279,8 @@
                       [[["Price: "] ["$10" {:weight 700 :color :red}]]]))))
 
 (t/deftest copy-with-added-letters-takes-a-partial-color
-  ;; "world" is shared, so it turns red; "!!!" follows the "d" before it
-  (t/is (= [[["Hello "] ["world!!!" {:color :red}]]]
+  ;; "world" is shared, so it turns red; "!!!" is the copy's own
+  (t/is (= [[["Hello "] ["world" {:color :red}] ["!!!"]]]
            (sync-text [[["Hello world"]]] [[["Hello world!!!"]]]
                       [[["Hello "] ["world" {:color :red}]]]))))
 
@@ -362,7 +397,8 @@
 
    ["colors \"world\" red"
     [[["Hello "] ["world" {:color :red}]]]
-    [[["Hello" {:weight 700}] [" "] ["world!!!" {:color :red}]]]]
+    ;; "!!!" is the copy's own, so it keeps its color
+    [[["Hello" {:weight 700}] [" "] ["world" {:color :red}] ["!!!"]]]]
 
    ["changes the size"
     [[["Hello world" {:size 18}]]]

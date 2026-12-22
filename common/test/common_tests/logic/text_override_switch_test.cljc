@@ -68,8 +68,8 @@
 (def ^:private by-the-rules
   "Copy edit and variant -> what the copy holds, where the copy's edit
    applied over the new variant's text is not what the rules give."
-  {;; the new line follows the bold "t" before it
-   [:new-paragraph :bold-word] [[["Add to "] ["cart" {:weight 700}]] [["Ends Sunday" {:weight 700}]]]
+  {;; "Ends Sunday" is the copy's own, so it keeps its own weight
+   [:new-paragraph :bold-word] [[["Add to "] ["cart" {:weight 700}]] [["Ends Sunday"]]]
    ;; the bold keeps its variant id, for the frontend to pick Roboto's
    [:family :bold-word]        [[["Add to " {:family "Roboto"}]
                                  ["cart" {:family "Roboto" :weight 700 :font-variant-id "bold"}]]]})

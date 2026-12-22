@@ -166,9 +166,11 @@
   [touched previous-shape current-shape origin-ref-shape]
   (let [;; the overrides both variants agree on
         agreed  (set/difference (txt/text-overrides touched)
-                                (txt/override-groups (:content origin-ref-shape) (:content current-shape)))
+                                (txt/override-groups (:content origin-ref-shape) (:content current-shape)
+                                                     :rule :before))
         carried (set/intersection agreed
-                                  (txt/override-groups (:content previous-shape) (:content current-shape)))]
+                                  (txt/override-groups (:content previous-shape) (:content current-shape)
+                                                       :rule :before))]
     (cond-> carried
       (contains? carried :text-content-typography)
       (into (filter agreed) txt/typography-units))))
@@ -188,6 +190,15 @@
            (mirrored? a)
            (mirrored? b)
            (gmt/close? (cll/axes-matrix a) (cll/axes-matrix b)))))
+
+(defn- same-attr?
+  "Whether `a` and `b` hold the same `attr` of `sync-group`: geometry within
+   its precision, and an unset flip as no flip."
+  [sync-group attr a b]
+  (case sync-group
+    :geometry-group (close-geometry? attr a b)
+    :flip-group     (= (boolean (get a attr)) (boolean (get b attr)))
+    (= (get a attr) (get b attr))))
 
 (defn- switch-attr-operations
   "The `[attr value]` pairs that carry `attr` over a variant switch, from
@@ -215,9 +226,7 @@
 
          ;; If the values are already equal, don't copy them; geometry
          ;; within its precision
-         (if (= sync-group :geometry-group)
-           (close-geometry? attr previous-shape current-shape)
-           (= (get previous-shape attr) (get current-shape attr)))
+         (same-attr? sync-group attr previous-shape current-shape)
 
          ;; If :selrect/:points values are already equal ignoring displacement,
          ;; don't copy them
@@ -238,9 +247,7 @@
          ;; 5. The bg of Copy now is blue (we ignore the override)
          (and
           (not (contains? #{:points :selrect :content} attr))
-          (not (if (= sync-group :geometry-group)
-                 (close-geometry? attr origin-ref-shape current-shape)
-                 (= (get origin-ref-shape attr) (get current-shape attr)))))
+          (not (same-attr? sync-group attr origin-ref-shape current-shape)))
 
          ;; The :content attr cant't be copied to elements of different type
          (and (= attr :content) (not= (:type previous-shape) (:type current-shape))))
@@ -338,16 +345,21 @@
    with, when they carry a turn or a flip, the transform and the corners
    the resulting turn and flips give it, so they describe one orientation.
    Of a turn before or after the flips, the one nearer the axes of
-   `previous-shape`."
+   `previous-shape`. A path, whose content holds its drawing, is turned and
+   flipped whole, content included."
   [[roperations uoperations] current-shape previous-shape]
   (if-not (some (comp #{:rotation :flip-x :flip-y} :attr) roperations)
     [roperations uoperations]
     (let [carried  (reduce (fn [shape {:keys [attr val]}] (assoc shape attr val))
                            current-shape roperations)
-          oriented (cll/unskewed (assoc carried :transform (:transform previous-shape)))
-          values   {:transform         (:transform oriented)
-                    :transform-inverse (:transform-inverse oriented)
-                    :points            (sized-geometry-value oriented (:width carried) (:height carried) :points)}
+          values   (if (cfh/path-shape? current-shape)
+                     (let [orient (cll/orient-like current-shape previous-shape (gsh/shape->center current-shape))]
+                       (select-keys (cond-> current-shape (some? orient) (orient))
+                                    [:content :selrect :points :transform :transform-inverse]))
+                     (let [oriented (cll/unskewed (assoc carried :transform (:transform previous-shape)))]
+                       {:transform         (:transform oriented)
+                        :transform-inverse (:transform-inverse oriented)
+                        :points            (sized-geometry-value oriented (:width carried) (:height carried) :points)}))
           kept?    #(not (contains? values (:attr %)))
           [rops uops] (cll/attr-operations current-shape (fn [attr] [[attr (get values attr)]]) (keys values))]
       [(into (filterv kept? roperations) rops)
@@ -380,17 +392,22 @@
                          (not= (:id current-shape) (:id current-root))
                          (concat (disj ctk/swap-keep-attrs :interactions)))
 
+        carried-operations
+        (cll/attr-operations current-shape
+                             #(switch-attr-operations current-shape previous-shape origin-ref-shape
+                                                      touched text-auto? owned %)
+                             attrs)
+
         [roperations uoperations]
-        (-> (cll/attr-operations current-shape
-                                 #(switch-attr-operations current-shape previous-shape origin-ref-shape
-                                                          touched text-auto? owned %)
-                                 attrs)
-            (reoriented-operations current-shape previous-shape))
+        (reoriented-operations carried-operations current-shape previous-shape)
 
         updated-attrs (into #{} (map :attr) roperations)
+        ;; the carried attributes author their groups; the transform a carried
+        ;; flip rewrites follows from it
         updated-sync-groups (into #{}
-                                  (keep #(ctk/resolve-sync-group (:type previous-shape) %))
-                                  updated-attrs)
+                                  (comp (map :attr)
+                                        (keep #(ctk/resolve-sync-group (:type previous-shape) %)))
+                                  (first carried-operations))
         new-content (some #(when (= (:attr %) :content) (:val %)) roperations)
         text-groups (when (and (cfh/text-shape? current-shape) (some? new-content))
                       (let [carried (carried-text-overrides touched previous-shape current-shape
@@ -489,6 +506,15 @@
       (pcb/validate-shapes (:id page) ids
                            (str "generate-new-shape-for-swap: " (:id shape))))))
 
+(defn get-kept-values
+  "The values of the copy head `shape` that the copy replacing it in a swap
+   keeps: its `swap-keep-attrs`, and, unless the swap carries its overrides
+   (`keep-touched?`), its constraints when they are an override."
+  [shape keep-touched?]
+  (cond-> (select-keys shape ctk/swap-keep-attrs)
+    (and (not keep-touched?) (ctk/touched-group? shape :constraints-group))
+    (merge (select-keys shape [:constraints-h :constraints-v :fixed-scroll]))))
+
 (defn generate-new-shape-for-swap
   [changes shape file page libraries id-new-component index target-cell keep-props-values]
   (let [objects      (:objects page)
@@ -573,8 +599,7 @@
 (defn generate-component-swap
   "Replace the copy head `shape` with a copy of `id-new-component`. With
    `ignore-swapped?`, a set of the swapped shapes of its subtree that the
-   caller keeps (or true for all of them, those an outer main swapped
-   included), those are not deleted with it."
+   caller keeps (or true for all of them), those are not deleted with it."
   [changes objects shape file page libraries id-new-component
    index target-cell keep-props-values ignore-swapped?]
   (let [;; When we keep the touched properties, we can't delete the
@@ -582,10 +607,7 @@
         ignore-swapped-fn
         (cond
           (set? ignore-swapped?) #(contains? ignore-swapped? %)
-          ignore-swapped?        (let [container (ctn/make-container page :page)
-                                       base-id   (:id (ctf/find-remote-shape container libraries shape))
-                                       outer     (outer-swapped-ids container libraries shape base-id)]
-                                   #(or (ctk/swapped? (get objects %)) (contains? outer %)))
+          ignore-swapped?        #(ctk/swapped? (get objects %))
           :else                  (constantly false))
 
         ;; In the cases where the swapped shape was the first element of the masked group it would make the group to loose the

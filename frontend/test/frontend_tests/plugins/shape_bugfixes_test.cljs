@@ -747,6 +747,7 @@
     (t/is (empty? emitted))))
 
 (t/deftest switch-variant-into-a-nesting-loop-reports-it
+  ;; the error reaches the caller before the call returns
   (t/async
     done
     (let [file   (-> (cthf/sample-file :file1)
@@ -756,16 +757,17 @@
           errors (atom [])]
       (set! st/state store)
       (mock/with-mocks
-        {u/not-valid        (fn [_ prop msg] (swap! errors conj [prop msg]))
-         r/check-permission (constantly true)
-         u/page-active?     (constantly true)}
+        {u/not-valid                (fn [_ prop msg]
+                                      (swap! errors conj [prop msg])
+                                      (throw (js/Error. msg)))
+         u/throw-validation-errors? (constantly true)
+         r/check-permission         (constantly true)
+         u/page-active?             (constantly true)}
         (fn [done']
-          (.switchVariant (shape/shape-proxy plugin-id (:id file) (cthf/current-page-id file)
-                                             (cthi/id :nested))
-                          0 "Value2")
-          (js/setTimeout
-           (fn []
-             (t/is (= [[:switchVariant "The switch would create a component nesting loop"]] @errors))
-             (done'))
-           50))
+          (t/is (thrown? js/Error
+                         (.switchVariant (shape/shape-proxy plugin-id (:id file) (cthf/current-page-id file)
+                                                            (cthi/id :nested))
+                                         0 "Value2")))
+          (t/is (= [[:switchVariant "The switch would create a component nesting loop"]] @errors))
+          (done'))
         done))))

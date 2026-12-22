@@ -29,6 +29,7 @@
    [app.common.test-helpers.variants :as thv]
    [app.common.types.component :as ctk]
    [app.common.types.modifiers :as ctm]
+   [app.common.types.path :as path]
    [app.common.types.path.segment :as segment]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.text :as txt]
@@ -2046,19 +2047,18 @@
        (remove :component-id)
        first))
 
-(defn- check-swap-from-outer-main-kept
+(defn- check-swap-from-outer-main-dropped
+  "The switch leaves out the swap the main of :outer made: the new variant
+   copy shows the child of :c02, and the swapped child goes with the old
+   copy."
   [file' new-child']
-  (let [external02       (thc/get-component file' :external02)
-        new-child-child' (get-rect-child file' new-child')]
-    ;; The new variant copy shows :external02 instead of its default child
-    (t/is (= (:component-id new-child') (:id external02)))
-    ;; It is swapped, in the place of the :external01 copy in :c02
+  (let [external01 (thc/get-component file' :external01)]
+    (t/is (= (:component-id new-child') (:id external01)))
     (t/is (= (:shape-ref new-child') (thi/id :cp02)))
-    (t/is (ctk/swapped? new-child'))
-    ;; Its rect child points to the child of the main of :external02
-    (t/is (= (:shape-ref new-child-child') (thi/id :external02-child)))))
+    (t/is (not (ctk/swapped? new-child')))
+    (t/is (nil? (ths/get-shape-by-id file' (thi/id :child-in-copy))))))
 
-(t/deftest test-switch-nested-variant-keeps-swap-made-in-outer-main
+(t/deftest test-switch-nested-variant-drops-swap-made-in-outer-main
   (let [;; ==== Setup
         file                       (setup-variant-with-copy-in-outer :swap-in :outer-main)
         external02                 (thc/get-component file :external02)
@@ -2069,11 +2069,11 @@
 
     ;; The copy of :outer inherits the swap from its main
     (t/is (= (:component-id child-in-copy) (:id external02)))
-    (check-swap-from-outer-main-kept file' new-child')
+    (check-swap-from-outer-main-dropped file' new-child')
     ;; Undo restores the old variant copy with the swapped child
     (check-switch-undone file file' changes :c01-in-copy)))
 
-(t/deftest test-switch-nested-variant-keeps-swap-made-in-deleted-outer-main
+(t/deftest test-switch-nested-variant-drops-swap-made-in-deleted-outer-main
   (let [;; ==== Setup
         file                (setup-variant-with-copy-in-outer :swap-in :outer-main :delete-outer true)
         external02          (thc/get-component file :external02)
@@ -2087,9 +2087,9 @@
     (t/is (some? (thc/get-component file :outer :include-deleted? true)))
     ;; The copy of :outer inherits the swap from its main
     (t/is (= (:component-id child-in-copy) (:id external02)))
-    (check-swap-from-outer-main-kept file' new-child')))
+    (check-swap-from-outer-main-dropped file' new-child')))
 
-(t/deftest test-switch-nested-variant-keeps-override-made-in-outer-main
+(t/deftest test-switch-nested-variant-drops-override-made-in-outer-main
   (let [;; ==== Setup
         fills              (ths/sample-fills-color :fill-color "#fabada")
         file               (setup-variant-with-copy-in-outer :swap-in :outer-main
@@ -2102,11 +2102,10 @@
 
     ;; The rect of the swapped child was overridden in the main of :outer
     (t/is (contains? (:touched rect-in-outer-main) :fill-group))
-    (check-swap-from-outer-main-kept file' new-child')
-    ;; The moved rect keeps the override, and it is still marked as touched
-    ;; now that it points to the child of the main of :external02
-    (t/is (= (:fills new-child-child') fills))
-    (t/is (contains? (:touched new-child-child') :fill-group))))
+    (check-swap-from-outer-main-dropped file' new-child')
+    ;; The override belongs to the dropped swap
+    (t/is (not= (:fills new-child-child') fills))
+    (t/is (not (contains? (:touched new-child-child') :fill-group)))))
 
 (t/deftest test-switch-nested-variant-drops-swap-made-in-variant-main
   (let [;; ==== Setup
@@ -2124,7 +2123,7 @@
     (t/is (= (:component-id new-child') (:id external01)))
     (t/is (= (:shape-ref new-child') (thi/id :cp02)))))
 
-(t/deftest test-switch-nested-variant-keeps-swap-made-in-outer-of-outer-main
+(t/deftest test-switch-nested-variant-drops-swap-made-in-outer-of-outer-main
   (let [;; ==== Setup
         file                (setup-variant-with-copy-in-outer :swap-in :outer-main
                                                               :outer-of-outer true)
@@ -2136,26 +2135,20 @@
 
     ;; The swap comes from the main of :outer, two levels up the ref chain
     (t/is (= (:component-id child-in-copy) (:id external02)))
-    (check-swap-from-outer-main-kept file' new-child')))
+    (check-swap-from-outer-main-dropped file' new-child')))
 
-(t/deftest test-switch-nested-variant-keeps-nested-swap-made-in-copy
+(t/deftest test-switch-nested-variant-drops-a-swap-made-in-copy-inside-a-dropped-one
   (let [;; ==== Setup
         file                (setup-variant-with-copy-in-outer :swap-in :outer-main
                                                               :nested-swap-in-copy true)
-        z02                 (thc/get-component file :z02)
-        z-swapped           (ths/get-shape file :z-swapped-in-copy)
 
         ;; ==== Action
-        [file' new-child']  (switch-nested-variant file)
-        z-swapped'          (ths/get-shape file' :z-swapped-in-copy)]
+        [file' new-child']  (switch-nested-variant file)]
 
-    (check-swap-from-outer-main-kept file' new-child')
-    ;; The copy of :z02 swapped inside the moved child moves with it, and
-    ;; stays swapped for :z02, in the place of the :z01 copy of :external02
-    (t/is (= (:parent-id z-swapped') (:id new-child')))
-    (t/is (= (:component-id z-swapped') (:id z02)))
-    (t/is (= (:shape-ref z-swapped') (thi/id :z01-in-external02)))
-    (t/is (ctk/swapped? z-swapped'))))
+    (check-swap-from-outer-main-dropped file' new-child')
+    ;; The copy's own swap inside the dropped one has no place in :c02
+    (t/is (some? (ths/get-shape file :z-swapped-in-copy)))
+    (t/is (nil? (ths/get-shape-by-id file' (thi/id :z-swapped-in-copy))))))
 
 (t/deftest test-switch-nested-variant-drops-swap-made-in-outer-main-without-match
   (let [;; ==== Setup
@@ -3023,6 +3016,48 @@
     (t/is (true? (:flip-x rect02')))
     (t/is (= (:transform flipped) (:transform rect02')))
     (t/is (gsh/close-attrs? :points (:points flipped) (:points rect02')))))
+
+(defn- arrow
+  "The content of a path arrow `length` long that points right."
+  [length]
+  [{:command :move-to :params {:x 0 :y 0}}
+   {:command :line-to :params {:x length :y 20}}
+   {:command :line-to :params {:x 0 :y 40}}
+   {:command :close-path}])
+
+(defn- points-left?
+  "Whether the arrow of the path `shape` points left: its tip, the point
+   at mid height, is its leftmost point."
+  [shape]
+  (let [points (path/get-points (:content shape))
+        top    (apply min (map :y points))
+        tip    (some #(when (mth/close? (:y %) (+ top 20) 0.01) %) points)]
+    (mth/close? (:x tip) (apply min (map :x points)) 0.01)))
+
+;; Scenario: a copy flips its path child, then switches to a variant whose
+;; path differs. Proves: the flip carries and mirrors the new path, so the
+;; arrow still points left.
+(t/deftest test-switch-mirrors-the-new-path-of-a-flipped-child
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant-with-child
+                     :v01 :c01 :m01 :c02 :m02 :r01 :r02
+                     {:child1-params {:type :path :content (arrow 40)}
+                      :child2-params {:type :path :content (arrow 80)}})
+                    (thc/instantiate-component :c01 :copy01 :children-labels [:copy-r01]))
+        page    (thf/current-page file)
+        file    (thf/apply-changes file (cls/generate-update-shapes
+                                         (pcb/empty-changes nil (:id page))
+                                         #{(thi/id :copy-r01)}
+                                         #(gsh/transform-shape % (ctm/resize-modifiers (gpt/point -1 1)
+                                                                                       (gsh/shape->center %)))
+                                         (:objects page)
+                                         {}))
+        file'   (tho/swap-component-in-shape file :copy01 :c02 {:new-shape-label :copy02 :keep-touched? true})
+        path'   (ths/get-shape-by-id file' (-> (ths/get-shape file' :copy02) :shapes first))]
+    (t/is (points-left? (ths/get-shape file :copy-r01)))
+    (t/is (true? (:flip-x path')))
+    (t/is (points-left? path'))
+    (t/is (= #{:flip-group} (:touched path')))))
 
 (t/deftest test-switch-of-a-turned-copy-carries-the-flip-of-its-child
   ;; the variants agree on the child, whose flip carries though the copy's
@@ -4202,7 +4237,7 @@
     (t/is (gpt/close? (offset-in-root file :m02 :m02-icon)
                       (offset-in-root file' :copy02 :copy-icon-b)))))
 
-(t/deftest test-switch-keeps-a-swap-its-main-makes-with-its-override
+(t/deftest test-switch-drops-a-swap-its-main-makes-with-its-override
   (let [;; ==== Setup: a main nests a copy of the first variant, swaps its icon
         ;; for icon B and fills it; a copy of that main holds the nested copy
         red   [{:fill-color "#ff0000" :fill-opacity 1}]
@@ -4223,15 +4258,34 @@
                                                                    :keep-touched? true})
         icon' (ths/get-shape-by-id file' (-> (ths/get-shape file' :copy-nested-2) :shapes first))]
 
-    ;; ==== Check: the copy keeps icon B in the place of the icon of the
-    ;; second variant, with the fill authored over it
+    ;; ==== Check: the swap and its fill belong to the outer main, so the
+    ;; copy shows the icon of the second variant
     (t/is (contains? (:touched (ths/get-shape file :nested-icon-b)) :fill-group))
+    (t/is (= (:component-id icon') (:id (thc/get-component file :icon-a))))
+    (t/is (= (:shape-ref icon') (thi/id :m02-icon)))
+    (t/is (not (ctk/swapped? icon')))
+    (t/is (not= red (:fills icon')))
+    (t/is (empty? (:touched icon')))))
+
+;; Scenario: a copy swaps the icon of a nested variant copy that its main
+;; holds, then switches the variant. Proves: the swap the copy made is still
+;; carried.
+(t/deftest test-switch-keeps-a-swap-the-copy-makes-inside-a-main
+  (let [file  (-> (thf/sample-file :file1)
+                  (tho/add-simple-component :icon-a :icon-a-root :icon-a-child)
+                  (tho/add-simple-component :icon-b :icon-b-root :icon-b-child)
+                  (thv/add-variant-with-copy :v01 :c01 :m01 :c02 :m02 :m01-icon :m02-icon :icon-a)
+                  (tho/add-frame :outer-root)
+                  (thc/instantiate-component :c01 :nested :parent-label :outer-root)
+                  (thc/make-component :outer :outer-root)
+                  (thc/instantiate-component :outer :copy-outer :children-labels [:copy-nested :copy-icon])
+                  (thc/component-swap :copy-icon :icon-b :copy-icon-b))
+        file' (tho/swap-component-in-shape file :copy-nested :c02 {:new-shape-label :copy-nested-2
+                                                                   :keep-touched? true})
+        icon' (ths/get-shape-by-id file' (-> (ths/get-shape file' :copy-nested-2) :shapes first))]
     (t/is (= (:component-id icon') (:id (thc/get-component file :icon-b))))
     (t/is (= (:shape-ref icon') (thi/id :m02-icon)))
-    (t/is (ctk/swapped? icon'))
-    (t/is (= red (:fills icon')))
-    (t/is (contains? (:touched icon') :fill-group))
-    (t/is (not= red (:fills (ths/get-shape file' :m02-icon))))))
+    (t/is (ctk/swapped? icon'))))
 
 (t/deftest test-switch-drops-a-swap-the-new-variant-holds-no-copy-for
   (let [;; ==== Setup: the second variant's icon is detached into a plain board

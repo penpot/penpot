@@ -1930,14 +1930,25 @@
                (u/not-valid plugin-id :value value)
 
                :else
-               (let [shape (u/locate-shape file-id page-id id)]
-                 (if (clv/valid-switch? (dsh/lookup-libraries @st/state) shape pos value)
-                   (st/emit! (-> (dwv/variants-switch
-                                  (with-meta {:shapes [shape] :pos pos :val value}
-                                    {:on-error #(u/not-valid plugin-id :switchVariant
-                                                             "The switch would create a component nesting loop")}))
-                                 (se/add-event plugin-id)))
-                   (u/not-valid plugin-id :switchVariant "Shape, property, or value is not valid")))))
+               (let [shape     (u/locate-shape file-id page-id id)
+                     libraries (dsh/lookup-libraries @st/state)
+                     valid?    (clv/valid-switch? libraries shape pos value)
+                     target    (when valid? (clv/find-switch-target libraries shape pos value))]
+                 (cond
+                   (not valid?)
+                   (u/not-valid plugin-id :switchVariant "Shape, property, or value is not valid")
+
+                   ;; checked here, so the error reaches the caller
+                   (and (some? target)
+                        (clv/swap-nesting-loop? (u/locate-objects file-id page-id)
+                                                shape
+                                                (dm/get-in libraries [(:component-file shape) :data])
+                                                (:id target)))
+                   (u/not-valid plugin-id :switchVariant "The switch would create a component nesting loop")
+
+                   :else
+                   (st/emit! (-> (dwv/variants-switch {:shapes [shape] :pos pos :val value})
+                                 (se/add-event plugin-id)))))))
 
            :combineAsVariants
            (fn [ids]

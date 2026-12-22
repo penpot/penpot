@@ -514,24 +514,22 @@
 
 
 (defn decorate-range-info
-  "Adds information about ranges inside the metadata of the text nodes"
+  "Adds to the metadata of each node of `content` the range of letters it
+  spans in the text, `:start` and `:end`. A node's range follows from its
+  parent's, so the parent is decorated first."
   [content]
-  (->> (with-meta content {:start 0 :end (count-node-chars content)})
-       (txt/transform-nodes
-        (fn [node]
-          (d/update-when
-           node
-           :children
-           (fn [children]
-             (let [start (-> node meta (:start 0))]
+  (letfn [(decorate [node start end]
+            (d/update-when
+             (with-meta node {:start start :end end})
+             :children
+             (fn [children]
                (->> children
-                    (reduce (fn [[result start] node]
-                              (let [end (+ start (count-node-chars node))]
-                                [(-> result
-                                     (conj (with-meta node {:start start :end end})))
-                                 end]))
+                    (reduce (fn [[result start] child]
+                              (let [end (+ start (count-node-chars child))]
+                                [(conj result (decorate child start end)) end]))
                             [[] start])
-                    (first)))))))))
+                    (first)))))]
+    (decorate content 0 (count-node-chars content))))
 
 (defn split-content-at
   [content position]
@@ -731,23 +729,30 @@
                (fn [shape]
                  (-> shape
                      (dissoc :fills)
-                     (d/update-when :content update-content)))]
+                     (d/update-when :content update-content)))
 
-           (rx/concat (rx/of (dwsh/update-shapes shape-ids update-shape options))
-                      (when (features/active-feature? state "text-editor-wasm/v1")
-                        ;; Transform each span so add-fill preserves its existing fills.
-                        (let [result (wasm.api/apply-styles-to-selection
-                                      (comp update-node-fn migrate-node)
-                                      {:with-fills? true})]
-                          (when result
-                            (rx/of (update-text-shape-content
-                                    (:shape-id result)
-                                    (:content result)
-                                    :update-name? true)
-                                   ;; Refresh the panel now, not only after a reselect.
-                                   (dwt-v3/v3-update-text-editor-styles
-                                    (:shape-id result)
-                                    {:fills (:fills result)}))))))))))))
+               ;; the editor's selected letters restyled span by span, so add-fill keeps fills
+               result
+               (when (features/active-feature? state "text-editor-wasm/v1")
+                 (wasm.api/apply-styles-to-selection
+                  (comp update-node-fn migrate-node)
+                  {:with-fills? true}))]
+
+           (rx/concat
+            ;; a selection in the editor restyles only its letters: restyling
+            ;; the whole text first would commit, and sync, a state the user
+            ;; never asked for
+            (when-not (= id (:shape-id result))
+              (rx/of (dwsh/update-shapes shape-ids update-shape options)))
+            (when result
+              (rx/of (update-text-shape-content
+                      (:shape-id result)
+                      (:content result)
+                      :update-name? true)
+                     ;; Refresh the panel now, not only after a reselect.
+                     (dwt-v3/v3-update-text-editor-styles
+                      (:shape-id result)
+                      {:fills (:fills result)}))))))))))
 
 ;; --- RESIZE UTILS
 
@@ -1287,6 +1292,14 @@
                                    geom-keys)
       base)))
 
+(defn- named-after-text?
+  "True when the text `shape` has no text yet or has the name generated from
+  its text, so its name follows its text."
+  [shape]
+  (let [text (some-> (:content shape) txt/content->text)]
+    (or (empty? text)
+        (= (:name shape) (txt/generate-shape-name text)))))
+
 (defn update-text-shape-content
   [id content & {:keys [update-name? name finalize? save-undo? original-content]
                  :or {update-name? false name nil finalize? false save-undo? true original-content nil}}]
@@ -1315,6 +1328,8 @@
                 objects      (dsh/lookup-page-objects state)
                 shape        (get objects id)
                 new-shape?   (contains? (:workspace-new-text-shapes state) id)
+                ;; a name the user gave stays
+                update-name? (and update-name? (named-after-text? shape))
                 prev-content (:content shape)
                 has-prev-content? (not (nil? (:prev-content shape)))
                 ;; For existing shapes, capture geometry at session start once so
@@ -1439,7 +1454,8 @@
                               (update :workspace-text-session-geom (fnil dissoc {}) id))))))))))))))
 
 (defn- editor-content-update
-  "Event saving `content` from the WASM editor, renaming the shape after its text."
+  "Event saving `content` from the WASM editor, renaming the shape after its
+  text when its name follows its text."
   [shape-id content & {:keys [finalize?]}]
   (let [text (txt/content->text content)
         name (when (not= text "")
