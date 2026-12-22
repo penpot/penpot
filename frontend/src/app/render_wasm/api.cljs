@@ -3234,6 +3234,10 @@
              (p/merr
               (fn [cause]
                 (js/console.error cause)
+                ;; Emscripten also rejects its internal ready promise with
+                ;; this same error, and nothing awaits that one: without
+                ;; the mark, the global handler shows a generic error toast.
+                (ex/mark-handled! cause)
                 (let [message (or (ex-message cause) (str cause))]
                   (record-load-failure (classify-load-failure message) message))
                 (p/resolved false)))))

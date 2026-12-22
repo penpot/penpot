@@ -114,6 +114,26 @@
          (when-let [cause (ex-cause cause)]
            (recur cause))))))
 
+#?(:cljs
+   (defonce ^:private handled-causes (js/WeakSet.)))
+
+#?(:cljs
+   (defn mark-handled!
+     "Marks `cause` as handled by the code that caught it, so the global
+     error handlers do not report it again when the same error also
+     reaches them as an uncaught exception or rejection."
+     [cause]
+     (when (object? cause)
+       (.add ^js handled-causes cause))
+     cause))
+
+#?(:cljs
+   (defn handled?
+     "True when `cause` was marked with `mark-handled!`."
+     [cause]
+     (and (some? cause)
+          (.has ^js handled-causes cause))))
+
 ;; NOTE: idea for a macro for error handling
 ;; (pu/try-let [cause (p/await (get-object-data backend object))]
 ;;   (ex/instance? NoSuchKeyException cause)
