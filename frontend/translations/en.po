@@ -6487,35 +6487,55 @@ msgstr "Scroll left"
 msgid "viewer.thumbnails.scroll-right"
 msgstr "Scroll right"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:76
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:57
+msgid "webgl.modals.renderer-load-failed.download-failed"
+msgstr "Penpot could not download the files it needs to draw the canvas. Check your connection, browser extensions or proxy, then reload the page."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:56
+msgid "webgl.modals.renderer-load-failed.out-of-memory"
+msgstr "Your browser did not have enough memory to start the canvas. Close other tabs or apps, then reload the page."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:55
+msgid "webgl.modals.renderer-load-failed.simd-unsupported"
+msgstr "Your browser or device does not support WebAssembly SIMD, which Penpot needs to draw the canvas. Try another browser or another computer."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:52
+msgid "webgl.modals.renderer-load-failed.title"
+msgstr "The canvas could not start"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
+msgid "webgl.modals.renderer-load-failed.unknown"
+msgstr "Penpot could not start the engine that draws the canvas. Reload the page, or try another browser."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:97
 msgid "webgl.modals.webgl-unavailable.cta-dashboard"
 msgstr "Go to dashboard"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:78
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:99
 msgid "webgl.modals.webgl-unavailable.cta-troubleshooting"
 msgstr "Troubleshooting guide"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:62
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:59
 msgid "webgl.modals.webgl-unavailable.message"
 msgstr ""
 "WebGL is not available in your browser, which is required for Penpot to "
 "work. Please check your browser settings and/or close graphics-heavy tabs."
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:53
 msgid "webgl.modals.webgl-unavailable.title"
 msgstr "Oops! WebGL is not available"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:71
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:92
 msgid "webgl.modals.webgl-unavailable.troubleshooting.after"
 msgstr ""
 " to check browser settings, GPU acceleration, drivers, and common system "
 "issues."
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:65
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:86
 msgid "webgl.modals.webgl-unavailable.troubleshooting.before"
 msgstr "Follow our "
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:91
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL troubleshooting guide"
 

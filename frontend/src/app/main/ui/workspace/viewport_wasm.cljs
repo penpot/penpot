@@ -492,6 +492,19 @@
                                          :hint (or @init-error "no webgl2 context")))]
                     (st/emit! notice (ev/event failure)))))
 
+              show-load-failure
+              (fn []
+                (when-not (or @unmounted? @failure-shown?)
+                  (vreset! failure-shown? true)
+                  (let [{:keys [reason hint]} (or (wasm.api/get-module-load-failure)
+                                                  {:reason :unknown})]
+                    (st/emit! (modal/show {:type :webgl-unavailable :reason reason})
+                              (ev/event (assoc (webgl/get-environment)
+                                               ::ev/origin "workspace"
+                                               ::ev/name "render-wasm-load-failed"
+                                               :reason (name reason)
+                                               :hint hint))))))
+
               try-init
               (fn try-init [retries]
                 (when-not @unmounted?
@@ -515,8 +528,9 @@
           (reset! canvas-init? false)
           (->> @wasm.api/module
                (p/fmap (fn [ready?]
-                         (when ready?
-                           (try-init max-init-retries)))))
+                         (if ready?
+                           (try-init max-init-retries)
+                           (show-load-failure)))))
           (fn []
             (vreset! unmounted? true)
             (when-let [timeout-id @timeout-id-ref]

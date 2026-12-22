@@ -30,13 +30,34 @@
 
 (def ^:const webgl-troubleshooting-url "https://help.penpot.app/user-guide/first-steps/troubleshooting-webgl/")
 
+(defn- get-troubleshooting-url
+  "Returns the help section for a renderer module load failure `reason`,
+  or the WebGL troubleshooting guide when there is none."
+  [reason]
+  (case reason
+    :simd-unsupported (str webgl-troubleshooting-url "#simd-unsupported")
+    :out-of-memory    (str webgl-troubleshooting-url "#out-of-memory")
+    :download-failed  (str webgl-troubleshooting-url "#download-failed")
+    :unknown          (str webgl-troubleshooting-url "#canvas-could-not-start")
+    webgl-troubleshooting-url))
+
 #_{:clojure-lsp/ignore [:clojure-lsp/unused-public-var]}
 (mf/defc webgl-unavailable-modal*
   {::mf/register modal/components
    ::mf/register-as :webgl-unavailable}
-  [_]
+  [{:keys [reason]}]
 
-  (let [handle-keydown (fn [event]
+  (let [help-url       (get-troubleshooting-url reason)
+        title          (if (some? reason)
+                         (tr "webgl.modals.renderer-load-failed.title")
+                         (tr "webgl.modals.webgl-unavailable.title"))
+        message        (case reason
+                         :simd-unsupported (tr "webgl.modals.renderer-load-failed.simd-unsupported")
+                         :out-of-memory    (tr "webgl.modals.renderer-load-failed.out-of-memory")
+                         :download-failed  (tr "webgl.modals.renderer-load-failed.download-failed")
+                         :unknown          (tr "webgl.modals.renderer-load-failed.unknown")
+                         (tr "webgl.modals.webgl-unavailable.message"))
+        handle-keydown (fn [event]
                          (when (k/esc? event)
                            (dom/stop-propagation event)
                            (close-and-go-dashboard)))]
@@ -55,15 +76,15 @@
                          :size "medium"
                          :aria-label (tr "labels.close")}]
        [:> heading* {:level 2 :typography t/title-medium}
-        (tr "webgl.modals.webgl-unavailable.title")]]
+        title]]
 
       [:section {:class (stl/css :modal-content)}
        [:> text* {:as "p" :typography t/body-large}
-        (tr "webgl.modals.webgl-unavailable.message")]
+        message]
        [:hr {:class (stl/css :modal-divider)}]
        [:> text* {:as "p" :typography t/body-medium}
         (tr "webgl.modals.webgl-unavailable.troubleshooting.before")
-        [:a {:href webgl-troubleshooting-url
+        [:a {:href help-url
              :target "_blank"
              :rel "noopener noreferrer"
              :class (stl/css :link)}
@@ -74,5 +95,5 @@
        [:> button* {:on-click close-and-go-dashboard
                     :variant "secondary"}
         (tr "webgl.modals.webgl-unavailable.cta-dashboard")]
-       [:> button* {:to webgl-troubleshooting-url :target "_blank" :variant "primary"}
+       [:> button* {:to help-url :target "_blank" :variant "primary"}
         (tr "webgl.modals.webgl-unavailable.cta-troubleshooting")]]]]))

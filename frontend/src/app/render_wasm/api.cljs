@@ -3166,6 +3166,33 @@
         href       (cf/resolve-asset-href "js/render-wasm.wasm")]
     (default-fn #js {:locateFile (constantly href)})))
 
+(defn- classify-load-failure
+  "Classifies a renderer module load error by its message. The messages
+  come from Emscripten's abort (`Aborted(...)`) and from the browsers:
+  Chrome, Firefox and Safari word the missing WebAssembly SIMD error
+  differently."
+  [message]
+  (cond
+    (re-find #"SIMD unsupported|unrecognized opcode: fd|wasm-simd is not enabled" message)
+    :simd-unsupported
+
+    (re-find #"Out of memory" message)
+    :out-of-memory
+
+    (re-find #"fetching of the wasm failed|Failed to fetch|Importing a module script failed|error loading dynamically imported module" message)
+    :download-failed
+
+    :else
+    :unknown))
+
+(defonce ^:private load-failure (volatile! nil))
+
+(defn get-module-load-failure
+  "Returns `{:reason <keyword> :hint <message>}` when the renderer module
+  failed to load, or nil."
+  []
+  @load-failure)
+
 (defonce module
   (delay
     (if (exists? js/dynamicImport)
@@ -3179,8 +3206,14 @@
              (p/merr
               (fn [cause]
                 (js/console.error cause)
+                (let [message (or (ex-message cause) (str cause))]
+                  (vreset! load-failure {:reason (classify-load-failure message)
+                                         :hint   message}))
                 (p/resolved false)))))
-      (p/resolved false))))
+      (do
+        (vreset! load-failure {:reason :unknown
+                               :hint   "dynamic import not available"})
+        (p/resolved false)))))
 
 (defn preload-module!
   "Starts downloading + compiling the WASM engine now instead of on first
