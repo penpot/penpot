@@ -27,14 +27,14 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Be
 </ul>
 
 <h2 id="canvas-could-not-start">The canvas could not start</h2>
-<p>Before WebGL starts, Penpot loads the engine that draws the canvas. If that fails, Penpot shows a message that names the cause. Find it below.</p>
+<p>Before WebGL starts, Penpot loads the engine that draws the canvas. If that fails, Penpot shows a message. When the message names a cause, find it below.</p>
+<p>When it does not name a cause, reload the page. If the canvas still does not start, try another browser, then report it with the details listed in <a href="#if-the-issue-persists">If the issue persists</a>.</p>
 
 <h3 id="simd-unsupported">Your browser or device does not support WebAssembly SIMD</h3>
-<p>The engine needs WebAssembly SIMD (see <a href="#requirements">Requirements</a>). Changing Penpot settings does not fix this.</p>
+<p>The engine needs WebAssembly SIMD (see <a href="#requirements">Requirements</a>). No Penpot setting adds SIMD support: it depends on the browser and the processor.</p>
 <ul>
   <li>Try another browser or another computer.</li>
   <li>In a virtual machine or remote desktop, ask your IT team whether the processor features (SSE4.1) reach the virtual machine.</li>
-  <li>In Firefox, open <code>about:config</code> and check that <code>javascript.options.wasm_simd</code> is <code>true</code>.</li>
   <li>On a managed computer, browser policies can turn off WebAssembly or JavaScript optimization. Ask your IT team.</li>
 </ul>
 
@@ -123,7 +123,7 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Be
 <p>In some cases, switching between proprietary and open-source drivers or updating the NVIDIA driver resolves the issue.</p>
 <p>If this is your setup, collect diagnostics and contact support.</p>
 
-<h2>If the issue persists</h2>
+<h2 id="if-the-issue-persists">If the issue persists</h2>
 <p>If WebGL rendering (Beta) is blocking your work, turn it off in <strong>Your account → Settings</strong> or <strong>Workspace → Preferences</strong> and continue on the legacy renderer while you report the issue.</p>
 <p>Please share:</p>
 <ul>
