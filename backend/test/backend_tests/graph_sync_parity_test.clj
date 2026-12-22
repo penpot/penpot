@@ -270,6 +270,24 @@
           (str "cold projection and sync replay disagree on "
                (pr-str (keys diff)) "\n" (pr-str diff)))))
 
+(t/deftest mod-component-only-modified-at-ignores-the-other-fields
+  (let [component-id (uuid/next)
+        add          {:type :add-component
+                      :id component-id
+                      :name "Component"
+                      :path ""
+                      :main-instance-id frame-id
+                      :main-instance-page page-id
+                      :annotation "Current"}
+        touch        {:type :mod-component
+                      :id component-id
+                      :modified-at (ct/inst "2026-01-03T00:00:00Z")
+                      :only-modified-at true
+                      :annotation "Outdated"}
+        {:keys [diff skipped]} (round-trip (concat changes [add touch]))]
+    (t/is (empty? skipped))
+    (t/is (empty? diff) (pr-str diff))))
+
 (t/deftest ingest-on-connection-requires-allocator
   ;; The allocator must outlive the connection, so ingest cannot make its own
   ;; inside the call — see `app.graph.arrow/with-allocator!`.

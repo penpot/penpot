@@ -73,7 +73,7 @@
                                        ;; `:annotation`, `:variant-id` and `:variant-properties`
                                        ;; are removed only by an explicit `nil`; an absent key
                                        ;; leaves the stored value alone, so a partial change
-                                       ;; (a touch) cannot clear data it does not carry.
+                                       ;; cannot clear data it does not carry.
                                        (some? annotation)
                                        (assoc :annotation annotation)
 

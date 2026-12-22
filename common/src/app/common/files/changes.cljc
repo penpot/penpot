@@ -349,7 +349,8 @@
      [:name {:optional true} :string]
      [:path {:optional true} :string]
      [:variant-id {:optional true} [:maybe ::sm/uuid]]
-     [:variant-properties {:optional true} [:maybe [:vector ctv/schema:variant-property]]]]]
+     [:variant-properties {:optional true} [:maybe [:vector ctv/schema:variant-property]]]
+     [:only-modified-at {:optional true} :boolean]]]
 
    [:del-component
     [:map {:title "DelComponentChange"}
@@ -1246,11 +1247,12 @@
   (ctkl/add-component data params))
 
 (defmethod process-change :mod-component
-  [data params _]
+  [data {:keys [only-modified-at] :as params} _]
   #?(:clj (when (and (map? (:objects params))
                      (get-in data [:components (:id params)]))
             (run! cts/check-shape-gradients (vals (:objects params)))))
-  (ctkl/mod-component data params))
+  (ctkl/mod-component data (cond-> params
+                             only-modified-at (select-keys [:id :modified-at]))))
 
 (defmethod process-change :del-component
   [data {:keys [id skip-undelete? delta]} _]

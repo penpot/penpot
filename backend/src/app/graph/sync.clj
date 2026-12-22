@@ -760,9 +760,12 @@
   "Update projected Component attrs from a `:mod-component` change.
 
   Nil optional values clear the property (Penpot dissocs them). `:objects`
-  is never projected — shape trees live on pages."
-  [index {:keys [id] :as change}]
-  (let [syncable (component-syncable-attrs)
+  is never projected — shape trees live on pages. With `:only-modified-at`,
+  the other fields that the change carries are ignored."
+  [index {:keys [id only-modified-at] :as change}]
+  (let [change   (cond-> change
+                   only-modified-at (select-keys [:type :id :modified-at]))
+        syncable (component-syncable-attrs)
         sets     (into {}
                        (keep (fn [[k v]]
                                (when (and (contains? syncable k) (some? v))

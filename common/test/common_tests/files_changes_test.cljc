@@ -390,6 +390,21 @@
     (t/is (= (:name before) (:name after)))
     (t/is (= (:path before) (:path after)))))
 
+(t/deftest touch-ignores-the-outdated-values-it-carries
+  (let [file   (make-variant-file)
+        id     (thi/id :c01)
+        before (thc/get-component file :c01)
+        stale  (update-in (:data file) [:components id] assoc
+                          :annotation "Old note"
+                          :variant-id (uuid/next)
+                          :variant-properties [{:name "Old" :value "Old"}])
+        file'  (thf/apply-changes file (touch-change stale id (ct/inst 1000)))
+        after  (thc/get-component file' :c01)]
+
+    (t/is (= (:annotation before) (:annotation after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))))
+
 (t/deftest rename-from-a-stale-copy-keeps-variant-data
   (let [file    (make-variant-file)
         id      (thi/id :c01)
@@ -405,18 +420,33 @@
     (t/is (= "Renamed" (:name after)))
     (t/is (= (:variant-id before) (:variant-id after)))
     (t/is (= (:variant-properties before) (:variant-properties after)))
+    (t/is (= "Server note" (:annotation after)))
+    (t/is (not (contains? change :annotation)))
     (t/is (not (contains? change :variant-id)))
     (t/is (not (contains? change :variant-properties)))))
 
-(t/deftest rename-of-a-plain-component-carries-no-variant-keys
+(t/deftest rename-of-a-plain-component-carries-no-optional-keys
   (let [file    (-> (thf/sample-file :file1)
                     (tho/add-simple-component :c01 :m01 :r01))
         changes (-> (pcb/empty-changes nil)
                     (pcb/with-library-data (:data file))
                     (pcb/update-component (thi/id :c01) #(assoc % :name "Renamed")))]
     (doseq [change (concat (:redo-changes changes) (:undo-changes changes))]
+      (t/is (not (contains? change :annotation)))
       (t/is (not (contains? change :variant-id)))
       (t/is (not (contains? change :variant-properties))))))
+
+(t/deftest touch-carries-the-optional-fields-for-consumers-without-the-marker
+  (let [file      (make-variant-file)
+        id        (thi/id :c01)
+        component (thc/get-component file :c01)
+        change    (first (:redo-changes (touch-change (:data file) id (ct/inst 1000))))]
+
+    (t/is (true? (:only-modified-at change)))
+    (t/is (= (select-keys component [:annotation :variant-id :variant-properties])
+             (select-keys change [:annotation :variant-id :variant-properties])))
+    (t/is (not (contains? change :name)))
+    (t/is (not (contains? change :path)))))
 
 (t/deftest touch-of-a-missing-component-emits-no-change
   (let [file    (make-variant-file)
