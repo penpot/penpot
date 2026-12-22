@@ -1,4 +1,5 @@
 mod debug;
+mod drag_crops;
 mod fills;
 pub mod filters;
 mod fonts;
@@ -24,6 +25,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use skia_safe::{self as skia, Matrix, RRect, Rect};
 use std::borrow::Cow;
 
+use drag_crops::DragCrops;
 use options::RenderOptions;
 pub(crate) use strokes::per_side_stroke_outline;
 pub use surfaces::{SurfaceId, Surfaces};
@@ -460,9 +462,9 @@ pub(crate) struct RenderState {
     /// (e.g. adding a rect) so the workspace stays visible while only affected
     /// tiles are re-rendered asynchronously.
     pub preserve_target_during_render: bool,
-    /// GPU crops from `Backbuffer` or tile atlas keyed by shape id. Filled on full-frame completion; during
-    /// drag, entries for the moved top-level selection are ensured here
-    pub backbuffer_crop_cache: FxHashMap<Uuid, InteractiveDragCrop>,
+    /// Cached pixels of the top-level shapes. Only set during an interactive
+    /// transform.
+    drag_crops: Option<DragCrops>,
     /// Extrect of each moved shape at the previous interactive frame; reset per gesture.
     pub moving_extrects: FxHashMap<Uuid, Rect>,
     /// Whether we've already forced a GPU flush+submit before a tile-atlas
@@ -481,64 +483,8 @@ pub(crate) struct RenderState {
     pub viewport_presented: bool,
 }
 
-#[derive(Clone)]
-pub struct InteractiveDragCrop {
-    pub src_doc_bounds: Rect,
-    pub src_selrect: Rect,
-    /// Viewbox origin (doc-space) at capture time.
-    pub capture_vb_left: f32,
-    pub capture_vb_top: f32,
-    /// Backbuffer pixel origin used for `snapshot_rect` (so we can do 1:1 blits).
-    pub capture_src_left: i32,
-    pub capture_src_top: i32,
-    pub image: skia::Image,
-}
-
-/// Chooses a window inside the full workspace-pixel crop `[0, out_w) × [0, out_h)` with each side
-/// at most `max_side_px` (**without scaling**): centered on the projection of
-/// `viewport_doc ∩ src_doc_bounds`, or on the full crop if that intersection is empty.
-/// `max_side_px` should match [`GpuState::max_texture_size`] (same budget as the atlas).
-#[allow(clippy::too_many_arguments)]
-fn drag_crop_snapshot_window_px(
-    max_side_px: i32,
-    out_w: i32,
-    out_h: i32,
-    viewport_doc: Rect,
-    vb_left: f32,
-    vb_top: f32,
-    scale: f32,
-    src_left_px: i32,
-    src_top_px: i32,
-    src_doc_bounds: Rect,
-) -> (i32, i32, i32, i32) {
-    let cap = max_side_px.max(1);
-    if out_w <= cap && out_h <= cap {
-        return (0, 0, out_w, out_h);
-    }
-    let win_w = out_w.min(cap);
-    let win_h = out_h.min(cap);
-
-    let mut vis = viewport_doc;
-    let has_vis = vis.intersect(src_doc_bounds);
-    let (cx, cy) = if !has_vis || vis.is_empty() {
-        (out_w as f32 * 0.5, out_h as f32 * 0.5)
-    } else {
-        let lx0 = (vis.left - vb_left) * scale - src_left_px as f32;
-        let ly0 = (vis.top - vb_top) * scale - src_top_px as f32;
-        let lx1 = (vis.right - vb_left) * scale - src_left_px as f32;
-        let ly1 = (vis.bottom - vb_top) * scale - src_top_px as f32;
-        ((lx0 + lx1) * 0.5, (ly0 + ly1) * 0.5)
-    };
-
-    let mut ox = (cx - win_w as f32 * 0.5).round() as i32;
-    let mut oy = (cy - win_h as f32 * 0.5).round() as i32;
-    ox = ox.clamp(0, out_w - win_w);
-    oy = oy.clamp(0, out_h - win_h);
-    (ox, oy, win_w, win_h)
-}
-
 impl RenderState {
-    /// Decide whether a top-level node can be served from `backbuffer_crop_cache` during an
+    /// Decide whether a top-level node can be served from `drag_crops` during an
     /// interactive transform (drag/resize/rotate).
     ///
     /// We only reuse cached pixels when it is safe and visually correct:
@@ -548,15 +494,15 @@ impl RenderState {
     /// - **Other cached nodes**: if the moving bounds overlap this cached crop, invalidate it so
     ///   we don't show stale content while something moves over/inside it.
     fn should_use_cached_top_level_during_interactive(
-        &mut self,
+        &self,
         node_id: Uuid,
         tree: ShapesPoolRef,
         moved_ids: &[Uuid],
         moved_bounds: Option<Rect>,
     ) -> bool {
-        if !self.backbuffer_crop_cache.contains_key(&node_id) {
+        let Some(crop) = self.drag_crops.as_ref().and_then(|c| c.get(&node_id)) else {
             return false;
-        }
+        };
         let Some(raw) = tree.get_raw(&node_id) else {
             return false;
         };
@@ -578,11 +524,7 @@ impl RenderState {
                 return false;
             }
 
-            if !self.backbuffer_crop_cache.contains_key(&node_id) {
-                return false;
-            }
-
-            // Additionally require this node to be safe to serve from a rectangular backbuffer
+            // Additionally require this node to be safe to serve from a rectangular
             // crop while moving; otherwise it must be rendered live (e.g. text, overflow frames).
             return tree
                 .get(&node_id)
@@ -595,13 +537,7 @@ impl RenderState {
             // keep the cache entry: overlap is typically transient during drag, and once
             // the moving content leaves the area the crop becomes valid again (stationary
             // shape unchanged).
-            Some(moved) => {
-                let intersects = self
-                    .backbuffer_crop_cache
-                    .get(&node_id)
-                    .is_some_and(|crop| moved.intersects(crop.src_doc_bounds));
-                !intersects
-            }
+            Some(moved) => !moved.intersects(crop.doc_bounds),
 
             // Interactive-transform mode is active but nothing is moving (no modifiers):
             // e.g. editing a text shape inside this board reflows its content without
@@ -666,7 +602,7 @@ impl RenderState {
             current_tile_had_shapes: false,
             interactive_target_seeded: false,
             preserve_target_during_render: false,
-            backbuffer_crop_cache: FxHashMap::default(),
+            drag_crops: None,
             moving_extrects: FxHashMap::default(),
             tile_atlas_flushed: false,
             drop_shadows_ops_warmed: false,
@@ -2201,200 +2137,75 @@ impl RenderState {
         reach
     }
 
-    fn rebuild_backbuffer_crop_cache(&mut self, tree: ShapesPoolRef) {
-        self.backbuffer_crop_cache.clear();
+    /// Keeps the cached tiles so the drag can draw top-level shapes from them.
+    /// Call it before the gesture sets any modifier.
+    pub fn begin_drag_crops(&mut self, tree: ShapesPoolRef) {
+        // The tiles of a touched shape are out of date until the next render.
+        self.drag_crops = if self.touched_ids.is_empty() {
+            self.surfaces
+                .freeze_tiles(self.get_scale())
+                .map(|tiles| DragCrops::new(tree, self.viewbox.area, tiles))
+        } else {
+            None
+        };
+    }
 
-        // Collect candidate shapes that are "recortable" and visible in the current viewport.
+    pub fn end_drag_crops(&mut self) {
+        self.drag_crops = None;
+    }
 
-        // This is intentionally conservative; we only cache shapes that do not overlap with
-        // ANY other candidate to guarantee the pixels under their bounds belong exclusively
-        // to that shape in Backbuffer.
-        let viewport = self.viewbox.area;
-        let scale = self.get_scale();
-        let mut candidates: Vec<(Uuid, Rect, Rect)> = Vec::new(); // (id, doc_bounds, selrect)
-
-        let root_ids: Vec<Uuid> = match tree.get(&Uuid::nil()) {
-            Some(root) => root.children_ids(false),
-            None => Vec::new(),
+    /// Draws `element` on the current tile from the pixels it had when the drag
+    /// started. Returns false when the tile has to render it.
+    fn draw_drag_crop(
+        &mut self,
+        element: &Shape,
+        clip_bounds: Option<&ClipStack>,
+        scale: f32,
+        target_surface: SurfaceId,
+    ) -> bool {
+        let Some(tile) = self.current_tile else {
+            return false;
         };
 
-        for shape_id in root_ids {
-            let Some(shape) = tree.get(&shape_id) else {
-                continue;
-            };
-            if shape.hidden {
-                continue;
-            }
+        self.surfaces.canvas(target_surface).save();
+        self.surfaces.canvas(target_surface).reset_matrix();
 
-            let doc_bounds = self.get_cached_extrect(shape, tree, 1.0);
-            if !doc_bounds.intersects(viewport) {
-                continue;
-            }
-
-            // Also require selrect to be visible; used for drag delta placement.
-            let selrect = shape.selrect();
-            if !selrect.intersects(viewport) {
-                continue;
-            }
-
-            candidates.push((shape.id, doc_bounds, selrect));
+        if let Some(clips) = clip_bounds {
+            let antialias = element.should_use_antialias(scale, self.options.antialias_threshold);
+            self.clip_target_surface_to_stack(clips, target_surface, scale, antialias);
         }
 
-        // Filter out any candidate that overlaps with any other candidate.
-        // Sort by left edge so the inner loop can break early once no further
-        // x-overlap is possible, reducing comparisons from O(N²) to O(N log N)
-        // in typical layouts where shapes are spread out.
-        candidates.sort_unstable_by(|a, b| {
-            a.1.left
-                .partial_cmp(&b.1.left)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let n = candidates.len();
-        let mut is_overlapping = vec![false; n];
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if candidates[j].1.left >= candidates[i].1.right {
-                    break; // sorted: no further x-overlap possible for i
-                }
-                if is_overlapping[i] && is_overlapping[j] {
-                    continue; // both already excluded, skip check
-                }
-                if candidates[i].1.intersects(candidates[j].1) {
-                    is_overlapping[i] = true;
-                    is_overlapping[j] = true;
-                }
+        let translation = self
+            .surfaces
+            .get_render_context_translation(self.render_area, scale);
+        let margins = self.surfaces.margins();
+        let canvas = self.surfaces.canvas(target_surface);
+        // If the crop includes shadows/blur (extrect pixels outside the fill/stroke
+        // silhouette), do NOT apply the silhouette clip or we'd cut those pixels.
+        if element.shadows.is_empty() && element.blur.is_none() {
+            if let Some(clip_path) = element.drag_crop_clip_path() {
+                let mut doc_to_tile = Matrix::new_identity();
+                // Map document-space coordinates into tile pixels.
+                // Rendering surfaces apply: scale(scale) then translate(translation) in doc units.
+                // Equivalent point mapping: (doc + translation) * scale.
+                doc_to_tile.post_translate((translation.0, translation.1));
+                doc_to_tile.post_scale((scale, scale), None);
+                let clip_path = clip_path.make_transform(&doc_to_tile);
+                canvas.clip_path(&clip_path, skia::ClipOp::Intersect, true);
             }
         }
-        let non_overlapping: Vec<(Uuid, Rect, Rect)> = candidates
-            .iter()
-            .zip(is_overlapping.iter())
-            .filter_map(|((id, bounds, selrect), ov)| {
-                if !ov {
-                    Some((*id, *bounds, *selrect))
-                } else {
-                    None
-                }
-            })
-            .collect();
 
-        let vb_left = self.viewbox.area.left;
-        let vb_top = self.viewbox.area.top;
-        let (bb_w, bb_h) = self.surfaces.surface_size(SurfaceId::Backbuffer);
-        let max_snap_px = get_gpu_state().max_texture_size();
-
-        // Snapshot the atlas once for the whole pass so that all shapes sharing
-        // the tile/atlas fallback path reuse the same GPU image rather than each
-        // triggering a separate `image_snapshot` flush.
-        let atlas_snap = self.surfaces.atlas.snapshot_for_drag_crop();
-
-        // Scratch surface reused across all shapes that need the tile/atlas
-        // fallback — avoids one WebGL texture allocation per shape.
-        // Created lazily on first use and grown if a later shape needs more space.
-        let mut scratch_surface: Option<skia::Surface> = None;
-
-        for (id, doc_bounds, selrect) in non_overlapping {
-            let left = ((doc_bounds.left - vb_left) * scale).floor() as i32;
-            let top = ((doc_bounds.top - vb_top) * scale).floor() as i32;
-            let right = ((doc_bounds.right - vb_left) * scale).ceil() as i32;
-            let bottom = ((doc_bounds.bottom - vb_top) * scale).ceil() as i32;
-            if right <= left || bottom <= top {
-                continue;
-            }
-            let src_irect = skia::IRect::new(left, top, right, bottom);
-
-            let src_doc_bounds = Rect::new(
-                src_irect.left as f32 / scale + vb_left,
-                src_irect.top as f32 / scale + vb_top,
-                src_irect.right as f32 / scale + vb_left,
-                src_irect.bottom as f32 / scale + vb_top,
-            );
-
-            let full_w = src_irect.width();
-            let full_h = src_irect.height();
-            let (win_ox, win_oy, win_w, win_h) = drag_crop_snapshot_window_px(
-                max_snap_px,
-                full_w,
-                full_h,
-                viewport,
-                vb_left,
-                vb_top,
+        let drawn = self.drag_crops.as_ref().is_some_and(|crops| {
+            crops.draw(
+                canvas,
+                element,
+                tile,
+                skia::Point::new(margins.width as f32, margins.height as f32),
                 scale,
-                src_irect.left,
-                src_irect.top,
-                src_doc_bounds,
-            );
-            let window_irect = skia::IRect::new(
-                src_irect.left + win_ox,
-                src_irect.top + win_oy,
-                src_irect.left + win_ox + win_w,
-                src_irect.top + win_oy + win_h,
-            );
-
-            let src_doc_window = Rect::new(
-                window_irect.left as f32 / scale + vb_left,
-                window_irect.top as f32 / scale + vb_top,
-                window_irect.right as f32 / scale + vb_left,
-                window_irect.bottom as f32 / scale + vb_top,
-            );
-
-            let in_backbuffer = window_irect.left >= 0
-                && window_irect.top >= 0
-                && window_irect.right <= bb_w
-                && window_irect.bottom <= bb_h;
-
-            let backbuffer_snap = if in_backbuffer {
-                self.surfaces
-                    .snapshot_rect(SurfaceId::Backbuffer, window_irect)
-            } else {
-                None
-            };
-
-            let image = if let Some(img) = backbuffer_snap {
-                img
-            } else {
-                // Ensure the scratch surface is large enough for this window.
-                // Grow (reallocate) only when necessary so that the common case
-                // of similarly-sized shapes pays zero extra allocation cost.
-                let needs_alloc = scratch_surface
-                    .as_ref()
-                    .is_none_or(|s| s.width() < win_w || s.height() < win_h);
-                if needs_alloc {
-                    scratch_surface = get_gpu_state()
-                        .create_surface_with_isize(skia::ISize::new(win_w, win_h))
-                        .ok();
-                }
-                let Some(scratch) = scratch_surface.as_mut() else {
-                    continue;
-                };
-                let Some(img) = self.surfaces.try_snapshot_doc_rect_from_tiles_and_atlas(
-                    scratch,
-                    atlas_snap.as_ref(),
-                    src_doc_window,
-                    window_irect,
-                    win_w,
-                    win_h,
-                    vb_left,
-                    vb_top,
-                    scale,
-                ) else {
-                    continue;
-                };
-                img
-            };
-
-            self.backbuffer_crop_cache.insert(
-                id,
-                InteractiveDragCrop {
-                    src_doc_bounds: src_doc_window,
-                    src_selrect: selrect,
-                    capture_vb_left: vb_left,
-                    capture_vb_top: vb_top,
-                    capture_src_left: window_irect.left,
-                    capture_src_top: window_irect.top,
-                    image,
-                },
-            );
-        }
+            )
+        });
+        canvas.restore();
+        drawn
     }
 
     pub fn render_from_cache(&mut self, shapes: ShapesPoolRef) {
@@ -2670,8 +2481,6 @@ impl RenderState {
             FrameType::ViewportReady => {
                 // Visible tiles are done: present now so the user sees the
                 // viewport without waiting for interest-ring pre-render.
-                // Defer crop-cache rebuild to Full — it is expensive on large
-                // HiDPI viewports and is not needed until the next drag.
                 self.present_frame(tree);
                 self.viewport_presented = true;
                 wapi::notify_tiles_render_complete!();
@@ -2679,18 +2488,8 @@ impl RenderState {
             }
             FrameType::Full => {
                 if !self.viewport_presented {
-                    // A full-quality frame is now complete (no early viewport
-                    // present). Rebuild crop cache and present.
-                    if !self.options.is_fast_mode() && !self.options.is_interactive_transform() {
-                        self.rebuild_backbuffer_crop_cache(tree);
-                    }
                     self.present_frame(tree);
                     wapi::notify_tiles_render_complete!();
-                } else if !self.options.is_fast_mode() && !self.options.is_interactive_transform() {
-                    // Interest fill finished after ViewportReady. Backbuffer
-                    // still holds the viewport compose; rebuild crop cache
-                    // off the sharp-snap frame.
-                    self.rebuild_backbuffer_crop_cache(tree);
                 }
                 performance::end_measure!("render");
             }
@@ -4157,79 +3956,17 @@ impl RenderState {
             }
 
             // Interactive drag cache: if this node is cacheable during interactive transform,
-            // draw it directly from Backbuffer crop on the current tile surface and skip
-            // traversing/rendering the subtree.
-            if self.options.is_interactive_transform() {
-                let use_cached = self.should_use_cached_top_level_during_interactive(
+            // draw it from the tiles cached before the drag and skip its subtree.
+            if self.options.is_interactive_transform()
+                && self.should_use_cached_top_level_during_interactive(
                     node_id,
                     tree,
                     modifier_ids,
                     moved_bounds,
-                );
-
-                if use_cached {
-                    if let Some(crop) = self.backbuffer_crop_cache.get(&node_id).cloned() {
-                        self.surfaces.canvas(target_surface).save();
-                        self.surfaces.canvas(target_surface).reset_matrix();
-
-                        if let Some(clips) = clip_bounds.as_ref() {
-                            let antialias = element
-                                .should_use_antialias(scale, self.options.antialias_threshold);
-                            self.clip_target_surface_to_stack(
-                                clips,
-                                target_surface,
-                                scale,
-                                antialias,
-                            );
-                        }
-
-                        let crop_image = &crop.image;
-                        let crop_src_selrect = crop.src_selrect;
-
-                        let cur_selrect = tree.get(&node_id).map(|s| s.selrect());
-                        let (dx, dy) = match cur_selrect {
-                            Some(cur) => (
-                                cur.left - crop_src_selrect.left,
-                                cur.top - crop_src_selrect.top,
-                            ),
-                            None => (0.0, 0.0),
-                        };
-                        let translation = self
-                            .surfaces
-                            .get_render_context_translation(self.render_area, scale);
-
-                        let canvas = self.surfaces.canvas(target_surface);
-                        // If the crop includes shadows/blur (extrect pixels outside the fill/stroke
-                        // silhouette), do NOT apply the silhouette clip or we'd cut those pixels.
-                        let should_clip_crop = element.shadows.is_empty() && element.blur.is_none();
-                        if should_clip_crop {
-                            if let Some(clip_path) = element.drag_crop_clip_path() {
-                                let mut doc_to_tile = Matrix::new_identity();
-                                // Map document-space coordinates into tile pixels.
-                                // Rendering surfaces apply: scale(scale) then translate(translation) in doc units.
-                                // Equivalent point mapping: (doc + translation) * scale.
-                                doc_to_tile.post_translate((translation.0, translation.1));
-                                doc_to_tile.post_scale((scale, scale), None);
-                                let clip_path = clip_path.make_transform(&doc_to_tile);
-                                canvas.clip_path(&clip_path, skia::ClipOp::Intersect, true);
-                            }
-                        }
-                        let doc_left =
-                            crop.capture_vb_left + (crop.capture_src_left as f32 / scale) + dx;
-                        let doc_top =
-                            crop.capture_vb_top + (crop.capture_src_top as f32 / scale) + dy;
-
-                        let x = (doc_left + translation.0) * scale;
-                        let y = (doc_top + translation.1) * scale;
-                        let bw = crop_image.width() as f32;
-                        let bh = crop_image.height() as f32;
-                        let dst = skia::Rect::from_xywh(x, y, bw, bh);
-                        canvas.draw_image_rect(crop_image, None, dst, &skia::Paint::default());
-
-                        canvas.restore();
-                    }
-                    continue;
-                }
+                )
+                && self.draw_drag_crop(element, clip_bounds.as_ref(), scale, target_surface)
+            {
+                continue;
             }
 
             // Enter focus early so shadow_before_layer can run (it needs focus_mode.is_active())
@@ -5061,7 +4798,7 @@ impl RenderState {
 
     pub fn prepare_context_loss_cleanup(&mut self) {
         // Drop cached GPU-backed snapshots before dropping the render state.
-        self.backbuffer_crop_cache.clear();
+        self.drag_crops = None;
         self.surfaces.invalidate_tile_cache();
         // Mark context as abandoned so resource destructors avoid issuing
         // GL commands when the browser has already lost/restored the context.

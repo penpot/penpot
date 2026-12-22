@@ -359,10 +359,13 @@ pub extern "C" fn set_view_end() -> Result<()> {
 #[wasm_error]
 pub extern "C" fn set_modifiers_start() -> Result<()> {
     performance::begin_measure!("set_modifiers_start");
-    let render_state = get_render_state();
-    render_state.moving_extrects.clear();
-    render_state.options.set_fast_mode(true);
-    render_state.options.set_interactive_transform(true);
+    with_state!(state, {
+        let render_state = get_render_state();
+        render_state.moving_extrects.clear();
+        render_state.begin_drag_crops(&state.shapes);
+        render_state.options.set_fast_mode(true);
+        render_state.options.set_interactive_transform(true);
+    });
     performance::end_measure!("set_modifiers_start");
     Ok(())
 }
@@ -377,6 +380,7 @@ pub extern "C" fn set_modifiers_end() -> Result<()> {
     performance::begin_measure!("set_modifiers_end");
     let render_state = get_render_state();
     render_state.moving_extrects.clear();
+    render_state.end_drag_crops();
     render_state.options.set_fast_mode(false);
     render_state.options.set_interactive_transform(false);
     performance::end_measure!("set_modifiers_end");

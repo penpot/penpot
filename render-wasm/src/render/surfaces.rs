@@ -5,7 +5,10 @@ use crate::{get_gpu_state, performance};
 
 use skia_safe::{self as skia, IRect, Paint, RRect, Rect};
 
-use super::{gpu_state::GpuState, tiles, tiles::Tile, tiles::TileRect, tiles::TileViewbox};
+use super::{
+    drag_crops::FrozenTiles, gpu_state::GpuState, tiles, tiles::Tile, tiles::TileRect,
+    tiles::TileViewbox,
+};
 use crate::math::Point;
 
 use base64::{engine::general_purpose, Engine as _};
@@ -460,21 +463,6 @@ impl DocAtlas {
         }
         Ok(())
     }
-
-    /// Returns a snapshot of the atlas together with its scale and origin, so the
-    /// caller can take it **once** per `rebuild_backbuffer_crop_cachef` and share it
-    /// across all shapes that need the tile/atlas fallback path — avoiding an
-    /// `image_snapshot` (and potential GPU flush) per shape.
-    pub fn snapshot_for_drag_crop(&mut self) -> Option<(skia::Image, f32, skia::Point)> {
-        if self.is_empty() {
-            return None;
-        }
-        Some((
-            self.surface.image_snapshot(),
-            self.scale.max(0.01),
-            self.origin,
-        ))
-    }
 }
 
 pub struct Surfaces {
@@ -762,11 +750,6 @@ impl Surfaces {
         } else {
             Ok(None)
         }
-    }
-
-    pub fn snapshot_rect(&mut self, id: SurfaceId, irect: skia::IRect) -> Option<skia::Image> {
-        let surface = self.get_mut(id);
-        surface.image_snapshot_with_bounds(irect)
     }
 
     /// Returns a mutable reference to the canvas and automatically marks
@@ -1316,111 +1299,18 @@ impl Surfaces {
         self.tiles.has(tile, scale)
     }
 
-    /// Builds a 1:1 workspace-pixel snapshot for `src_doc_bounds` / `src_irect` into
-    /// `scratch`, then returns the sub-region `[0, out_w) × [0, out_h)` as an image.
-    ///
-    /// `scratch` must be at least `out_w × out_h` pixels — the caller is responsible
-    /// for allocating (and **reusing across shapes**) a surface large enough to hold
-    /// the largest window needed in one `rebuild_backbuffer_crop_cache` pass.
-    ///
-    /// `atlas_snap` is a pre-snapshotted view of the persistent atlas produced by
-    /// [`Surfaces::atlas.snapshot_for_drag_crop`]; pass `None` when no atlas exists.
-    ///
-    /// For each tile cell intersecting `src_doc_bounds`: draws from
-    /// [`TileTextureCache`] when present; otherwise samples the atlas.
-    #[allow(clippy::too_many_arguments)]
-    pub fn try_snapshot_doc_rect_from_tiles_and_atlas(
-        &mut self,
-        scratch: &mut skia::Surface,
-        atlas_snap: Option<&(skia::Image, f32, skia::Point)>,
-        src_doc_bounds: skia::Rect,
-        src_irect: IRect,
-        out_w: i32,
-        out_h: i32,
-        vb_left: f32,
-        vb_top: f32,
-        scale: f32,
-    ) -> Option<skia::Image> {
-        if out_w <= 0 || out_h <= 0 || src_doc_bounds.is_empty() {
+    /// The tiles cached at `scale`, or `None` when there are none.
+    pub fn freeze_tiles(&mut self, scale: f32) -> Option<FrozenTiles> {
+        let slots = self.tiles.content_rects(scale);
+        if slots.is_empty() {
             return None;
         }
-
-        let canvas = scratch.canvas();
-        canvas.clear(skia::Color::TRANSPARENT);
-
-        let tile_size = tiles::get_tile_size(scale);
-        let tr = tiles::get_tiles_for_rect(src_doc_bounds, tile_size);
-        let ix0 = src_irect.left as f32;
-        let iy0 = src_irect.top as f32;
-        let paint = skia::Paint::default();
-
-        for ty in tr.y1()..=tr.y2() {
-            for tx in tr.x1()..=tr.x2() {
-                let tile = Tile(tx, ty);
-                let tile_doc = tiles::get_tile_rect(tile, scale);
-                let mut clip_doc = tile_doc;
-                if !clip_doc.intersect(src_doc_bounds) || clip_doc.is_empty() {
-                    continue;
-                }
-
-                let dst = skia::Rect::from_ltrb(
-                    (clip_doc.left - vb_left) * scale - ix0,
-                    (clip_doc.top - vb_top) * scale - iy0,
-                    (clip_doc.right - vb_left) * scale - ix0,
-                    (clip_doc.bottom - vb_top) * scale - iy0,
-                );
-
-                if let Some(tile_ref) = self.tiles.get(tile, scale) {
-                    let bounds = skia::IRect::from_ltrb(
-                        tile_ref.rect.left as i32,
-                        tile_ref.rect.top as i32,
-                        tile_ref.rect.right as i32,
-                        tile_ref.rect.bottom as i32,
-                    );
-                    let Some(tile_image) = self.tile_atlas.image_snapshot_with_bounds(bounds)
-                    else {
-                        panic!("Cannot retrieve tile image");
-                    };
-                    let iw = tile_image.width() as f32;
-                    let ih = tile_image.height() as f32;
-                    let td_w = tile_doc.width().max(1e-6);
-                    let td_h = tile_doc.height().max(1e-6);
-
-                    let src = skia::Rect::from_ltrb(
-                        ((clip_doc.left - tile_doc.left) / td_w) * iw,
-                        ((clip_doc.top - tile_doc.top) / td_h) * ih,
-                        ((clip_doc.right - tile_doc.left) / td_w) * iw,
-                        ((clip_doc.bottom - tile_doc.top) / td_h) * ih,
-                    );
-
-                    canvas.draw_image_rect(
-                        tile_image,
-                        Some((&src, skia::canvas::SrcRectConstraint::Fast)),
-                        dst,
-                        &paint,
-                    );
-                } else {
-                    let snap = atlas_snap?;
-                    let (atlas, a_scale, origin) = (&snap.0, snap.1, snap.2);
-                    let sx = (clip_doc.left - origin.x) * a_scale;
-                    let sy = (clip_doc.top - origin.y) * a_scale;
-                    let sw = clip_doc.width() * a_scale;
-                    let sh = clip_doc.height() * a_scale;
-                    if sw <= 0.0 || sh <= 0.0 {
-                        continue;
-                    }
-                    let src = skia::Rect::from_xywh(sx, sy, sw, sh);
-                    canvas.draw_image_rect(
-                        atlas,
-                        Some((&src, skia::canvas::SrcRectConstraint::Fast)),
-                        dst,
-                        &paint,
-                    );
-                }
-            }
-        }
-
-        scratch.image_snapshot_with_bounds(IRect::new(0, 0, out_w, out_h))
+        Some(FrozenTiles {
+            atlas: self.tile_atlas.image_snapshot(),
+            sampling: self.tile_atlas_sampling(),
+            scale,
+            slots,
+        })
     }
 
     pub fn remove_cached_tile_surface(&mut self, tile: Tile) {
@@ -1784,6 +1674,18 @@ impl TileTextureCache {
         }
     }
 
+    /// Where the content of each tile cached at `scale` is inside the atlas.
+    fn content_rects(&self, scale: f32) -> FxHashMap<Tile, skia::Rect> {
+        self.grid
+            .iter()
+            .filter(|(key, _)| key.matches_scale(scale) && !self.removed.contains(key))
+            .map(|(key, tile_ref)| {
+                let content = tiles::tile_atlas_content_rect(tile_ref.rect, self.slot_size);
+                (key.tile, content)
+            })
+            .collect()
+    }
+
     pub fn update(&mut self, viewbox: &Viewbox, tile_viewbox: &TileViewbox) {
         let dest_scale = self.dest_scale();
         let scale = viewbox.get_scale();
@@ -1944,14 +1846,6 @@ impl TileTextureCache {
         }
 
         tile_ref
-    }
-
-    pub fn get(&mut self, tile: Tile, scale: f32) -> Option<&TileAtlasTextureRef> {
-        let key = TileCacheKey::new(tile, scale);
-        if self.removed.contains(&key) {
-            return None;
-        }
-        self.grid.get(&key)
     }
 
     pub fn remove(&mut self, tile: Tile) {
