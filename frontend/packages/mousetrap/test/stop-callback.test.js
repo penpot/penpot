@@ -19,7 +19,46 @@ describe("stopCallback", () => {
     }
   });
 
-  it("stops buttons only for tab combos, tolerating a missing combo", () => {
+  it("leaves Enter to a focused button and keeps the canvas shortcut", () => {
+    const { mousetrap, target } = freshInstance();
+    let calls = 0;
+    mousetrap.bind("enter", () => {
+      calls++;
+    });
+
+    const enter = { key: "Enter", code: "Enter" };
+    fire(
+      target,
+      makeKeyEvent({ ...enter, target: makeElement({ tagName: "BUTTON" }) }),
+    );
+    assert.equal(calls, 0);
+
+    fire(target, makeKeyEvent(enter));
+    assert.equal(calls, 1);
+  });
+
+  it("allows Enter after a click even if keydown makes focus visible", () => {
+    const { mousetrap, target } = freshInstance();
+    let visible = false;
+    const button = makeElement({ tagName: "BUTTON", matches: () => visible });
+    const event = makeKeyEvent({ key: "Enter", code: "Enter", target: button });
+    const focus = { type: "focusin", composedPath: () => [button] };
+    assert.equal(mousetrap.stopCallback(event, button, "enter"), false);
+    fire(target, focus);
+    visible = true;
+    assert.equal(mousetrap.stopCallback(event, button, "enter"), false);
+
+    fire(target, focus);
+    assert.equal(mousetrap.stopCallback(event, button, "enter"), true);
+    fire(target, {
+      type: "pointerdown",
+      composedPath: () => [{ closest: () => button }],
+    });
+    assert.equal(mousetrap.stopCallback(event, button, "enter"), false);
+  });
+
+  it("preserves button navigation and allows other shortcuts", () => {
+    assert.equal(stopped({ tagName: "BUTTON" }, {}, "ctrl+enter"), false);
     assert.equal(stopped({ tagName: "BUTTON" }, {}, "shift+tab"), true);
     assert.equal(stopped({ tagName: "BUTTON" }, {}, "ctrl+z"), false);
     assert.equal(stopped({ tagName: "BUTTON" }, {}, undefined), false);
@@ -193,6 +232,6 @@ describe("exports", () => {
       },
     };
     new Klass(target);
-    assert.deepEqual(seen, ["keydown", "keyup"]);
+    assert.deepEqual(seen, ["focusin", "pointerdown", "keydown", "keyup"]);
   });
 });
