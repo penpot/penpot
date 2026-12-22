@@ -140,7 +140,7 @@
   (let [old  (-> (old-copy [[["Price: " {:color :red}] ["$10" {:weight 700 :color :red}]]]
                            #{:content-group :text-content-attribute})
                  (update :features disj "components/text-overrides")
-                 (assoc :migrations (disj fmg/available-migrations "0043-recompute-text-overrides")))
+                 (assoc :migrations (disj fmg/available-migrations "0046-recompute-text-overrides")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (contains? (:features file) "components/text-overrides"))
     (t/is (contains? cfeat/default-features "components/text-overrides"))
@@ -148,7 +148,7 @@
 
 (t/deftest migration-converts-a-content-group-alone
   (let [old  (-> (old-copy [[["Cost: "] ["$10" {:weight 700}]]] #{:content-group})
-                 (assoc :migrations (disj fmg/available-migrations "0044-recompute-content-group-alone")))
+                 (assoc :migrations (disj fmg/available-migrations "0047-recompute-content-group-alone")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (= #{:content-group :text-content-text} (touched file :copy-child)))))
 

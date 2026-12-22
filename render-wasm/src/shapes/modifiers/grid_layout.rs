@@ -1459,7 +1459,7 @@ mod tests {
 
         let grid = shapes.get(&grid_id).unwrap();
         // three equal columns as wide as the widest child, two gaps, two paddings
-        let size = min_size(true, grid, &shapes, &HashMap::new());
+        let size = min_size(true, grid, &shapes, &FxHashMap::default());
         assert!(
             (size - (3.0 * 60.0 + 2.0 * 9.0 + 2.0 * 6.0)).abs() < 0.01,
             "{size}"

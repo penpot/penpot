@@ -544,7 +544,7 @@
    (expected-geometry file container libraries shape (constantly libraries)))
   ([file container libraries shape libraries-for-shape]
    (expected-geometry file container libraries shape libraries-for-shape false))
-  ([file container libraries shape libraries-for-shape placement?]
+  ([file container _libraries shape libraries-for-shape placement?]
    (let [objects (:objects container)
          top-id  (:id shape)]
      (letfn [(expected [shape visited]
