@@ -2712,6 +2712,22 @@
                     {})]
     (cfcp/convert-text-overrides data libraries)))
 
+(defmethod migrate-data "0046-mark-swaps-without-slot"
+  ;; swaps made before swap slots, which 0042 found no slot for
+  [data _]
+  (let [libraries (if (:libs data)
+                    (deref (:libs data))
+                    {})]
+    (cfcp/convert-pre-slot-swaps data libraries)))
+
+(defmethod migrate-data "0047-add-flip-overrides"
+  ;; flips become an override apart from the geometry of a copy
+  [data _]
+  (let [libraries (if (:libs data)
+                    (deref (:libs data))
+                    {})]
+    (cfcp/add-flip-overrides data libraries)))
+
 (defmethod migrate-data "0045-repair-svg-attr-maps"
   ;; Some imported files hold an svg attribute other than `:style` as a map
   ;; an old reader split out of its text, as `{:url(#filter_2) nil}` for
@@ -2853,4 +2869,6 @@
          "0042-convert-swap-slots-to-swap-groups"
          "0043-recompute-text-overrides"
          "0044-recompute-content-group-alone"
-         "0045-repair-svg-attr-maps"]))
+         "0045-repair-svg-attr-maps"
+         "0046-mark-swaps-without-slot"
+         "0047-add-flip-overrides"]))

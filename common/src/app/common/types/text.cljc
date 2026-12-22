@@ -849,18 +849,49 @@
   (keep-indexed (fn [i paragraph] (when (contains? paragraph :empty-run) i))
                 (:paragraphs letters)))
 
+(defn- replaced-runs
+  "Index in the letters of `dst` -> the run index in `src` of the letter it
+   replaced, for the letters `lmap` (`letter-map`) maps to none: the letters
+   of `dst` between two shared letters (or an end of the text) take, in
+   order, the letters of `src` between the same two, and the last of them
+   when there are fewer. Letters with none to take, insertions, are left
+   out."
+  [src dst lmap]
+  (let [src-letters (:letters src)
+        dst-letters (:letters dst)
+        n           (count dst-letters)
+        close-gap   (fn [acc gap src-from src-to]
+                      (let [taken (filterv some? (map #(:ri (nth src-letters %)) (range src-from src-to)))]
+                        (if (empty? taken)
+                          acc
+                          (reduce (fn [acc [k j]] (assoc acc j (nth taken (min k (dec (count taken))))))
+                                  acc
+                                  (map-indexed vector gap)))))]
+    (loop [j 0 gap [] src-from 0 acc {}]
+      (if (= j n)
+        (close-gap acc gap src-from (count src-letters))
+        (if-let [i (get lmap j)]
+          (recur (inc j) [] (inc i) (close-gap acc gap src-from i))
+          (recur (inc j)
+                 (cond-> gap (some? (:run (nth dst-letters j))) (conj j))
+                 src-from
+                 acc))))))
+
 (defn- place-run-values
   "The values of the runs of `src` (`values`, by run index; `keys` tell
    them apart) placed on the letters of `dst`, given `lmap` (`letter-map`):
    1. a value the same across `src` applies to every letter;
    2. a letter both texts share takes its value in `src`;
-   3. any other letter takes the value of the letter before it, across line
-      breaks; letters at the start take the first shared letter after them,
-      and with nothing shared, the first letter of `src`.
+   3. any other letter, with `own` (the values of `dst`, by run index),
+      keeps its own value; with `replaced?`, takes the value of the letter
+      of `src` it replaced (`replaced-runs`); otherwise, and for an
+      insertion, the value of the letter before it, across line breaks.
+      Letters at the start take the first shared letter after them, and
+      with nothing shared, the first letter of `src`.
    Gives `:letters`, a value per letter of `dst` (nil for a line break),
    and `:empty`, paragraph index -> value for its paragraphs with no
-   letters."
-  [src dst lmap values ks]
+   letters, which keep their own with `own`."
+  [src dst lmap values ks & {:keys [own replaced?]}]
   (let [runs    (:runs src)
         filled  (into [] (remove #(:empty? (nth runs %))) (range (count runs)))
         ris     (if (seq filled) filled (range (count runs)))
@@ -873,21 +904,29 @@
            :empty   (into {} (map (fn [i] [i value])) (empty-paragraphs dst))})
         (let [src-letters (:letters src)
               direct      (fn [j] (some->> (get lmap j) (nth src-letters) :ri (nth values)))
+              replaced    (if replaced? (replaced-runs src dst lmap) {})
+              other       (fn [j] (if (some? own)
+                                    (nth own (:ri (nth letters j)))
+                                    (some->> (get replaced j) (nth values))))
               fallback    (or (some direct (range n)) (nth values (first ris)))
-              no-letters? (set (empty-paragraphs dst))]
+              no-letters? (set (empty-paragraphs dst))
+              empty-value (fn [paragraph prev]
+                            (if (some? own)
+                              (nth own (get-in dst [:paragraphs paragraph :empty-ri]))
+                              (or prev fallback)))]
           (loop [j       0
                  prev    nil
                  out     (transient [])
-                 empties (if (no-letters? 0) {0 fallback} {})]
+                 empties (if (no-letters? 0) {0 (empty-value 0 nil)} {})]
             (if (= j n)
               {:letters (persistent! out) :empty empties}
               (let [{:keys [run paragraph]} (nth letters j)]
                 (if (some? run)
-                  (let [value (or (direct j) prev fallback)]
+                  (let [value (or (direct j) (other j) prev fallback)]
                     (recur (inc j) value (conj! out value) empties))
                   (recur (inc j) prev (conj! out nil)
                          (cond-> empties
-                           (no-letters? paragraph) (assoc paragraph (or prev fallback)))))))))))))
+                           (no-letters? paragraph) (assoc paragraph (empty-value paragraph prev)))))))))))))
 
 (defn- paragraph-map
   "Paragraph index in `dst` -> the paragraph of `src` that holds its first
@@ -939,11 +978,19 @@
 
 (defn- place-unit
   "The values of `unit` of `src` (`src-values`, as `unit-values` gives them)
-   placed on `dst`; with `keys?`, the keys of its styles, else the styles."
-  [src dst lmap unit [styles ks] keys?]
+   placed on `dst`; with `keys?`, the keys of its styles, else the styles.
+   The letters of `dst` it does not share, by `rule`: `:own`, as the
+   letters of `dst` are its own, keep their values; `:replaced` take those
+   of the letters of `src` they replaced; `:before` take the value of the
+   letter before (see `place-run-values`)."
+  [src dst lmap unit [styles ks] keys? rule]
   (let [values (if keys? ks styles)]
     (case (get-in style-units [unit :level])
-      :run       (place-run-values src dst lmap values ks)
+      :run       (case rule
+                   :own      (let [[own-styles own-ks] (unit-values dst unit)]
+                               (place-run-values src dst lmap values ks :own (if keys? own-ks own-styles)))
+                   :replaced (place-run-values src dst lmap values ks :replaced? true)
+                   :before   (place-run-values src dst lmap values ks))
       :paragraph (place-paragraph-values src dst lmap values ks)
       :root      values)))
 
@@ -986,7 +1033,9 @@
    to the runs that show the same weight and style."
   [dst placed drop-typo? variants]
   (let [placed      (cond-> placed (some? variants) (assoc ::variant variants))
-        run-units   (filterv #(or (= % ::variant) (= :run (get-in style-units [% :level]))) (keys placed))
+        ;; the variant ids go after the weights, which may hold other ones
+        run-units   (cond-> (filterv #(= :run (get-in style-units [% :level])) (keys placed))
+                      (some? variants) (conj ::variant))
         ;; a run that already shows the placed style keeps its own values;
         ;; but its variant id names a font of its own family, so with a new
         ;; family it takes the placed one
@@ -1096,29 +1145,29 @@
       (let [src    (content->letters other)
             dst    (content->letters base)
             lmap   (delay (letter-map src dst))
+            rule   (if own-letters? :own :replaced)
             placed (into {}
                          (keep (fn [unit]
                                  (let [src-values (unit-values src unit)]
                                    (when-not (same-everywhere? (second src-values)
                                                                (second (unit-values dst unit)))
-                                     (when-some [values (place-unit src dst @lmap unit src-values false)]
+                                     (when-some [values (place-unit src dst @lmap unit src-values false rule)]
                                        [unit values])))))
                          units)]
         (if (and (empty? placed) (not drop-typo?))
           base
-          ;; the family's side names the variants of its family, also when
-          ;; both sides show the same weight and it is not placed
-          (let [variants (when (and (contains? placed :text-content-family)
-                                    (not (contains? placed :text-content-weight)))
+          ;; the family's side names the variants of its family, also for
+          ;; the weights it does not place
+          (let [variants (when (contains? placed :text-content-family)
                            (place-unit src dst @lmap :text-content-weight
-                                       (unit-values src :text-content-weight) false))]
+                                       (unit-values src :text-content-weight) false :before))]
             (letters->content (write-units dst placed drop-typo? variants))))))))
 
 (defn- unit-differs?
   "Whether the styles of `unit` of `b` differ from those of `a` placed on
-   the letters of `b`."
-  [a b lmap unit]
-  (let [placed (place-unit a b lmap unit (unit-values a unit) true)
+   the letters of `b` by `rule` (see `place-unit`)."
+  [a b lmap unit rule]
+  (let [placed (place-unit a b lmap unit (unit-values a unit) true rule)
         [_ ks] (unit-values b unit)]
     (case (get-in style-units [unit :level])
       :run       (or (not= (:letters placed)
@@ -1132,15 +1181,18 @@
 (defn override-groups
   "The text override groups a copy whose content is `copy` must hold
    against its main's content `main`: those where the copy differs from
-   the main placed on its letters (\"different means touched\")."
-  [main copy]
+   the main placed on its letters (\"different means touched\"). The
+   letters of `copy` that `main` lacks keep their own values, so they hold
+   no override; with `:rule :before` they take the value of the letter
+   before, to tell whether two texts differ at all."
+  [main copy & {:keys [rule] :or {rule :own}}]
   (let [main (content->letters main)
         copy (content->letters copy)
         lmap (delay (letter-map main copy))]
     (cond-> (into #{}
                   (filter #(and (not (same-everywhere? (second (unit-values main %))
                                                        (second (unit-values copy %))))
-                                (unit-differs? main copy @lmap %)))
+                                (unit-differs? main copy @lmap % rule)))
                   (keys style-units))
       (not= (letters-text main) (letters-text copy))
       (conj :text-content-text))))

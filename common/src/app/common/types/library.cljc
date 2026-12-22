@@ -13,7 +13,8 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.time :as dt]
-   [app.common.types.shape :as types.shape]))
+   [app.common.types.shape :as types.shape]
+   [cuerdas.core :as str]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; COLOR LIBRARY
@@ -64,6 +65,15 @@
                :asset-id (:id color)
                :asset-type :color}))))
 
+(defn- same-color?
+  "True when the shape color `shape-color` already holds the library color
+  `library-color`, its hex spelled in any case."
+  [shape-color library-color]
+  (and (= (some-> (:color shape-color) str/lower) (some-> (:color library-color) str/lower))
+       (= (:opacity shape-color) (:opacity library-color))
+       (= (:gradient shape-color) (:gradient library-color))
+       (= (:image shape-color) (:image library-color))))
+
 ;: FIXME: revisit the API of this, i think we should pass the whole
 ;; library data here instead of only colors
 (defn sync-colors
@@ -73,14 +83,20 @@
   (letfn [(sync-color [shape position shape-color set-fn _ detach-fn]
             (if (= (:ref-file shape-color) library-id)
               (let [library-color (get library-colors (:ref-id shape-color))]
-                (if (some? library-color)
+                (cond
+                  (nil? library-color)
+                  (detach-fn shape position)
+
+                  (same-color? shape-color library-color)
+                  shape
+
+                  :else
                   (set-fn shape
                           position
                           (:color library-color)
                           (:opacity library-color)
                           (:gradient library-color)
-                          (:image library-color))
-                  (detach-fn shape position)))
+                          (:image library-color))))
               shape))]
 
     (types.shape/process-shape-colors shape sync-color)))

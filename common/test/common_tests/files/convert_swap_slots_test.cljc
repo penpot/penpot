@@ -281,3 +281,53 @@
                   (thf/validate-file!))]
     (t/is (= #{:swap-group} (:touched (ths/get-shape file :copy-star))))
     (t/is (= [(+ x 10) (+ y 20)] (position file' :copy-star)))))
+
+(defn- without-slot
+  "`file` with the swap of `label` stored as files from before swap slots
+   store it: the head refers to the root of its own component, with no
+   slot."
+  [file label]
+  (let [shape (ths/get-shape file label)]
+    (ths/update-shape file label :touched (not-empty (:touched (cfss/remove-swap-slot shape))))))
+
+(defn- convert-pre-slot
+  [file]
+  (ctf/update-file-data file #(cfcp/convert-pre-slot-swaps % {})))
+
+;; Scenario: a copy holds a swap made before swap slots. Proves: the
+;; conversion pairs it with the child it replaces and marks it as a swap,
+;; so the next sync keeps it.
+(t/deftest swap-without-slot-refers-to-the-replaced-child
+  (let [old  (-> (setup)
+                 (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
+                 (without-slot :copy-star))
+        file (-> old
+                 (convert-pre-slot)
+                 (thf/validate-file!))]
+    (t/is (= {:shape-ref (thi/id :heart-main) :touched #{}}
+             (swap-state old :copy-star)))
+    (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
+             (swap-state file :copy-star)))
+    (t/is (= (thi/id :heart) (-> file
+                                 (tho/update-color :card-star "#555555")
+                                 (tho/propagate-component-changes :card)
+                                 (thf/validate-file!)
+                                 (ths/get-shape :copy-star)
+                                 :component-id)))))
+
+;; Scenario: a copy head inside a copy that refers to the near main child
+;; it stands for, as every head that is no swap does. Proves: the
+;; conversion leaves it alone.
+(t/deftest a-head-that-is-no-swap-is-left-alone
+  (let [old  (setup)
+        file (convert-pre-slot old)]
+    (t/is (= (swap-state old :copy-star) (swap-state file :copy-star)))))
+
+(t/deftest migration-marks-swaps-without-slot
+  (let [old  (-> (setup)
+                 (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
+                 (without-slot :copy-star)
+                 (assoc :migrations (disj fmg/available-migrations "0046-mark-swaps-without-slot")))
+        file (fmg/migrate-file old (delay {}))]
+    (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
+             (swap-state file :copy-star)))))

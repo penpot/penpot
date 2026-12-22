@@ -21,6 +21,7 @@
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.texts-events :as dwte]
    [app.main.ui.workspace.shapes.text.viewport-texts-html :as vth]
+   [app.render-wasm.api :as wasm.api]
    [app.util.text-editor :as ted]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -359,6 +360,41 @@
                  "finalize must commit the edited content")
            (t/is (not (contains? (:touched copy') :geometry-group))
                  "auto-grow finalize must not mark :geometry-group on a component copy")))))))
+
+(defn- restyle-events
+  "The events `update-text-with-function` emits for the text `text1` when the
+   editor's selection restyle returns `result`."
+  [result]
+  (let [file   (-> (cthf/sample-file :file1)
+                   (cths/add-sample-shape :text1 :type :text :x 0 :y 0))
+        id     (:id (cths/get-shape file :text1))
+        state  (-> @(ths/setup-store file)
+                   (assoc :features #{"text-editor-wasm/v1"}))
+        events (atom [])
+        orig   wasm.api/apply-styles-to-selection]
+    (set! wasm.api/apply-styles-to-selection (constantly (some-> result (update :shape-id #(or % id)))))
+    (try
+      (rx/subs! #(swap! events conj %)
+                (ptk/watch (dwt/update-text-with-function id #(assoc % :fills [{:fill-color "#ff0000"}]))
+                           state (rx/subject)))
+      (finally
+        (set! wasm.api/apply-styles-to-selection orig)))
+    (map ptk/type @events)))
+
+;; Scenario: a fill is set on letters selected in the WASM text editor.
+;; Proves: only the selection's restyle is committed, not the whole text in the
+;; new fill first (that state would sync to copies that own their letters).
+(t/deftest restyling-a-selection-in-the-editor-commits-only-the-selection
+  (let [types (restyle-events {:content (txt/change-text nil "hello") :fills []})]
+    (t/is (not-any? #{:app.main.data.workspace.shapes/update-shapes} types))
+    (t/is (some #{::dwt/update-text-shape-content} types))))
+
+;; Scenario: a fill is set with no letters selected in the editor.
+;; Proves: the whole text takes it.
+(t/deftest restyling-without-a-selection-restyles-the-whole-text
+  (let [types (restyle-events nil)]
+    (t/is (some #{:app.main.data.workspace.shapes/update-shapes} types))
+    (t/is (not-any? #{::dwt/update-text-shape-content} types))))
 
 ;; Scenario: a new text is left without typing anything, so it is deleted.
 ;; Proves: its editor state goes with it, so the workspace is no longer seen as
@@ -848,3 +884,47 @@
 (t/deftest same-styled-text-sees-a-text-change
   (t/is (not (dwt/same-styled-text? (text-content {:text "Hello" :font-weight "400"})
                                     (text-content {:text "Hello!" :font-weight "400"})))))
+
+(defn- ^:async edit-text-named
+  "The name of a text with `name` and the text \"hello world\" after the
+   editor commits \"changed\", asking to rename it after its text."
+  [name]
+  (let [file    (-> (cthf/sample-file :file1)
+                    (ctho/add-frame-with-text :frame :text "hello world"
+                                              :child-params {:name name}))
+        id      (:id (cths/get-shape file :text))
+        content (txt/change-text (:content (cths/get-shape file :text)) "changed")
+        state   (await (ths/run-store-promise
+                        (ths/setup-store file)
+                        [(dwt/update-text-shape-content id content :update-name? true :name "changed")
+                         (dwt/update-text-shape-content id content :update-name? true :name "changed"
+                                                        :finalize? true)]))]
+    (:name (cths/get-shape (ths/get-file-from-state state) :text))))
+
+;; Scenario: the editor commits new text in a text named after its old
+;; text. Proves: the name follows the text.
+(t/deftest ^:async editing-a-text-named-after-its-text-renames-it
+  (t/is (= "changed" (await (edit-text-named "hello world")))))
+
+;; Scenario: the editor commits new text in a text the user named. Proves:
+;; the text keeps its name.
+(t/deftest ^:async editing-a-text-with-its-own-name-keeps-it
+  (t/is (= "Message" (await (edit-text-named "Message")))))
+
+;; Scenario: a text with two paragraphs that no range write has decorated
+;; yet. Proves: the letters of the second paragraph count from the start
+;; of the text, so a range write there finds them.
+(t/deftest range-info-counts-a-second-paragraph-from-the-text-start
+  (let [content (txt/change-text (:content (cths/sample-shape :text :type :text)) "Hello\nworld")
+        spans   (txt/node-seq txt/is-text-node? (dwt/decorate-range-info content))]
+    (t/is (= [[0 5] [6 11]] (mapv (comp (juxt :start :end) meta) spans)))))
+
+(t/deftest a-range-write-reaches-the-second-paragraph-of-a-new-text
+  (let [content (txt/change-text (:content (cths/sample-shape :text :type :text)) "Hello\nworld")
+        written (-> (dwt/decorate-range-info content)
+                    (dwt/split-content-at 6)
+                    (dwt/split-content-at 10)
+                    (dwt/update-content-range 6 10 {:font-size "20"}))]
+    (t/is (= [["Hello" "14"] ["worl" "20"] ["d" "14"]]
+             (->> (txt/node-seq txt/is-text-node? written)
+                  (mapv (juxt :text :font-size)))))))

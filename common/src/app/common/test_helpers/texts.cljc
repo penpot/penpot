@@ -491,26 +491,18 @@
 
 (defn- place-values
   "The values of the target's letters, from `source-values` (one per source
-   letter, nil for line breaks) by rules 1-3, given `shared` (target index ->
-   source index) and the target's line breaks `breaks?` (per letter)."
-  [source-values shared breaks?]
-  (let [values   (remove nil? source-values)
-        n        (count breaks?)]
+   letter, nil for line breaks), given `shared` (target index -> source
+   index) and `own-values`, the target's own (one per letter, nil for line
+   breaks): with one value across the source, that value; else a shared
+   letter takes the source's value and any other keeps its own."
+  [source-values shared own-values]
+  (let [values (remove nil? source-values)]
     (if (<= (count (distinct values)) 1)
-      (mapv (fn [b] (when-not b (first values))) breaks?)
-      (let [direct   (mapv (fn [i] (when-not (nth breaks? i)
-                                     (some->> (get shared i) (nth source-values))))
-                           (range n))
-            first-shared (some (fn [i] (when (some? (nth direct i)) (nth direct i))) (range n))
-            fallback (or first-shared (first values))]
-        (first
-         (reduce (fn [[acc prev] i]
-                   (cond
-                     (nth breaks? i)          [(conj acc nil) prev]
-                     (some? (nth direct i))   [(conj acc (nth direct i)) (nth direct i)]
-                     :else                    (let [v (or prev fallback)] [(conj acc v) v])))
-                 [[] nil]
-                 (range n)))))))
+      (mapv (fn [own] (when (some? own) (first values))) own-values)
+      (vec (map-indexed (fn [i own]
+                          (when (some? own)
+                            (or (some->> (get shared i) (nth source-values)) own)))
+                        own-values)))))
 
 (defn override-units
   "The overrides a copy whose content is `copy` must hold against its near
@@ -521,13 +513,12 @@
   (let [ml       (letters-of main)
         cl       (letters-of copy)
         shared   (shared-letters (map :letter ml) (map :letter cl))
-        breaks?  (mapv #(nil? (:node %)) cl)
         main-ps  (vec (txt/node-seq txt/is-paragraph-node? main))
         copy-ps  (vec (txt/node-seq txt/is-paragraph-node? copy))
         run-diff (for [[unit attrs] run-units
                        :let [source (mapv #(some-> (:node %) (unit-value attrs)) ml)
-                             placed (place-values source shared breaks?)
-                             actual (mapv #(some-> (:node %) (unit-value attrs)) cl)]
+                             actual (mapv #(some-> (:node %) (unit-value attrs)) cl)
+                             placed (place-values source shared actual)]
                        :when (not= placed actual)]
                    unit)
         ;; a paragraph's first shared letter names the main paragraph it

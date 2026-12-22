@@ -2240,6 +2240,36 @@
     (t/is (= [:right :top] (placing (copy file'))))
     (t/is (= 0.5 (:opacity (ths/get-shape-by-id file' (first (:shapes (copy file')))))))))
 
+(t/deftest update-main-of-an-outdated-library-copy-keeps-the-library-changes
+  ;; TC-066: the library recolours the nested child of a main, and a copy
+  ;; that has not taken that update yet pushes its own fill: the main keeps
+  ;; the library's recolour, which the copy only showed outdated
+  (let [library  (-> (thf/sample-file :library :is-shared true :page-label :lib-page)
+                     (tho/add-nested-component :c1 :main1 :main1-child :c2 :main2 :nested-head))
+        file     (-> (thf/sample-file :file1 :page-label :page1)
+                     (thc/instantiate-component :c2 :copy2 :library library
+                                                :children-labels [:copy-nested]))
+        library  (tho/update-bottom-color library :main1 "#ff0000"
+                                          :propagate-fn #(tho/propagate-component-changes % :c1))
+        page     (thf/current-page file)
+        file     (thf/apply-changes file
+                                    (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                                #{(thi/id :copy2)}
+                                                                #(assoc % :fills (ths/sample-fills-color :fill-color "#00ff00"))
+                                                                (:objects page)
+                                                                {}))
+        page     (thf/current-page file)
+        cont     (ctn/make-container page :page)
+        changes  (-> (pcb/empty-changes)
+                     (pcb/with-container cont)
+                     (cll/generate-sync-shape-inverse {(:id file) file (:id library) library}
+                                                      cont (thi/id :copy2)))
+        [_ main] (cll/split-local-changes changes)
+        library' (thf/apply-changes library main)]
+    (t/is (not= "#ff0000" (tho/bottom-fill-color file :copy2)) "the copy shows the old fill")
+    (t/is (= "#00ff00" (-> (ths/get-shape library' :main2) :fills first :fill-color)))
+    (t/is (= "#ff0000" (tho/bottom-fill-color library' :main2)))))
+
 (t/deftest test-update-main-of-a-library-copy-files-the-copy-changes-as-local
   ;; a copy of a library component swaps its nested copy and pushes it to
   ;; the library main: the copy's own changes stay in the file

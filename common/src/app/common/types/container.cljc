@@ -10,6 +10,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
+   [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.time :as-alias ct]
    [app.common.types.component :as ctk]
@@ -756,6 +757,7 @@
   it never touches the shape by itself."
   [type attr group]
   (and (or (= group :geometry-group)
+           (= group :flip-group)
            ;; :content in paths are also considered geometric
            (and (= group :content-group)
                 (= type :path)))
@@ -763,6 +765,40 @@
        ;; removed after the check added in
        ;; data/workspace/modifiers/check-delta function.
        (not (#{:width :height} attr))))
+
+(defn mirrored-in-place?
+  "Whether `shape` is `old` mirrored on its own axes: other flips over the
+   same corners, with the same size and turn. Such a flip changes nothing
+   but the flip, though it rewrites the transform."
+  [old shape]
+  (let [corners (:points shape)]
+    (and (or (not= (boolean (:flip-x old)) (boolean (:flip-x shape)))
+             (not= (boolean (:flip-y old)) (boolean (:flip-y shape))))
+         ;; a path stores no size: its bounds hold it
+         (some? (:selrect old)) (some? (:selrect shape))
+         (mth/close? (get-in old [:selrect :width]) (get-in shape [:selrect :width]) 0.01)
+         (mth/close? (get-in old [:selrect :height]) (get-in shape [:selrect :height]) 0.01)
+         (mth/close? (mod (d/nilv (:rotation old) 0) 360) (mod (d/nilv (:rotation shape) 0) 360) 0.01)
+         (= (count (:points old)) (count corners) 4)
+         (every? (fn [point] (some #(gpt/close? point %) corners)) (:points old)))))
+
+(defn flip-only-operations
+  "`operations` for `shape` with the geometry they rewrite marked as not
+   touching it, when they only mirror it in place (`mirrored-in-place?`):
+   such a flip authors the flip and nothing else."
+  [shape operations]
+  (let [sets (filter #(and (= :set (:type %)) (not (:ignore-touched %))) operations)]
+    (if (and (ctk/in-component-copy? shape)
+             (some #(#{:flip-x :flip-y} (:attr %)) sets)
+             (mirrored-in-place? shape (cts/set-attrs shape (mapv (juxt :attr :val) sets))))
+      (mapv (fn [{:keys [attr] :as op}]
+              (cond-> op
+                (and (= :set (:type op))
+                     (not (#{:flip-x :flip-y} attr))
+                     (geometry-attr? (:type shape) attr (ctk/resolve-sync-group (:type shape) attr)))
+                (assoc :ignore-geometry true)))
+            operations)
+      operations)))
 
 (defn- equal-attr?
   "True when `val` and `shape-val` are the same value of `attr`. For

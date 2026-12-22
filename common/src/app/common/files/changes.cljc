@@ -782,7 +782,10 @@
   "`shape` with the operations of `change` applied. The `:set` operations
   that ignore touched are applied in one step."
   [shape {:keys [page-id operations] :as change}]
-  (let [shape    (vary-meta shape dissoc ::ctn/touched)
+  (let [shape      (vary-meta shape dissoc ::ctn/touched)
+        operations (cond->> operations
+                     (not (untouching-sets? operations))
+                     (ctn/flip-only-operations shape))
         shape    (cttv/update-after-operations shape
                                                (if (untouching-sets? operations)
                                                  (ctn/set-shape-attrs-ignoring-touched shape operations)

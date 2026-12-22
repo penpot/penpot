@@ -647,3 +647,51 @@
           "the board moved in its parent")
     (t/is (empty? (:applied-tokens (ths/get-shape alone :child)))
           "the child moved in the board")))
+
+(defn- setup-copy-with-radius-token
+  "A component whose main child applies the radius token, and a copy of it."
+  []
+  (let [file (-> (setup-file)
+                 (tho/add-simple-component-with-copy :component1 :main-root :main-child :copy-root
+                                                     :main-child-params {:r1 10 :r2 10 :r3 10 :r4 10
+                                                                         :applied-tokens {:r1 "token-radius" :r2 "token-radius"
+                                                                                          :r3 "token-radius" :r4 "token-radius"}}))
+        copy (ths/get-shape file :copy-root)]
+    (thi/set-id! :copy-child (first (:shapes copy)))
+    file))
+
+(defn- update-copy-child
+  [file f]
+  (let [page (thf/current-page file)]
+    (thf/apply-changes file
+                       (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                   #{(thi/id :copy-child)}
+                                                   f
+                                                   (:objects page)
+                                                   {}))))
+
+(t/deftest taking-a-token-off-a-copy-authors-its-group
+  (let [file  (update-copy-child (setup-copy-with-radius-token)
+                                 #(cto/unapply-tokens-from-shape % [:r1 :r2 :r3 :r4]))
+        child (ths/get-shape file :copy-child)]
+    (t/is (empty? (:applied-tokens child)))
+    (t/is (= #{:radius-group} (:touched child)))))
+
+(t/deftest applying-a-token-on-a-copy-authors-its-group
+  (let [file  (update-copy-child (setup-copy-with-radius-token)
+                                 #(assoc % :applied-tokens {:r1 "token-radius" :r2 "token-radius"
+                                                            :r3 "token-radius" :r4 "token-radius"
+                                                            :rotation "token-rotation"}))
+        child (ths/get-shape file :copy-child)]
+    (t/is (contains? (:touched child) :geometry-group))
+    (t/is (not (contains? (:touched child) :radius-group)))))
+
+(t/deftest a-copy-that-took-a-token-off-keeps-it-off
+  (let [file  (-> (setup-copy-with-radius-token)
+                  (update-copy-child #(cto/unapply-tokens-from-shape % [:r1 :r2 :r3 :r4]))
+                  (tho/update-bottom-color :main-child "#00ff00" :propagate-fn #(tho/propagate-component-changes % :component1)))
+        child (ths/get-shape file :copy-child)]
+    ;; other groups still follow the main
+    (t/is (= "#00ff00" (-> child :fills first :fill-color)))
+    (t/is (empty? (select-keys (:applied-tokens child) [:r1 :r2 :r3 :r4])))
+    (t/is (= 10 (:r1 child)))))

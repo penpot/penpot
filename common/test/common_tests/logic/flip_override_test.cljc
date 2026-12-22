@@ -1,0 +1,261 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS INC
+
+(ns common-tests.logic.flip-override-test
+  "A copy's flip is an override of its own (`:flip-group`), apart from its
+   geometry: a turned copy takes its main's flip, a flipped copy its main's
+   turn, and a child's own flip counts relative to its root."
+  (:require
+   [app.common.files.changes-builder :as pcb]
+   [app.common.files.comp-processors :as cfcp]
+   [app.common.files.migrations :as fmg]
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
+   [app.common.logic.libraries :as cll]
+   [app.common.math :as mth]
+   [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.composable.comp.nodes :as n]
+   [app.common.test-helpers.compositions :as tho]
+   [app.common.test-helpers.files :as thf]
+   [app.common.test-helpers.ids-map :as thi]
+   [app.common.test-helpers.shapes :as ths]
+   [app.common.types.container :as ctn]
+   [clojure.test :as t]))
+
+(t/use-fixtures :each thi/test-fixture)
+
+(defn- setup
+  "A board `:main-root` (200x100) with `:main-child` (20x20) near its left
+   edge, made a component, and its copy `:copy-root` far from it, with
+   `:copy-child`."
+  []
+  (-> (thf/sample-file :file1)
+      (tho/add-frame :main-root :x 0 :y 0 :width 200 :height 100)
+      (tho/add-rect :main-child :parent-label :main-root :x 10 :y 40 :width 20 :height 20)
+      (thc/make-component :component1 :main-root)
+      (thc/instantiate-component :component1 :copy-root
+                                 :children-labels [:copy-child]
+                                 :x 500 :y 500)))
+
+(defn- transform
+  "`file` with the shape `label` and its subtree transformed by `action`
+   (`:rotate`, `:flip-x` or `:flip-y`), as the editor does."
+  ([file label action] (transform file label action nil))
+  ([file label action value]
+   (let [page    (thf/current-page file)
+         shape   (ths/get-shape file label)
+         changes (n/transform-changes page shape (n/geometry-modifiers shape action value)
+                                      {:file file :libraries {(:id file) file}})]
+     (thf/apply-changes file changes))))
+
+(defn- sync-file
+  [file]
+  (thf/apply-changes file (cll/generate-sync-file-changes (pcb/empty-changes) nil :components (:id file)
+                                                          (thi/id :component1) (:id file)
+                                                          {(:id file) file} (:id file))))
+
+(defn- axes
+  "The unit directions of the axes of `shape`, as [a b c d]."
+  [shape]
+  (let [{:keys [a b c d]} (cll/axes-matrix shape)]
+    [a b c d]))
+
+(defn- turned-flipped
+  "The axes [a b c d] of a shape turned `angle` degrees after its flips."
+  [angle flip-x? flip-y?]
+  (let [{:keys [a b c d]} (gmt/multiply (gmt/rotate-matrix angle)
+                                        (gmt/scale-matrix (gpt/point (if flip-x? -1 1) (if flip-y? -1 1))))]
+    [a b c d]))
+
+(defn- close-axes?
+  [a b]
+  (every? true? (map #(mth/close? %1 %2 1e-6) a b)))
+
+(defn- close-corners?
+  "Whether the corners of `a` and `b` are the same points, in any order."
+  [a b]
+  (let [pa (:points a) pb (:points b)]
+    (and (= (count pa) (count pb))
+         (every? (fn [p] (some #(gpt/close? p %) pb)) pa))))
+
+(defn- offset
+  "Where the center of `child` sits from the center of `root`."
+  [root child]
+  (gpt/subtract (gsh/shape->center child) (gsh/shape->center root)))
+
+(defn- mirrored-offset
+  "`delta` mirrored across the vertical axis of `root` (along its x axis
+   with `x?`, else its y axis)."
+  [root delta x?]
+  (let [[a b c d] (axes root)
+        u (if x? (gpt/point a b) (gpt/point c d))
+        k (* 2 (+ (* (:x u) (:x delta)) (* (:y u) (:y delta))))]
+    (gpt/subtract delta (gpt/point (* k (:x u)) (* k (:y u))))))
+
+(t/deftest flipping-a-copy-in-place-touches-only-its-flip
+  (let [file (transform (setup) :copy-root :flip-x)]
+    (t/is (= #{:flip-group} (:touched (ths/get-shape file :copy-root))))
+    (t/is (empty? (:touched (ths/get-shape file :copy-child))))))
+
+(t/deftest flipping-a-turned-copy-on-the-canvas-touches-its-geometry-too
+  ;; a turned shape flipped on the canvas axes turns the other way
+  (let [file (-> (setup)
+                 (transform :copy-root :rotate 30)
+                 (transform :copy-root :flip-x))]
+    (t/is (= #{:geometry-group :flip-group} (:touched (ths/get-shape file :copy-root))))))
+
+(t/deftest turned-copy-takes-the-main-flip
+  ;; TC-045 (report F38)
+  (let [file   (transform (setup) :copy-root :rotate 15)
+        before (ths/get-shape file :copy-root)
+        child  (offset before (ths/get-shape file :copy-child))
+        file   (-> file (transform :main-root :flip-x) (sync-file))
+        root   (ths/get-shape file :copy-root)]
+    (t/is (= #{:geometry-group} (:touched root)))
+    ;; mirrored on its own axes: the same corners, still turned 15
+    (t/is (close-corners? before root))
+    (t/is (close-axes? (turned-flipped 15 true false) (axes root)))
+    ;; the turn it stores is the one its axes show after its flips
+    (t/is (mth/close? 15 (:rotation root)))
+    (t/is (mth/close? 15 (:rotation (ths/get-shape file :copy-child))))
+    ;; the child mirrors with it
+    (t/is (gpt/close? (mirrored-offset before child true)
+                      (offset root (ths/get-shape file :copy-child))))))
+
+(t/deftest turned-copy-takes-the-main-vertical-flip
+  ;; TC-046
+  (let [file   (transform (setup) :copy-root :rotate 15)
+        before (ths/get-shape file :copy-root)
+        file   (-> file (transform :main-root :flip-y) (sync-file))
+        root   (ths/get-shape file :copy-root)]
+    (t/is (= #{:geometry-group} (:touched root)))
+    (t/is (close-corners? before root))
+    (t/is (close-axes? (turned-flipped 15 false true) (axes root)))
+    (t/is (mth/close? 15 (:rotation root)))))
+
+(t/deftest flipped-copy-takes-the-main-turn
+  ;; TC-050
+  (let [file (-> (setup)
+                 (transform :copy-root :flip-x)
+                 (transform :main-root :rotate 15)
+                 (sync-file))
+        root (ths/get-shape file :copy-root)
+        main (ths/get-shape file :main-root)]
+    (t/is (= #{:flip-group} (:touched root)))
+    (t/is (close-axes? (turned-flipped 15 true false) (axes root)))
+    (t/is (mth/close? (:width main) (:width root)))
+    (t/is (mth/close? (:height main) (:height root)))
+    ;; the child sits as in the main, mirrored across the turned root
+    (t/is (gpt/close? (mirrored-offset main (offset main (ths/get-shape file :main-child)) true)
+                      (offset root (ths/get-shape file :copy-child))))))
+
+(t/deftest flipped-and-turned-copy-keeps-its-orientation
+  (let [file   (-> (setup)
+                   (transform :copy-root :flip-x)
+                   (transform :copy-root :rotate 15))
+        before (ths/get-shape file :copy-root)
+        file   (-> file
+                   (transform :main-root :flip-y)
+                   (transform :main-root :rotate 30)
+                   (sync-file))]
+    (t/is (close-axes? (axes before) (axes (ths/get-shape file :copy-root))))
+    (t/is (close-corners? before (ths/get-shape file :copy-root)))))
+
+(t/deftest a-child-flip-stays-relative-to-its-root
+  ;; the icon the copy flips keeps pointing away from the rest when the
+  ;; main flips the whole card: on the canvas it flips twice
+  (let [file  (-> (setup)
+                  (transform :copy-child :flip-x)
+                  (transform :main-root :flip-x)
+                  (sync-file))
+        root  (ths/get-shape file :copy-root)
+        child (ths/get-shape file :copy-child)
+        main  (ths/get-shape file :main-root)]
+    (t/is (= #{:flip-group} (:touched child)))
+    (t/is (empty? (:touched root)))
+    (t/is (close-axes? (turned-flipped 0 true false) (axes root)))
+    (t/is (close-axes? (turned-flipped 0 false false) (axes child)))
+    ;; it sits where the main's child does: on the right
+    (t/is (gpt/close? (gpt/subtract (gsh/shape->center (ths/get-shape file :main-child)) (gsh/shape->center main))
+                      (gpt/subtract (gsh/shape->center child) (gsh/shape->center root))))))
+
+(t/deftest a-copy-flipped-back-keeps-its-own-flip
+  ;; flipping twice in place leaves the flip authored, equal to the main's
+  (let [file (-> (setup)
+                 (transform :copy-root :flip-x)
+                 (transform :copy-root :flip-x)
+                 (transform :main-root :flip-x)
+                 (sync-file))]
+    (t/is (close-axes? (turned-flipped 0 false false) (axes (ths/get-shape file :copy-root))))))
+
+;; ---- Files from before the flip override
+
+(defn- update-main
+  "`file` with the overrides of the copy `label` pushed to its main."
+  [file label]
+  (let [container (ctn/make-container (thf/current-page file) :page)]
+    (thf/apply-changes file
+                       (-> (pcb/empty-changes)
+                           (pcb/with-container container)
+                           (cll/generate-sync-shape-inverse {(:id file) file} container
+                                                            (:id (ths/get-shape file label)))))))
+
+(t/deftest update-main-pushes-the-flip-of-a-copy-child
+  (let [file (-> (setup)
+                 (transform :copy-child :flip-x)
+                 (update-main :copy-root)
+                 (sync-file))]
+    (t/is (true? (:flip-x (ths/get-shape file :main-child))))
+    (t/is (true? (:flip-x (ths/get-shape file :copy-child))))
+    (t/is (empty? (:touched (ths/get-shape file :copy-child))))))
+
+(t/deftest update-main-pushes-the-flip-of-a-copy-root
+  (let [file (-> (setup)
+                 (transform :copy-root :flip-x)
+                 (update-main :copy-root)
+                 (sync-file))
+        root (ths/get-shape file :copy-root)]
+    ;; the main mirrors in place, and the copy keeps its flip
+    (t/is (true? (:flip-x (ths/get-shape file :main-root))))
+    (t/is (mth/close? 170 (:x (ths/get-shape file :main-child))))
+    (t/is (true? (:flip-x root)))
+    (t/is (empty? (:touched root)))
+    (t/is (mth/close? (+ (:x root) 170) (:x (ths/get-shape file :copy-child))))))
+
+(defn- before-flip-override
+  "`file` as an older version stores it: the copy shapes whose flips are
+   overridden hold `:geometry-group` instead."
+  [file]
+  (-> file
+      (update :data (fn [data]
+                      (reduce (fn [data label]
+                                (let [page-id (:id (thf/current-page file))]
+                                  (update-in data [:pages-index page-id :objects (thi/id label) :touched]
+                                             #(-> (disj % :flip-group) (conj :geometry-group)))))
+                              data
+                              [:copy-root])))
+      (assoc :migrations (disj fmg/available-migrations "0047-add-flip-overrides"))))
+
+(t/deftest migration-keeps-a-flip-the-copy-authored
+  (let [file (-> (setup) (transform :copy-root :flip-x) (before-flip-override)
+                 (fmg/migrate-file (delay {})))]
+    (t/is (= #{:geometry-group :flip-group} (:touched (ths/get-shape file :copy-root))))))
+
+(t/deftest migration-lets-a-turned-copy-take-the-main-flip
+  (let [file (-> (setup) (transform :copy-root :rotate 15) (before-flip-override)
+                 (fmg/migrate-file (delay {})))]
+    (t/is (= #{:geometry-group} (:touched (ths/get-shape file :copy-root))))))
+
+(t/deftest migration-keeps-the-flip-of-a-child-against-its-root
+  ;; the child flipped with its root shows the main's flips against it
+  (let [file (-> (setup)
+                 (transform :copy-root :flip-x)
+                 (transform :copy-child :rotate 15)
+                 (before-flip-override))
+        data (cfcp/add-flip-overrides (:data file) {})]
+    (t/is (= #{:geometry-group} (:touched (get-in data [:pages-index (:id (thf/current-page file)) :objects
+                                                        (thi/id :copy-child)]))))))

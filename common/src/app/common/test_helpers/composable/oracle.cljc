@@ -496,19 +496,66 @@
                :flip-x (flip :flip-x)
                :flip-y (flip :flip-y)))))
 
+(defn- shown-flips
+  "The flips `shape` shows, [x? y?]."
+  [shape]
+  [(boolean (:flip-x shape)) (boolean (:flip-y shape))])
+
+(defn same-flips?
+  "Whether `shape` and `other` show the same flips; flipping both axes is a
+   half turn, which either may store instead."
+  [shape other]
+  (if (= :group (:type shape))
+    ;; a group's transform holds its mirror, whatever its flags say
+    (let [mirror? (fn [{:keys [a b c d]}] (neg? (- (* a d) (* b c))))]
+      (= (mirror? (or (:transform shape) (gmt/matrix)))
+         (mirror? (or (:transform other) (gmt/matrix)))))
+    (let [[x? y?] (map not= (shown-flips shape) (shown-flips other))]
+      (= x? y?))))
+
+(defn- axes-of
+  [shape]
+  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))]
+    (gmt/matrix a b c d 0 0)))
+
+(defn- mirrored-like
+  "`placed` mirrored around its center on its own axes to show the flips of
+   `shape`; as it is when its axes already point as the shape's, whatever
+   flags each stores for them."
+  [placed shape]
+  (let [[x? y?] (map not= (shown-flips placed) (shown-flips shape))]
+    (if (or (not (or x? y?)) (gmt/close? (axes-of placed) (axes-of shape)))
+      placed
+      (let [axes      (axes-of placed)
+            reflect   (gmt/multiply axes
+                                    (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))
+                                    (gmt/inverse axes))
+            mirrored  (gsh/apply-transform placed (gmt/transform-in (gsh/shape->center placed) reflect))]
+        (assoc mirrored
+               :flip-x (:flip-x shape) :flip-y (:flip-y shape)
+               :rotation (:rotation placed))))))
+
 (defn expected-geometry
+  "The geometry the copy `shape` must show: its own when it authors it, else
+   its main's placed in its copy parent, mirrored to its own flips when it
+   authors them. With `placement?`, its main's placed even when it authors
+   its geometry."
   ([file container libraries shape]
    (expected-geometry file container libraries shape (constantly libraries)))
   ([file container libraries shape libraries-for-shape]
-   (let [objects (:objects container)]
+   (expected-geometry file container libraries shape libraries-for-shape false))
+  ([file container libraries shape libraries-for-shape placement?]
+   (let [objects (:objects container)
+         top-id  (:id shape)]
      (letfn [(expected [shape visited]
                (when (contains? visited (:id shape))
                  (fail :I1 {:shape (:name shape) :reason :parent-cycle}))
-               (if (or (contains? (:touched shape) :geometry-group)
-                       ;; a constraint the copy authors applies to later resizes only
-                       (and (contains? (:touched shape) :constraints-group)
-                            (seq (constraint-derived-attributes shape))
-                            (:shape-ref (get objects (:parent-id shape)))))
+               (if (and (not (and placement? (= top-id (:id shape))))
+                        (or (contains? (:touched shape) :geometry-group)
+                            ;; a constraint the copy authors applies to later resizes only
+                            (and (contains? (:touched shape) :constraints-group)
+                                 (seq (constraint-derived-attributes shape))
+                                 (:shape-ref (get objects (:parent-id shape))))))
                  shape
                  (let [libraries (libraries-for-shape shape)
                        main (ctf/find-ref-shape file container libraries shape :include-deleted? true :with-context? true)
@@ -579,7 +626,12 @@
                                   (gmt/unit? (or (:transform placed) (gmt/matrix)))
                                   (gsh/absolute-move (gpt/point (get-in placed [:selrect :x])
                                                                 (get-in placed [:selrect :y]))))
-                                placed)]
+                                placed)
+                       ;; a shape that authors its flips shows them on its main's placement
+                       placed (cond-> placed
+                                (and (some? main) (contains? (:touched shape) :flip-group)
+                                     (not (#{:group :bool} (:type shape))))
+                                (mirrored-like shape))]
                    (with-derived-geometry objects shape placed centred?))))]
        (expected shape #{})))))
 
@@ -745,6 +797,11 @@
           (when (or (seq attrs)
                     (not= (or (:content-scale source) 1) (or (:content-scale kept) 1)))
             (mismatch id group (shadow/values source group) (shadow/values kept group))))
+
+        (= group :flip-group)
+        ;; as geometry, the source copy keeps its flips; I4 checks them against the main
+        (when-not (shadow/same-value? kept group (shadow/values source group))
+          (mismatch id group (shadow/values source group) (shadow/values kept group)))
 
         (and (= group :name-group) (= id root-id) (:variant-id target))
         ;; a variant main keeps its set's name, and the copy root its own
@@ -922,7 +979,8 @@
          (when-let [main (ctf/find-content-ref-shape file container libraries shape :include-deleted? true)]
            (check-structure (:objects page) shape main expected loaded (n/unlinked-children situation))
            (doseq [group (keys shadow/attributes)
-                   :when (and (not= group :geometry-group) (not (contains? touched group)))
+                   ;; flips, as geometry, follow the parent: the expected geometry checks them
+                   :when (and (not (#{:geometry-group :flip-group} group)) (not (contains? touched group)))
                    :when (not (and (= group :name-group) (= :text (:type shape))
                                    (= (:name main) (txt/generate-shape-name (txt/content->text (:content main))))))
                    :when (or (not (.startsWith (name group) "layout-item-"))
@@ -972,7 +1030,16 @@
              (when (seq attrs)
                (fail :I4 {:shape (:name shape) :group :geometry-group :attrs attrs
                           :expected (select-keys expected [:width :height :points])
-                          :actual (select-keys shape [:width :height :points])}))))))
+                          :actual (select-keys shape [:width :height :points])}))))
+         ;; a shape that authors its geometry still shows its main's flips
+         (when (and (contains? touched :geometry-group) (not (contains? touched :flip-group))
+                    (not (#{:group :bool} (:type shape))))
+           (let [placed (expected-geometry file container libraries shape
+                                           #(cf/reference-libraries situation %) true)]
+             (when-not (same-flips? shape placed)
+               (fail :I4 {:shape (:name shape) :group :flip-group
+                          :expected (select-keys placed [:flip-x :flip-y])
+                          :actual (select-keys shape [:flip-x :flip-y])}))))))
      nil)))
 
 (defn check
