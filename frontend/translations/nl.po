@@ -1335,16 +1335,12 @@ msgstr "Instellingen bijwerken"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Je bent geen lid meer van de organisatie %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"WebGL-weergave kan de prestaties verbeteren, maar bevindt zich in bèta en "
-"is mogelijk minder stabiel. Er kunnen enkele visuele verschillen optreden "
-"tussen het doek, de export (SVG/PDF) en de weergavemodus."
+"WebGL-weergave kan de prestaties verbeteren. Er kunnen enkele visuele "
+"verschillen optreden tussen het doek, de export (SVG/PDF) en de "
+"weergavemodus."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6475,7 +6471,7 @@ msgstr "Uitlijnen op liniaal-hulplijnen deactiveren"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "WebGL-weergave (bèta) uitschakelen"
+msgstr "WebGL-weergave uitschakelen"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6499,7 +6495,7 @@ msgstr "Uitlijnen op liniaal-hulplijnen"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "WebGL-weergave (bèta) inschakelen"
+msgstr "WebGL-weergave inschakelen"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

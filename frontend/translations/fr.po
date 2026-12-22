@@ -1352,16 +1352,12 @@ msgstr "Mettre à jour les paramètres"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Vous n'êtes plus membre de l'organisation %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Bêta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Le rendu WebGL peut améliorer les performances, mais il est en bêta et peut "
-"être moins stable. Des différences visuelles peuvent apparaître entre le "
-"canevas, les exports (SVG/PDF) et le mode de visualisation."
+"Le rendu WebGL peut améliorer les performances. Des différences visuelles "
+"peuvent apparaître entre le canevas, les exports (SVG/PDF) et le mode de "
+"visualisation."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6535,7 +6531,7 @@ msgstr "Désactiver l'alignement sur les repères de règles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Désactiver le rendu WebGL (bêta)"
+msgstr "Désactiver le rendu WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6559,7 +6555,7 @@ msgstr "Aligner sur les repères de règles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Activer le rendu WebGL (bêta)"
+msgstr "Activer le rendu WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

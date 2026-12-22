@@ -1357,16 +1357,11 @@ msgstr "Обновить настройки"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Вы больше не входите в организацию %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Бета"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Рендеринг WebGL может ускорить работу, но он в стадии бета и менее "
-"стабилен. Возможны расхождения между холстом, экспортом (SVG/PDF) и режимом "
-"просмотра."
+"Рендеринг WebGL может ускорить работу. Возможны расхождения между холстом, "
+"экспортом (SVG/PDF) и режимом просмотра."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6377,7 +6372,7 @@ msgstr "Отключить привязку к направляющим лине
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Выключить рендеринг WebGL (бета)"
+msgstr "Выключить рендеринг WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6401,7 +6396,7 @@ msgstr "Привязка к направляющим линейки"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Включить рендеринг WebGL (бета)"
+msgstr "Включить рендеринг WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

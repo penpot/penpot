@@ -1,21 +1,21 @@
 ---
 title: Troubleshooting WebGL
 order: 7
-desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Beta), check its requirements, and troubleshoot browser, GPU, and system checks.
+desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering, check its requirements, and troubleshoot browser, GPU, and system checks.
 ---
 
 <h1 id="troubleshooting-webgl">Troubleshooting WebGL</h1>
 
 <div class="advice">
-  <h3>WebGL rendering (Beta)</h3>
-  <p>Since <strong>Penpot 2.16</strong>, optional <strong>WebGL rendering (Beta)</strong> is available on <code>design.penpot.app</code> and self-hosted instances. Since <strong>Penpot 2.20</strong>, it is <strong>on by default for new accounts</strong>. Accounts created before 2.20 keep their setting: it stays off unless you turned it on.</p>
+  <h3>WebGL rendering</h3>
+  <p>Since <strong>Penpot 2.16</strong>, <strong>WebGL rendering</strong> is available on <code>design.penpot.app</code> and self-hosted instances. Since <strong>Penpot 2.20</strong>, it is <strong>on by default for new accounts</strong>. Since <strong>Penpot 2.21</strong>, it is no longer in beta. Accounts created before 2.20 keep their setting: it stays off unless you turned it on.</p>
   <p>Turn it on from <strong>Your account → Settings</strong> or <strong>Workspace → Main menu → Preferences</strong> when you want a faster canvas for complex files.</p>
   <p>With WebGL rendering enabled, the workspace canvas, View mode and exports (PNG, JPEG, WEBP, SVG and PDF) use the same engine, so exported files match what you see on the canvas. Text is edited with the new text editor, which also adds a right-click menu with Cut, Copy, Paste and Select all.</p>
   <p>Some features need WebGL rendering, such as <a href="/user-guide/designing/color-stroke/#stroke-per-side">stroke per side</a>, background blur and <a href="/user-guide/designing/color-stroke/#stroke-to-path">stroke to path</a>.</p>
   <p>For what is in scope today, what we are prioritizing next, and known visual differences, read <a href="https://community.penpot.app/t/whats-next-for-the-penpot-webgl-renderer/10627" target="_blank">What's next for the Penpot WebGL renderer</a> on the Penpot Community.</p>
 </div>
 
-<p class="main-paragraph">When WebGL rendering (Beta) is enabled, Penpot uses WebGL to render the design workspace canvas. If WebGL is unavailable in your browser, Penpot cannot use that renderer and the workspace canvas may not open correctly.</p>
+<p class="main-paragraph">When WebGL rendering is enabled, Penpot uses WebGL to render the design workspace canvas. If WebGL is unavailable in your browser, Penpot cannot use that renderer and the workspace canvas may not open correctly.</p>
 
 <p>Sometimes WebGL appears enabled in your browser, but Penpot still cannot create a graphics context. This is usually related to browser settings, GPU acceleration, drivers, or temporary GPU overload.</p>
 
@@ -124,10 +124,10 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Be
 <p>If this is your setup, collect diagnostics and contact support.</p>
 
 <h2 id="if-the-issue-persists">If the issue persists</h2>
-<p>If WebGL rendering (Beta) is blocking your work, turn it off in <strong>Your account → Settings</strong> or <strong>Workspace → Preferences</strong> and continue on the legacy renderer while you report the issue.</p>
+<p>If WebGL rendering is blocking your work, turn it off in <strong>Your account → Settings</strong> or <strong>Workspace → Preferences</strong> and continue on the legacy renderer while you report the issue.</p>
 <p>Please share:</p>
 <ul>
-  <li>Whether WebGL rendering (Beta) is enabled or disabled.</li>
+  <li>Whether WebGL rendering is enabled or disabled.</li>
   <li>Browser and version.</li>
   <li>Operating system and version.</li>
   <li>Result from <a href="https://get.webgl.org/" target="_blank">https://get.webgl.org</a>.</li>

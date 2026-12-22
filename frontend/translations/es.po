@@ -1500,16 +1500,12 @@ msgstr "Actualizar opciones"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Ya no perteneces a la organización %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"El renderizado WebGL puede mejorar el rendimiento, pero está en beta y "
-"puede ser menos estable. Pueden aparecer diferencias visuales entre el "
-"lienzo, las exportaciones (SVG/PDF) y el modo de vista."
+"El renderizado WebGL puede mejorar el rendimiento. Pueden aparecer "
+"diferencias visuales entre el lienzo, las exportaciones (SVG/PDF) y el modo "
+"de vista."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -7065,7 +7061,7 @@ msgstr "Desactivar alinear a las guias de reglas"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Desactivar renderizado WebGL (beta)"
+msgstr "Desactivar renderizado WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -7089,7 +7085,7 @@ msgstr "Alinear a las guias de reglas"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Activar renderizado WebGL (beta)"
+msgstr "Activar renderizado WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

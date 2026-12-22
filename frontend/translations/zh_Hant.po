@@ -1227,13 +1227,9 @@ msgstr "更新設定"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "你已不再是 %s 組織的成員"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "測試版"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
-msgstr "WebGL 算繪可提升效能，但目前仍在測試階段，可能較不穩定。畫布、匯出檔案（SVG/PDF）與檢視模式的顯示效果可能略有差異。"
+msgstr "WebGL 算繪可提升效能。畫布、匯出檔案（SVG/PDF）與檢視模式的顯示效果可能略有差異。"
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6036,7 +6032,7 @@ msgstr "停用貼齊尺規參考線"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "停用 WebGL 渲染（測試版）"
+msgstr "停用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6060,7 +6056,7 @@ msgstr "貼齊尺規參考線"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "啟用 WebGL 渲染（測試版）"
+msgstr "啟用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"
