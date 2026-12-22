@@ -3166,7 +3166,7 @@
         href       (cf/resolve-asset-href "js/render-wasm.wasm")]
     (default-fn #js {:locateFile (constantly href)})))
 
-(defn- classify-load-failure
+(defn classify-load-failure
   "Classifies a renderer module load error by its message. The messages
   come from Emscripten's abort (`Aborted(...)`) and from the browsers:
   Chrome, Firefox and Safari word the missing WebAssembly SIMD error
@@ -3189,7 +3189,7 @@
 
 (defonce ^:private load-failure (volatile! nil))
 
-(defn- get-route-origin
+(defn get-route-origin
   "Names the part of the app a route belongs to, for the event origin:
   dashboard, workspace, viewer, or the route name itself."
   [route]
@@ -3203,7 +3203,7 @@
     :else
     (name route)))
 
-(defn- record-load-failure
+(defn record-load-failure
   "Keeps why the renderer module failed to load and sends a
   render-wasm-load-failed event with the reason. The module loads once per
   page, so this runs at most once, from the dashboard, the workspace or the

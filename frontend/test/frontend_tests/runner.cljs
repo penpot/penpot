@@ -147,6 +147,7 @@
    [frontend-tests.render-wasm.call-test]
    [frontend-tests.render-wasm.fonts-test]
    [frontend-tests.render-wasm.frame-grids-test]
+   [frontend-tests.render-wasm.load-failure-test]
    [frontend-tests.render-wasm.mem-tests]
    [frontend-tests.render-wasm.modifiers-test]
    [frontend-tests.render-wasm.page-painted-test]
@@ -260,6 +261,7 @@
    [frontend-tests.ui.truncated-text-test]
    [frontend-tests.ui.viewport-texts-html-test]
    [frontend-tests.ui.viewport-top-bar-test]
+   [frontend-tests.ui.webgl-unavailable-modal-test]
    [frontend-tests.ui.workspace-libraries-test]
    [frontend-tests.util-clipboard-test]
    [frontend-tests.util-dom-test]
@@ -450,6 +452,7 @@
    'frontend-tests.render-wasm.call-test
    'frontend-tests.render-wasm.modifiers-test
    'frontend-tests.render-wasm.fonts-test
+   'frontend-tests.render-wasm.load-failure-test
    'frontend-tests.render-wasm.mem-tests
    'frontend-tests.render-wasm.frame-grids-test
    'frontend-tests.render-wasm.page-painted-test
@@ -566,6 +569,7 @@
    'frontend-tests.ui.truncated-text-test
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test
+   'frontend-tests.ui.webgl-unavailable-modal-test
    'frontend-tests.ui.workspace-libraries-test
    'frontend-tests.util-clipboard-test
    'frontend-tests.util-dom-test

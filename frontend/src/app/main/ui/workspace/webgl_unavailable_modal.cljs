@@ -30,16 +30,35 @@
 
 (def ^:const webgl-troubleshooting-url "https://help.penpot.app/user-guide/first-steps/troubleshooting-webgl/")
 
-(defn- get-troubleshooting-url
-  "Returns the help section for a renderer module load failure `reason`,
-  or the WebGL troubleshooting guide when there is none."
+(defn get-content
+  "Returns the modal's translated `:title` and `:message` and its
+  `:help-url` for a renderer module load failure `reason`. Without a
+  `reason` it describes WebGL being unavailable."
   [reason]
   (case reason
-    :simd-unsupported (str webgl-troubleshooting-url "#simd-unsupported")
-    :out-of-memory    (str webgl-troubleshooting-url "#out-of-memory")
-    :download-failed  (str webgl-troubleshooting-url "#download-failed")
-    :unknown          (str webgl-troubleshooting-url "#canvas-could-not-start")
-    webgl-troubleshooting-url))
+    :simd-unsupported
+    {:title    (tr "webgl.modals.renderer-load-failed.title")
+     :message  (tr "webgl.modals.renderer-load-failed.simd-unsupported")
+     :help-url (str webgl-troubleshooting-url "#simd-unsupported")}
+
+    :out-of-memory
+    {:title    (tr "webgl.modals.renderer-load-failed.title")
+     :message  (tr "webgl.modals.renderer-load-failed.out-of-memory")
+     :help-url (str webgl-troubleshooting-url "#out-of-memory")}
+
+    :download-failed
+    {:title    (tr "webgl.modals.renderer-load-failed.title")
+     :message  (tr "webgl.modals.renderer-load-failed.download-failed")
+     :help-url (str webgl-troubleshooting-url "#download-failed")}
+
+    :unknown
+    {:title    (tr "webgl.modals.renderer-load-failed.title")
+     :message  (tr "webgl.modals.renderer-load-failed.unknown")
+     :help-url (str webgl-troubleshooting-url "#canvas-could-not-start")}
+
+    {:title    (tr "webgl.modals.webgl-unavailable.title")
+     :message  (tr "webgl.modals.webgl-unavailable.message")
+     :help-url webgl-troubleshooting-url}))
 
 #_{:clojure-lsp/ignore [:clojure-lsp/unused-public-var]}
 (mf/defc webgl-unavailable-modal*
@@ -47,16 +66,7 @@
    ::mf/register-as :webgl-unavailable}
   [{:keys [reason]}]
 
-  (let [help-url       (get-troubleshooting-url reason)
-        title          (if (some? reason)
-                         (tr "webgl.modals.renderer-load-failed.title")
-                         (tr "webgl.modals.webgl-unavailable.title"))
-        message        (case reason
-                         :simd-unsupported (tr "webgl.modals.renderer-load-failed.simd-unsupported")
-                         :out-of-memory    (tr "webgl.modals.renderer-load-failed.out-of-memory")
-                         :download-failed  (tr "webgl.modals.renderer-load-failed.download-failed")
-                         :unknown          (tr "webgl.modals.renderer-load-failed.unknown")
-                         (tr "webgl.modals.webgl-unavailable.message"))
+  (let [{:keys [title message help-url]} (get-content reason)
         handle-keydown (fn [event]
                          (when (k/esc? event)
                            (dom/stop-propagation event)
