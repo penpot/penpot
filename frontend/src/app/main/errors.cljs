@@ -470,26 +470,31 @@
   (try
     (when-let [{:keys [rounds trips stack last-stack events objects]} @update-loop-run]
       (vreset! update-loop-run nil)
-      (let [cause (ex-info "update loop throttled"
-                           (cond-> {:type :internal
-                                    :code :update-loop-throttled
-                                    :rounds rounds
-                                    :trips trips
-                                    :observed-ms update-loop-observe-ms}
-                             (some? objects)
-                             (assoc :page-objects objects)
+      (if (< trips 2)
+        ;; One trip is a long chain of updates that ended (per example a
+        ;; burst of plugin changes), not a loop: no report, and the window
+        ;; stays open for a real loop
+        (vreset! update-loop-warned-at 0)
+        (let [cause (ex-info "update loop throttled"
+                             (cond-> {:type :internal
+                                      :code :update-loop-throttled
+                                      :rounds rounds
+                                      :trips trips
+                                      :observed-ms update-loop-observe-ms}
+                               (some? objects)
+                               (assoc :page-objects objects)
 
-                             (some? last-stack)
-                             (assoc :last-trip-stack (stack-head last-stack))))]
-        ;; The trace must show where the first trip happened, not this
-        ;; delayed call.
-        (set! (.-stack cause) stack)
-        (when (seq events)
-          (.set in-flight-by-cause cause (in-flight-lines events)))
-        (submit-report :event-name "unhandled-exception"
-                       :hint (ex-message cause)
-                       :report (fn [] (generate-report cause))
-                       :cause cause)))
+                               (some? last-stack)
+                               (assoc :last-trip-stack (stack-head last-stack))))]
+          ;; The trace must show where the first trip happened, not this
+          ;; delayed call.
+          (set! (.-stack cause) stack)
+          (when (seq events)
+            (.set in-flight-by-cause cause (in-flight-lines events)))
+          (submit-report :event-name "unhandled-exception"
+                         :hint (ex-message cause)
+                         :report (fn [] (generate-report cause))
+                         :cause cause))))
     (catch :default _
       nil)))
 
@@ -497,7 +502,8 @@
   "Handler for the rumext update scheduler trips: logs the throttled
   update loop and reports it as an unhandled exception with the events
   being processed, at most once per `report-window-ms`. The report waits
-  `update-loop-observe-ms` and counts the trips meanwhile. Runs inside
+  `update-loop-observe-ms` and counts the trips meanwhile; a single trip
+  is not reported. Runs inside
   store watchers and effect bodies, so it never throws."
   [{:keys [rounds]}]
   (try
