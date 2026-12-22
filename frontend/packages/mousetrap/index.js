@@ -342,6 +342,18 @@ class Mousetrap {
     this._layoutMap = null;
 
     if (targetElement) {
+      // Chrome can switch :focus-visible on before dispatching keydown.
+      // Remember how the button got focus, including clicks on a focused button.
+      targetElement.addEventListener("focusin", (e) => {
+        const element = e.composedPath()[0];
+        this._pointerFocus =
+          element?.tagName === "BUTTON" && !element.matches(":focus-visible");
+      });
+      targetElement.addEventListener("pointerdown", (e) => {
+        if (e.composedPath()[0]?.closest?.("button")) {
+          this._pointerFocus = true;
+        }
+      });
       targetElement.addEventListener("keydown", (e) => this._handleKeyEvent(e));
       targetElement.addEventListener("keyup", (e) => this._handleKeyEvent(e));
     }
@@ -707,7 +719,10 @@ class Mousetrap {
       element?.tagName == "TEXTAREA" ||
       (element?.tagName == "BUTTON" &&
         typeof combo === "string" &&
-        combo.includes("tab")) ||
+        ((combo === "enter" &&
+          !this._pointerFocus &&
+          element.matches?.(":focus-visible")) ||
+          combo.includes("tab"))) ||
       (element?.contentEditable &&
         (element.contentEditable == "true" ||
           element.contentEditable === "plaintext-only"));
