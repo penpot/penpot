@@ -2241,7 +2241,7 @@
     (t/is (= 0.5 (:opacity (ths/get-shape-by-id file' (first (:shapes (copy file')))))))))
 
 (t/deftest update-main-of-an-outdated-library-copy-keeps-the-library-changes
-  ;; TC-066: the library recolours the nested child of a main, and a copy
+  ;; the library recolours the nested child of a main, and a copy
   ;; that has not taken that update yet pushes its own fill: the main keeps
   ;; the library's recolour, which the copy only showed outdated
   (let [library  (-> (thf/sample-file :library :is-shared true :page-label :lib-page)
@@ -2294,4 +2294,3 @@
     (t/testing "every change of a shape of the copy is local"
       (t/is (every? #(not (contains? in-copy (:id %)))
                     (:redo-changes (second (cll/split-local-changes changes))))))))
-

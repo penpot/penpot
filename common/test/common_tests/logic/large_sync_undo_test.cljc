@@ -53,7 +53,7 @@
 
 (t/deftest undo-of-a-sync-into-many-copies-can-be-read
   ;; A large sync builds a long undo list; reading it must not recurse once
-  ;; per synced shape (F84).
+  ;; per synced shape.
   (let [file    (-> (thf/sample-file :file1)
                     (tho/add-simple-component :component1 :main-root :main-child)
                     (add-copies :component1 5000))

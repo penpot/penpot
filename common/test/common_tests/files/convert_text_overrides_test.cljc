@@ -151,4 +151,3 @@
                  (assoc :migrations (disj fmg/available-migrations "0047-recompute-content-group-alone")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (= #{:content-group :text-content-text} (touched file :copy-child)))))
-

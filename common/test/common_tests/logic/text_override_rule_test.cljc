@@ -158,15 +158,15 @@
 (t/deftest wrong-sync-results-show-as-overrides
   ;; What today's sync leaves (pinned in `text-override-sync-test`) differs
   ;; from the main where the copy has no override: a scanner finds it.
-  (t/testing "F78: the bold lands on the wrong letters"
+  (t/testing "the bold lands on the wrong letters"
     (t/is (= #{:letters :weight}
              (overrides [[["Price" {:weight 700}] [": "] ["$10" {:weight 700}]]]
                         [[["Price: " {:weight 700}] ["$20"]]]))))
-  (t/testing "F78: the main's red never reaches the shared word"
+  (t/testing "the main's red never reaches the shared word"
     (t/is (= #{:letters :fills}
              (overrides [[["Hello "] ["world" {:color :red}]]]
                         [[["Hello world!!!"]]]))))
-  (t/testing "F72: a recolored copy keeps the old size"
+  (t/testing "a recolored copy keeps the old size"
     (t/is (= #{:fills :size}
              (overrides [[["Add to cart" {:size 18}]]]
                         [[["Add to cart" {:color :red}]]])))))

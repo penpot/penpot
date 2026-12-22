@@ -11,7 +11,7 @@
    the viewport prefers, so no session runs it. Each fixture is the
    `:content` of one commit, built key for key as the editor wrote it.
    Replaying the commits on a copy gives the touched groups they set, less
-   `:name-group`, which the automatic rename of the frontend adds (F27)."
+   `:name-group`, which the automatic rename of the frontend adds."
   (:require
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]

@@ -1174,4 +1174,3 @@
                       (ths/update-shape :main-child :name "Title")
                       (sync-component1))]
         (t/is (= "Title" (:name (ths/get-shape file' :copy-child))))))))
-

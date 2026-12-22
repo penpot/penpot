@@ -109,7 +109,6 @@
     (t/is (= #{:geometry-group :flip-group} (:touched (ths/get-shape file :copy-root))))))
 
 (t/deftest turned-copy-takes-the-main-flip
-  ;; TC-045 (report F38)
   (let [file   (transform (setup) :copy-root :rotate 15)
         before (ths/get-shape file :copy-root)
         child  (offset before (ths/get-shape file :copy-child))
@@ -127,7 +126,6 @@
                       (offset root (ths/get-shape file :copy-child))))))
 
 (t/deftest turned-copy-takes-the-main-vertical-flip
-  ;; TC-046
   (let [file   (transform (setup) :copy-root :rotate 15)
         before (ths/get-shape file :copy-root)
         file   (-> file (transform :main-root :flip-y) (sync-file))
@@ -138,7 +136,6 @@
     (t/is (mth/close? 15 (:rotation root)))))
 
 (t/deftest flipped-copy-takes-the-main-turn
-  ;; TC-050
   (let [file (-> (setup)
                  (transform :copy-root :flip-x)
                  (transform :main-root :rotate 15)
