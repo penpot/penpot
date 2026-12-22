@@ -18,6 +18,17 @@
   color: var(--color-foreground-primary);
 }
 
+.modal-content {
+  --modal-width: 32rem;
+  --modal-padding: var(--sp-xxxl);
+  --container-max-height: 16rem;
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxl);
+  user-select: none;
+}
+
 .export-preview {
   display: flex;
   flex-direction: column;
