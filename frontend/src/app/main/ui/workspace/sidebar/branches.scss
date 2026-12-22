@@ -185,6 +185,16 @@
   color: var(--color-foreground-primary);
 }
 
+// a conflict waits for a choice before anything comes in
+.change-count-conflicts {
+  @include use-typography("body-small");
+
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xxs);
+  color: var(--color-accent-warning);
+}
+
 // a change left out goes nowhere, so its figure does not take the
 // accent of the changes that go in
 .change-count-left-out {

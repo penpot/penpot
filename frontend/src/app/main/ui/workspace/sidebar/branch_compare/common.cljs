@@ -25,7 +25,6 @@
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branches :as dwb]
    [app.main.data.workspace.compare :as dwcp]
-   [app.main.store :as st]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.util.i18n :as i18n :refer [tr]]
    [cuerdas.core :as str]))
@@ -42,21 +41,13 @@
    (modal/show! :apply-branch {:branch branch :excluded excluded})))
 
 (defn confirm-update!
-  "Ask for confirmation before updating `branch` from main (overwrites
-  conflicting branch changes). `excluded` is the per-change selection:
-  the one kept for the branch unless the comparison passes its own. The
-  confirmation says that main's changes left out stay out."
+  "Open the dialog that updates `branch` from main and says what comes in
+  (`app.main.ui.workspace.sidebar.branches/update-branch-dialog*`).
+  `excluded` is the per-change selection: the one kept for the branch
+  unless the comparison passes its own."
   ([branch] (confirm-update! branch (dwb/get-left-out (:id branch) :source->branch)))
   ([branch excluded]
-   (st/emit! (modal/show {:type :confirm
-                          :title (tr "workspace.branches.update.confirm-title")
-                          :message (tr "workspace.branches.update.confirm-message" (:name branch))
-                          :hint (when (seq excluded)
-                                  (tr "workspace.branches.update.left-out-kept"))
-                          :accept-label (tr "workspace.branches.update.confirm-accept")
-                          :accept-style :primary
-                          :on-accept (fn [_] (st/emit! (dwb/update-branch-from-main branch
-                                                                                    {:excluded excluded})))}))))
+   (modal/show! :update-branch {:branch branch :excluded excluded})))
 
 ;; --- Icons and type labels
 
@@ -387,6 +378,19 @@
                 (remove #(= (:source %) (:branch %))))
           (sort (concat (keys source) (keys branch))))))
 
+(defn- reads-same?
+  "Whether two numbers read the same once written (`fmt-number`): a
+  layer resized and put back can keep a few decimals of difference that
+  nobody can see."
+  [a b]
+  (and (number? a) (number? b) (= (fmt-number a) (fmt-number b))))
+
+(defn- same-reading-row?
+  "A row of `prop-rows` whose two sides read the same, token and all."
+  [{:keys [source branch]}]
+  (and (= (:token source) (:token branch))
+       (reads-same? (:value source) (:value branch))))
+
 (defn prop-rows
   "The properties a change shows, one row each: `{:key :label :source
   :branch}`, where each side is `{:value :token :label}`. `:token` is the
@@ -394,7 +398,8 @@
   change touches. A change that touches only the token has the same value
   on both sides, and the diff does not carry it: it comes from `shape`,
   the layer in the open file. A side with nothing to show says that it
-  has no token (`:label`)."
+  has no token (`:label`). A row whose two sides read the same is left
+  out (`reads-same?`), unless no other row is left to show."
   [changed-attrs shape]
   (let [visible  (visible-attrs changed-attrs)
         tokens   (token-changes changed-attrs)
@@ -407,25 +412,26 @@
                    (cond-> {:value value :token token}
                      (and (nil? value) (nil? token))
                      (assoc :label (tr "workspace.branches.compare.value-no-token"))))
-        with-value (into #{} (map first) visible)]
-    (into (mapv (fn [[attr {:keys [source branch]}]]
-                  (let [change (get by-attr attr)]
-                    {:key (name attr)
-                     :label (attr-label attr)
-                     :source {:value source :token (:source change)}
-                     :branch {:value branch :token (:branch change)}}))
-                visible)
-          (comp (remove (comp with-value slot-attr :slot))
-                (map (fn [{:keys [slot source branch]}]
-                       (let [attr  (slot-attr slot)
-                             value (when (some? attr) (get shape attr))]
-                         {:key (dm/str "token-" (name slot))
-                          :label (if (some? attr) (attr-label attr) (slot-label slot))
-                          :source (side value source)
-                          :branch (side value branch)})))
-                ;; the four sides of a padding tied to one token say it once
-                (d/distinct-xf #(dissoc % :key)))
-          tokens)))
+        with-value (into #{} (map first) visible)
+        rows       (into (mapv (fn [[attr {:keys [source branch]}]]
+                                 (let [change (get by-attr attr)]
+                                   {:key (name attr)
+                                    :label (attr-label attr)
+                                    :source {:value source :token (:source change)}
+                                    :branch {:value branch :token (:branch change)}}))
+                               visible)
+                         (comp (remove (comp with-value slot-attr :slot))
+                               (map (fn [{:keys [slot source branch]}]
+                                      (let [attr  (slot-attr slot)
+                                            value (when (some? attr) (get shape attr))]
+                                        {:key (dm/str "token-" (name slot))
+                                         :label (if (some? attr) (attr-label attr) (slot-label slot))
+                                         :source (side value source)
+                                         :branch (side value branch)})))
+                               ;; the four sides of a padding tied to one token say it once
+                               (d/distinct-xf #(dissoc % :key)))
+                         tokens)]
+    (or (not-empty (filterv (complement same-reading-row?) rows)) rows)))
 
 (defn text-side?
   "Whether a side of a property row is a text, shown as it is."
@@ -1014,13 +1020,20 @@
   value both sides started from. `:conflict` attrs moved on both sides; a
   `:source` or `:branch` attr moved on that side alone, so its value is
   not in doubt. Without a base (both sides added the entity) every attr
-  conflicts."
+  conflicts. A value the entry leaves out (the diff can send a long text
+  without its values) is read from the side itself."
   [conflict]
   (let [base      (:base conflict)
-        has-base? (map? base)]
+        has-base? (map? base)
+        value-of  (fn [values side attr]
+                    (if (contains? values side)
+                      (get values side)
+                      (get-in conflict [side attr])))]
     (->> (:changed-attrs conflict)
-         (map (fn [[attr {:keys [source branch]}]]
-                (let [base-v (get base attr)]
+         (map (fn [[attr values]]
+                (let [base-v (get base attr)
+                      source (value-of values :source attr)
+                      branch (value-of values :branch attr)]
                   {:attr   attr
                    :base   base-v
                    :source source
@@ -1330,13 +1343,29 @@
     (filterv #(= :kept (:status %)) (paragraph-rows conflict other))))
 
 (defn loses-work?
-  "Whether every choice on a text conflict drops a paragraph edit: both
-  sides edited different paragraphs."
+  "Whether every choice on a text conflict drops a paragraph edit the
+  other side did not touch: each side edited a paragraph of its own. Both
+  rewriting the same paragraph is a choice like any other."
   [conflict]
   (boolean
    (and (text-conflict? conflict)
-        (seq (dropped-paragraphs conflict :source))
-        (seq (dropped-paragraphs conflict :branch)))))
+        (some #(= :dropped (:status %)) (paragraph-rows conflict :source))
+        (some #(= :dropped (:status %)) (paragraph-rows conflict :branch)))))
+
+(defn choice-summary
+  "What a decided conflict keeps, said by the side each question takes:
+  \"Text from main\", \"Fill from new-lobby, radius from main\". The
+  branch is called `branch-name`. Nil when no question took a side."
+  [conflict res branch-name]
+  (let [by-side (group-by #(row-choice res %) (conflict-choices conflict))
+        part    (fn [side]
+                  (when-let [rows (seq (get by-side side))]
+                    (tr "workspace.branches.resolve.row.from"
+                        (str/join ", " (distinct (map (comp str/lower :label) rows)))
+                        (if (= side :source) (tr "workspace.branches.main") branch-name))))
+        text    (str/join ", " (keep part [:source :branch]))]
+    (when-not (str/empty? text)
+      (str/capital text))))
 
 (defn conflict-model
   "How far along the `conflicts` of a merge or an update are under
@@ -1425,10 +1454,21 @@
   [shape]
   (select-keys (:selrect shape) [:x :y :width :height]))
 
+(defn top-board?
+  "Whether the entry `item` is a board at the top of its page, as the
+  open file has it (`objects`) or the diff gives it."
+  [objects item]
+  (let [shape (or (get objects (:id item)) (:shape item) (:branch item) (:source item))]
+    (boolean (and (= :shape (:kind item))
+                  (= :frame (:type shape))
+                  (= uuid/zero (:parent-id shape))))))
+
 (defn change-marks
   "The marks the entries `items` leave on the page `page-id`, whose
-  layers are `objects`: `{:key :label :status :rect}` for each one that
-  is a layer of that page with a place (`dwcp/item-rect`). A layer the
+  layers are `objects`: `{:key :label :status :rect :board}` for each
+  one that is a layer of that page with a place (`dwcp/item-rect`).
+  `:board` says that the layer is a board at the top of the page, the
+  ones the canvas writes the name over. A layer the
   open file lacks (deleted here, or added on the other side) is marked
   where the diff says it is. `status-of` gives the status drawn for an
   entry; the entries `excluded` holds leave no mark, as they stay out."
@@ -1443,7 +1483,8 @@
                       {:key    (dwcp/item-key item)
                        :label  (:label item)
                        :status (status-of item)
-                       :rect   rect}))))
+                       :rect   rect
+                       :board  (top-board? objects item)}))))
           items)))
 
 (defn usage-marks
@@ -1601,7 +1642,9 @@
 (defn merged-rows
   "What merges as it is with `conflict`, nothing to choose: the
   properties one side changed alone with the value of that side, then
-  the properties and token slots the copy rule decided on a copy. Each
+  the properties and token slots the copy rule decided on a copy. A
+  property that reads as it did at the base is left out (`reads-same?`).
+  Each
   row is `{:label :value :token :text :side :from}`: `:from` is the side
   that made the edit, or `:rule`; `:value` is nil for a token slot;
   `:token` is the token the value comes from, when the sides differ on it
@@ -1615,6 +1658,8 @@
      (-> []
          (into (comp (filter #(contains? #{:source :branch} (:origin %)))
                      (remove #(contains? ruled (:attr %)))
+                     ;; what reads as it read before changed nothing to see
+                     (remove #(reads-same? (:base %) (get % (:origin %))))
                      (map (fn [{:keys [label origin sides]}]
                             (let [{:keys [value token] text :label} (get sides origin)]
                               (cond-> {:label label

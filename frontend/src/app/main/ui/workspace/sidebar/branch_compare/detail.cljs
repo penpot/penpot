@@ -91,10 +91,12 @@
 
 (defn- choice-rows
   "The properties of `conflict` both sides changed, the ones a choice
-  is about. A text conflict asks for its text apart."
+  is about. A text is chosen as any other value, unless each side edited
+  a paragraph of its own (`brc/loses-work?`): then it asks apart, with its
+  paragraphs."
   [conflict]
   (when (brc/per-attr? conflict)
-    (filterv #(not (and (= :content (:attr %)) (brc/text-conflict? conflict)))
+    (filterv #(not (and (= :content (:attr %)) (brc/loses-work? conflict)))
              (brc/conflict-choices conflict))))
 
 (defn- from-label
@@ -310,9 +312,9 @@
         [:> text* {:as "span" :typography t/body-small} warning]])]))
 
 (mf/defc text-options*
-  "The two texts of a text conflict, to keep one whole: Penpot keeps one
-  text, so each card lists its paragraphs and says which edits of the
-  other side it drops."
+  "The two texts of a conflict where each side edited a paragraph of its
+  own, to keep one whole: Penpot keeps one text, so each card lists its
+  paragraphs and quotes the edits of the other side it loses."
   {::mf/private true}
   [{:keys [conflict res branch-name is-review on-pick]}]
   (let [choice    (brc/attr-choice res :content)
@@ -327,8 +329,8 @@
                          :is-review is-review
                          :is-chosen (= choice side)
                          :warning (when (seq lost)
-                                    (tr "workspace.branches.resolve.drops-paragraphs"
-                                        (str/join ", " (map #(dm/str "¶" (inc (:index %))) lost))))
+                                    (tr "workspace.branches.resolve.loses-text"
+                                        (str/join "\", \"" (map :text lost))))
                          :on-choose on-choose}
         [:div {:class (stl/css :paragraphs)}
          (for [{:keys [index text status]} rows]
@@ -412,6 +414,12 @@
   (let [rows       (choice-rows conflict)
         per-attr?  (brc/per-attr? conflict)
         text?      (brc/text-conflict? conflict)
+        paragraphs? (brc/loses-work? conflict)
+        ;; the side whose text a choice leaves out
+        dropped    (case (brc/attr-choice res :content)
+                     :source branch-name
+                     :branch (tr "workspace.branches.main")
+                     nil)
         copies-of  (mf/with-memo [copies conflict data]
                      (brc/copies-entry copies conflict
                                        (get-in data [:pages-index (:page-id conflict) :objects])))
@@ -449,17 +457,10 @@
                            :branch-name branch-name :is-review is-review
                            :on-choose on-choose}]
 
-        text?
-        [:*
-         [:> text-options* {:conflict conflict :res res
-                            :branch-name branch-name :is-review is-review
-                            :on-pick on-pick}]
-         (when (seq lost)
-           [:div {:class (stl/css :actions)}
-            [:> text* {:as "span" :typography t/body-small :class (stl/css :muted)}
-             (tr "workspace.branches.resolve.keep-safe")]
-            [:> button* {:variant "secondary" :on-click on-copy}
-             (tr "workspace.branches.resolve.copy-dropped")]])])
+        paragraphs?
+        [:> text-options* {:conflict conflict :res res
+                           :branch-name branch-name :is-review is-review
+                           :on-pick on-pick}])
 
       (for [row rows]
         [:> attr-choice* {:key (str (:attr row))
@@ -468,6 +469,11 @@
                           :branch-name branch-name
                           :is-review is-review
                           :on-pick on-pick}])
+      ;; the text left out can be kept safe: Penpot keeps one
+      (when (and text? (seq lost) (some? dropped))
+        [:div {:class (stl/css :actions)}
+         [:> button* {:variant "secondary" :on-click on-copy}
+          (tr "workspace.branches.resolve.copy-text-of" dropped)]])
       (when (seq split)
         [:> brl/warning-line* {:title (tr "workspace.branches.resolve.split-tokens" (str/join ", " split))}
          (tr "workspace.branches.resolve.split-tokens-why")])

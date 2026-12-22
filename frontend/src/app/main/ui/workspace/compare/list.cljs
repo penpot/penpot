@@ -191,7 +191,7 @@
   ones the user did not pick by hand."
   {::mf/private true}
   [{:keys [comparison]}]
-  (let [{:keys [mode conflicts selected resolutions by-hand]} comparison
+  (let [{:keys [mode conflicts selected resolutions by-hand branch]} comparison
         entries     (:conflicts conflicts)
         total       (count entries)
         picked?     (some #(contains? by-hand (:id %)) entries)
@@ -224,6 +224,7 @@
        [:div {:class (stl/css :rows)}
         [:> brli/conflict-list* {:model conflicts
                                  :resolutions resolutions
+                                 :branch-name (:name branch)
                                  :selected selected
                                  :collapsed (:collapsed mode)
                                  :on-select on-select

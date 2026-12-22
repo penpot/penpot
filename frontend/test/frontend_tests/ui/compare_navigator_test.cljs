@@ -12,7 +12,9 @@
    [app.main.data.workspace.compare :as dwcp]
    [app.main.store :as st]
    [app.main.ui.workspace.compare.common :as cc]
+   [app.main.ui.workspace.compare.overlays :as ov]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
+   [app.util.i18n :as i18n]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
@@ -185,6 +187,26 @@
     (t/is (= {:card {:fills :source :rx :branch}}
              (pick #(cc/pick-attrs {:item card :by-hand {:card {:fills :source}}} [:rx] :branch))))
     (t/is (= {:footer :source} (pick #(cc/choose-side {:item gone} :source))))))
+
+(t/deftest the-tag-of-a-board-takes-the-place-of-its-name
+  (let [board {:label "M1 Lobby" :status :conflict :board true}
+        layer {:label "Two palms, two floors" :status :conflict :board false}]
+    (with-redefs [i18n/tr (fn ([key] key) ([key & args] (apply str key (map #(str "|" %) args))))]
+      (t/is (re-find #"M1 Lobby" (ov/mark-label board true)))
+      (t/is (not (re-find #"Two palms" (ov/mark-label layer true)))
+            "a layer inside says its status alone"))
+    (t/is (= (ov/mark-label board false) (ov/mark-label layer false))
+          "not chosen, every tag says the status")))
+
+(t/deftest the-board-chosen-goes-without-its-name-on-the-canvas
+  (let [board-id (random-uuid)
+        objects  {board-id {:id board-id :type :frame :parent-id #uuid "00000000-0000-0000-0000-000000000000"
+                            :name "M1 Lobby"}}
+        diff-st  {:diff {:changes [{:kind :shape :id board-id :key "board"}]}}]
+    (t/is (= "" (get-in (cc/titled-objects {:selected "board"} diff-st objects) [board-id :name])))
+    (t/is (= objects (cc/titled-objects {:selected "board" :hidden true} diff-st objects))
+          "with the changes hidden there is no tag")
+    (t/is (= objects (cc/titled-objects {} diff-st objects)) "nothing chosen")))
 
 ;; --- The main action on the entry chosen
 

@@ -239,9 +239,11 @@ test("conflicts are decided in the sidebar and apply to the branch", async ({
   await detail(page).getByRole("radio", { name: "#ff0000" }).click();
   await expect(banner(page).getByText("1 of 3 decided")).toBeVisible();
 
-  // a text: one whole text is kept
+  // a text both sides rewrote: chosen as any other value
   await changes(page).getByText("Legal footnote").click();
-  await expect(detail(page).getByText("¶1 Our terms apply.")).toBeVisible();
+  await expect(
+    detail(page).getByRole("radio").filter({ hasText: "Our terms apply." }),
+  ).toBeVisible();
   await detail(page)
     .getByRole("radio")
     .filter({ hasText: "The terms of sale apply." })

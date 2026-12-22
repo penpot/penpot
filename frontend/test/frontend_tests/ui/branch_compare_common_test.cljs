@@ -15,7 +15,9 @@
    [app.main.data.workspace.compare :as dwcp]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.sidebar.branch-compare.detail :as brd]
-   [cljs.test :as t :include-macros true]))
+   [app.util.i18n :as i18n]
+   [cljs.test :as t :include-macros true]
+   [cuerdas.core :as str]))
 
 (def ^:private card
   "Both sides edited the card: the radius on both, the width on the
@@ -90,6 +92,36 @@
   (t/is (= {:rx :branch} (brc/picked-by-hand nil [:rx] :branch)))
   (t/is (= {:rx :source :r1 :branch :r2 :branch}
            (brc/picked-by-hand {:rx :source :r1 :source} [:r1 :r2] :branch))))
+
+(t/deftest a-value-that-reads-the-same-is-not-a-row
+  (let [rows (brc/prop-rows {:height {:source 1470.0000425 :branch 1469.9999549}
+                             :width  {:source 390 :branch 420}}
+                            nil)]
+    (t/is (= ["width"] (map :key rows))))
+  (t/is (= ["height"] (map :key (brc/prop-rows {:height {:source 1470.0000425 :branch 1469.9999549}} nil)))
+        "a change that has nothing else to show still shows it"))
+
+(t/deftest what-goes-in-as-it-is-leaves-out-what-reads-as-before
+  (let [conflict (-> card
+                     (assoc-in [:base :height] 1470.0000425)
+                     (assoc-in [:branch :height] 1469.9999549)
+                     (assoc-in [:changed-attrs :height] {:source 1470.0000425 :branch 1469.9999549}))]
+    (t/is (= (brc/merged-rows card) (brc/merged-rows conflict)))))
+
+(t/deftest a-decided-conflict-says-where-each-value-comes-from
+  (with-redefs [i18n/tr (fn ([key] key) ([key & args] (apply str key (map #(str "|" %) args))))]
+    (let [card (update card :changed-attrs assoc :rotation {:source 10 :branch 20})
+          from (fn [attr side] (str "workspace.branches.resolve.row.from|" (str/lower (brc/attr-label attr)) "|" side))]
+      (t/is (= (str/capital (str "workspace.branches.resolve.row.from|"
+                                 (str/lower (brc/attr-label :rx)) ", "
+                                 (str/lower (brc/attr-label :rotation))
+                                 "|workspace.branches.main"))
+               (brc/choice-summary card {:rx :source :rotation :source :width :branch} "new-lobby"))
+            "the questions that take one side are said together")
+      (t/is (= (str/capital (str (from :rotation "workspace.branches.main") ", " (from :rx "new-lobby")))
+               (brc/choice-summary card {:rx :branch :rotation :source :width :branch} "new-lobby"))
+            "main first, the branch by its name")
+      (t/is (nil? (brc/choice-summary card {} "new-lobby"))))))
 
 ;; --- A layer named after its text
 
@@ -181,6 +213,35 @@
 
 (t/deftest a-conflict-that-cannot-split-merges-only-what-the-rule-decided
   (t/is (= [] (brc/merged-rows (assoc card :changed-attrs {} :source nil)))))
+
+(t/deftest a-text-both-sides-rewrote-the-same-way-is-a-plain-choice
+  (let [note {:kind :shape
+              :status :conflict
+              :reason :modify-modify
+              :base   {:content (text "One" "Two")}
+              :source {:content (text "One step" "Two")}
+              :branch {:content (text "One more" "Two")}
+              :changed-attrs {:content {:source (text "One step" "Two")
+                                        :branch (text "One more" "Two")}}}]
+    (t/is (brc/text-conflict? note))
+    (t/is (not (brc/loses-work? note)) "both edited the first paragraph")
+    (t/is (brc/loses-work? (-> note
+                               (assoc-in [:branch :content] (text "One" "Two more"))
+                               (assoc-in [:changed-attrs :content :branch] (text "One" "Two more"))))
+          "each one edited a paragraph of its own")))
+
+(t/deftest a-text-sent-without-its-values-is-read-from-its-sides
+  (let [note {:kind :shape
+              :status :conflict
+              :reason :modify-modify
+              :base   {:content (text "Terms apply.")}
+              :source {:content (text "Our terms apply.")}
+              :branch {:content (text "The terms of sale apply.")}
+              :changed-attrs {:content {}}}
+        [row] (brc/conflict-choices note)]
+    (t/is (= :content (:attr row)))
+    (t/is (= (text "Our terms apply.") (get-in row [:sides :source :value])))
+    (t/is (= (text "The terms of sale apply.") (get-in row [:sides :branch :value])))))
 
 (t/deftest paragraphs-say-which-edits-a-side-keeps-and-drops
   (let [note {:kind :shape
@@ -459,9 +520,9 @@
         away    (assoc here :page-id (uuid/next) :key "away")
         marks   (brc/change-marks [here gone away red]
                                   {:page-id page-id :objects objects})]
-    (t/is (= [{:key "here" :label "Price" :status :modified
+    (t/is (= [{:key "here" :label "Price" :status :modified :board false
                :rect {:x 10 :y 20 :width 30 :height 40}}
-              {:key "gone" :label "Button" :status :deleted
+              {:key "gone" :label "Button" :status :deleted :board false
                :rect {:x 1 :y 2 :width 3 :height 4}}]
              marks)
           "a layer the open file lacks is marked where the diff says it was")
@@ -474,6 +535,19 @@
              (map :status (brc/change-marks [here gone] {:page-id page-id
                                                          :objects objects
                                                          :status-of (constantly :decided)}))))))
+
+(t/deftest a-board-at-the-top-of-the-page-is-marked-as-one
+  (let [objects {board-id {:id board-id :type :frame :parent-id uuid/zero
+                           :selrect {:x 0 :y 0 :width 10 :height 10}}
+                 rect-id  {:id rect-id :type :rect :parent-id board-id
+                           :selrect {:x 1 :y 1 :width 2 :height 2}}
+                 group-id {:id group-id :type :frame :parent-id board-id
+                           :selrect {:x 1 :y 1 :width 2 :height 2}}}
+        entry   (fn [id] {:kind :shape :status :modified :id id :page-id page-id :key (str id)})]
+    (t/is (= [true false false]
+             (map :board (brc/change-marks (map entry [board-id rect-id group-id])
+                                           {:page-id page-id :objects objects})))
+          "a board inside another is a layer like any other")))
 
 (t/deftest a-library-change-is-marked-on-the-layers-that-use-it
   (let [objects (assoc-in objects [rect-id :selrect] {:x 1 :y 2 :width 3 :height 4})

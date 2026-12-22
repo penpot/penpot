@@ -9,6 +9,7 @@
   as the store has it, and the actions the list, the navigator, the
   and the banner share."
   (:require
+   [app.common.data :as d]
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
@@ -237,6 +238,20 @@
                   (:other-changes mode)
                   false)))
 
+(defn titled-objects
+  "The layers of the page whose names the canvas writes over its boards,
+  from `objects`, while comparing (`mode`, with the state of its diff,
+  `diff-st`): the board chosen goes without its name, as the tag of its
+  mark says it in that place (`app.main.ui.workspace.compare.overlays`)."
+  [mode {:keys [diff]} objects]
+  (let [selected (:selected mode)
+        item     (when (and (some? selected) (not (:hidden mode)) (not (:peek mode)))
+                   (d/seek #(= selected (dwcp/item-key %))
+                           (concat (:changes diff) (:conflicts diff))))]
+    (if (and (some? item) (contains? objects (:id item)) (brc/top-board? objects item))
+      (assoc-in objects [(:id item) :name] "")
+      objects)))
+
 (defn chosen-marks
   "The marks of `marks` the canvas shows with the entry `selected`
   chosen: its own, the ones of the layers that use it (`:usage`) and the
@@ -454,13 +469,15 @@
      :title  (if (and incoming loaded?)
                (tr "workspace.branches.banner.status.behind" (i18n/c total))
                (tr "workspace.compare.bar.comparing-main"))
+     ;; listing main's changes, the title already counts them
      :detail (cond
                (= status :error) (tr "workspace.branches.compare.error")
                (not loaded?)     (tr "workspace.branches.compare.loading")
                :else
                (str/join " - "
                          (remove nil?
-                                 [(tr "workspace.branches.compare.footer-changes" (i18n/c total))
+                                 [(when-not incoming
+                                    (tr "workspace.branches.compare.footer-changes" (i18n/c total)))
                                   (when (pos? left-out)
                                     (tr "workspace.branches.compare.footer.left-out" (i18n/c left-out)))
                                   (when (pos? viewed-n)
