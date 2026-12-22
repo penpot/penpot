@@ -4609,4 +4609,3 @@
                                     :layout-children true :library-text true :layout-copies true :text true}]
                        :ops [[:library-variant-property 0 0 0 0] [:library-sync] [:switch 23] [:edit 12 0 0 0]
                              [:delete 18 0 0 0] [:paste 12 0 0 0]]}))))
-
