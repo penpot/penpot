@@ -4,19 +4,19 @@
 ;;
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
-(ns common-tests.files-migrations-0045-test
+(ns common-tests.files-migrations-0048-test
   (:require
    [app.common.files.migrations :as cfm]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
-;; 0045-repair-svg-attr-maps
+;; 0048-repair-svg-attr-maps
 ;; Some imported files hold an svg attribute other than `:style` as a map an
 ;; old reader split out of its text. A reference to one of the shape's defs
 ;; becomes that reference again; any other map value drops.
 
 (def ^:private migration-id
-  "0045-repair-svg-attr-maps")
+  "0048-repair-svg-attr-maps")
 
 (defn- migrate-attrs
   "The `:svg-attrs` the migration leaves on a page shape with `attrs` and
@@ -32,7 +32,7 @@
     [(get-in data' [:pages-index page-id :objects shape-id :svg-attrs])
      (get-in data' [:components component-id :objects shape-id :svg-attrs])]))
 
-(t/deftest migration-0045-restores-a-split-defs-reference
+(t/deftest migration-0048-restores-a-split-defs-reference
   (let [defs {"filter0_d_16837_160" {:tag :filter :attrs {:id "filter0_d_16837_160"}}}]
     (doseq [value [{(keyword "url(#filter0_d_16837_160)") nil}
                    ;; as 0037 left it, kebab-cased
@@ -40,7 +40,7 @@
             attrs (migrate-attrs {:filter value :fill "none"} defs)]
       (t/is (= {:filter "url(#filter0_d_16837_160)" :fill "none"} attrs)))))
 
-(t/deftest migration-0045-drops-other-map-values-and-keeps-style
+(t/deftest migration-0048-drops-other-map-values-and-keeps-style
   (let [style {:fill "red"}]
     (doseq [attrs (migrate-attrs {:filter {(keyword "url(#missing)") nil}
                                   :mask {:a 1}
@@ -48,7 +48,7 @@
                                  {})]
       (t/is (= {:style style} attrs)))))
 
-(t/deftest migration-0045-leaves-scalar-attrs-alone
+(t/deftest migration-0048-leaves-scalar-attrs-alone
   (let [attrs {:filter "url(#f)" :fill "none"}]
     (doseq [attrs' (migrate-attrs attrs {"f" {:tag :filter :attrs {:id "f"}}})]
       (t/is (= attrs attrs')))))

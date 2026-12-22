@@ -1223,9 +1223,9 @@ mod tests {
         turn.pre_translate(Point::new(-25.0, -25.0));
         turn.post_translate(Point::new(25.0, 25.0));
         let parent = shapes.get(&bool_id).unwrap();
-        let mut bounds = HashMap::new();
+        let mut bounds = FxHashMap::default();
         bounds.insert(bool_id, parent.bounds().transform(&turn));
-        let mut modifiers = HashMap::new();
+        let mut modifiers = FxHashMap::default();
         modifiers.insert(child_id, turn);
 
         let result = calculate_bool_bounds(parent, &shapes, &bounds, &modifiers).unwrap();

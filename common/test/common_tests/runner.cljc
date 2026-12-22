@@ -39,7 +39,7 @@
    [common-tests.files-migrations-0040-test]
    [common-tests.files-migrations-0041-test]
    [common-tests.files-migrations-0043-test]
-   [common-tests.files-migrations-0045-test]
+   [common-tests.files-migrations-0048-test]
    [common-tests.files-migrations-test]
    [common-tests.files-page-chunks-test]
    [common-tests.files-shape-compact-test]
@@ -216,7 +216,7 @@
    'common-tests.files-migrations-0040-test
    'common-tests.files-migrations-0041-test
    'common-tests.files-migrations-0043-test
-   'common-tests.files-migrations-0045-test
+   'common-tests.files-migrations-0048-test
    'common-tests.files-migrations-test
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test

@@ -227,7 +227,7 @@
                  (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
                  (update :features disj "components/swap-group")
                  (assoc :migrations (disj fmg/available-migrations
-                                          "0042-convert-swap-slots-to-swap-groups")))
+                                          "0045-convert-swap-slots-to-swap-groups")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (contains? (:features file) "components/swap-group"))
     (t/is (not (contains? (:features old) "components/swap-group")))
@@ -327,7 +327,7 @@
   (let [old  (-> (setup)
                  (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
                  (without-slot :copy-star)
-                 (assoc :migrations (disj fmg/available-migrations "0046-mark-swaps-without-slot")))
+                 (assoc :migrations (disj fmg/available-migrations "0049-mark-swaps-without-slot")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
              (swap-state file :copy-star)))))
