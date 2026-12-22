@@ -10,6 +10,7 @@
    [app.common.files.tokens :as cfo]
    [app.common.schema :as sm]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.constants :refer [max-input-length]]
    [app.main.data.helpers :as dh]
@@ -19,7 +20,6 @@
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.errors :as wte]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
-   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.tokens.remapping :as remap]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -215,15 +215,21 @@
         (mf/use-fn
          (mf/deps token token-type selected-token-set-id)
          (fn [valid-token new-name old-name description scope]
-           (st/emit!
-            (dwtl/toggle-nested-token-path token-type new-name)
-            (dwtl/update-token (:id token)
-                               {:name new-name
-                                :value (:value valid-token)
-                                :description description})
-            (remap/remap-tokens old-name new-name :scope scope :set-id selected-token-set-id)
-            (dwtp/propagate-workspace-tokens)
-            (modal/hide!))))
+           ;; One undo step reverts the rename and the remapped references
+           (let [undo-group (uuid/next)]
+             (st/emit!
+              (dwtl/toggle-nested-token-path token-type new-name)
+              (dwtl/update-token nil
+                                 (:id token)
+                                 {:name new-name
+                                  :value (:value valid-token)
+                                  :description description}
+                                 :undo-group undo-group)
+              (remap/remap-tokens old-name new-name
+                                  :undo-group undo-group
+                                  :scope scope
+                                  :set-id selected-token-set-id)
+              (modal/hide!)))))
 
         on-rename-token
         (mf/use-fn

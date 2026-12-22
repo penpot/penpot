@@ -15,8 +15,10 @@
    [app.main.refs :as refs]
    [app.main.router :as rt]
    [app.main.store :as st]
+   [app.main.ui.components.truncated-text :refer [truncated-text*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.assets.raw-svg :as raw-svg :refer [raw-svg*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.workspace.main-menu :as main-menu]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -116,24 +118,31 @@
           :default-value (:name file "")}]
         [:div
          {:class (stl/css :file-name)
-          :title file-name
           :on-double-click start-editing-name}
          ;; Persistence state widget
-         [:div {:class (case persistence-status
-                         :pending (stl/css :status-notification :pending-status)
-                         :saving (stl/css :status-notification :saving-status)
-                         :saved (stl/css :status-notification :saved-status)
-                         :retrying (stl/css :status-notification :retrying-status)
-                         :error (stl/css :status-notification :error-status)
-                         (stl/css :status-notification))
-                :title (case persistence-status
-                         :pending (tr "workspace.header.saving")
-                         :saving (tr "workspace.header.saving")
-                         :saved (tr "workspace.header.saved")
-                         :retrying (tr "workspace.header.retrying")
-                         :error (tr "workspace.header.save-error")
-                         nil)}]
-         [:div {:class (stl/css :file-name-label)} file-name]])]
+         (let [status-class (case persistence-status
+                              :pending (stl/css :status-notification :pending-status)
+                              :saving (stl/css :status-notification :saving-status)
+                              :saved (stl/css :status-notification :saved-status)
+                              :retrying (stl/css :status-notification :retrying-status)
+                              :error (stl/css :status-notification :error-status)
+                              (stl/css :status-notification))
+               status-text  (case persistence-status
+                              :pending (tr "workspace.header.saving")
+                              :saving (tr "workspace.header.saving")
+                              :saved (tr "workspace.header.saved")
+                              :retrying (tr "workspace.header.retrying")
+                              :error (tr "workspace.header.save-error")
+                              nil)]
+           (if (some? status-text)
+             [:> tooltip* {:content status-text
+                           :placement "bottom"
+                           :class (stl/css :status-tooltip)}
+              [:div {:class status-class}]]
+             [:div {:class status-class}]))
+         [:> truncated-text* {:as "div"
+                              :class (stl/css :file-name-label)
+                              :text file-name}]])]
      (when ^boolean shared?
        [:span {:class (stl/css :shared-badge)}
         [:> icon* {:icon-id i/library :class (stl/css :shared-badge-icon)}]])

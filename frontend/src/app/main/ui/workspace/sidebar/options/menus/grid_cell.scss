@@ -4,12 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for %input-element of the area name: it moves to the DS with the text
-// inputs group.
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_borders.scss" as *;
-@use "ds/_utils.scss" as *;
-@use "ds/typography.scss" as *;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 
 .grid-cell-menu-container {
@@ -40,11 +35,7 @@
 }
 
 .area-input {
-  @extend %input-element;
-  @include use-typography("body-small");
-
   inline-size: 100%;
-  padding: var(--sp-s);
 }
 
 .grid-coord-group {

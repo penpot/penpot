@@ -26,6 +26,14 @@
   (t/is (false? (tt/truncated? #js {:scrollWidth 200 :clientWidth 200})))
   (t/is (false? (tt/truncated? #js {:scrollWidth 120 :clientWidth 200}))))
 
+(t/deftest truncated-when-the-text-is-taller-than-its-box
+  ;; Text cut after a number of lines (`-webkit-line-clamp`) fits in width
+  ;; but overflows in height.
+  (t/is (true? (tt/truncated? #js {:scrollWidth 200 :clientWidth 200
+                                   :scrollHeight 48 :clientHeight 32})))
+  (t/is (false? (tt/truncated? #js {:scrollWidth 200 :clientWidth 200
+                                    :scrollHeight 32 :clientHeight 32}))))
+
 (defn- ^:async with-mounted-text
   "Mounts `truncated-text*` with `long-name` and the `extra-props` (a JS
   object) in a jsdom document whose elements report `widths` (an atom of

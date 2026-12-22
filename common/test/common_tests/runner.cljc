@@ -12,6 +12,7 @@
    #?(:cljs [clojure.string :as str])
    #?(:cljs [clojure.tools.cli :refer [parse-opts]])
    #?(:cljs [common-tests.fonts-test])
+   #?(:cljs [common-tests.geom-modifiers-layout-test])
    #?(:cljs [common-tests.render-wasm.modifiers-test])
    #?(:cljs [goog.object :as gobj])
    [clojure.test :as t]
@@ -107,6 +108,8 @@
    [common-tests.logic.token-apply-test]
    [common-tests.logic.token-rename-test]
    [common-tests.logic.token-test]
+   [common-tests.logic.token-values-test]
+   [common-tests.logic.tokens-propagation-test]
    [common-tests.logic.variant-properties-test]
    [common-tests.logic.variants-paste-test]
    [common-tests.logic.variants-reparent-test]
@@ -172,6 +175,7 @@
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
+   #?(:cljs 'common-tests.geom-modifiers-layout-test)
    'common-tests.files-changes-test
    'common-tests.files-migrations-0023-test
    'common-tests.files-migrations-0025-test
@@ -255,6 +259,8 @@
    'common-tests.logic.token-apply-test
    'common-tests.logic.token-rename-test
    'common-tests.logic.token-test
+   'common-tests.logic.token-values-test
+   'common-tests.logic.tokens-propagation-test
    'common-tests.logic.variants-paste-test
    'common-tests.logic.variants-reparent-test
    'common-tests.logic.variant-properties-test

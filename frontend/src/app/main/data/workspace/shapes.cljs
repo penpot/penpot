@@ -50,15 +50,17 @@
     (cond-> changes add-undo-group? (assoc :undo-group undo-group))))
 
 (defn update-shapes-buffer-start
-  "Starts buffering `update-shapes`. With `undo-group`, the commits the
-  buffer makes have it."
+  "Starts accumulating `update-shapes` into one commit per page. With
+  `undo-group`, those commits have it; `tags` are added to them."
   ([]
    (update-shapes-buffer-start nil))
-  ([{:keys [undo-group]}]
+  ([{:keys [undo-group tags]}]
    (ptk/reify ::update-shapes-buffer-start
      ptk/UpdateEvent
      (update [_ state]
-       (cond-> (assoc state ::update-shapes-buffer true)
+       (cond-> (assoc state
+                      ::update-shapes-buffer true
+                      ::update-shapes-buffer-tags tags)
          (some? undo-group)
          (assoc ::update-shapes-buffer-undo-group undo-group))))))
 
@@ -103,10 +105,16 @@
                  (keep (fn [[page-id ids]]
                          (get-buffered-text-reflow-event state page-id ids))))
 
+            tags
+            (get state ::update-shapes-buffer-tags)
+
             commits
             (->> (get state ::update-shapes-buffer-changes)
                  (vals)
-                 (map dch/commit-changes))]
+                 (map (fn [changes]
+                        (dch/commit-changes
+                         (cond-> changes
+                           (seq tags) (update :tags (fnil into #{}) tags))))))]
         ;; Open bridges before commits start rendering.
         (rx/concat (rx/from text-reflow-events)
                    (rx/from commits))))))
@@ -131,7 +139,8 @@
   ([ids update-fn
     {:keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index
-            translation? skip-grid-reassignment? skip-component-sync? resize-ids skip-validation?]
+            translation? skip-grid-reassignment? skip-component-sync? moved-bool-ids derived? resize-ids
+            skip-validation?]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -175,8 +184,9 @@
                           :ignore-touched ignore-touched
                           :with-objects? with-objects?
                           :skip-grid-reassignment? skip-grid-reassignment?
-                          :skip-validation? skip-validation?})
-                        (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
+                          :skip-validation? skip-validation?
+                          :derived? derived?})
+                        (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids) moved-bool-ids))
                         (pcb/set-translation? translation?)
                         (pcb/set-skip-component-sync? skip-component-sync?))))]
              ;; Check buffered text candidates when the buffer is committed.
@@ -204,7 +214,8 @@
               (rx/of #(dissoc %
                               ::update-shapes-buffer-changes
                               ::update-shapes-buffer-text-candidates
-                              ::update-shapes-buffer-event))))
+                              ::update-shapes-buffer-event
+                              ::update-shapes-buffer-tags))))
            (rx/empty)))))))
 
 (defn- any-group-like?
@@ -234,7 +245,8 @@
     {:as props
      :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index translation?
-            skip-grid-reassignment? skip-component-sync? resize-ids skip-validation? extra-context]
+            skip-grid-reassignment? skip-component-sync? moved-bool-ids derived? resize-ids skip-validation?
+            extra-context ignore-save-lock]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -276,17 +288,15 @@
                                                 :translation? translation?
                                                 :skip-grid-reassignment? skip-grid-reassignment?
                                                 :skip-validation? skip-validation?
-                                                :extra-context extra-context})
+                                                :extra-context extra-context
+                                                :derived? derived?})
                    (cond-> undo-group
                      (pcb/set-undo-group undo-group))
                    (pcb/set-translation? translation?)
                    (pcb/set-skip-component-sync? skip-component-sync?))
 
-               changed-objects
-               (pcb/lookup-objects changes)
-
                {:keys [layout-ids text-ids]}
-               (wrfs/reflow-ids state page-id objects changed-objects ids props)
+               (wrfs/reflow-ids-of-changes state page-id objects changes ids props)
 
                changes
                (add-undo-group changes state)]
@@ -300,7 +310,9 @@
               (rx/empty))
 
             (if (seq (:redo-changes changes))
-              (let [changes (cond-> changes reg-objects? (pcb/resize-parents (or resize-ids ids)))]
+              (let [changes (cond-> changes
+                              reg-objects?     (pcb/resize-parents (or resize-ids ids) moved-bool-ids)
+                              ignore-save-lock (assoc :ignore-save-lock true))]
                 (rx/of (dch/commit-changes changes)))
               (rx/empty))
 

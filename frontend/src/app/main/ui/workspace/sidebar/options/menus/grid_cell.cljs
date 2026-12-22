@@ -18,6 +18,7 @@
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
@@ -219,16 +220,14 @@
 
         (when (= :area cell-mode)
           [:div {:class (stl/css :row)}
-           [:input
-            {:class (stl/css :area-input)
-             :key (dm/str "name-" (:id cell))
-             :id "grid-area-name"
-             :type "text"
-             :aria-label "grid-area-name"
-             :placeholder "Area name"
-             :default-value area-name
-             :auto-complete "off"
-             :on-change on-area-name-change}]])
+           ;; No aria-label: input* would show it as a tooltip. The
+           ;; placeholder names the field.
+           [:> input* {:class (stl/css :area-input)
+                       :key (dm/str "name-" (:id cell))
+                       :placeholder "Area name"
+                       :default-value area-name
+                       :auto-complete "off"
+                       :on-change on-area-name-change}]])
 
         (when (and (not multiple?) (= :auto cell-mode))
           [:div {:class (stl/css :row)}

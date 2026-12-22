@@ -9,6 +9,7 @@
    ["opentype.js" :as ot]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.fonts :as cfnt]
    [app.common.logging :as log]
    [app.common.media :as cm]
    [app.common.uuid :as uuid]
@@ -34,49 +35,25 @@
   "Size in bytes of each chunk when uploading font files (10 MiB)."
   (* 1024 1024 10))
 
+(defn- with-font-files
+  "`variant` with the ids of the files of the custom font variant `item`."
+  [variant item]
+  (assoc variant
+         ::fonts/woff1-file-id (:woff1-file-id item)
+         ::fonts/woff2-file-id (:woff2-file-id item)
+         ::fonts/ttf-file-id (:ttf-file-id item)
+         ::fonts/otf-file-id (:otf-file-id item)))
+
 (defn fonts-fetched
   [fonts]
-  (letfn [;; Prepare font to the internal font database format.
-          (prepare-font [[id [item :as items]]]
-            {:id id
-             :name (:font-family item)
-             :family (:font-family item)
-             :variants (->> items
-                            (map prepare-font-variant)
-                            (sort-by variant-sort-fn)
-                            (vec))})
+  (ptk/reify ::fonts-loaded
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc state :fonts (d/index-by :id fonts)))
 
-          (variant-sort-fn [item]
-            [(:weight item)
-             (if (= "normal" (:style item)) 1 2)])
-
-          (prepare-font-variant [item]
-            {:id (str (:font-style item) "-" (:font-weight item))
-             :name (cm/font-display-variant (:variant-name item)
-                                            (:font-weight item)
-                                            (:font-style item))
-             :style (:font-style item)
-             :weight (str (:font-weight item))
-             ::fonts/woff1-file-id (:woff1-file-id item)
-             ::fonts/woff2-file-id (:woff2-file-id item)
-             ::fonts/ttf-file-id (:ttf-file-id item)
-             ::fonts/otf-file-id (:otf-file-id item)})
-
-          (adapt-font-id [variant]
-            (update variant :font-id #(str "custom-" %)))]
-
-    (ptk/reify ::fonts-loaded
-      ptk/UpdateEvent
-      (update [_ state]
-        (assoc state :fonts (d/index-by :id fonts)))
-
-      ptk/EffectEvent
-      (effect [_ _ _]
-        (let [fonts (->> fonts
-                         (map adapt-font-id)
-                         (group-by :font-id)
-                         (mapv prepare-font))]
-          (fonts/register! :custom fonts))))))
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (fonts/register! :custom (cfnt/custom-fonts fonts with-font-files)))))
 
 (defn fetch-fonts
   [team-id]
