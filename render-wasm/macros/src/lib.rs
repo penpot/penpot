@@ -14,11 +14,15 @@ type Result<T> = std::result::Result<T, String>;
 /// Attribute macro for WASM-exported functions. The function **must** return
 /// `std::result::Result<T, E>` where T is a C ABI type and E implements
 /// `std::error::Error` and `Into<u8>`. The macro:
-/// - Clears the error code at entry.
+/// - Installs the panic hook once and clears the error code and message at entry.
 /// - Runs the body in `std::panic::catch_unwind`.
-/// - Unwraps the Result: `Ok(x)` → return x; `Err(e)` → set error code in memory and panic
-///   (so ClojureScript can catch the exception and read the code via `read_error_code`).
-/// - On panic from the body: sets critical error code (0x02) and resumes unwind.
+/// - Unwraps the Result: `Ok(x)` → return x; `Err(e)` → set error code and message in memory
+///   and trap (so ClojureScript can catch the exception and read them via `read_error_code`
+///   and `read_error_message`).
+/// - On panic from the body: sets critical error code (0x02) and traps. The panic hook has
+///   already kept the panic message and its location.
+/// - Traps instead of panicking: a panic cannot unwind out of the export, and the abort leaves
+///   Rust's panic count raised, so every later panic would abort before the hook runs.
 #[proc_macro_attribute]
 pub fn wasm_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut input = parse_macro_input!(item as ItemFn);
@@ -50,6 +54,7 @@ pub fn wasm_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let block: Block = syn::parse2(quote! {
         {
+            crate::mem::install_panic_hook();
             crate::mem::clear_error_code();
             let __wasm_err_result = std::panic::catch_unwind(|| -> std::result::Result<#inner_ty, #error_ty> {
                 #body
@@ -60,15 +65,17 @@ pub fn wasm_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
                     Err(__e) => {
                         let _: &dyn std::error::Error = &__e;
                         let __msg = __e.to_string();
+                        crate::mem::set_error_message(&__msg);
                         crate::mem::set_error_code(__e.into());
                         crate::mem::free_bytes().expect("Failed to free bytes");
-                        panic!("WASM error: {}",__msg);
+                        crate::mem::trap();
                     }
                 },
                 Err(__payload) => {
+                    drop(__payload);
                     crate::mem::set_error_code(0x02); // critical, same as Error::Critical
                     crate::mem::free_bytes().expect("Failed to free bytes");
-                    std::panic::resume_unwind(__payload);
+                    crate::mem::trap();
                 }
             }
         }

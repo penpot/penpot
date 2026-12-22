@@ -24,6 +24,13 @@
    [app.util.object :as obj]
    [cuerdas.core :as str]))
 
+(defn valid-plugin-data-name?
+  [name value]
+  (and (string? name)
+       (or (nil? value)
+           (and (not (empty? name))
+                (not (re-find #"[^A-Za-z0-9._-]" name))))))
+
 (defn locate-file
   [id]
   (assert (uuid? id) "File not valid uuid")

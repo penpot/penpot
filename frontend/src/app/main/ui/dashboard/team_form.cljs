@@ -18,8 +18,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.forms :as fm]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -108,44 +109,35 @@
              (dom/stop-propagation e)
              (on-submit form organization-name e))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:& fm/form {:form form
-                   :on-submit on-submit*
-                   :class (stl/css :team-form)}
+    [:> dialog* {:size "medium"}
+     ;; The form wraps header, content and footer, and takes no room in
+     ;; the DS layout.
+     [:& fm/form {:form form
+                  :on-submit on-submit*
+                  :class (stl/css :dialog-form)}
 
-       [:div {:class (stl/css :modal-header)}
+      [:> modal-header* {:title (cond
+                                  team              (tr "labels.rename-team")
+                                  organization-name (tr "dashboard.create-team-in-organization" organization-name)
+                                  :else             (tr "labels.create-team"))}]
+
+      [:> modal-content* {}
+       [:& fm/input {:type "text"
+                     :auto-focus? true
+                     :class (stl/css :group-name-input)
+                     :form form
+                     :name :name
+                     :placeholder "E.g. Design"
+                     :label (tr "labels.create-team.placeholder")
+                     :on-key-down handle-keydown}]]
+
+      [:> modal-footer* {}
+       [:> button* {:variant "primary"
+                    :type "submit"
+                    :disabled (not (:valid @form))}
         (if team
-          [:h2 {:class (stl/css :modal-title)}
-           (tr "labels.rename-team")]
-          [:h2 {:class (stl/css :modal-title)}
-           (if organization-name
-             (tr "dashboard.create-team-in-organization" organization-name)
-             (tr "labels.create-team"))])
-
-        [:> icon-button* {:variant "ghost"
-                          :tooltip-class (stl/css :modal-close-btn)
-                          :aria-label (tr "labels.close")
-                          :icon i/close
-                          :on-click modal/hide!}]]
-
-       [:div {:class (stl/css :modal-content)}
-        [:& fm/input {:type "text"
-                      :auto-focus? true
-                      :class (stl/css :group-name-input)
-                      :form form
-                      :name :name
-                      :placeholder "E.g. Design"
-                      :label (tr "labels.create-team.placeholder")
-                      :on-key-down handle-keydown}]]
-
-       [:div {:class (stl/css :modal-footer)}
-        [:div {:class (stl/css :action-buttons)}
-         [:> fm/submit-button*
-          {:label (if team
-                    (tr "labels.update-team")
-                    (tr "labels.create-team"))
-           :class (stl/css :accept-btn)}]]]]]]))
+          (tr "labels.update-team")
+          (tr "labels.create-team"))]]]]))
 
 
 (mf/defc no-permission-modal*
@@ -169,14 +161,7 @@
                                                     (tr "dashboard.no-organization-allows-create-team.message")]
                           :no-organizations-change [(tr "dashboard.change-organization-modal.title")
                                                     (tr "dashboard.no-permission-move-team.message" organization-name)])]
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-title)} title]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
-      [:div {:class (stl/css :modal-content)}
-       [:div message]]]]))
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title title}]
+     [:> modal-content* {:class (stl/css :modal-message)}
+      message]]))

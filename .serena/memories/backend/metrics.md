@@ -4,6 +4,7 @@
 
 - Start at `app.metrics` for collectors and sampling, `app.main/default-metrics` for backend metric definitions, and `app.jobs.metrics` for job metrics. For queue signals see `mem:backend/rpc-concurrency`.
 - `app.metrics/run!` catches failures while recording on a collector, not missing-instance errors: validation and collector lookup happen outside that guard. Wire the instance into the component and use `app.metrics/instance` when resolving it from a cfg. Register SQL-backed metrics inside the writing transaction via `db/after-commit`; see `mem:backend/db-transactions`.
+- `penpot_jvm_gc_pause_milliseconds` is an opt-in histogram fed by the in-process JFR listener in `app.metrics.gc-pauses` (`enable-gc-pause-metrics`). It records `GCPhasePause` stop-the-world durations with a kebab-case `gc` label that keeps the GC letter, such as `g1-old` or `z-minor` from `ZGC Minor`, derived from `GarbageCollection` by `gcId`. A pause that arrives before its GC name waits in a buffer bounded by 128 entries and is emitted with that name when the event arrives, or once with `unknown` on buffer overflow or halt; there is no wall-clock expiry, so long or interleaved ZGC cycles keep their attribution. No pause is dropped or emitted twice. The runtime needs the `jdk.jfr` module when the flag is enabled; `docker/images/Dockerfile.backend` already keeps it in the jlink list.
 
 ## HTTP and process sampling
 

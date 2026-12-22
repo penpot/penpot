@@ -13,7 +13,8 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.math :as mth]
-   [app.common.transit :as t]))
+   [app.common.transit :as t]
+   [app.common.types.color :as clr]))
 
 ;; FIXME: Get these from the wasm module, and tweak the values
 ;; (we'd probably want 12 stops at most)
@@ -113,6 +114,11 @@
         type    (if (= (:type gradient) :linear)
                   0x01
                   0x02)]
+
+    (when (empty? stops)
+      (ex/raise :type :validation
+                :code :invalid-gradient
+                :hint "gradient requires at least one stop"))
 
     (buf/write-byte  buffer (+ offset 0)  type)
     (buf/write-float buffer (+ offset 4)  start-x)
@@ -444,6 +450,21 @@
      (print-dup (vec o) writer)
      (.write writer "\"")))
 
+(defn get-fill-source
+  "Selects the paint source of a fill. A gradient takes precedence over a
+  solid color unless an explicitly empty gradient has a valid solid fallback.
+  Mixed fills with an image retain their previous precedence."
+  [{:keys [fill-color fill-color-gradient fill-image] :as fill}]
+  (cond
+    (and fill-color-gradient
+         (not (contains? fill :fill-image))
+         (not (and fill-color
+                   (clr/empty-gradient? fill-color-gradient)
+                   (clr/hex-color-string? fill-color)))) :gradient
+    fill-color :solid
+    fill-color-gradient :gradient
+    fill-image :image))
+
 (defn from-plain
   [fills]
   (let [fills   (into [] xf:take-fills fills)
@@ -459,27 +480,21 @@
         (let [fill     (nth fills index)
               doffset  (+ 4 (* index FILL-U8-SIZE))
               moffset  (* index METADATA-U8-SIZE)
-              opacity  (get fill :fill-opacity 1)]
+              opacity  (get fill :fill-opacity 1)
+              source   (get-fill-source fill)]
 
-          (if-let [color (get fill :fill-color)]
-            (do
-              (write-solid-fill doffset dbuffer opacity color)
-              (write-metadata moffset mbuffer fill)
-              (recur (inc index) image-ids))
-            (if-let [gradient (get fill :fill-color-gradient)]
-              (do
-                (write-gradient-fill doffset dbuffer opacity gradient)
-                (write-metadata moffset mbuffer fill)
-                (recur (inc index) image-ids))
-              (if-let [image (get fill :fill-image)]
-                (do
-                  (write-image-fill doffset dbuffer opacity image)
-                  (write-metadata moffset mbuffer fill)
-                  (recur (inc index)
-                         (conj image-ids (get image :id))))
-                (ex/raise :type :internal
-                          :code :invalid-fill
-                          :hint "found invalid fill on encoding fills to binary format")))))
+          (case source
+            :solid (write-solid-fill doffset dbuffer opacity (:fill-color fill))
+            :gradient (write-gradient-fill doffset dbuffer opacity (:fill-color-gradient fill))
+            :image (write-image-fill doffset dbuffer opacity (:fill-image fill))
+            (ex/raise :type :internal
+                      :code :invalid-fill
+                      :hint "found invalid fill on encoding fills to binary format"))
+
+          (write-metadata moffset mbuffer fill)
+          (recur (inc index)
+                 (cond-> image-ids
+                   (= source :image) (conj (get-in fill [:fill-image :id])))))
 
         #?(:cljs (Fills. total dbuffer mbuffer image-ids (weak/weak-value-map) nil)
            :clj  (Fills. total dbuffer mbuffer nil))))))

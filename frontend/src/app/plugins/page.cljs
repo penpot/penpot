@@ -20,7 +20,7 @@
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.guides :as dwgu]
    [app.main.data.workspace.interactions :as dwi]
-   [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.repo :as rp]
    [app.main.router :as-alias rt]
    [app.main.store :as st]
@@ -240,10 +240,10 @@
     :setPluginData
     (fn [key value]
       (cond
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
         (not (r/check-permission plugin-id "content:write"))
@@ -273,13 +273,13 @@
     :setSharedPluginData
     (fn [namespace key value]
       (cond
-        (not (string? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
         (not (r/check-permission plugin-id "content:write"))
@@ -317,8 +317,9 @@
         (js/Promise.
          (fn [resolve _]
            (->> st/stream
-                (rx/filter (ptk/type? ::dwpg/initialized))
-                (rx/filter #(= (deref %) id))
+                ;; Resolve once the page holds the values of its tokens
+                (rx/filter (ptk/type? ::dwtc/tokens-ready))
+                (rx/filter #(= (:page-id (deref %)) id))
                 (rx/take 1)
                 (rx/subs! #(resolve nil)))
            (st/emit! (dcm/go-to-workspace :page-id id))))))

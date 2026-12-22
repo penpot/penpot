@@ -6,19 +6,14 @@
 
 (ns common-tests.logic.copying-and-duplicating-test
   (:require
-   [app.common.files.changes :as ch]
    [app.common.files.changes-builder :as pcb]
+   [app.common.geom.point :as gpt]
    [app.common.logic.libraries :as cll]
-   [app.common.logic.shapes :as cls]
-   [app.common.pprint :as pp]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
-   [app.common.types.component :as ctk]
-   [app.common.types.container :as ctn]
-   [app.common.types.file :as  ctf]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
@@ -120,3 +115,115 @@
       ;; - Change color of the copy you duplicated from, and check that it's NOT PROPAGATED.
       (tho/update-bottom-color :group-3 "#333333" :propagate-fn propagate-all-component-changes)
       (validate #(t/is (= (count-shapes % "rect-simple-1" "#333333") 2)))))
+
+;; ---------------------------------------------------------------------------
+;; Flows are duplicated with their frames, but a flow cannot exist without a
+;; starting frame. When the copy id is unknown, the flow is omitted.
+;; ---------------------------------------------------------------------------
+
+(t/deftest duplicate-frame-with-flow-starts-the-new-flow-at-the-copy
+  (let [file     (-> (thf/sample-file :file1)
+                     (tho/add-frame :frame1 :name "Frame 1"))
+        page     (thf/current-page file)
+        frame    (ths/get-shape file :frame1)
+        flow-id  (uuid/next)
+        file     (assoc-in file
+                           [:data :pages-index (:id page) :flows flow-id]
+                           {:id flow-id
+                            :name "Flow 1"
+                            :starting-frame (:id frame)})
+        file'    (tho/duplicate-shape file :frame1)
+        page'    (thf/current-page file')
+        flows    (vals (:flows page'))
+        new-flow (first (remove #(= flow-id (:id %)) flows))
+        copy-id  (:starting-frame new-flow)]
+    (t/is (= 2 (count flows)))
+    (t/is (= (:id frame) (:starting-frame (get (:flows page') flow-id))))
+    (t/is (contains? (:objects page') copy-id))
+    (t/is (not= (:id frame) copy-id))
+    (t/is (= :frame (get-in page' [:objects copy-id :type])))))
+
+(t/deftest generate-duplicate-flows-skips-frames-missing-from-the-ids-map
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-frame :frame1 :name "Frame 1"))
+        page    (thf/current-page file)
+        frame   (ths/get-shape file :frame1)
+        flow-id (uuid/next)
+        page    (assoc-in page [:flows flow-id]
+                          {:id flow-id
+                           :name "Flow 1"
+                           :starting-frame (:id frame)})
+        changes (cll/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
+    (t/is (empty? (:redo-changes changes)))
+    (t/is (empty? (:undo-changes changes)))))
+
+;; ---------------------------------------------------------------------------
+;; A duplicated main becomes a copy. Its :component-root flag must follow the
+;; real parent, whatever main lies under the drop position.
+;; ---------------------------------------------------------------------------
+
+(defn- setup-mains-with-nested-board
+  "Main A at the page root, and main B holding a child board."
+  [file]
+  (-> file
+      (tho/add-frame :frame-a :x 0 :y 0 :width 100 :height 100)
+      (thc/make-component :comp-a :frame-a)
+
+      (tho/add-frame :frame-b :x 500 :y 0 :width 400 :height 400)
+      (tho/add-frame :frame-b-child :parent-label :frame-b
+                     :x 520 :y 20 :width 300 :height 300)
+      (thc/make-component :comp-b :frame-b)))
+
+(defn- duplicate-with-delta
+  [file shape-tag delta]
+  (let [page    (thf/current-page file)
+        shape   (ths/get-shape file shape-tag)
+        changes (-> (pcb/empty-changes nil)
+                    (cll/generate-duplicate-changes (:objects page)
+                                                    page
+                                                    #{(:id shape)}
+                                                    delta
+                                                    {(:id file) file}
+                                                    (:data file)
+                                                    (:id file))
+                    (cll/generate-duplicate-changes-update-indices (:objects page)
+                                                                   #{(:id shape)}))]
+    (thf/apply-changes file changes :validate? true)))
+
+(defn- find-new-copy
+  [file component-tag]
+  (let [component-id (thi/id component-tag)]
+    (->> (vals (:objects (thf/current-page file)))
+         (filter #(and (= component-id (:component-id %))
+                       (some? (:shape-ref %))))
+         first)))
+
+(t/deftest duplicate-main-over-empty-canvas-gives-root-copy
+  (let [file  (-> (thf/sample-file :file1)
+                  (setup-mains-with-nested-board)
+                  (duplicate-with-delta :frame-a (gpt/point 0 1000)))
+        copy  (find-new-copy file :comp-a)]
+    (t/is (some? copy))
+    (t/is (true? (:component-root copy)))))
+
+(t/deftest duplicate-main-over-child-board-of-other-main-gives-root-copy
+  (let [file  (-> (thf/sample-file :file1)
+                  (setup-mains-with-nested-board)
+                  (duplicate-with-delta :frame-a (gpt/point 540 40)))
+        copy  (find-new-copy file :comp-a)]
+    (t/is (some? copy))
+    (t/is (= uuid/zero (:parent-id copy)))
+    (t/is (true? (:component-root copy)))))
+
+(t/deftest duplicate-board-with-main-over-child-board-of-other-main-gives-root-copy
+  (let [file  (-> (thf/sample-file :file1)
+                  (setup-mains-with-nested-board)
+                  (tho/add-frame :board :x 0 :y 200 :width 200 :height 200)
+                  (tho/add-frame :frame-c :parent-label :board
+                                 :x 10 :y 210 :width 100 :height 100)
+                  (thc/make-component :comp-c :frame-c)
+                  (duplicate-with-delta :board (gpt/point 530 -170)))
+        copy  (find-new-copy file :comp-c)]
+    (t/is (some? copy))
+    (t/is (not= uuid/zero (:parent-id copy)))
+    (t/is (true? (:component-root copy)))))

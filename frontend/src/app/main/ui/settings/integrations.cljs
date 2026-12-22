@@ -20,6 +20,7 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.context-menu-a11y :refer [context-menu*]]
+   [app.main.ui.components.truncated-text :refer [truncated-text*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.input :refer [input*]]
@@ -28,9 +29,11 @@
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.shared.notification-pill :refer [notification-pill*]]
    [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.forms :as fc]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.clipboard :as clipboard]
    [app.util.dom :as dom]
    [app.util.forms :as fm]
@@ -71,7 +74,7 @@
 
 (mf/defc token-created*
   {::mf/private true}
-  [{:keys [title is-mcp]}]
+  [{:keys [title is-mcp on-close]}]
   (let [token-created (mf/deref refs/access-token-created)
 
         on-copy-to-clipboard
@@ -93,21 +96,18 @@
                                               :content (tr "errors.clipboard-api-unavailable")
                                               :timeout notification-timeout})))))))]
 
-    [:div {:class (stl/css :modal-form)}
-     [:> text* {:as "h2"
-                :typography t/headline-large
-                :class (stl/css :color-primary)}
-      title]
+    [:*
+     [:> modal-header* {:title title}]
 
-     (when-not is-mcp
-       [:> notification-pill* {:level :info
-                               :type :context}
-        [:> text* {:as "div"
-                   :typography t/body-small
-                   :class (stl/css :color-primary)}
-         (tr "integrations.token.info.non-recuperable")]])
+     [:> modal-content* {:class (stl/css :modal-form-content)}
+      (when-not is-mcp
+        [:> notification-pill* {:level :info
+                                :type :context}
+         [:> text* {:as "div"
+                    :typography t/body-small
+                    :class (stl/css :color-primary)}
+          (tr "integrations.token.info.non-recuperable")]])
 
-     [:div {:class (stl/css :modal-content)}
       [:> input-copy* {:value (:token token-created "")
                        :on-copy-to-clipboard on-copy-to-clipboard}]
 
@@ -122,9 +122,10 @@
            (tr "integrations.mcp-key.will-not-expire")
            (tr "integrations.token.will-not-expire")))]]
 
-     [:div {:class (stl/css :modal-footer)}
+     [:> modal-footer* {}
       [:> button* {:variant "secondary"
-                   :on-click modal/hide!}
+                   :type "button"
+                   :on-click on-close}
        (tr "labels.close")]]]))
 
 (mf/defc create-token*
@@ -168,54 +169,57 @@
 
              (st/emit! (du/create-access-token (with-meta params mdata))))))]
 
+    ;; The form wraps header, content and footer, and takes no room in
+    ;; the DS layout.
     [:> fc/form* {:form form
-                  :class (stl/css :modal-form)
+                  :class (stl/css :dialog-form)
                   :on-submit on-submit}
 
-     [:> text* {:as "h2"
-                :typography t/headline-large
-                :class (stl/css :color-primary)}
-      title]
+     [:> modal-header* {:title title}]
 
-     (when (some? info)
-       [:> notification-pill* {:level :info
-                               :type :context}
-        [:> text* {:as "div"
-                   :typography t/body-small
-                   :class (stl/css :color-primary)}
-         info]])
+     [:> modal-content* {:class (stl/css :modal-form-content)}
+      (when (some? info)
+        [:> notification-pill* {:level :info
+                                :type :context}
+         [:> text* {:as "div"
+                    :typography t/body-small
+                    :class (stl/css :color-primary)}
+          info]])
 
-     (if is-mcp
-       [:div {:class (stl/css :modal-content)}
-        [:> text* {:as "div"
-                   :typography t/body-medium
-                   :class (stl/css :color-secondary)}
-         (tr "integrations.info.mcp-server")]]
+      (if is-mcp
+        [:div {:class (stl/css :modal-content)}
+         [:> text* {:as "div"
+                    :typography t/body-medium
+                    :class (stl/css :color-secondary)}
+          (tr "integrations.info.mcp-server")]]
 
-       [:div {:class (stl/css :modal-content)}
-        [:> fc/form-input* {:type "text"
-                            :auto-focus? true
-                            :form form
-                            :name :name
-                            :label (tr "integrations.name.label")
-                            :placeholder (tr "integrations.name.placeholder")}]])
+        [:div {:class (stl/css :modal-content)}
+         [:> fc/form-input* {:type "text"
+                             :auto-focus? true
+                             :form form
+                             :name :name
+                             :label (tr "integrations.name.label")
+                             :placeholder (tr "integrations.name.placeholder")}]])
 
-     [:div {:class (stl/css :modal-content)}
-      [:> text* {:as "label"
-                 :typography t/body-small
-                 :for :expiration-date
-                 :class (stl/css :color-primary)}
-       (tr "integrations.expiration-date.label")]
-      [:> fc/form-select* {:options [{:label (tr "integrations.expiration-never")    :value "never" :id "never"}
-                                     {:label (tr "integrations.expiration-30-days")  :value "720h"  :id "720h"}
-                                     {:label (tr "integrations.expiration-60-days")  :value "1440h" :id "1440h"}
-                                     {:label (tr "integrations.expiration-90-days")  :value "2160h" :id "2160h"}
-                                     {:label (tr "integrations.expiration-180-days") :value "4320h" :id "4320h"}]
-                           :default-selected "never"
-                           :name :expiration-date}]]
+      [:div {:class (stl/css :modal-content)}
+       [:> text* {:as "label"
+                  :typography t/body-small
+                  :for :expiration-date
+                  :class (stl/css :color-primary)}
+        (tr "integrations.expiration-date.label")]
+       ;; In a portal, so that the DS dialog does not clip the list.
+       [:> fc/form-select* {:has-portal true
+                            :options [{:label (tr "integrations.expiration-never")    :value "never" :id "never"}
+                                      {:label (tr "integrations.expiration-30-days")  :value "720h"  :id "720h"}
+                                      {:label (tr "integrations.expiration-60-days")  :value "1440h" :id "1440h"}
+                                      {:label (tr "integrations.expiration-90-days")  :value "2160h" :id "2160h"}
+                                      {:label (tr "integrations.expiration-180-days") :value "4320h" :id "4320h"}]
+                            :default-selected "never"
+                            :name :expiration-date}]]]
 
-     [:div {:class (stl/css :modal-footer)}
+     [:> modal-footer* {}
       [:> button* {:variant "secondary"
+                   :type "button"
                    :on-click modal/hide!}
        (tr "labels.cancel")]
       [:> fc/form-submit* {:variant "primary"}
@@ -240,18 +244,14 @@
            (reset! created? true)
            (st/emit! (ntf/success (tr "integrations.notification.success.created")))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-close-button)}
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-close
-                         :icon i/close}]]
+    [:> dialog* {:size "small"
+                 :on-close on-close}
 
-      (if @created?
-        [:> token-created* {:title (tr "integrations.create-access-token.title.created")}]
-        [:> create-token* {:title (tr "integrations.create-access-token.title")
-                           :on-created on-created}])]]))
+     (if @created?
+       [:> token-created* {:title (tr "integrations.create-access-token.title.created")
+                           :on-close on-close}]
+       [:> create-token* {:title (tr "integrations.create-access-token.title")
+                          :on-created on-created}])]))
 
 (mf/defc generate-mcp-token-modal
   {::mf/register modal/components
@@ -280,20 +280,16 @@
                      (mbc/event :mcp/enable {}))
            (reset! created? true)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-close-button)}
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-close
-                         :icon i/close}]]
+    [:> dialog* {:size "small"
+                 :on-close on-close}
 
-      (if @created?
-        [:> token-created* {:title (tr "integrations.generate-mcp-key.title.created")
-                            :is-mcp true}]
-        [:> create-token* {:title (tr "integrations.generate-mcp-key.title")
-                           :is-mcp true
-                           :on-created on-created}])]]))
+     (if @created?
+       [:> token-created* {:title (tr "integrations.generate-mcp-key.title.created")
+                           :on-close on-close
+                           :is-mcp true}]
+       [:> create-token* {:title (tr "integrations.generate-mcp-key.title")
+                          :is-mcp true
+                          :on-created on-created}])]))
 
 (defn- mcp-access-token?
   [atoken]
@@ -322,21 +318,17 @@
                      (mbc/event :mcp/enable {}))
            (reset! created? true)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-close-button)}
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-close
-                         :icon i/close}]]
+    [:> dialog* {:size "small"
+                 :on-close on-close}
 
-      (if @created?
-        [:> token-created* {:title (tr "integrations.regenerate-mcp-key.title.created")
-                            :is-mcp true}]
-        [:> create-token* {:title (tr "integrations.regenerate-mcp-key.title")
-                           :info (tr "integrations.regenerate-mcp-key.info")
-                           :is-mcp true
-                           :on-created on-created}])]]))
+     (if @created?
+       [:> token-created* {:title (tr "integrations.regenerate-mcp-key.title.created")
+                           :on-close on-close
+                           :is-mcp true}]
+       [:> create-token* {:title (tr "integrations.regenerate-mcp-key.title")
+                          :info (tr "integrations.regenerate-mcp-key.info")
+                          :is-mcp true
+                          :on-created on-created}])]))
 
 (mf/defc token-item*
   {::mf/private true
@@ -380,9 +372,9 @@
     [:div {:class (stl/css :item) :data-id (str id)}
      [:> text* {:as "div"
                 :typography t/body-medium
-                :title name
                 :class (stl/css :item-title)}
-      name]
+      [:> truncated-text* {:class (stl/css :item-title-text)
+                           :text name}]]
 
      [:> text* {:as "div"
                 :typography t/body-small

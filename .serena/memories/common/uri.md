@@ -7,3 +7,4 @@
 
 - `add-query-param` and `remove-query-param` update the HTTP query and leave the fragment unchanged. Both return a URI or nil for a nil URL; a nil value passed to `add-query-param` removes the key. The frontend `app.util.dom` wrappers return strings, including an empty string for a nil URL.
 - The parser returns keyword keys and keeps repeated values in vectors. Both helpers treat string and keyword keys alike, so `"q"` and `:q` replace or remove all occurrences of `q` without dropping repeated values for other keys.
+- `raw-query` is CLJ-only. It returns the undecoded query of an absolute URI, which need not have a host. It returns nil for relative paths, invalid syntax, missing or blank queries and non-string input.

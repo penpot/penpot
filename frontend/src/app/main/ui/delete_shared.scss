@@ -4,35 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the modal placeholders (%modal-*), which move with
-// the modals refactor.
-@use "refactor/basic-rules.scss" as *;
 @use "ds/typography.scss" as *;
-
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-container {
-  @extend %modal-container-base;
-
-  display: grid;
-  gap: var(--sp-xxl);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-}
-
-.modal-title {
-  @include use-typography("headline-medium");
-
-  color: var(--color-foreground-primary);
-}
-
-// Tooltip wrapper of the close button: it places it in the corner.
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
 
 .modal-content {
   @include use-typography("body-small");
@@ -47,10 +19,6 @@
   color: var(--color-foreground-secondary);
   overflow-y: auto;
   margin-block: 0;
-}
-
-.action-buttons {
-  @extend %modal-action-btns;
 }
 
 .modal-scd-msg {

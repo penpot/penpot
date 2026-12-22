@@ -40,13 +40,27 @@
   min-inline-size: var(--sp-l);
 }
 
+// A long label (other languages) is cut with an ellipsis and leaves
+// room for the value instead of running under it.
+// Holds the label with or without the tooltip, so the field keeps the
+// same layout in both cases.
+.text-icon-wrapper {
+  display: grid;
+  flex-shrink: 0;
+  max-inline-size: calc(100% - #{px2rem(36)});
+}
+
 .text-icon {
   @include t.use-typography("body-small");
 
   color: var(--color-foreground-secondary);
   inline-size: fit-content;
   min-inline-size: px2rem(46);
+  max-inline-size: 100%;
   padding-inline-start: var(--sp-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .invisible-button {

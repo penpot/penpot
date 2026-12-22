@@ -283,6 +283,58 @@
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the queue drains")))))))
 
+;; Scenario: commit A (group G) and commit B (group H, made after A and
+;; depending on it) are saved; then a commit of group G is rejected. Proves:
+;; the new commit undoes B and then A, so the file is not left with B on top
+;; of an undone A.
+(defn- later-saved-commit-case
+  "Saves A and B, with the rejected commit in the same save when `same-save?`
+  and in a later one otherwise."
+  [same-save?]
+  (thp/with-persistence
+    (^:async fn [{:keys [file-id response answers requests requests$ store]}]
+      (let [page-id  (uuid/next)
+            shape-id (uuid/next)
+            g        (uuid/next)
+            h        (uuid/next)
+            commit-a (grouped (thp/rename-commit file-id page-id shape-id "0" "A") g)
+            commit-b (grouped (thp/rename-commit file-id page-id shape-id "A" "B") h)
+            commit-c (grouped (thp/rename-commit file-id page-id shape-id "B" "C") g)]
+        (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "C")))
+        (if same-save?
+          (do
+            (ptk/emit! store commit-a commit-b commit-c ::dps/force-persist)
+            (await (async/wait-for #(= 1 (count @requests)) "the three commits are sent" {:signal requests$})))
+          (do
+            (ptk/emit! store commit-a commit-b ::dps/force-persist)
+            (await (async/wait-for #(= 1 (count @requests)) "A and B are sent" {:signal requests$}))
+            (ptk/emit! store commit-c)
+            (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer]))
+                                         "the third commit is buffered"))
+            (await (thp/answer! response answers {:revn 1}))
+            (await (async/settle))
+            (ptk/emit! store ::dps/force-persist)
+            (await (async/wait-for #(= 2 (count @requests)) "the third commit is sent" {:signal requests$}))))
+        (let [n (count @requests)]
+          (await (thp/answer! response answers (thp/rejection (:id @commit-c))))
+          (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer]))
+                                       "a new commit undoes the saved ones"))
+          (ptk/emit! store ::dps/force-persist)
+          (await (async/wait-for #(= (inc n) (count @requests)) "the new commit is sent" {:signal requests$}))
+          (t/is (= [[(thp/rename page-id shape-id "A") (thp/rename page-id shape-id "0")]]
+                   (sent-changes requests n))
+                "B is undone first, then A")
+          (t/is (= "0" (thp/shape-name store file-id page-id shape-id)))
+          (await (thp/answer! response answers {:revn 2}))
+          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                       "the queue drains")))))))
+
+(t/deftest ^:async a-rejection-undoes-the-later-saved-commits-of-other-groups
+  (await (later-saved-commit-case true)))
+
+(t/deftest ^:async a-rejection-undoes-the-later-commits-saved-before-it
+  (await (later-saved-commit-case false)))
+
 ;; Scenario: as above, while the user has an undo transaction open. Proves:
 ;; the undo commit gets its own group, not the transaction's, so a later
 ;; rejection in the transaction does not revert it.

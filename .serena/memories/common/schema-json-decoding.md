@@ -1,0 +1,6 @@
+# Schema JSON decoding boundaries
+
+- A custom `:decode/json` in a schema runs on untrusted JSON at the request boundary: `app.rpc/wrap-params-validation` decodes raw params with `app.common.schema/json-transformer` before `sm/validate`, and local decoders such as `path/decode-segments` consume plugin API input. Such a function must be total over every JSON shape, not only valid values: `update`/`assoc` written for a map throws on an array and turns a validation error into an unhandled HTTP 500 (class 756, path content `[["M" 0 0]]`).
+- `app.common.types.path.impl/schema:segment` guards command keywordization with `map?`; non-map segments pass through the decoder and the `:multi` schema rejects them. Keep that guard when changing the segment schema. Regression test: `segments-json-decoder-rejects-non-map-segments` in `common/test/common_tests/types/path_data_test.cljc`.
+- Fix the schema decoder rather than catching exceptions in `wrap-params-validation`: that wrapper is shared by every RPC params schema, so a catch there changes error behavior for all commands.
+- Other schemas still declare unguarded `update` in `:decode/json` (grid, shape interactions, file changes); the same trap applies to them when their input reaches the RPC boundary.

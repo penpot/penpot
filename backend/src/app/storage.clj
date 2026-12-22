@@ -181,10 +181,43 @@
       AND (deleted_at IS NULL)
       AND status = 'valid'")
 
+(def ^:private sql:get-storage-object-any
+  "SELECT *
+     FROM storage_object
+    WHERE id = ?
+      AND status = 'valid'")
+
+(def ^:private sql:get-storage-objects
+  "SELECT *
+     FROM storage_object
+    WHERE id = ANY(?)
+      AND (deleted_at IS NULL)
+      AND status = 'valid'")
+
+(def ^:private sql:get-storage-objects-any
+  "SELECT *
+     FROM storage_object
+    WHERE id = ANY(?)
+      AND status = 'valid'")
+
 (defn- get-database-object
-  [conn id]
-  (some-> (db/exec-one! conn [sql:get-storage-object id])
-          (row->storage-object)))
+  ([conn id]
+   (get-database-object conn id nil))
+  ([conn id options]
+   (let [sql (if (:include-deleted? options)
+               sql:get-storage-object-any
+               sql:get-storage-object)]
+     (some-> (db/exec-one! conn [sql id])
+             (row->storage-object)))))
+
+(defn- readable?
+  "Allow content access when `:expired-at` is absent or in the future.
+  `:include-deleted?` bypasses this check. This predicate does not check
+  whether the backend still has the bytes."
+  [object options]
+  (or (:include-deleted? options)
+      (nil? (:expired-at object))
+      (ct/is-after? (:expired-at object) (ct/now))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; API
@@ -224,10 +257,47 @@
             :labels [(name result) (mtx/label bucket "unknown")]))
 
 (defn get-object
-  [storage id]
+  ([storage id]
+   (get-object storage id nil))
+  ([storage id options]
+   (assert (valid-storage? storage))
+   (let [ds (db/get-connectable storage)]
+     (get-database-object ds id options))))
+
+(defn get-object-by-hash
+  "Return an alive object with the given hash and bucket, if any. The
+  backend can be passed explicitly; by default the storage backend is used."
+  [{:keys [::backend] :as storage} {:keys [hash bucket] :as params}]
   (assert (valid-storage? storage))
-  (let [ds (db/get-connectable storage)]
-    (get-database-object ds id)))
+  (let [backend (or (:backend params) backend)
+        ds      (db/get-connectable storage)
+        row     (get-database-object-by-hash ds backend bucket hash)]
+    (when row
+      (row->storage-object row))))
+
+(defn get-objects
+  "Return the storage objects that exist for `ids`, keyed by id, with one
+  query. An id without a valid row is omitted; the caller decides what a
+  missing object means. With `:include-deleted?` in options, logically
+  deleted objects are included too, as in `get-object`."
+  ([storage ids]
+   (get-objects storage ids nil))
+  ([storage ids options]
+   (assert (valid-storage? storage))
+   (let [ids  (seq ids)
+         ds   (db/get-connectable storage)
+         sql  (if (:include-deleted? options)
+                sql:get-storage-objects-any
+                sql:get-storage-objects)
+         run  (fn [conn]
+                (let [ids  (db/create-array conn "uuid" (vec ids))
+                      rows (db/exec! conn [sql ids])]
+                  (into {} (map (juxt :id row->storage-object)) rows)))]
+     (cond
+       (nil? ids)          {}
+       (db/connection? ds) (run ds)
+       :else               (with-open [conn (db/open ds)]
+                             (run conn))))))
 
 (defn put-object!
   "Creates a new object with the provided content."
@@ -335,28 +405,34 @@
       (emit-op! storage "touch" (-> object meta :bucket) object))
     (some? res)))
 
+(defn readable-object?
+  "Return false only when the backend confirms that the object's blob is absent."
+  [storage object]
+  (impl/readable-object? (impl/resolve-backend storage (:backend object)) object))
+
 (defn get-object-data
   "Return an input stream instance of the object content."
-  ^InputStream
-  [storage object]
-  (assert (valid-storage? storage))
-  (when (or (nil? (:expired-at object))
-            (ct/is-after? (:expired-at object) (ct/now)))
-    (let [result (-> (impl/resolve-backend storage (:backend object))
-                     (impl/get-object-data object))]
-      (emit-op! storage "get-data" (-> object meta :bucket) object)
-      result)))
+  (^InputStream [storage object]
+   (get-object-data storage object nil))
+  (^InputStream [storage object options]
+   (assert (valid-storage? storage))
+   (when (readable? object options)
+     (let [result (-> (impl/resolve-backend storage (:backend object))
+                      (impl/get-object-data object))]
+       (emit-op! storage "get-data" (-> object meta :bucket) object)
+       result))))
 
 (defn get-object-bytes
   "Returns a byte array of object content."
-  [storage object]
-  (assert (valid-storage? storage))
-  (when (or (nil? (:expired-at object))
-            (ct/is-after? (:expired-at object) (ct/now)))
-    (let [result (-> (impl/resolve-backend storage (:backend object))
-                     (impl/get-object-bytes object))]
-      (emit-op! storage "get-bytes" (-> object meta :bucket) object)
-      result)))
+  ([storage object]
+   (get-object-bytes storage object nil))
+  ([storage object options]
+   (assert (valid-storage? storage))
+   (when (readable? object options)
+     (let [result (-> (impl/resolve-backend storage (:backend object))
+                      (impl/get-object-bytes object))]
+       (emit-op! storage "get-bytes" (-> object meta :bucket) object)
+       result))))
 
 (defn get-object-url
   ([storage object]

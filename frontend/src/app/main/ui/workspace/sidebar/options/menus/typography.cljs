@@ -24,11 +24,11 @@
    [app.main.store :as st]
    [app.main.ui.components.editable-select :refer [editable-select]]
    [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.icons :as deprecated-icon]
@@ -743,32 +743,36 @@
   [{:keys [values on-change on-blur]}]
   (let [text-transform (or (:text-transform values) "none")
         unset-value    (if (features/active-feature? @st/state "text-editor-wasm/v1") "none" "unset")
-        handle-change
-        (fn [type]
-          (if (= text-transform type)
-            (on-change {:text-transform unset-value})
-            (on-change {:text-transform type}))
-          (when (some? on-blur) (on-blur)))]
 
-    [:div {:class (stl/css :text-transform)}
-     [:& radio-buttons {:selected text-transform
-                        :on-change handle-change
-                        :name "text-transform"}
-      [:& radio-button {:icon i/text-uppercase
-                        :type "checkbox"
-                        :title (tr "inspect.attributes.typography.text-transform.uppercase")
-                        :value "uppercase"
-                        :id "text-transform-uppercase"}]
-      [:& radio-button {:icon i/text-mixed
-                        :type "checkbox"
-                        :value "capitalize"
-                        :title (tr "inspect.attributes.typography.text-transform.capitalize")
-                        :id "text-transform-capitalize"}]
-      [:& radio-button {:icon i/text-lowercase
-                        :type "checkbox"
-                        :title (tr "inspect.attributes.typography.text-transform.lowercase")
-                        :value "lowercase"
-                        :id "text-transform-lowercase"}]]]))
+        options
+        (mf/with-memo []
+          [{:value "uppercase"
+            :id    "text-transform-uppercase"
+            :label (tr "inspect.attributes.typography.text-transform.uppercase")
+            :icon  i/text-uppercase}
+           {:value "capitalize"
+            :id    "text-transform-capitalize"
+            :label (tr "inspect.attributes.typography.text-transform.capitalize")
+            :icon  i/text-mixed}
+           {:value "lowercase"
+            :id    "text-transform-lowercase"
+            :label (tr "inspect.attributes.typography.text-transform.lowercase")
+            :icon  i/text-lowercase}])
+
+        ;; Pressing the selected option again gives nil: the transform
+        ;; goes back to its unset value.
+        handle-change
+        (mf/use-fn
+         (mf/deps on-change on-blur unset-value)
+         (fn [value]
+           (on-change {:text-transform (d/nilv value unset-value)})
+           (when (some? on-blur) (on-blur))))]
+
+    [:> radio-buttons* {:selected    text-transform
+                        :on-change   handle-change
+                        :name        "text-transform"
+                        :allow-empty true
+                        :options     options}]))
 
 (mf/defc text-options*
   [{:keys [ids editor values on-change on-blur show-recent]}]

@@ -6874,10 +6874,6 @@ msgstr "تعویض مؤلفه"
 msgid "workspace.options.component.swap.empty"
 msgstr "هنوز هیچ دارایی‌ای در این کتابخانه وجود ندارد"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
-msgid "workspace.options.component.unlinked"
-msgstr "پیوندنشده"
-
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:588
 msgid "workspace.options.component.variant.duplicated.copy.locate"
 msgstr "یافتن گونه‌های متعارض"

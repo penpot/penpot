@@ -1,0 +1,91 @@
+name: Dispatch Tests
+
+# When the gate adds the `ci:run` label, trigger the test workflows. The test
+# workflows no longer listen to `labeled` events themselves, so unrelated
+# labels (team review, etc.) do not create skipped test runs that hide the
+# real result.
+on:
+  pull_request_target:
+    types:
+      - labeled
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch test workflows
+    if: ${{ github.event.label.name == 'ci:run' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch test workflows
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const headRef = process.env.HEAD_REF;
+            const headRepo = process.env.HEAD_REPO;
+            const baseRepo = process.env.BASE_REPO;
+            const isFork = process.env.IS_FORK === 'true';
+
+            // workflow_dispatch only accepts a ref that exists in this repo.
+            // Fork branches live in another repo, so skip auto-dispatch there;
+            // synchronize/ready_for_review will run the tests once ci:run is set.
+            if (isFork || headRepo !== baseRepo) {
+              core.info(
+                `PR #${prNumber} comes from ${headRepo} (fork=${isFork}); ` +
+                'skipping auto-dispatch. Tests will run on synchronize/ready_for_review.'
+              );
+              return;
+            }
+
+            const workflows = [
+              'tests-backend.yml',
+              'tests-common.yml',
+              'tests-exporter.yml',
+              'tests-frontend.yml',
+              'tests-library.yml',
+              'tests-mcp.yml',
+              'tests-plugins.yml',
+              'tests-wasm.yml',
+            ];
+
+            for (const workflow_id of workflows) {
+              try {
+                await github.rest.actions.createWorkflowDispatch({
+                  owner,
+                  repo,
+                  workflow_id,
+                  ref: headRef,
+                });
+                core.info(`Dispatched ${workflow_id} on ${headRef}`);
+              } catch (error) {
+                // The PR branch may not have workflow_dispatch in that workflow yet.
+                core.warning(`Could not dispatch ${workflow_id} on ${headRef}: ${error.message}`);
+              }
+            }
+
+            // E2E takes gh_ref as an input and defaults gh_ref to develop.
+            try {
+              await github.rest.actions.createWorkflowDispatch({
+                owner,
+                repo,
+                workflow_id: 'tests-e2e.yml',
+                ref: headRef,
+                inputs: { gh_ref: headRef },
+              });
+              core.info(`Dispatched tests-e2e.yml on ${headRef}`);
+            } catch (error) {
+              core.warning(`Could not dispatch tests-e2e.yml on ${headRef}: ${error.message}`);
+            }

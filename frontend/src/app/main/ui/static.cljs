@@ -40,17 +40,28 @@
 ;; FIXME: this is a workaround until we export this class on beicon library
 (def TimeoutError rxjs/TimeoutError)
 
+(defn go-back-event
+  "The navigation of the error page header. A team scoped page goes to
+  the dashboard of the team on screen, which `dcm/go-to-dashboard-recent`
+  resolves from the store, then the route, then the profile default: an
+  error inside a file returns to the team that owns it. The other pages
+  go to the profile's default team, and without a profile to the root."
+  [profile is-team-scoped]
+  (let [default-team-id (:default-team-id profile)]
+    (cond
+      (nil? (:id profile))    (rt/nav-root)
+      is-team-scoped          (dcm/go-to-dashboard-recent)
+      (some? default-team-id) (dcm/go-to-dashboard-recent :team-id default-team-id)
+      :else                   (rt/nav-root))))
+
 (mf/defc error-container*
-  [{:keys [children]}]
+  [{:keys [children is-team-scoped]}]
   (let [profile     (mf/deref refs/profile)
         profile-id  (:id profile)
         on-nav-root (mf/use-fn
-                     (mf/deps profile-id profile)
+                     (mf/deps profile is-team-scoped)
                      (fn []
-                       (if (and profile-id (some? (:default-team-id profile)))
-                         (st/emit! (dcm/go-to-dashboard-recent
-                                    :team-id (:default-team-id profile)))
-                         (st/emit! (rt/nav-root)))))]
+                       (st/emit! (go-back-event profile is-team-scoped))))]
     [:section {:class (stl/css :exception-layout)}
      [:button
       {:class (stl/css :exception-header)
@@ -58,7 +69,10 @@
       [:> raw-svg* {:id "penpot-logo-icon" :class (stl/css :penpot-logo)}]
       (when profile-id
         [:div {:class (stl/css :go-back-wrapper)}
-         [:> icon* {:icon-id i/arrow :class (stl/css :back-arrow)}] [:span (tr "not-found.no-permission.go-dashboard")]])]
+         [:> icon* {:icon-id i/arrow :class (stl/css :back-arrow)}]
+         [:span (if is-team-scoped
+                  (tr "labels.internal-error.go-to-team")
+                  (tr "not-found.no-permission.go-dashboard"))]])]
      [:div {:class (stl/css :deco-before)} [:> raw-svg* {:id "logo-error-screen"}]]
      (when-not profile-id
        [:button {:class (stl/css :login-header)
@@ -389,6 +403,16 @@
       [:> button* {:variant "primary" :on-click on-reload}
        (tr "labels.reload-page")]]]))
 
+(mf/defc module-load-error*
+  []
+  (let [on-reload (mf/use-fn #(js/location.reload))]
+    [:> error-container* {}
+     [:div {:class (stl/css :main-message)} (tr "errors.module-load.main-message")]
+     [:div {:class (stl/css :desc-message)} (tr "errors.module-load.desc-message")]
+     [:div {:class (stl/css :buttons-container)}
+      [:> button* {:variant "primary" :on-click on-reload}
+       (tr "labels.reload-page")]]]))
+
 (mf/defc internal-error*
   [{:keys [on-reset report] :as props}]
   (let [report-uri (mf/use-ref nil)
@@ -423,7 +447,7 @@
           (fn []
             (wapi/revoke-uri uri)))))
 
-    [:> error-container* {}
+    [:> error-container* {:is-team-scoped true}
      [:div {:class (stl/css :main-message)} (tr "labels.internal-error.main-message")]
 
      [:div {:class (stl/css :desc-message)}
@@ -610,6 +634,9 @@
 
       :nitrate-not-configured
       [:> nitrate-not-configured-page*]
+
+      :module-load
+      [:> module-load-error*]
 
       :sso-error
       [:> sso-error-section* {:organization-id (get data :organization-id)

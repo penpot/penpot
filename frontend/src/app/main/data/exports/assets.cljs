@@ -9,6 +9,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -29,6 +30,20 @@
    [potok.v2.core :as ptk]))
 
 (def raster-export-types #{:png :jpeg :webp})
+
+(def ^:private preset-scales
+  [0.5 0.75 1 1.5 2 3 4 6])
+
+(defn scale-options
+  "Options of the export scale select: the preset scales, plus `scale`
+  in its place when it is not one of them (the API accepts any positive
+  scale), so the select shows the scale the export uses."
+  [scale]
+  (let [scales (if (and (number? scale)
+                        (not (some #(== % scale) preset-scales)))
+                 (sort (conj preset-scales scale))
+                 preset-scales)]
+    (mapv (fn [scale] {:id (str scale) :label (str scale "x")}) scales)))
 
 (def default-timeout 5000)
 
@@ -383,7 +398,8 @@
                                                             :profile-id profile-id
                                                             :cmd :export-shapes
                                                             :wait true
-                                                            :is-wasm (wasm-export-enabled? state)})]
+                                                            :is-wasm (wasm-export-enabled? state)
+                                                            :tokenscript (contains? cf/flags :tokenscript)})]
             (rx/concat
              (dwp/force-persist-files-and-wait (export-file-ids [export]) save-wait-timeout-ms)
              (rx/of (warn-unsaved-changes (export-file-ids [export])
@@ -549,7 +565,8 @@
                           :cmd cmd
                           :profile-id profile-id
                           :force-multiple true
-                          :is-wasm (wasm-export-enabled? state)}
+                          :is-wasm (wasm-export-enabled? state)
+                          :tokenscript (contains? cf/flags :tokenscript)}
                           (some? name)
                           (assoc :name name))
 

@@ -229,6 +229,8 @@ pub extern "C" fn store_image_url(a: u32, b: u32, c: u32, d: u32) -> Result<()> 
 /// - bytes 36-39: GL texture ID (u32)
 /// - bytes 40-43: width (i32)
 /// - bytes 44-47: height (i32)
+/// - bytes 48..: optional encoded original, sent when the browser scaled the
+///   texture down to the GPU texture limit
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn store_image_from_texture() -> Result<()> {
@@ -280,6 +282,8 @@ pub extern "C" fn store_image_from_texture() -> Result<()> {
             .map_err(|_| Error::CriticalError("Invalid bytes for height".to_string()))?,
     );
 
+    let original = (bytes.len() > 48).then(|| &bytes[48..]);
+
     with_state!(state, {
         if let Err(msg) = get_resources().images.add_image_from_gl_texture(
             ids.image_id,
@@ -287,6 +291,7 @@ pub extern "C" fn store_image_from_texture() -> Result<()> {
             texture_id,
             width,
             height,
+            original,
         ) {
             // FIXME: Review if we should return a RecoverableError
             eprintln!("store_image_from_texture error: {}", msg);

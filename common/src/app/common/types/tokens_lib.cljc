@@ -28,7 +28,8 @@
    [cuerdas.core :as str]
    [tokenscript.document.dtcg :as tsd]
    [tokenscript.document.read :as tsr]
-   [tokenscript.document.write :as tsw]))
+   [tokenscript.document.write :as tsw]
+   [tokenscript.processor :as tsp]))
 
 ;; === Common
 
@@ -1337,6 +1338,17 @@
   (let [[group name] (split-theme-path path)]
     (get-theme-by-name tokens-lib group name)))
 
+(defn get-set-ids-by-name
+  "Get the ids of the sets of the library named in `set-names`.
+
+   The names that the library does not have are ignored: a theme may
+   reference a set that was deleted or renamed, and that reference does
+   not resolve to any set."
+  [tokens-lib set-names]
+  (into #{}
+        (keep #(some-> (get-set-by-name tokens-lib %) get-id))
+        set-names))
+
 (defn- ensure-hidden-theme
   "A helper that is responsible to ensure that the hidden theme always
   exists on the themes data structure"
@@ -1436,6 +1448,16 @@
       :else (-> (get path-target selector)
                 (seq)
                 (boolean)))))
+
+(defn token-group-renames
+  "The tokens of `type` in `tokens` (name to token) that renaming the
+  group `node` to `new-name` moves, old name to new name. The names are
+  worked out by path segment: renaming `primary` keeps the
+  `primary-dark` in `primary.primary-dark`."
+  [tokens type node new-name]
+  (tsp/group-renames (keep (fn [[name token]] (when (= type (:type token)) name)) tokens)
+                     (:path node)
+                     (rename-path node new-name)))
 
 (defn update-tokens-group
   "Updates the active tokens path when renaming a group node.

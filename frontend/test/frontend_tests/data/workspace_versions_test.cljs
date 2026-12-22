@@ -21,6 +21,7 @@
    [app.util.timers :as tm]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
@@ -251,7 +252,7 @@
                           rx/timeout (mock/stub (fn [_ fallback source]
                                                   (if (= failure :timeout) fallback source)))
                           dwpg/initialize-page (mock/stub
-                                                (fn [_ _]
+                                                (fn [_ _ & _]
                                                   (fn [state]
                                                     (swap! initialized conj (get-in state [:files file-id]))
                                                     state)))]
@@ -298,6 +299,113 @@
         (t/is (nil? (get-in result [:workspace-versions :backup]))))
       (finally
         (rx/dispose! sub)))))
+
+(t/deftest ^:async initialize-version-reinitializes-page-waiting-for-paint
+  (let [file-id    (uuid/next)
+        page-id    (uuid/next)
+        team-id    (uuid/next)
+        state      {:current-file-id file-id
+                    :current-page-id page-id
+                    :current-team-id team-id
+                    :workspace-global {:read-only? true :preview-id (uuid/next)}
+                    :workspace-versions {:backup {:id file-id}}}
+        stream     (rx/subject)
+        init-calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {dwpg/initialize-page
+        (fn [fid pid & opts]
+          (swap! init-calls conj {:file-id fid :page-id pid :opts (vec opts)})
+          (ptk/data-event ::stub-initialize-page))}
+       (let [sub (->> (ptk/watch (#'versions/initialize-version) state stream)
+                      (rx/subs! (fn [_])))]
+         (try
+           (rx/push! stream (ptk/data-event ::dw/bundle-fetched nil))
+           (t/is (= 1 (count @init-calls)))
+           (t/is (= file-id (:file-id (first @init-calls))))
+           (t/is (= page-id (:page-id (first @init-calls))))
+           (t/is (empty? (:opts (first @init-calls)))
+                 "must wait for page-painted; do not pass :wait-paint? false")
+           (finally
+             (rx/dispose! sub))))))))
+
+(t/deftest ^:async exit-preview-reinitializes-page-waiting-for-paint
+  (let [file-id    (uuid/next)
+        page-id    (uuid/next)
+        state      {:current-file-id file-id
+                    :current-page-id page-id
+                    :workspace-versions {:backup {:id file-id}}}
+        init-calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {dwpg/initialize-page
+        (fn [fid pid & opts]
+          (swap! init-calls conj {:file-id fid :page-id pid :opts (vec opts)})
+          (ptk/data-event ::stub-initialize-page))}
+       (->> (ptk/watch (versions/exit-preview) state (rx/empty))
+            (rx/subs! (fn [_])))
+       (t/is (= 1 (count @init-calls)))
+       (t/is (= file-id (:file-id (first @init-calls))))
+       (t/is (= page-id (:page-id (first @init-calls))))
+       (t/is (empty? (:opts (first @init-calls)))
+             "must wait for page-painted; do not pass :wait-paint? false")))))
+
+(defn- plugin-restore
+  "Start a plugin restore of a version on `stream`. Returns the atoms of
+  what it resolves and rejects, and the subscription to end."
+  [stream]
+  (let [file-id  (uuid/next)
+        resolved (atom [])
+        rejected (atom [])
+        state    {:current-file-id file-id}
+        event    (versions/restore-version-from-plugin file-id (uuid/next)
+                                                       #(swap! resolved conj %)
+                                                       #(swap! rejected conj %))]
+    {:resolved resolved
+     :rejected rejected
+     :sub      (rx/subs! (fn [_]) (fn [_]) (ptk/watch event state stream))}))
+
+;; Scenario: the current page is checked while a plugin restores a version.
+;; Proves: the promise resolves when the page of the restored file holds
+;; its token values, not on a check of the page before.
+(t/deftest ^:async a-plugin-restore-resolves-once-the-restored-page-is-ready
+  (let [stream (rx/subject)
+        answer (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {refs/persistence (atom {:status :saved})
+        rp/cmd!          (mock/stub (fn [_ _] answer))}
+       (let [{:keys [resolved sub]} (plugin-restore stream)
+             ready                  #(rx/push! stream (ptk/data-event :app.main.data.workspace.tokens.correction/tokens-ready {}))]
+         (ready)
+         (await (async/settle))
+         (t/is (empty? @resolved) "not before the restore answers")
+         (rx/push! answer {})
+         (rx/end! answer)
+         (ready)
+         (await (async/settle))
+         (t/is (empty? @resolved) "not before the restored file loads")
+         (rx/push! stream (ptk/data-event ::dw/bundle-fetched nil))
+         (ready)
+         (await (async/wait-for #(= 1 (count @resolved)) "the restore resolves"))
+         (rx/dispose! sub))))))
+
+;; Scenario: the current page is checked and then the restore fails.
+;; Proves: the plugin promise is rejected, not resolved.
+(t/deftest ^:async a-failed-plugin-restore-is-not-resolved-by-a-check-of-the-page
+  (let [stream (rx/subject)
+        answer (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {refs/persistence (atom {:status :saved})
+        rp/cmd!          (mock/stub (fn [_ _] answer))}
+       (let [{:keys [resolved rejected sub]} (plugin-restore stream)]
+         (rx/push! stream (ptk/data-event :app.main.data.workspace.tokens.correction/tokens-ready {}))
+         (rx/error! answer (ex-info "Restore failed" {:type :internal}))
+         ;; The rejection waits for the live file to be back
+         (await (async/wait-for #(= 1 (count @rejected)) "the restore is rejected"))
+         (t/is (empty? @resolved))
+         (rx/dispose! sub))))))
 
 ;; The snapshot RPC commands require the `file-id` (they use it to prune the
 ;; partitions of `file_change`), so every workspace version event sends the

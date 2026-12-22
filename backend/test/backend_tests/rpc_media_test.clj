@@ -12,7 +12,9 @@
    [app.media :as media]
    [app.media.svg :as svg]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.media :as media-cmd]
    [app.storage :as sto]
+   [app.storage.tmp :as tmp]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -32,6 +34,44 @@
 (def ^:private evil-text-svg
   "An SVG that smuggles a script element inside a text node."
   "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><text>&lt;/text&gt;&lt;script&gt;alert(1)&lt;/script&gt;</text></svg>")
+
+(t/deftest media-object-from-malformed-url
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)})
+        out  (th/command! {::th/type :create-file-media-object-from-url
+                           ::rpc/profile-id (:id prof)
+                           :file-id (:id file)
+                           :is-local true
+                           :url "https://example.com/invalid path"})]
+    (t/is (th/ex-of-type? (:error out) :validation))
+    (t/is (th/ex-of-code? (:error out) :unable-to-download-image))))
+
+(t/deftest media-object-from-malformed-relative-redirect
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)})]
+    (with-redefs [http/send! (fn [& _]
+                               {:status 302
+                                :headers {"location" "foo bar"}})]
+      (let [out (th/command! {::th/type :create-file-media-object-from-url
+                              ::rpc/profile-id (:id prof)
+                              :file-id (:id file)
+                              :is-local true
+                              :url "https://8.8.8.8/image.png"})]
+        (t/is (th/ex-of-type? (:error out) :validation))
+        (t/is (th/ex-of-code? (:error out) :unable-to-download-image))))))
+
+(t/deftest media-object-from-url-blocks-loopback
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)})
+        out  (th/command! {::th/type :create-file-media-object-from-url
+                           ::rpc/profile-id (:id prof)
+                           :file-id (:id file)
+                           :is-local true
+                           :url "http://127.0.0.1/image.png"})]
+    (t/is (th/ex-of-code? (:error out) :ssrf-blocked-target))))
 
 (t/deftest media-object-from-url
   (let [prof   (th/create-profile* 1)
@@ -551,6 +591,50 @@
           (t/is (sto/object? mobj1))
           (t/is (sto/object? mobj2))
           (t/is (= total-size (:size mobj1))))))))
+
+(t/deftest assembly-locks-the-session-while-reading-chunks
+  (let [prof       (th/create-profile* 1)
+        session-id (create-session! prof 1)
+        content    (make-chunk-mfile (.getBytes "test") "application/octet-stream")
+        uploaded   (th/multipart-command! {::th/type :upload-chunk
+                                           ::rpc/profile-id (:id prof)
+                                           :session-id session-id
+                                           :index 0
+                                           :content content})
+        cfg        {::db/pool (::db/pool th/*system*)
+                    ::sto/storage (::sto/storage th/*system*)}
+        entered    (promise)
+        release    (promise)
+        get-bytes  sto/get-object-bytes]
+    (t/is (nil? (:error uploaded)))
+    (with-redefs [sto/get-object-bytes (fn [storage object & args]
+                                         (deliver entered true)
+                                         @release
+                                         (apply get-bytes storage object args))]
+      (let [worker (future (db/tx-run! cfg media-cmd/assemble-chunks (:id prof) session-id))]
+        (try
+          (t/is (= true (deref entered 10000 :timeout)))
+          (t/is (thrown? Exception
+                         (db/tx-run! cfg
+                                     (fn [{:keys [::db/conn]}]
+                                       (db/exec-one! conn ["SELECT id FROM upload_session WHERE id = ? FOR UPDATE NOWAIT"
+                                                           session-id])))))
+          (finally
+            (deliver release true)
+            (when-let [path (:path (deref worker 10000 nil))]
+              (fs/delete path))))))))
+
+(t/deftest assembly-removes-a-partial-file-on-read-failure
+  (let [path (java.nio.file.Files/createTempFile "penpot-assembly-test" ".tmp"
+                                                 (make-array java.nio.file.attribute.FileAttribute 0))]
+    (try
+      (with-redefs [tmp/tempfile (fn [& _] path)
+                    sto/get-object (fn [_ id] id)
+                    sto/get-object-bytes (fn [& _] (throw (ex-info "read failed" {})))]
+        (t/is (thrown? Exception (#'media-cmd/concat-chunks nil [{:id (uuid/next)}] (constantly nil))))
+        (t/is (not (fs/exists? path))))
+      (finally
+        (java.nio.file.Files/deleteIfExists path)))))
 
 (t/deftest chunked-upload-idempotency
   (let [prof       (th/create-profile* 1)

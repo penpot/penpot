@@ -211,10 +211,10 @@
     :setPluginData
     (fn [key value]
       (cond
-        (or (not (string? key)) (empty? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (not (string? value))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
         (not (r/check-permission plugin-id "content:write"))
@@ -244,13 +244,13 @@
     :setSharedPluginData
     (fn [namespace key value]
       (cond
-        (or (not (string? namespace)) (empty? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (or (not (string? key)) (empty? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (not (string? value))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
         (not (r/check-permission plugin-id "content:write"))

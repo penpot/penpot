@@ -23,7 +23,10 @@
   position: relative;
   inline-size: 100%;
   background: var(--input-bg-color);
-  border-radius: $br-8;
+
+  // Not set here, so a parent can change it: `0` for square corners, or
+  // per side (e.g. `0 #{$br-8} #{$br-8} 0`) inside a segmented row.
+  border-radius: var(--input-border-radius, #{$br-8});
   padding: 0 var(--input-padding-size, var(--sp-s));
   outline: $b-1 solid var(--input-outline-color);
 

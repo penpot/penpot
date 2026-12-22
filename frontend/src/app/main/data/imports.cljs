@@ -27,6 +27,7 @@
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.zip :as uz]
    [beicon.v2.core :as rx]
+   [clojure.string :as cstr]
    [cuerdas.core :as str]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -193,47 +194,87 @@
   "Whether an entry of a file is the metadata of one of the media or the
   thumbnails that file references, the only place that links a file to the
   objects it occupies."
-  [path]
+  [version path]
   (or (str/includes? path "/media/")
-      (str/includes? path "/thumbnails/")))
+      (str/includes? path "/thumbnails/")
+      (and (= version 2)
+           (boolean (re-find #"/(media|thumbnails)\.json(?:\.[^/]+)?$" path)))))
 
 (defn- index-container
-  "Read the entries of a container in one pass: what every file of the
-  package occupies by itself, what every storage object occupies, and the
-  entries that say which objects a file references."
-  [entries]
-  (reduce
-   (fn [index entry]
-     (let [path    (.-filename ^js entry)
-           size    (.-compressedSize ^js entry)
-           file-id (file-of-entry path)]
-       (cond
-         (some? file-id)
-         (cond-> (update-in index [:files file-id] (fnil + 0) size)
-           (reference-entry? path)
-           (update :references conj [file-id entry]))
+  "Index what every file of the
+   package occupies by itself, what every storage object occupies, and the
+   entries that say which objects a file references."
+  [version entries]
+  (let [families (into #{}
+                       (keep (fn [entry]
+                               (some->> (.-filename ^js entry)
+                                        (re-matches #"(files/[^/]+/(?:media|thumbnails))\.json(?:\.[^/]+)?")
+                                        second)))
+                       entries)]
+    (reduce
+     (fn [index entry]
+       (let [path    (.-filename ^js entry)
+             size    (.-compressedSize ^js entry)
+             file-id (file-of-entry path)
+             [_ family] (when (= version 2)
+                          (re-matches #"(files/[^/]+/(?:media|thumbnails))/chunks/[+-]?\d+\.json(?:\.[^/]+)?" path))
+             orphan? (and family (not (contains? families family)))]
+         (cond
+           (some? file-id)
+           (cond-> (update-in index [:files file-id] (fnil + 0) size)
+             (and (reference-entry? version path) (not orphan?))
+             (update :references conj [file-id entry]))
 
-         :else
-         (if-some [object-id (object-of-entry path)]
-           (update-in index [:objects object-id] (fnil + 0) size)
-           index))))
-   {:files {} :objects {} :references []}
-   entries))
+           :else
+           (if-some [object-id (object-of-entry path)]
+             (update-in index [:objects object-id] (fnil + 0) size)
+             index))))
+     {:files {} :objects {} :references []}
+     entries)))
+
+(defn- decode-reference
+  [version path text]
+  (let [chunk? (and (= version 2) (boolean (re-find #"/(media|thumbnails)/chunks/[+-]?\d+\.json$" path)))
+        packed? (and (= version 2) (boolean (re-find #"/(media|thumbnails)\.json$" path)))
+        descriptors
+        (cond
+          chunk?
+          (mapv (fn [line]
+                  (let [pair (json/decode line)]
+                    (when-not (and (vector? pair) (= 2 (count pair)) (map? (second pair)))
+                      (throw (ex-info "Invalid reference record" {})))
+                    (second pair)))
+                (cstr/split-lines text))
+
+          packed?
+          (let [data (json/decode text)]
+            (when-not (map? data)
+              (throw (ex-info "Invalid packed references" {})))
+            (if (contains? data :chunks) [] (vals data)))
+
+          :else
+          [(json/decode text)])]
+    (when-not (every? map? descriptors)
+      (throw (ex-info "Invalid reference descriptor" {})))
+    descriptors))
 
 (defn- read-reference
   "The metadata of one of the media or the thumbnails of a file, decoded,
   paired with the file it belongs to. A reference that cannot be read is
   unknown, never a failure of the package: it only leaves the size of its
   file unknown."
-  [file-id entry]
-  (->> (rx/from (uz/read-as-text entry))
-       (rx/map (fn [text] [file-id (json/decode text)]))
-       (rx/catch (fn [cause]
-                   (log/warn :msg "cannot read a reference of the package"
-                             :file-id file-id
-                             :entry (.-filename ^js entry)
-                             :cause cause)
-                   (rx/of [file-id ::unreadable])))))
+  [version file-id entry]
+  (let [path (.-filename ^js entry)]
+    (if (and (= version 2) (re-find #"\.json\.[^/]+$" path))
+      (rx/of [file-id ::unreadable])
+      (->> (rx/from (uz/read-as-text entry))
+           (rx/map (fn [text] [file-id (decode-reference version path text)]))
+           (rx/catch (fn [cause]
+                       (log/warn :msg "cannot read a reference of the package"
+                                 :file-id file-id
+                                 :entry path
+                                 :cause cause)
+                       (rx/of [file-id ::unreadable])))))))
 
 (defn- read-objects
   "The objects every file of a container references, read from the
@@ -243,10 +284,10 @@
   big file can hold thousands of references: reading them all at once
   opens thousands of streams and is what breaks the analysis on the
   browsers that cannot keep up with them."
-  [references]
+  [version references]
   (->> (rx/from references)
        (rx/mapcat (fn [[file-id entry]]
-                    (read-reference file-id entry)))
+                    (read-reference version file-id entry)))
        (rx/reduce
         (fn [[referenced unreadable] [file-id data]]
           (if (= ::unreadable data)
@@ -254,7 +295,9 @@
             [(reduce (fn [referenced object-id]
                        (update referenced file-id (fnil conj #{}) object-id))
                      referenced
-                     (keep #(get data %) [:media-id :thumbnail-id]))
+                     (mapcat (fn [descriptor]
+                               (keep #(get descriptor %) [:media-id :thumbnail-id]))
+                             data))
              unreadable]))
         [{} #{}])))
 
@@ -264,20 +307,22 @@
   and which are only linked from the file. The manifest carries neither a
   size, so the parts of a package are the only account of what it
   occupies."
-  [entries]
-  (let [{:keys [files objects references]} (index-container entries)]
-    (->> (read-objects references)
-         (rx/map
-          (fn [[referenced unreadable]]
-            (let [sizes (reduce-kv (fn [sizes file-id object-ids]
-                                     (update sizes file-id (fnil + 0)
-                                             (reduce + 0 (keep objects object-ids))))
-                                   files
-                                   referenced)]
-              ;; a file with a reference that could not be read has no
-              ;; size at all: a number that misses one of its objects is
-              ;; worse than no number
-              (reduce dissoc sizes unreadable)))))))
+  [version entries]
+  (let [{:keys [files objects references]} (index-container version entries)]
+    (if (= version 3)
+      (rx/of {})
+      (->> (read-objects version references)
+           (rx/map
+            (fn [[referenced unreadable]]
+              (let [sizes (reduce-kv (fn [sizes file-id object-ids]
+                                       (update sizes file-id (fnil + 0)
+                                               (reduce + 0 (keep objects object-ids))))
+                                     files
+                                     referenced)]
+                ;; a file with a reference that could not be read has no
+                ;; size at all: a number that misses one of its objects is
+                ;; worse than no number
+                (reduce dissoc sizes unreadable))))))))
 
 (defn- analyze-file
   "The entries of one file the user dropped: one per file of a version 3
@@ -301,7 +346,7 @@
                                    (fn [manifest]
                                      (if (= (:type manifest) "penpot/export-files")
                                        (->> (rx/from (uz/get-entries zip-reader))
-                                            (rx/mapcat file-sizes)
+                                            (rx/mapcat (partial file-sizes (:version manifest)))
                                             (rx/map (fn [sizes]
                                                       (-> file
                                                           (assoc :type :binfile-v3)
@@ -411,10 +456,10 @@
   with the upload and followed, and its outcome becomes the messages of
   the wizard.
 
-  `on-job` is an optional callback invoked with the id of the created
-  job, so the caller can cancel it while it runs."
-  [ws-conn project-id resolutions {:keys [uri version name entries]} on-job]
+  The callback map reports this package's creation and job lifecycle."
+  [ws-conn project-id resolutions {:keys [uri version name entries]} {:keys [on-job on-job-end on-package can-start]}]
   (let [upload-events (rx/subject)
+        phase* (atom :upload)
         upload-ended? (atom false)
         finish-upload! (fn []
                          (when (compare-and-set! upload-ended? false true)
@@ -433,19 +478,32 @@
                        (->> (uploads/upload-blob-chunked blob :on-progress report-upload!)
                             (rx/tap (fn [_] (finish-upload!))))))
           (rx/mapcat (fn [{:keys [session-id]}]
-                       (rp/cmd! :create-import-binfile-job
-                                {:params    {:project-id project-id
-                                             :name       name
-                                             :version    version}
-                                 :upload-id session-id})))
+                       (if (or (nil? can-start) (can-start))
+                         (do
+                           (reset! phase* :creating)
+                           (when (fn? on-package)
+                             (on-package :pending))
+                           (rp/cmd! :create-import-binfile-job
+                                    {:params    {:project-id project-id
+                                                 :name       name
+                                                 :version    version}
+                                     :upload-id session-id}))
+                         (rx/empty))))
           (rx/mapcat (fn [{job-id :id}]
                        (when (fn? on-job)
                          (on-job job-id))
+                       (reset! phase* :watching)
+                       (when (fn? on-package)
+                         (on-package :settled))
                        ;; the job exists but may wait for a worker: tell
                        ;; every entry it is queued before following it
                        (rx/concat
                         (rx/from (entry-messages entries {:status :queued}))
                         (->> (dj/watch-job ws-conn job-id)
+                             (rx/tap (fn [{:keys [status]}]
+                                       (when (and (fn? on-job-end)
+                                                  (contains? #{"completed" "failed" "cancelled"} status))
+                                         (on-job-end job-id))))
                              (rx/mapcat (fn [{:keys [kind status result error] :as emission}]
                                           (cond
                                             (= "completed" status)
@@ -474,6 +532,10 @@
                                             (rx/empty))))))))
           (rx/catch (fn [cause]
                       (finish-upload!)
+                      (when (and (fn? on-package) (= :creating @phase*))
+                        (on-package (if (dj/definitive-creation-error? :import cause)
+                                      :settled
+                                      :ambiguous)))
                       (rx/from (entry-messages entries (failure-message cause (cause-message cause (tr "labels.error")))))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -640,14 +702,20 @@
   the job for every entry (progress, finish or error) and, once every
   package is over, the resolution of the libraries they brought.
 
-  The optional `:on-job` callback is invoked with the id of every
-  package job created, so the caller can cancel them while they run."
-  [{:keys [project-id entries on-job]}]
+  Optional callbacks: `:on-package` receives `:pending` at the start of
+  each package's creation, followed by `:settled` or `:ambiguous`. `:on-job`
+  receives the package's job id before `:settled`; `:on-job-end` receives
+  that id only for a confirmed terminal outcome, not a watch failure."
+  [{:keys [project-id entries on-job on-job-end on-package can-start]}]
   (let [ws-conn     (:ws-conn @st/state)
         resolutions (volatile! {})
         importing   (->> (rx/from (packages entries))
                          (rx/merge-map (fn [package]
-                                         (import-package ws-conn project-id resolutions package on-job))))]
+                                         (import-package ws-conn project-id resolutions package
+                                                         {:on-job on-job
+                                                          :on-job-end on-job-end
+                                                          :on-package on-package
+                                                          :can-start can-start}))))]
     (rx/concat importing
                (->> (rx/defer #(rx/of @resolutions))
                     (rx/map (fn [resolution]

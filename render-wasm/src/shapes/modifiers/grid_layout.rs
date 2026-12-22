@@ -8,7 +8,8 @@ use crate::shapes::{
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
 
 use super::common::{clamp_size, has_non_absolute_children, GetBounds, MIN_SIZE};
 
@@ -46,7 +47,7 @@ pub fn calculate_tracks(
     layout_bounds: &Bounds,
     cells: &Vec<GridCell>,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let auto_layout = if is_column {
         shape.is_layout_horizontal_auto()
@@ -77,7 +78,7 @@ fn calculate_sized_tracks(
     layout_bounds: &Bounds,
     cells: &Vec<GridCell>,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let layout_size = if is_column {
         layout_bounds.width() - layout_data.padding_left - layout_data.padding_right
@@ -134,7 +135,7 @@ fn init_tracks(track: &[GridTrack], size: f32) -> Vec<TrackData> {
         .collect()
 }
 
-fn min_size(column: bool, shape: &Shape, bounds: &HashMap<Uuid, Bounds>) -> f32 {
+fn min_size(column: bool, shape: &Shape, bounds: &FxHashMap<Uuid, Bounds>) -> f32 {
     if column && shape.is_layout_horizontal_fill() {
         shape.layout_item.and_then(|i| i.min_w).unwrap_or(MIN_SIZE)
     } else if !column && shape.is_layout_vertical_fill() {
@@ -154,7 +155,7 @@ fn set_auto_base_size(
     tracks: &mut [TrackData],
     cells: &Vec<GridCell>,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) {
     for cell in cells {
         let (prop, prop_span) = if column {
@@ -205,7 +206,7 @@ fn set_auto_multi_span(
     tracks: &mut [TrackData],
     cells: &[GridCell],
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) {
     // Remove groups with flex (will be set in flex_multi_span)
     let mut selected_cells: Vec<&GridCell> = cells
@@ -280,7 +281,7 @@ fn set_flex_multi_span(
     tracks: &mut [TrackData],
     cells: &[GridCell],
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) {
     // Remove groups without flex
     let mut selected_cells: Vec<&GridCell> = cells
@@ -385,11 +386,13 @@ fn set_fr_value(
     let mut fr_value = if auto_layout {
         // If auto_layout we assign the max fr
         cur_fr_value
-    } else {
+    } else if tot_frs > 0.0 {
         fr_space / tot_frs
+    } else {
+        0.0
     };
 
-    if !auto_layout {
+    if !auto_layout && tot_frs > 0.0 {
         loop {
             // While there is still tracks that can take more size
             let mut pending = fr_space;
@@ -566,7 +569,7 @@ fn cell_bounds(
 
 pub fn create_cell_data<'a>(
     layout_bounds: &Bounds,
-    children: &HashSet<Uuid>,
+    children: &FxHashSet<Uuid>,
     shapes: ShapesPoolRef<'a>,
     cells: &Vec<GridCell>,
     column_tracks: &[TrackData],
@@ -641,9 +644,9 @@ pub fn grid_cell_data<'a>(
         return vec![];
     };
 
-    let bounds = &mut HashMap::<Uuid, Bounds>::new();
+    let bounds = &mut FxHashMap::<Uuid, Bounds>::default();
     let layout_bounds = shape.bounds();
-    let children: HashSet<Uuid> = shape.children_ids_iter(false).copied().collect();
+    let children: FxHashSet<Uuid> = shape.children_ids_iter(false).copied().collect();
 
     let column_tracks = calculate_tracks(
         true,
@@ -768,12 +771,12 @@ pub fn reflow_grid_layout(
     layout_data: &LayoutData,
     grid_data: &GridData,
     shapes: ShapesPoolRef,
-    bounds: &mut HashMap<Uuid, Bounds>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
     // Flat bounds have no axis to lay out on nor a size to scale from.
     let mut layout_bounds = bounds.find(shape).with_min_size(MIN_SIZE);
-    let children: HashSet<Uuid> = shape.children_ids_iter(true).copied().collect();
+    let children: FxHashSet<Uuid> = shape.children_ids_iter(true).copied().collect();
 
     let mut column_tracks = calculate_tracks(
         true,
@@ -1070,5 +1073,26 @@ mod tests {
         assert!(tracks.iter().all(|t| t.size.is_finite()));
         assert_eq!(tracks[0].size, 24.0);
         assert_eq!(tracks[1].size, 24.0);
+    }
+
+    // With a fixed size and every flex track at 0fr, the fr unit was a
+    // division by zero and the loop that spreads free space never ended
+    // (#13441).
+    #[test]
+    fn fixed_layout_with_only_zero_fr_tracks_keeps_content_size() {
+        let mut tracks = vec![flex_track(0.0, 24.0)];
+
+        set_fr_value(false, &layout_data(), &mut tracks, 100.0, false);
+
+        assert_eq!(tracks[0].size, 24.0);
+    }
+
+    #[test]
+    fn fixed_layout_with_only_empty_zero_fr_tracks_ends() {
+        let mut tracks = vec![flex_track(0.0, 0.0), flex_track(0.0, 0.0)];
+
+        set_fr_value(false, &layout_data(), &mut tracks, 0.0, false);
+
+        assert!(tracks.iter().all(|t| t.size == 0.0));
     }
 }

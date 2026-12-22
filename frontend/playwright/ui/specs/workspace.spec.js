@@ -389,8 +389,20 @@ test("User have toolbar", async ({ page }) => {
   await workspacePage.setupEmptyFile(page);
   await workspacePage.goToWorkspace();
 
-  await expect(page.getByTitle("toggle toolbar")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Toggle toolbar" }),
+  ).toBeVisible();
   await expect(page.getByTitle("design")).toBeVisible();
+});
+
+test("The zoom widget shows its name in a DS tooltip", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile(page);
+  await workspacePage.goToWorkspace();
+
+  await page.getByLabel("Zoom", { exact: true }).hover();
+
+  await expect(page.getByRole("tooltip", { name: "Zoom" })).toBeVisible();
 });
 
 test("User have edition menu entries", async ({ page }) => {
@@ -485,7 +497,7 @@ test("[Taiga #9929] Paste text in workspace", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(() => navigator.clipboard.writeText("Lorem ipsum dolor"));
   await workspacePage.viewport.click({ button: "right" });
-  await page.getByText(/^Paste/i).click();
+  await page.getByText("Paste", { exact: true }).click();
   await workspacePage.viewport
     .getByRole("textbox")
     .getByText("Lorem ipsum dolor");
@@ -504,7 +516,7 @@ test.skip("[Taiga #9930] Zoom fit all doesn't fit all shapes", async ({
     pageId: "fb9798e7-a547-80ae-8005-9ffda4a13e2c",
   });
 
-  const zoom = page.getByTitle("Zoom");
+  const zoom = page.getByLabel("Zoom", { exact: true });
   await zoom.click();
 
   const zoomIn = page.getByRole("button", { name: "Zoom in" });

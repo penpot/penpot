@@ -425,6 +425,12 @@
            (mapv :id (cases/collect-cases {:master-seed 42 :filter "rects/pan"}))))
   (t/is (= 5 (count (cases/collect-cases {:master-seed 42 :filter "rects/"})))))
 
+(t/deftest exact-selection-rejects-an-unknown-id-alongside-a-known-case
+  (let [selection {:master-seed 42 :case-ids ["rects/pan" "rects/missing"]}
+        failure   (failure-data #(cases/collect-cases selection))]
+    (t/is (= ::cases/unknown-case (:type failure)))
+    (t/is (= "rects/missing" (:case-id failure)))))
+
 (t/deftest empty-selection-is-rejected
   (t/is (= ::cases/no-cases
            (:type (failure-data #(cases/collect-cases {:master-seed 42

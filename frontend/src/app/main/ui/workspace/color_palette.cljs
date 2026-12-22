@@ -49,7 +49,6 @@
                       :color-cell true
                       :is-not-library-color (nil? (:id color))
                       :no-text (<= size 64))
-              :title title
               :aria-label title
               :type "button"
               :on-click select-color}

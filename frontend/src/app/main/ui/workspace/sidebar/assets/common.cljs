@@ -23,9 +23,12 @@
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.thumbnails-wasm :as dwt.wasm]
+   [app.main.data.workspace.tokens.correction :as dwtc]
+   [app.main.data.workspace.tokens.previews :as dwtpv]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.variants :as dwv]
    [app.main.features :as features]
+   [app.main.fonts :as fonts]
    [app.main.refs :as refs]
    [app.main.render :refer [component-svg component-svg-thumbnail]]
    [app.main.store :as st]
@@ -40,6 +43,8 @@
    [app.util.strings :refer [matches-search]]
    [app.util.timers :as ts]
    [cuerdas.core :as str]
+   [okulary.core :as l]
+   [promesa.core :as p]
    [rumext.v2 :as mf]))
 
 (def assets-filters           (mf/create-context nil))
@@ -315,6 +320,26 @@
           (:id target-asset)
           (cpn/merge-path-item prefix (:name target-asset))))))))
 
+(def ^:private local-resolution-ref
+  (l/derived dwtc/current-resolution st/state))
+
+(defn- use-library-resolution
+  "Resolved tokens of the library `file-id` for its component previews; nil
+  while they resolve, when its shapes don't keep the values of their tokens
+  or when it isn't `library?`."
+  [file-id library?]
+  (let [data-ref  (mf/with-memo [file-id]
+                    (l/derived #(get-in % [file-id :data]) refs/files))
+        data      (mf/deref data-ref)
+        resolved* (mf/use-state #(when library? (dwtpv/library-resolution @st/state file-id)))]
+    (mf/with-effect [file-id library? data]
+      (when library?
+        (let [mounted? (volatile! true)]
+          (p/then (dwtpv/resolve-library @st/state file-id)
+                  #(when @mounted? (reset! resolved* %)))
+          #(vreset! mounted? false))))
+    (deref resolved*)))
+
 (mf/defc component-item-thumbnail*
   "Component that renders the thumbnail image or the original SVG."
   [{:keys [file-id root-shape component container class is-hidden]}]
@@ -324,6 +349,16 @@
         wasm?   (features/active-feature? @st/state "render-wasm/v1")
         current-page-id (mf/deref refs/current-page-id)
         thumbnail-requested? (mf/use-ref false)
+
+        local?           (= file-id (:current-file-id @st/state))
+        local-resolved   (mf/deref local-resolution-ref)
+        library-resolved (use-library-resolution file-id (not local?))
+        resolved         (if local? local-resolved library-resolved)
+
+        ;; The main as it shows with the current values of its tokens
+        objects
+        (mf/with-memo [container root-id resolved]
+          (dwtpv/main-objects container root-id resolved @fonts/fontsdb))
 
         object-id
         (mf/with-memo [file-id page-id root-id]
@@ -382,21 +417,35 @@
        {:thumbnail-uri thumbnail-uri
         :class class
         :on-error on-error
-        :root-shape root-shape
-        :objects (:objects container)
+        :root-shape (get objects root-id root-shape)
+        :objects objects
         :show-grids? true}]
 
       [:& component-svg
-       {:root-shape root-shape
+       {:root-shape (get objects root-id root-shape)
         :class class
-        :objects (:objects container)
+        :objects objects
         :show-grids? true
         :is-hidden is-hidden}])))
+
+(defn broken-copy?
+  "True when the shape is a component copy whose main component cannot
+  be found: its library is not connected to the file, or the component
+  was deleted. `component` is the one the shape resolves to, deleted
+  components included."
+  [shape component]
+  (and (not (ctk/main-instance? shape))
+       (or (nil? component)
+           (true? (:deleted component)))))
 
 (defn generate-components-menu-entries
   [shapes & {:keys [for-design-tab?]}]
   (let [multi               (> (count shapes) 1)
-        copies              (filter ctk/in-component-copy? shapes)
+        ;; Only the heads of the copies: the layers inside a copy also
+        ;; have a shape-ref, but they are not components themselves
+        copies              (filter #(and (ctk/in-component-copy? %)
+                                          (ctk/instance-head? %))
+                                    shapes)
 
         current-file-id     (mf/use-ctx ctx/current-file-id)
         current-page-id     (mf/use-ctx ctx/current-page-id)
@@ -416,13 +465,23 @@
                                 (or (= library-id current-file-id)
                                     (some? (get libraries library-id)))))
 
-        restorable-copies   (->> copies
-                                 (filter #(nil? (find-component % false)))
-                                 (filter #(local-or-exists %)))
+        dangling-copies     (filter #(broken-copy? % (find-component % true)) copies)
+
+        restorable-copies   (filter local-or-exists dangling-copies)
+
+        ;; A selection only gets the actions that every component in it
+        ;; allows. Mains and copies share none, and a broken copy nested
+        ;; in another copy has none at all.
+        no-common-actions?  (or (and (some ctk/main-instance? shapes) (seq copies))
+                                (some #(ctn/has-any-copy-parent? objects %) dangling-copies))
 
         touched-not-dangling (filter #(and (cfh/component-touched? objects (:id %))
                                            (find-component % false)) copies)
-        can-reset-overrides? (seq touched-not-dangling)
+        can-reset-overrides? (and (seq touched-not-dangling)
+                                  (empty? dangling-copies))
+
+        can-restore?        (and (seq restorable-copies)
+                                 (= (count restorable-copies) (count copies)))
 
 
         ;; For when it's only one shape
@@ -570,7 +629,7 @@
                       (when can-reset-overrides?
                         {:title (tr "workspace.shape.menu.reset-overrides")
                          :action do-reset-component})
-                      (when (seq restorable-copies)
+                      (when can-restore?
                         {:title
                          (if restorable-variants?
                            (tr "workspace.shape.menu.restore-variant")
@@ -589,4 +648,5 @@
                       (when (and same-variant? main-instance? variant-id for-design-tab?)
                         {:title (tr "workspace.shape.menu.add-variant-property")
                          :action do-add-new-property})]]
-    (filter (complement nil?) menu-entries)))
+    (when-not no-common-actions?
+      (filter (complement nil?) menu-entries))))

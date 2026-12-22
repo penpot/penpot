@@ -14,14 +14,15 @@ rules:
       - plugins-deploy-api-doc.yml
       - plugins-deploy-package.yml
       - plugins-deploy-styles-doc.yml
-  # Accepted: both workflows need pull_request_target so the GitHub App
-  # secrets are available for pull requests from forks. Neither checks out or
-  # runs PR code; they only read ids from the event payload and call the API.
-  # prs-gate.yml also comments on and closes pull requests.
+  # Accepted: these workflows need pull_request_target so base-context
+  # permissions/secrets are available for pull requests from forks. None
+  # checks out or runs PR code; they only read event payload data and call
+  # the API. prs-gate.yml also comments on and closes pull requests.
   dangerous-triggers:
     ignore:
       - prs-gate.yml
       - issues-close-on-merge.yml
+      - tests-dispatch.yml
   # Style nudge towards the `$/...` syntax; not worth enforcing.
   self-repository:
     disable: true

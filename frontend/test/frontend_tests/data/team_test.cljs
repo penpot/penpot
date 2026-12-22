@@ -12,6 +12,7 @@
    [app.main.router :as rt]
    [app.main.ui.dashboard.change-owner :as change-owner]
    [app.main.ui.dashboard.team :as dtui]
+   [app.util.clipboard :as clipboard]
    [app.util.i18n :refer [tr]]
    [app.util.session-state :as ss]
    [beicon.v2.core :as rx]
@@ -176,6 +177,75 @@
   (t/is (false? (dtui/invitation-link-copyable? false false :editor)))
   (t/is (false? (dtui/invitation-link-copyable? false false :viewer))))
 
+(defn- copy-invitation-link-outcome
+  "Runs the watch of `copy-invitation-link` with the token RPC answering
+  `response` and the clipboard write returning `write`. Resolves to the
+  events it emits, the clipboard writes and the callback calls.
+  `on-success` runs after the call is counted."
+  [response write & {:keys [on-success] :or {on-success (constantly nil)}}]
+  (let [emitted   (atom [])
+        writes    (atom [])
+        successes (atom 0)
+        errors    (atom [])
+        params    (with-meta {:email "invited@example.com" :team-id (uuid/next)}
+                    {:on-success (fn [& _] (swap! successes inc) (on-success))
+                     :on-error   (fn [cause] (swap! errors conj cause) (rx/empty))})]
+    (-> (mock/with-mocks*
+          {rp/cmd! (mock/stub (fn [_cmd _params] response))
+           rt/resolve-uri (mock/stub (constantly "https://penpot.test/verify"))
+           clipboard/to-clipboard (mock/stub (fn [uri]
+                                               (swap! writes conj uri)
+                                               (write)))}
+          (await (async/observe (ptk/watch (dtm/copy-invitation-link params) {} nil)
+                                :on-next #(swap! emitted conj %))))
+        (.then (fn [_] {:events @emitted
+                        :writes @writes
+                        :successes @successes
+                        :errors @errors})))))
+
+(t/deftest ^:async a-rejected-invitation-link-copy-shows-an-error-and-no-success
+  (let [{:keys [events writes successes errors]}
+        (await (copy-invitation-link-outcome
+                (rx/of {:token "token"})
+                #(js/Promise.reject (js/Error. "Clipboard API is unavailable. (stub)"))))]
+    (t/is (= ["https://penpot.test/verify"] writes))
+    (t/is (= 0 successes) "the modal stays open")
+    (t/is (empty? errors))
+    (t/is (= 1 (count events)))
+    (t/is (= ::ntf/show (ptk/type (first events))))
+    (t/is (= :error (get-in (ptk/update (first events) {}) [:notification :level])))))
+
+(t/deftest ^:async a-copied-invitation-link-calls-on-success-once
+  (let [{:keys [events successes errors]}
+        (await (copy-invitation-link-outcome
+                (rx/of {:token "token"})
+                #(js/Promise.resolve nil)))]
+    (t/is (= 1 successes))
+    (t/is (empty? errors))
+    (t/is (empty? events))))
+
+(t/deftest ^:async an-on-success-error-reaches-on-error-and-not-the-clipboard-toast
+  (let [failure (ex-info "on-success failed" {})
+        {:keys [events successes errors]}
+        (await (copy-invitation-link-outcome
+                (rx/of {:token "token"})
+                #(js/Promise.resolve nil)
+                :on-success #(throw failure)))]
+    (t/is (= 1 successes))
+    (t/is (= [failure] errors))
+    (t/is (empty? events))))
+
+(t/deftest ^:async a-failed-invitation-token-request-reaches-on-error
+  (let [failure (ex-info "boom" {:type :server})
+        {:keys [events writes successes errors]}
+        (await (copy-invitation-link-outcome
+                (rx/throw failure)
+                #(js/Promise.resolve nil)))]
+    (t/is (= [failure] errors))
+    (t/is (empty? writes))
+    (t/is (= 0 successes))
+    (t/is (empty? events))))
+
 (defn- update-member-role-events
   "Runs the watch of `update-member-role` with the role change answering
   `response` and resolves to the types of the events it emits."
@@ -323,3 +393,25 @@
                                               :permissions read-only})))
     (t/is (nil? (dtm/get-viewer-organization {:is-default true
                                               :permissions read-only})))))
+
+(defn- ^:async fetch-members-outcome
+  "Runs the watch of `fetch-members` with `rp/cmd!` failing with an error of
+  `type`: `:resolved` or `:rejected`."
+  [type]
+  (await (mock/with-mocks*
+           {rp/cmd! (mock/stub (fn [_cmd _params]
+                                 (rx/throw (ex-info "http error" {:type type}))))}
+           (try
+             (await (async/observe (ptk/watch (dtm/fetch-members)
+                                              {:current-team-id (uuid/next)}
+                                              nil)))
+             :resolved
+             (catch js/Error _ :rejected)))))
+
+;; Scenario: the members are fetched again while the backend restarts.
+;; Proves: the workspace keeps the members it had instead of showing an error
+;; page; other errors still reach the error reporting.
+(t/deftest ^:async fetch-members-skips-an-unreachable-backend
+  (t/is (= :resolved (await (fetch-members-outcome :bad-gateway))))
+  (t/is (= :resolved (await (fetch-members-outcome :offline))))
+  (t/is (= :rejected (await (fetch-members-outcome :server)))))

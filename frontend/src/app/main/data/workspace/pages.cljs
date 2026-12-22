@@ -59,6 +59,13 @@
                   (some? metadata)   (cf/resolve-file-media metadata)
                   (some? fill-image) (cf/resolve-file-media fill-image))))))
 
+(defn prefetch-page-file-media?
+  "True when page open should warm file-media as data-URIs. WASM loads
+  fills and images through its own path, so the SVG-era prefetch is
+  skipped there."
+  [state]
+  (not (features/active-feature? state "render-wasm/v1")))
+
 (defn- get-page-cache
   [state file-id page-id]
   (dm/get-in state [:workspace-cache [file-id page-id]]))
@@ -70,7 +77,9 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
+      ;; Lazy: the first `get-frames` builds the index.
+      (let [state (dsh/update-page state file-id page-id
+                                   #(update % :objects ctst/update-page-index))
             page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 
@@ -85,18 +94,20 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      (let [page (dsh/lookup-page state file-id page-id)
-            uris (into #{} xf:collect-file-media (:objects page))]
+      (let [page (dsh/lookup-page state file-id page-id)]
         (rx/merge
          (rx/of (ptk/data-event ::initialized page-id))
-         (->> (rx/from uris)
-              (rx/map #(http/fetch-data-uri % false))
-              (rx/ignore))
+         (if (prefetch-page-file-media? state)
+           (let [uris (into #{} xf:collect-file-media (:objects page))]
+             (->> (rx/from uris)
+                  (rx/map #(http/fetch-data-uri % false))
+                  (rx/ignore)))
+           (rx/empty))
          (->> (mw/ask! {:cmd :index/initialize :page page})
               (rx/ignore)))))))
 
 (defn initialize-page
-  [file-id page-id]
+  [file-id page-id & {:keys [wait-paint?] :or {wait-paint? true}}]
   (assert (uuid? file-id) "expected valid uuid for `file-id`")
   (assert (uuid? page-id) "expected valid uuid for `page-id`")
 
@@ -106,7 +117,8 @@
       (if (dsh/lookup-page state file-id page-id)
         (rx/concat
          (rx/of (initialize-page* file-id page-id)
-                (fdf/fix-deleted-fonts-for-page file-id page-id))
+                (fdf/fix-deleted-fonts-for-page file-id page-id
+                                                :wait-paint? wait-paint?))
 
          ;; Disable thumbnail generation in wasm renderer
          (if (features/active-feature? state "render-wasm/v1")

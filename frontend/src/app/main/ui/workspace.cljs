@@ -40,6 +40,7 @@
    [app.main.ui.workspace.tokens.import.modal]
    [app.main.ui.workspace.tokens.management.forms.modals]
    [app.main.ui.workspace.tokens.management.forms.rename-node-modal]
+   [app.main.ui.workspace.tokens.progress :refer [token-progress*]]
    [app.main.ui.workspace.tokens.remapping-modal]
    [app.main.ui.workspace.tokens.settings]
    [app.main.ui.workspace.tokens.themes.create-modal]
@@ -146,16 +147,13 @@
 (defn- make-file-ref
   [file-id]
   (l/derived (fn [state]
-               ;; NOTE: for ensure ordering of execution, we need to
-               ;; wait the file initialization completly success until
-               ;; mark this file availablea and unlock the rendering
-               ;; of the following components
                (when (= (get state :current-file-id) file-id)
-                 (let [files (get state :files)
-                       file  (get files file-id)]
+                 (let [files  (get state :files)
+                       file   (get files file-id)
+                       ready? (= (:workspace-ready state) file-id)]
                    (-> file
                        (dissoc :data)
-                       (assoc ::has-data (contains? file :data))))))
+                       (assoc ::has-data (and ready? (contains? file :data)))))))
              st/state
              =))
 
@@ -280,6 +278,7 @@
                             :touch-action "none"
                             :position "relative"}}
           [:> context-menu*]
+          [:> token-progress*]
           (when (and file-loaded? page-id)
             [:> workspace-inner*
              {:page-id page-id

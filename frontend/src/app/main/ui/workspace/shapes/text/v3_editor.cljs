@@ -233,6 +233,10 @@
         ;; `isComposing`, so `on-pointer-down` reads this one.
         composing-ref (mf/use-ref false)
 
+        ;; Set by ⌘/Ctrl+Shift+V so the native paste it fires keeps only the
+        ;; words, in the caret style. Any other key, or the key release, clears it.
+        without-formatting-ref (mf/use-ref false)
+
         fallback-fonts    (wasm.api/fonts-from-text-content (:content shape) false)
         fallback-families (map (fn [font]
                                  (font-family-from-font-id (:font-id font))) fallback-fonts)
@@ -297,9 +301,12 @@
         (mf/use-fn
          (fn [^js event]
            (dom/prevent-default event)
-           (when-let [data (.-clipboardData event)]
-             (st/emit! (dwt/v3-paste (.getData data "text/html")
-                                     (.getData data "text/plain"))))
+           (let [without-formatting (mf/ref-val without-formatting-ref)]
+             (mf/set-ref-val! without-formatting-ref false)
+             (when-let [data (.-clipboardData event)]
+               (st/emit! (dwt/v3-paste (.getData data "text/html")
+                                       (.getData data "text/plain")
+                                       :without-formatting without-formatting))))
            (reset-input-node (mf/ref-val contenteditable-ref))))
 
         on-copy
@@ -325,6 +332,7 @@
         on-key-down
         (mf/use-fn
          (fn [^js event]
+           (mf/set-ref-val! without-formatting-ref (kbd/paste-without-formatting? event))
            (when (and (text-editor/text-editor-has-focus?)
                       (not (composing-event? event)))
              (let [key    (.-key event)
@@ -422,6 +430,11 @@
                  ;; needs an editable browser selection.
                  :else
                  (ensure-input-caret (mf/ref-val contenteditable-ref)))))))
+
+        on-key-up
+        (mf/use-fn
+         (fn [_]
+           (mf/set-ref-val! without-formatting-ref false)))
 
         ;; Native `beforeinput` listener (see the use-effect that registers it).
         ;; We use the native event, not React's synthetic `onBeforeInput`, because
@@ -712,6 +725,7 @@
          :on-composition-update on-composition-update
          :on-composition-end on-composition-end
          :on-key-down on-key-down
+         :on-key-up on-key-up
          :on-input on-input
          :on-paste on-paste
          :on-copy on-copy

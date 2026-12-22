@@ -4,48 +4,10 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the modal placeholders (%modal-*, to move with the
-// modals refactor) and the input placeholder (%input-with-label, with the inputs).
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/typography.scss" as *;
-@use "ds/_sizes.scss" as *;
-@use "ds/z-index.scss" as *;
-
-.modal-overlay {
-  @extend %modal-overlay-base;
-
-  z-index: var(--z-index-notifications);
-}
-
-.modal-container {
-  @extend %modal-container-base;
-}
-
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-title {
-  @include use-typography("headline-small");
-
-  color: var(--color-foreground-primary);
-}
-
-// Tooltip wrapper of the close button: it places it in the corner.
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
 
 .modal-content {
   @include use-typography("body-small");
-
-  margin-block-end: var(--sp-xxl);
-}
-
-.action-buttons {
-  @extend %modal-action-btns;
 }
 
 .modal-msg {
@@ -66,19 +28,6 @@
   inline-size: 100%;
 }
 
-.modal-organization-container {
-  @extend %modal-container-base;
-
-  overflow-y: auto;
-  max-block-size: $sz-512;
-}
-
-.modal-organization-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
-}
-
 .modal-organization-msg {
   @include use-typography("body-large");
 
@@ -89,8 +38,4 @@
   @include use-typography("body-medium");
 
   color: var(--color-foreground-secondary);
-}
-
-.team-member {
-  @include use-typography("body-medium");
 }

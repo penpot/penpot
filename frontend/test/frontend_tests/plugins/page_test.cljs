@@ -9,8 +9,10 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.types.page :as ctp]
    [app.common.uuid :as uuid]
    [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.store :as st]
    [app.plugins.api :as api]
    [app.plugins.page :as page]
@@ -19,6 +21,7 @@
    [app.plugins.utils :as u]
    [app.util.object :as obj]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as a]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
@@ -77,11 +80,13 @@
       (t/is (= plugin-id (obj/get sb2 "$plugin"))))))
 
 (defn- mock-page-initialized
-  "Simulates the two effects of initialize-page* without routing:
-  updates current-page-id in state, then emits the public ::dwpg/initialized event."
+  "Simulates the effects of opening a page without routing: updates
+  current-page-id in state, then emits the public ::dwpg/initialized event
+  and the ::dwtc/tokens-ready that follows it."
   [store page-id]
   (ptk/emit! store #(assoc % :current-page-id page-id))
-  (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id)))
+  (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id))
+  (ptk/emit! store (dwtc/tokens-ready page-id)))
 
 (t/deftest test-open-page-returns-promise
   (let [^js context (:context (setup))
@@ -125,6 +130,38 @@
         ^js flows   (.-flows page1)]
     (t/is (array? flows))
     (t/is (= 0 (.-length flows)))))
+
+(t/deftest ^:async recovered-flow-proxy-updates-and-removes-only-its-map-key
+  (let [file       (-> (cthf/sample-file :file1 :page-label :page1)
+                       (cths/add-sample-shape :board1 :type :frame))
+        page-id    (cthf/current-page-id file)
+        board-id   (thi/id :board1)
+        flow-a     (uuid/next)
+        flow-b     (uuid/next)
+        file       (update-in file [:data :pages-index page-id]
+                              #(ctp/recover-page-flows
+                                (assoc % :flows
+                                       {flow-a {:id flow-b :name "Recovered" :starting-frame board-id}
+                                        flow-b {:id flow-b :name "Other" :starting-frame board-id}})))
+        store      (ths/setup-store file)
+        _          (set! st/state store)
+        _          (set! st/stream (ptk/input-stream store))
+        ^js ctx    (api/create-context plugin-id)
+        ^js page   (.-currentPage ctx)
+        flows      (array-seq (.-flows page))
+        ^js target (first (filter #(= "Recovered" (.-name ^js %)) flows))
+        ^js other  (first (filter #(= "Other" (.-name ^js %)) flows))]
+    (t/is (= 2 (count flows)))
+    (t/is (some? target))
+    (t/is (some? other))
+    (t/is (= (str board-id) (.. target -startingBoard -id)))
+    (set! (.-name target) "Renamed")
+    (await (a/wait-for #(= "Renamed" (.-name target)) "recovered flow rename"))
+    (t/is (= "Other" (.-name other)))
+    (.remove target)
+    (await (a/wait-for #(= 1 (.-length (.-flows page))) "recovered flow removal"))
+    (t/is (= "Other" (.-name other)))
+    (t/is (= "Other" (.-name ^js (aget (.-flows page) 0))))))
 
 (t/deftest test-open-page-does-not-resolve-for-wrong-page
   ;; Promise should not resolve when a different page is initialized

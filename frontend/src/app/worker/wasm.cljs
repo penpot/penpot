@@ -21,7 +21,7 @@
   (delay
     (let [module  (unchecked-get js/globalThis "WasmModule")
           init-fn (unchecked-get module "default")
-          href    (cf/resolve-href "js/render-wasm.wasm")]
+          href    (cf/resolve-asset-href "js/render-wasm.wasm")]
       (->> (init-fn #js {:locateFile (constantly href)})
            (p/fnly (fn [module cause]
                      (if cause

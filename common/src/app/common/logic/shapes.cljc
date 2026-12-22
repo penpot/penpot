@@ -8,11 +8,14 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
+   [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.logic.variant-properties :as clvp]
+   [app.common.math :as mth]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.pages-list :as ctpl]
@@ -26,6 +29,18 @@
 
 (def text-typography-style-attrs (set ctt/text-typography-attrs))
 
+(defn- relative-position
+  "Position of `shape` on `axis` (`:x` or `:y`) relative to its parent board,
+  the one the position tokens give. `points` gives the points of a shape
+  (by default its own)."
+  ([objects shape axis]
+   (relative-position objects shape axis :points))
+  ([objects shape axis points]
+   (let [bbox  (-> (points shape) grc/points->rect)
+         frame (cfh/get-parent-frame objects shape)
+         fbox  (some-> (points frame) grc/points->rect)]
+     (- (get bbox axis) (get (or fbox frame) axis 0)))))
+
 (defn- generate-unapply-tokens
   "When updating attributes that have a token applied, we must unapply it, because the value
   of the attribute now has been given directly, and does not come from the token.
@@ -34,6 +49,19 @@
   (let [new-objects     (pcb/get-objects changes)
         mod-obj-changes (->> (:redo-changes changes)
                              (filter #(= (:type %) :mod-obj)))
+
+        ;; The points the changes set, which the objects of the builder lack
+        ;; when it skips applying them locally
+        new-points
+        (into {}
+              (for [change mod-obj-changes
+                    op     (:operations change)
+                    :when  (and (= :set (:type op)) (= :points (:attr op)))]
+                [(:id change) (:val op)]))
+
+        points-after
+        (fn [shape]
+          (get new-points (:id shape) (:points shape)))
 
         text-changed-attrs
         (fn [shape]
@@ -62,7 +90,15 @@
                                    (not (zero? changed-item-index))
                                    (= (first (get shape attr))
                                       (first (get (get new-objects shape-id) attr)))))
-                token-attrs (when-not later-item?
+                ;; Position tokens are relative to the parent board
+                same-place? (and (contains? #{:x :y} attr)
+                                 (if (contains? new-points shape-id)
+                                   (mth/close? (relative-position objects shape attr)
+                                               (relative-position objects shape attr points-after))
+                                   (when-let [new-shape (get new-objects shape-id)]
+                                     (mth/close? (relative-position objects shape attr)
+                                                 (relative-position new-objects new-shape attr)))))
+                token-attrs (when-not (or later-item? same-place?)
                               (if (and (cfh/text-shape? shape) (= attr :content))
                                 (text-changed-attrs shape)
                                 (cto/shape-attr->token-attrs attr changed-sub-attr)))]
@@ -85,13 +121,15 @@
     (reduce check-shape changes mod-obj-changes)))
 
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment?]}]
-  (let [changes   (reduce
+  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? skip-validation? extra-context derived?]}]
+  (let [redo-count (count (:redo-changes changes))
+        changes   (reduce
                    (fn [changes id]
                      (let [opts {:attrs attrs
                                  :ignore-geometry? (get ignore-tree id)
                                  :ignore-touched ignore-touched
-                                 :with-objects? with-objects?}]
+                                 :with-objects? with-objects?
+                                 :derived? derived?}]
                        (pcb/update-shapes changes [id] update-fn (d/without-nils opts))))
                    (cond-> changes
                      (some? objects) (pcb/with-objects objects))
@@ -106,7 +144,32 @@
                       (pcb/reorder-grid-children ids))
 
                   (not ignore-touched)
-                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))]
+                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))
+
+        ;; Only validate changes on a page (not on a component container)
+        page-id (when (pcb/has-page-id? changes)
+                  (pcb/get-page-id changes))
+
+        ;; Only validate when the update actually produced changes: an
+        ;; otherwise no-op update would add a commit of its own.
+        changed? (> (count (:redo-changes changes)) redo-count)
+
+        ;; skip-validation? is for updates that can't break the references
+        ;; between components (e.g. geometry only). The validation covers
+        ;; the whole instance, so it could stop on copies that other
+        ;; changes have not synced yet. Computing the instance roots is only
+        ;; worth it when the validation is going to run.
+        modified-components (when (and changed? page-id (not skip-validation?))
+                              (ctn/get-all-instance-roots objects ids))
+
+        changes (if (seq modified-components)
+                  (pcb/validate-shapes changes
+                                       page-id
+                                       modified-components
+                                       (cond-> (str "generate-update-shapes: " ids " " attrs)
+                                         (some? extra-context)
+                                         (str " \n  -> from " extra-context)))
+                  changes)]
     changes))
 
 (defn- generate-update-shape-flags
@@ -256,10 +319,11 @@
    (let [objects (pcb/get-objects changes)
          data    (pcb/get-library-data changes)
          page-id (pcb/get-page-id changes)
-         page    (or (pcb/get-page changes)
-                     (ctpl/get-page data page-id))
-
+         page    (if (pcb/has-page? changes)
+                   (pcb/get-page changes)
+                   (ctpl/get-page data page-id))
          ids     (cfh/clean-loops objects ids)
+
          in-component-copy?
          (fn [shape-id]
            ;; Look for shapes that are inside a component copy, but are
@@ -268,7 +332,7 @@
            ;; If we want to specifically allow altering the copies, this is
            ;; a special case, like a component swap, in which case we want
            ;; to delete the old shape
-           (let [shape           (get objects shape-id)]
+           (let [shape (get objects shape-id)]
              (and (ctn/has-any-copy-parent? objects shape)
                   (not allow-altering-copies))))
 
@@ -317,19 +381,6 @@
                                        (id-to-delete? (:destination %)))
                                  interactions))))
                (vals objects))
-
-         changes
-         (->> (:flows page)
-              (reduce
-               (fn [changes [id flow]]
-                 (if (and (id-to-delete? (:starting-frame flow))
-                          (not (contains? ignore-flows-for (:starting-frame flow))))
-                   (-> changes
-                       (pcb/with-page page)
-                       (pcb/set-flow id nil))
-                   changes))
-               changes))
-
 
          all-parents
          (reduce (fn [res id]
@@ -389,6 +440,17 @@
              (into descendants-to-delete)
              (into empty-parents))
 
+         changes
+         (reduce (fn [changes [id flow]]
+                   (if (and (contains? all-deleted-ids (:starting-frame flow))
+                            (not (contains? ignore-flows-for (:starting-frame flow))))
+                     (-> changes
+                         (pcb/with-page page)
+                         (pcb/set-flow id nil))
+                     changes))
+                 changes
+                 (:flows page))
+
          pages-index
          (when data
            (or (:pages-index data)
@@ -447,7 +509,20 @@
                                                            (into []
                                                                  (remove #(and (ctsi/has-destination %)
                                                                                (id-to-delete? (:destination %))))
-                                                                 interactions))))))]
+                                                                 interactions))))))
+
+         modified-components (ctn/get-all-instance-roots objects all-deleted-ids)
+
+         ;; There is no need to validate deleted objects. Probably also no need to validate hidden or unmasked objects,
+         ;; but we may think of it
+
+         changes (if (seq modified-components)
+                   (pcb/validate-shapes changes
+                                        page-id
+                                        modified-components
+                                        (str "generate-delete-shapes: " ids))
+                   changes)]
+
      [all-parents changes])))
 
 
@@ -463,8 +538,8 @@
             #{}
             (remove #(= % excluded-parent-id) parent-ids))))
 
-(defn generate-relocate
-  [changes parent-id to-index ids & {:keys [cell ignore-parents?]}]
+(defn- generate-relocate-valid
+  [changes parent-id to-index ids {:keys [cell ignore-parents?]}]
   (let [objects     (pcb/get-objects changes)
         ids         (cfh/order-by-indexed-shapes objects ids)
         shapes      (map (d/getf objects) ids)
@@ -569,7 +644,19 @@
 
 
         ;; Parents that are a variant-container that becomes empty
-        empty-variant-cont (find-empty-variant-containers objects parent-id ids all-parents)]
+        empty-variant-cont (find-empty-variant-containers objects parent-id ids all-parents)
+
+        ;; Variant containers changed by the move: the ones the variants come
+        ;; from (unless they are deleted for being empty) and the one they go
+        ;; into. The shapes taken out of a variant are validated by
+        ;; generate-make-shapes-no-variant
+        variant-cont-to-validate
+        (cond-> (into #{}
+                      (comp (keep :variant-id)
+                            (remove empty-variant-cont))
+                      variant-shapes)
+          (ctk/is-variant-container? parent)
+          (conj parent-id))]
 
     (if (and (ctk/is-variant-container? parent)
              (not (every? ctk/main-instance? shapes)))
@@ -690,12 +777,26 @@
 
           ;; Remove parents when are a variant-container that becomes empty
           (cond-> (seq empty-variant-cont)
-            (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
+            (#(second (generate-delete-shapes % empty-variant-cont {}))))
 
-(defn generate-move-shapes-into-frame
-  "Reparent `shapes` into `frame-id`, stripping variant records when a
-   variant main leaves its container. The builder must already have
-   objects and library data."
+          (cond-> (seq variant-cont-to-validate)
+            (pcb/validate-shapes (pcb/get-page-id changes)
+                                 variant-cont-to-validate
+                                 (str "generate-relocate: " (vec ids) " to parent " parent-id)))))))
+
+(defn generate-relocate
+  "Move `ids` into `parent-id`, with the changes that keep components,
+   variants, layouts and constraints coherent. Shapes whose move
+   `cfc/valid-move?` refuses are left out; with none left, `changes` is
+   returned as is."
+  [changes parent-id to-index ids & {:as options}]
+  (let [objects (pcb/get-objects changes)
+        ids     (filterv #(cfc/valid-move? objects parent-id %) ids)]
+    (if (empty? ids)
+      changes
+      (generate-relocate-valid changes parent-id to-index ids options))))
+
+(defn- generate-move-shapes-into-frame-valid
   [changes frame-id shapes objects remove-layout-data?]
   (let [parent-id          (dm/get-in objects [frame-id :parent-id])
         ids                (remove #(= % parent-id) shapes)
@@ -714,6 +815,17 @@
           (cfsh/prepare-move-shapes-into-frame frame-id shapes objects remove-layout-data?)
           (cond-> (seq empty-variant-cont)
             (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
+
+(defn generate-move-shapes-into-frame
+  "Reparent `shapes` into `frame-id`, stripping variant records when a
+   variant main leaves its container. Shapes whose move `cfc/valid-move?`
+   refuses are left out; with none left, `changes` is returned as is. The
+   builder must already have objects and library data."
+  [changes frame-id shapes objects remove-layout-data?]
+  (let [shapes (filterv #(cfc/valid-move? objects frame-id %) shapes)]
+    (if (empty? shapes)
+      changes
+      (generate-move-shapes-into-frame-valid changes frame-id shapes objects remove-layout-data?))))
 
 (defn change-show-in-viewer
   [shape hide?]

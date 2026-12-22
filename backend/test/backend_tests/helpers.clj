@@ -167,7 +167,9 @@
                    app.auth/derive-password identity
                    app.auth/verify-password (fn [a b] {:valid (= a b)})
                    app.common.features/get-enabled-features
-                   (fn [& _] app.common.features/supported-features)]
+                   ;; Package capabilities are supported but never enabled on teams or files.
+                   (fn [& _] (disj app.common.features/supported-features
+                                   app.common.features/binfile-compact-feature))]
        (cf/validate! :exit-on-error? false)
        (fs/create-dir dir)
        (next)))))

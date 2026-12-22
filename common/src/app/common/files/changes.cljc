@@ -23,12 +23,14 @@
    [app.common.types.file :as ctf]
    [app.common.types.grid :as ctg]
    [app.common.types.library :as ctl]
+   [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.token :as cto]
+   [app.common.types.token-values :as cttv]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.common.types.typographies-list :as ctyl]
@@ -60,7 +62,14 @@
      [:attr :keyword]
      [:val ::sm/any]
      [:ignore-touched {:optional true} :boolean]
-     [:ignore-geometry {:optional true} :boolean]]]
+     [:ignore-geometry {:optional true} :boolean]
+     ;; Derived from other data, so it keeps the token values
+     [:derived {:optional true} :boolean]]]
+   [:set-token-values
+    [:map {:title "SetTokenValuesOperation"}
+     [:type [:= :set-token-values]]
+     ;; Token attribute to value, nil to mark it stale
+     [:values [:map-of :keyword ::sm/any]]]]
    [:set-touched
     [:map {:title "SetTouchedOperation"}
      [:type [:= :set-touched]]
@@ -444,7 +453,14 @@
     [:map {:title "SetTokensSource"}
      [:type [:= :set-tokens-source]]
      [:file-id ::sm/uuid]
-     [:library-id [:maybe ::sm/uuid]]]]])
+     [:library-id [:maybe ::sm/uuid]]]]
+
+   [:validate-shapes
+    [:map {:title "ValidateShapesChange"}
+     [:type [:= :validate-shapes]]
+     [:page-id ::sm/uuid]
+     [:shape-ids [:vector ::sm/uuid]]
+     [:context :string]]]])
 
 (def schema:changes
   [:sequential {:gen/max 5 :gen/min 1} schema:change])
@@ -454,6 +470,19 @@
 
 (def check-changes
   (sm/check-fn schema:changes))
+
+(def file-level-change-types
+  "Change types that leave every page as it was. Used by the file schema
+  validation to pick the pages it must check."
+  #{:del-page :mov-page
+    :add-color :mod-color :del-color
+    :add-media :mod-media :del-media
+    :add-component :mod-component :del-component :restore-component :purge-component
+    :add-typography :mod-typography :del-typography
+    :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
+    :rename-token-set-group :move-token-set :move-token-set-group
+    :set-base-font-size :set-tokens-source
+    :validate-shapes})
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Specific helpers
@@ -471,16 +500,29 @@
 (def ^:dynamic *touched-changes*
   "A dynamic var that used for track changes that touch shapes on
   first processing phase of changes. Should be set to a hash-set
-  instance and will contain changes that caused the touched
-  modification."
+  instance and will contain the `touched-key` of the changes that
+  caused the touched modification."
   nil)
+
+(defn- touched-key
+  "The part of a change that `process-touched-change` reads. Hashing it
+  is much cheaper than hashing the whole change with its operations."
+  [{:keys [id page-id component-id]}]
+  {:id id :page-id page-id :component-id component-id})
 
 (def ^:dynamic *state*
   "A general purpose state to signal some out of order operations
   to the processor backend."
   nil)
 
-(defmulti process-change (fn [_ change] (:type change)))
+(def ^:dynamic *reject-invalid-moves*
+  "When true, a `:mov-objects` change whose parent or moved shapes do not
+  exist raises `:invalid-move` instead of being skipped. Other refused
+  moves (see `valid-move?`) are still skipped. Bound by the backend save
+  path."
+  false)
+
+(defmulti process-change (fn [_ change _] (:type change)))
 (defmulti process-operation (fn [_ op] (:type op)))
 
 ;; Changes Processing Impl
@@ -510,18 +552,65 @@
         (ctkl/set-component-modified data component-id)
         data))))
 
+(def ^:private valid-flow?
+  (sm/validator ctp/schema:flow))
+
+(defn- get-invalid-flows
+  [page]
+  (let [flows (:flows page)]
+    (if (or (not (contains? page :flows)) (map? flows))
+      (into #{}
+            (keep (fn [[id {:keys [starting-frame] :as flow}]]
+                    (let [board (get-in page [:objects starting-frame])]
+                      (when-not (and (uuid? id)
+                                     (valid-flow? flow)
+                                     (= id (:id flow))
+                                     (not= uuid/zero starting-frame)
+                                     (= :frame (:type board))
+                                     (= starting-frame (:id board)))
+                        [id (:id flow) starting-frame]))))
+            flows)
+      #{[::invalid-flows]})))
+
+(defn- check-flow-destination-changes
+  [before after items]
+  (let [page-ids (into #{}
+                       (keep (fn [{:keys [type page-id id name page]}]
+                               (case type
+                                 (:set-flow :add-obj :del-obj :mod-obj :fix-obj) page-id
+                                 :add-page (if (and (uuid? id) (string? name)) id (:id page))
+                                 nil)))
+                       items)]
+    (doseq [page-id page-ids
+            :let [before-page (get-in before [:pages-index page-id])
+                  after-page  (get-in after [:pages-index page-id])]
+            :when (and after-page
+                       (seq (set/difference (get-invalid-flows after-page)
+                                            (get-invalid-flows before-page))))]
+      (ex/raise :type :validation
+                :code :invalid-flow-data
+                :hint "invalid flow data"
+                :page-id page-id))))
+
+(declare ^:private process-change-items)
+
 (defn process-changes
   ([data items]
-   (process-changes data items true))
+   (process-changes data items true nil))
 
   ([data items verify?]
+   (process-changes data items verify? nil))
+
+  ([data items verify? libraries]
    ;; When verify? false we spec the schema validation. Currently used
    ;; to make just 1 validation even if the changes are applied twice
    (when verify?
      (check-changes items))
 
    (binding [*touched-changes* (volatile! #{})]
-     (let [result (reduce #(or (process-change %1 %2) %1) data items)]
+     (let [result (process-change-items data items libraries)]
+       (when verify?
+         (check-flow-destination-changes data result items))
        (reduce process-touched-change result @*touched-changes*)))))
 
 (defn- get-frame-descendant-ids
@@ -580,7 +669,7 @@
 ;; --- Comment Threads
 
 (defmethod process-change :set-comment-thread-position
-  [data {:keys [page-id comment-thread-id position frame-id]}]
+  [data {:keys [page-id comment-thread-id position frame-id]} _]
   (d/update-in-when data [:pages-index page-id]
                     (fn [page]
                       (if (and position frame-id)
@@ -593,7 +682,7 @@
 ;; --- Guides
 
 (defmethod process-change :set-guide
-  [data {:keys [page-id id params]}]
+  [data {:keys [page-id id params]} _]
   (if (nil? params)
     (d/update-in-when data [:pages-index page-id]
                       (fn [page]
@@ -609,7 +698,7 @@
 ;; --- Flows
 
 (defmethod process-change :set-flow
-  [data {:keys [page-id id params]}]
+  [data {:keys [page-id id params]} _]
   (if (nil? params)
     (d/update-in-when data [:pages-index page-id]
                       (fn [page]
@@ -625,7 +714,7 @@
 ;; --- Grids
 
 (defmethod process-change :set-default-grid
-  [data {:keys [page-id grid-type params]}]
+  [data {:keys [page-id grid-type params]} _]
   (if (nil? params)
     (d/update-in-when data [:pages-index page-id]
                       (fn [page]
@@ -662,11 +751,12 @@
     (update state :media-refs into xform media-refs)))
 
 (defmethod process-change :add-obj
-  [data {:keys [id obj page-id component-id frame-id parent-id index ignore-touched]}]
+  [data {:keys [id obj page-id component-id frame-id parent-id index ignore-touched]} _]
   ;; NOTE: we only perform hard validation on backend
   #?(:clj (validate-shape obj page-id))
 
-  (let [update-container #(ctst/add-shape id obj % frame-id parent-id index ignore-touched)]
+  (let [obj              (cttv/mark-placement-stale obj)
+        update-container #(ctst/add-shape id obj % frame-id parent-id index ignore-touched)]
 
     (when *state*
       (swap! *state* collect-shape-media-refs obj page-id))
@@ -675,29 +765,106 @@
       (d/update-in-when data [:pages-index page-id] update-container)
       (d/update-in-when data [:components component-id] update-container))))
 
+(defn- untouching-sets?
+  "True when `operations` are all `:set` operations that ignore touched and
+  don't change the type of the shape."
+  [operations]
+  (every? #(and (= :set (:type %))
+                (:ignore-touched %)
+                (not= :type (:attr %)))
+          operations))
+
+(defn- process-shape-operations
+  "`shape` with the operations of `change` applied. The `:set` operations
+  that ignore touched are applied in one step."
+  [shape {:keys [page-id operations] :as change}]
+  (let [shape    (cttv/update-after-operations shape
+                                               (if (untouching-sets? operations)
+                                                 (ctn/set-shape-attrs-ignoring-touched shape operations)
+                                                 (reduce process-operation shape operations))
+                                               operations)
+        touched? (-> shape meta ::ctn/touched)]
+    ;; NOTE: processing operation functions can assign
+    ;; the ::ctn/touched metadata on shapes, in this case we
+    ;; need to report them for to be used in the second
+    ;; phase of changes procesing
+    (when touched? (some-> *touched-changes* (vswap! conj (touched-key change))))
+
+    (when (and *state* page-id)
+      (swap! *state* collect-shape-media-refs shape page-id))
+
+    ;; NOTE: we only perform hard validation on backend
+    #?(:clj (validate-shape shape page-id))
+
+    shape))
+
+(defn- layout-children-stale
+  "`objects` with the margin tokens of the children of the shapes in
+  `updated`, a map of id to updated shape, and the sizes the layout held,
+  marked stale when their layout differs from the one in `old-objects`."
+  [objects old-objects updated]
+  (reduce-kv (fn [objects id shape]
+               (if (= (:layout shape) (dm/get-in old-objects [id :layout]))
+                 objects
+                 (reduce (fn [objects child-id]
+                           (d/update-when objects child-id
+                                          #(cttv/mark-stale % (into cto/spacing-margin-keys
+                                                                    (cttv/layout-held-attrs %)))))
+                         objects
+                         (:shapes shape))))
+             objects
+             updated))
+
 (defn- process-operations
-  [objects {:keys [page-id id operations] :as change}]
+  [objects {:keys [id] :as change}]
   (if-let [shape (get objects id)]
-    (let [shape    (reduce process-operation shape operations)
-          touched? (-> shape meta ::ctn/touched)]
-      ;; NOTE: processing operation functions can assign
-      ;; the ::ctn/touched metadata on shapes, in this case we
-      ;; need to report them for to be used in the second
-      ;; phase of changes procesing
-      (when touched? (some-> *touched-changes* (vswap! conj change)))
-
-      (when (and *state* page-id)
-        (swap! *state* collect-shape-media-refs shape page-id))
-
-      ;; NOTE: we only perform hard validation on backend
-      #?(:clj (validate-shape shape page-id))
-
-      (assoc objects id shape))
-
+    (let [shape' (process-shape-operations shape change)]
+      (-> objects
+          (assoc id shape')
+          (layout-children-stale objects {id shape'})))
     objects))
 
+(defn- page-mod-obj?
+  [change]
+  (and (= :mod-obj (:type change))
+       (some? (:page-id change))))
+
+(defn- process-mod-obj-run
+  "Apply `changes`, consecutive :mod-obj changes of the page `page-id`,
+  assoc'ing all the shapes they update into the page objects at once."
+  [data page-id changes]
+  (d/update-in-when
+   data [:pages-index page-id :objects]
+   (fn [objects]
+     (let [updated
+           (reduce (fn [updated {:keys [id] :as change}]
+                     (if-let [shape (or (get updated id) (get objects id))]
+                       (assoc! updated id (process-shape-operations shape change))
+                       updated))
+                   (transient {})
+                   changes)
+           updated (persistent! updated)]
+       (-> objects
+           (omap/assoc-all updated)
+           (layout-children-stale objects updated))))))
+
+(defn- process-change-items
+  "Apply `items` to `data`. Consecutive :mod-obj changes of one page are
+  applied as one run."
+  [data items libraries]
+  (loop [data  data
+         items (seq items)]
+    (if-let [change (first items)]
+      (if (page-mod-obj? change)
+        (let [page-id     (:page-id change)
+              same-run?   #(and (page-mod-obj? %) (= page-id (:page-id %)))
+              [run items] (split-with same-run? items)]
+          (recur (process-mod-obj-run data page-id run) items))
+        (recur (or (process-change data change libraries) data) (next items)))
+      data)))
+
 (defmethod process-change :mod-obj
-  [data {:keys [page-id component-id] :as change}]
+  [data {:keys [page-id component-id] :as change} _]
   (if page-id
     (d/update-in-when data [:pages-index page-id :objects] process-operations change)
     (d/update-in-when data [:components component-id :objects] process-operations change)))
@@ -721,26 +888,26 @@
 
         (if (not= old-shapes new-shapes)
           (do
-            (some-> *touched-changes* (vswap! conj change))
+            (some-> *touched-changes* (vswap! conj (touched-key change)))
             (update objects parent-id assoc :shapes new-shapes))
           objects)))
 
     objects))
 
 (defmethod process-change :reorder-children
-  [data {:keys [page-id component-id] :as change}]
+  [data {:keys [page-id component-id] :as change} _]
   (if page-id
     (d/update-in-when data [:pages-index page-id :objects] process-children-reordering change)
     (d/update-in-when data [:components component-id :objects] process-children-reordering change)))
 
 (defmethod process-change :del-obj
-  [data {:keys [page-id component-id id ignore-touched]}]
+  [data {:keys [page-id component-id id ignore-touched]} _]
   (if page-id
     (d/update-in-when data [:pages-index page-id] ctst/delete-shape id ignore-touched)
     (d/update-in-when data [:components component-id] ctst/delete-shape id ignore-touched)))
 
 (defmethod process-change :fix-obj
-  [data {:keys [page-id component-id id] :as params}]
+  [data {:keys [page-id component-id id] :as params} _]
   (letfn [(fix-container [container]
             (case (:fix params :broken-children)
               :broken-children (ctst/fix-broken-children container id)
@@ -752,7 +919,7 @@
       (d/update-in-when data [:components component-id] fix-container))))
 
 (defmethod process-change :reg-objects
-  [data {:keys [page-id component-id shapes]}]
+  [data {:keys [page-id component-id shapes]} _]
   ;; FIXME: Improve performance
   (letfn [(reg-objects [objects]
             (let [lookup    (d/getf objects)
@@ -808,40 +975,44 @@
       (d/update-in-when data [:pages-index page-id :objects] reg-objects)
       (d/update-in-when data [:components component-id :objects] reg-objects))))
 
+(defn- calculate-invalid-targets
+  [objects shape-id]
+  (let [reduce-fn #(into %1 (calculate-invalid-targets objects %2))]
+    (->> (get-in objects [shape-id :shapes])
+         (reduce reduce-fn #{shape-id}))))
+
+(defn valid-move?
+  "True when `shape-id` can be moved into `parent-id` in `objects`: both
+  exist, the target is not the shape or one of its descendants, the move
+  creates no component nesting loop and, unless `allow-altering-copies`
+  (or the deprecated `syncing`) is set, neither the origin nor the target
+  is inside a component copy. The worker replays this on trimmed shapes:
+  see `app.worker.trim`."
+  [objects parent-id shape-id & {:keys [allow-altering-copies syncing]}]
+  (let [shape  (get objects shape-id)
+        parent (get objects parent-id)]
+    (and (some? shape)
+         (some? parent)
+         (not ((calculate-invalid-targets objects shape-id) parent-id))
+         (not (cfh/components-nesting-loop? objects shape-id parent-id))
+         (or
+          ;; In some cases (like a component swap) it's allowed to
+          ;; change the structure of a copy
+          allow-altering-copies
+
+          ;; DEPRECATED, remove once v2.12 released
+          syncing
+
+          (and
+           ;; We don't want to change the structure of component copies
+           (not (ctk/in-component-copy? (get objects (:parent-id shape))))
+           ;; We need to check the origin and target frames
+           (not (ctk/in-component-copy? parent)))))))
+
 (defmethod process-change :mov-objects
   ;; FIXME: ignore-touched is no longer used, so we can consider it deprecated
-  [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape allow-altering-copies syncing]}]
-  (letfn [(calculate-invalid-targets [objects shape-id]
-            (let [reduce-fn #(into %1 (calculate-invalid-targets objects %2))]
-              (->> (get-in objects [shape-id :shapes])
-                   (reduce reduce-fn #{shape-id}))))
-
-          ;; Avoid placing a shape as a direct or indirect child of itself, or
-          ;; inside its main component if it's in a copy, or inside a copy, or
-          ;; from a copy
-          ;; The worker replays this on trimmed shapes: see `app.worker.trim`.
-          (is-valid-move? [objects shape-id]
-            (let [invalid-targets (calculate-invalid-targets objects shape-id)
-                  shape (get objects shape-id)]
-              (and shape
-                   (not (invalid-targets parent-id))
-                   (not (cfh/components-nesting-loop? objects shape-id parent-id))
-                   (or
-                    ;; In some cases (like a component
-                    ;; swap) it's allowed to change the
-                    ;; structure of a copy
-                    allow-altering-copies
-
-                    ;; DEPRECATED, remove once v2.12 released
-                    syncing
-
-                    (and
-                     ;; We don't want to change the structure of component copies
-                     (not (ctk/in-component-copy? (get objects (:parent-id shape))))
-                     ;; We need to check the origin and target frames
-                     (not (ctk/in-component-copy? (get objects parent-id))))))))
-
-          (insert-items [prev-shapes index shapes]
+  [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape allow-altering-copies syncing]} _]
+  (letfn [(insert-items [prev-shapes index shapes]
             (let [prev-shapes (or prev-shapes [])]
               (if index
                 (d/insert-at-index prev-shapes index shapes)
@@ -869,7 +1040,11 @@
                                         (d/vec-without-nils)))))))
 
           (update-parent-id [objects id]
-            (d/update-when objects id assoc :parent-id parent-id))
+            (d/update-when objects id
+                           (fn [shape]
+                             (cond-> (assoc shape :parent-id parent-id)
+                               (not= (:parent-id shape) parent-id)
+                               (cttv/mark-placement-stale)))))
 
           ;; Updates the frame-id references that might be outdated
           (update-frame-id [frame-id objects id]
@@ -890,12 +1065,20 @@
                       (validate-shape shape page-id)))
             objects)
 
+          (invalid-shape-ids [objects]
+            (into []
+                  (remove #(valid-move? objects parent-id %
+                                        :allow-altering-copies allow-altering-copies
+                                        :syncing syncing))
+                  shapes))
+
           (move-objects [objects]
-            (let [parent (get objects parent-id)]
+            (let [parent      (get objects parent-id)
+                  invalid-ids (when (seq shapes) (invalid-shape-ids objects))]
               ;; Do not proceed with the move if parent does not
               ;; exists; this can happen on a race condition when an
               ;; inflight move operations lands when parent is deleted
-              (if (and (seq shapes) (every? (partial is-valid-move? objects) shapes) parent)
+              (if (and (seq shapes) (empty? invalid-ids))
                 (let [index    (or (some-> (d/index-of (:shapes parent) after-shape) inc) index)
                       frame-id (if (cfh/frame-shape? parent)
                                  (:id parent)
@@ -919,14 +1102,31 @@
                     ;; Perform validation of the affected shapes
                     (reduce validate-shape $ shapes)))
 
-                objects)))]
+                (do
+                  (when (and *reject-invalid-moves* (seq shapes))
+                    (let [missing (into [] (remove #(contains? objects %)) shapes)
+                          reason  (cond
+                                    (nil? parent)   :parent-not-found
+                                    (seq missing)   :shape-not-found)]
+                      (when reason
+                        (ex/raise :type :validation
+                                  :code :invalid-move
+                                  :hint "move cannot be applied"
+                                  :details [{:code :invalid-move
+                                             :hint "move cannot be applied"
+                                             :page-id page-id
+                                             :component-id component-id
+                                             :parent-id parent-id
+                                             :shape-ids (if (= reason :parent-not-found) shapes missing)
+                                             :reason reason}]))))
+                  objects))))]
 
     (if page-id
       (d/update-in-when data [:pages-index page-id :objects] move-objects)
       (d/update-in-when data [:components component-id :objects] move-objects))))
 
 (defmethod process-change :add-page
-  [data {:keys [id name page]}]
+  [data {:keys [id name page]} _]
   (when (and id name page)
     (ex/raise :type :conflict
               :hint "id+name or page should be provided, never both"))
@@ -943,7 +1143,7 @@
     (ctpl/add-page data page)))
 
 (defmethod process-change :mod-page
-  [data {:keys [id] :as params}]
+  [data {:keys [id] :as params} _]
   (d/update-in-when data [:pages-index id]
                     (fn [page]
                       (let [name       (get params :name)
@@ -980,7 +1180,7 @@
                           (dissoc :pixel-grid-opacity))))))
 
 (defmethod process-change :set-plugin-data
-  [data {:keys [object-type object-id page-id namespace key value]}]
+  [data {:keys [object-type object-id page-id namespace key value]} _]
   (letfn [(update-fn [data]
             (if (some? value)
               (assoc-in data [:plugin-data namespace key] value)
@@ -1006,83 +1206,86 @@
       (d/update-in-when data [:components object-id] update-fn))))
 
 (defmethod process-change :del-page
-  [data {:keys [id]}]
+  [data {:keys [id]} _]
   (ctpl/delete-page data id))
 
 (defmethod process-change :mov-page
-  [data {:keys [id index]}]
+  [data {:keys [id index]} _]
   (update data :pages d/insert-at-index index [id]))
 
 (defmethod process-change :add-color
-  [data {:keys [color]}]
+  [data {:keys [color]} _]
   (ctl/add-color data color))
 
 (defmethod process-change :mod-color
-  [data {:keys [color]}]
+  [data {:keys [color]} _]
   (ctl/set-color data color))
 
 (defmethod process-change :del-color
-  [data {:keys [id]}]
+  [data {:keys [id]} _]
   (ctl/delete-color data id))
 
 ;; -- Media
 
 (defmethod process-change :add-media
-  [data {:keys [object]}]
+  [data {:keys [object]} _]
   (update data :media assoc (:id object) object))
 
 (defmethod process-change :mod-media
-  [data {:keys [object]}]
+  [data {:keys [object]} _]
   (d/update-in-when data [:media (:id object)] merge object))
 
 (defmethod process-change :del-media
-  [data {:keys [id]}]
+  [data {:keys [id]} _]
   (d/update-when data :media dissoc id))
 
 ;; -- Components
 
 (defmethod process-change :add-component
-  [data params]
+  [data params _]
   (ctkl/add-component data params))
 
 (defmethod process-change :mod-component
-  [data params]
+  [data params _]
+  #?(:clj (when (and (map? (:objects params))
+                     (get-in data [:components (:id params)]))
+            (run! cts/check-shape-gradients (vals (:objects params)))))
   (ctkl/mod-component data params))
 
 (defmethod process-change :del-component
-  [data {:keys [id skip-undelete? delta]}]
+  [data {:keys [id skip-undelete? delta]} _]
   (ctf/delete-component data id skip-undelete? delta))
 
 (defmethod process-change :restore-component
-  [data {:keys [id page-id]}]
+  [data {:keys [id page-id]} _]
   (ctf/restore-component data id page-id))
 
 (defmethod process-change :purge-component
-  [data {:keys [id]}]
+  [data {:keys [id]} _]
   (ctf/purge-component data id))
 
 ;; -- Typography
 
 (defmethod process-change :add-typography
-  [data {:keys [typography]}]
+  [data {:keys [typography]} _]
   (ctyl/add-typography data typography))
 
 (defmethod process-change :mod-typography
-  [data {:keys [typography]}]
+  [data {:keys [typography]} _]
   (ctyl/update-typography data (:id typography) merge typography))
 
 (defmethod process-change :del-typography
-  [data {:keys [id]}]
+  [data {:keys [id]} _]
   (ctyl/delete-typography data id))
 
 ;; -- Design Tokens
 
 (defmethod process-change :set-tokens-lib
-  [data {:keys [tokens-lib]}]
+  [data {:keys [tokens-lib]} _]
   (assoc data :tokens-lib tokens-lib))
 
 (defmethod process-change :set-token
-  [data {:keys [set-id token-id attrs]}]
+  [data {:keys [set-id token-id attrs]} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-lib
        (fn [lib']
@@ -1099,7 +1302,7 @@
                                 (ctob/make-token (merge prev-token attrs)))))))))
 
 (defmethod process-change :set-token-set
-  [data {:keys [id attrs]}]
+  [data {:keys [id attrs]} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-lib
        (fn [lib']
@@ -1114,7 +1317,7 @@
            (ctob/update-set lib' id (fn [_] (ctob/make-token-set attrs))))))))
 
 (defmethod process-change :set-token-theme
-  [data {:keys [id attrs]}]
+  [data {:keys [id attrs]} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-lib
        (fn [lib']
@@ -1132,41 +1335,56 @@
                                 (ctob/make-token-theme (merge prev-token-theme attrs)))))))))
 
 (defmethod process-change :set-tokens-status
-  [data {:keys [theme-ids set-ids]}]
+  [data {:keys [theme-ids set-ids]} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-status ctos/set-tokens-status theme-ids set-ids)))
 
 (defmethod process-change :set-own-tokens-status
-  [data {:keys [theme-ids set-ids]}]
+  [data {:keys [theme-ids set-ids]} _]
   (cfo/set-own-tokens-status data
                              (when (or (some? theme-ids) (some? set-ids))
                                (ctos/make-tokens-status :active-theme-ids theme-ids
                                                         :active-set-ids set-ids))))
 
 (defmethod process-change :rename-token-set-group
-  [data {:keys [set-group-path set-group-fname]}]
+  [data {:keys [set-group-path set-group-fname]} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-lib ctob/rename-set-group set-group-path set-group-fname)))
 
 (defmethod process-change :move-token-set
-  [data {:keys [from-path to-path before-path before-group] :as changes}]
+  [data {:keys [from-path to-path before-path before-group] :as changes} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-lib ctob/move-set from-path to-path before-path before-group)))
 
 (defmethod process-change :move-token-set-group
-  [data {:keys [from-path to-path before-path before-group]}]
+  [data {:keys [from-path to-path before-path before-group]} _]
   (-> (cfo/ensure-tokens-lib data)
       (cfo/update-tokens-lib ctob/move-set-group from-path to-path before-path before-group)))
 
-;; === Design Tokens configuration
+;; --- Design Tokens configuration
 
 (defmethod process-change :set-base-font-size
-  [data {:keys [base-font-size]}]
+  [data {:keys [base-font-size]} _]
   (ctf/set-base-font-size data base-font-size))
 
 (defmethod process-change :set-tokens-source
-  [data {:keys [library-id]}]
+  [data {:keys [library-id]} _]
   (cfo/set-tokens-source data library-id))
+
+;; --- Validate Shapes
+
+(defn skip-validate-changes
+  "Remove the :validate-shapes changes, for data where the shapes can't
+  be validated (e.g. without the full file or its libraries)."
+  [changes]
+  (remove #(= :validate-shapes (:type %)) changes))
+
+;; The frontend method of this change lives in `app.common.files.validate`,
+;; which extends the processor here. The backend ignores the change.
+#?(:clj
+   (defmethod process-change :validate-shapes
+     [data _ _]
+     data))
 
 ;; === Operations
 
@@ -1195,6 +1413,10 @@
                       (:val op)
                       :ignore-touched (:ignore-touched op)
                       :ignore-geometry (:ignore-geometry op)))
+
+(defmethod process-operation :set-token-values
+  [shape op]
+  (cttv/set-values shape (:values op)))
 
 (defmethod process-operation :set-touched
   [shape op]

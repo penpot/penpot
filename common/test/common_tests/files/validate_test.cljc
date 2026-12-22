@@ -11,12 +11,16 @@
      - validate-file-affected   – returns nil or list of errors
      - validate-file-affected!  – same but raises on non-empty errors
      - validate-file-schema-affected! – schema check of the touched pages
+     - process-change :validate-shapes – validates the shapes of a commit
+       on the frontend and raises the errors it finds; the backend ignores
+       the change
 
    The tests verify the scoping logic implemented by extract-affected-ids
    (tested indirectly) by injecting controlled broken states into specific
    pages / components and confirming that only the expected entities are
    validated."
   (:require
+   [app.common.files.changes :as ch]
    [app.common.files.validate :as cfv]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -34,13 +38,13 @@
 ;; Test-local helpers
 ;; ----------------------------------------------------------------
 
-(defn- inject-broken-child
-  "Add a reference to a non-existent shape ID to the root shape's
-  children list on the page identified by `page-label`.
+(defn- inject-broken-child-in
+  "Add a reference to a non-existent shape ID to the children list of the
+  shape identified by `shape-id` on the page identified by `page-label`.
 
   This causes `check-parent-children` to report a :child-not-found
-  error whenever that page is validated."
-  [file page-label]
+  error whenever that shape is validated."
+  [file page-label shape-id]
   (let [page-id    (thi/id page-label)
         missing-id (uuid/next)]
     (ctf/update-file-data
@@ -50,8 +54,17 @@
         file-data
         page-id
         (fn [page]
-          (let [root (ctst/get-shape page uuid/zero)]
-            (ctst/set-shape page (update root :shapes conj missing-id)))))))))
+          (let [shape (ctst/get-shape page shape-id)]
+            (ctst/set-shape page (update shape :shapes conj missing-id)))))))))
+
+(defn- inject-broken-child
+  "Add a reference to a non-existent shape ID to the root shape's
+  children list on the page identified by `page-label`.
+
+  This causes `check-parent-children` to report a :child-not-found
+  error whenever that page is validated."
+  [file page-label]
+  (inject-broken-child-in file page-label uuid/zero))
 
 (defn- inject-invalid-page
   "Give the page identified by `page-label` a name that is not a string,
@@ -604,7 +617,12 @@
       (t/is (not (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]))))
 
     (t/testing "a file level change does not check the invalid page"
-      (t/is (not (schema-error? file [{:type :del-color :id (uuid/next)}]))))))
+      (t/is (not (schema-error? file [{:type :del-color :id (uuid/next)}]))))
+
+    (t/testing "a validate-shapes change does not force the whole file check"
+      (t/is (not (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}
+                                      {:type :validate-shapes :page-id (thi/id :page1)
+                                       :shape-ids [] :context "test"}]))))))
 
 (t/deftest validate-file-schema-affected!-checks-the-rest-of-the-file
   (let [color-id (uuid/next)
@@ -626,3 +644,71 @@
                     (ctpl/update-page data (thi/id :page1) #(update % :objects dissoc uuid/zero)))))
         changes [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]]
     (t/is (= [:root-not-found] (mapv :code (cfv/validate-file-affected file {} changes))))))
+
+;; ----------------------------------------------------------------
+;; 12. process-change :validate-shapes – frontend shape validation
+;; ----------------------------------------------------------------
+
+#?(:cljs
+   (t/deftest validate-shapes-change-raises
+     ;; The frontend runs the validation when a commit is applied, so an
+     ;; edit that would leave the file invalid is rejected with the errors
+     ;; it found.
+     (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                       (inject-broken-child :page1))
+           changes [{:type :validate-shapes
+                     :page-id (thi/id :page1)
+                     :shape-ids [uuid/zero]
+                     :context "test"}]
+           error   (try
+                     (ch/process-changes (:data file) changes true {(:id file) file})
+                     nil
+                     (catch :default cause
+                       (ex-data cause)))]
+
+       (t/is (= :validation (:type error)))
+       (t/is (= :referential-integrity (:code error)))
+       (t/is (some #(= :child-not-found (:code %)) (:details error))))))
+
+#?(:cljs
+   (t/deftest validate-shapes-change-validates-every-shape-id
+     ;; The shape ids of one commit share a single page pass, so every id
+     ;; must still be checked and its errors collected.
+     (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                       (tho/add-simple-component :c01 :m01 :r01)
+                       (tho/add-simple-component :c02 :m02 :r02))
+           main1   (thi/id :m01)
+           main2   (thi/id :m02)
+           file    (-> file
+                       (inject-broken-child-in :page1 main1)
+                       (inject-broken-child-in :page1 main2))
+           changes [{:type :validate-shapes
+                     :page-id (thi/id :page1)
+                     :shape-ids [main1 main2]
+                     :context "test"}]
+           error   (try
+                     (ch/process-changes (:data file) changes true {(:id file) file})
+                     nil
+                     (catch :default cause
+                       (ex-data cause)))]
+
+       (t/is (= :validation (:type error)))
+       (t/is (= :referential-integrity (:code error)))
+       (t/is (= #{main1 main2}
+                (into #{}
+                      (comp (filter #(= :child-not-found (:code %)))
+                            (map :shape-id))
+                      (:details error)))))))
+
+#?(:clj
+   (t/deftest validate-shapes-change-is-ignored
+     ;; The backend ignores the change, so `update-file` does not pay for
+     ;; a validation that only runs on the frontend.
+     (let [file    (thf/sample-file :file1 :page-label :page1)
+           data    (:data file)
+           changes [{:type :validate-shapes
+                     :page-id (thi/id :page1)
+                     :shape-ids [uuid/zero]
+                     :context "test"}]]
+       (t/is (= data (ch/process-changes data changes true {(:id file) file}))))))
+

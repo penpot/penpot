@@ -1670,6 +1670,10 @@ msgstr ""
 "La API del portapapeles no está disponible. Sirve Penpot mediante HTTPS "
 "para activar el acceso al portapapeles."
 
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "No se ha podido copiar al portapapeles"
+
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
 msgstr "Tu navegador no puede realizar esta operación"
@@ -1877,6 +1881,14 @@ msgstr ""
 msgid "errors.migration-in-progress"
 msgstr "Migración en proceso"
 
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr "Revisa tu conexión a internet y cualquier extensión del navegador, proxy o antivirus que pueda bloquear scripts, y recarga la página."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "No se pudo descargar una parte de Penpot"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Solo el creador de la versión puede bloquearla"
@@ -1926,6 +1938,12 @@ msgid "errors.profile-props-too-large"
 msgstr ""
 "La configuración de tu perfil es demasiado grande y no se puede guardar. "
 "Elimina algunas extensiones e inténtalo de nuevo."
+
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"El cambio no se ha aplicado porque dejaría el archivo en un estado "
+"inválido."
 
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
@@ -2241,7 +2259,7 @@ msgstr "WebGL ha dejado de funcionar. Por favor, recarga la página para restaur
 
 #: src/app/main/ui/static.cljs:384
 msgid "errors.webgl-context-lost.main-message"
-msgstr "Ups! Se ha perdido el contexto del canvas"
+msgstr "Ups! Se ha perdido el contexto del lienzo"
 
 #: src/app/main/ui/dashboard/team.cljs:1307, src/app/main/ui/dashboard/team.cljs:1313
 msgid "errors.webhooks.connection"
@@ -2345,6 +2363,10 @@ msgstr "Idea"
 #: src/app/main/ui/settings/feedback.cljs:115
 msgid "feedback.type.issue"
 msgstr "Problema"
+
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "Elige un tipo"
 
 #: src/app/main/ui/exports/files.cljs:392
 msgid "files-download-modal.unsaved-changes"
@@ -2922,6 +2944,10 @@ msgstr "El token expirará el %s"
 msgid "integrations.token.will-not-expire"
 msgstr "El token no tiene fecha de expiración"
 
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "Es posible que la operación haya comenzado y continúe después de cerrar el diálogo."
+
 #: src/app/main/ui/exports/files.cljs:223
 msgid "jobs.export-cancelled"
 msgstr "Exportación cancelada"
@@ -3329,6 +3355,10 @@ msgstr "Ocultar"
 msgid "labels.hide-resolved-comments"
 msgstr "Ocultar comentarios resueltos"
 
+#: src/app/main/ui/inspect/code.cljs:215
+msgid "labels.html"
+msgstr "HTML"
+
 #: src/app/main/ui/settings/shortcuts.cljs:595, src/app/main/ui/workspace/tokens/sidebar.cljs:142
 msgid "labels.import"
 msgstr "Importar"
@@ -3358,6 +3388,10 @@ msgid "labels.internal-error.desc-message-second"
 msgstr ""
 "Puedes reintentar la operación o contacta con soporte para reportar el "
 "error."
+
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "Ir a la página del equipo"
 
 #: src/app/main/ui/static.cljs:425
 msgid "labels.internal-error.main-message"
@@ -5199,19 +5233,19 @@ msgstr "Unión"
 
 #: src/app/main/data/workspace/shortcuts.cljs:281
 msgid "shortcuts.bring-back"
-msgstr "Enviar detrás"
+msgstr "Enviar al fondo"
 
 #: src/app/main/data/workspace/shortcuts.cljs:267
 msgid "shortcuts.bring-backward"
-msgstr "Enviar al fondo"
+msgstr "Enviar atrás"
 
 #: src/app/main/data/workspace/shortcuts.cljs:260
 msgid "shortcuts.bring-forward"
-msgstr "Mover al frente"
+msgstr "Mover hacia delante"
 
 #: src/app/main/data/workspace/shortcuts.cljs:274
 msgid "shortcuts.bring-front"
-msgstr "Mover hacia adelante"
+msgstr "Mover al frente"
 
 #: src/app/main/data/workspace/shortcuts.cljs:87
 msgid "shortcuts.clear-undo"
@@ -5597,6 +5631,10 @@ msgstr "Pegar propiedades"
 msgid "shortcuts.paste-replace"
 msgstr "Pegar y reemplazar"
 
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "Pegar sin formato"
+
 #: src/app/main/ui/settings/shortcuts.cljs:343, src/app/main/ui/settings/shortcuts.cljs:574
 msgid "shortcuts.personalized"
 msgstr "Personalizados"
@@ -5679,6 +5717,10 @@ msgstr "Seleccionar capa anterior"
 #: src/app/main/data/workspace/path/shortcuts.cljs:89
 msgid "shortcuts.separate-nodes"
 msgstr "Separar nodos"
+
+#: src/app/main/data/viewer/shortcuts.cljs:77
+msgid "shortcuts.show-chrome"
+msgstr "Mostrar interfaz"
 
 #: src/app/main/data/workspace/shortcuts.cljs:169
 msgid "shortcuts.show-measure"
@@ -5780,6 +5822,10 @@ msgstr "Alternar alineación"
 #: src/app/main/data/workspace/shortcuts.cljs:647
 msgid "shortcuts.toggle-assets"
 msgstr "Mostrar/ocultar recursos"
+
+#: src/app/main/data/viewer/shortcuts.cljs:70
+msgid "shortcuts.toggle-chrome-hidden"
+msgstr "Mostrar/ocultar interfaz"
 
 #: src/app/main/data/workspace/shortcuts.cljs:663
 msgid "shortcuts.toggle-colorpalette"
@@ -6462,6 +6508,10 @@ msgstr "No mostrar interacciones"
 msgid "viewer.header.fullscreen"
 msgstr "Pantalla completa"
 
+#: src/app/main/ui/viewer/header.cljs:144, src/app/main/ui/viewer/header.cljs:167
+msgid "viewer.header.hide-interface"
+msgstr "Ocultar interfaz"
+
 #: src/app/main/ui/viewer/header.cljs:376
 msgid "viewer.header.inspect-section"
 msgstr "Inspector (%s)"
@@ -6486,9 +6536,17 @@ msgstr "Mostrar interacciones"
 msgid "viewer.header.show-interactions-on-click"
 msgstr "Mostrar interacciones al hacer click"
 
+#: src/app/main/ui/viewer/header.cljs:166
+msgid "viewer.header.show-interface"
+msgstr "Mostrar interfaz"
+
 #: src/app/main/ui/viewer/header.cljs:248
 msgid "viewer.header.sitemap"
 msgstr "Mapa del sitio"
+
+#: src/app/main/data/viewer.cljs:517
+msgid "viewer.interface-hidden-hint"
+msgstr "Interfaz oculta. Pulsa Escape para volver a mostrarla."
 
 #: src/app/main/ui/viewer/thumbnails.cljs:70
 msgid "viewer.thumbnails.scroll-left"
@@ -6530,6 +6588,12 @@ msgstr "Consulta nuestra "
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guía de solución de problemas de WebGL"
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"No se pudo iniciar el renderizado WebGL del lienzo. "
+"Recarga la página y prueba de nuevo."
 
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
@@ -6758,6 +6822,10 @@ msgstr "Desagrupar"
 #: src/app/main/data/workspace/clipboard.cljs:1242
 msgid "workspace.clipboard.copying"
 msgstr "Copiando imagen…"
+
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "ID copiado al portapapeles"
 
 #: src/app/main/data/workspace/clipboard.cljs:1264
 msgid "workspace.clipboard.image-copied"
@@ -7251,6 +7319,10 @@ msgstr "Mostrar grid layout"
 msgid "workspace.layout-grid.editor.track-options"
 msgstr "Opciones de la pista"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "Valor de la pista"
+
 #: src/app/main/ui/workspace/libraries.cljs:921
 msgid "workspace.libraries.add-shared-library"
 msgstr "Añadir una biblioteca compartida"
@@ -7573,6 +7645,10 @@ msgstr "Componente"
 msgid "workspace.options.component.annotation"
 msgstr "Nota"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:908
+msgid "workspace.options.component.broken"
+msgstr "No se encuentra el componente principal. Esta copia no recibirá actualizaciones."
+
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1048
 msgid "workspace.options.component.copy"
 msgstr "Copia"
@@ -7596,10 +7672,6 @@ msgstr "Intercambiar componente"
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:826
 msgid "workspace.options.component.swap.empty"
 msgstr "Aún no hay recursos en esta biblioteca"
-
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
-msgid "workspace.options.component.unlinked"
-msgstr "Desvinculado"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:588
 msgid "workspace.options.component.variant.duplicated.copy.locate"
@@ -7877,13 +7949,21 @@ msgstr ""
 "La fuente utilizada por este texto (%s) ya no está disponible. Vuelve a "
 "subir la fuente para crear un estilo de tipografía"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "Área"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:34, src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:181
 msgid "workspace.options.grid.auto"
 msgstr "Automático"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:207
 msgid "workspace.options.grid.column"
 msgstr "Columnas"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "Manual"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:249, src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:283
 msgid "workspace.options.grid.params.color"
@@ -8037,6 +8117,22 @@ msgstr "Tiempo"
 msgid "workspace.options.interaction-destination"
 msgstr "Destino"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "Abajo"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "Izquierda"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "Derecha"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "Arriba"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:624
 msgid "workspace.options.interaction-duration"
 msgstr "Duración"
@@ -8177,6 +8273,14 @@ msgstr "Disparador"
 msgid "workspace.options.interaction-url"
 msgstr "URL"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "Entrada"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "Salida"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:39, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:335
 msgid "workspace.options.interaction-while-hovering"
 msgstr "Mientras pasa encima"
@@ -8265,6 +8369,10 @@ msgstr "Sección del menú de capas"
 msgid "workspace.options.layer-options.toggle-layer"
 msgstr "Mostrar/ocultar capa"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "Absoluta"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
 msgstr "Altura máx."
@@ -8280,6 +8388,10 @@ msgstr "Altura mín."
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:609, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:617
 msgid "workspace.options.layout-item.layout-item-min-w"
 msgstr "Ancho mín."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "Estática"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/color_selection.cljs:273
 msgid "workspace.options.more-colors"
@@ -8304,6 +8416,14 @@ msgstr "No hay tamaños predefinidos coincidentes"
 #: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:241, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:298
 msgid "workspace.options.opacity"
 msgstr "Opacidad"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:406
+msgid "workspace.options.orientation.horizontal"
+msgstr "Horizontal"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:402
+msgid "workspace.options.orientation.vertical"
+msgstr "Vertical"
 
 #: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
 msgid "workspace.options.pixel-grid-color"
@@ -9155,6 +9275,10 @@ msgstr "Pegar"
 msgid "workspace.shape.menu.paste-props"
 msgstr "Pegar propiedades"
 
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "Pegar sin formato"
+
 #: src/app/main/ui/workspace/context_menu.cljs:532
 msgid "workspace.shape.menu.path"
 msgstr "Ruta"
@@ -9722,6 +9846,22 @@ msgstr "Renombrar grupo de tokens"
 #: src/app/main/ui/workspace/tokens/management/forms/rename_node_modal.cljs:68
 msgid "workspace.tokens.rename-group-name-hint"
 msgstr "Tus tokens serán automáticamente renombrados a %s.(sufijo).(token)"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:27
+msgid "workspace.tokens.rename-scope"
+msgstr "Actualizar en"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:37
+msgid "workspace.tokens.rename-scope-active"
+msgstr "Sets activos"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:34
+msgid "workspace.tokens.rename-scope-all"
+msgstr "Todos los sets"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:40
+msgid "workspace.tokens.rename-scope-set"
+msgstr "Este set"
 
 #: src/app/main/data/workspace/tokens/warnings.cljs:15, src/app/main/data/workspace/tokens/warnings.cljs:19, src/app/main/ui/workspace/colorpicker/color_tokens.cljs:61, src/app/main/ui/workspace/colorpicker/color_tokens.cljs:89, src/app/main/ui/workspace/sidebar/options/rows/color_row.cljs:127, src/app/main/ui/workspace/tokens/management/forms/controls/color_input.cljs:293, src/app/main/ui/workspace/tokens/management/forms/controls/color_input.cljs:486, src/app/main/ui/workspace/tokens/management/forms/controls/combobox.cljs:295, src/app/main/ui/workspace/tokens/management/forms/controls/fonts_combobox.cljs:186, src/app/main/ui/workspace/tokens/management/forms/controls/fonts_combobox.cljs:321, src/app/main/ui/workspace/tokens/management/forms/controls/input.cljs:265, src/app/main/ui/workspace/tokens/management/forms/controls/input.cljs:387, src/app/main/ui/workspace/tokens/management/forms/controls/input.cljs:511, src/app/main/ui/workspace/tokens/management/token_pill.cljs:158
 msgid "workspace.tokens.resolved-value"

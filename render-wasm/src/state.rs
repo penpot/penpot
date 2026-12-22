@@ -1,5 +1,5 @@
+use rustc_hash::FxHashMap;
 use skia_safe::{self as skia, textlayout::FontCollection, Path, Point};
-use std::collections::HashMap;
 
 mod shapes_pool;
 mod text_editor;
@@ -144,6 +144,9 @@ impl State {
     }
 
     pub fn render_shapes_svg(&mut self, ids: &[Uuid], scale: f32) -> Result<Vec<u8>> {
+        for id in ids {
+            self.shapes.lay_out_texts(id);
+        }
         crate::render::svg::render_to_svg_multi(get_resources(), ids, &self.shapes, scale)
     }
 
@@ -380,7 +383,7 @@ impl State {
         None
     }
 
-    pub fn set_modifiers(&mut self, modifiers: HashMap<Uuid, skia::Matrix>) {
+    pub fn set_modifiers(&mut self, modifiers: FxHashMap<Uuid, skia::Matrix>) {
         self.shapes.set_modifiers(modifiers);
     }
 

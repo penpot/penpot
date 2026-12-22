@@ -109,6 +109,7 @@ class BuildTaskTests(unittest.TestCase):
 
         self.assertEqual(code, 0, out)
         self.assertNotIn("build: would run", out)
+        self.assertNotIn(":build", out)
         for task in ("lint", "test", "fmt"):
             self.assertIn(f"{task}: would run", out)
 
@@ -119,6 +120,21 @@ class BuildTaskTests(unittest.TestCase):
         self.assertIn("build: would run", out)
         for task in ("lint", "test", "fmt"):
             self.assertNotIn(f"{task}:", out)
+
+    def test_build_generates_wasm_for_both_consumers(self):
+        for module in ("frontend", "exporter"):
+            with self.subTest(module=module):
+                code, out = run_ci("--build", "--dry-run", module)
+
+                self.assertEqual(code, 0, out)
+                self.assertIn("pnpm run build:wasm", out)
+
+    def test_render_wasm_precedes_its_consumers(self):
+        code, out = run_ci("--dry-run", "--all")
+
+        self.assertEqual(code, 0, out)
+        self.assertLess(out.index(" in render-wasm/"), out.index(" in frontend/"))
+        self.assertLess(out.index(" in render-wasm/"), out.index(" in exporter/"))
 
     def test_no_build_flag_is_accepted(self):
         code, out = run_ci("--no-build", "--dry-run", "frontend")
@@ -366,7 +382,24 @@ class ModuleCommandTests(unittest.TestCase):
         code, out = run_ci("--test", "--dry-run", "library")
 
         self.assertEqual(code, 0, out)
-        self.assertIn("pnpm run build:bundle && pnpm run test", out)
+        self.assertIn(
+            "test: would run 'pnpm run build:lib && pnpm run test' in library/",
+            out,
+        )
+
+
+class SeparatorTests(unittest.TestCase):
+    def test_section_separators_are_short_and_uniform(self):
+        code, out = run_ci("--dry-run", "frontend")
+
+        self.assertEqual(code, 0, out)
+        separators = [
+            line for line in out.splitlines()
+            if line and set(line) == {"━"}
+        ]
+        # Top configuration, module header and summary separators.
+        self.assertEqual(len(separators), 5, out)
+        self.assertEqual({len(line) for line in separators}, {30}, out)
 
 
 class ColorOutputTests(unittest.TestCase):

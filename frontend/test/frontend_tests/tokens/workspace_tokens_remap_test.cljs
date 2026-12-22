@@ -14,14 +14,21 @@
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.common.uuid :as uuid]
+   [app.config :as cf]
+   [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.remapping :as remap]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
    [frontend-tests.tokens.helpers.tokens :as toht]))
 
 (t/use-fixtures :each
-  {:before cthi/reset-idmap!})
+  {:before (fn []
+             (cthi/reset-idmap!)
+             (thw/setup-wasm-mocks!))
+   :after  thw/teardown-wasm-mocks!})
 
 (def token-set-name "remap-test-set")
 (def token-theme-name "remap-test-theme")
@@ -256,6 +263,122 @@
   (t/async done
     (test-fn (fetch-token-case case-key) done)))
 
+(defn- with-tokenscript
+  "Runs `f` with the tokenscript flag on, until it calls its `done`."
+  [f done]
+  (let [flags cf/flags]
+    (set! cf/flags (conj flags :tokenscript))
+    (f (fn []
+         (set! cf/flags flags)
+         (done)))))
+
+(defn- run-cases
+  [test-fn cases done]
+  (if-let [token-case (first cases)]
+    (test-fn token-case #(run-cases test-fn (rest cases) done))
+    (done)))
+
+(t/deftest remap-tokens-with-tokenscript
+  (t/async done
+    (with-tokenscript #(run-cases run-token-remap-test! token-remap-cases %) done)))
+
+(t/deftest remap-aliases-with-tokenscript
+  (t/async done
+    (with-tokenscript #(run-cases run-alias-remap-test! token-remap-cases %) done)))
+
+(t/deftest rename-token-group-test
+  (t/async done
+    (let [file  (-> (make-base-file)
+                    (attach-token-set [{:name "primary.base" :type :color :value "#ff0000"}
+                                       {:name "primary.primary-dark" :type :color :value "#aa0000"}
+                                       {:name "accent" :type :color :value "{primary.primary-dark}"}])
+                    (toht/apply-token-to-shape :rect-shape "primary.base" #{:fill}))
+          store (ths/setup-store file)
+          group {:path "primary" :name "primary" :depth 0}]
+      (tohs/run-store-async
+       store done
+       [(dwtl/rename-token-group (cthi/id :token-set) :color group "main" :update-references true)]
+       (fn [new-state]
+         (let [file' (ths/get-file-from-state new-state)
+               lib   (tokens-lib file')]
+           (t/is (some? (ctob/get-token-by-name lib token-set-name "main.primary-dark"))
+                 "a token whose name repeats the group's keeps that part")
+           (t/is (= "{main.primary-dark}" (:value (ctob/get-token-by-name lib token-set-name "accent"))))
+           (t/is (= "main.base" (get-in (cths/get-shape file' :rect-shape) [:applied-tokens :fill])))))))))
+
+;; Scenario: a token group is renamed with its references while a shape holds
+;; another value than its token. Proves: the shape is set to the value of the
+;; renamed token, and the history holds the rename and that as one undo step.
+(t/deftest ^:async a-group-rename-sets-the-shapes-in-one-undo-step
+  (let [file  (-> (make-base-file)
+                  (attach-token-set [{:name "radius.base" :type :border-radius :value "12"}])
+                  (toht/apply-token-to-shape :rect-shape "radius.base" #{:r1}))
+        store (ths/setup-store file)
+        group {:path "radius" :name "radius" :depth 0}
+        state (await (tohs/run-store*
+                      store
+                      [(tohs/watch-undo-stack)
+                       (dwtl/rename-token-group (cthi/id :token-set) :border-radius group "corner"
+                                                :update-references true)]
+                      (tohs/stop-on-propagations-done store)))
+        shape (cths/get-shape (ths/get-file-from-state state) :rect-shape)
+        items (get-in state [:workspace-undo :items])]
+    (t/is (= "corner.base" (get-in shape [:applied-tokens :r1])))
+    (t/is (= 12 (:r1 shape)))
+    (t/is (seq items))
+    (t/is (= 1 (count (into #{} (map :undo-group) items))) "one undo step")))
+
+(def ^:private other-set-name "remap-test-other-set")
+
+(defn- add-other-set
+  "Adds an inactive set holding `tokens`."
+  [file tokens]
+  (ctht/update-tokens-lib
+   file
+   #(reduce (fn [lib token]
+              (ctob/add-token lib (cthi/id :other-set) (ctob/make-token token)))
+            (ctob/add-set % (ctob/make-token-set :id (cthi/new-id! :other-set) :name other-set-name))
+            tokens)))
+
+(defn- scope-file
+  "`size` and a token referring to it in the test set, and one more
+  referring to it in another set."
+  []
+  (-> (make-base-file)
+      (attach-token-set [{:name "size" :type :sizing :value "4"}
+                         {:name "double" :type :sizing :value "{size} * 2"}])
+      (add-other-set [{:name "half" :type :sizing :value "{size} / 2"}])))
+
+(t/deftest remap-tokens-in-own-set-test
+  (t/async done
+    (with-tokenscript
+      (fn [done]
+        (let [store (ths/setup-store (rename-token-in-file (scope-file) "size" "space"))]
+          (tohs/run-store-async
+           store done
+           [(remap/remap-tokens "size" "space" :scope :set :set-id (cthi/id :token-set))]
+           (fn [new-state]
+             (let [lib (tokens-lib (ths/get-file-from-state new-state))]
+               (t/is (= "{space} * 2" (:value (ctob/get-token-by-name lib token-set-name "double"))))
+               (t/is (= "{size} / 2" (:value (ctob/get-token-by-name lib other-set-name "half")))
+                     "the other set is not reached"))))))
+      done)))
+
+(t/deftest rename-token-group-in-own-set-test
+  (t/async done
+    (let [store (ths/setup-store (scope-file))
+          group {:path "size" :name "size" :depth 0}]
+      (tohs/run-store-async
+       store done
+       [(dwtl/rename-token-group (cthi/id :token-set) :sizing group "space"
+                                 :update-references true :scope :set)]
+       (fn [new-state]
+         (let [lib (tokens-lib (ths/get-file-from-state new-state))]
+           (t/is (some? (ctob/get-token-by-name lib token-set-name "space")))
+           (t/is (= "{space} * 2" (:value (ctob/get-token-by-name lib token-set-name "double"))))
+           (t/is (= "{size} / 2" (:value (ctob/get-token-by-name lib other-set-name "half")))
+                 "the other set is not reached")))))))
+
 ;; Direct remap tests
 (t/deftest remap-boolean-token
   (define-remap-test :boolean run-token-remap-test!))
@@ -377,3 +500,25 @@
 
 (t/deftest remap-typography-alias
   (define-remap-test :typography run-alias-remap-test!))
+
+;; Scenario: a token is renamed and its references remapped with the same
+;; undo group, as the edit form does. Proves: the history holds them as one
+;; undo step.
+(t/deftest ^:async a-rename-with-remap-is-one-undo-step
+  (let [{:keys [token] :as token-case} (fetch-token-case :border-radius)
+        file       (file-for-case token-case)
+        {:keys [set-id] {token-id :id} :token} (find-token-entry (tokens-lib file) (:name token))
+        store      (ths/setup-store file)
+        undo-group (uuid/next)
+        new-name   (str (:name token) "-renamed")
+        state      (await (tohs/run-store*
+                           store
+                           [(tohs/watch-undo-stack)
+                            (dwtl/update-token set-id token-id {:name new-name} :undo-group undo-group)
+                            (remap/remap-tokens (:name token) new-name :undo-group undo-group)]
+                           (tohs/stop-on-propagations-done store)))
+        items      (get-in state [:workspace-undo :items])]
+    (t/is (= new-name (get-in (cths/get-shape (ths/get-file-from-state state) :rect-shape)
+                              [:applied-tokens :r1])))
+    (t/is (seq items))
+    (t/is (every? #(= undo-group (:undo-group %)) items) "every entry is in the undo step")))

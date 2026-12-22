@@ -95,6 +95,9 @@
     ;; revision rows with no expiry (penpot#13187). Enable it only where
     ;; both are deployed.
     :file-change-retention
+    ;; Runs the file-gc scheduler by default. Disable it to stop scheduling
+    ;; new file-gc jobs; the jobs already queued still run.
+    :file-gc-scheduler
     ;; Activates the schema validation during update file.
     :file-schema-validation
     ;; Reports the schema validation errors internally.
@@ -155,6 +158,9 @@
     :token-import-from-library
     :token-typography-row
     :token-lib-sync
+    ;; With the `token-values/v1` feature, sets the other pages in the
+    ;; background right after a change of the tokens
+    :lazy-token-propagation-drain
 
     ;; Only for developtment.
     :transit-readable-response
@@ -185,6 +191,11 @@
     ;; redis for caching data
     :redis-cache
 
+    ;; Publishes individual JVM garbage collection pause durations on the
+    ;; backend metrics endpoint. Disabled by default because the JFR
+    ;; listener has a runtime cost.
+    :gc-pause-metrics
+
     ;; enabled by default. Activates the admin-console module
     :admin-console
 
@@ -210,7 +221,18 @@
     :link-preview
 
     ;; Shows the "link later" option on the files export modal.
-    :export-link-later})
+    :export-link-later
+
+    ;; Compact binfile-v3 export: the frontend asks for one JSON entry
+    ;; per page with every shape of the page inside, instead of one JSON
+    ;; entry per shape. Off by default: a version 2 package only opens
+    ;; in an importer that reads it.
+    :binfile-v3-compact
+
+    ;; The same compact layout with the chunks written as zstd frames
+    ;; (manifest version 3). When both compact flags are on this one
+    ;; wins. Off by default for the same reason as the plain one.
+    :binfile-v3-compact-zstd})
 
 (def all-flags
   (set/union email login varia))
@@ -227,6 +249,7 @@
    :enable-backend-openapi-doc
    :enable-backend-worker
    :enable-audit-log-gc
+   :enable-file-gc-scheduler
    :enable-secure-session-cookies
    :enable-email-verification
    :enable-onboarding
@@ -251,6 +274,7 @@
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync
+   :enable-lazy-token-propagation-drain
    :enable-admin-console])
 
 (defn parse

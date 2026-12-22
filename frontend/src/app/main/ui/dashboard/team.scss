@@ -4,8 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// refactor/ stays for the component-family placeholders: %input-checkbox
-// and %checkbox-icon (checkboxes, #12380) and %modal-* (modals).
+// refactor/ stays for the component-family placeholders %modal-* (modals).
 @use "refactor/common-refactor.scss" as deprecated;
 @use "dashboard/common/header";
 @use "ds/_utils.scss" as *;
@@ -336,13 +335,6 @@
 }
 
 // MEMBER ACTIONS
-.input-checkbox {
-  // TODO: remove this extended class.
-  @extend %input-checkbox;
-
-  cursor: pointer;
-}
-
 .actions-dropdown {
   box-shadow: var(--el-shadow-dark);
   display: flex;
@@ -465,6 +457,16 @@
   display: flex;
   gap: var(--sp-l);
   align-items: center;
+}
+
+.invitation-select {
+  display: flex;
+  align-items: center;
+}
+
+.invitation-email {
+  cursor: pointer;
+  color: var(--color-foreground-primary);
 }
 
 // WEBHOOKS SECTION
@@ -681,6 +683,12 @@
 
 // WEBHOOKS MODAL
 
+// Wraps header, content and footer of the DS dialog: it takes no room in the
+// DS layout.
+.dialog-form {
+  display: contents;
+}
+
 .modal-overlay {
   display: flex;
   justify-content: center;
@@ -706,16 +714,6 @@
   max-block-size: $sz-512;
 }
 
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-title {
-  @include use-typography("title-small");
-
-  color: var(--color-foreground-primary);
-}
-
 // Tooltip wrapper of the modal close buttons: it places them in the corner.
 .modal-close-btn {
   position: absolute;
@@ -730,6 +728,14 @@
   flex-direction: column;
   gap: var(--sp-xxl);
   margin-block-end: var(--sp-xxl);
+}
+
+.webhook-content {
+  @include use-typography("body-small");
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxl);
 }
 
 .fields-row {
@@ -761,77 +767,15 @@
   }
 }
 
-// FIXME: This does not conform to our CSS Guidelines. Need to unnest and to use
-// custom properties to handle state changes.
-.input-wrapper {
-  display: flex;
-  align-items: center;
-
-  @include use-typography("body-large");
-
-  label {
-    display: flex;
-    align-items: center;
-    gap: px2rem(6);
-    cursor: pointer;
-    color: var(--color-foreground-primary);
-
-    &:focus,
-    &:focus-within {
-      span {
-        border-color: var(--color-accent-primary);
-      }
-    }
-
-    &:hover {
-      span {
-        border-color: var(--color-accent-primary-muted);
-      }
-    }
-  }
-
-  span {
-    @extend %checkbox-icon;
-    @include use-typography("body-small");
-
-    color: var(--color-foreground-secondary);
-  }
-
-  input {
-    margin: 0;
-
-    @include use-typography("body-small");
-
-    color: var(--color-foreground-secondary);
-  }
-}
-
 // INVITATION MODAL
-
-.modal-invitation-container {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.modal-invitation-header {
-  margin-block-end: var(--sp-xxxl);
-}
-
-.modal-invitation-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
-}
 
 .modal-invitation-content {
   @include use-typography("body-medium");
 
-  overflow: auto;
   color: var(--color-foreground-secondary);
 }
 
-.invitation-list p {
+.invitation-item {
   margin: 0;
 }
 
@@ -842,27 +786,10 @@
 
 // INVITE RESTRICTED MEMBERS MODAL
 
-.modal-restricted-container {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  color: var(--color-foreground-secondary);
-}
-
-.modal-restricted-header {
-  margin-block-end: var(--sp-xxxl);
-}
-
-.modal-restricted-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
-}
-
 .modal-restricted-content {
   @include use-typography("body-medium");
 
-  margin-block-end: 0;
+  color: var(--color-foreground-secondary);
 }
 
 .restricted-warning {

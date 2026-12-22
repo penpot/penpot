@@ -4,8 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for the shared modal and checkbox placeholders, which move to the DS
-// with the modals and the checkboxes.
+// Only for the checkbox placeholders (%input-checkbox, %checkbox-icon), which
+// move to the DS with the checkboxes.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_borders.scss" as *;
 @use "ds/_sizes.scss" as *;
@@ -113,37 +113,9 @@
 }
 
 // EXPORT MODAL
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-container {
-  @extend %modal-container-base;
-
-  max-block-size: px2rem(800);
-}
-
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-title {
-  @include use-typography("headline-medium");
-
-  color: var(--color-foreground-primary);
-}
-
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
-}
-
 .modal-content,
 .no-selection {
   @include use-typography("body-small");
-
-  margin-block-end: var(--sp-xxl);
 
   .modal-link {
     @include use-typography("body-large");
@@ -316,12 +288,6 @@
       }
     }
   }
-}
-
-.action-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-l);
 }
 
 .modal-scd-msg,

@@ -35,6 +35,7 @@
    [app.common.types.text :as txt]
    [app.common.types.token :as ctt]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.exports.assets :as de]
    [app.main.data.exports.wasm :as wasm.exports]
    [app.main.data.persistence :as dwp]
@@ -1153,10 +1154,10 @@
            :setPluginData
            (fn [key value]
              (cond
-               (not (string? key))
+               (not (u/valid-plugin-data-name? key value))
                (u/not-valid plugin-id :setPluginData-key key)
 
-               (and (some? value) (not (string? value)))
+               (not (or (string? value) (identical? value nil)))
                (u/not-valid plugin-id :setPluginData-value value)
 
                (not (r/check-permission plugin-id "content:write"))
@@ -1189,13 +1190,13 @@
            :setSharedPluginData
            (fn [namespace key value]
              (cond
-               (not (string? namespace))
+               (not (u/valid-plugin-data-name? namespace value))
                (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-               (not (string? key))
+               (not (u/valid-plugin-data-name? key value))
                (u/not-valid plugin-id :setSharedPluginData-key key)
 
-               (and (some? value) (not (string? value)))
+               (not (or (string? value) (identical? value nil)))
                (u/not-valid plugin-id :setSharedPluginData-value value)
 
                (not (r/check-permission plugin-id "content:write"))
@@ -1704,6 +1705,7 @@
                             :profile-id (:profile-id @st/state)
                             :wait true
                             :is-wasm wasm-enabled?
+                            :tokenscript (contains? cf/flags :tokenscript)
                             :exports [(de/normalize-export {:file-id   file-id
                                                             :page-id   page-id
                                                             :object-id id

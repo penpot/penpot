@@ -16,8 +16,10 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.fix-deleted-fonts :as fdf]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.thumbnails :as th]
+   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.features :as features]
    [app.main.repo :as rp]
    [app.util.i18n :refer [tr]]
@@ -156,6 +158,8 @@
               ;; Keep historical content read-only until the restored file
               ;; has loaded, including when saving or loading fails.
               (rx/mapcat #(rx/of (clear-preview-state)
+                                 ;; Vern reload emits page-painted when shapes
+                                 ;; are ready (see viewport_wasm).
                                  (dwpg/initialize-page file-id page-id))))
 
          (rx/of (ntf/hide :tag :restore-dialog)
@@ -163,6 +167,9 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
+      ;; Restored snapshots must be scanned again; the page may still be
+      ;; marked scanned from before the restore.
+      (fdf/clear-fixed-pages-state)
       (th/clear-queue!))))
 
 (defn delete-version
@@ -247,6 +254,7 @@
         (let [file-id (:current-file-id state)
               page-id (:current-page-id state)]
           (rx/of (exit-preview-cleanup)
+                 ;; Vern reload emits page-painted when shapes are ready.
                  (dwpg/initialize-page file-id page-id)))))))
 
 (defn- restore-version
@@ -380,8 +388,8 @@
                   ;; causes the WASM viewport to reload its shape buffer.
                   (apply-snapshot snapshot)
                   ;; Re-initialize the page to rebuild its search index
-                  ;; and page-local state with the new snapshot
-                  ;; objects.
+                  ;; and page-local state with the new snapshot objects.
+                  ;; Vern reload emits page-painted when shapes are ready.
                   (dwpg/initialize-page file-id page-id))))
 
               (rx/catch (fn [err]
@@ -434,7 +442,7 @@
 
   (ptk/reify ::restore-version-from-plugins
     ptk/WatchEvent
-    (watch [_ _ _]
+    (watch [_ _ stream]
       (->> (rx/concat
             (rx/of (ev/event {::ev/name "restore-version"
                               ::ev/origin "plugins"})
@@ -442,11 +450,21 @@
 
             (->> (dwp/wait-persisted-or-error)
                  (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
-                 (rx/map #(initialize-version)))
-
-            (->> (rx/of 1)
-                 (rx/tap resolve)
-                 (rx/ignore)))
+                 (rx/mapcat
+                  (fn [_]
+                    (rx/merge
+                     ;; Resolve once the page of the restored file holds the
+                     ;; values of its tokens, not on a check of the one before
+                     (->> stream
+                          (rx/filter (ptk/type? ::dw/bundle-fetched))
+                          (rx/take 1)
+                          (rx/mapcat (fn [_]
+                                       (->> stream
+                                            (rx/filter (ptk/type? ::dwtc/tokens-ready))
+                                            (rx/take 1))))
+                          (rx/tap resolve)
+                          (rx/ignore))
+                     (rx/of (initialize-version)))))))
 
            ;; Restore the live file before rejecting the plugin promise.
            (rx/catch (fn [error]

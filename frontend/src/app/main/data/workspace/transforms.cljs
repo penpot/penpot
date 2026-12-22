@@ -37,6 +37,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace.collapse :as dwc]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
@@ -266,7 +267,7 @@
                   ;; Calculate new grow-type for text layers
                   new-grow-type
                   (when (cfh/text-shape? shape)
-                    (dwm/next-grow-type (dm/get-prop shape :grow-type) scalev))
+                    (ctm/next-grow-type (dm/get-prop shape :grow-type) scalev))
 
                   ;; When the horizontal/vertical scale a flex children with auto/fill
                   ;; we change it too fixed
@@ -549,23 +550,8 @@
              objects
              (dwsh/lookup-changed-objects state page-id)
 
-             get-modifier
-             (fn [shape]
-               (let [modifiers (ctm/change-dimensions-modifiers shape attr value)]
-                 ;; For text shapes, also update grow-type based on the resize
-                 (if (cfh/text-shape? shape)
-                   (let [{sr-width :width sr-height :height} (:selrect shape)
-                         new-width (if (= attr :width) value sr-width)
-                         new-height (if (= attr :height) value sr-height)
-                         scalev (gpt/point (/ new-width sr-width) (/ new-height sr-height))
-                         current-grow-type (dm/get-prop shape :grow-type)
-                         new-grow-type (dwm/next-grow-type current-grow-type scalev)]
-                     (cond-> modifiers
-                       (not= new-grow-type current-grow-type)
-                       (ctm/change-property :grow-type new-grow-type)))
-                   modifiers)))
-
-             modif-tree (dwm/build-modif-tree ids objects get-modifier)]
+             modif-tree
+             (dwm/build-modif-tree ids objects #(ctm/size-modifiers % {attr value}))]
 
          (if (and (features/active-feature? state "render-wasm/v1") (not no-wasm?))
            (rx/of (dwm/apply-wasm-modifiers modif-tree (assoc options :ignore-snap-pixel true)))
@@ -1571,16 +1557,22 @@
                                :element-type (cfh/get-selected-type objects ids)
                                :moved moved-count}))))
 
-         ;; Shapes that already belong to the frame leave nothing to move
+         ;; Shapes that already belong to the frame leave nothing to move.
+         ;; The copy sync is computed only here, so a no-op move inside a
+         ;; main does not sync every copy for a commit that is thrown away.
          (when (and (some? frame-id) (seq ids))
-           (let [layout-ids (into #{}
-                                  (filter (partial cfh/has-layout? objects))
-                                  (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))]
+           (let [{:keys [changes layout-ids events]}
+                 (dwmp/propagate-main-changes state changes page-id)
+                 all-layout-ids (-> #{}
+                                    (into (filter (partial cfh/has-layout? objects))
+                                          (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))
+                                    (into layout-ids))]
              (rx/concat
-              (rx/of (dch/commit-changes changes)
-                     (dwc/expand-collapse frame-id))
-              (when (seq layout-ids)
-                (rx/of (ptk/data-event :layout/update {:ids layout-ids}))))))
+              (rx/of (dch/commit-changes changes))
+              events
+              (rx/of (dwc/expand-collapse frame-id))
+              (when (seq all-layout-ids)
+                (rx/of (ptk/data-event :layout/update {:ids all-layout-ids}))))))
          (when add-component-to-variant?
            (rx/of (ev/event {::ev/name "add-component-to-variant"})))
          (when add-new-variant?
@@ -1686,7 +1678,7 @@
                 (fn [shape]
                   (let [grow-type     (get shape :grow-type)
                         new-grow-type (when (cfh/text-shape? shape)
-                                        (dwm/next-grow-type grow-type scalev))]
+                                        (ctm/next-grow-type grow-type scalev))]
                     (cond-> (ctm/resize-modifiers scalev origin)
                       :always
                       (ctm/scale-content factor)

@@ -6,13 +6,18 @@
 
 (ns frontend-tests.tokens.tokenscript-test
   (:require
+   [app.common.files.changes :as ch]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
+   [app.common.logic.tokens :as clo]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.test-helpers.ids-map :as cthi]
-   [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.config :as cf]
    [app.main.data.style-dictionary :as sd]
    [app.main.data.tokenscript :as ts]
+   [app.main.data.workspace.tokens.application :as dwta]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]))
 
@@ -33,12 +38,15 @@
                                 {:name "opacity.half" :value "50%" :type :opacity}
                                 {:name "borderRadius.large" :value "123456789012345" :type :border-radius}
                                 {:name "borderRadius.largePx" :value "123456789012345px" :type :border-radius}
-                                {:name "borderRadius.largeFn" :value "{borderRadius.sm} * 200000000" :type :border-radius}))]
+                                {:name "borderRadius.largeFn" :value "{borderRadius.sm} * 200000000" :type :border-radius}
+                                {:name "borderRadius.infinite" :value "10 ^ 400" :type :border-radius}
+                                {:name "borderRadius.infiniteRef" :value "{borderRadius.infinite} * 2" :type :border-radius}))]
       (t/is (= 12 (get-in resolved ["borderRadius.sm" :resolved-value])))
       (t/is (= 24 (get-in resolved ["borderRadius.md-with-dashes" :resolved-value])))
       (t/is (= 32 (get-in resolved ["borderRadius.rem" :resolved-value])))
       (t/is (= 0.5 (get-in resolved ["opacity.half" :resolved-value])))
-      (doseq [name ["borderRadius.large" "borderRadius.largePx" "borderRadius.largeFn"]]
+      (doseq [name ["borderRadius.large" "borderRadius.largePx" "borderRadius.largeFn"
+                    "borderRadius.infinite" "borderRadius.infiniteRef"]]
         (t/is (nil? (get-in resolved [name :resolved-value])))
         (t/is (= :error.token/number-too-large (get-in resolved [name :errors 0 :error/code])))))))
 
@@ -148,13 +156,49 @@
                               {:name "case.ok" :value "uppercase" :type :text-case}
                               {:name "case.bad" :value "wat" :type :text-case}
                               {:name "weight.ok" :value "bold" :type :font-weight}
-                              {:name "weight.bad" :value "heavyish" :type :font-weight}))]
+                              {:name "weight.bad" :value "heavyish" :type :font-weight}
+                              {:name "radius.negative" :value "-4" :type :border-radius}
+                              {:name "radius.unit" :value "10deg" :type :border-radius}
+                              {:name "font-size.negative" :value "-12px" :type :font-size}
+                              {:name "sizing.negative" :value "-10" :type :sizing}
+                              {:name "typography.negative" :value {:font-size "-12"} :type :typography}))]
     (t/is (= :error.style-dictionary/invalid-token-value-opacity (get-in resolved ["opacity.bad" :errors 0 :error/code])))
     (t/is (= :error.style-dictionary/invalid-token-value-stroke-width (get-in resolved ["stroke.bad" :errors 0 :error/code])))
     (t/is (= "uppercase" (get-in resolved ["case.ok" :resolved-value])))
     (t/is (= :error.style-dictionary/invalid-token-value-text-case (get-in resolved ["case.bad" :errors 0 :error/code])))
     (t/is (= "bold" (get-in resolved ["weight.ok" :resolved-value])))
-    (t/is (= :error.style-dictionary/invalid-token-value-font-weight (get-in resolved ["weight.bad" :errors 0 :error/code])))))
+    (t/is (= :error.style-dictionary/invalid-token-value-font-weight (get-in resolved ["weight.bad" :errors 0 :error/code])))
+    ;; Since tokenscript v0.5.0, radii, font sizes, sizes and line heights
+    ;; can't be negative, and lengths take only length units
+    (doseq [name ["radius.negative" "radius.unit" "font-size.negative" "sizing.negative"]]
+      (t/is (nil? (get-in resolved [name :resolved-value])))
+      (t/is (= :error.style-dictionary/invalid-token-value (get-in resolved [name :errors 0 :error/code]))))
+    (t/is (nil? (get-in resolved ["typography.negative" :resolved-value])))
+    (t/is (= :error.style-dictionary/invalid-token-value-typography
+             (get-in resolved ["typography.negative" :errors 0 :error/code])))))
+
+;; `black` is also a CSS color name, which tokenscript reads as a color
+;; (#13540).
+(t/deftest resolve-tokens-font-weight-names-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "weight.black" :value "black" :type :font-weight}
+                              {:name "weight.black-upper" :value "Black" :type :font-weight}
+                              {:name "weight.black-italic" :value "black italic" :type :font-weight}
+                              {:name "weight.extra-black" :value "Extra black italic" :type :font-weight}
+                              {:name "weight.alias" :value "{weight.black}" :type :font-weight}
+                              {:name "weight.number" :value "700 Italic" :type :font-weight}
+                              {:name "typo" :type :typography
+                               :value {:font-family ["Roboto"] :font-size "16" :font-weight "Black"}}))]
+    (doseq [[name value] [["weight.black" "black"]
+                          ["weight.black-upper" "Black"]
+                          ["weight.black-italic" "black italic"]
+                          ["weight.extra-black" "Extra black italic"]
+                          ["weight.alias" "black"]
+                          ["weight.number" "700 Italic"]]]
+      (t/is (nil? (get-in resolved [name :errors])) name)
+      (t/is (= value (get-in resolved [name :resolved-value])) name))
+    (t/is (nil? (get-in resolved ["typo" :errors])))
+    (t/is (= "Black" (get-in resolved ["typo" :resolved-value :font-weight])))))
 
 ;; The interpreter validates the kind of value of each token type: `1foo`
 ;; and `1 2` are lists, not numbers.
@@ -181,6 +225,60 @@
     (t/is (= 16 (get-in resolved ["size.ok" :resolved-value])))
     (t/is (= 1.5 (get-in resolved ["number.ok" :resolved-value])))))
 
+;; Dimension tokens take px, rem and %, letter spacing px and rem, and
+;; line heights also a plain multiplier. Any other unit is an error.
+(t/deftest resolve-tokens-units-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "size.px" :value "8px" :type :sizing}
+                              {:name "size.rem" :value "2rem" :type :sizing}
+                              {:name "size.plain" :value "8" :type :dimensions}
+                              {:name "size.percent" :value "50%" :type :sizing}
+                              {:name "size.em" :value "2em" :type :sizing}
+                              {:name "size.vw" :value "10vw" :type :dimensions}
+                              {:name "radius.deg" :value "4deg" :type :border-radius}
+                              {:name "font.pt" :value "12pt" :type :font-size}
+                              {:name "spacing.em-ref" :value "{size.plain} * 1em" :type :spacing}
+                              {:name "stroke.em" :value "1em" :type :stroke-width}
+                              {:name "letter.rem" :value "0.1rem" :type :letter-spacing}
+                              {:name "letter.percent" :value "10%" :type :letter-spacing}))
+        code (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/testing "px and rem resolve to pixels, a plain number is pixels"
+      (t/is (= 8 (get-in resolved ["size.px" :resolved-value])))
+      (t/is (= 32 (get-in resolved ["size.rem" :resolved-value])))
+      (t/is (= 8 (get-in resolved ["size.plain" :resolved-value])))
+      (t/is (= 1.6 (get-in resolved ["letter.rem" :resolved-value]))))
+    (t/testing "a percentage is still taken"
+      (t/is (nil? (get-in resolved ["size.percent" :errors]))))
+    (t/testing "other units are invalid values"
+      (doseq [name ["size.em" "size.vw" "radius.deg" "font.pt" "spacing.em-ref" "stroke.em"]]
+        (t/is (nil? (get-in resolved [name :resolved-value])) name)
+        (t/is (= :error.style-dictionary/invalid-token-value (code name)) name))
+      (t/is (= "2em" (get-in resolved ["size.em" :errors 0 :error/value]))))
+    (t/testing "letter spacing takes no percentage"
+      (t/is (= :error.style-dictionary/value-with-percent (code "letter.percent"))))))
+
+(t/deftest resolve-tokens-composite-units-test
+  (let [typography (fn [fields] {:type :typography :value (merge {:font-size "16"} fields)})
+        resolved   (ts/resolve-tokens
+                    (tokens-map (assoc (typography {:line-height "150%"}) :name "lh.percent")
+                                (assoc (typography {:line-height "1.5"}) :name "lh.plain")
+                                (assoc (typography {:line-height "24px"}) :name "lh.px")
+                                (assoc (typography {:line-height "1.5rem"}) :name "lh.rem")
+                                (assoc (typography {:line-height "1.5em"}) :name "lh.em")
+                                (assoc (typography {:letter-spacing "10%"}) :name "ls.percent")
+                                {:name "shadow.em" :type :shadow
+                                 :value [{:offset-x "0" :offset-y "4" :blur "1em" :spread "0"
+                                          :color "#000" :inset false}]}))
+        code (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/testing "a line height is a percentage, a multiplier, or pixels and rems relative to the font size"
+      (doseq [name ["lh.percent" "lh.plain" "lh.px" "lh.rem"]]
+        (t/is (= 1.5 (get-in resolved [name :resolved-value :line-height])) name)))
+    (t/testing "a field in another unit fails its composite"
+      (t/is (= :error.style-dictionary/invalid-token-value-typography (code "lh.em")))
+      (t/is (= :error.style-dictionary/invalid-token-value-shadow (code "shadow.em"))))
+    (t/testing "a percentage letter spacing says so"
+      (t/is (= :error.style-dictionary/value-with-percent (code "ls.percent"))))))
+
 ;; A token with a `nil` value (e.g. a composite typography token saved via
 ;; the workspace form with no fields filled in) is tagged with an empty
 ;; input error and does not affect the other tokens.
@@ -191,6 +289,133 @@
     (t/is (nil? (get-in resolved ["typography.empty" :resolved-value])))
     (t/is (= :error.token/empty-input (get-in resolved ["typography.empty" :errors 0 :error/code])))
     (t/is (= 12 (get-in resolved ["borderRadius.sm" :resolved-value])))))
+
+;; Text case and text decoration values are keywords in any letter case;
+;; they resolve to the lower case keyword the text attributes use, as with
+;; Style Dictionary (#13543).
+(t/deftest resolve-tokens-keyword-case-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "case.capitalize" :value "Capitalize" :type :text-case}
+                              {:name "case.upper" :value "UPPERCASE" :type :text-case}
+                              {:name "case.spaces" :value " None " :type :text-case}
+                              {:name "case.ref" :value "{case.upper}" :type :text-case}
+                              {:name "decoration.underline" :value "Underline" :type :text-decoration}
+                              {:name "decoration.strike" :value "Strike-Through" :type :text-decoration}
+                              {:name "decoration.bad" :value "Wavy" :type :text-decoration}
+                              {:name "typo" :type :typography
+                               :value {:text-case "Capitalize" :text-decoration "{decoration.underline}"}}))
+        value (fn [name] (get-in resolved [name :resolved-value]))]
+    (t/is (= "capitalize" (value "case.capitalize")))
+    (t/is (= "uppercase" (value "case.upper")))
+    (t/is (= "none" (value "case.spaces")))
+    (t/is (= "uppercase" (value "case.ref")))
+    (t/is (= "underline" (value "decoration.underline")))
+    (t/is (= "strike-through" (value "decoration.strike")))
+    (t/is (= {:error/code :error.style-dictionary/invalid-token-value-text-decoration :error/value "Wavy"}
+             (select-keys (get-in resolved ["decoration.bad" :errors 0]) [:error/code :error/value]))
+          "an invalid keyword is reported as written")
+    (t/is (= {:text-case "capitalize" :text-decoration "underline"} (value "typo")))))
+
+;; A percentage is a fraction only where the attribute is one (opacity,
+;; typography line heights); the other types take its number, as with
+;; Style Dictionary (#13538). Arithmetic with percentages is not as with
+;; Style Dictionary: see `percent-math-unlike-style-dictionary-test`.
+(t/deftest resolve-tokens-percent-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "font.size" :value "120%" :type :font-size}
+                              {:name "font.ref" :value "{font.size}" :type :font-size}
+                              {:name "size" :value "50%" :type :sizing}
+                              {:name "sum" :value "{size} + 50%" :type :sizing}
+                              {:name "radius" :value "50%" :type :border-radius}
+                              {:name "opacity" :value "50%" :type :opacity}
+                              {:name "spacing" :value "10%" :type :letter-spacing}
+                              {:name "typo" :type :typography
+                               :value {:font-size "{font.size}" :line-height "150%"}}
+                              {:name "typo-px" :type :typography
+                               :value {:font-size "200%" :line-height "300px"}}
+                              {:name "typo-spacing" :type :typography
+                               :value {:font-size "16" :letter-spacing "10%"}}))
+        value (fn [name] (get-in resolved [name :resolved-value]))
+        code  (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/is (= 120 (value "font.size")))
+    (t/is (= 120 (value "font.ref")))
+    (t/is (= 50 (value "size")))
+    (t/is (= 100 (value "sum")) "percentages add up to a percentage")
+    (t/is (= 50 (value "radius")))
+    (t/is (= 0.5 (value "opacity")))
+    (t/is (= {:font-size 120 :line-height 1.5} (value "typo")))
+    (t/is (= {:font-size 200 :line-height 1.5} (value "typo-px")))
+    (t/is (= :error.style-dictionary/value-with-percent (code "spacing"))
+          "letter spacing has no percentages")
+    (t/is (= :error.style-dictionary/value-with-percent (code "typo-spacing"))))
+  (t/testing "the plugin value takes a percentage font size as its number and a percentage line height as a fraction"
+    (let [resolved (ts/resolve-tokens
+                    (tokens-map {:name "typo" :type :typography
+                                 :value {:font-size "120%" :line-height "150%"}}))]
+      (t/is (= {:font-size 120 :line-height 1.5} (ts/plugin-value (get resolved "typo")))))))
+
+;; BREAKING CHANGE from Style Dictionary: arithmetic with percentages.
+;;
+;; Tokenscript computes these token values differently, so a file whose
+;; tokens do math with percentages resolves to other numbers than it did
+;; with Style Dictionary. Each row is `[type value tokenscript
+;; style-dictionary]`; the test below checks both resolvers. In the
+;; rows, `pct` is `50%`, `base` is `16px` and `o` is an opacity of `25%`.
+(def ^:private percent-math-unlike-style-dictionary
+  (let [invalid :error.style-dictionary/invalid-token-value]
+    [;; A percentage multiplied or divided by a number is a factor, where
+     ;; Style Dictionary kept it a percentage.
+     [:font-size "50% * 3" 1.5 150]
+     [:font-size "3 * 50%" 1.5 150]
+     [:sizing "{pct} / 2" 0.25 25]
+     [:sizing "(50% + 50%) * 2" 2 200]
+
+     ;; A number or a length times a percentage is that share of it,
+     ;; where Style Dictionary multiplied the two numbers.
+     [:font-size "16 * 150%" 24 2400]
+     [:font-size "{base} * 150%" 24 2400]
+
+     ;; Style Dictionary rejects these; tokenscript computes them.
+     [:font-size "16 + 50%" 24 invalid]
+     [:font-size "{base} + 50%" 24 invalid]
+     [:sizing "100 / 50%" 200 invalid]
+     [:sizing "50% * 50%" 2500 invalid]
+     [:sizing "50% / 25%" 2 invalid]
+     [:number "50% * 3" 1.5 invalid]
+
+     ;; Opacities add up as percentages, where Style Dictionary added a
+     ;; fraction and a percentage.
+     [:opacity "{o} + 25%" 0.5 0.0025]]))
+
+(t/deftest percent-math-unlike-style-dictionary-test
+  (t/async
+    done
+    (let [rows        percent-math-unlike-style-dictionary
+          case-name   #(str "case." %)
+          tokens      (apply tokens-map
+                             {:name "pct" :value "50%" :type :sizing}
+                             {:name "base" :value "16px" :type :font-size}
+                             {:name "o" :value "25%" :type :opacity}
+                             (map-indexed (fn [index [token-type value]]
+                                            {:name (case-name index) :value value :type token-type})
+                                          rows))
+          outcome     (fn [resolved index]
+                        (let [token (get resolved (case-name index))]
+                          (or (get-in token [:errors 0 :error/code])
+                              (:resolved-value token))))
+          tokenscript (ts/resolve-tokens tokens)]
+      (->> (sd/resolve-tokens tokens)
+           (rx/subs!
+            (fn [style-dictionary]
+              (doseq [[index [token-type value with-tokenscript with-style-dictionary]] (map-indexed vector rows)]
+                (t/is (= with-tokenscript (outcome tokenscript index))
+                      (str (name token-type) " " value " with tokenscript"))
+                (t/is (= with-style-dictionary (outcome style-dictionary index))
+                      (str (name token-type) " " value " with Style Dictionary")))
+              (done))
+            (fn [cause]
+              (t/is (nil? cause))
+              (done)))))))
 
 (t/deftest resolve-draft-test
   (let [sets [[:core (tokens-map {:name "a" :value "8px" :type :border-radius})]]
@@ -346,9 +571,9 @@
   (t/is (= {} (ts/resolve-tokens {}))))
 
 ;; Renaming a token, with or without updating the references to it (see
-;; `remap/build-remap-changes`), resolves as with StyleDictionary. The
-;; renamed library is resolved from the interpreter state of the library
-;; before the rename, as in the workspace.
+;; `clo/generate-rename-token-references`), resolves as with
+;; StyleDictionary. The renamed library is resolved from the interpreter
+;; state of the library before the rename, as in the workspace.
 
 (defn- rename-token
   [lib set-name old-name new-name]
@@ -358,15 +583,11 @@
 
 (defn- update-references
   [lib old-name new-name]
-  (reduce (fn [lib token-set]
-            (let [set-id (ctob/get-id token-set)]
-              (reduce (fn [lib token]
-                        (ctob/update-token lib set-id (:id token)
-                                           #(update % :value cto/update-token-value-references old-name new-name)))
-                      lib
-                      (vals (ctob/get-tokens lib set-id)))))
-          lib
-          (ctob/get-sets lib)))
+  (let [data    {:tokens-lib lib}
+        changes (-> (pcb/empty-changes)
+                    (pcb/with-library-data data)
+                    (clo/generate-rename-token-references {old-name new-name} {:scope :all}))]
+    (:tokens-lib (ch/process-changes data (:redo-changes changes)))))
 
 (defn- resolved-values
   [resolved]
@@ -433,3 +654,53 @@
             (fn [cause]
               (t/is (nil? cause))
               (done)))))))
+
+(t/deftest text-values-resolve-as-with-style-dictionary
+  (t/async
+    done
+    (let [tokens (tokens-map {:name "weight" :value "700" :type :font-weight}
+                             {:name "weight.ref" :value "{weight}" :type :font-weight}
+                             {:name "family" :value ["Work Sans" "sans-serif"] :type :font-family}
+                             {:name "typo" :type :typography
+                              :value {:font-family "Work Sans, sans-serif" :font-weight "400" :font-size "16"}}
+                             {:name "typo.ref" :type :typography
+                              :value {:font-family "{family}" :font-weight "{weight}"}})
+          tokenscript (resolved-values (ts/resolve-tokens tokens))]
+      (t/is (= "700" (get tokenscript "weight")) "font weights are strings")
+      (t/is (= ["Work Sans" "sans-serif"] (get-in tokenscript ["typo" :font-family]))
+            "a string of families is split at the commas, not at the spaces")
+      (->> (sd/resolve-tokens tokens)
+           (rx/map resolved-values)
+           (rx/subs!
+            (fn [style-dictionary]
+              (doseq [token-name (keys tokens)]
+                (t/is (= (get style-dictionary token-name) (get tokenscript token-name)) token-name))
+              (done))
+            (fn [cause]
+              (t/is (nil? cause))
+              (done)))))))
+
+(t/deftest rem-values-take-the-base-font-size
+  (t/async
+    done
+    (let [flags  cf/flags
+          tokens (tokens-map {:name "size" :type :font-size :value "1.5rem"})]
+      (set! cf/flags (conj flags :tokenscript))
+      (->> (rx/zip (dwta/resolve-sets [[(cthi/id :core-set) tokens]] 16)
+                   (dwta/resolve-sets [[(cthi/id :core-set) tokens]] 20))
+           (rx/subs! (fn [[default base-20]]
+                       (set! cf/flags flags)
+                       (t/is (= 24 (get-in default ["size" :resolved-value])) "1rem = 16px by default")
+                       (t/is (= 30 (get-in base-20 ["size" :resolved-value])) "1rem = the base font size")
+                       (done)))))))
+
+(t/deftest readers-resolve-with-tokenscript-and-the-rem-base
+  (t/async
+    done
+    (let [tokens (tokens-map {:name "size" :type :font-size :value "1.5rem"}
+                             {:name "broken" :type :font-size :value "{missing} * 2"})]
+      (-> (ctr/resolve-for-reader tokens {:tokenscript? true :base-font-size "20"})
+          (.then (fn [resolved]
+                   (t/is (= 30 (get-in resolved ["size" :resolved-value])) "1rem = the file's base font size")
+                   (t/is (not (contains? resolved "broken")) "a token that doesn't resolve is left out")
+                   (done)))))))

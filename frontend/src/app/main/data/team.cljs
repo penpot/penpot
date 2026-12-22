@@ -15,6 +15,7 @@
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.media :as di]
@@ -302,11 +303,22 @@
               (rx/map (partial members-fetched team-id))
               (rx/catch (fn [cause]
                           (let [{:keys [type]} (ex-data cause)]
-                            (if (= :not-found type)
+                            (cond
+                              (= :not-found type)
                               (do
                                 (log/warn :hint "fetch-members: team not found, skipping"
                                           :team-id (str team-id))
                                 (rx/empty))
+
+                              ;; The members stay as they were while the
+                              ;; backend can't be reached
+                              (rp/retryable-error? cause)
+                              (do
+                                (log/warn :hint "fetch-members: backend not reachable, skipping"
+                                          :team-id (str team-id))
+                                (rx/empty))
+
+                              :else
                               (rx/throw cause)))))))))))
 
 (defn- invitations-fetched
@@ -773,10 +785,16 @@
         (->> (rp/cmd! :get-team-invitation-token params)
              (rx/map (fn [params]
                        (rt/resolve-uri router :auth-verify-token params)))
-             (rx/tap (fn [uri]
-                       (clipboard/to-clipboard uri)))
-             (rx/tap on-success)
-             (rx/ignore)
+             ;; A clipboard failure becomes a toast and skips both
+             ;; callbacks. The copied uri goes on to `on-success`
+             ;; outside that catch, so an error of the RPC or of
+             ;; `on-success` reaches `on-error`.
+             (rx/mapcat (fn [uri]
+                          (->> (rx/from (clipboard/to-clipboard uri))
+                               (rx/map (constantly uri))
+                               (rx/catch #(rx/of (dclp/copy-error %))))))
+             (rx/tap #(when (string? %) (on-success %)))
+             (rx/filter (ptk/type? ::ntf/show))
              (rx/catch on-error))))))
 
 (defn update-invitation-role

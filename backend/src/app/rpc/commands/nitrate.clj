@@ -16,6 +16,7 @@
    [app.common.time :as ct]
    [app.common.types.organization :as cto]
    [app.common.types.team :as ctt]
+   [app.common.uri :as u]
    [app.config :as cf]
    [app.db :as db]
    [app.loggers.audit :as audit]
@@ -774,8 +775,10 @@
    [:map {:title "CheckNitrateSsoParams"}
     [:team-id {:optional true} ::sm/uuid]
     [:organization-id {:optional true} ::sm/uuid]
-    [:query-string [:string {:max 2048}]]]
-   [::sm/contains-any #{:team-id :organization-id}]])
+    [:query-string {:optional true} [:string {:max 2048}]]
+    [:url {:optional true} [:string {:max 4096}]]]
+   [::sm/contains-any #{:team-id :organization-id}]
+   [::sm/contains-any #{:query-string :url}]])
 
 (sv/defmethod ::check-nitrate-sso
   "Check if a user needs to login into the organization SSO.
@@ -796,14 +799,21 @@
   The :query-string is the route of the client as a query string
   (`screen=…&params`, without the `?` that separates it from the path; the root
   of the application may carry only its params, like `template=…`): the server
-  builds the destination URL from it, so it can never point outside the public
-  URI. A value without params of its own is not a route, is ignored with a
-  warning, and the user lands on the home page."
+  builds the destination URL from it under the effective public URI, which
+  uses an alternate origin only when the server trusts it.
+  A value without params of its own is not a route, is ignored with a
+  warning, and the user lands on the home page.
+
+  For compatibility with frontends bundled before 2.20, an absolute `:url`
+  with the route is also accepted. Only its query string is used
+  (`app.common.uri/raw-query`), so the destination is still built by the
+  server under the effective public URI. When both are present,
+  `:query-string` wins."
   {::rpc/auth true
    ::doc/added "2.18"
    ::sm/params schema:check-nitrate-sso
    ::nitrate/sso false}
-  [cfg {:keys [::rpc/profile-id team-id organization-id query-string] :as params}]
+  [cfg {:keys [::rpc/profile-id team-id organization-id query-string url] :as params}]
   (if (contains? cf/flags :admin-console)
     (if (and team-id
              (not (teams/has-read-permissions? cfg profile-id team-id)))
@@ -824,7 +834,7 @@
               (try
                 (let [redirect-uri (oidc/build-organization-sso-auth-redirect-uri
                                     cfg sso
-                                    :query-string query-string
+                                    :query-string (or query-string (u/raw-query url))
                                     :organization-id organization-id
                                     :profile-id profile-id
                                     ;; Trusted alternate origin stamped by the

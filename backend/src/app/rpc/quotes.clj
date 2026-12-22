@@ -542,9 +542,17 @@
 
 (def ^:private sql:get-upload-sessions-per-profile
   "SELECT count(*) AS total
-     FROM upload_session
-    WHERE profile_id = ?
-      AND deleted_at IS NULL")
+     FROM upload_session AS us
+    WHERE us.profile_id = ?
+      AND us.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+            FROM job AS j
+           WHERE j.profile_id = us.profile_id
+             AND j.tenant = ?
+             AND j.name = 'import-binfile'
+             AND j.status IN ('new', 'scheduled', 'running', 'retry')
+             AND j.params->>'upload-id' = us.id::text)")
 
 (defmethod check-quote ::upload-sessions-per-profile
   [{:keys [::profile-id ::target] :as cfg}]
@@ -552,7 +560,7 @@
   (-> cfg
       (assoc ::default (cf/get :quotes-upload-sessions-per-profile Integer/MAX_VALUE))
       (assoc ::quote-sql [sql:get-quotes-1 target profile-id])
-      (assoc ::count-sql [sql:get-upload-sessions-per-profile profile-id])
+      (assoc ::count-sql [sql:get-upload-sessions-per-profile profile-id (cf/get :tenant)])
       (generic-check!)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

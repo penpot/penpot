@@ -14,6 +14,7 @@
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.logging :as log]
+   [app.common.logic.variant-properties :as clvp]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
@@ -22,6 +23,7 @@
    [app.common.types.page :as ctp]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
+   [app.common.types.token-values :as cttv]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]))
 
@@ -740,6 +742,18 @@
         (pcb/with-file-data file-data)
         (pcb/update-shapes [(:id shape)] repair-shape))))
 
+(defmethod repair-error :token-values-mismatch
+  [_ {:keys [shape page-id] :as error} file-data _]
+  (let [repair-shape
+        (fn [shape]
+          (log/debug :hint "  -> remove the values without a token")
+          (update shape :token-values #(apply dissoc % (cttv/orphan-attrs shape))))]
+
+    (log/debug :hint "repairing shape :token-values-mismatch" :id (:id shape) :name (:name shape) :page-id page-id)
+    (-> (pcb/empty-changes nil page-id)
+        (pcb/with-file-data file-data)
+        (pcb/update-shapes [(:id shape)] repair-shape))))
+
 (defmethod repair-error :misplaced-slot
   [_ {:keys [shape page-id] :as error} file-data _]
   (let [repair-shape
@@ -959,7 +973,7 @@
     (-> (pcb/empty-changes nil page-id)
         (pcb/with-file-data file-data)
         (pcb/with-library-data file-data)
-        (cfv/generate-detach-variant main new-name))))
+        (clvp/generate-detach-variant main new-name))))
 
 (defmethod repair-error :variant-not-main
   [_ {:keys [shape page-id]} file-data _]

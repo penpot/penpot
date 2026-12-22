@@ -15,7 +15,7 @@
 -- instance builds the column and the index out of band, runs this same
 -- backfill and foreign key with the instances stopped, and marks this step as
 -- applied; the end state is identical. See
--- `operations/2.20.0-file-data-storage-object-id.md`.
+-- `operations/2.20.0-unified.md`.
 --
 -- `DEFERRABLE` follows the schema convention (all foreign keys of the project
 -- are deferrable, so `th/database-reset` can delete table by table with

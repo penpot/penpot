@@ -856,8 +856,9 @@
 (defn- rollback-rejected
   "Reverts the commits `rejected` in the save of `entry`, the later commits
   of its file and the rest of their undo groups. Pending commits are undone
-  and dropped, saved ones undone by a new commit; the groups leave the undo
-  history and the user gets a warning."
+  and dropped, saved ones undone by a new commit, which also covers the
+  later saved commits of each file; the groups leave the undo history and
+  the user gets a warning."
   [{:keys [file-id] :as entry} rejected]
   (let [plan (volatile! nil)]
     (ptk/reify ::rollback-rejected

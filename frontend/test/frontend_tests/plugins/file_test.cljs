@@ -11,17 +11,60 @@
    [app.common.test-helpers.shapes :as cths]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.main.data.plugins :as dp]
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.worker :as mw]
    [app.plugins.file :as file]
    [app.plugins.register :as r]
+   [app.plugins.utils :as u]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]))
 
 (def ^:private plugin-id "00000000-0000-0000-0000-000000000000")
+
+(t/deftest ^:async legacy-plugin-data-remains-readable-and-deletable
+  (let [file    (-> (cthf/sample-file :file)
+                    (assoc-in [:data :plugin-data (keyword "plugin" plugin-id) "old/key"] "private")
+                    (assoc-in [:data :plugin-data (keyword "shared" "old/ns") "old/key"] "shared"))
+        store   (ths/setup-store file)
+        changes (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state           store
+        r/check-permission (constantly true)
+        dp/set-plugin-data (mock/stub (fn [& args] (swap! changes conj args)))
+        st/emit!           mock/noop}
+       (let [proxy (file/file-proxy plugin-id (:id file))]
+         (t/is (= "private" (.getPluginData proxy "old/key")))
+         (t/is (= "shared" (.getSharedPluginData proxy "old/ns" "old/key")))
+         (t/is (some #{"old/key"} (array-seq (.getPluginDataKeys proxy))))
+         (t/is (some #{"old/key"} (array-seq (.getSharedPluginDataKeys proxy "old/ns"))))
+         (.setPluginData proxy "old/key" nil)
+         (.setSharedPluginData proxy "old/ns" "old/key" nil)
+         (t/is (= [[(:id file) :file (keyword "plugin" plugin-id) "old/key" nil]
+                   [(:id file) :file (keyword "shared" "old/ns") "old/key" nil]]
+                  (mapv vec @changes))))))))
+
+(t/deftest ^:async legacy-plugin-data-deletion-requires-write-permission
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        changes (atom [])
+        errors  (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state           store
+        r/check-permission (constantly false)
+        u/not-valid        (mock/stub (fn [_ code _] (swap! errors conj code)))
+        dp/set-plugin-data (mock/stub (fn [& args] (swap! changes conj args)))
+        st/emit!           mock/noop}
+       (let [proxy (file/file-proxy plugin-id (:id file))]
+         (.setPluginData proxy "old/key" nil)
+         (.setSharedPluginData proxy "old/ns" "old/key" nil)
+         (t/is (= [:setPluginData :setSharedPluginData] @errors))
+         (t/is (empty? @changes)))))))
 
 (t/deftest file-version-created-at-returns-stored-date
   (let [created-at (js/Date.)

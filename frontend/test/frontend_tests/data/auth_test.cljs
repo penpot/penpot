@@ -42,17 +42,17 @@
   (filter #(= :app.main.router/navigate (ptk/type %)) events))
 
 (t/deftest ^:async demo-profile-skips-onboarding
-  (let [request (atom nil)]
+  (let [requests (atom [])]
     (await
      (mock/with-mocks*
        ;; Other tests can leave async RPC calls (e.g. thumbnail deletion)
        ;; that reach this stub while it is active: record only ours.
        {rp/cmd! (mock/stub (fn [command params]
                              (when (= :create-demo-profile command)
-                               (reset! request [command params]))
+                               (swap! requests conj params))
                              (rx/empty)))}
        (await (async/observe (ptk/watch (da/create-demo-profile) {} (rx/empty))))
-       (t/is (= [:create-demo-profile {:skip-onboarding true}] @request))))))
+       (t/is (= [{:skip-onboarding true}] @requests))))))
 
 
 (t/deftest auth-origin-keeps-only-the-fields-that-apply

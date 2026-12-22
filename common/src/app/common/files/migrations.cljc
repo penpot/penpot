@@ -32,6 +32,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.fills :as types.fills]
+   [app.common.types.page :as ctp]
    [app.common.types.path :as path]
    [app.common.types.path.segment :as path.segment]
    [app.common.types.shape :as cts]
@@ -69,17 +70,50 @@
 (def xf:map-name
   (map :name))
 
+(def ^:private normalize-page-flows-id "0043-normalize-page-flows")
+
+(defn- normalize-file-page-flows
+  [data normalize-page]
+  (d/update-when data :pages-index
+                 (fn [pages]
+                   (reduce-kv (fn [result id page]
+                                (let [updated (normalize-page page)]
+                                  (if (identical? updated page)
+                                    result
+                                    (assoc result id updated))))
+                              pages
+                              pages))))
+
 (defn migrate
   [{:keys [id] :as file} libs]
 
   (let [diff
         (set/difference available-migrations (:migrations file))
 
+        recover-legacy-flows?
+        (contains? diff "legacy-55")
+
         data (-> (:data file)
                  (assoc :libs libs))
 
         data
-        (reduce migrate-data data diff)
+        (reduce (fn [data migration]
+                  (if (and recover-legacy-flows? (= migration normalize-page-flows-id))
+                    (normalize-file-page-flows data #(ctp/recover-page-flows % true))
+                    (migrate-data data migration)))
+                data
+                diff)
+
+        ;; Legacy-57 can remove pages before flow validation. If only the old
+        ;; flow source is pending, recover it here without rerunning 0043.
+        data
+        (if (and recover-legacy-flows? (not (contains? diff normalize-page-flows-id)))
+          (normalize-file-page-flows data
+                                     (fn [page]
+                                       (if (contains? page :flows)
+                                         page
+                                         (ctp/recover-page-flows page true))))
+          data)
 
         data
         (-> data
@@ -106,11 +140,23 @@
         result (transduce xform conj (d/ordered-set) (range 1 (inc cfd/version)))]
     result))
 
+(defn- get-file-version
+  [file]
+  (or (:version file) (get-in file [:data :version])))
+
+(defn legacy-page-flows-pending?
+  "Whether the decoded file's migration history authorizes options.flows."
+  [file]
+  (if-let [migrations (not-empty (:migrations file))]
+    (and (set? migrations) (not (contains? migrations "legacy-55")))
+    (let [version (get-file-version file)]
+      (and (int? version) (< version 55)))))
+
 (defn migrate-file
   [file libs]
   (binding [cfeat/*new* (atom #{})]
     (let [version
-          (or (:version file) (-> file :data :version))
+          (get-file-version file)
 
           migrations
           (not-empty (get file :migrations))
@@ -1081,11 +1127,6 @@
                  (not (contains? page :background)))
             (assoc :background (:background options))
 
-            (and (some? (:flows options))
-                 (or (not (contains? page :flows))
-                     (not (map? (:flows page)))))
-            (assoc :flows (d/index-by :id (:flows options)))
-
             (and (some? (:guides options))
                  (not (contains? page :guides)))
             (assoc :guides (:guides options))
@@ -1376,16 +1417,7 @@
 (defmethod migrate-data "0005-deprecate-image-type"
   [data _]
   (letfn [(update-object [object]
-            (if (cfh/image-shape? object)
-              (let [metadata (:metadata object)
-                    fills (into [{:fill-image (assoc metadata :keep-aspect-ratio false)
-                                  :opacity    1}]
-                                (:fills object))]
-                (-> object
-                    (assoc :fills fills)
-                    (dissoc :metadata)
-                    (assoc :type :rect)))
-              object))
+            (cts/convert-image-shape object))
 
           (update-container [container]
             (d/update-when container :objects d/update-vals update-object))]
@@ -1393,6 +1425,10 @@
     (-> data
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
+
+(defmethod migrate-data "0042-deprecate-image-type"
+  [data _]
+  (migrate-data data "0005-deprecate-image-type"))
 
 (defmethod migrate-data "0006-fix-old-texts-fills"
   [data _]
@@ -1833,7 +1869,12 @@
         (cfcp/fix-missing-swap-slots libraries)
         (cfcp/sync-component-id-with-ref-shape libraries))))
 
-(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets"
+;; The second version of this migration runs on the files that already
+;; applied "0023-repair-token-themes-with-inexistent-sets": a theme can
+;; reference a set that the library does not have when the theme is
+;; written with an outdated view of the library, and that reference makes
+;; the tokens status carry a nil set id (issue 13627).
+(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets-v2"
   [data _]
   (d/update-when data :tokens-lib ctob/fix-missing-sets-in-themes))
 
@@ -2522,6 +2563,86 @@
                 (cond-> page
                   (seq ids) (assoc :objects objects)))))))
 
+;; A transform that blew up could save a shape far outside the range the
+;; file schema accepts (e.g. :x 1.0E13), and then the whole file fails to
+;; load. Rebuild the box of such a shape: keep every valid value, move an
+;; invalid x or y to its board origin (0 when the board is missing or
+;; invalid too) and give an invalid width or height 100. Reset the
+;; rotation and transform and drop the text layout, which the workspace
+;; recalculates. Paths and bools take their box from their content, so
+;; this reset cannot repair them: a path or bool with out-of-range
+;; geometry still blocks the file.
+(def ^:private default-repaired-size 100)
+
+(defn- out-of-range?
+  [v]
+  (and (number? v) (not (sm/valid-safe-number? v))))
+
+(defn- out-of-range-geometry?
+  [{:keys [selrect points] :as shape}]
+  (or (out-of-range? (:x shape))
+      (out-of-range? (:y shape))
+      (out-of-range? (:width shape))
+      (out-of-range? (:height shape))
+      (out-of-range? (:rotation shape))
+      (some out-of-range? (vals selrect))
+      (some (fn [{:keys [x y]}] (or (out-of-range? x) (out-of-range? y))) points)
+      (some #(some out-of-range? ((juxt :a :b :c :d :e :f) %))
+            [(:transform shape) (:transform-inverse shape)])
+      (some #(some out-of-range? ((juxt :x :y :width :height) %))
+            (:position-data shape))))
+
+(defn- reset-geometry
+  [objects {:keys [x y width height] :as shape}]
+  (let [frame   (get objects (:frame-id shape))
+        valid   (fn [v default] (if (sm/valid-safe-number? v) v default))
+        x       (valid x (valid (:x frame) 0))
+        y       (valid y (valid (:y frame) 0))
+        width   (valid width default-repaired-size)
+        height  (valid height default-repaired-size)
+        selrect (grc/make-rect x y width height)]
+    (-> shape
+        (assoc :x x :y y :width width :height height)
+        (assoc :selrect selrect)
+        (assoc :points (grc/rect->points selrect))
+        (assoc :rotation 0)
+        (assoc :transform (gmt/matrix))
+        (assoc :transform-inverse (gmt/matrix))
+        (assoc :flip-x nil)
+        (assoc :flip-y nil)
+        (dissoc :position-data))))
+
+(defmethod migrate-data "0041-reset-out-of-range-geometry"
+  [data _]
+  (letfn [(fix-objects [container-id objects]
+            (reduce-kv (fn [result id shape]
+                         (if (and (not (cfh/path-shape? shape))
+                                  (not (cfh/bool-shape? shape))
+                                  (out-of-range-geometry? shape))
+                           (do
+                             (l/trc :hint "reset out-of-range geometry"
+                                    :container (str container-id)
+                                    :shape-id (str id))
+                             (assoc result id (reset-geometry objects shape)))
+                           result))
+                       objects
+                       objects))
+
+          (update-container [container]
+            (d/update-when container :objects #(fix-objects (:id container) %)))]
+
+    (-> data
+        (update :pages-index d/update-vals update-container)
+        (d/update-when :components d/update-vals update-container))))
+
+(defmethod migrate-data normalize-page-flows-id
+  [data _]
+  (normalize-file-page-flows data ctp/recover-page-flows))
+
+(defmethod migrate-data "0044-repair-stored-page-flows"
+  [data _]
+  (normalize-file-page-flows data ctp/recover-page-flows))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2600,7 +2721,7 @@
          "0019-fix-missing-swap-slots"
          "0020-sync-component-id-with-near-main"
          "0022-normalize-component-root-and-resync"
-         "0023-repair-token-themes-with-inexistent-sets"
+         "0023-repair-token-themes-with-inexistent-sets-v2"
          "0024b-fix-stroke-cap-placement"
          "0025-repair-empty-text-content"
          "0026-fix-svg-raw-shapes-uuids"
@@ -2617,4 +2738,8 @@
          "0037-fix-shape-svg-attrs-and-defs-v2"
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
-         "0040-repair-collapsed-layout-children"]))
+         "0040-repair-collapsed-layout-children"
+         "0041-reset-out-of-range-geometry"
+         "0042-deprecate-image-type"
+         normalize-page-flows-id
+         "0044-repair-stored-page-flows"]))

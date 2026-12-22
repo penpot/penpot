@@ -198,8 +198,8 @@ test("BUG 7760 - Layout losing properties when changing parents", async ({
   await workspacePage.clickLeafLayer("Flex Board");
 
   // Move the first board into the second
-  const hAuto = await workspacePage.page.getByTitle("Fit content (Horizontal)");
-  const vAuto = await workspacePage.page.getByTitle("Fit content (Vertical)");
+  const hAuto = workspacePage.page.getByTestId("behaviour-h-auto");
+  const vAuto = workspacePage.page.getByTestId("behaviour-v-auto");
 
   await expect(vAuto.locator("input")).toBeChecked();
   await expect(hAuto.locator("input")).toBeChecked();
@@ -533,4 +533,203 @@ test("BUG 12384 - Export crashing when exporting a board", async ({ page }) => {
   ]);
 
   expect(download.suggestedFilename()).toBe("Board.png");
+});
+
+test("The layout container options change the flex and grid layouts", async ({
+  page,
+}) => {
+  const workspace = new WasmWorkspacePage(page);
+  await workspace.setupEmptyFile();
+  await workspace.goToWorkspace();
+  await workspace.waitForFirstRender();
+
+  const section = workspace.rightSidebar.getByRole("region", {
+    name: "Layout container section",
+  });
+  const addLayout = async (name) => {
+    await workspace.selectToolbarTool(workspace, "Board (B)");
+    await workspace.clickWithDragViewportAt(100, 100, 200, 200);
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Add layout" })
+      .click();
+    await workspace.rightSidebar.getByRole("button", { name }).click();
+    await expect(section).toBeVisible();
+  };
+
+  await test.step("flex", async () => {
+    await addLayout("Flex layout");
+    for (const name of [
+      "Column",
+      "Align items end",
+      "Justify content center",
+    ]) {
+      const button = section.getByRole("button", { name, exact: true });
+      await button.click();
+      await expect(button).toHaveAttribute("aria-pressed", "true");
+    }
+  });
+
+  await test.step("grid", async () => {
+    await page.keyboard.press("Escape");
+    await addLayout("Grid layout");
+    const column = section.getByRole("button", { name: "Column", exact: true });
+    await column.click();
+    await expect(column).toHaveAttribute("aria-pressed", "true");
+    const stretch = section
+      .getByTestId("justify-items-stretch-column")
+      .getByRole("button");
+    await stretch.click();
+    await expect(stretch).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+test("The export suffix typed in Design shows in Inspect", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(
+    /get\-file\?/,
+    "workspace/get-file-not-empty.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace({
+    fileId: "6191cd35-bb1f-81f7-8004-7cc63d087374",
+    pageId: "6191cd35-bb1f-81f7-8004-7cc63d087375",
+  });
+
+  await workspacePage.clickLeafLayer("Rectangle");
+  const sidebar = workspacePage.rightSidebar;
+  await sidebar.getByRole("button", { name: "Add export" }).first().click();
+  await sidebar.getByPlaceholder("Suffix").fill("@2x-dark");
+
+  await sidebar.getByRole("tab", { name: "Inspect" }).click();
+  await expect(sidebar.getByPlaceholder("Suffix")).toHaveValue("@2x-dark");
+});
+
+test("The grid cell coordinates round a typed decimal", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-9042.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace({
+    fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+    pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+  });
+
+  await workspacePage.clickLeafLayer("Board");
+  await page
+    .getByTestId("inspect-layout")
+    .getByRole("button", { name: "Edit grid" })
+    .click();
+  const cell = page.locator("g.cell-editor > rect").first();
+  const box = await cell.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+  const sidebar = workspacePage.rightSidebar;
+  await sidebar.getByText("Manual", { exact: true }).click();
+  const columnEnd = sidebar.getByRole("textbox", { name: "Column end" });
+  await columnEnd.fill("2.6");
+  await columnEnd.press("Enter");
+
+  await expect(columnEnd).toHaveValue("3");
+  await expect(
+    sidebar.getByRole("textbox", { name: "Column start" }),
+  ).toHaveValue("1");
+});
+
+test("The grid area name is saved on the cell", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-9042.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace({
+    fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+    pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+  });
+
+  await workspacePage.clickLeafLayer("Board");
+  await page
+    .getByTestId("inspect-layout")
+    .getByRole("button", { name: "Edit grid" })
+    .click();
+  const cells = page.locator("g.cell-editor > rect");
+  const clickCell = async (index) => {
+    const box = await cells.nth(index).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  await clickCell(0);
+
+  const sidebar = workspacePage.rightSidebar;
+  await sidebar.getByText("Area", { exact: true }).click();
+  await sidebar.getByRole("textbox", { name: "Area name" }).fill("header");
+
+  await clickCell(1);
+  await clickCell(0);
+  await expect(sidebar.getByRole("textbox", { name: "Area name" })).toHaveValue(
+    "header",
+  );
+});
+
+test("The z-index of a flex layout element can be typed and cleared", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-7760.json");
+  await workspacePage.mockRPC(
+    "get-file-fragment?file-id=*&fragment-id=*",
+    "workspace/get-file-fragment-7760.json",
+  );
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-create-rect.json",
+  );
+
+  await workspacePage.goToWorkspace({
+    fileId: "cd90e028-326a-80b4-8004-7cdec16ffad5",
+    pageId: "cd90e028-326a-80b4-8004-7cdec16ffad6",
+  });
+
+  await workspacePage.clickToggableLayer("Flex Board");
+  await workspacePage.clickLeafLayer("Rectangle");
+
+  const zIndex = workspacePage.rightSidebar
+    .getByRole("region", { name: "Layout item section" })
+    .getByRole("textbox", { name: "z-index" });
+  await expect(zIndex).toHaveValue("");
+
+  // Select the rectangle again, so the field shows the stored value and
+  // not only what was typed.
+  const reselect = async () => {
+    await workspacePage.clickLeafLayer("Flex Board");
+    await expect(zIndex).not.toBeVisible();
+    await workspacePage.clickLeafLayer("Rectangle");
+  };
+
+  await zIndex.fill("3+2");
+  await zIndex.press("Enter");
+  await reselect();
+  await expect(zIndex).toHaveValue("5");
+
+  // An empty value removes the z-index.
+  await zIndex.fill("");
+  await zIndex.press("Enter");
+  await reselect();
+  await expect(zIndex).toHaveValue("");
 });
