@@ -30,5 +30,12 @@
     (t/is (ctos/tokens-status? status))
     (t/is (empty? (cfo/get-active-themes status (dsh/lookup-tokens-lib state))))))
 
+(t/deftest a-missing-status-reads-as-the-same-value-every-time
+  ;; The tokens-status ref compares by identity: a new value on every read
+  ;; would notify its subscribers on every store update
+  (let [state (state-with {:tokens-lib (ctob/make-tokens-lib)})]
+    (t/is (identical? (dsh/lookup-tokens-status state)
+                      (dsh/lookup-tokens-status state)))))
+
 (t/deftest a-file-without-tokens-has-no-status
   (t/is (nil? (dsh/lookup-tokens-status (state-with {})))))

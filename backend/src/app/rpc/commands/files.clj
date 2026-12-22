@@ -24,6 +24,7 @@
    [app.common.types.file :as ctf]
    [app.common.types.plugins :as ctpg]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.types.tokens-status :as ctos]
    [app.common.uri :as uri]
    [app.config :as cf]
    [app.db :as db]
@@ -810,7 +811,10 @@
   (let [{:keys [data]} (bfc/get-file cfg file-id)]
     (feat.fdata/with-pointers cfg
       (when-let [tokens-lib (cfo/get-tokens-lib data)]
-        (ctob/export-dtcg-json tokens-lib (cfo/get-tokens-status data))))))
+        ;; A file can hold tokens without a status: export it with
+        ;; every theme and set inactive
+        (ctob/export-dtcg-json tokens-lib (or (cfo/get-tokens-status data)
+                                              ctos/empty-tokens-status))))))
 
 
 ;; --- COMMAND QUERY: get-file-libraries

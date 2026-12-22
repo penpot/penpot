@@ -3553,6 +3553,34 @@
       (t/is (= ["brand-core"] (get-in dtcg ["$metadata" "tokenSetOrder"])))
       (t/is (= #{"brand-core"} (set (get-in dtcg ["$metadata" "activeSets"])))))))
 
+(t/deftest get-file-tokens-of-a-file-without-tokens-status
+  ;; Some files hold a tokens library and no status: they export with
+  ;; every theme and set inactive
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared  false})]
+
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     [{:type :set-tokens-lib
+       :tokens-lib (-> (ctob/make-tokens-lib)
+                       (ctob/add-set (ctob/make-token-set :name "brand-core"))
+                       (ctob/add-theme (ctob/make-token-theme :name "Dark"
+                                                              :group ""
+                                                              :sets #{"brand-core"})))}])
+
+    (let [out  (th/command! {::th/type :get-file-tokens
+                             ::rpc/profile-id (:id profile)
+                             :file-id (:id file)})
+          dtcg (:result out)]
+      (t/is (nil? (:error out)))
+      (t/is (= ["brand-core"] (get-in dtcg ["$metadata" "tokenSetOrder"])))
+      (t/is (empty? (get-in dtcg ["$metadata" "activeSets"])))
+      (t/is (empty? (get-in dtcg ["$metadata" "activeThemes"]))))))
+
 (t/deftest get-file-tokens-forbidden
   (let [owner (th/create-profile* 1 {:is-active true})
         other (th/create-profile* 2 {:is-active true})

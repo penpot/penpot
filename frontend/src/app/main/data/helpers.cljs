@@ -59,7 +59,7 @@
   (let [current-file-data (lookup-file-data state)] ;; Tokens status is always in the current file
     (or (cfo/get-tokens-status current-file-data)
         (when (some? (lookup-tokens-lib state))
-          (ctos/make-tokens-status)))))
+          ctos/empty-tokens-status))))
 
 (defn get-page
   [fdata page-id]

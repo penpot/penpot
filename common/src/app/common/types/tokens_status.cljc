@@ -99,6 +99,12 @@
       (check-tokens-status-attrs)
       (map->TokensStatus)))
 
+(def empty-tokens-status
+  "The status of a file with tokens but no status of its own: every theme
+  and set inactive. One shared instance, because a TokensStatus compares by
+  identity and a new one on every read would look like a change."
+  (make-tokens-status))
+
 ;; === Pretty-print for debugging ===
 
 (defmethod pp/simple-dispatch TokensStatus [^TokensStatus obj]
