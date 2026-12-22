@@ -27,6 +27,7 @@
    [app.util.dom :as dom]
    [app.util.globals :as global]
    [app.util.i18n :as i18n :refer [tr]]
+   [app.util.keyboard :as kbd]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -385,6 +386,17 @@
       [:p {:class (stl/css :permissions-list-text)}
        (tr "workspace.plugins.permissions.clipboard-read")]])])
 
+(defn- accept-on-enter
+  "Keydown handler that accepts a plugin dialog with Enter only. Enter on a
+  button is left to that button, and a held Enter (repeated keydown) does
+  not accept a dialog that has just opened."
+  [on-accept]
+  (fn [event]
+    (when (and (kbd/enter? event)
+               (not (.-repeat ^js event))
+               (not= "BUTTON" (dom/get-tag-name (dom/get-target event))))
+      (on-accept event))))
+
 (mf/defc plugins-permissions-dialog
   {::mf/register modal/components
    ::mf/register-as :plugin-permissions}
@@ -419,8 +431,9 @@
            (when on-close (on-close))))]
 
     (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
+      (let [on-key-down (accept-on-enter on-accept-dialog)]
+        (.addEventListener ^js global/document "keydown" on-key-down)
+        #(.removeEventListener ^js global/document "keydown" on-key-down)))
 
     [:div {:class (stl/css :modal-overlay)}
      [:div {:class (stl/css :modal-dialog :plugin-permissions)}
@@ -485,8 +498,9 @@
            (when on-close (on-close))))]
 
     (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
+      (let [on-key-down (accept-on-enter on-accept-dialog)]
+        (.addEventListener ^js global/document "keydown" on-key-down)
+        #(.removeEventListener ^js global/document "keydown" on-key-down)))
 
     [:div {:class (stl/css :modal-overlay)}
      [:div {:class (stl/css :modal-dialog :plugin-permissions)}
@@ -542,8 +556,9 @@
            (when on-close (on-close))))]
 
     (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
+      (let [on-key-down (accept-on-enter on-accept-dialog)]
+        (.addEventListener ^js global/document "keydown" on-key-down)
+        #(.removeEventListener ^js global/document "keydown" on-key-down)))
 
     [:div {:class (stl/css :modal-overlay)}
      [:div {:class (stl/css :modal-dialog :plugin-try-out)}
