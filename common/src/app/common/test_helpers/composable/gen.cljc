@@ -1309,30 +1309,30 @@
                     ;; out of every copy level, a swapped head is a plain copy of the
                     ;; component it shows
                     (and new-head (pos? levels))
-                    (update new-head dissoc :swap-group))]
-        ;; a copy pasted on the page keeps the geometry it showed: what it
-        ;; authored, now where it lands, and the orientation and size another
-        ;; parent gave it, which its main's need not be
-        (let [paste?  (and (#{:paste :library-paste} kind) head main (:shape-ref head))
-              kept?   (and paste? (not (cfh/root? (get objects (:parent-id shape)))))
-              x?      (not= (boolean (:flip-x head)) (boolean (:flip-x main)))
-              y?      (not= (boolean (:flip-y head)) (boolean (:flip-y main)))
-              ;; the main mirrored on its own axes to show the head's flips
-              mirrored (when paste?
-                         (gmt/multiply (or (:transform main) (gmt/matrix))
-                                       (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))))]
-          (cond-> model
-            (and paste?
-                 (or (get-in model [new-head :geometry-group])
-                     (and kept?
-                          (or (not (gmt/close? (or (:transform head) (gmt/matrix)) mirrored))
-                              (not (mth/close? (:width (:selrect head)) (:width (:selrect main)) 0.01))
-                              (not (mth/close? (:height (:selrect head)) (:height (:selrect main)) 0.01))))))
-            (assoc-in [new-head :geometry-group] (shadow/author-geometry head nil))
+                    (update new-head dissoc :swap-group))
+            ;; a copy pasted on the page keeps the geometry it showed: what it
+            ;; authored, now where it lands, and the orientation and size another
+            ;; parent gave it, which its main's need not be
+            paste?  (and (#{:paste :library-paste} kind) head main (:shape-ref head))
+            kept?   (and paste? (not (cfh/root? (get objects (:parent-id shape)))))
+            x?      (not= (boolean (:flip-x head)) (boolean (:flip-x main)))
+            y?      (not= (boolean (:flip-y head)) (boolean (:flip-y main)))
+            ;; the main mirrored on its own axes to show the head's flips
+            mirrored (when paste?
+                       (gmt/multiply (or (:transform main) (gmt/matrix))
+                                     (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))))]
+        (cond-> model
+          (and paste?
+               (or (get-in model [new-head :geometry-group])
+                   (and kept?
+                        (or (not (gmt/close? (or (:transform head) (gmt/matrix)) mirrored))
+                            (not (mth/close? (:width (:selrect head)) (:width (:selrect main)) 0.01))
+                            (not (mth/close? (:height (:selrect head)) (:height (:selrect main)) 0.01))))))
+          (assoc-in [new-head :geometry-group] (shadow/author-geometry head nil))
 
-            ;; and the flips another parent gave it
-            (and kept? (or x? y?) (not (#{:group :bool} (:type head))))
-            (assoc-in [new-head :flip-group] (shadow/values head :flip-group)))))
+          ;; and the flips another parent gave it
+          (and kept? (or x? y?) (not (#{:group :bool} (:type head))))
+          (assoc-in [new-head :flip-group] (shadow/values head :flip-group))))
       (:swap :switch)
       (let [after-objects (all-objects after)
             old-main (get-in (cf/libraries before) [(:component-file shape) :data :components
@@ -1610,7 +1610,7 @@
                 kept    (interactions after)
                 changed (filterv #(and (contains? kept %) (not= (get before %) (get kept %))) (keys before))
                 head    (get-in resolved [:shape :id])
-                new-head (when (and (#{:swap :switch} kind) (get-in resolved [:op]))
+                new-head (when (and (#{:swap :switch} kind) (:op resolved))
                            (:id (tm/shape-by-id after head)))]
             (when (seq changed)
               (oracle/fail :I9 {:phase :kept-interactions :shapes changed

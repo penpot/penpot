@@ -238,7 +238,7 @@
                                              #(-> (disj % :flip-group) (conj :geometry-group)))))
                               data
                               [:copy-root])))
-      (assoc :migrations (disj fmg/available-migrations "0047-add-flip-overrides"))))
+      (assoc :migrations (disj fmg/available-migrations "0050-add-flip-overrides"))))
 
 (t/deftest migration-keeps-a-flip-the-copy-authored
   (let [file (-> (setup) (transform :copy-root :flip-x) (before-flip-override)

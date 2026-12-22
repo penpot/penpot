@@ -17,7 +17,6 @@
    [app.common.geom.shapes :as gsh]
    [app.common.logging :as log]
    [app.common.logic.placement :as clp]
-   [app.common.math :as mth]
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape-tree :as ctst]

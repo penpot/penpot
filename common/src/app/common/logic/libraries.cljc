@@ -2614,32 +2614,32 @@
            main-parent  (if board? (get main-objects (:frame-id main)) main-parent)
            ;; a layout places the shape, so only its size and orientation can be its own
            layout-placed? (and (ctsl/any-layout-immediate-child? objects shape)
-                               (not (ctsl/position-absolute? shape)))]
-       (let [groups (when (and (some? main)
-                               (not (ctk/touched-group? shape :geometry-group))
-                               ;; the bounds of a group or bool follow its children's places
-                               (not (#{:group :bool} (:type shape))))
-                      (if (and (some? (:shape-ref parent)) (not layout-placed?))
-                        (when (some? main-parent)
-                          (let [expected (get (placed-like main-objects main-parent parent
-                                                           (authored-constraints objects [id]))
-                                              (:id main))]
-                            ;; a place a hundredth of a pixel away is float noise
-                            (kept-orientation-groups shape (flip-difference shape expected)
-                                                     #(close-geometry? % expected 0.01))))
-                        (let [main-parent' (when-not (cfh/root? main-parent) main-parent)
-                              flip?        (fn [key] (odd? (count (filter key [main main-parent' parent]))))
-                              sized        (if layout-placed? (layout-sized objects shape) #{})]
-                          (kept-orientation-groups shape
-                                                   [(not= (boolean (:flip-x shape)) (flip? :flip-x))
-                                                    (not= (boolean (:flip-y shape)) (flip? :flip-y))]
-                                                   #(turned-like-parent? % main main-parent parent sized)))))
-             groups (set/difference (set groups) (set (:touched shape)))]
-         (if (seq groups)
-           (pcb/update-shapes changes [id]
-                              #(update % :touched (fn [touched] (reduce ctk/set-touched-group touched groups)))
-                              {:ignore-touched true})
-           changes))))
+                               (not (ctsl/position-absolute? shape)))
+           groups (when (and (some? main)
+                             (not (ctk/touched-group? shape :geometry-group))
+                             ;; the bounds of a group or bool follow its children's places
+                             (not (#{:group :bool} (:type shape))))
+                    (if (and (some? (:shape-ref parent)) (not layout-placed?))
+                      (when (some? main-parent)
+                        (let [expected (get (placed-like main-objects main-parent parent
+                                                         (authored-constraints objects [id]))
+                                            (:id main))]
+                          ;; a place a hundredth of a pixel away is float noise
+                          (kept-orientation-groups shape (flip-difference shape expected)
+                                                   #(close-geometry? % expected 0.01))))
+                      (let [main-parent' (when-not (cfh/root? main-parent) main-parent)
+                            flip?        (fn [key] (odd? (count (filter key [main main-parent' parent]))))
+                            sized        (if layout-placed? (layout-sized objects shape) #{})]
+                        (kept-orientation-groups shape
+                                                 [(not= (boolean (:flip-x shape)) (flip? :flip-x))
+                                                  (not= (boolean (:flip-y shape)) (flip? :flip-y))]
+                                                 #(turned-like-parent? % main main-parent parent sized)))))
+           groups (set/difference (set groups) (set (:touched shape)))]
+       (if (seq groups)
+         (pcb/update-shapes changes [id]
+                            #(update % :touched (fn [touched] (reduce ctk/set-touched-group touched groups)))
+                            {:ignore-touched true})
+         changes)))
    changes ids))
 
 (defn- update-swapped-placement

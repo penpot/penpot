@@ -149,12 +149,12 @@
         ;; large turn can toggle both flags where several small turns do not.
         flipped? (fn [key]
                    (odd? (count (filter identity [(get main key) (get main-parent key)
-                                                  (get parent key)]))))]
-    (let [flips {:flip-x (flipped? :flip-x) :flip-y (flipped? :flip-y)}]
-      (-> placed
-          (gsh/move (gpt/subtract (gsh/shape->center parent) center))
-          (merge flips)
-          (assoc :rotation (reoriented-rotation main (turn-sign main) main-parent parent flips))))))
+                                                  (get parent key)]))))
+        flips {:flip-x (flipped? :flip-x) :flip-y (flipped? :flip-y)}]
+    (-> placed
+        (gsh/move (gpt/subtract (gsh/shape->center parent) center))
+        (merge flips)
+        (assoc :rotation (reoriented-rotation main (turn-sign main) main-parent parent flips)))))
 
 (defn follow-parent-size
   "`child` resized through its own constraints as its parent goes from
