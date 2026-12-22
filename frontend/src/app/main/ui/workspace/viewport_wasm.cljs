@@ -496,14 +496,11 @@
               (fn []
                 (when-not (or @unmounted? @failure-shown?)
                   (vreset! failure-shown? true)
-                  (let [{:keys [reason hint]} (or (wasm.api/get-module-load-failure)
-                                                  {:reason :unknown})]
-                    (st/emit! (modal/show {:type :webgl-unavailable :reason reason})
-                              (ev/event (assoc (webgl/get-environment)
-                                               ::ev/origin "workspace"
-                                               ::ev/name "render-wasm-load-failed"
-                                               :reason (name reason)
-                                               :hint hint))))))
+                  ;; The render-wasm-load-failed event is sent by the loader
+                  ;; itself, wherever the module was first requested.
+                  (let [reason (or (:reason (wasm.api/get-module-load-failure))
+                                   :unknown)]
+                    (st/emit! (modal/show {:type :webgl-unavailable :reason reason})))))
 
               try-init
               (fn try-init [retries]
