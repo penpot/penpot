@@ -387,10 +387,14 @@
        (tr "workspace.plugins.permissions.clipboard-read")]])])
 
 (defn- accept-on-enter
-  "Keydown handler that accepts a plugin dialog with Enter only."
+  "Keydown handler that accepts a plugin dialog with Enter only. Enter on a
+  button is left to that button, and a held Enter (repeated keydown) does
+  not accept a dialog that has just opened."
   [on-accept]
   (fn [event]
-    (when (kbd/enter? event)
+    (when (and (kbd/enter? event)
+               (not (.-repeat ^js event))
+               (not= "BUTTON" (dom/get-tag-name (dom/get-target event))))
       (on-accept event))))
 
 (mf/defc plugins-permissions-dialog
