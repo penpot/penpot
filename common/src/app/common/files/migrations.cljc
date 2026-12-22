@@ -2282,7 +2282,7 @@
                               objects
                               objects))))
 
-(defmethod migrate-data "0033-normalize-main-instance-names-v2"
+(defmethod migrate-data "0033-normalize-main-instance-names-v3"
   [data _]
   ;; In penpot shape names always have "/" characters normalized with one space between and after,
   ;; to form paths. But this is not enforced and may be places that still admit names like
@@ -2295,8 +2295,40 @@
   ;; shape. They fail the shape schema and the uuid assert of get-shape, so the container is
   ;; repaired first (see `repair-container-children`). That repair is the reason for the `-v2`:
   ;; files that already applied the original migration need to run it again to get it.
-  (letfn [(update-shape [container shape-id]
-            (let [shape     (ctn/get-shape container shape-id)
+  ;; A container that lost its root can keep a stub of it with no `:id`; the walk then starts
+  ;; from the children of the stub. That, and the cycle guard below, are the reason for the
+  ;; `-v3`, so every file runs the walk again, including the ones that applied the `-v2`.
+  ;; A shape listed inside its own subtree (a cycle in `:shapes`) made the walk recurse forever
+  ;; and fail with a StackOverflowError, and the render, the validation repair and the thumbnail
+  ;; worker fail on it too. So the walk removes the cycle: a shape that lists itself or one of
+  ;; its ancestors loses that id from its `:shapes`. It also keeps the ids it has visited, so a
+  ;; shape listed by two parents is walked once.
+  ;; A page stub is replaced by a real root before the walk: the stub is not a shape, so the
+  ;; file schema check at the end of `migrate` would reject the file. A component has no
+  ;; `uuid/zero` root and its schema accepts the stub, so it is only walked.
+  (letfn [(repair-page-root [page]
+            (let [objects (:objects page)
+                  root    (get objects uuid/zero)]
+              (if (and (some? root) (not (uuid? (:id root))))
+                (assoc-in page [:objects uuid/zero] (ctp/make-root-shape objects))
+                page)))
+
+          (update-shape [ancestors [container visited :as state] shape-id]
+            (if (contains? visited shape-id)
+              state
+              (update-new-shape ancestors [container (conj visited shape-id)] shape-id)))
+
+          (remove-cycles [shape ancestors]
+            (let [shapes  (:shapes shape)
+                  shapes' (when (some ancestors shapes)
+                            (into [] (remove ancestors) shapes))]
+              (if shapes'
+                (assoc shape :shapes shapes')
+                shape)))
+
+          (update-new-shape [ancestors [container visited] shape-id]
+            (let [ancestors (conj ancestors shape-id)
+                  shape     (ctn/get-shape container shape-id)
                   shape'    (cond
                               ;; Variant container must have a normalized name
                               (ctk/is-variant-container? shape)
@@ -2328,27 +2360,38 @@
                                     (assoc shape :name expected-name))))
 
                               ;; Any other shape does not need processing
-                              :else shape)]
+                              :else shape)
+                  shape'    (remove-cycles shape' ancestors)]
 
               ;; Only assoc the shape when the normalization changed it, so an
               ;; ObjectsMap is not marked as modified, and the page is not
               ;; rewritten, when there is nothing to normalize.
-              (reduce update-shape
-                      (if (identical? shape shape')
-                        container
-                        (ctt/set-shape container shape'))
+              (reduce (partial update-shape ancestors)
+                      [(if (identical? shape shape')
+                         container
+                         (ctt/set-shape container shape'))
+                       visited]
                       (:shapes shape'))))
 
           (update-container
             [container]
             (let [container (repair-container-children container)
                   root      (ctn/get-container-root container)]
-              (if root
-                (update-shape container (:id root))
+              (cond
+                (uuid? (:id root))
+                (first (update-shape #{} [container #{}] (:id root)))
+
+                ;; A container that lost its root can keep a stub of it
+                ;; made only of `:shapes`, with no `:id`. The stub is not
+                ;; a shape, but its children are, so walk them instead.
+                (some? root)
+                (first (reduce (partial update-shape #{}) [container #{}] (:shapes root)))
+
+                :else
                 container)))]
 
     (-> data
-        (update :pages-index d/update-vals update-container)
+        (update :pages-index d/update-vals (comp update-container repair-page-root))
         (d/update-when :components d/update-vals update-container))))
 
 (defmethod migrate-data "0034-fix-path-content-offset"
@@ -2659,7 +2702,7 @@
          "0030-remove-stroke-per-side-attr"
          "0031-migrate-stroke-width-token-attr"
          "0032-fix-children-not-in-parent"
-         "0033-normalize-main-instance-names-v2"
+         "0033-normalize-main-instance-names-v3"
          "0034-fix-path-content-offset"
          "0035-fix-dangling-children"
          "0036-clear-nil-keys-in-objects"
