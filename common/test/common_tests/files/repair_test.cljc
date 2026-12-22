@@ -21,6 +21,7 @@
    [app.common.geom.point :as gpt]
    [app.common.logic.variant-properties :as clvp]
    [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.composable.comp.nodes :as n]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
@@ -30,6 +31,7 @@
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.pages-list :as ctpl]
+   [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [clojure.test :as t]
    [cuerdas.core :as str]))
@@ -2466,7 +2468,61 @@
                      (remove-touched :copy-text))
           errors (validate-touched file)]
       (t/is (= [:missing-touched-groups] (mapv :code errors)))
-      (t/is (= #{:content-group} (get-in errors [0 :args :groups]))))))
+      (t/is (= #{:content-group :text-content-fills} (get-in errors [0 :args :groups]))))))
+
+(t/deftest validate-missing-touched-groups-text-overrides
+  (let [fill #(hash-map :fill-color % :fill-opacity 1)
+        file (-> (thf/sample-file :file1 :page-label :page1)
+                 (tho/add-frame-with-text :main-root :main-text "Hello")
+                 (thc/make-component :component1 :main-root)
+                 (thc/instantiate-component :component1 :copy-root
+                                            :children-labels [:copy-text])
+                 (set-text-span-fill :copy-text (fill "#ff0000")))]
+    (t/testing "a copy text with its override groups is valid"
+      (t/is (= #{:content-group :text-content-fills}
+               (:touched (ths/get-shape file :copy-text))))
+      (t/is (nil? (validate-touched file))))
+
+    (t/testing "the text group that differs is reported even with others touched"
+      (let [errors (-> file
+                       (set-touched :copy-text #{:content-group :text-content-text})
+                       (validate-touched))]
+        (t/is (= [#{:text-content-fills}] (mapv #(get-in % [:args :groups]) errors)))))
+
+    (t/testing "the repair marks the text groups that differ, not the others"
+      (let [result (repair-until-valid-touched (remove-touched file :copy-text))]
+        (t/is (nil? (:errors result)))
+        (t/is (= #{:content-group :text-content-fills}
+                 (:touched (ths/get-shape (:file result) :copy-text))))))))
+
+(t/deftest validate-missing-touched-groups-derived-text-name
+  (t/testing "a copy text named after its own letters does not override its name"
+    (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                   (tho/add-frame-with-text :main-root :main-text "Hello")
+                   (ths/update-shape :main-text :name "Hello")
+                   (thc/make-component :component1 :main-root)
+                   (thc/instantiate-component :component1 :copy-root
+                                              :children-labels [:copy-text]))
+          text (ths/get-shape file :copy-text)
+          file (-> file
+                   (ths/update-shape :copy-text :content (txt/change-text (:content text) "Bye"))
+                   (update-shape-data :copy-text #(assoc % :name "Bye")))]
+      (t/is (nil? (validate-touched file))))))
+
+(t/deftest validate-missing-touched-groups-turned-and-flipped-copy
+  (t/testing "the children of a copy turned or flipped as a whole inherit it"
+    (doseq [actions [[[:flip-x]] [[:rotate 30]] [[:rotate 30] [:flip-y]]]]
+      (let [file (reduce (fn [file [action value]]
+                           (let [page  (thf/current-page file)
+                                 shape (ths/get-shape file :copy-root)]
+                             (thf/apply-changes
+                              file
+                              (n/transform-changes page shape (n/geometry-modifiers shape action value)
+                                                   {:file file :libraries {(:id file) file}}))))
+                         (simple-component-with-copy)
+                         actions)]
+        (t/is (seq (:touched (ths/get-shape file :copy-root))))
+        (t/is (nil? (validate-touched file)) (pr-str actions))))))
 
 (t/deftest validate-missing-touched-groups-partial
   (t/testing "only the missing groups are reported and repaired, the others are kept"

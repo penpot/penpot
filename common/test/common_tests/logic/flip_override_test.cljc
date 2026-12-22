@@ -23,6 +23,7 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [clojure.test :as t]))
 
@@ -61,7 +62,7 @@
 (defn- axes
   "The unit directions of the axes of `shape`, as [a b c d]."
   [shape]
-  (let [{:keys [a b c d]} (cll/axes-matrix shape)]
+  (let [{:keys [a b c d]} (ctk/axes-matrix shape)]
     [a b c d]))
 
 (defn- turned-flipped
