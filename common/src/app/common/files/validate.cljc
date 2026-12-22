@@ -536,16 +536,16 @@
     :else            nil))
 
 (defn- library-pending-update?
-  "Whether the library that owns the component referenced by `root-inst` was
-   modified after the last sync of that library. The main shape may then be
-   newer than the copy, so comparing their attributes is not reliable. Local
-   components and libraries without a sync date are never pending."
-  [file libraries root-inst]
-  (let [library-id  (when (not= (:component-file root-inst) (:id file))
-                      (:component-file root-inst))
+  "Whether the library that owns the component referenced by the head shape
+   was modified after the last sync of that library. The main shape may then
+   be newer than the copy, so comparing their attributes is not reliable.
+   Local components and libraries without a sync date are never pending."
+  [file libraries head]
+  (let [library-id  (when (not= (:component-file head) (:id file))
+                      (:component-file head))
         library     (get libraries library-id)
         component   (when (some? library)
-                      (ctkl/get-component (:data library) (:component-id root-inst) true))
+                      (ctkl/get-component (:data library) (:component-id head) true))
         modified-ms (instant->ms (:modified-at component))
         synced-ms   (instant->ms (:synced-at library))]
     (and (some? modified-ms)
@@ -568,31 +568,35 @@
    sync does, so switches and swaps resolve to the component the copy is
    currently linked to. The check is skipped when the main shape cannot be
    retrieved, when no geometry is available to compare with, or when the
-   library has pending updates."
+   library of the component of any copy above the shape has pending updates,
+   because their mains may then be newer than the copy."
   [shape file page libraries]
   (when (and *validate-touched*
              (some? (:shape-ref shape)))
-    (let [objects    (:objects page)
-          root-inst  (ctn/get-head-shape objects shape)
-          root-main  (when (some? root-inst)
-                       (find-ref-shape* file page libraries root-inst))
-          shape-main (when (some? root-main)
-                       (find-ref-shape* file page libraries shape))
-          pending?   (and (some? shape-main)
-                          (library-pending-update? file libraries root-inst))]
-      (if pending?
-        (report-pending-library-update (:component-id root-inst))
-        (when (and (some? shape-main)
-                   (some? root-inst)
-                   (some? root-main)
-                   (valid-root-position? root-inst)
-                   (valid-root-position? root-main))
-          (when-let [groups (not-empty (ctk/find-missing-touched-groups
-                                        shape shape-main root-inst root-main))]
-            (report-error :missing-touched-groups
-                          "Copy attributes differ from the main but their sync groups are not touched"
-                          shape file page
-                          :groups groups)))))))
+    (let [objects      (:objects page)
+          pending-head (->> (ctn/get-parent-heads objects shape)
+                            (filter #(library-pending-update? file libraries %))
+                            (first))
+          root-inst    (ctn/get-head-shape objects shape)
+          root-main    (when (some? root-inst)
+                         (find-ref-shape* file page libraries root-inst))
+          shape-main   (when (some? root-main)
+                         (find-ref-shape* file page libraries shape))]
+      (cond
+        (some? pending-head)
+        (report-pending-library-update (:component-id pending-head))
+
+        (and (some? shape-main)
+             (some? root-inst)
+             (some? root-main)
+             (valid-root-position? root-inst)
+             (valid-root-position? root-main))
+        (when-let [groups (not-empty (ctk/find-missing-touched-groups
+                                      shape shape-main root-inst root-main))]
+          (report-error :missing-touched-groups
+                        "Copy attributes differ from the main but their sync groups are not touched"
+                        shape file page
+                        :groups groups))))))
 
 (defn- check-shape-main-root-top
   "Root shape of a top main instance:

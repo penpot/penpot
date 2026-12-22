@@ -2345,6 +2345,41 @@
                          (remove-touched :copy-rect))]
     {:library library :file file}))
 
+(defn- library-with-nested-component-and-copy
+  "Build a library with component1 (a simple component) and component2,
+   whose main contains an instance of component1. Build a file with a copy
+   of component2, keeping a label on the shape inside its nested instance."
+  []
+  (let [library (-> (thf/sample-file :library :is-shared true)
+                    (tho/add-nested-component
+                     :component1 :main1-root :main1-child
+                     :component2 :main2-root :nested-head
+                     :nested-head-params {:children-labels [:main2-nested-child]}))
+        file    (-> (thf/sample-file :file :page-label :page1)
+                    (thc/instantiate-component
+                     :component2 :copy-root
+                     :library library
+                     :children-labels [:copy-nested-head :copy-nested-child]))]
+    {:library library :file file}))
+
+(defn- library-with-pending-nested-update
+  "Like `library-with-nested-component-and-copy`, but component2 changed in
+   the library after the last sync: the fill of the shape inside its nested
+   instance, which the copy still holds outdated. The shape and the nearest
+   component, component1, are not the ones that changed. Set the :modified-at
+   of each component and the :synced-at of the library to the given
+   instants."
+  [{:keys [modified-at synced-at]}]
+  (let [{:keys [library file]} (library-with-nested-component-and-copy)
+        library (-> library
+                    (tho/update-color :main2-nested-child "#ff0000")
+                    (ctf/update-file-data
+                     #(-> %
+                          (assoc-in [:components (thi/id :component1) :modified-at] synced-at)
+                          (assoc-in [:components (thi/id :component2) :modified-at] modified-at)))
+                    (assoc :synced-at synced-at))]
+    {:library library :file file}))
+
 (defn- sample-fill-image
   [id & {:keys [keep-aspect-ratio] :or {keep-aspect-ratio true}}]
   {:fill-opacity 1
@@ -2655,6 +2690,27 @@
           errors (cfv/validate-file file {(:id library) library}
                                     {:validate-touched true})]
       (t/is (= [:missing-touched-groups] (mapv :code errors))))))
+
+(t/deftest validate-missing-touched-groups-nested-copy
+  (t/testing "an override in a shape inside a nested copy is detected"
+    (let [{:keys [library file]} (library-with-nested-component-and-copy)
+          file   (-> (tho/update-color file :copy-nested-child "#ff0000")
+                     (remove-touched :copy-nested-child))
+          errors (cfv/validate-file file {(:id library) library}
+                                    {:validate-touched true})]
+      (t/is (= [:missing-touched-groups] (mapv :code errors)))
+      (t/is (= #{:fill-group} (get-in errors [0 :args :groups]))))))
+
+(t/deftest validate-missing-touched-groups-skips-pending-nested-library-update
+  (t/testing "the check is skipped when a copy above the shape has a pending library update"
+    (let [{:keys [library file]}
+          (library-with-pending-nested-update
+           {:modified-at (ct/inst "2026-01-02T00:00:00Z")
+            :synced-at   (ct/inst "2026-01-01T00:00:00Z")})
+          out    (with-out-str
+                   (t/is (nil? (cfv/validate-file file {(:id library) library}
+                                                  {:validate-touched true}))))]
+      (t/is (str/includes? out "pending updates")))))
 
 ;; ============================================================
 ;; VALIDATE-SHAPE STARTING CONTEXT
