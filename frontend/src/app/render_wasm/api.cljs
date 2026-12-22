@@ -3170,13 +3170,15 @@
   "Classifies a renderer module load error by its message. The messages
   come from Emscripten's abort (`Aborted(...)`) and from the browsers:
   Chrome, Firefox and Safari word the missing WebAssembly SIMD error
-  differently."
+  differently. V8 reports a failed memory reservation either as `Out of
+  memory` or as `Failed to allocate memory`, depending on how much
+  address space is left."
   [message]
   (cond
     (re-find #"SIMD unsupported|unrecognized opcode: fd|wasm-simd is not enabled" message)
     :simd-unsupported
 
-    (re-find #"(?i)out of memory" message)
+    (re-find #"(?i)out of memory|failed to allocate memory" message)
     :out-of-memory
 
     (re-find #"fetching of the wasm failed|Failed to fetch|Importing a module script failed|error loading dynamically imported module" message)
