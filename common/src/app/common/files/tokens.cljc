@@ -16,7 +16,8 @@
    [app.common.types.tokens-status :as ctos]
    [clojure.set :as set]
    [cuerdas.core :as str]
-   [malli.core :as m]))
+   [malli.core :as m]
+   [tokenscript.processor :as tsp]))
 
 ;; Change this to :info :debug or :trace to debug this module, or :warn to reset to default
 (log/set-level! :warn)
@@ -157,15 +158,21 @@
     #(and (some? tokens-tree)
           (not (ctob/token-name-path-exists? % tokens-tree)))]])
 
+(defn- node-name-base-schema
+  "The length and the characters every name of a token group passes."
+  []
+  [:and
+   [:string {:min 1 :max 255 :error/fn #(str (:value %) (tr "workspace.tokens.token-name-length-validation-error"))}]
+   (-> cto/schema:token-node-name
+       (sm/update-properties assoc :error/fn #(str (:value %) (tr "workspace.tokens.token-name-validation-error"))))])
+
 (defn make-node-token-name-schema
   "Dynamically generates a schema to check the name of a token node, that may be a final token or a group.
    This runs same checks as make-token-name-schema, but for all tokens that will be renamed by this change,
    if the group already contains tokens."
   [active-tokens tokens-tree node]
   [:and
-   [:string {:min 1 :max 255 :error/fn #(str (:value %) (tr "workspace.tokens.token-name-length-validation-error"))}]
-   (-> cto/schema:token-node-name
-       (sm/update-properties assoc :error/fn #(str (:value %) (tr "workspace.tokens.token-name-validation-error"))))
+   (node-name-base-schema)
    [:fn {:error/fn #(tr "workspace.tokens.token-name-duplication-validation-error" (:value %))}
     (fn [name]
       (let [current-path (:path node)
@@ -795,6 +802,75 @@
     (-> (filter #(contains? active-set-ids (ctob/get-id %)) (ctob/get-sets tokens-lib))
         (token-set-entries))))
 
+(defn get-token-sets
+  "Every set of `tokens-lib` unmerged (see `token-set-entries`), active
+  or not, in the library's order."
+  [tokens-lib]
+  (token-set-entries (ctob/get-sets tokens-lib)))
+
+(defn rename-scope
+  "Which sets a rename of tokens of the set `set-id` reaches: every set for
+  `:all` (or no scope), the active ones for `:active`, only that one for
+  `:set`. The renamed set is always among them."
+  [file-data scope set-id]
+  (case scope
+    (nil :all) :all
+    :set #{set-id}
+    :active (cond-> (if-let [tokens-status (get-tokens-status file-data)]
+                      (into #{} (map ctob/get-id) (get-active-sets tokens-status (get-tokens-lib file-data)))
+                      #{})
+              (some? set-id) (conj set-id))))
+
+(defn rename-scope-choice?
+  "Whether a rename of the tokens `names` of the set `set-id` leaves the
+  user a choice of the sets it reaches: only when a token of another set
+  refers to one of them."
+  [tokens-lib set-id names]
+  (let [names (into #{} (remove nil?) names)]
+    (boolean
+     (and (some? tokens-lib)
+          (seq names)
+          (some (fn [[referring-set-id _]] (not= referring-set-id set-id))
+                (tsp/referencing-tokens (get-token-sets tokens-lib) names
+                                        {:scope :all :token-value :value}))))))
+
+(defn token-rename-collisions
+  "Why tokens of the set `set-id` can not take the new names of `renames`:
+  a name the set keeps, or one below a token or above other tokens of
+  `sets`, every set for `:all`."
+  [tokens-lib set-id renames sets]
+  (tsp/rename-collisions (get-token-sets tokens-lib) renames {:set set-id :scope sets}))
+
+(defn with-token-rename-check
+  "`schema` of the token form, refusing also a new name for the token
+  `old-name` of the set `set-id` that collides with a token of any set
+  (see `token-rename-collisions`)."
+  [schema tokens-lib set-id old-name]
+  [:and schema
+   [:fn {:error/field :name
+         :error/fn #(tr "workspace.tokens.token-name-duplication-validation-error" (get-in % [:value :name]))}
+    (fn [{:keys [name]}]
+      (or (nil? name)
+          (= name old-name)
+          (empty? (token-rename-collisions tokens-lib set-id {old-name name} :all))))]])
+
+(defn make-group-name-schema
+  "Checks a new name for a group of tokens of `type`: none of the tokens it
+  moves may collide with a token of any set, and none it copies for
+  `duplicate?` with a token of its own set (see `token-rename-collisions`)."
+  [tokens-lib set-id type node duplicate?]
+  (let [tokens (ctob/get-tokens tokens-lib set-id)]
+    [:map
+     [:name
+      [:and
+       (node-name-base-schema)
+       [:fn {:error/fn #(tr "workspace.tokens.token-name-duplication-validation-error" (:value %))}
+        (fn [name]
+          (let [renames (ctob/token-group-renames tokens type node name)]
+            (empty? (if duplicate?
+                      (token-rename-collisions tokens-lib set-id (map (fn [[_ new-name]] [nil new-name]) renames) #{set-id})
+                      (token-rename-collisions tokens-lib set-id renames :all)))))]]]]))
+
 (defn get-active-token-sets-force
   "Same as `get-active-token-sets` but force-including a set by id. A set
   that is not active comes first, with the lowest precedence, as in
@@ -893,3 +969,52 @@
        :active-set-ids active-set-ids})
     {:active-theme-ids #{}
      :active-set-ids #{}}))
+
+;; --- Tokens of some pages
+
+(defn page-token-names
+  "Names of the tokens that the shapes of `page` apply, and the token of its
+  background."
+  [{:keys [objects background-token]}]
+  (cond-> (into #{}
+                (mapcat (comp vals :applied-tokens))
+                (vals objects))
+    (some? background-token) (conj background-token)))
+
+(defn- value-references
+  "Names of the tokens that `value` references, also inside the values of
+  composite tokens."
+  [value]
+  (into #{}
+        (comp (filter string?)
+              (mapcat cto/find-token-value-references))
+        (tree-seq coll? seq value)))
+
+(defn get-active-tokens
+  "The active tokens of `tokens-lib` (with the tokens status of `file-data`):
+  enough to resolve the values of every page. A map of token name to
+  `{:name :type :value}`."
+  [file-data tokens-lib]
+  (let [tokens-status (get-tokens-status file-data)]
+    (when (and (some? tokens-lib) (some? tokens-status))
+      (not-empty
+       (update-vals (get-tokens-in-active-sets tokens-status tokens-lib)
+                    #(select-keys % [:name :type :value]))))))
+
+(defn get-pages-tokens
+  "The active tokens of `tokens-lib` (with the tokens status of `file-data`)
+  that the shapes of `pages` apply, and the tokens their values reference:
+  enough to resolve the values of those pages. A map of token name to
+  `{:name :type :value}`."
+  [file-data tokens-lib pages]
+  (when-let [active (get-active-tokens file-data tokens-lib)]
+    (loop [pending (into [] (comp (mapcat page-token-names) (distinct)) pages)
+           result  {}]
+      (if-let [token-name (peek pending)]
+        (let [pending (pop pending)
+              token   (get active token-name)]
+          (if (or (nil? token) (contains? result token-name))
+            (recur pending result)
+            (recur (into pending (value-references (:value token)))
+                   (assoc result token-name token))))
+        (not-empty result)))))

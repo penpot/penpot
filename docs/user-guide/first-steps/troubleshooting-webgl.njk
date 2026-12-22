@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting WebGL
 order: 7
-desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Beta), and troubleshoot browser, GPU, and system checks.
+desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Beta), check its requirements, and troubleshoot browser, GPU, and system checks.
 ---
 
 <h1 id="troubleshooting-webgl">Troubleshooting WebGL</h1>
@@ -18,6 +18,31 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Be
 <p class="main-paragraph">When WebGL rendering (Beta) is enabled, Penpot uses WebGL to render the design workspace canvas. If WebGL is unavailable in your browser, Penpot cannot use that renderer and the workspace canvas may not open correctly.</p>
 
 <p>Sometimes WebGL appears enabled in your browser, but Penpot still cannot create a graphics context. This is usually related to browser settings, GPU acceleration, drivers, or temporary GPU overload.</p>
+
+<h2 id="requirements">Requirements</h2>
+<p>WebGL rendering needs:</p>
+<ul>
+  <li>A current version of Chrome, Edge, Firefox or Safari with WebGL 2 turned on.</li>
+  <li>WebAssembly SIMD in the browser. On Intel and AMD computers this needs a processor with SSE4.1, which almost every processor from the last 15 years has. Virtual machines and remote desktops (VDI) do not always pass it through to the browser.</li>
+</ul>
+
+<h2 id="canvas-could-not-start">The canvas could not start</h2>
+<p>Before WebGL starts, Penpot loads the engine that draws the canvas. If that fails, Penpot shows a message. When the message names a cause, find it below.</p>
+<p>When it does not name a cause, reload the page. If the canvas still does not start, try another browser, then report it with the details listed in <a href="#if-the-issue-persists">If the issue persists</a>.</p>
+
+<h3 id="simd-unsupported">Your browser or device does not support WebAssembly SIMD</h3>
+<p>The engine needs WebAssembly SIMD (see <a href="#requirements">Requirements</a>). No Penpot setting adds SIMD support: it depends on the browser and the processor.</p>
+<ul>
+  <li>Try another browser or another computer.</li>
+  <li>In a virtual machine or remote desktop, ask your IT team whether the processor features (SSE4.1) reach the virtual machine.</li>
+  <li>On a managed computer, browser policies can turn off WebAssembly or JavaScript optimization. Ask your IT team.</li>
+</ul>
+
+<h3 id="out-of-memory">Not enough memory</h3>
+<p>The browser could not give the engine the memory it needs. Close other tabs and apps, then reload Penpot. If it happens again, restart the browser.</p>
+
+<h3 id="download-failed">The engine could not be downloaded</h3>
+<p>The browser could not download the engine files. Check your connection, then reload Penpot. Browser extensions (ad or script blockers), a company proxy or a firewall can also block these files: try a private window without extensions, or ask your IT team.</p>
 
 <h2>Before changing anything</h2>
 <ol>
@@ -98,7 +123,7 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering (Be
 <p>In some cases, switching between proprietary and open-source drivers or updating the NVIDIA driver resolves the issue.</p>
 <p>If this is your setup, collect diagnostics and contact support.</p>
 
-<h2>If the issue persists</h2>
+<h2 id="if-the-issue-persists">If the issue persists</h2>
 <p>If WebGL rendering (Beta) is blocking your work, turn it off in <strong>Your account → Settings</strong> or <strong>Workspace → Preferences</strong> and continue on the legacy renderer while you report the issue.</p>
 <p>Please share:</p>
 <ul>

@@ -6556,36 +6556,68 @@ msgstr "Desplazar a la izquierda"
 msgid "viewer.thumbnails.scroll-right"
 msgstr "Desplazar a la derecha"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:76
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:57
+msgid "webgl.modals.renderer-load-failed.download-failed"
+msgstr "Penpot no ha podido descargar los archivos que necesita para dibujar el lienzo. Revisa tu conexión, las extensiones del navegador o el proxy y recarga la página."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:42
+msgid "webgl.modals.renderer-load-failed.help.after"
+msgstr " explica este error y qué puedes hacer."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:40
+msgid "webgl.modals.renderer-load-failed.help.before"
+msgstr "Nuestra "
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:41
+msgid "webgl.modals.renderer-load-failed.help.link"
+msgstr "guía de solución de problemas"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:56
+msgid "webgl.modals.renderer-load-failed.out-of-memory"
+msgstr "Tu navegador no ha tenido memoria suficiente para iniciar el lienzo. Cierra otras pestañas o aplicaciones y recarga la página."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:55
+msgid "webgl.modals.renderer-load-failed.simd-unsupported"
+msgstr "Tu navegador o dispositivo no admite WebAssembly SIMD, que Penpot necesita para dibujar el lienzo. Prueba con otro navegador u otro ordenador."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:52
+msgid "webgl.modals.renderer-load-failed.title"
+msgstr "No se ha podido iniciar el lienzo"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
+msgid "webgl.modals.renderer-load-failed.unknown"
+msgstr "Penpot no ha podido iniciar el motor que dibuja el lienzo. Recarga la página o prueba con otro navegador."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:97
 msgid "webgl.modals.webgl-unavailable.cta-dashboard"
 msgstr "Ir al panel"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:78
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:99
 msgid "webgl.modals.webgl-unavailable.cta-troubleshooting"
 msgstr "Guía de solución de problemas"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:62
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:59
 msgid "webgl.modals.webgl-unavailable.message"
 msgstr ""
 "WebGL no está disponible en tu navegador, y es necesario para que Penpot "
 "funcione. Revisa la configuración de tu navegador y/o cierra pestañas con "
 "uso intensivo de gráficos."
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:53
 msgid "webgl.modals.webgl-unavailable.title"
 msgstr "Vaya, WebGL no está disponible"
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:71
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:92
 msgid "webgl.modals.webgl-unavailable.troubleshooting.after"
 msgstr ""
 " para revisar la configuración del navegador, la aceleración por GPU, los "
 "drivers y problemas comunes del sistema."
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:65
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:86
 msgid "webgl.modals.webgl-unavailable.troubleshooting.before"
 msgstr "Consulta nuestra "
 
-#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:91
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guía de solución de problemas de WebGL"
 
@@ -9846,6 +9878,22 @@ msgstr "Renombrar grupo de tokens"
 #: src/app/main/ui/workspace/tokens/management/forms/rename_node_modal.cljs:68
 msgid "workspace.tokens.rename-group-name-hint"
 msgstr "Tus tokens serán automáticamente renombrados a %s.(sufijo).(token)"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:27
+msgid "workspace.tokens.rename-scope"
+msgstr "Actualizar en"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:37
+msgid "workspace.tokens.rename-scope-active"
+msgstr "Sets activos"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:34
+msgid "workspace.tokens.rename-scope-all"
+msgstr "Todos los sets"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:40
+msgid "workspace.tokens.rename-scope-set"
+msgstr "Este set"
 
 #: src/app/main/data/workspace/tokens/warnings.cljs:15, src/app/main/data/workspace/tokens/warnings.cljs:19, src/app/main/ui/workspace/colorpicker/color_tokens.cljs:61, src/app/main/ui/workspace/colorpicker/color_tokens.cljs:89, src/app/main/ui/workspace/sidebar/options/rows/color_row.cljs:127, src/app/main/ui/workspace/tokens/management/forms/controls/color_input.cljs:293, src/app/main/ui/workspace/tokens/management/forms/controls/color_input.cljs:486, src/app/main/ui/workspace/tokens/management/forms/controls/combobox.cljs:295, src/app/main/ui/workspace/tokens/management/forms/controls/fonts_combobox.cljs:186, src/app/main/ui/workspace/tokens/management/forms/controls/fonts_combobox.cljs:321, src/app/main/ui/workspace/tokens/management/forms/controls/input.cljs:265, src/app/main/ui/workspace/tokens/management/forms/controls/input.cljs:387, src/app/main/ui/workspace/tokens/management/forms/controls/input.cljs:511, src/app/main/ui/workspace/tokens/management/token_pill.cljs:158
 msgid "workspace.tokens.resolved-value"

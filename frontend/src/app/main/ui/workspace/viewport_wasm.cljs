@@ -492,6 +492,16 @@
                                          :hint (or @init-error "no webgl2 context")))]
                     (st/emit! notice (ev/event failure)))))
 
+              show-load-failure
+              (fn []
+                (when-not (or @unmounted? @failure-shown?)
+                  (vreset! failure-shown? true)
+                  ;; The render-wasm-load-failed event is sent by the loader
+                  ;; itself, wherever the module was first requested.
+                  (let [reason (or (:reason (wasm.api/get-module-load-failure))
+                                   :unknown)]
+                    (st/emit! (modal/show {:type :webgl-unavailable :reason reason})))))
+
               try-init
               (fn try-init [retries]
                 (when-not @unmounted?
@@ -515,8 +525,9 @@
           (reset! canvas-init? false)
           (->> @wasm.api/module
                (p/fmap (fn [ready?]
-                         (when ready?
-                           (try-init max-init-retries)))))
+                         (if ready?
+                           (try-init max-init-retries)
+                           (show-load-failure)))))
           (fn []
             (vreset! unmounted? true)
             (when-let [timeout-id @timeout-id-ref]
@@ -576,7 +587,8 @@
                                             ;; Position-data waits for `::page-painted` so
                                             ;; WASM text layout does not contest the reveal.
                                             (wasm.api/arm-page-transition-end!)
-                                            (st/emit! (dw/schedule-page-position-data
+                                            (st/emit! (dw/page-shapes-loaded page-id)
+                                                      (dw/schedule-page-position-data
                                                        file-id page-id))))
             (reset! initialized? true))
 

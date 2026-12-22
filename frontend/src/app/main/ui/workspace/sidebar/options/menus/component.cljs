@@ -1004,9 +1004,7 @@
 
         on-click-variant-title-help
         (mf/use-fn
-         (fn []
-           (modal/show! {:type :variants-help-modal})
-           (modal/allow-click-outside!)))
+         #(modal/show! {:type :variants-help-modal}))
 
         on-component-back
         (mf/use-fn
@@ -1275,9 +1273,7 @@
 
         on-click-variant-title-help
         (mf/use-fn
-         (fn []
-           (modal/show! {:type :variants-help-modal})
-           (modal/allow-click-outside!)))
+         #(modal/show! {:type :variants-help-modal}))
 
         update-property-name
         (mf/use-fn

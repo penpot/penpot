@@ -6,13 +6,18 @@
 
 (ns frontend-tests.tokens.tokenscript-test
   (:require
+   [app.common.files.changes :as ch]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
+   [app.common.logic.tokens :as clo]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.test-helpers.ids-map :as cthi]
-   [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.config :as cf]
    [app.main.data.style-dictionary :as sd]
    [app.main.data.tokenscript :as ts]
+   [app.main.data.workspace.tokens.application :as dwta]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]))
 
@@ -566,9 +571,9 @@
   (t/is (= {} (ts/resolve-tokens {}))))
 
 ;; Renaming a token, with or without updating the references to it (see
-;; `remap/build-remap-changes`), resolves as with StyleDictionary. The
-;; renamed library is resolved from the interpreter state of the library
-;; before the rename, as in the workspace.
+;; `clo/generate-rename-token-references`), resolves as with
+;; StyleDictionary. The renamed library is resolved from the interpreter
+;; state of the library before the rename, as in the workspace.
 
 (defn- rename-token
   [lib set-name old-name new-name]
@@ -578,15 +583,11 @@
 
 (defn- update-references
   [lib old-name new-name]
-  (reduce (fn [lib token-set]
-            (let [set-id (ctob/get-id token-set)]
-              (reduce (fn [lib token]
-                        (ctob/update-token lib set-id (:id token)
-                                           #(update % :value cto/update-token-value-references old-name new-name)))
-                      lib
-                      (vals (ctob/get-tokens lib set-id)))))
-          lib
-          (ctob/get-sets lib)))
+  (let [data    {:tokens-lib lib}
+        changes (-> (pcb/empty-changes)
+                    (pcb/with-library-data data)
+                    (clo/generate-rename-token-references {old-name new-name} {:scope :all}))]
+    (:tokens-lib (ch/process-changes data (:redo-changes changes)))))
 
 (defn- resolved-values
   [resolved]
@@ -653,3 +654,53 @@
             (fn [cause]
               (t/is (nil? cause))
               (done)))))))
+
+(t/deftest text-values-resolve-as-with-style-dictionary
+  (t/async
+    done
+    (let [tokens (tokens-map {:name "weight" :value "700" :type :font-weight}
+                             {:name "weight.ref" :value "{weight}" :type :font-weight}
+                             {:name "family" :value ["Work Sans" "sans-serif"] :type :font-family}
+                             {:name "typo" :type :typography
+                              :value {:font-family "Work Sans, sans-serif" :font-weight "400" :font-size "16"}}
+                             {:name "typo.ref" :type :typography
+                              :value {:font-family "{family}" :font-weight "{weight}"}})
+          tokenscript (resolved-values (ts/resolve-tokens tokens))]
+      (t/is (= "700" (get tokenscript "weight")) "font weights are strings")
+      (t/is (= ["Work Sans" "sans-serif"] (get-in tokenscript ["typo" :font-family]))
+            "a string of families is split at the commas, not at the spaces")
+      (->> (sd/resolve-tokens tokens)
+           (rx/map resolved-values)
+           (rx/subs!
+            (fn [style-dictionary]
+              (doseq [token-name (keys tokens)]
+                (t/is (= (get style-dictionary token-name) (get tokenscript token-name)) token-name))
+              (done))
+            (fn [cause]
+              (t/is (nil? cause))
+              (done)))))))
+
+(t/deftest rem-values-take-the-base-font-size
+  (t/async
+    done
+    (let [flags  cf/flags
+          tokens (tokens-map {:name "size" :type :font-size :value "1.5rem"})]
+      (set! cf/flags (conj flags :tokenscript))
+      (->> (rx/zip (dwta/resolve-sets [[(cthi/id :core-set) tokens]] 16)
+                   (dwta/resolve-sets [[(cthi/id :core-set) tokens]] 20))
+           (rx/subs! (fn [[default base-20]]
+                       (set! cf/flags flags)
+                       (t/is (= 24 (get-in default ["size" :resolved-value])) "1rem = 16px by default")
+                       (t/is (= 30 (get-in base-20 ["size" :resolved-value])) "1rem = the base font size")
+                       (done)))))))
+
+(t/deftest readers-resolve-with-tokenscript-and-the-rem-base
+  (t/async
+    done
+    (let [tokens (tokens-map {:name "size" :type :font-size :value "1.5rem"}
+                             {:name "broken" :type :font-size :value "{missing} * 2"})]
+      (-> (ctr/resolve-for-reader tokens {:tokenscript? true :base-font-size "20"})
+          (.then (fn [resolved]
+                   (t/is (= 30 (get-in resolved ["size" :resolved-value])) "1rem = the file's base font size")
+                   (t/is (not (contains? resolved "broken")) "a token that doesn't resolve is left out")
+                   (done)))))))

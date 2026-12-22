@@ -5,8 +5,14 @@ name: PRs Checks
 #
 # All of them read the pull request metadata from a single GraphQL query, run
 # by the `context` job.
+#
+# pull_request_target, not pull_request: these checks only read metadata and
+# never run pull request code, so they do not need the approval that fork runs
+# of pull_request require. With pull_request, every label, milestone or body
+# change on an external pull request created a new run waiting for approval.
+# Never check out the pull request head in this workflow.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - opened
       - reopened
@@ -50,6 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: .github/actions
 
       - name: Read pull request context

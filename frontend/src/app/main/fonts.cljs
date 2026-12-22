@@ -47,6 +47,19 @@
 
 (register! :builtin cfnt/local-fonts)
 
+(defn custom-fonts
+  "The fonts of the team, which the workers don't know: they come in the
+  messages that set the shapes to the values of their font tokens."
+  []
+  (into [] (filter #(= :custom (:backend %))) (vals @fontsdb)))
+
+(defn register-custom-fonts
+  "Registers in a worker `fonts`, the fonts of the team as the main thread
+  has them (`custom-fonts`); nil keeps the ones it has."
+  [fonts]
+  (when (some? fonts)
+    (register! :custom fonts)))
+
 (when (contains? cf/flags :google-fonts-provider)
   (register! :google cfnt/catalog))
 
@@ -80,13 +93,14 @@
    (vals @fontsdb)))
 
 (defn find-font-family
-  "Case insensitive lookup of font-family."
+  "Case insensitive lookup of font-family. Matches the font's `:family` first,
+  then its display `:name`: the built-in font has family `sourcesanspro` but
+  name `Source Sans Pro`, which is what users type in a font family token."
   [family]
-  (let [family' (str/lower family)]
-    (d/seek
-     (fn [{:keys [family]}]
-       (= family' (str/lower family)))
-     (vals @fontsdb))))
+  (let [family' (str/lower family)
+        fonts'  (vals @fontsdb)]
+    (or (d/seek #(= family' (str/lower (:family %))) fonts')
+        (d/seek #(= family' (some-> (:name %) str/lower)) fonts'))))
 
 (defn resolve-variants
   [id]

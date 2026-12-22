@@ -2420,9 +2420,9 @@
   [event-name props]
   (st/emit! (ptk/data-event ::ev/event
                             (merge (webgl/get-environment)
+                                   {::ev/origin "workspace"}
                                    props
-                                   {::ev/name event-name
-                                    ::ev/origin "workspace"}))))
+                                   {::ev/name event-name}))))
 
 (defn- on-webgl-context-lost
   [event]
@@ -3166,6 +3166,61 @@
         href       (cf/resolve-asset-href "js/render-wasm.wasm")]
     (default-fn #js {:locateFile (constantly href)})))
 
+(defn classify-load-failure
+  "Classifies a renderer module load error by its message. The messages
+  come from Emscripten's abort (`Aborted(...)`) and from the browsers:
+  Chrome, Firefox and Safari word the missing WebAssembly SIMD error
+  differently. V8 reports a failed memory reservation either as `Out of
+  memory` or as `Failed to allocate memory`, depending on how much
+  address space is left."
+  [message]
+  (cond
+    (re-find #"SIMD unsupported|unrecognized opcode: fd|wasm-simd is not enabled" message)
+    :simd-unsupported
+
+    (re-find #"(?i)out of memory|failed to allocate memory" message)
+    :out-of-memory
+
+    (re-find #"fetching of the wasm failed|Failed to fetch|Importing a module script failed|error loading dynamically imported module" message)
+    :download-failed
+
+    :else
+    :unknown))
+
+(defonce ^:private load-failure (volatile! nil))
+
+(defn get-route-origin
+  "Names the part of the app a route belongs to, for the event origin:
+  dashboard, workspace, viewer, or the route name itself."
+  [route]
+  (cond
+    (nil? route)
+    "app"
+
+    (str/starts-with? (name route) "dashboard")
+    "dashboard"
+
+    :else
+    (name route)))
+
+(defn record-load-failure
+  "Keeps why the renderer module failed to load and sends a
+  render-wasm-load-failed event with the reason. The module loads once per
+  page, so this runs at most once, from the dashboard, the workspace or the
+  viewer."
+  [reason hint]
+  (vreset! load-failure {:reason reason :hint hint})
+  (emit-webgl-event "render-wasm-load-failed"
+                    {::ev/origin (get-route-origin (rt/lookup-name @st/state))
+                     :reason     (name reason)
+                     :hint       hint}))
+
+(defn get-module-load-failure
+  "Returns `{:reason <keyword> :hint <message>}` when the renderer module
+  failed to load, or nil."
+  []
+  @load-failure)
+
 (defonce module
   (delay
     (if (exists? js/dynamicImport)
@@ -3179,8 +3234,16 @@
              (p/merr
               (fn [cause]
                 (js/console.error cause)
+                ;; Emscripten also rejects its internal ready promise with
+                ;; this same error, and nothing awaits that one: without
+                ;; the mark, the global handler shows a generic error toast.
+                (ex/mark-handled! cause)
+                (let [message (or (ex-message cause) (str cause))]
+                  (record-load-failure (classify-load-failure message) message))
                 (p/resolved false)))))
-      (p/resolved false))))
+      (do
+        (record-load-failure :unknown "dynamic import not available")
+        (p/resolved false)))))
 
 (defn preload-module!
   "Starts downloading + compiling the WASM engine now instead of on first

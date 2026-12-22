@@ -25,6 +25,7 @@
    [app.main.data.persistence.commits :as pcm]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.tokens.lookup :as tlookup]
    [app.main.features :as features]
    [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
@@ -163,10 +164,17 @@
 
             apply-changes
             (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false libraries)
-                    fdata (cpc/process-changes fdata redo-changes false libraries)
-                    pids (into #{} xf:map-page-id redo-changes)]
-                (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
+              (let [fdata' (cpc/process-changes fdata undo-changes false libraries)
+                    fdata' (cpc/process-changes fdata' redo-changes false libraries)
+                    pids   (into #{} xf:map-page-id redo-changes)
+                    fdata' (reduce #(ctst/update-object-indices %1 %2) fdata' pids)]
+                ;; The token lookup of each page follows its changes
+                (doseq [pid pids]
+                  (tlookup/advance pid
+                                   (dm/get-in fdata [:pages-index pid :objects])
+                                   (dm/get-in fdata' [:pages-index pid :objects])
+                                   (concat undo-changes redo-changes)))
+                fdata'))]
 
         (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
           ;; Update the wasm model
