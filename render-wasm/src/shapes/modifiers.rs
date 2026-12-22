@@ -3081,6 +3081,36 @@ mod tests {
         }
     }
 
+    /// A gap edit leaves the children in place, so only the layout can add it up. Far from
+    /// the origin, 0.02 px a gap is above the measuring error and must grow the board by
+    /// the sum of the gaps, within the `f32` rounding of each step there (0.0195 px).
+    fn assert_gap_edit_low_on_the_canvas_grows_the_board(state: &State, board: Uuid, first: Uuid) {
+        let result = reflow(state, first);
+        let (_, before) = size_after(state, &[], board);
+        let (_, after) = size_after(state, &result, board);
+        let expected = 299.0 * 0.02;
+        assert!(
+            (after - before - expected).abs() < 0.05 * expected,
+            "board grew from {before} to {after}"
+        );
+    }
+
+    #[test]
+    fn test_gap_edit_grows_an_auto_column_low_on_the_canvas() {
+        let (state, board, children) =
+            add_short_column(50000.0, 300, 2.0, 2.02, JustifyContent::Start, false);
+        assert_gap_edit_low_on_the_canvas_grows_the_board(&state, board, children[0]);
+    }
+
+    #[test]
+    fn test_gap_edit_grows_an_auto_board_of_tracks_low_on_the_canvas() {
+        for kind in [Tracks::Wrap, Tracks::Grid] {
+            let board = TrackBoard::short(kind, 300, 2.0, 2.02, false).at(50000.0);
+            let (state, board, children) = board.build();
+            assert_gap_edit_low_on_the_canvas_grows_the_board(&state, board, children[0]);
+        }
+    }
+
     #[test]
     fn test_child_off_its_slot_is_moved_back_without_moving_the_rest() {
         let (mut state, _, children) = add_tall_column(false);
