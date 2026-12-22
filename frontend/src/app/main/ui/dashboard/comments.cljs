@@ -19,6 +19,7 @@
    [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.workspace.review.common :as rvc]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [rumext.v2 :as mf]))
@@ -91,7 +92,8 @@
      (mf/deps team-id)
      (fn []
        (st/emit! (dcm/retrieve-unread-comment-threads team-id)
-                 (dwbr/fetch-pending-reviews team-id))))
+                 (dwbr/watch-pending-reviews team-id))
+       #(st/emit! (dwbr/stop-watching-pending-reviews))))
 
     (mf/use-effect
      (mf/deps show?)
@@ -132,7 +134,9 @@
                        :on-click on-open-review}
               [:span {:class (stl/css :review-request-name)} (:title row)]
               [:span {:class (stl/css :review-request-route)}
-               (dm/str (:branch-name row) " → " (:target-name row))]])])
+               ;; the same name the review gives its target
+               (tr "workspace.review.route" (:branch-name row)
+                   (rvc/route-target row (tr "workspace.branches.main")))]])])
 
         (cond
           (seq tgroups)

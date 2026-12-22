@@ -97,6 +97,40 @@
              (rx/map set-pending-reviews)
              (rx/catch (fn [_] (rx/of (set-pending-reviews [])))))))))
 
+(def ^:private pending-check-interval
+  "How often, in milliseconds, the dashboard asks for the reviews that
+  wait for the user."
+  30000)
+
+(defn- window-in-sight?
+  []
+  (= "visible" (.-visibilityState ^js js/document)))
+
+(defn watch-pending-reviews
+  "Ask for the reviews of `team-id` that wait for the user
+  (`fetch-pending-reviews`) now, and again every `interval` milliseconds
+  while the window is in sight (`in-sight?`): the dashboard hears of no
+  review, which lives on its files, so a request made while it is open
+  shows without a reload. It stops with `stop-watching-pending-reviews`,
+  or when another watch starts."
+  ([team-id] (watch-pending-reviews team-id pending-check-interval window-in-sight?))
+  ([team-id interval in-sight?]
+   (ptk/reify ::watch-pending-reviews
+     ptk/WatchEvent
+     (watch [_ _ stream]
+       (->> (rx/merge
+             (rx/of nil)
+             (->> (rx/interval interval)
+                  (rx/filter (fn [_] (in-sight?)))))
+            (rx/map (fn [_] (fetch-pending-reviews team-id)))
+            (rx/take-until (rx/filter #(or (ptk/type? ::stop-watching-pending-reviews %)
+                                           (ptk/type? ::watch-pending-reviews %))
+                                      stream)))))))
+
+(defn stop-watching-pending-reviews
+  []
+  (ptk/data-event ::stop-watching-pending-reviews))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; LIFECYCLE (create / edit / close / reopen)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

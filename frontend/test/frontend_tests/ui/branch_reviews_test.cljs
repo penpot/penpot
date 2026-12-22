@@ -101,3 +101,17 @@
     (t/is (= "workspace.branch-review.review.approve" (brui/verdict-action "approved")))
     (t/is (= "workspace.branch-review.review.request-changes"
              (brui/verdict-action "changes-requested")))))
+
+(t/deftest a-new-verdict-starts-from-the-last-comment
+  (let [pr {:reviews [{:profile-id :zeus :verdict "approved" :comment "All solved."}
+                      {:profile-id :achilles :verdict "pending" :comment nil}]}]
+    (t/is (= "All solved." (brui/own-comment pr :zeus))
+          "approving again keeps the comment unless the reviewer changes it")
+    (t/is (= "" (brui/own-comment pr :achilles)))
+    (t/is (= "" (brui/own-comment pr :penelope)))))
+
+(t/deftest a-thread-of-a-finished-review-says-where-it-lives
+  (let [pr {:target-file-id :main}]
+    (t/is (= :target (brui/thread-place pr {:file-id :main})) "moved with the apply")
+    (t/is (= :branch (brui/thread-place pr {:file-id :branch})) "it stays with the branch")
+    (t/is (= :none (brui/thread-place pr {:file-id nil})) "the branch is gone")))

@@ -23,6 +23,7 @@
    [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.review :as dwrv]
    [app.main.refs :as refs]
+   [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
@@ -39,11 +40,13 @@
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.ds.product.avatar :refer [avatar*]]
    [app.main.ui.ds.product.branch-status :refer [branch-status*]]
+   [app.main.ui.ds.product.task-status :refer [task-status*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.review.common :as rvc]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
@@ -462,17 +465,26 @@
     "changes-requested" (tr "workspace.branch-review.review.request-changes")
     (tr "workspace.branch-review.review.send-verdict")))
 
+(defn own-comment
+  "The comment `profile-id` left with their last verdict on `pr`, so a
+  new verdict keeps it unless they change it."
+  [pr profile-id]
+  (or (some #(when (= profile-id (:profile-id %)) (:comment %)) (:reviews pr))
+      ""))
+
 (mf/defc branch-review-verdict-dialog*
   "The verdict of a reviewer: one of two options, then an optional
   comment, sent by the main button, which is named after the verdict
-  chosen. Nothing is sent until a verdict is chosen."
+  chosen. Nothing is sent until a verdict is chosen. The comment starts
+  as the one of the last verdict: a new verdict replaces it."
   {::mf/register modal/components
    ::mf/register-as :branch-review-verdict}
   [{:keys [pr]}]
-  (let [comment-id (mf/use-id)
+  (let [profile    (mf/deref refs/profile)
+        comment-id (mf/use-id)
         verdict*   (mf/use-state nil)
         verdict    (deref verdict*)
-        comment*   (mf/use-state "")
+        comment*   (mf/use-state #(own-comment pr (:id profile)))
         comment    (deref comment*)
 
         on-comment-change
@@ -642,6 +654,67 @@
             [:> text* {:as "p" :typography t/body-small :class (stl/css :reviewer-comment)}
              (:comment review)])]))]))
 
+(defn thread-place
+  "Where the thread of a finished review lives now: in the target of the
+  review `pr` (`:target`), with its branch, open or ended (`:branch`), or
+  on no file (`:none`)."
+  [pr {:keys [file-id]}]
+  (cond
+    (nil? file-id)                    :none
+    (= file-id (:target-file-id pr))  :target
+    :else                             :branch))
+
+(defn- plain-comment
+  "The text of a comment, a mention read as the name it mentions."
+  [content]
+  (some-> content (str/replace #"@\[([^\]]*)\]\([^)]*\)" "@$1")))
+
+(mf/defc review-threads*
+  "The comment threads of the finished review `pr` and their tasks,
+  wherever they live now, so what was said and asked is not lost with
+  the branch."
+  {::mf/private true}
+  [{:keys [pr]}]
+  (let [threads* (mf/use-state nil)
+        threads  (deref threads*)
+        target   (rvc/route-target pr (tr "workspace.branches.main"))]
+
+    (mf/with-effect [(:id pr)]
+      (let [sub (->> (rp/cmd! :get-branch-review-threads {:review-id (:id pr)})
+                     (rx/subs! #(reset! threads* %)
+                               (fn [_] (reset! threads* []))))]
+        (fn [] (rx/dispose! sub))))
+
+    (when (seq threads)
+      [:div {:class (stl/css :field)}
+       [:span {:class (stl/css :field-label)}
+        (tr "workspace.branch-review.info.threads" (count threads))]
+       [:ul {:class (stl/css :review-threads)}
+        (for [thread threads]
+          (let [[first-comment & replies] (:comments thread)]
+            [:li {:key (dm/str (:id thread)) :class (stl/css :review-thread)}
+             [:> text* {:as "p" :typography t/body-small :class (stl/css :review-thread-head)}
+              [:span {:class (stl/css :review-thread-owner)}
+               (dm/str "#" (:seqn thread) " - " (or (:owner-fullname thread) "-"))]
+              " "
+              (case (thread-place pr thread)
+                :target (tr "workspace.branch-review.info.thread-in" target)
+                :branch (tr "workspace.branch-review.info.thread-on-branch")
+                :none   (tr "workspace.branch-review.info.thread-kept"))]
+             ;; a thread a task brought with it says what the task says
+             (when (and first-comment (not-any? :created-thread (:tasks thread)))
+               [:> text* {:as "p" :typography t/body-small :class (stl/css :review-thread-text)}
+                (plain-comment (:content first-comment))])
+             [:> text* {:as "p" :typography t/body-small :class (stl/css :review-thread-meta)}
+              (case (count replies)
+                0 (tr "workspace.review.comments.no-replies")
+                1 (tr "workspace.review.comments.one-reply")
+                (tr "workspace.review.comments.replies" (count replies)))]
+             (for [task (:tasks thread)]
+               [:div {:key (dm/str (:id task)) :class (stl/css :review-thread-task)}
+                [:> task-status* {:status (:status task) :label (rvc/status-label (:status task))}]
+                [:> text* {:as "span" :typography t/body-small} (:title task)]])]))]])))
+
 (mf/defc branch-review-info-dialog*
   {::mf/register modal/components
    ::mf/register-as :branch-review-info}
@@ -745,7 +818,11 @@
          [:label {:class (stl/css :field-label)}
           (tr "workspace.branch-review.info.description")]
          [:> text* {:as "p" :typography t/body-medium :class (stl/css :pr-info-description)}
-          (:description pr)]])]
+          (:description pr)]])
+
+      ;; a finished review keeps what was said in it, wherever it went
+      (when-not open?
+        [:> review-threads* {:pr pr}])]
 
      [:> modal-footer* {:class (stl/css :dialog-footer)}
       (when (and (or author? admin?) open?)

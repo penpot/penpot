@@ -153,3 +153,27 @@
                (t/is (not-any? #{:create-branch-review} @commands)
                      "a review of the branch without its unsaved changes is never asked for")
                (rx/dispose! store))))))
+
+(t/deftest ^:async the-dashboard-asks-now-and-then-for-the-reviews-that-wait
+  (let [asked   (atom 0)
+        visible (atom true)]
+    (await
+     (mock/with-mocks*
+       {dwbr/enabled? (constantly true)
+        rp/cmd!       (mock/stub (fn [cmd _]
+                                   (when (= :get-profile-review-requests cmd) (swap! asked inc))
+                                   (rx/of [])))}
+       (let [store (make-store {})
+             pause #(js/Promise. (fn [resolve] (js/setTimeout resolve 60)))]
+         (ptk/emit! store (dwbr/watch-pending-reviews (uuid/next) 10 #(deref visible)))
+         (await (async/wait-for #(>= @asked 3) "it asks at once, then again"))
+         (reset! visible false)
+         (let [seen @asked]
+           (await (pause))
+           (t/is (<= (- @asked seen) 1) "a window out of sight does not ask"))
+         (reset! visible true)
+         (ptk/emit! store (dwbr/stop-watching-pending-reviews))
+         (let [seen @asked]
+           (await (pause))
+           (t/is (= seen @asked) "once stopped it asks no more"))
+         (rx/dispose! store))))))

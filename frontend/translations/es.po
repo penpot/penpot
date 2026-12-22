@@ -12240,6 +12240,24 @@ msgstr "Creada"
 msgid "workspace.branch-review.info.description"
 msgstr "Descripción"
 
+#. The number of comment threads
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.info.threads"
+msgstr "Comentarios y tareas (%s)"
+
+#. The name of the file the review went into, usually main
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.info.thread-in"
+msgstr "- ahora en %s"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.info.thread-on-branch"
+msgstr "- se queda con la rama"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.info.thread-kept"
+msgstr "- guardado con la revisión"
+
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:392
 msgid "workspace.branch-review.info.reviewers"
 msgstr "Revisores"

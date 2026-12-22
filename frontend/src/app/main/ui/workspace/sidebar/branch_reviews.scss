@@ -254,6 +254,44 @@
   color: var(--color-foreground-secondary);
 }
 
+// the threads of a finished review and their tasks
+.review-threads {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxs);
+  padding: var(--sp-s) var(--sp-m);
+  border-radius: $br-8;
+  background: var(--color-background-tertiary);
+  color: var(--color-foreground-secondary);
+}
+
+.review-thread-head,
+.review-thread-text,
+.review-thread-meta {
+  margin: 0;
+}
+
+.review-thread-owner,
+.review-thread-text {
+  color: var(--color-foreground-primary);
+}
+
+.review-thread-task {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+  color: var(--color-foreground-primary);
+}
+
 // --- The branch ended
 
 .ended-message {
