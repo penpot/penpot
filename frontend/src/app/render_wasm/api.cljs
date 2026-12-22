@@ -3176,7 +3176,7 @@
     (re-find #"SIMD unsupported|unrecognized opcode: fd|wasm-simd is not enabled" message)
     :simd-unsupported
 
-    (re-find #"Out of memory" message)
+    (re-find #"(?i)out of memory" message)
     :out-of-memory
 
     (re-find #"fetching of the wasm failed|Failed to fetch|Importing a module script failed|error loading dynamically imported module" message)
