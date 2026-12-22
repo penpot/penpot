@@ -4,31 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/spacing.scss" as *;
-@use "refactor/common-refactor.scss" as deprecated;
-
-.setting-modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.setting-modal {
-  @extend %modal-container-base;
-}
-
-.close-btn {
-  @extend %modal-close-btn-base;
-}
-
-.settings-modal-layout {
-  display: grid;
-  grid-template-rows: auto 1fr;
-  gap: var(--sp-xxl);
-}
-
-.settings-modal-title {
-  color: var(--color-foreground-primary);
-}
-
 .settings-modal-content {
   display: grid;
   grid-template-rows: auto 1fr auto;
@@ -42,13 +17,6 @@
   gap: var(--sp-s);
 }
 
-.settings-modal-description,
-.settings-modal-resume {
+.settings-modal-description {
   color: var(--color-foreground-secondary);
-}
-
-.settings-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-s);
 }
