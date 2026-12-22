@@ -194,6 +194,32 @@
           (done'))
         done))))
 
+;; --- Main moving on
+
+(t/deftest ^:async an-open-branch-asks-now-and-then-how-it-stands
+  (let [asked   (atom 0)
+        visible (atom true)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd _]
+                             (when (= :get-file-branch-info cmd) (swap! asked inc))
+                             (rx/of {:id (uuid/next) :behind 0})))}
+       (let [store (ptk/store {:state {:current-file-id (uuid/next)}
+                               :on-error (fn [cause] (t/is false (str cause)))})
+             pause #(js/Promise. (fn [resolve] (js/setTimeout resolve 60)))]
+         (ptk/emit! store (dwb/watch-source 10 #(deref visible)))
+         (await (async/wait-for #(>= @asked 2) "it asks twice"))
+         (reset! visible false)
+         (let [seen @asked]
+           (await (pause))
+           (t/is (<= (- @asked seen) 1) "a window out of sight does not ask"))
+         (reset! visible true)
+         (ptk/emit! store (dwb/stop-watching-source))
+         (let [seen @asked]
+           (await (pause))
+           (t/is (= seen @asked) "once stopped it asks no more"))
+         (rx/dispose! store))))))
+
 ;; --- The choices made on the conflicts
 
 (defn- conflict-of

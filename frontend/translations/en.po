@@ -6943,6 +6943,14 @@ msgstr[1] "%s conflicts with main"
 msgid "workspace.branches.banner.status.in-review"
 msgstr "In review - %s of %s approved"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.updating"
+msgstr "Updating the branch from main…"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.applying"
+msgstr "Applying the changes to main…"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1858
 msgid "workspace.branches.banner.status.up-to-date"
 msgstr "Up to date with main"

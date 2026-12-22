@@ -56,6 +56,9 @@
 (def ^:private branches
   (l/derived :workspace-branches st/state))
 
+(def ^:private branch-integration
+  (l/derived :workspace-branch-integration st/state))
+
 (def ^:private branch-context
   ;; see refs/branch-context: the state entry wraps the row under :info
   (l/derived #(get-in % [:workspace-branch-context :info]) st/state))
@@ -1876,6 +1879,18 @@
        :icon i/git-branch
        :label (tr "workspace.branches.banner.status.up-to-date")})))
 
+(defn integration-label
+  "What the bottom banner says while an update from main or an apply of
+  the open branch `ctx` is in flight (`integration`, the store entry of
+  the one running); nil when none is. The window reloads once it went
+  in, so the banner says what it waits for meanwhile."
+  [integration ctx]
+  (when (= (:id ctx) (:branch-id integration))
+    (case (:op integration)
+      :update (tr "workspace.branches.banner.updating")
+      :apply  (tr "workspace.branches.banner.applying")
+      nil)))
+
 (def ^:private banner-margin
   "The room, in pixels, the banner leaves free of the canvas at its
   widest: the rulers and as much on the other side."
@@ -1999,6 +2014,7 @@
              nil)))
 
         status     (banner-status ctx open-pr)
+        integrating (integration-label (mf/deref branch-integration) ctx)
 
         ;; a branch an apply took whole into main says so, and offers to end
         merges     (:data (mf/deref branch-merges))
@@ -2046,6 +2062,12 @@
       (when (and (= :saved pstatus) (contains? cf/flags :branching))
         (st/emit! (dwb/fetch-branch-context))))
 
+    ;; and now and then, so main moving on shows while the user works
+    (mf/with-effect [file-id]
+      (when (contains? cf/flags :branching)
+        (st/emit! (dwb/watch-source))
+        (fn [] (st/emit! (dwb/stop-watching-source)))))
+
     (mf/with-effect []
       (let [key (events/listen globals/window "focus"
                                (fn [_]
@@ -2077,8 +2099,20 @@
        ;; the header row names the branch; the banner says where it
        ;; stands and offers what to do next. While it is compared with
        ;; main, the banner belongs to the comparison
-       (if comparing?
+       (cond
+         ;; nothing to offer while the branch is being updated or applied
+         (some? integrating)
+         [:div {:class (stl/css :branch-banner-content)
+                :role "status"}
+          [:div {:class (stl/css :branch-banner-icon)}
+           [:> i/icon* {:icon-id i/status-update}]]
+          [:div {:class (stl/css :branch-banner-text)}
+           [:span {:class (stl/css :branch-banner-title)} integrating]]]
+
+         comparing?
          [:> compare-banner-content* {}]
+
+         :else
          [:div {:class (stl/css :branch-banner-content)}
           [:div {:class (stl/css-case :branch-banner-icon true
                                       :branch-banner-icon-warning (contains? #{:conflicts :counts-error} (:id status)))}

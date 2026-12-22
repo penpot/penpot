@@ -1016,6 +1016,37 @@
                  (rx/catch (fn [_] (rx/of (set-branch-context-failed file-id))))
                  (rx/take-until (rx/filter (ptk/type? ::fetch-branch-context) stream)))))))))
 
+(def ^:private source-check-interval
+  "How often, in milliseconds, an open branch asks how it stands against
+  main while nobody saves or comes back to the tab."
+  30000)
+
+(defn- window-in-sight?
+  []
+  (= "visible" (.-visibilityState ^js js/document)))
+
+(defn watch-source
+  "Ask how the open branch stands against main every `interval`
+  milliseconds while the window is in sight (`in-sight?`), so the bar
+  says that main moved on without a save or a return to the tab. The
+  server answers from a cache while neither side changes. It stops with
+  `stop-watching-source`, or when another watch starts."
+  ([] (watch-source source-check-interval window-in-sight?))
+  ([interval in-sight?]
+   (ptk/reify ::watch-source
+     ptk/WatchEvent
+     (watch [_ _ stream]
+       (->> (rx/interval interval)
+            (rx/filter (fn [_] (in-sight?)))
+            (rx/map (fn [_] (fetch-branch-context)))
+            (rx/take-until (rx/filter #(or (ptk/type? ::stop-watching-source %)
+                                           (ptk/type? ::watch-source %))
+                                      stream)))))))
+
+(defn stop-watching-source
+  []
+  (ptk/data-event ::stop-watching-source))
+
 (defn open-conflict-resolutions
   "Seed the store with the conflicts of `branch` with main, to resolve on
   the branch. The compare mode reacts to this event and takes the user to

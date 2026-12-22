@@ -7046,6 +7046,14 @@ msgstr[1] "%s conflictos con main"
 msgid "workspace.branches.banner.status.in-review"
 msgstr "En revisión - %s de %s aprobaciones"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.updating"
+msgstr "Actualizando la rama desde main…"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.banner.applying"
+msgstr "Aplicando los cambios a main…"
+
 #: src/app/main/ui/workspace/sidebar/branches.cljs:1858
 msgid "workspace.branches.banner.status.up-to-date"
 msgstr "Al día con main"

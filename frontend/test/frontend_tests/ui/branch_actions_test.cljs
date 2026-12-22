@@ -117,3 +117,15 @@
 
 (t/deftest a-branch-without-work-speaks-of-main-alone
   (t/is (not (says-work? (assoc behind-branch :ahead 0)))))
+
+;;; --- While an update or an apply is in flight
+
+(t/deftest the-banner-says-what-it-waits-for
+  (let [ctx {:id :branch}]
+    (t/is (= "workspace.branches.banner.updating"
+             (brs/integration-label {:branch-id :branch :op :update} ctx)))
+    (t/is (= "workspace.branches.banner.applying"
+             (brs/integration-label {:branch-id :branch :op :apply} ctx)))
+    (t/is (nil? (brs/integration-label {:branch-id :other :op :update} ctx))
+          "another branch's")
+    (t/is (nil? (brs/integration-label nil ctx)) "nothing in flight")))
