@@ -308,7 +308,7 @@
     WHERE (flr.file_id = ANY(?) OR flr.library_file_id = ANY(?))
       AND lp.team_id != p.team_id")
 
-(defn- absorb-libraries-across-teams!
+(defn- absorb-libraries-across-teams
   "Absorb each library linked to or from the files `file-ids` that is now
   in another team than the file using it into that file, and unlink them,
   as deleting the library would. Run after the files move to another team."
@@ -316,13 +316,19 @@
   (let [ids  (db/create-array conn "uuid" file-ids)
         rels (db/exec! conn [sql:get-relations-across-teams ids ids])]
     (doseq [[library-id rels] (group-by :library-file-id rels)]
-      ;; as on deletion, a failed absorption does not stop the move
-      (try
-        (db/tx-run! cfg files/absorb-library library-id (mapv :file-id rels))
-        (catch Throwable cause
-          (l/warn :hint "error on absorbing library"
-                  :library-id (str library-id)
-                  :cause cause))))
+      ;; As on deletion, a failed absorption does not stop the move: the
+      ;; savepoint undoes it for all the files using the library, which keep
+      ;; the data they had and are unlinked too.
+      (let [sp (db/savepoint conn "absorb-library")]
+        (try
+          (files/absorb-library cfg library-id :file-ids (mapv :file-id rels))
+          (catch Throwable cause
+            (db/rollback! conn sp)
+            (l/warn :hint "error on absorbing library"
+                    :library-id (str library-id)
+                    :cause cause))
+          (finally
+            (db/release! conn sp)))))
     (doseq [{:keys [file-id library-file-id]} rels]
       (db/delete! conn :file-library-rel {:file-id file-id
                                           :library-file-id library-file-id}))))
@@ -370,7 +376,7 @@
       ;; move all files to the project
       (db/exec-one! conn [sql:move-files project-id fids])
 
-      (absorb-libraries-across-teams! cfg ids)
+      (absorb-libraries-across-teams cfg ids)
 
       ;; Update the modification date of the all affected projects
       ;; ensuring that the destination project is the most recent one.
@@ -462,11 +468,11 @@
                 {:team-id team-id}
                 {:id project-id})
 
-    (absorb-libraries-across-teams! cfg (->> (db/query conn :file
-                                                       {:project-id project-id}
-                                                       {:columns [:id]
-                                                        ::db/remove-deleted false})
-                                             (map :id)))
+    (absorb-libraries-across-teams cfg (->> (db/query conn :file
+                                                      {:project-id project-id}
+                                                      {:columns [:id]
+                                                       ::db/remove-deleted false})
+                                            (map :id)))
 
     ;; The project, and everything under it, leaves the source team. The
     ;; destination team only gains access, so it is not announced.

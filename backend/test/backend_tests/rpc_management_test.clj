@@ -16,6 +16,7 @@
    [app.db :as db]
    [app.http :as http]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files :as files]
    [app.rpc.commands.management :as management]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
@@ -901,6 +902,67 @@
         copy     (add-library-copy! profile library file)]
     (move-files! profile project2 file)
     (check-absorbed! copy)))
+
+(defn- get-file-state
+  "The stored revision of `file` and the ids of its components."
+  [profile file]
+  (let [out (th/command! {::th/type :get-file
+                          ::rpc/profile-id (:id profile)
+                          :id (:id file)})]
+    (t/is (th/success? out))
+    {:revn       (get-in out [:result :revn])
+     :components (into #{} (keys (get-in out [:result :data :components])))}))
+
+(t/deftest move-file-to-other-team-leaves-the-other-files-using-its-library
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id profile)})
+        project1 (th/create-project* 1 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        project2 (th/create-project* 2 {:team-id (:id team)
+                                        :profile-id (:id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:id project1)
+                                     :is-shared true})
+        moved    (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:id project1)})
+        stays    (th/create-file* 3 {:profile-id (:id profile)
+                                     :project-id (:id project1)})
+        copy     (add-library-copy! profile library moved)
+        _        (add-library-copy! profile library stays)
+        before   (get-file-state profile stays)]
+    (move-files! profile project2 moved)
+    (check-absorbed! copy)
+    (t/is (= before (get-file-state profile stays)))
+    (t/is (= [(:id library)]
+             (map :library-file-id
+                  (th/db-query :file-library-rel {:file-id (:id stays)}))))))
+
+(t/deftest move-library-to-other-team-undoes-a-failed-absorption
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id profile)})
+        project1 (th/create-project* 1 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        project2 (th/create-project* 2 {:team-id (:id team)
+                                        :profile-id (:id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:id project1)
+                                     :is-shared true})
+        file     (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:id project1)})
+        _        (add-library-copy! profile library file)
+        before   (get-file-state profile file)
+        absorb   files/absorb-library]
+    ;; absorbs the library, then fails with an error that aborts the
+    ;; transaction of the move
+    (with-redefs [files/absorb-library
+                  (fn [cfg id & {:as params}]
+                    (absorb cfg id params)
+                    (db/exec! cfg ["SELECT 1/0"]))]
+      (move-files! profile project2 library))
+    (t/is (= (:id project2)
+             (:project-id (th/db-get :file {:id (:id library)}))))
+    (t/is (= before (get-file-state profile file)))
+    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id file)})))))
 
 (t/deftest move-project-to-other-team-absorbs-the-libraries-left-behind
   (let [profile  (th/create-profile* 1 {:is-active true})
