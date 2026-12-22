@@ -6,6 +6,7 @@
 
 (ns frontend-tests.errors-test
   (:require
+   [app.common.exceptions :as ex]
    [app.main.errors :as errors]
    [app.util.globals :as g]
    [cljs.test :as t :include-macros true]))
@@ -29,6 +30,20 @@
     (let [cause (make-error "Error" "some error"
                             :stack "Error: some error\n    at chrome-extension://abc123/content.js:1:1")]
       (t/is (true? (errors/is-ignorable-exception? cause))))))
+
+(t/deftest test-ignorable-handled-cause
+  (t/testing "An error marked as handled is ignorable, an equal one is not"
+    (let [message "Aborted(CompileError: Wasm SIMD unsupported)"
+          stack   (str "RuntimeError: " message "\n"
+                       "    at abort (https://design.penpot.app/js/render-wasm.js:425:17)")
+          handled (make-error "RuntimeError" message :stack stack)
+          other   (make-error "RuntimeError" message :stack stack)]
+      (ex/mark-handled! handled)
+      (t/is (true? (ex/handled? handled)))
+      (t/is (false? (ex/handled? other)))
+      (t/is (false? (ex/handled? nil)))
+      (t/is (true? (errors/is-ignorable-exception? handled)))
+      (t/is (not (errors/is-ignorable-exception? other))))))
 
 (t/deftest test-ignorable-moz-extension
   (t/testing "Errors from Firefox extensions are ignorable"

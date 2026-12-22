@@ -1229,7 +1229,8 @@
    should NOT be surfaced to the user."
   [cause]
   (let [message (ex-message cause)]
-    (or (from-extension? cause)
+    (or (ex/handled? cause)
+        (from-extension? cause)
         (from-posthog? cause)
         (from-injected-code? cause)
         (inkeep-readonly-error? cause)
