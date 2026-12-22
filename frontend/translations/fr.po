@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-15 10:51+0000\n"
-"Last-Translator: Ingrid Pigueron "
-"<ingridpuxd@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-23 08:51+0000\n"
+"Last-Translator: Surfoo <surfoo@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -989,7 +988,7 @@ msgstr "Vous êtes maintenant propriétaire dans cette équipe."
 
 #: src/app/main/data/common.cljs:192
 msgid "dashboard.permissions-change.viewer"
-msgstr "Vous êtes maintenant lecteur dans cette équipe."
+msgstr "Vous êtes maintenant spectateur dans cette équipe."
 
 #: src/app/main/ui/dashboard/file_menu.cljs:38, src/app/main/ui/dashboard/fonts.cljs:51, src/app/main/ui/dashboard/libraries.cljs:60, src/app/main/ui/dashboard/organization_team_switch.cljs:57, src/app/main/ui/dashboard/projects.cljs:57, src/app/main/ui/dashboard/projects.cljs:373, src/app/main/ui/dashboard/search.cljs:49, src/app/main/ui/dashboard/team.cljs:638, src/app/main/ui/dashboard/team.cljs:1258, src/app/main/ui/dashboard/team.cljs:1548, src/app/main/ui/dashboard/team.cljs:1655
 msgid "dashboard.personal-projects"
@@ -1631,11 +1630,10 @@ msgstr ""
 "pour « %s » avant de pouvoir ouvrir le fichier."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
-#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
-"Le nom de la famille de police ne peut contenir que des lettres, chiffres, "
-"espaces, tirets, traits de soulignement et points."
+"Le nom de la famille de polices ne peut contenir que des lettres, chiffres, "
+"espaces, tirets, traits de soulignement, points et apostrophes."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:564, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -3784,7 +3782,7 @@ msgstr "Voulez-vous vraiment supprimer ce fichier ?"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:153
 msgid "modals.delete-file-confirm.title"
-msgstr "Supprimer un fichier"
+msgstr "Suppression du fichier"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:149
 msgid "modals.delete-file-multi-confirm.accept"
@@ -4037,8 +4035,8 @@ msgstr ""
 #: src/app/main/ui/dashboard/change_owner.cljs:58
 msgid "modals.leave-and-reassign.hint1"
 msgstr ""
-"Vous êtes le propriétaire de %s. Avant de partir, sélectionnez un autre "
-"membre à promouvoir comme propriétaire."
+"Vous êtes le propriétaire de cette équipe. Avant de partir, sélectionnez un "
+"autre membre à promouvoir comme propriétaire."
 
 #: src/app/main/ui/dashboard/change_owner.cljs:79, src/app/main/ui/dashboard/change_owner.cljs:186
 msgid "modals.leave-and-reassign.promote-and-leave"
@@ -4050,7 +4048,7 @@ msgstr "Sélectionnez un membre à promouvoir"
 
 #: src/app/main/ui/dashboard/change_owner.cljs:49
 msgid "modals.leave-and-reassign.title"
-msgstr "Sélectionnez un membre à promouvoir"
+msgstr "Avant de partir"
 
 #: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:124, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:149, src/app/main/ui/dashboard/team.cljs:531, src/app/main/ui/dashboard/team.cljs:553
 msgid "modals.leave-confirm.accept"
@@ -5949,7 +5947,7 @@ msgstr ""
 
 #: src/app/main/ui/settings/subscription.cljs:673, src/app/main/ui/settings/subscription.cljs:686, src/app/main/ui/settings/subscription.cljs:771
 msgid "subscription.settings.unlimited.bill"
-msgstr "Facture mensuelle plafonnée"
+msgstr "Facture mensuelle plafonnée à 175 $"
 
 #: src/app/main/ui/settings/subscription.cljs:671, src/app/main/ui/settings/subscription.cljs:684, src/app/main/ui/settings/subscription.cljs:769
 msgid "subscription.settings.unlimited.storage-benefit"
@@ -6973,7 +6971,7 @@ msgstr[1] "%s typographies"
 
 #: src/app/main/ui/workspace/libraries.cljs:522, src/app/main/ui/workspace/libraries.cljs:908
 msgid "workspace.libraries.unlink-library-btn"
-msgstr "Déconnecter librairie"
+msgstr "Déconnecter la bibliothèque"
 
 #: src/app/main/ui/workspace/libraries.cljs:1034
 msgid "workspace.libraries.update"
@@ -10308,3 +10306,56 @@ msgstr "Haut gauche"
 #: src/app/main/ui/workspace/sidebar/scale.cljs
 msgid "workspace.scale.anchor.top-right"
 msgstr "Haut droite"
+
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr ""
+"Les personnes ayant le rôle Spectateur dans l'organisation ne peuvent être "
+"que spectateurs dans les équipes."
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "Désépingler"
+
+#: src/app/main/ui/mcp_authorize.cljs:157
+msgid "mcp.oauth.enable"
+msgstr ""
+"Autoriser l'accès active l'intégration MCP et crée votre token MCP si "
+"nécessaire."
+
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "Connectée via %s. Pour la supprimer, déconnectez %s."
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "Utilisée par %s. Pour la supprimer, déconnectez d'abord %s."
+
+#: src/app/main/ui/exports/preview.cljs:170
+msgid "workspace.options.export.preview"
+msgstr "Aperçu"
+
+#: src/app/main/ui/exports/preview.cljs:98
+msgid "workspace.options.export.preview-error"
+msgstr "Impossible de charger l'aperçu"
+
+#: src/app/main/ui/exports/preview.cljs:94, src/app/main/ui/exports/preview.cljs:156
+msgid "workspace.options.export.preview-image"
+msgstr "Aperçu de l'exportation"
+
+#: src/app/main/ui/exports/preview.cljs:142
+msgid "workspace.options.export.preview-preset"
+msgstr "Préréglage d'exportation de l'aperçu"
+
+#: src/app/main/ui/workspace/plugins.cljs:344
+msgid "workspace.plugins.permissions.allow-global"
+msgstr ""
+"Continuer à fonctionner lorsque vous passez du tableau de bord à vos "
+"fichiers, et rechercher et ouvrir vos projets et fichiers."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:80
+msgid "workspace.tokens.unsupported-token-data-message"
+msgstr ""
+"L'importation a réussi, mais certaines données de tokens ont été ignorées "
+"car Penpot ne les prend pas en charge. Développez les détails pour voir ce "
+"qui a été ignoré."
