@@ -2401,9 +2401,10 @@ mod tests {
         );
     }
 
-    /// A column board of `count` children of 10 px at a gap of `gap` (the board is laid
-    /// out with `layout_gap`), from top to bottom. A fixed board keeps its height.
+    /// A column board at `top` of `count` children of 10 px at a gap of `gap` (the board is
+    /// laid out with `layout_gap`), from top to bottom. A fixed board keeps its height.
     fn add_short_column(
+        top: f32,
         count: usize,
         gap: f32,
         layout_gap: f32,
@@ -2416,7 +2417,7 @@ mod tests {
         let board = add_shape(
             &mut state,
             None,
-            (0.0, 0.0, 200.0, height),
+            (0.0, top, 200.0, top + height),
             TestLayout::Flex,
         );
         shape_mut(&mut state, board).set_flex_layout_data(
@@ -2452,7 +2453,7 @@ mod tests {
         }
         let mut children = Vec::with_capacity(count);
         for k in (0..count).rev() {
-            let top = k as f32 * (10.0 + gap);
+            let top = top + k as f32 * (10.0 + gap);
             let id = add_shape(
                 &mut state,
                 Some(board),
@@ -2468,7 +2469,7 @@ mod tests {
     #[test]
     fn test_resizing_a_space_between_column_spreads_the_change_over_its_children() {
         let (mut state, board, children) =
-            add_short_column(150, 2.0, 2.0, JustifyContent::SpaceBetween, true);
+            add_short_column(0.0, 150, 2.0, 2.0, JustifyContent::SpaceBetween, true);
         let height = 150.0 * 10.0 + 149.0 * 2.0;
         shape_mut(&mut state, board).set_selrect(0.0, 0.0, 200.0, height + 1.0);
 
@@ -2545,7 +2546,7 @@ mod tests {
     #[test]
     fn test_small_gap_change_grows_an_auto_column_by_the_sum_of_its_gaps() {
         let (state, board, children) =
-            add_short_column(300, 16.0, 16.005, JustifyContent::Start, false);
+            add_short_column(0.0, 300, 16.0, 16.005, JustifyContent::Start, false);
 
         let result = reflow(&state, children[0]);
 
@@ -2572,6 +2573,8 @@ mod tests {
     /// `top` (in `f64`) and are added in reverse, as Penpot stores them.
     struct TrackBoard {
         kind: Tracks,
+        /// The top of the board.
+        top: f32,
         count: usize,
         child_height: f64,
         pitch: f64,
@@ -2597,10 +2600,16 @@ mod tests {
             self
         }
 
+        fn at(mut self, top: f32) -> Self {
+            self.top = top;
+            self
+        }
+
         /// The tall auto-height board of the issue: 322 tracks, 38,656 px.
         fn tall(kind: Tracks, off_grid: bool) -> Self {
             Self {
                 kind,
+                top: 0.0,
                 count: 322,
                 child_height: 103.99999916553497,
                 pitch: 120.0,
@@ -2618,6 +2627,7 @@ mod tests {
         fn short(kind: Tracks, count: usize, gap: f32, layout_gap: f32, fixed: bool) -> Self {
             Self {
                 kind,
+                top: 0.0,
                 count,
                 child_height: 10.0,
                 pitch: 10.0 + gap as f64,
@@ -2645,7 +2655,8 @@ mod tests {
             } else {
                 TestLayout::Grid
             };
-            let board = add_shape(&mut state, None, (400.0, 0.0, 4800.0, self.height), layout);
+            let rect = (400.0, self.top, 4800.0, self.top + self.height);
+            let board = add_shape(&mut state, None, rect, layout);
             let (align_items, justify_items) = (self.align, JustifyItems::Start);
             let (justify, content) = (JustifyContent::Start, AlignContent::Start);
             let content = if self.fixed {
@@ -2719,7 +2730,7 @@ mod tests {
             let width = (4400.0 - 2.0 * padding) / per_track as f32;
             let mut children = Vec::with_capacity(self.count * per_track);
             for k in (0..self.count).rev() {
-                let slot = padding as f64 + self.pitch * k as f64;
+                let slot = (self.top + padding) as f64 + self.pitch * k as f64;
                 let top = match OFF_GRID_TOPS.iter().find(|t| t.round() == slot.round()) {
                     Some(top) if self.off_grid => *top,
                     _ => slot,
@@ -3028,6 +3039,46 @@ mod tests {
     #[test]
     fn test_resizing_a_space_between_grid_board_moves_its_last_track() {
         assert_resizing_a_space_between_board_moves_its_last_track(Tracks::Grid);
+    }
+
+    /// Grows `board` by `by` px from its top edge, as a resize handle does.
+    fn grow_from_top(state: &State, board: Uuid, by: f32) -> Vec<TransformEntry> {
+        let selrect = state.shapes.get_raw(&board).unwrap().selrect();
+        let mut grow = Matrix::scale((1.0, (selrect.height() + by) / selrect.height()));
+        grow.post_translate(Point::new(0.0, selrect.top));
+        grow.pre_translate(Point::new(0.0, -selrect.top));
+        let entry = TransformEntry::from_input(board, grow);
+        propagate_modifiers(state, &[entry], PixelPrecision::Disabled).unwrap()
+    }
+
+    fn assert_last_moved_by(state: &State, result: &[TransformEntry], last: Uuid, by: f32) {
+        let entry = result.iter().find(|entry| entry.id == last);
+        let moved = entry.map(|entry| corner_displacement(state, entry));
+        assert!(
+            moved.is_some_and(|d| (d - by).abs() < 0.05),
+            "last child moved {moved:?}"
+        );
+    }
+
+    /// Far from the origin, 1 px spread over 149 gaps is 0.0067 px a gap: less than the
+    /// measuring error there, but a real change that must add up. The children move with
+    /// the resized board before the layout places them, so none is off by that error.
+    #[test]
+    fn test_resizing_a_space_between_column_low_on_the_canvas_moves_its_last_child() {
+        let (state, board, children) =
+            add_short_column(38000.0, 150, 2.0, 2.0, JustifyContent::SpaceBetween, true);
+        let result = grow_from_top(&state, board, 1.0);
+        assert_last_moved_by(&state, &result, children[149], 1.0);
+    }
+
+    #[test]
+    fn test_resizing_a_space_between_board_low_on_the_canvas_moves_its_last_track() {
+        for kind in [Tracks::Wrap, Tracks::Grid] {
+            let board = TrackBoard::short(kind, 150, 2.0, 2.0, true).at(38000.0);
+            let (state, board, children) = board.build();
+            let result = grow_from_top(&state, board, 1.0);
+            assert_last_moved_by(&state, &result, *children.last().unwrap(), 1.0);
+        }
     }
 
     #[test]
