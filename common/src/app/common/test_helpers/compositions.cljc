@@ -20,7 +20,6 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
-   [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
@@ -441,7 +440,7 @@
 
         orig-shapes (when keep-touched? (cfh/get-children-with-self (:objects page) (:id shape)))
 
-        keep-props-values (select-keys shape ctk/swap-keep-attrs)
+        keep-props-values (clsw/get-kept-values shape (true? keep-touched?))
 
         [new-shape _all-parents changes]
         (clsw/generate-component-swap (pcb/empty-changes)

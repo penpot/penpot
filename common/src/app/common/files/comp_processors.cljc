@@ -408,6 +408,106 @@
       @deferred?
       (vary-meta assoc ::deferred-swaps true))))
 
+(defn- swap-without-slot?
+  "Whether the copy head `shape` holds a swap made before swap slots: with no
+  slot nor swap group, it refers to the root of its own component, which is
+  no child of `parent-ref`, the near main of its parent."
+  [shape parent-ref file libraries]
+  (and (nil? (cfss/get-swap-slot shape))
+       (not (ctk/touched-group? shape :swap-group))
+       (not-any? #(= % (:shape-ref shape)) (:shapes parent-ref))
+       (let [component (ctf/resolve-component shape file libraries :include-deleted? true)]
+         (and (some? component)
+              (= (:shape-ref shape) (:main-instance-id component))))))
+
+(defn convert-pre-slot-swaps
+  "Store as override groups the swaps of the file made before swap slots,
+  which left the swapped copy head pointing at the root of its own
+  component and no mark. Each is paired with the child of the near main
+  that holds its position (`find-replaced-shape`), as a swap slot is, and
+  its geometry is marked as touched when it sits elsewhere than that child
+  would place it. A head whose near main cannot be reached, or with no
+  such child, is left as it is. Every pairing is found on the data as it
+  was."
+  [file-data libraries]
+  (let [file {:id (:id file-data) :data file-data}
+
+        convert-shape
+        (fn [container shape]
+          (let [parent (ctn/get-shape container (:parent-id shape))]
+            (when (and (ctk/instance-head? shape)
+                       (ctk/in-component-copy? parent))
+              (let [parent-ref (ctf/find-content-ref-shape file container libraries parent
+                                                           :include-deleted? true
+                                                           :with-context? true)
+                    position   (when (and (some? parent-ref)
+                                          (swap-without-slot? shape parent-ref file libraries))
+                                 (find-replaced-shape file container libraries shape))]
+                (when (some? position)
+                  (cond-> (-> shape
+                              (assoc :shape-ref (:id position))
+                              (update :touched (fnil conj #{}) :swap-group))
+                    ;; keep it where the user sees it
+                    (away-from-position? file container libraries shape position)
+                    (update :touched conj :geometry-group)))))))
+
+        convert-container
+        (fn [container]
+          (let [converted (into [] (keep #(convert-shape container %)) (vals (:objects container)))]
+            (reduce #(assoc-in %1 [:objects (:id %2)] %2) container converted)))]
+    (ctf/update-containers file-data convert-container)))
+
+(defn- mirror-flips
+  "The flips `shape` shows, [x? y?]: its flags, or for a group, which clears
+  them while its transform keeps the mirror, whether it mirrors."
+  [shape]
+  (if (= :group (:type shape))
+    (let [{:keys [a b c d]} (:transform shape)]
+      [(and (some? a) (neg? (- (* a d) (* b c)))) false])
+    [(boolean (:flip-x shape)) (boolean (:flip-y shape))]))
+
+(defn- flips-against
+  "The flips `shape` shows against `root`, [x? y?]: none for the root itself."
+  [shape root]
+  (if (or (nil? root) (= (:id shape) (:id root)))
+    (mirror-flips shape)
+    (mapv not= (mirror-flips shape) (mirror-flips root))))
+
+(defn add-flip-overrides
+  "Store the flips of the file's copies as an override of their own. In files
+  older than the `:flip-group` override, a copy shape that authors its
+  geometry (`:geometry-group`) authors its flips with it. Each such shape
+  whose flips against its copy root differ from those of its near main
+  against the main's root now also holds `:flip-group`, so it keeps them;
+  where they are the same it takes its main's flips from now on. A shape
+  whose near main cannot be reached keeps them too."
+  [file-data libraries]
+  (let [file {:id (:id file-data) :data file-data}
+
+        convert-shape
+        (fn [container shape]
+          (when (and (ctk/in-component-copy? shape)
+                     (ctk/touched-group? shape :geometry-group)
+                     (not (ctk/touched-group? shape :flip-group)))
+            (let [objects (:objects container)
+                  root    (ctn/get-component-shape objects shape)
+                  ref     (ctf/find-ref-shape file container libraries shape
+                                              :include-deleted? true :with-context? true)
+                  ref-obj (:objects (:container (meta ref)))
+                  ref-root (when ref (ctn/get-component-shape ref-obj ref {:allow-main? true}))
+                  own?    (or (nil? ref)
+                              (if (= (:id shape) (:id root))
+                                (not= (mirror-flips shape) (mirror-flips ref))
+                                (not= (flips-against shape root) (flips-against ref ref-root))))]
+              (when own?
+                (update shape :touched conj :flip-group)))))
+
+        convert-container
+        (fn [container]
+          (let [converted (into [] (keep #(convert-shape container %)) (vals (:objects container)))]
+            (reduce #(assoc-in %1 [:objects (:id %2)] %2) container converted)))]
+    (ctf/update-containers file-data convert-container)))
+
 (def ^:private legacy-text-groups
   #{:text-content-attribute :text-content-structure :text-content-structure-same-attrs})
 

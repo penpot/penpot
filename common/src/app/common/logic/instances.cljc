@@ -199,7 +199,7 @@
   every copy level. Keep placement inherited from the old position as
   overrides when it differs from the new main."
   [shape main]
-  (let [placement-groups (disj cll/placement-groups :geometry-group)
+  (let [placement-groups (disj cll/placement-groups :geometry-group :flip-group)
         value            (fn [source attr]
                            (case attr
                              :constraints-h (or (:constraints-h source) (gsh/default-constraints-h shape))

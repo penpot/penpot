@@ -12,15 +12,20 @@
    library."
   (:require
    [app.common.data :as d]
+   [app.common.files.changes-builder :as pcb]
    [app.common.geom.point :as gpt]
+   [app.common.logic.shapes :as cls]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.composable.core :as tm]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.test-helpers.tokens :as ctht]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
+   [app.common.types.tokens-lib :as ctob]
+   [app.common.types.tokens-status :as ctos]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
@@ -226,3 +231,53 @@
     (await (step (dwl/instantiate-component (:id (ftm/current-file)) (cthi/id :c2)
                                             (gpt/point 0 0) {:id-ref id-ref :origin "plugin"})))
     (t/is (= (cthi/id :c2) (:component-id (shape-by-id @id-ref))))))
+
+(defn- library-with-radius-token
+  "A shared library whose token `radius` is 25, and its component :lib-c,
+   whose main applies it."
+  []
+  (-> (ctht/sample-file-with-tokens
+       :file-id :library
+       :is-shared true
+       :lib-fn #(-> %
+                    (ctob/add-set (ctob/make-token-set :id (cthi/new-id! :lib-set) :name "lib-set"))
+                    (ctob/add-theme (ctob/make-token-theme :id (cthi/new-id! :lib-theme)
+                                                           :name "lib-theme"
+                                                           :sets #{"lib-set"}))
+                    (ctob/add-token (cthi/id :lib-set)
+                                    (ctob/make-token :id (cthi/new-id! :radius)
+                                                     :name "radius"
+                                                     :type :border-radius
+                                                     :value 25)))
+       :status-fn #(ctos/set-tokens-status % #{(cthi/id :lib-theme)} #{(cthi/id :lib-set)}))
+      (ctho/add-frame :lib-main)
+      (ctht/apply-token-to-shape :lib-main "radius" [:r1 :r2 :r3 :r4] [:r1 :r2 :r3 :r4] 25)
+      (cthc/make-component :lib-c :lib-main)))
+
+(defn- delete-main
+  [file label]
+  (let [page (cthf/current-page file)
+        [_ changes] (cls/generate-delete-shapes (pcb/empty-changes)
+                                                file
+                                                page
+                                                (:objects page)
+                                                #{(cthi/id label)}
+                                                {})]
+    (cthf/apply-changes file changes)))
+
+;; Scenario: a library main that applies a token is deleted, the token
+;; changes, and a consumer restores the main. Proves: the restored main
+;; takes the current value of the token, not the one it had when deleted.
+(t/deftest ^:async restoring-a-library-main-takes-the-current-token-values
+  (let [library  (library-with-radius-token)
+        file     (-> (cthf/sample-file :file1)
+                     (cthc/instantiate-component :lib-c :copy :library library))
+        library' (-> library
+                     (delete-main :lib-main)
+                     (ctht/update-tokens-lib #(ctob/update-token % (cthi/id :lib-set) (cthi/id :radius)
+                                                                 (fn [token] (assoc token :value 50)))))]
+    (ftm/install! (-> (tm/make-situation file)
+                      (tm/with-aux-files {(:id library') library'})))
+    (await (step (dwl/restore-component (:id library') (cthi/id :lib-c))))
+    (let [main (cths/get-shape (get-in @st/state [:files (:id library')]) :lib-main)]
+      (t/is (= [50 50 50 50] ((juxt :r1 :r2 :r3 :r4) main))))))

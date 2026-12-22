@@ -15,6 +15,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.modifiers :as gm]
+   [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
    [app.common.logic.duplicate :as cld]
    [app.common.logic.libraries :as cll]
@@ -1312,14 +1313,26 @@
         ;; a copy pasted on the page keeps the geometry it showed: what it
         ;; authored, now where it lands, and the orientation and size another
         ;; parent gave it, which its main's need not be
-        (cond-> model
-          (and (#{:paste :library-paste} kind) head main (:shape-ref head)
-               (or (get-in model [new-head :geometry-group])
-                   (and (not (cfh/root? (get objects (:parent-id shape))))
-                        (or (not (gmt/close? (or (:transform head) (gmt/matrix)) (or (:transform main) (gmt/matrix))))
-                            (not (mth/close? (:width (:selrect head)) (:width (:selrect main)) 0.01))
-                            (not (mth/close? (:height (:selrect head)) (:height (:selrect main)) 0.01))))))
-          (assoc-in [new-head :geometry-group] (shadow/author-geometry head nil))))
+        (let [paste?  (and (#{:paste :library-paste} kind) head main (:shape-ref head))
+              kept?   (and paste? (not (cfh/root? (get objects (:parent-id shape)))))
+              x?      (not= (boolean (:flip-x head)) (boolean (:flip-x main)))
+              y?      (not= (boolean (:flip-y head)) (boolean (:flip-y main)))
+              ;; the main mirrored on its own axes to show the head's flips
+              mirrored (when paste?
+                         (gmt/multiply (or (:transform main) (gmt/matrix))
+                                       (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))))]
+          (cond-> model
+            (and paste?
+                 (or (get-in model [new-head :geometry-group])
+                     (and kept?
+                          (or (not (gmt/close? (or (:transform head) (gmt/matrix)) mirrored))
+                              (not (mth/close? (:width (:selrect head)) (:width (:selrect main)) 0.01))
+                              (not (mth/close? (:height (:selrect head)) (:height (:selrect main)) 0.01))))))
+            (assoc-in [new-head :geometry-group] (shadow/author-geometry head nil))
+
+            ;; and the flips another parent gave it
+            (and kept? (or x? y?) (not (#{:group :bool} (:type head))))
+            (assoc-in [new-head :flip-group] (shadow/values head :flip-group)))))
       (:swap :switch)
       (let [after-objects (all-objects after)
             old-main (get-in (cf/libraries before) [(:component-file shape) :data :components
@@ -1391,8 +1404,14 @@
                   model
                   (cfh/get-children-ids objects (:id laid)))
 
+          ;; a flip that mirrors the shape in place authors its flips alone
+          (and (:shape-ref shape) (ctn/mirrored-in-place? shape shape-after))
+          (assoc-in model [id :flip-group] (shadow/values shape-after :flip-group))
+
           (and (:shape-ref shape) changed?)
-          (assoc-in model [id group] (shadow/author-geometry shape-after origin (not position?)))
+          (cond-> (assoc-in model [id group] (shadow/author-geometry shape-after origin (not position?)))
+            (not (shadow/same-value? shape-after :flip-group (shadow/values shape :flip-group)))
+            (assoc-in [id :flip-group] (shadow/values shape-after :flip-group)))
 
           :else
           model))

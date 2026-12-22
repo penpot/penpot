@@ -335,10 +335,8 @@
    copy that was swapped (orig-swapped-child), and its related shape on the new copy
    (related-shape-in-new), move the orig-swapped-child into the parent of
    related-shape-in-new, make it take the place of related-shape-in-new, and
-   then delete related-shape-in-new. With `outer-swap?`, an outer main swapped
-   it, and its subtree first comes to refer to the main of its own component,
-   keeping the overrides of the outer mains."
-  [changes related-shape-in-new orig-swapped-child ldata page libraries outer-swap?]
+   then delete related-shape-in-new."
+  [changes related-shape-in-new orig-swapped-child ldata page libraries]
   (let [;; Before to the swap, temporary move the previous
         ;; shape to the root panel to avoid problems when
         ;; the previous parent is deleted.
@@ -370,20 +368,14 @@
         position       (ctf/find-ref-shape file (assoc page :objects objects) libraries related-shape-in-new
                                            :include-deleted? true
                                            :with-context? true)
-        ;; the objects with the subtree of the child showing its own component
-        reheaded       (or (when outer-swap?
-                             (cld/content-reheaded file (ctn/make-container (assoc page :objects objects) :page)
-                                                   libraries objects (get objects child-id)
-                                                   (fn [objects _] objects)))
-                           objects)
-        take-position  (ctf/take-position file libraries reheaded (get reheaded child-id)
+        take-position  (ctf/take-position file libraries objects (get objects child-id)
                                           (:shape-ref related-shape-in-new) position)]
 
     (-> changes
         ;; Take the place of the related shape
         (pcb/update-shapes
          (cfh/get-children-ids-with-self objects child-id)
-         #(take-position (get reheaded (:id %)))
+         take-position
          {:ignore-touched true})
 
         ;; and its placement, as sync would give it
@@ -465,7 +457,8 @@
 
 (defn- keep-orientation-override
   "Retained orientation that differs from the new component's expected
-   placement needs a geometry override to survive later sync."
+   placement needs an override to survive later sync: a turn the geometry
+   override, flips the flip override."
   [changes shape baseline page ldata component-id position]
   (let [parent (get-in page [:objects (:parent-id shape)])
         main (ctf/get-component-root ldata (ctkl/get-component ldata component-id))
@@ -481,13 +474,19 @@
         flip (fn [key]
                (odd? (count (filter identity [(get baseline key) (get parent key)
                                               (get main-parent key)]))))
-        changed? (or (not (mth/close? (mod (or (:rotation shape) 0) 360) rotation 0.01))
-                     (not= (boolean (:flip-x shape)) (flip :flip-x))
-                     (not= (boolean (:flip-y shape)) (flip :flip-y)))]
+        flipped? (or (not= (boolean (:flip-x shape)) (flip :flip-x))
+                     (not= (boolean (:flip-y shape)) (flip :flip-y)))
+        ;; under one flip, the turn a flip stores reads the other way
+        turned?  (not (or (mth/close? (mod (or (:rotation shape) 0) 360) rotation 0.01)
+                          (and flipped? (not= (boolean (:flip-x shape)) (boolean (:flip-y shape)))
+                               (mth/close? (mod (- (or (:rotation shape) 0)) 360) rotation 0.01))))
+        groups   (cond-> #{}
+                   turned?  (conj :geometry-group)
+                   flipped? (conj :flip-group))]
     (cond-> changes
-      changed?
+      (seq groups)
       (pcb/update-shapes [(:id shape)]
-                         #(update % :touched (fnil conj #{}) :geometry-group)
+                         #(update % :touched (fnil into #{}) groups)
                          {:ignore-touched true}))))
 
 (defn- grid-cells-by-path
@@ -558,18 +557,19 @@
         orig-base-ref-shape (ctf/find-remote-shape container libraries original-shape {:with-context? true})
         orig-ref-objects    (:objects (:container (meta orig-base-ref-shape)))
 
-        ;; Heads swapped in an outer main, kept as the ones swapped in the copy
+        ;; Heads swapped in an outer main: the swap belongs to that main, so
+        ;; they go with the old copy, their subtree and groups included
         outer-swapped       (clsw/outer-swapped-ids container libraries original-shape (:id orig-base-ref-shape))
 
-        ;; Get the touched children of the original-shape, and the ones
-        ;; swapped in an outer main.
+        ;; Get the touched children of the original-shape.
         ;; Ignore children of swapped items, because
         ;; they will be moved without change when
         ;; managing their swapped ancestor
         orig-touched       (->> original-shapes
                                 ;; Add to each shape also the touched of its ref chain
                                 (map #(add-touched-from-ref-chain container libraries %))
-                                (filter #(or (seq (:touched %)) (contains? outer-swapped (:id %))))
+                                (filter #(seq (:touched %)))
+                                (remove #(contains? outer-swapped (:id %)))
                                 (remove
                                  #(child-of-swapped? %
                                                      page-objects
@@ -607,8 +607,7 @@
                                  orig-base-ref-shape
                                  (find-shape-ref-child-of container libraries old (:id orig-base-ref-shape)))
                       new      (get new-shapes-map (get o-ref-shapes-p-map (:id old-ref)))
-                      swapped? (and (not root?)
-                                    (or (ctk/swapped? old) (contains? outer-swapped (:id old))))
+                      swapped? (and (not root?) (ctk/swapped? old))
                       ;; a swap is kept only where the new variant holds a copy,
                       ;; and when it does not nest the new variant in itself
                       new      (when (or (not swapped?)
@@ -653,8 +652,7 @@
                     (drop-swapped-item changes old ldata page)
 
                     swapped?
-                    (keep-swapped-item changes new old ldata page libraries
-                                       (contains? outer-swapped (:id old)))
+                    (keep-swapped-item changes new old ldata page libraries)
 
                     :else
                     (clsw/update-attrs-on-switch changes new old new-shape original-shape
@@ -703,7 +701,9 @@
                                     (not= (boolean (:flip-x original-shape)) (flip :flip-x))
                                     (not= (boolean (:flip-y original-shape)) (flip :flip-y))))
         carried-orientation? (and (some #(and (= (:id %) (:id original-shape))
-                                              (ctk/touched-group? % :geometry-group)) orig-touched)
+                                              (or (ctk/touched-group? % :geometry-group)
+                                                  (ctk/touched-group? % :flip-group)))
+                                        orig-touched)
                                   authored-orientation?
                                   (same-orientation? orig-base-ref-shape new-main))
         ;; A switch keeps orientation even when the old main supplied it.
@@ -721,7 +721,9 @@
         ;; A carried size changes the frame its untouched children follow,
         ;; and an ended swap shows its position: both sync as an ordinary copy.
         changes             (cond-> changes
-                              (or ended-swap? (some #(ctk/touched-group? % :geometry-group) orig-touched))
+                              (or ended-swap? (some #(or (ctk/touched-group? % :geometry-group)
+                                                         (ctk/touched-group? % :flip-group))
+                                                    orig-touched))
                               (cll/generate-sync-shape-direct
                                nil libraries (assoc container :objects (pcb/get-objects changes))
                                (:id new-shape) false))
@@ -853,7 +855,7 @@
                                (cfh/get-parents objects (:id shape))))
         outer-swapped (clsw/outer-swapped-ids container libraries shape (:id base-ref))]
     (into #{}
-          (comp (filter #(or (ctk/swapped? %) (contains? outer-swapped (:id %))))
+          (comp (filter ctk/swapped?)
                 (remove #(child-of-swapped? % objects (:id shape) outer-swapped))
                 (filter (fn [old]
                           (let [old-ref (find-shape-ref-child-of container libraries old (:id base-ref))
@@ -866,7 +868,8 @@
 (defn generate-component-swap-in-place
   "Swap the copy head `shape` of `page` for a copy of the component
    `component-id` of library data `ldata`. The new head takes the old one's
-   place: its index in the parent, its grid cell and its `swap-keep-attrs`.
+   place: its index in the parent, its grid cell and the values
+   `clsw/get-kept-values` gives.
    With `keep-touched?`, the old head's overrides are carried over (the
    variant switch flavour). Returns `[new-shape changes updated-parent-ids]`,
    where the parent ids need a layout update."
@@ -878,7 +881,7 @@
         target-cell (when (ctsl/grid-layout? parent)
                       (ctsl/get-cell-by-shape-id parent (:id shape)))
         index       (shape-index objects (:parent-id shape) (:id shape))
-        keep-props  (select-keys shape ctk/swap-keep-attrs)
+        keep-props  (clsw/get-kept-values shape keep-touched?)
 
         [new-shape all-parents changes]
         (clsw/generate-component-swap changes objects shape ldata page libraries component-id

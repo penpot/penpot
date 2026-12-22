@@ -10,7 +10,6 @@
   (:require
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
-   [app.common.logic.libraries :as cll]
    [app.common.math :as mth]
    [app.common.test-helpers.composable.comp.nodes :as n]
    [app.common.test-helpers.composable.geometry :as geom]
@@ -65,7 +64,8 @@
    :grids-group [:grids]
    :show-content [:show-content]
    :content-group [:bool-type :bool-content]
-   :geometry-group [:width :height :rotation :flip-x :flip-y :content-scale]
+   :geometry-group [:width :height :rotation :content-scale]
+   :flip-group [:flip-x :flip-y]
    :text-font-group [:grow-type :font-family :font-size :font-style :font-weight]
    :text-display-group [:letter-spacing :line-height :text-align]
    :constraints-group [:constraints-h :constraints-v :fixed-scroll]
@@ -184,7 +184,19 @@
      true
      (if-let [unit (get text-groups group)]
        (not (contains? (thtx/override-units (:content expected) (:content shape)) unit))
-       (if (= group :geometry-group)
+       (cond
+         ;; flipping both axes is a half turn, which the shape may store instead
+         (= group :flip-group)
+         (let [mirror? (fn [values] (not= (boolean (:flip-x values)) (boolean (:flip-y values))))]
+           (if (and (= :group (:type shape)) (:transform shape))
+             ;; a group's transform holds its mirror, whatever its flags say
+             (let [{:keys [a b c d]} (:transform shape)]
+               (= (mirror? expected) (neg? (- (* a d) (* b c)))))
+             (let [x? (not= (boolean (:flip-x expected)) (boolean (:flip-x shape)))
+                   y? (not= (boolean (:flip-y expected)) (boolean (:flip-y shape)))]
+               (= x? y?))))
+
+         (= group :geometry-group)
          (let [sized (if objects (layout-sized shape objects) #{})
                parent (get objects (:parent-id shape))
                ;; a group or bool takes its bounds from its children, which follow its board
@@ -211,9 +223,12 @@
                ;; expected rotation and flips match when they decompose it,
                ;; whichever rotation and flips the shape stores for it
                oriented (when (and (not placed) (not derived) (:transform shape) (geom/rigid? shape)
-                                   (number? (:rotation expected))
-                                   (contains? expected :flip-x) (contains? expected :flip-y))
-                          (geom/decomposes? (merge shape (select-keys expected [:rotation :flip-x :flip-y]))))
+                                   (number? (:rotation expected)))
+                          (if (and (contains? expected :flip-x) (contains? expected :flip-y))
+                            (geom/decomposes? (merge shape (select-keys expected [:rotation :flip-x :flip-y])))
+                            ;; flips are an override of their own: the turn holds under
+                            ;; the flips the shape shows
+                            (geom/decomposes? (assoc shape :rotation (:rotation expected)))))
                ;; flipping both axes is a half turn, so a shape storing both
                ;; flips the other way stores the same transform turned by 180
                expected (if (and (number? (:rotation expected))
@@ -264,6 +279,8 @@
                               (and (#{:width :height} key) (number? value) (number? actual)) (mth/close? value actual 0.01)
                               (and (number? value) (number? actual)) (mth/close? value actual 1e-10)
                               :else (= value actual)))) expected)))
+
+         :else
          (= expected (values shape group)))))))
 
 (defn edit-text
@@ -342,7 +359,8 @@
 
 (defn- in-orientation
   "`values` turned and flipped from the frame of `source` to that of
-   `target`; `sign` (`geom/turn-sign`) tells which way the rotation stores it."
+   `target`; `sign` (`geom/turn-sign`) tells which way the rotation stores it.
+   Flips change only where `values` hold them."
   ([values source target] (in-orientation values source target 1))
   ([values source target sign]
    (let [flipped (reduce (fn [values key]
@@ -350,8 +368,21 @@
                              (not= (boolean (get source key)) (boolean (get target key)))
                              (update key not)))
                          values
-                         [:flip-x :flip-y])]
-     (assoc flipped :rotation (geom/reoriented-rotation values sign source target flipped)))))
+                         [:flip-x :flip-y])
+         held    (filter #(contains? values %) [:flip-x :flip-y])]
+     (-> (merge values (select-keys flipped held))
+         (assoc :rotation (geom/reoriented-rotation values sign source target flipped))))))
+
+(defn- in-flips
+  "The flips `values` toggled where the frames of `source` and `target`
+   show different flips."
+  [values source target]
+  (reduce (fn [values key]
+            (cond-> values
+              (not= (boolean (get source key)) (boolean (get target key)))
+              (update key not)))
+          values
+          [:flip-x :flip-y]))
 
 (defn detach
   "A detached outer head loses its groups. Surviving nested copies inherit
@@ -367,7 +398,10 @@
                       inherited (grid/remap-groups (get model ref) (grid/get-child-map before source original))
                       inherited (cond-> inherited
                                   (:geometry-group inherited)
-                                  (update :geometry-group in-orientation source original))]
+                                  (update :geometry-group in-orientation source original)
+
+                                  (:flip-group inherited)
+                                  (update :flip-group in-flips source original))]
                   (if (or (nil? ref) (contains? seen ref) (= ref new-ref))
                     ;; the detach keeps the text the copy shows, which may
                     ;; have dropped a typography of a skipped link
@@ -380,7 +414,7 @@
                     (recur source
                            (merge (if swapped?
                                     (cond-> (select-keys inherited
-                                                         (filter #(or (#{:geometry-group :constraints-group} %)
+                                                         (filter #(or (#{:geometry-group :flip-group :constraints-group} %)
                                                                       (.startsWith (name %) "layout-item-"))
                                                                  (keys inherited)))
                                       (:geometry-group inherited)
@@ -504,7 +538,7 @@
   [model before after root-id]
   (letfn [(content-overrides [shape reference]
             (when reference
-              (let [content-groups (remove #(or (#{:geometry-group :constraints-group} %)
+              (let [content-groups (remove #(or (#{:geometry-group :flip-group :constraints-group} %)
                                                 (.startsWith (name %) "layout-item-"))
                                            (keys attributes))
                     groups (into {}
@@ -543,31 +577,43 @@
                   ;; the turn the copy root inherits places it and is not pushed:
                   ;; all of a top root's that authors no geometry, else its parent's
                   inherits-all? (and (:component-root root) (not (get-in model [root-id :geometry-group])))
-                  geometry (cond-> (values shape :geometry-group)
-                             inherits-all?
-                             (in-orientation root main-root sign)
+                  ;; its turn and flips in the frame of the main
+                  orientation (cond-> (merge (values shape :geometry-group) (values shape :flip-group))
+                                inherits-all?
+                                (in-orientation root main-root sign)
 
-                             (and (not inherits-all?) root-parent)
-                             (in-orientation root-parent main-parent sign))
+                                (and (not inherits-all?) root-parent)
+                                (in-orientation root-parent main-parent sign))
+                  geometry (dissoc orientation :flip-x :flip-y)
+                  flips (select-keys orientation [:flip-x :flip-y])
                   replaced (when (and (contains? groups :swap-group)
                                       (not= (:shape-ref shape) (:shape-ref updated)))
                              (get before (:shape-ref shape)))
                   ;; a head pushed in place of a copy child takes the placement that child authored
                   placement (when (:shape-ref (get before (:parent-id replaced)))
-                              (filter #(or (#{:geometry-group :constraints-group} %)
+                              (filter #(or (#{:geometry-group :flip-group :constraints-group} %)
                                            (.startsWith (name %) "layout-item-"))
                                       (keys (get model (:id replaced)))))
                   expected (when pushed-swap?
-                             (in-orientation (values content-main :geometry-group)
+                             (in-orientation (merge (values content-main :geometry-group)
+                                                    (values content-main :flip-group))
                                              (get before (:parent-id content-main))
                                              (get after (:parent-id ref))))
+                  flipped? (and pushed-swap?
+                                (or (not= (boolean (:flip-x orientation)) (boolean (:flip-x expected)))
+                                    (not= (boolean (:flip-y orientation)) (boolean (:flip-y expected)))))
+                  ;; turned apart from its main once mirrored alike on its own axes
+                  turned? (and pushed-swap?
+                               (not (same-value? (merge orientation (select-keys expected [:flip-x :flip-y]))
+                                                 :geometry-group
+                                                 (select-keys expected [:rotation :flip-x :flip-y]))))
                   groups (cond-> groups
-                           ;; a pushed swap authors geometry in the frame of its main
-                           (and pushed-swap?
-                                (or (contains? groups :geometry-group)
-                                    (not (same-value? geometry :geometry-group
-                                                      (select-keys expected [:rotation :flip-x :flip-y])))))
+                           ;; a pushed swap authors its turn and flips in the frame of its main
+                           (and pushed-swap? (or (contains? groups :geometry-group) turned?))
                            (assoc :geometry-group geometry)
+
+                           (and pushed-swap? (or (contains? groups :flip-group) flipped?))
+                           (assoc :flip-group flips)
 
                            (and pushed-swap?
                                 (not (same-value? shape :constraints-group (values content-main :constraints-group))))
@@ -581,7 +627,10 @@
 
                            (seq placement)
                            (merge (into {} (map (fn [group]
-                                                  [group (if (= :geometry-group group) geometry (values shape group))]))
+                                                  [group (case group
+                                                           :geometry-group geometry
+                                                           :flip-group flips
+                                                           (values shape group))]))
                                         placement))
 
                            ;; a main shape the push keeps turns with its main afterwards;
@@ -596,7 +645,18 @@
                                        (in-orientation geometry (get before (:parent-id shape))
                                                        (if (contains? before (:id ref))
                                                          (get before (:parent-id ref))
-                                                         (get after (:parent-id ref))))))))
+                                                         (get after (:parent-id ref)))))))
+
+                           ;; and so do its own flips
+                           (and (:flip-group groups) (not pushed-swap?))
+                           (update :flip-group
+                                   (fn [flips]
+                                     (if (= (:id shape) root-id)
+                                       (in-flips flips root main-root)
+                                       (in-flips flips (get before (:parent-id shape))
+                                                 (if (contains? before (:id ref))
+                                                   (get before (:parent-id ref))
+                                                   (get after (:parent-id ref))))))))
                   ;; a variant main keeps its set's name, and the copy root its own
                   kept-name (when (and (= id root-id) (:variant-id ref)) (:name-group groups))
                   groups (cond-> groups kept-name (dissoc :name-group))
@@ -695,8 +755,11 @@
                      (with-meta (values expected :geometry-group) (meta (:geometry-group groups))))
            (let [geometry (:geometry-group groups)
                  ;; the way the authored rotation, not the one `old` stores, decomposes its transform
-                 sign (geom/turn-sign (merge old (select-keys geometry [:rotation :flip-x :flip-y])))]
-             (update-in result [id :geometry-group] in-orientation parent new-parent sign)))
+                 sign (geom/turn-sign (merge old (:flip-group groups) (select-keys geometry [:rotation])))]
+             (cond-> (update-in result [id :geometry-group] in-orientation parent new-parent sign)
+               ;; its own flips stay relative to the parent
+               (:flip-group groups)
+               (update-in [id :flip-group] in-flips parent new-parent))))
          result)))
    model model))
 
@@ -839,54 +902,6 @@
                                   (mapcat #(rest (subtree-shapes before (:id %))))
                                   (map :id))
                             (subtree-shapes before root-id))
-        ;; the heads an outer main swapped, with no swap of their own: the
-        ;; references of each reach that swap before the old main, `level`
-        ;; links up, by id
-        outer-levels (into {}
-                           (keep (fn [shape]
-                                   (when (and (not= root-id (:id shape))
-                                              (some? (:component-id shape))
-                                              (not (contains? (get model (:id shape)) :swap-group))
-                                              (not (contains? swapped-below (:id shape))))
-                                     (->> (iterate #(get before (:shape-ref %)) shape)
-                                          rest
-                                          (take-while #(and (some? %) (not (contains? old-paths (:id %)))))
-                                          (take 16)
-                                          (map-indexed vector)
-                                          (some (fn [[level ref]]
-                                                  (when (contains? (get model (:id ref)) :swap-group)
-                                                    [(:id shape) (inc level)])))))))
-                           (subtree-shapes before root-id))
-        ;; only the outermost of them, which carries the ones below
-        outer-levels (into {}
-                           (remove (fn [[id _]]
-                                     (->> (iterate #(get before (:parent-id %)) (get before id))
-                                          rest
-                                          (take-while #(and (some? %) (not= root-id (:id %))))
-                                          (some #(contains? outer-levels (:id %))))))
-                           outer-levels)
-        ;; kept, such a head and the shapes below it take the overrides the
-        ;; references they skip author; a swap below takes only its placement
-        outer-inherited
-        (into {}
-              (mapcat
-               (fn [[head-id level]]
-                 (let [swapped (into #{}
-                                     (comp (filter #(and (not= head-id (:id %))
-                                                         (contains? (get model (:id %)) :swap-group)))
-                                           (map :id))
-                                     (subtree-shapes before head-id))
-                       below   (into #{} (comp (mapcat #(rest (subtree-shapes before %))) (map :id)) swapped)]
-                   (for [shape (subtree-shapes before head-id)
-                         :when (not (contains? below (:id shape)))]
-                     (let [links  (->> (iterate #(get before (:shape-ref %)) shape)
-                                       rest
-                                       (take level)
-                                       (take-while some?))
-                           groups (apply merge (map #(get model (:id %)) (reverse links)))]
-                       [(:id shape) (cond-> (dissoc groups :swap-group)
-                                      (contains? swapped (:id shape)) (select-keys cll/placement-groups))]))))
-               outer-levels))
         old-copies (into {} (keep (fn [shape]
                                     (when-not (contains? swapped-below (:id shape))
                                       (when-let [[main groups] (source before old-paths old-main-id shape)]
@@ -928,15 +943,14 @@
           (reduce
            (fn [result shape]
              (if (and (not= root-id (:id shape)) (contains? before (:id shape)))
-               ;; A switch keeps an authored swapped subtree, or one an outer
-               ;; main swapped, with its ids; the swap ends where the new
-               ;; position holds the same component.
+               ;; A switch keeps an authored swapped subtree with its ids; a
+               ;; swap an outer main made goes with the old copy. The swap
+               ;; ends where the new position holds the same component.
                (let [position (get after (:shape-ref shape))
                      same?    (and position
                                    (= (:component-id position) (:component-id shape))
                                    (= (:component-file position) (:component-file shape)))
-                     groups   (cond-> (merge (get outer-inherited (:id shape)) (get model (:id shape)))
-                                (and (contains? outer-levels (:id shape)) (not same?)) (assoc :swap-group {})
+                     groups   (cond-> (get model (:id shape))
                                 same? (dissoc :swap-group))]
                  (cond-> result (seq groups) (assoc (:id shape) groups)))
                (if-let [[main _] (source after new-paths new-main-id shape)]
@@ -1020,7 +1034,11 @@
                               root? (= root-id (:id shape))
                               ;; the new main as the new copy shows it: a child turns
                               ;; with the orientation its new parent shows
+                              ;; flips are an override of their own, but they tell how a turn reads
                               placed (cond-> (values main group)
+                                       (= :geometry-group group)
+                                       (merge (values main :flip-group))
+
                                        (and root? (= :geometry-group group))
                                        (merge {:rotation placed-rotation}
                                               (placed-flips main (get after (:parent-id main)) new-parent))
@@ -1072,6 +1090,9 @@
                                                      (when (and root? (= :geometry-group group)) position-orientation)
                                                      ;; an attribute the copy leaves unset carries as unset
                                                      (into {} (map #(vector % (get old %))) carried))
+                                        (= group :geometry-group)
+                                        (dissoc :flip-x :flip-y)
+
                                         ;; a corner carries its token, or its lack of one, with its radius
                                         (= group :radius-group)
                                         (assoc :applied-tokens
@@ -1088,6 +1109,10 @@
                              (into {} (remove #(.startsWith (name (key %)) "layout-item-"))))))
                  result)))
            cleared (subtree-shapes after root-id)))
+        ;; a swap keeps the old head's own constraints
+        result (cond-> result
+                 (and (not keep?) (contains? (get model root-id) :constraints-group))
+                 (assoc-in [root-id :constraints-group] (get-in model [root-id :constraints-group])))
         root (get after root-id)
         old-root (get before root-id)
         parent (get after (:parent-id root))
@@ -1102,9 +1127,12 @@
         flip (fn [key]
                (odd? (count (filter identity [(get baseline key) (get parent key)
                                               (get baseline-parent key)]))))
-        retained-orientation? (or (not (mth/close? (mod (or (:rotation old-root) 0) 360) rotation 0.01))
-                                  (not= (boolean (:flip-x old-root)) (flip :flip-x))
-                                  (not= (boolean (:flip-y old-root)) (flip :flip-y)))
+        retained-flips? (or (not= (boolean (:flip-x old-root)) (flip :flip-x))
+                            (not= (boolean (:flip-y old-root)) (flip :flip-y)))
+        ;; under one flip, the turn a flip stores reads the other way
+        retained-turn? (not (or (mth/close? (mod (or (:rotation old-root) 0) 360) rotation 0.01)
+                                (and retained-flips? (mirrored? old-root)
+                                     (mth/close? (mod (- (or (:rotation old-root) 0)) 360) rotation 0.01))))
         ;; a swap keeps the old head's layout item values, and their overrides
         layout-items (into {} (filter #(.startsWith (name (key %)) "layout-item-")) (get model root-id))
         ;; the position as the head's constraints place it, when the head
@@ -1122,10 +1150,13 @@
                                           (first (:points (geom/child-placement position (get after (:parent-id position))
                                                                                 parent placing))))))]
     (cond-> result
-      retained-orientation?
+      retained-turn?
       (assoc-in [root-id :geometry-group]
                 (merge (or (get-in result [root-id :geometry-group]) (values main :geometry-group))
-                       (select-keys old-root [:rotation :flip-x :flip-y])))
+                       (select-keys old-root [:rotation])))
+
+      retained-flips?
+      (assoc-in [root-id :flip-group] (values old-root :flip-group))
 
       kept-place?
       (assoc-in [root-id :geometry-group] (author-geometry root parent))

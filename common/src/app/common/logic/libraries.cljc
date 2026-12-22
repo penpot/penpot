@@ -81,7 +81,7 @@
 
 ;; Touched groups of the placement attributes and of the position
 (def placement-groups
-  (into #{:geometry-group} (map #(ctk/resolve-sync-group :rect %)) placement-attrs))
+  (into #{:geometry-group :flip-group} (map #(ctk/resolve-sync-group :rect %)) placement-attrs))
 
 (defn enabled-shape?
   [id container]
@@ -111,6 +111,8 @@
 (declare asset-user?)
 
 (declare generate-sync-shape-direct)
+(declare framed-root)
+(declare constraint-sized-main)
 (declare sync-copy-recursive)
 (declare update-main-recursive)
 (declare mark-local-changes)
@@ -133,6 +135,7 @@
 (declare update-layout-children)
 (declare update-swapped-placement)
 (declare orient-like)
+(declare token-attrs-by-sync-attr)
 (declare reposition-shape)
 
 (defn pretty-file
@@ -444,7 +447,9 @@
                                      :file           file
                                      :libraries      libraries
                                      ;; Reset also places new children in the main's frame.
-                                     :root-inst      (cond-> shape-inst reset? (dissoc :touched))
+                                     :root-inst      (if reset?
+                                                       (dissoc shape-inst :touched)
+                                                       (framed-root container shape-inst shape-main))
                                      :root-main      shape-main
                                      :reset?         reset?
                                      :subtree        subtree-id
@@ -635,6 +640,85 @@
       (-> (set-touched shape-inst container nil)
           (change-remote-synced shape-inst container nil)))))
 
+(declare flips)
+
+(defn- mirrored-on-own-axes
+  "`shape` mirrored around its center on its own axes: across its vertical
+   axis with `x?`, its horizontal one with `y?`. Its corners, size and turn
+   stay; its flips and content change."
+  [shape x? y?]
+  (let [axes   (axes-matrix shape)
+        target (-> shape
+                   (assoc :transform (gmt/multiply axes (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))))
+                   (cond-> (= :group (:type shape)) (assoc :flip-x (not= x? y?) :flip-y false))
+                   (cond-> (not= :group (:type shape))
+                     (-> (update :flip-x #(cond-> (boolean %) x? not))
+                         (update :flip-y #(cond-> (boolean %) y? not)))))]
+    (if-let [turn (orient-like shape target (gsh/shape->center shape))]
+      (assoc (turn shape) :rotation (:rotation shape))
+      shape)))
+
+(defn- flip-difference
+  "The axes, [x? y?], on which `shape` and `other` show different flips."
+  [shape other]
+  (let [a (flips shape) b (flips other)]
+    [(not= (:flip-x a) (:flip-x b)) (not= (:flip-y a) (:flip-y b))]))
+
+(defn- mirror-difference
+  "The flip difference `[x? y?]` of a shape that owns its turn: flips apart
+   on both axes are a half turn, which is its own."
+  [[x? y?]]
+  (if (and x? y?) [false false] [x? y?]))
+
+(defn- kept-orientation-groups
+  "The override groups that keep the orientation of the copy shape `shape`
+   where `like?` tells it apart from its main: none when alike, `:flip-group`
+   alone when mirroring it on its own axes by the flips `[x? y?]` it shows
+   apart makes it alike, else `:geometry-group`, with `:flip-group` when its
+   flips differ."
+  [shape [x? y?] like?]
+  (cond
+    (like? shape) #{}
+    (and (or x? y?) (like? (mirrored-on-own-axes shape x? y?))) #{:flip-group}
+    (or x? y?) #{:geometry-group :flip-group}
+    :else #{:geometry-group}))
+
+(defn- relative-flip-difference
+  "The axes, [x? y?], on which the copy shape `shape-inst`, against its root
+   `root-inst`, and its main `shape-main`, against `root-main`, show
+   different flips."
+  [shape-inst root-inst shape-main root-main]
+  (let [[cx cy] (flip-difference shape-inst root-inst)
+        [mx my] (flip-difference shape-main root-main)]
+    [(not= cx mx) (not= cy my)]))
+
+(defn- framed-root
+  "The copy root `shape-inst` as sync leaves its turn and flips, which its
+   subtree follows: its turn and size come from its own geometry when it
+   authors it, else from its main `shape-main`, and its flips come from its
+   own flip when it authors it, else from the main, mirroring it on its own
+   axes. A root that authors only its flips gets `:geometry-group` here, so
+   its subtree follows this frame."
+  [container shape-inst shape-main]
+  (let [geometry? (boolean (ctk/touched-group? shape-inst :geometry-group))
+        flip?     (boolean (ctk/touched-group? shape-inst :flip-group))
+        [x? y?]   (flip-difference shape-inst shape-main)]
+    (cond
+      (= geometry? flip?)
+      shape-inst
+
+      geometry?
+      (let [[x? y?] (mirror-difference [x? y?])]
+        (cond-> shape-inst (or x? y?) (mirrored-on-own-axes x? y?)))
+
+      :else
+      (let [main  (or (constraint-sized-main container shape-inst shape-main) shape-main)
+            attrs (cond-> placement-geometry-attrs (= :path (:type shape-inst)) (conj :content))
+            moved (merge shape-inst
+                         (select-keys (reposition-shape main shape-main shape-inst) attrs))]
+        (-> (cond-> moved (or x? y?) (mirrored-on-own-axes x? y?))
+            (update :touched ctk/set-touched-group :geometry-group))))))
+
 (defn- in-main-frame
   "The copy shape `shape-inst` expressed in the frame of the main, as
   `reposition-shape` would place it from there: turned back by the roots'
@@ -647,8 +731,6 @@
         delta (gpt/subtract (gpt/point (-> root-main :selrect :x) (-> root-main :selrect :y))
                             (gpt/point (-> root-inst :selrect :x) (-> root-inst :selrect :y)))]
     (gsh/move shape delta)))
-
-(declare flips)
 
 (defn- close-geometry?
   "Whether `shape` and `other` have the same geometry, within `precision`:
@@ -891,12 +973,31 @@
           ;; a grid copy with its own cells orders its children as they flow
           own-flow?      (and (not reset?) (ctsl/grid-layout? shape-inst)
                               (ctk/touched-group? shape-inst :layout-grid-cells))
+          root?          (= (:id shape-inst) (:id (:root-inst ctx)))
+          own-geometry?  (boolean (and (not reset?) (or (ctk/touched-group? shape-inst :geometry-group)
+                                                        (constraint-kept? container shape-inst shape-main))))
+          own-flip?      (boolean (and (not reset?) (ctk/touched-group? shape-inst :flip-group)))
+          ;; a shape that authors one of its geometry and its flips, but not
+          ;; both, mirrors on its own axes where its flips against its root
+          ;; differ from those of the side that owns them
+          [flip-x? flip-y?] (if (and (not root?) (not= own-geometry? own-flip?))
+                              (cond-> (relative-flip-difference shape-inst
+                                                                (ctn/get-shape container (:id (:root-inst ctx)))
+                                                                shape-main
+                                                                (ctn/get-shape main-container (:id (:root-main ctx))))
+                                own-geometry? (mirror-difference))
+                              [false false])
+          mirror?        (or flip-x? flip-y?)
           placed         (cond
-                           (and (not reset?) (or (ctk/touched-group? shape-inst :geometry-group)
-                                                 (constraint-kept? container shape-inst shape-main)))
-                           (in-main-frame shape-inst (:root-inst ctx) (:root-main ctx))
+                           own-geometry?
+                           (cond-> (in-main-frame (if root? (:root-inst ctx) shape-inst)
+                                                  (:root-inst ctx) (:root-main ctx))
+                             mirror? (mirrored-on-own-axes flip-x? flip-y?))
 
-                           (and (not reset?) (= (:id shape-inst) (:id (:root-inst ctx))))
+                           (and own-flip? mirror?)
+                           (mirrored-on-own-axes shape-main flip-x? flip-y?)
+
+                           (and (not reset?) root?)
                            (constraint-sized-main container shape-inst shape-main))
           main-container (cond-> main-container
                            (and (some? placed) (not (close-geometry? placed shape-main)))
@@ -963,21 +1064,28 @@
         (pcb/update-component id #(assoc % :path path :name name)))))
 
 (defn- settle-updated-main-placement
+  "Place the swapped heads of the main of `component`, as `changes` leave
+   them, by the positions they take, the heads a pushed swap adds included."
   [changes libraries component-file component]
   (let [file      (get libraries component-file)
         container (ctf/get-component-container (:data file) component)
         objects   (:objects container)
-        ids       (filter #(ctk/swapped? (get objects %))
-                          (cfh/get-children-ids objects (:main-instance-id component)))]
-    (if (seq ids)
-      (let [redo      (into [] (remove :local-change?) (:redo-changes changes))
-            file      (update file :data cfc/process-changes redo false)
-            page      (ctf/get-component-container (:data file) component)
-            placement (-> (pcb/empty-changes)
-                          (pcb/with-container page)
-                          (pcb/with-objects (:objects page))
-                          (generate-sync-transformed-placement file libraries page objects ids))]
-        (pcb/concat-changes changes placement))
+        swapped   (fn [objects]
+                    (filter #(ctk/swapped? (get objects %))
+                            (cfh/get-children-ids objects (:main-instance-id component))))
+        redo      (into [] (remove :local-change?) (:redo-changes changes))]
+    ;; only a main with swapped heads, or one the push adds shapes to, has any
+    (if (or (seq (swapped objects)) (some #(= :add-obj (:type %)) redo))
+      (let [file (update file :data cfc/process-changes redo false)
+            page (ctf/get-component-container (:data file) component)
+            ids  (swapped (:objects page))]
+        (if (seq ids)
+          (pcb/concat-changes changes
+                              (-> (pcb/empty-changes)
+                                  (pcb/with-container page)
+                                  (pcb/with-objects (:objects page))
+                                  (generate-sync-transformed-placement file libraries page objects ids)))
+          changes))
       changes)))
 
 (defn update-main-nesting-loop?
@@ -1090,10 +1198,16 @@
                                     ;; An orientation the copy root inherits places it
                                     ;; and is not pushed into the main. Sync composes a
                                     ;; root with its parent's turn; a top copy root that
-                                    ;; does not author its geometry inherits all of it.
+                                    ;; does not author its geometry inherits all of it
+                                    ;; but the flips it authors.
                                     :inherited-turn (if (and (:component-root shape-inst)
                                                              (not (ctk/touched-group? shape-inst :geometry-group)))
-                                                      (orient-like shape-inst root-main center)
+                                                      (let [[x? y?] (when (ctk/touched-group? shape-inst :flip-group)
+                                                                      (flip-difference shape-inst root-main))]
+                                                        (orient-like shape-inst
+                                                                     (cond-> root-main
+                                                                       (or x? y?) (mirrored-on-own-axes x? y?))
+                                                                     center))
                                                       (when-let [parent (ctn/get-shape container (:parent-id shape-inst))]
                                                         (orient-like parent
                                                                      (or (ctn/get-shape main-container (:parent-id root-main)) {})
@@ -1188,10 +1302,36 @@
       (fix? :layout-item-h-sizing :width) (assoc :layout-item-h-sizing fixed)
       (fix? :layout-item-v-sizing :height) (assoc :layout-item-v-sizing fixed))))
 
+(defn- with-main-values
+  "`shape-inst`, a copy shape, with the values of `shape-main`, its main
+   shape, in the groups it does not override, other than its placement:
+   the copy only shows those, maybe from an older version of the main. A
+   text keeps from its content the styles it overrides, and the tokens
+   follow their attributes."
+  [shape-inst shape-main]
+  (let [touched (or (:touched shape-inst) #{})
+        type    (:type shape-inst)
+        inherited? (fn [attr]
+                     (let [group (ctk/resolve-sync-group type attr)]
+                       (and (some? group)
+                            (not (contains? touched group))
+                            (not (contains? placement-groups group)))))
+        attrs   (filter inherited? (keys ctk/sync-attrs))
+        tokens  (into #{} (mapcat #(get token-attrs-by-sync-attr %)) attrs)]
+    (cond-> (reduce #(assoc %1 %2 (get shape-main %2)) shape-inst attrs)
+      (seq tokens)
+      (assoc :applied-tokens (merge (apply dissoc (:applied-tokens shape-inst) tokens)
+                                    (select-keys (:applied-tokens shape-main) tokens)))
+
+      (and (cfh/text-shape? shape-inst) (contains? touched :content-group))
+      (assoc :content (txt/merge-overrides (:content shape-inst) (:content shape-main)
+                                           (txt/text-overrides touched))))))
+
 (defn- update-main-shape
   "Push the copy shape `shape-inst` into `shape-main`, the main shape it
-  pairs with: the copy's values, overrides included, go into the main, and
-  its touched groups move there (the copy keeps a swap). A geometry that
+  pairs with: the copy's overrides and its placement go into the main, which
+  keeps its own values in the other groups (`with-main-values`), and the
+  touched groups move there (the copy keeps a swap). A geometry that
   sync kept for the copy (`:kept?`) is not the copy's, so the main keeps
   its own. Only a layout parent pushes the layout child attributes of its
   children; under any other parent, the copy keeps those it authored."
@@ -1199,7 +1339,7 @@
   (let [;; the root of a variant keeps its name, and the copy its override of it
         keep-name? (and keep-name? (= (:id shape-inst) (:id root-inst)))
         inst-touched (cond-> (:touched shape-inst) keep-name? (disj :name-group))
-        source (cond-> shape-inst
+        source (cond-> (with-main-values shape-inst shape-main)
                  keep-name? (assoc :name (:name shape-main))
                  (some? inherited-turn) inherited-turn
                  kept? (with-main-geometry shape-main
@@ -1504,12 +1644,13 @@
                                                      container shape false))
         expected (get-in main-container [:objects (:id main)])
         ;; a mirrored shape can store another rotation for the same axes
-        turned?  (and expected
-                      (not (gmt/unit? (gmt/multiply (axes-matrix expected)
-                                                    (gmt/inverse (axes-matrix shape))))))]
+        groups   (when expected
+                   (kept-orientation-groups shape (flip-difference shape expected)
+                                            #(gmt/unit? (gmt/multiply (axes-matrix expected)
+                                                                      (gmt/inverse (axes-matrix %))))))]
     (cond-> shape
-      turned?
-      (update :touched ctk/set-touched-group :geometry-group)
+      (seq groups)
+      (update :touched #(reduce ctk/set-touched-group % groups))
 
       (and main (some #(not= (get shape %) (get main %)) [:constraints-h :constraints-v :fixed-scroll]))
       (update :touched ctk/set-touched-group :constraints-group))))
@@ -2254,6 +2395,16 @@
         ;; near component, because this is that we are syncing with.
         origin-shape  (reposition-shape origin-shape origin-root dest-root)
         touched       (get dest-shape :touched #{})
+        ;; a shape that authors its geometry but takes its flips from the
+        ;; main gets its own placement mirrored, as its main shape is placed
+        mirrored?     (and omit-touched?
+                           (touched :geometry-group)
+                           (not (touched :flip-group))
+                           (some true? (mirror-difference (flip-difference dest-shape origin-shape))))
+        mirrored-attrs (when mirrored?
+                         (cond-> placement-geometry-attrs (= :path (:type dest-shape)) (conj :content)))
+        attr-touched  (fn [attr]
+                        (if (contains? mirrored-attrs attr) (disj touched :geometry-group) touched))
         ;; Direct sync of a swapped head reads its content main. Its
         ;; placement comes from the replaced child in the enclosing main.
         content-only? (and omit-touched?
@@ -2287,7 +2438,7 @@
         [roperations uoperations]
         (attr-operations dest-shape
                          #(when-not (and content-only? (contains? placement-attrs %))
-                            (sync-attr-operations dest-shape origin-shape touched omit-touched? synced-type %)))
+                            (sync-attr-operations dest-shape origin-shape (attr-touched %) omit-touched? synced-type %)))
 
         [roperations uoperations]
         (reset-stale-position-data roperations uoperations dest-shape)
@@ -2333,6 +2484,10 @@
   (let [touched    (get shape-inst :touched #{})
         untouched? (fn [attr]
                      (not (touched (ctk/resolve-sync-group (:type shape-inst) attr))))
+        ;; a head that authors its flips takes its place as it shows
+        ;; unmirrored, and keeps its mirror in place
+        [x? y?]    (when (touched :flip-group) (flip-difference shape-inst placed))
+        unmirrored (cond-> shape-inst (or x? y?) (mirrored-on-own-axes x? y?))
 
         placement  (reduce (fn [attrs attr]
                              (let [value (get placed attr)]
@@ -2344,8 +2499,8 @@
                            placement-attrs)
 
         orient     (when (untouched? :rotation)
-                     (orient-like shape-inst placed (gsh/shape->center shape-inst)))
-        oriented   (cond-> shape-inst (some? orient) (orient))
+                     (orient-like unmirrored placed (gsh/shape->center shape-inst)))
+        oriented   (cond-> unmirrored (some? orient) (orient))
         ;; turned alike, both take their place at their first corner
         turned?    (and (some? (:transform placed))
                         (not (gmt/unit? (axes-matrix placed)))
@@ -2460,22 +2615,31 @@
            ;; a layout places the shape, so only its size and orientation can be its own
            layout-placed? (and (ctsl/any-layout-immediate-child? objects shape)
                                (not (ctsl/position-absolute? shape)))]
-       (if (and (some? main)
-                (not (ctk/touched-group? shape :geometry-group))
-                ;; the bounds of a group or bool follow its children's places
-                (not (#{:group :bool} (:type shape)))
-                (if (and (some? (:shape-ref parent)) (not layout-placed?))
-                  (and (some? main-parent)
-                       ;; a place a hundredth of a pixel away is float noise
-                       (not (close-geometry? shape (get (placed-like main-objects main-parent parent
-                                                                     (authored-constraints objects [id]))
-                                                        (:id main))
-                                             0.01)))
-                  (not (turned-like-parent? shape main main-parent parent
-                                            (if layout-placed? (layout-sized objects shape) #{})))))
-         (pcb/update-shapes changes [id] #(update % :touched ctk/set-touched-group :geometry-group)
-                            {:ignore-touched true})
-         changes)))
+       (let [groups (when (and (some? main)
+                               (not (ctk/touched-group? shape :geometry-group))
+                               ;; the bounds of a group or bool follow its children's places
+                               (not (#{:group :bool} (:type shape))))
+                      (if (and (some? (:shape-ref parent)) (not layout-placed?))
+                        (when (some? main-parent)
+                          (let [expected (get (placed-like main-objects main-parent parent
+                                                           (authored-constraints objects [id]))
+                                              (:id main))]
+                            ;; a place a hundredth of a pixel away is float noise
+                            (kept-orientation-groups shape (flip-difference shape expected)
+                                                     #(close-geometry? % expected 0.01))))
+                        (let [main-parent' (when-not (cfh/root? main-parent) main-parent)
+                              flip?        (fn [key] (odd? (count (filter key [main main-parent' parent]))))
+                              sized        (if layout-placed? (layout-sized objects shape) #{})]
+                          (kept-orientation-groups shape
+                                                   [(not= (boolean (:flip-x shape)) (flip? :flip-x))
+                                                    (not= (boolean (:flip-y shape)) (flip? :flip-y))]
+                                                   #(turned-like-parent? % main main-parent parent sized)))))
+             groups (set/difference (set groups) (set (:touched shape)))]
+         (if (seq groups)
+           (pcb/update-shapes changes [id]
+                              #(update % :touched (fn [touched] (reduce ctk/set-touched-group touched groups)))
+                              {:ignore-touched true})
+           changes))))
    changes ids))
 
 (defn- update-swapped-placement
@@ -2901,24 +3065,31 @@
                              (assoc :flip-x flip-x :flip-y flip-y))]
               (assoc turned :rotation (stored-turn turned (or (:rotation shape) 0) angle)))))))))
 
-(defn- maybe-sync
-  [c enabled? done? f]
-  (if (and enabled? (not (done? c)))
-    (f c)
-    c))
-
 (defn generate-sync-file-changes
+  "Add to `changes` the sync of the file `file-id` with the assets of
+  `asset-type` of the library `library-id` (all types when nil): its
+  components, then its colors, then its typographies. Each pass reads the
+  file as the passes before it leave it."
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
    (generate-sync-file-changes changes undo-group asset-type file-id asset-id library-id libraries current-file-id false))
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id early-return?]
-   (let [sync-components?   (or (nil? asset-type) (= asset-type :components))
-         sync-colors?       (or (nil? asset-type) (= asset-type :colors))
-         sync-typographies? (or (nil? asset-type) (= asset-type :typographies))
-         done?              (fn [c] (and early-return? (seq (:redo-changes c))))]
-     (-> (pcb/set-undo-group changes undo-group)
-         (maybe-sync sync-components? done? #(generate-sync-file % file-id :components asset-id library-id libraries current-file-id early-return?))
-         (maybe-sync sync-colors? done? #(generate-sync-file % file-id :colors asset-id library-id libraries current-file-id early-return?))
-         (maybe-sync sync-typographies? done? #(generate-sync-file % file-id :typographies asset-id library-id libraries current-file-id early-return?))))))
+   (let [done? (fn [c] (and early-return? (seq (:redo-changes c))))
+         sync  (fn [[changes libraries] pass-type]
+                 (if (and (or (nil? asset-type) (= asset-type pass-type))
+                          (not (done? changes)))
+                   (let [changes' (generate-sync-file changes file-id pass-type asset-id library-id
+                                                      libraries current-file-id early-return?)
+                         added    (drop (count (:redo-changes changes)) (:redo-changes changes'))]
+                     [changes'
+                      (cond-> libraries
+                        (seq added)
+                        (update-in [file-id :data] cfc/process-changes added false))])
+                   [changes libraries]))]
+     (-> [(pcb/set-undo-group changes undo-group) libraries]
+         (sync :components)
+         (sync :colors)
+         (sync :typographies)
+         (first)))))
 
 
 (def ^:private max-main-propagation-depth

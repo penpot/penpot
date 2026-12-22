@@ -817,7 +817,7 @@
       (thc/make-component :card :card-main)
       (thc/instantiate-component :card :copy :children-labels [:copy-star])))
 
-(t/deftest swapping-a-nested-copy-takes-constraints-from-its-position
+(t/deftest swapping-a-nested-copy-keeps-its-own-constraints
   (let [initial (-> (tm/make-situation (setup-sized))
                     (r/step (n/change-property :card-star :constraints-h :right))
                     (r/step (n/change-property :card-star :constraints-v :bottom))
@@ -833,14 +833,45 @@
         synced (tm/with-file swapped (propagate (tm/file swapped) :card))
         undone (r/step swapped (n/undo))
         redone (r/step undone (n/redo))]
-    (t/is (= {:constraints-h :right :constraints-v :bottom :fixed-scroll true}
+    (t/is (= {:constraints-h :scale :constraints-v :scale :fixed-scroll false}
              (placement head)))
-    (t/is (= #{:swap-group} (:touched head)))
+    (t/is (= #{:swap-group :constraints-group} (:touched head)))
     (t/is (= (placement head) (placement (tm/resolve-shape synced :copy-star))))
     (t/is (= (thn/normalize-file (tm/file initial))
              (thn/normalize-file (tm/file undone))))
     (t/is (= (thn/normalize-file (tm/file swapped))
              (thn/normalize-file (tm/file redone))))))
+
+(t/deftest swapping-back-a-nested-copy-keeps-its-own-constraints
+  (let [swapped (-> (tm/make-situation (setup-sized))
+                    (r/step (n/change-property :copy-star :constraints-h :right))
+                    (r/step (n/change-property :copy-star :constraints-v :bottom))
+                    r/settle
+                    (r/step (n/swap-shape :copy-star :heart))
+                    r/settle
+                    (r/step (n/swap-shape :copy-star :star))
+                    r/settle)
+        head (tm/resolve-shape swapped :copy-star)]
+    (t/is (= [:right :bottom] [(:constraints-h head) (:constraints-v head)]))
+    (t/is (= #{:constraints-group} (:touched head)))))
+
+(t/deftest swapping-a-nested-copy-with-the-position-constraints-takes-them
+  (let [initial (-> (tm/make-situation (setup-sized))
+                    (r/step (n/change-property :card-star :constraints-h :right))
+                    r/settle)
+        swapped (-> initial (r/step (n/swap-shape :copy-star :heart)) r/settle)
+        head (tm/resolve-shape swapped :copy-star)]
+    (t/is (= :right (:constraints-h head)))
+    (t/is (= #{:swap-group} (:touched head)))))
+
+(t/deftest swapping-a-top-level-copy-keeps-its-own-constraints
+  (let [initial (-> (tm/make-situation (setup-sized))
+                    (r/step (n/change-property :plain-star :constraints-h :right))
+                    (r/step (n/change-property :plain-star :constraints-v :bottom))
+                    r/settle)
+        swapped (-> initial (r/step (n/swap-shape :plain-star :heart)) r/settle)
+        head (tm/resolve-shape swapped :plain-star)]
+    (t/is (= [:right :bottom] [(:constraints-h head) (:constraints-v head)]))))
 
 (t/deftest swapping-a-nested-copy-clears-content-main-constraints-at-a-default-position
   (let [initial (-> (tm/make-situation (setup-sized))
