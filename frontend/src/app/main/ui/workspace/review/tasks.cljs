@@ -15,7 +15,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branch-reviews :as dwbr]
-   [app.main.data.workspace.review :as dwrv]
+   [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -450,7 +450,7 @@
          (mf/deps task)
          (fn [_]
            (st/emit! (dwtk/close-task)
-                     (dwrv/show-change-of (:shape-id task)))))
+                     (dwcp/compare-review-changes (:shape-id task)))))
 
         on-restore
         (mf/use-fn

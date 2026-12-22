@@ -18,6 +18,7 @@
    [app.main.data.persistence :as dps]
    [app.main.data.websocket :as dws]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.layout :as dwly]
    [app.main.data.workspace.notifications :as dwntf]
@@ -207,6 +208,53 @@
     (t/is (= 1 (count events)))
     (t/is (= :dashboard-recent (:id nav)))
     (t/is (= {:team-id team-id} (:params nav)))))
+
+;; Scenario: the branch the user is on ends under their feet. Proves: the
+;; session says what became of it before it leaves.
+(t/deftest ^:async a-branch-ended-by-someone-else-says-what-became-of-it
+  (let [file-id   (uuid/next)
+        review-id (uuid/next)
+        branch-id (uuid/next)
+        main-id   (uuid/next)
+        state     {:current-file-id file-id
+                   :current-team-id (uuid/next)
+                   :session-id (uuid/next)
+                   :workspace-pr-preview {:pr-id review-id}
+                   :workspace-branch-context {:info {:id branch-id
+                                                     :branch-file-id file-id
+                                                     :source-file-id main-id}}}
+        events    (await (deleted-events state {:type :file-deleted
+                                                :file-id file-id
+                                                :profile-id (uuid/next)
+                                                :session-id (uuid/next)}))]
+    (t/is (= [:app.main.data.workspace.branch-reviews/show-branch-ended]
+             (map ptk/type events))
+          "no navigation: a dialog says what happened")))
+
+;; Scenario: the session that ended the branch hears of it too. Proves: it
+;; goes where the end takes it, without a dialog.
+(t/deftest ^:async the-session-that-ended-the-branch-gets-no-dialog
+  (let [file-id    (uuid/next)
+        session-id (uuid/next)
+        state      {:current-file-id file-id
+                    :current-team-id (uuid/next)
+                    :session-id session-id
+                    :workspace-branch-context {:info {:id (uuid/next)
+                                                      :branch-file-id file-id}}}
+        events     (await (deleted-events state {:type :file-deleted
+                                                 :file-id file-id
+                                                 :session-id session-id}))]
+    (t/is (= [::rt/navigate] (map ptk/type events)))))
+
+;; Scenario: a branch whose review the user already left (an apply closed
+;; it) ends. Proves: the reviews of main still give it.
+(t/deftest the-last-review-of-the-branch-is-the-one-closed-last
+  (let [branch-id (uuid/next)
+        older     {:id (uuid/next) :file-branch-id branch-id :closed-at (ct/inst 1000)}
+        newer     {:id (uuid/next) :file-branch-id branch-id :closed-at (ct/inst 2000)}
+        other     {:id (uuid/next) :file-branch-id (uuid/next) :closed-at (ct/inst 3000)}]
+    (t/is (= newer (dwbr/latest-review [older newer other] branch-id)))
+    (t/is (nil? (dwbr/latest-review [other] branch-id)) "a branch without a review")))
 
 ;; Scenario: a file other than the open one is deleted. Proves: the session
 ;; stays where it is.

@@ -10,12 +10,12 @@
   of the branch did since it opened) and its tasks."
   (:require-macros [app.main.style :as stl])
   (:require
-   [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.branch-reviews :as dwbr]
+   [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.review :as dwrv]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
@@ -413,7 +413,7 @@
 
         on-enter (mf/use-fn #(reset! rect* (dom/get-bounding-rect (dom/get-current-target %))))
         on-leave (mf/use-fn #(reset! rect* nil))
-        on-show  (mf/use-fn (mf/deps id) #(st/emit! (dwrv/show-change-of id)))]
+        on-show  (mf/use-fn (mf/deps id) #(st/emit! (dwcp/compare-review-changes id)))]
 
     [:li {:class (stl/css :change-item)
           :on-pointer-enter on-enter
@@ -473,38 +473,154 @@
            [:> link-button* {:on-click on-all}
             (tr "workspace.review.activity.more" (i18n/c (- (count entries) rows-shown)))]])])]))
 
-(mf/defc day-group*
-  "The changes of one day: only the group of its last session opens."
+;; --- What happened in the review
+
+(def activity-kinds
+  "The kinds of what happened in a review, as the chips of the activity
+  filter them."
+  [:all :changes :comments :tasks :verdicts])
+
+(defn activity-events
+  "Everything that happened in the review `pr`, newest first: the
+  sittings of saves of its `activity` (`:changes`), its comment
+  `threads` (the one a task brought with it left out), its `tasks` and
+  the verdicts of its reviewers. Each event
+  has its `:kind`, its time (`:at`), who did it (`:profile-id`) and what
+  it is about (`:session`, `:thread`, `:task` or `:review`)."
+  [pr activity threads tasks]
+  ;; a task made from nothing gets a thread of its own, which says what
+  ;; the task says: the task tells it once
+  (let [task-threads (into #{} (comp (filter :created-thread) (keep :thread-id)) tasks)
+        threads      (remove #(contains? task-threads (:id %)) threads)]
+    (->> (concat
+          (for [session (:sessions activity)]
+            {:kind :changes :at (:end session) :profile-id (:profile-id session)
+             :session session})
+          (for [thread threads]
+            {:kind :comments :at (:created-at thread) :profile-id (:owner-id thread)
+             :thread thread})
+          (for [task tasks]
+            {:kind :tasks :at (:created-at task) :profile-id (:created-by task)
+             :task task})
+          (for [review (:reviews pr)
+                :when (contains? #{"approved" "changes-requested"} (:verdict review))]
+            {:kind :verdicts :at (:updated-at review) :profile-id (:profile-id review)
+             :review review}))
+         (filter (comp some? :at))
+         (sort-by (comp inst-ms :at) >)
+         (vec))))
+
+(defn- activity-label
+  [kind]
+  (case kind
+    :all      (tr "workspace.review.activity.all")
+    :changes  (tr "workspace.review.activity.kind.changes")
+    :comments (tr "workspace.review.activity.kind.comments")
+    :tasks    (tr "workspace.review.activity.kind.tasks")
+    :verdicts (tr "workspace.review.activity.kind.verdicts")))
+
+(mf/defc event-row*
+  "One thing that happened: who did it, what and when, and what they
+  wrote, quoted under it."
   {::mf/private true}
-  [{:keys [pr sessions tasks]}]
-  (let [sessions (mf/with-memo [sessions]
-                   (into [] d/xf:add-index sessions))]
+  [{:keys [profile-id action at quote]}]
+  (let [profiles (mf/deref refs/profiles)
+        person   (get profiles profile-id)]
+    [:li {:class (stl/css :event)}
+     (when person [:> avatar* {:profile person :variant "S"}])
+     [:div {:class (stl/css :event-body)}
+      [:> text* {:as "p" :typography t/body-small :class (stl/css :event-line)}
+       [:span {:class (stl/css :strong)} (rvc/profile-name profiles profile-id)]
+       " "
+       [:span {:class (stl/css :muted)}
+        (tr "workspace.review.text-and-detail" action (ct/format-inst at :localized-time))]]
+      (when-not (str/blank? quote)
+        [:> text* {:as "p" :typography t/body-small :class (stl/css :event-quote)}
+         quote])]]))
+
+(defn- event-action
+  "What the event says the person did."
+  [{:keys [kind thread task review]} objects profiles]
+  (case kind
+    :comments (tr "workspace.review.activity.commented"
+                  (rvc/board-name objects (:frame-id thread)))
+    :tasks    (if-let [assignee (:assignee-id task)]
+                (tr "workspace.review.activity.task-for" (rvc/profile-name profiles assignee))
+                (tr "workspace.review.activity.task"))
+    :verdicts (if (= "approved" (:verdict review))
+                (tr "workspace.review.activity.approved")
+                (tr "workspace.review.activity.requested-changes"))))
+
+(defn- event-quote
+  [{:keys [kind thread task review]}]
+  (case kind
+    ;; a mention reads as the name it mentions
+    :comments (some-> (:content thread) (str/replace #"@\[([^\]]*)\]\([^)]*\)" "@$1"))
+    :tasks    (:title task)
+    :verdicts (:comment review)
+    nil))
+
+(defn- event-key
+  [{:keys [kind at profile-id thread task]}]
+  (dm/str (name kind) "-" (inst-ms at) "-" profile-id "-" (or (:id thread) (:id task))))
+
+(mf/defc day-group*
+  "What happened on one day: only the changes of its newest sitting open."
+  {::mf/private true}
+  [{:keys [pr events tasks objects]}]
+  (let [profiles (mf/deref refs/profiles)
+        newest   (some #(when (= :changes (:kind %)) %) events)]
     [:section {:class (stl/css :section)}
      [:> heading* {:level 3 :typography t/body-small :class (stl/css :section-title)}
-      (day-label (:end (first sessions)))]
-     (for [session sessions]
-       [:> change-group* {:key (dm/str (inst-ms (:start session)) (:profile-id session))
-                          :pr pr
-                          :session session
-                          :tasks tasks
-                          :is-open (zero? (::d/index session))}])]))
+      (day-label (:at (first events)))]
+     [:ul {:class (stl/css :events)}
+      (for [event events]
+        (if (= :changes (:kind event))
+          [:li {:key (event-key event)}
+           [:> change-group* {:pr pr
+                              :session (:session event)
+                              :tasks tasks
+                              :is-open (identical? event newest)}]]
+          [:> event-row* {:key (event-key event)
+                          :profile-id (:profile-id event)
+                          :action (event-action event objects profiles)
+                          :at (:at event)
+                          :quote (event-quote event)}]))]]))
+
+(defn- change-kind-of
+  "The sittings of `activity` with only the changes of kind `kind`."
+  [activity kind]
+  (update activity :sessions
+          (fn [sessions]
+            (into []
+                  (keep (fn [s]
+                          (let [es (cond->> (:entries s)
+                                     (not= :all kind) (filterv #(= kind (:kind %))))]
+                            (when (seq es) (assoc s :entries es)))))
+                  sessions))))
 
 (mf/defc activity-tab*
   {::mf/private true}
-  [{:keys [pr activity tasks]}]
+  [{:keys [pr activity events threads tasks]}]
   (let [profiles (mf/deref refs/profiles)
+        objects  (mf/deref refs/workspace-page-objects)
         local    (mf/deref refs/review-local)
-        kind     (get local :change-filter :all)
+        change   (get local :change-filter :all)
+        shown*   (mf/use-state :all)
+        shown    (deref shown*)
         entries  (:entries activity)
         counts   (frequencies (map :kind entries))
-        sessions (mf/with-memo [activity kind]
-                   (->> (:sessions activity)
-                        (keep (fn [s]
-                                (let [es (cond->> (:entries s)
-                                           (not= :all kind) (filterv #(= kind (:kind %))))]
-                                  (when (seq es) (assoc s :entries es)))))))
-        by-day   (mf/with-memo [sessions]
-                   (partition-by #(day-label (:end %)) sessions))
+        by-kind  (assoc (frequencies (map :kind events)) :all (count events))
+        events   (mf/with-memo [pr activity threads tasks shown change]
+                   (->> (activity-events pr (change-kind-of activity change) threads tasks)
+                        (filterv #(or (= :all shown) (= shown (:kind %))))))
+        by-day   (mf/with-memo [events]
+                   (partition-by #(day-label (:at %)) events))
+
+        on-shown
+        (mf/use-fn
+         (fn [event]
+           (reset! shown* (-> (dom/get-current-target event) (dom/get-data "kind") keyword))))
 
         on-filter
         (mf/use-fn
@@ -512,36 +628,49 @@
            (let [kind (-> (dom/get-current-target event) (dom/get-data "filter") keyword)]
              (st/emit! (dwrv/set-change-filter kind)))))
 
-        on-show (mf/use-fn #(st/emit! (dwrv/show-change 0)))]
+        on-show (mf/use-fn #(st/emit! (dwcp/compare-review-changes)))]
 
     (case (:status activity)
       :loaded
       [:div {:class (stl/css :tab-body)}
        [:div {:class (stl/css :activity-bar)}
         [:div {:class (stl/css :filters)}
-         (for [[id label n] [[:all (tr "workspace.review.activity.all") (count entries)]
-                             [:added (tr "workspace.review.change.added") (:added counts 0)]
-                             [:modified (tr "workspace.review.change.modified") (:modified counts 0)]
-                             [:deleted (tr "workspace.review.change.deleted") (:deleted counts 0)]]]
+         (for [id activity-kinds]
            [:> filter-chip* {:key (name id)
-                             :label (tr "workspace.review.label-count" label n)
-                             :tone (case id :added "success" :deleted "error" :modified "info" "neutral")
-                             :is-selected (= kind id)
-                             :data-filter (name id)
-                             :on-click on-filter}])]
+                             :label (tr "workspace.review.label-count" (activity-label id) (get by-kind id 0))
+                             :is-selected (= shown id)
+                             :data-kind (name id)
+                             :on-click on-shown}])]
         [:> button* {:variant "ghost" :icon i/shown :on-click on-show
                      :disabled (empty? entries)}
          (tr "workspace.review.activity.show-on-canvas")]]
 
-       (if (empty? sessions)
+       ;; the changes keep their own filter, by what happened to the layer
+       (when (and (= :changes shown) (seq entries))
+         [:div {:class (stl/css :filters)}
+          (for [[id label n] [[:all (tr "workspace.review.activity.all") (count entries)]
+                              [:added (tr "workspace.review.change.added") (:added counts 0)]
+                              [:modified (tr "workspace.review.change.modified") (:modified counts 0)]
+                              [:deleted (tr "workspace.review.change.deleted") (:deleted counts 0)]]]
+            [:> filter-chip* {:key (name id)
+                              :label (tr "workspace.review.label-count" label n)
+                              :tone (case id :added "success" :deleted "error" :modified "info" "neutral")
+                              :is-selected (= change id)
+                              :data-filter (name id)
+                              :on-click on-filter}])])
+
+       (if (empty? events)
          [:> empty-state* {:icon i/history
                            :class (stl/css :empty-card)
-                           :text (tr "workspace.review.activity.empty")}]
+                           :text (if (= :all shown)
+                                   (tr "workspace.review.activity.empty")
+                                   (tr "workspace.review.activity.empty-kind"))}]
          (for [day by-day]
-           [:> day-group* {:key (day-label (:end (first day)))
+           [:> day-group* {:key (day-label (:at (first day)))
                            :pr pr
-                           :sessions day
-                           :tasks tasks}]))
+                           :events day
+                           :tasks tasks
+                           :objects objects}]))
 
        [:div {:class (stl/css :opened-line)}
         [:> icon* {:icon-id i/git-pull-request-arrow :size "s"}]
@@ -649,7 +778,12 @@
         team     (mf/deref refs/team)
         tasks*   (mf/deref refs/tasks)
         activity (mf/deref refs/review-activity)
+        threads* (mf/deref refs/threads)
         tasks    (mf/with-memo [tasks* pr] (review-tasks tasks* (:id pr)))
+        threads  (mf/with-memo [threads* pr]
+                   (filterv #(= (:id pr) (:review-id %)) (vals threads*)))
+        events   (mf/with-memo [pr activity threads tasks]
+                   (activity-events pr activity threads tasks))
         tab*     (mf/use-state (or tab "overview"))
         tab      (deref tab*)
         profiles (mf/deref refs/profiles)
@@ -659,11 +793,10 @@
         can-close?  (and (or (= (:created-by pr) (:id profile))
                              (boolean (get-in team [:permissions :is-admin])))
                          (= "open" (:status pr)))
-        entries     (:entries activity)
 
-        tabs (mf/with-memo [entries tasks]
+        tabs (mf/with-memo [events tasks]
                [{:id "overview" :label (tr "workspace.review.details.overview")}
-                {:id "activity" :label (tr "workspace.review.details.activity" (count entries))}
+                {:id "activity" :label (tr "workspace.review.details.activity" (count events))}
                 {:id "tasks" :label (tr "workspace.review.tab.tasks" (count tasks))}])
 
         ;; kept in the props too: a confirmation takes the place of the dialog
@@ -707,7 +840,8 @@
                          :scrollable-panel true
                          :class (stl/css :tabs)}
        (case tab
-         "activity" [:> activity-tab* {:pr pr :activity activity :tasks tasks}]
+         "activity" [:> activity-tab* {:pr pr :activity activity :events events
+                                       :threads threads :tasks tasks}]
          "tasks"    [:> tasks-tab* {:tasks tasks}]
          [:> overview-tab* {:pr pr :tasks tasks :activity activity}])]]
 

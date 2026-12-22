@@ -475,7 +475,7 @@
   decided first, with the arrow and the figure the branch counts use
   everywhere else (`branch-status*`)."
   {::mf/private true}
-  [{:keys [going-in coming-in left-out conflicts]}]
+  [{:keys [going-in coming-in left-out conflicts tasks tasks-move]}]
   [:div {:class (stl/css :change-counts)}
    (when (pos? going-in)
      [:div {:class (stl/css :change-count)}
@@ -494,6 +494,15 @@
        (dm/str left-out)]
       [:span {:class (stl/css :change-count-text)}
        (tr "workspace.branches.merge.count-out" (i18n/c left-out))]])
+   (when (pos? tasks)
+     [:div {:class (stl/css :change-count)}
+      [:span {:class (stl/css :change-count-tasks)}
+       [:> i/icon* {:icon-id i/view-as-list :size "s"}]
+       (dm/str tasks)]
+      [:span {:class (stl/css :change-count-text)}
+       (if tasks-move
+         (tr "workspace.branches.apply.tasks-move" (i18n/c tasks))
+         (tr "workspace.branches.apply.tasks-stay" (i18n/c tasks)))]])
    (when (pos? conflicts)
      [:div {:class (stl/css :change-count)}
       [:span {:class (stl/css :change-count-conflicts)}
@@ -812,6 +821,22 @@
         (mf/with-memo [diff excluded]
           (apply-counts diff excluded))
 
+        ;; the open tasks of the branch: they go to main when it ends,
+        ;; and their assignees can be told
+        tasks*     (mf/use-state nil)
+        open-tasks (mf/with-memo [tasks*]
+                     (filterv (complement dwtk/closed?) (deref tasks*)))
+        profiles   (mf/deref refs/profiles)
+        assignees  (mf/with-memo [open-tasks profiles]
+                     (->> open-tasks
+                          (keep :assignee-id)
+                          (distinct)
+                          (keep #(get-in profiles [% :fullname]))
+                          (vec)))
+        notify*    (mf/use-state true)
+        notify?    (deref notify*)
+        on-notify  (mf/use-fn #(swap! notify* not))
+
         on-comment-change
         (mf/use-fn #(reset! comment* (dom/get-target-val %)))
 
@@ -868,7 +893,7 @@
 
         on-submit
         (mf/use-fn
-         (mf/deps branch comment excluded on-applied offers-end end? sending?)
+         (mf/deps branch comment excluded on-applied offers-end end? sending? notify?)
          (fn [_]
            (when-not sending?
              (reset! sending* true)
@@ -877,6 +902,7 @@
                         {:comment    comment
                          :excluded   excluded
                          :end        (and offers-end end?)
+                         :notify     notify?
                          :on-success (fn [answer]
                                        (st/emit! (modal/hide))
                                        (on-applied answer))
@@ -886,6 +912,13 @@
     (mf/with-effect []
       (when reviews?
         (st/emit! (dwbr/fetch-branch-reviews))))
+
+    (mf/with-effect [(:branch-file-id branch)]
+      (when-let [file-id (:branch-file-id branch)]
+        (let [sub (->> (rp/cmd! :get-file-tasks {:file-id file-id})
+                       (rx/subs! #(reset! tasks* %)
+                                 (fn [_] (reset! tasks* []))))]
+          (fn [] (rx/dispose! sub)))))
 
     (mf/with-effect [asks? (:id branch) (:ahead counts)]
       (when asks?
@@ -913,7 +946,10 @@
          (tr "workspace.branches.compare.loading")]
 
         (and (some? going-in) (pos? (+ going-in left-out)))
-        [:> change-counts* {:going-in going-in :left-out left-out}])
+        [:> change-counts* {:going-in going-in
+                            :left-out left-out
+                            :tasks (count open-tasks)
+                            :tasks-move (and offers-end end?)}])
 
       ;; the conflicts are resolved on the branch, and what main gained is
       ;; brought in, before anything goes into main
@@ -958,7 +994,16 @@
                         :on-change on-end
                         :label (tr "workspace.branches.end.after-apply")}]
          [:span {:class (stl/css :field-hint)}
-          (tr "workspace.branches.end.after-apply-hint")]])
+          (tr "workspace.branches.end.after-apply-hint")]
+         ;; the open tasks go to main with the end: their people can know
+         (when (and end? (seq assignees))
+           [:div {:class (stl/css :notify)}
+            [:> checkbox* {:id "apply-branch-notify"
+                           :checked notify?
+                           :on-change on-notify
+                           :label (tr "workspace.branches.apply.notify" (i18n/c (count assignees)))}]
+            [:span {:class (stl/css :field-hint)}
+             (tr "workspace.branches.apply.notify-hint" (str/join ", " assignees))]])])
 
       (when (and (not counting?) (pos? left-out) (= :apply action))
         [:> context-notification* {:level :info :type :context}

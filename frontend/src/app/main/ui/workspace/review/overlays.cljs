@@ -10,16 +10,11 @@
   the layer picker that links a task to another layer."
   (:require-macros [app.main.style :as stl])
   (:require
-   [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.files.helpers :as cfh]
-   [app.common.time :as ct]
-   [app.main.data.workspace.review :as dwrv]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
@@ -69,114 +64,6 @@
        [:button {:class tag-class :on-click on-click} label]
        [:span {:class tag-class} label])
      children]))
-
-(mf/defc navigator*
-  "A bar over the canvas that goes through a list one entry at a time:
-  the arrows, the place in the list and, after them, what the entry is
-  and what can be done with it (`children`). It stands over the bar at
-  the bottom of the canvas, in the middle of the canvas the rulers leave
-  as that bar is."
-  [{:keys [class index total on-previous on-next children] :rest props}]
-  (let [rulers? (mf/deref refs/rulers?)
-        props (mf/spread-props props
-                               {:class [class (stl/css-case :navigator true
-                                                            :has-rulers rulers?)]
-                                :role "region"})]
-    [:> :div props
-     ;; the arrows hold the place in the list between them
-     [:div {:class (stl/css :navigator-steps)}
-      [:> icon-button* {:variant "ghost"
-                        :icon i/arrow-left
-                        :aria-label (tr "workspace.review.changes.previous")
-                        :disabled (zero? total)
-                        :on-click on-previous}]
-      [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-count)}
-       (tr "workspace.review.changes.position" (if (pos? total) (inc index) 0) total)]
-      [:> icon-button* {:variant "ghost"
-                        :icon i/arrow-right
-                        :aria-label (tr "workspace.review.changes.next")
-                        :disabled (zero? total)
-                        :on-click on-next}]]
-     children]))
-
-(mf/defc navigator-text*
-  "What the entry of a `navigator*` is: its `name` and a `detail`."
-  [{:keys [name detail]}]
-  [:> text* {:as "span" :typography t/body-small :class (stl/css :navigator-text)}
-   (when name
-     [:strong {:class (stl/css :navigator-name)} name])
-   (when name " ")
-   detail])
-
-(mf/defc navigator-separator*
-  []
-  [:div {:class (stl/css :navigator-separator)}])
-
-(mf/defc changes-navigator*
-  "The bar that goes through the changes shown on the canvas."
-  {::mf/private true}
-  [{:keys [entry index total]}]
-  (let [profiles (mf/deref refs/profiles)
-
-        on-prev  (mf/use-fn (mf/deps index) #(st/emit! (dwrv/show-change (dec index))))
-        on-next  (mf/use-fn (mf/deps index) #(st/emit! (dwrv/show-change (inc index))))
-        on-back  (mf/use-fn #(st/emit! (dwrv/back-to-details)))
-        on-close (mf/use-fn #(st/emit! (dwrv/hide-changes)))]
-
-    [:> navigator* {:index index
-                    :total total
-                    :aria-label (tr "workspace.review.changes.label")
-                    :on-previous on-prev
-                    :on-next on-next}
-     (if (some? entry)
-       [:> navigator-text* {:name (:name entry)
-                            :detail (tr "workspace.review.changes.by"
-                                        (rvc/change-kind-label-lower (:kind entry))
-                                        (rvc/profile-name profiles (:profile-id entry))
-                                        (ct/format-inst (:changed-at entry) :localized-time))}]
-       [:> navigator-text* {:detail (tr "workspace.review.changes.none")}])
-     [:> navigator-separator* {}]
-     [:> button* {:variant "ghost" :on-click on-back}
-      (tr "workspace.review.changes.back")]
-     [:> icon-button* {:variant "ghost"
-                       :icon i/close
-                       :aria-label (tr "labels.close")
-                       :on-click on-close}]]))
-
-(defn- use-change-entries
-  "The changes of the activity the change filter keeps."
-  []
-  (let [activity (mf/deref refs/review-activity)
-        local    (mf/deref refs/review-local)
-        kind     (get local :change-filter :all)]
-    (mf/with-memo [activity kind]
-      (cond->> (:entries activity)
-        (not= :all kind) (filterv #(= kind (:kind %)))))))
-
-(mf/defc change-boxes*
-  {::mf/private true}
-  [{:keys [entries zoom page-id index]}]
-  (let [objects (mf/deref refs/workspace-page-objects)
-        entries (mf/with-memo [entries]
-                  (into [] d/xf:add-index entries))]
-    [:*
-     (for [entry entries]
-       (let [shape   (get objects (:id entry))
-             kind    (:kind entry)
-             active? (= (::d/index entry) index)]
-         (when (and (= page-id (:page-id entry))
-                    (some? shape)
-                    (not (cfh/root? shape)))
-           [:> change-box* {:key (dm/str (:id entry))
-                            :class (stl/css :review-change)
-                            :rect (:selrect shape)
-                            :zoom zoom
-                            :tone (when (= kind :added) "success")
-                            :label (if active?
-                                     (tr "workspace.review.text-and-detail"
-                                         (:name shape) (rvc/change-kind-label kind))
-                                     (rvc/change-kind-label kind))
-                            :is-active active?}])))]))
 
 ;; --- Picking the layer of a task
 
@@ -245,29 +132,14 @@
        (tr "labels.cancel")]]]))
 
 (mf/defc review-overlays*
-  [{:keys [vbox vport zoom page-id]}]
-  (let [local        (mf/deref refs/review-local)
-        tasks-local  (mf/deref refs/tasks-local)
-        tasks        (mf/deref refs/tasks)
-        show-changes (:show-changes local)
-        index        (:index show-changes 0)
-        entries      (use-change-entries)
-        relink       (some->> (:relink tasks-local) (get tasks))]
-
-    (when (or (some? show-changes) (some? relink))
+  "What the review mode draws over the canvas: the picker of the layer of
+  a task while one is relinked."
+  [{:keys [vbox vport zoom]}]
+  (let [tasks-local (mf/deref refs/tasks-local)
+        tasks       (mf/deref refs/tasks)
+        relink      (some->> (:relink tasks-local) (get tasks))]
+    (when (some? relink)
       [:div {:class (stl/css :overlays)
              :style #js {:width (dm/str (:width vport) "px")
                          :height (dm/str (:height vport) "px")}}
-       (when (some? show-changes)
-         [:*
-          [:div {:class (stl/css :threads)
-                 :style (viewbox-offset vbox zoom)}
-           [:> change-boxes* {:entries entries
-                              :zoom zoom
-                              :page-id page-id
-                              :index index}]]
-          [:> changes-navigator* {:entry (get entries index)
-                                  :index index
-                                  :total (count entries)}]])
-       (when (some? relink)
-         [:> relink-overlay* {:task relink :vbox vbox :zoom zoom}])])))
+       [:> relink-overlay* {:task relink :vbox vbox :zoom zoom}]])))

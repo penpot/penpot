@@ -257,6 +257,42 @@
   gap: var(--sp-xs);
 }
 
+// what happened in the review, newest first
+.events {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-s);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.event {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-s);
+  padding: var(--sp-xs) 0;
+}
+
+.event-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxs);
+  min-inline-size: 0;
+}
+
+.event-line {
+  margin: 0;
+}
+
+// what the person wrote, quoted under what they did
+.event-quote {
+  margin: 0;
+  padding-inline-start: var(--sp-s);
+  border-inline-start: $b-2 solid var(--color-background-quaternary);
+  color: var(--color-foreground-primary);
+}
+
 .change-group {
   display: flex;
   flex-direction: column;

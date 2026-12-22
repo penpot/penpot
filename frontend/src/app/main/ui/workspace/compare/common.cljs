@@ -36,6 +36,17 @@
   [branch can-edit]
   (boolean (and can-edit (= "open" (:status branch)))))
 
+(defn open-review
+  "The open review of `branch`: the one the user is inside (`info`,
+  the review mode's row) when it is the branch's, else the first open
+  one of `rows`, the reviews of the file. Nil without one."
+  [branch info rows]
+  (let [of-branch? #(and (= "open" (:status %))
+                         (= (:id branch) (:file-branch-id %)))]
+    (if (and (some? info) (of-branch? info))
+      info
+      (d/seek of-branch? rows))))
+
 (defn use-comparison
   "The comparison of the compare mode, put together from the store:
 
@@ -65,6 +76,7 @@
         context   (mf/deref refs/branch-context)
         reviews?  (dwbr/enabled?)
         reviews   (mf/deref refs/branch-reviews)
+        preview   (mf/deref refs/branch-review-preview)
 
         {:keys [branch phase selected]} mode
         {:keys [status diff resolutions by-hand]} diff-st
@@ -72,11 +84,14 @@
         excluded  (dwb/diff-excluded diff-st)
         viewed    (or (:viewed diff-st) #{})
         active    (:filter mode)
+        since     (:since mode)
+        profile   (mf/deref refs/profile)
 
-        model     (mf/with-memo [diff active excluded viewed data]
+        model     (mf/with-memo [diff active excluded viewed data since]
                     (brc/change-model diff {:filter active
                                             :excluded excluded
                                             :viewed viewed
+                                            :since (into #{} (keys since))
                                             :pages-index (:pages-index data)
                                             :pages (:pages data)}))
         conflicts (mf/with-memo [attempt diff-st branch resolutions]
@@ -108,14 +123,13 @@
      :rows        rows
      :item        item
      :res         (get resolutions (:id item))
+     :since       since
+     :profile-id  (:id profile)
      :writable    (writable? {:status branch-status}
                              (get-in team [:permissions :can-edit]))
      :reviews     reviews?
      :review      (when reviews?
-                    (->> (:data reviews)
-                         (filter #(and (= "open" (:status %))
-                                       (= (:id branch) (:file-branch-id %))))
-                         (first)))}))
+                    (open-review branch (:info preview) (:data reviews)))}))
 
 ;; --- What the canvas shows
 
@@ -459,8 +473,21 @@
    :icon i/git-pull-request-create-arrow
    :on-click #(modal/show! :create-branch-review {:branch branch})})
 
+(defn reviewer?
+  "Whether `profile-id` is asked to review `review`."
+  [review profile-id]
+  (boolean (and (some? profile-id)
+                (some #(= profile-id (:profile-id %)) (:reviews review)))))
+
+(defn- review-action
+  [review]
+  {:id :review
+   :label (tr "workspace.review.submit")
+   :icon i/git-pull-request-arrow
+   :on-click #(modal/show! :branch-review-verdict {:pr review})})
+
 (defn- compare-bar
-  [{:keys [branch status incoming model viewed excluded writable reviews review]}]
+  [{:keys [branch status incoming model viewed excluded writable reviews review profile-id]}]
   (let [{:keys [counted decisions kept left-out]} model
         loaded?    (= status :loaded)
         total      (count counted)
@@ -505,9 +532,13 @@
                   :icon i/status-update
                   :on-click #(brc/confirm-update! branch excluded)})
 
+               ;; a reviewer of the open review gives the verdict
+               (and reviews (some? review) (reviewer? review profile-id))
+               (review-action review)
+
                ;; a branch without a review asks for one first: applying
-               ;; stays one step away, as the secondary action
-               ;; with nothing to apply there is nothing to review
+               ;; stays one step away, as the secondary action. With
+               ;; nothing to apply there is nothing to review
                (and reviews (nil? review))
                (when (pos? kept) (request-review-action branch))
 

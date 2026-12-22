@@ -810,7 +810,7 @@
   "The filters of the list of a comparison, in the order their chips
   show: everything, a status of the change, the changes not viewed yet
   and the ones left out of the merge."
-  [:all :added :modified :deleted :conflict :not-viewed :left-out])
+  [:all :since-review :added :modified :deleted :conflict :not-viewed :left-out])
 
 (defn shown-filters
   "The filters whose chips the list shows, from the `counts` of a
@@ -830,7 +830,8 @@
 (defn change-model
   "What the list of a comparison shows, from its `diff` and the open
   file (`pages-index`, `pages`), with the filter in use (`:filter`, one
-  of `filter-order`; nil keeps everything), the review marks `viewed`
+  of `filter-order`; nil keeps everything), the layers saved since a
+  branch review opened (`since`, a set of ids), the review marks `viewed`
   and the per-change selection `excluded` applied:
 
     `:items`     every change and conflict of the diff;
@@ -846,10 +847,11 @@
     `:kept`      how many clean changes travel, and `:left-out` how many
                  stay: a folded layer goes with its container, so both
                  count the rows the list shows."
-  [diff {:keys [excluded viewed pages-index pages] active-filter :filter}]
+  [diff {:keys [excluded viewed since pages-index pages] active-filter :filter}]
   (let [items      (into (vec (:changes diff)) (:conflicts diff))
         excluded   (or excluded #{})
         viewed     (or viewed #{})
+        since?     #(and (= :shape (:kind %)) (contains? since (:id %)))
         cascades   (fold-cascades items)
         folded     (into #{} (comp (mapcat val) (map dwcp/item-key)) cascades)
         listed     (filterv #(not (contains? folded (dwcp/item-key %))) items)
@@ -862,6 +864,7 @@
                                 (nil :all)  true
                                 :left-out   (left-out? item)
                                 :not-viewed (unviewed? item)
+                                :since-review (since? item)
                                 (= active-filter (:status item))))
                             listed)
         conflicts  (filterv conflict? visible)
@@ -879,6 +882,7 @@
                  :deleted    (count (filter #(= :deleted (:status %)) counted))
                  :conflict   (count (filter conflict? counted))
                  :not-viewed (count (filter unviewed? counted))
+                 :since-review (count (filter since? counted))
                  :left-out   left-out}
      :conflicts conflicts
      :groups    groups

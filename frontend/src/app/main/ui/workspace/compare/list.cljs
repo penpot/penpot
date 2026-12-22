@@ -84,6 +84,7 @@
   [id counts]
   (dm/str (case id
             :all        (tr "labels.all")
+            :since-review (tr "workspace.compare.filter.since-review")
             :added      (tr "workspace.compare.filter.added")
             :modified   (tr "workspace.compare.filter.modified")
             :deleted    (tr "workspace.compare.filter.deleted")
@@ -118,8 +119,9 @@
   [{:keys [active]}]
   [:div {:class (stl/css :filter-empty)}
    [:> empty-state* {:icon (if (= active :not-viewed) i/tick i/filter)
-                     :text (if (= active :not-viewed)
-                             (tr "workspace.compare.filter.empty-not-viewed")
+                     :text (case active
+                             :not-viewed   (tr "workspace.compare.filter.empty-not-viewed")
+                             :since-review (tr "workspace.compare.filter.empty-since-review")
                              (tr "workspace.compare.filter.empty"))}]
    [:> button* {:variant "secondary" :class (stl/css :show-all) :on-click on-show-all}
     (tr "workspace.compare.filter.show-all")]])

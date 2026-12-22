@@ -114,3 +114,20 @@
   inline-size: 100%;
   justify-content: center;
 }
+
+// the layer changed after the branch review opened
+.since-review {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+  margin: 0;
+  padding: var(--sp-s) var(--sp-m);
+  border-radius: $br-8;
+  background: var(--color-background-tertiary);
+  color: var(--color-foreground-primary);
+}
+
+.since-review-icon {
+  flex-shrink: 0;
+  color: var(--color-accent-primary);
+}

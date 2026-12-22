@@ -1371,9 +1371,10 @@
   (`end-branch`) when nothing is left on it that main lacks; that takes
   the user from it to main when it is the open file. An end that keeps
   the branch or is refused leaves the user where they are, with the
-  result of the apply shown."
+  result of the apply shown. `notify`, true unless it is false, tells
+  the assignees of the open tasks that go to main with the end."
   ([branch] (apply-branch-to-main branch nil))
-  ([branch {:keys [comment excluded on-success on-error end]}]
+  ([branch {:keys [comment excluded on-success on-error end notify]}]
    (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
    (ptk/reify ::apply-branch-to-main
      ptk/WatchEvent
@@ -1422,7 +1423,9 @@
                                                 ;; is gone; anyone else, and anyone the end
                                                 ;; leaves on the branch, sees the apply's result
                                                 (end-branch branch {:applied-only true
-                                                                    :notify-assignees true
+                                                                    :notify-assignees (if (some? notify)
+                                                                                        (boolean notify)
+                                                                                        true)
                                                                     :land-on (when on-branch? source-file-id)
                                                                     :then result})
                                                 result))))

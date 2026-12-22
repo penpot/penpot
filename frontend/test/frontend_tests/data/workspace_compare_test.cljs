@@ -69,6 +69,58 @@
                   (last-call calls :get-file-branch-diff)))
          (rx/dispose! store))))))
 
+(defn- in-review
+  "A store inside the review `pr-id` of the branch, on the branch file."
+  [pr-id]
+  (make-store {:current-file-id branch-file-id
+               :workspace-pr-preview {:pr-id pr-id
+                                      :info {:id pr-id
+                                             :status "open"
+                                             :file-branch-id (:id branch)
+                                             :source-file-id branch-file-id
+                                             :branch-name "feature-login"}}}))
+
+(defn- activity-stub
+  "Fake `rp/cmd!` that answers the activity of a review with `entries`
+  and never answers anything else."
+  [calls entries]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (if (= :get-branch-review-activity cmd)
+                 (rx/of {:entries entries :sessions [] :people 1})
+                 (rx/subject)))))
+
+(t/deftest ^:async the-changes-of-a-review-open-in-the-compare-mode
+  (let [calls    (atom [])
+        pr-id    (uuid/next)
+        layer-id (uuid/next)
+        author   (uuid/next)
+        at       (js/Date. 0)]
+    (await
+     (mock/with-mocks* {rp/cmd! (activity-stub calls [{:id layer-id :kind :modified
+                                                       :profile-id author
+                                                       :changed-at at}])}
+       (let [store (in-review pr-id)]
+         (ptk/emit! store (dwcp/compare-review-changes layer-id))
+         (await (async/wait-for #(dwcp/comparing? @store) "the compare mode opens"))
+         (let [mode (:workspace-compare @store)]
+           (t/is (= (:id branch) (get-in mode [:branch :id])))
+           (t/is (= :since-review (:filter mode)) "on what changed since the review opened")
+           (t/is (= {layer-id {:profile-id author :at at}} (:since mode)))
+           (t/is (= layer-id (:select-id mode)) "with the change asked for chosen"))
+         (t/is (= {:id pr-id} (last-call calls :get-branch-review-activity)))
+         (rx/dispose! store))))))
+
+(t/deftest ^:async nothing-new-since-the-review-opens-every-change
+  (let [calls (atom [])]
+    (await
+     (mock/with-mocks* {rp/cmd! (activity-stub calls [])}
+       (let [store (in-review (uuid/next))]
+         (ptk/emit! store (dwcp/compare-review-changes))
+         (await (async/wait-for #(dwcp/comparing? @store) "the compare mode opens"))
+         (t/is (= :all (get-in @store [:workspace-compare :filter])))
+         (rx/dispose! store))))))
+
 (t/deftest ^:async the-mode-does-not-open-with-main-open
   (let [calls (atom [])]
     (await

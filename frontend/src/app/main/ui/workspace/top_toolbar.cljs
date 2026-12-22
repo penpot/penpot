@@ -14,6 +14,7 @@
    [app.main.data.modal :as modal]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.common :as dwc]
+   [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.drawing.common :as dwdc]
    [app.main.data.workspace.media :as dwm]
    [app.main.data.workspace.path.state :as pst]
@@ -345,15 +346,12 @@
       [:div {:class (stl/css :toolbar-handler-indicator)}]]]))
 
 (mf/defc review-toolbar*
-  "The toolbar of the review mode, which also shows the changes of the
-  branch since the review opened."
+  "The toolbar of the review mode, which also opens the changes of the
+  branch in the compare mode, on what changed since the review opened."
   {::mf/private true}
   [{:keys [rulers-enabled toolbar-hidden on-toggle-toolbar]}]
-  (let [local   (mf/deref refs/review-local)
-        changes (some? (:show-changes local))
-
-        on-toggle-changes
-        (mf/use-fn #(st/emit! (dwrv/toggle-changes)))]
+  (let [on-toggle-changes
+        (mf/use-fn #(st/emit! (dwcp/compare-review-changes)))]
 
     [:> read-only-toolbar* {:aria-label (tr "workspace.review.toolbar.label")
                             :is-review true
@@ -363,7 +361,6 @@
      [:> icon-button* {:variant "ghost"
                        :class (stl/css :review-tool)
                        :tooltip-placement "bottom"
-                       :aria-pressed changes
                        :aria-label (tr "workspace.review.toolbar.show-changes")
                        :icon i/shown
                        :on-click on-toggle-changes}]]))

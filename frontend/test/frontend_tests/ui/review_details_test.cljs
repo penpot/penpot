@@ -165,3 +165,32 @@
                  (->> (ptk/watch (dwrv/fetch-layer-at-revision params) state nil)
                       (rx/subs! #(reset! seen %)))
                  @seen))))))
+
+(t/deftest the-activity-tells-everything-newest-first
+  (let [zeus     (uuid/next)
+        penelope (uuid/next)
+        at       #(js/Date. (* % 1000))
+        pr       {:reviews [{:profile-id zeus :verdict "changes-requested" :updated-at (at 50)
+                             :comment "More contrast"}
+                            {:profile-id (uuid/next) :verdict "pending" :updated-at (at 60)}]}
+        activity {:sessions [{:profile-id penelope :end (at 10) :entries [{:id :a}]}]}
+        threads  [{:id :t :owner-id zeus :created-at (at 30) :content "The grey dims it"}]
+        tasks    [{:id :k :created-by zeus :created-at (at 20) :title "Check the photo"}]
+        events   (details/activity-events pr activity threads tasks)]
+    (t/is (= [:verdicts :comments :tasks :changes] (map :kind events))
+          "a pending reviewer has said nothing yet")
+    (t/is (= [zeus zeus zeus penelope] (map :profile-id events)))
+    (t/is (= [:all :changes :comments :tasks :verdicts] details/activity-kinds))))
+
+(t/deftest a-task-tells-the-thread-it-brought-once
+  (let [at      #(js/Date. (* % 1000))
+        own     {:id :own :created-at (at 10) :content "Check the photo"}
+        from    {:id :from :created-at (at 5) :content "The grey dims it"}
+        tasks   [{:id :k1 :thread-id :own :created-thread true :created-at (at 10)
+                  :title "Check the photo"}
+                 {:id :k2 :thread-id :from :created-thread false :created-at (at 20)
+                  :title "Fix it"}]
+        events  (details/activity-events {} {} [own from] tasks)]
+    (t/is (= [:tasks :tasks :comments] (map :kind events))
+          "the thread a task was made from is a comment of its own")
+    (t/is (= [:from] (keep (comp :id :thread) events)))))

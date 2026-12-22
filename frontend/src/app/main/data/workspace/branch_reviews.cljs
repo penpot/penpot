@@ -16,6 +16,7 @@
    [app.config :as cf]
    [app.main.data.comments :as dcmt]
    [app.main.data.event :as ev]
+   [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace.drawing.common :as dwdc]
@@ -331,6 +332,49 @@
                   (rx/of (exit-branch-review-preview))
                   (rx/of (set-branch-review-preview id {:info info})))))
              (rx/catch (fn [_] (rx/empty))))))))
+
+(defn latest-review
+  "The last review of the branch `branch-id` among `rows`, the reviews of
+  its main: the one closed last. Nil when the branch had none."
+  [rows branch-id]
+  (->> rows
+       (filter #(= branch-id (:file-branch-id %)))
+       (sort-by #(some-> (or (:closed-at %) (:updated-at %)) inst-ms) >)
+       (first)))
+
+(defn show-branch-ended
+  "Tell the user the branch they are on has ended, as the server says
+  once the branch file is gone, with what became of its review (applied
+  to main, or closed without it): `review-id`, the one the user is
+  inside, or else the last one of the branch `branch-id` among the
+  reviews of main, `source-file-id`. `profile-id` ended it. When no
+  review can be read, the dialog only says the branch has ended."
+  [{:keys [review-id branch-id profile-id source-file-id]}]
+  (ptk/reify ::show-branch-ended
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [show   (fn [review]
+                     ;; the modal wrapper passes the props as they are:
+                     ;; one word each
+                     (modal/show :branch-ended
+                                 {:review review
+                                  :author profile-id
+                                  :team (:current-team-id state)
+                                  :main (or (:target-file-id review) source-file-id)}))
+            review (cond
+                     (some? review-id)
+                     (rp/cmd! :get-branch-review {:id review-id})
+
+                     (some? source-file-id)
+                     (->> (rp/cmd! :get-file-branch-reviews {:file-id source-file-id
+                                                             :include-closed true})
+                          (rx/map #(latest-review % branch-id)))
+
+                     :else
+                     (rx/of nil))]
+        (->> review
+             (rx/map show)
+             (rx/catch (fn [_] (rx/of (show nil)))))))))
 
 (defn exit-branch-review-preview
   "Leave the review context: drop the state entry and the `pr-id` query

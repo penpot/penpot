@@ -442,13 +442,24 @@
   [opts]
   (brc/change-model diff (merge {:filter :all :pages-index {} :pages []} opts)))
 
+(t/deftest since-the-review-keeps-the-layers-saved-after-it-opened
+  (let [{:keys [rows counts]} (model {:filter :since-review :since #{:title :clash}})]
+    (t/is (= ["clash" "title"] (map :label rows)))
+    (t/is (= 2 (:since-review counts)))
+    (t/is (= [:all :since-review :modified :deleted :conflict]
+             (brc/shown-filters counts :since-review))
+          "the chip shows while it keeps part of the list"))
+  (t/is (= [] (:rows (model {:filter :since-review :since #{}})))
+        "nothing saved since the review opened leaves the list empty"))
+
 (t/deftest the-list-shows-decisions-first-and-folds-what-follows
   (let [{:keys [rows cascades decisions counts kept left-out]} (model {})]
     (t/is (= ["clash" "title" "icon" "Red"] (map :label rows))
           "the conflict first; the path goes under the icon deleted with it")
     (t/is (= [:path] (map :id (get cascades (dwcp/item-key (change :icon :deleted))))))
     (t/is (= 1 decisions))
-    (t/is (= {:all 4 :added 0 :modified 2 :deleted 1 :conflict 1 :not-viewed 4 :left-out 0}
+    (t/is (= {:all 4 :added 0 :modified 2 :deleted 1 :conflict 1 :not-viewed 4
+              :since-review 0 :left-out 0}
              counts)
           "the folded path counts with its container")
     (t/is (= 3 kept) "a conflict is decided, not selected")

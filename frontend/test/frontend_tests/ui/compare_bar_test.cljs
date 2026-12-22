@@ -22,8 +22,9 @@
   "A loaded comparison of the branch with main. `incoming` lists main's
   changes, as an update does; `writable` says whether the user can act
   on the branch."
-  [& {:keys [incoming writable model reviews review] :or {model three-changes}}]
+  [& {:keys [incoming writable model reviews review profile-id] :or {model three-changes}}]
   {:branch {:id :branch :status "open"}
+   :profile-id profile-id
    :reviews reviews
    :review review
    :phase :compare
@@ -73,6 +74,30 @@
   (let [bar (cc/bar (comparison :writable true :reviews true :review {:id :review}))]
     (t/is (= :apply (:id (:action bar))))
     (t/is (nil? (:secondary bar)))))
+
+(t/deftest a-reviewer-of-the-open-review-gets-the-verdict
+  (let [review {:id :review :reviews [{:profile-id :zeus}]}
+        bar    (cc/bar (comparison :writable true :reviews true :review review
+                                   :profile-id :zeus))]
+    (t/is (= :review (:id (:action bar))))
+    (t/is (nil? (:secondary bar)))))
+
+(t/deftest the-author-of-the-open-review-applies
+  (let [review {:id :review :reviews [{:profile-id :zeus}]}
+        bar    (cc/bar (comparison :writable true :reviews true :review review
+                                   :profile-id :penelope))]
+    (t/is (= :apply (:id (:action bar))))))
+
+(t/deftest the-review-the-user-is-inside-is-the-open-one
+  (let [branch {:id :branch}
+        inside {:id :inside :status "open" :file-branch-id :branch}
+        listed {:id :listed :status "open" :file-branch-id :branch}]
+    (t/is (= inside (cc/open-review branch inside [listed])))
+    (t/is (= listed (cc/open-review branch nil [listed]))
+          "outside review mode, the open one of the file")
+    (t/is (= listed (cc/open-review branch (assoc inside :status "closed") [listed]))
+          "a closed review the user is inside is not the open one")
+    (t/is (nil? (cc/open-review branch nil [(assoc listed :file-branch-id :other)])))))
 
 (t/deftest without-reviews-the-comparison-applies
   (let [bar (cc/bar (comparison :writable true :reviews false))]

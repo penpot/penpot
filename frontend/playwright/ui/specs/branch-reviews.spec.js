@@ -133,7 +133,7 @@ test("the review is read-only", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "Tasks (0)" })).toBeVisible();
 });
 
-test("without a comment, a verdict button submits at once", async ({
+test("a verdict is chosen first, and the main button sends it", async ({
   page,
 }) => {
   const workspacePage = new WorkspacePage(page);
@@ -146,43 +146,26 @@ test("without a comment, a verdict button submits at once", async ({
   await bar.getByRole("button", { name: "Review", exact: true }).click();
 
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
   await expect(
     dialog.getByRole("heading", { name: "Checkout redesign" }),
   ).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Send" })).toBeHidden();
 
-  await dialog.getByRole("button", { name: "Request changes" }).click();
-
-  await expect(page.getByText("Review submitted")).toBeVisible();
-});
-
-test("with a comment, the verdict buttons pick and Send submits", async ({
-  page,
-}) => {
-  const workspacePage = new WorkspacePage(page);
-  await setupBranchReview(workspacePage);
-  await workspacePage.goToWorkspace({ extraParams: `&pr-id=${PR_ID}` });
-
-  const bar = reviewBar(page);
-  await bar.getByRole("button", { name: "Review", exact: true }).click();
-
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Add a comment" }).click();
-
-  // Send waits for a verdict
-  const send = dialog.getByRole("button", { name: "Send" });
+  // nothing goes until a verdict is chosen
+  const send = dialog.getByRole("button", { name: "Send verdict" });
   await expect(send).toBeDisabled();
 
-  await dialog.getByRole("textbox").fill("Looks good");
-  const approve = dialog.getByRole("button", { name: "Approve" });
-  await approve.click();
-
-  // picking a verdict submits nothing yet
-  await expect(approve).toHaveAttribute("aria-pressed", "true");
+  // choosing one sends nothing yet, and names the button after it
+  await dialog.getByRole("radio", { name: /Request changes/ }).click();
+  await expect(
+    dialog.getByRole("radio", { name: /Request changes/ }),
+  ).toHaveAttribute("aria-checked", "true");
   await expect(dialog).toBeVisible();
 
-  await send.click();
+  await dialog.getByRole("textbox").fill("More contrast in the headline");
+  await dialog
+    .getByRole("button", { name: "Request changes", exact: true })
+    .click();
+
   await expect(page.getByText("Review submitted")).toBeVisible();
 });
 
@@ -306,6 +289,39 @@ test("on a branch, the all-branches dialog offers no new branch", async ({
 
   // branches only grow from main: the button stays, disabled
   await expect(page.getByRole("button", { name: "New branch" })).toBeDisabled();
+});
+
+test("the changes of a review open in the compare mode", async ({ page }) => {
+  const workspacePage = new WorkspacePage(page);
+  await setupBranchReview(workspacePage);
+  await workspacePage.mockRPCs({
+    "get-branch-review-activity?id=*":
+      "branch-reviews/get-branch-review-activity.json",
+    "get-file-branch-diff?branch-id=*":
+      "branch-reviews/get-file-branch-diff-review.json",
+  });
+  await workspacePage.goToWorkspace({ extraParams: `&pr-id=${PR_ID}` });
+
+  await page
+    .getByRole("toolbar", { name: "Review tools" })
+    .getByRole("button", { name: "Show changes", exact: true })
+    .click();
+
+  // the compare mode, the same every comparison uses, on what changed
+  // since the review opened: the colour changed before it stays out
+  const sidebar = page.getByRole("tabpanel", { name: /In this branch/ });
+  await expect(
+    page.getByRole("button", { name: "Since the review (1)" }),
+  ).toBeVisible();
+  await expect(sidebar.getByText("Checkout button")).toBeVisible();
+  await expect(sidebar.getByText("Brand")).toBeHidden();
+
+  // the detail says the layer changed after the review opened
+  await expect(page.getByText(/Changed after the review opened/)).toBeVisible();
+
+  // the whole branch is one chip away
+  await page.getByRole("button", { name: "All (2)" }).click();
+  await expect(sidebar.getByText("Brand")).toBeVisible();
 });
 
 test("a card of the activity draws the layer as its sitting left it", async ({

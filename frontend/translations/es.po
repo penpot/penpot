@@ -6981,6 +6981,29 @@ msgid "workspace.branches.apply.not-answered"
 msgstr "Sin respuesta"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.tasks-move"
+msgid_plural "workspace.branches.apply.tasks-move"
+msgstr[0] "tarea abierta pasa a main"
+msgstr[1] "tareas abiertas pasan a main"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.tasks-stay"
+msgid_plural "workspace.branches.apply.tasks-stay"
+msgstr[0] "tarea abierta se queda en la rama"
+msgstr[1] "tareas abiertas se quedan en la rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.notify"
+msgid_plural "workspace.branches.apply.notify"
+msgstr[0] "Avisar a su responsable"
+msgstr[1] "Avisar a sus responsables"
+
+#. The names of the assignees, joined by commas
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.notify-hint"
+msgstr "Un aviso dirá que las tareas ya están en main: %s."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.pending-reviewers"
 msgid_plural "workspace.branches.apply.pending-reviewers"
 msgstr[0] "1 revisor no ha respondido. La revisión se cierra con esa respuesta pendiente."
@@ -7403,7 +7426,7 @@ msgstr "Terminar la rama después de aplicar"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.end.after-apply-hint"
-msgstr "No se pierde nada: las tareas abiertas y los hilos escritos fuera de una revisión pasan a main."
+msgstr "Los hilos escritos fuera de una revisión también pasan a main."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.end.apply-changes"
@@ -12266,8 +12289,51 @@ msgid "workspace.branch-review.review-state.stale-changes-requested"
 msgstr "Cambios pedidos en una versión anterior"
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
-msgid "workspace.branch-review.review.add-comment"
-msgstr "Añadir un comentario"
+msgid "workspace.branch-review.review.approve-hint"
+msgstr "La rama puede entrar en main"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.review.request-changes-hint"
+msgstr "Hay algo que corregir"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.review.send-verdict"
+msgstr "Enviar veredicto"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.review.verdict-label"
+msgstr "Tu veredicto"
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.title"
+msgstr "La rama ha terminado"
+
+#. The person who ended the branch, the branch name and the review title, each already in quotes where needed
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.applied"
+msgstr "%s aplicó %s a main y la terminó. La revisión %s está completa; sus comentarios y tareas abiertas ya están en main."
+
+#. The person who ended the branch, the branch name and the review title, each already in quotes where needed
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.closed"
+msgstr "%s terminó %s sin aplicarla. Sus cambios no llegaron a main, y la revisión %s está cerrada."
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.unknown"
+msgstr "La rama en la que estabas ha terminado."
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.dashboard"
+msgstr "Ir al panel"
+
+#. The person who ended the branch, the branch name and the review title, each already in quotes where needed
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.merged"
+msgstr "%s terminó %s, que no tenía nada que le faltara a main. La revisión %s está completa; sus comentarios y tareas abiertas ya están en main."
+
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.ended.open-main"
+msgstr "Abrir main"
 
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:258
 msgid "workspace.branch-review.review.approve"
@@ -12288,10 +12354,6 @@ msgstr "Solo quienes tienen asignada la revisión pueden enviarla"
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:269
 msgid "workspace.branch-review.review.request-changes"
 msgstr "Pedir cambios"
-
-#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
-msgid "workspace.branch-review.review.send"
-msgstr "Enviar"
 
 #: src/app/main/data/workspace/branch_reviews.cljs:206
 msgid "workspace.branch-review.review.submitted"
@@ -12414,6 +12476,48 @@ msgid "workspace.branches.merge.notify-assignees"
 msgstr "Avisar a los responsables de que sus tareas pasan a main"
 
 #: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.kind.changes"
+msgstr "Cambios"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.kind.comments"
+msgstr "Comentarios"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.kind.tasks"
+msgstr "Tareas"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.kind.verdicts"
+msgstr "Veredictos"
+
+#. The name of the board
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.commented"
+msgstr "comentó en %s"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.task"
+msgstr "creó una tarea"
+
+#. The name of the assignee
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.task-for"
+msgstr "creó una tarea para %s"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.approved"
+msgstr "aprobó"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.requested-changes"
+msgstr "pidió cambios"
+
+#: src/app/main/ui/workspace/review/details.cljs
+msgid "workspace.review.activity.empty-kind"
+msgstr "No ha pasado nada de este tipo en la revisión."
+
+#: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.all"
 msgstr "Todo"
 
@@ -12427,7 +12531,7 @@ msgstr "Se muestra como está ahora"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.empty"
-msgstr "No ha cambiado nada desde que se abrió la revisión."
+msgstr "No ha pasado nada desde que se abrió la revisión."
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.error"
@@ -12510,24 +12614,8 @@ msgid "workspace.review.change.modified-lower"
 msgstr "modificado"
 
 #: src/app/main/ui/workspace/review/overlays.cljs
-msgid "workspace.review.changes.back"
-msgstr "Volver a los detalles"
-
-#: src/app/main/ui/workspace/review/overlays.cljs
-msgid "workspace.review.changes.by"
-msgstr "%s por %s - %s"
-
-#: src/app/main/ui/workspace/review/overlays.cljs
-msgid "workspace.review.changes.label"
-msgstr "Cambios de la revisión"
-
-#: src/app/main/ui/workspace/review/overlays.cljs
 msgid "workspace.review.changes.next"
 msgstr "Cambio siguiente"
-
-#: src/app/main/ui/workspace/review/overlays.cljs
-msgid "workspace.review.changes.none"
-msgstr "No hay cambios que mostrar"
 
 #: src/app/main/ui/workspace/review/overlays.cljs
 msgid "workspace.review.changes.position"
@@ -13193,6 +13281,19 @@ msgstr "Todos los cambios están vistos"
 #: src/app/main/ui/workspace/compare/list.cljs
 msgid "workspace.compare.filter.modified"
 msgstr "Modificados"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.since-review"
+msgstr "Desde la revisión"
+
+#: src/app/main/ui/workspace/compare/list.cljs
+msgid "workspace.compare.filter.empty-since-review"
+msgstr "Nada ha cambiado desde que se abrió la revisión."
+
+#. The person who saved the layer, then the time
+#: src/app/main/ui/workspace/compare/detail.cljs
+msgid "workspace.compare.since-review.changed"
+msgstr "Cambiado después de abrir la revisión - %s, %s"
 
 #: src/app/main/ui/workspace/compare/list.cljs
 msgid "workspace.compare.filter.not-viewed"

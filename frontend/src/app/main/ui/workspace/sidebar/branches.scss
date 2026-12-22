@@ -185,6 +185,24 @@
   color: var(--color-foreground-primary);
 }
 
+// the open tasks that go with the apply, or stay on the branch
+.change-count-tasks {
+  @include use-typography("body-small");
+
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xxs);
+  color: var(--color-foreground-primary);
+}
+
+// telling the assignees hangs from ending the branch
+.notify {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxs);
+  padding-inline-start: var(--sp-xl);
+}
+
 // a conflict waits for a choice before anything comes in
 .change-count-conflicts {
   @include use-typography("body-small");

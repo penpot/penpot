@@ -391,16 +391,29 @@
          (rx/empty))))))
 
 (defn handle-file-deleted
-  [{:keys [file-id] :as msg}]
+  "The open file was deleted: the user goes to the dashboard. A branch
+  that ends under someone else's feet says first what became of it and
+  of its review, and offers main (`dwbr/show-branch-ended`); the session
+  that ended it goes where the end takes it."
+  [{:keys [file-id profile-id session-id] :as _msg}]
   (ptk/reify ::handle-file-deleted
     ptk/WatchEvent
     (watch [_ state _]
       (let [curr-file-id (:current-file-id state)
-            team-id      (:current-team-id state)]
+            team-id      (:current-team-id state)
+            branch       (get-in state [:workspace-branch-context :info])
+            ended?       (and (= file-id (:branch-file-id branch))
+                              (not= session-id (:session-id state)))]
         ;; If the deleted file is the currently open one
         (when (= file-id curr-file-id)
-          (rx/of
-           (rt/nav :dashboard-recent {:team-id team-id})))))))
+          (if ended?
+            (rx/of (dwbr/show-branch-ended
+                    {:review-id (get-in state [:workspace-pr-preview :pr-id])
+                     :branch-id (:id branch)
+                     :profile-id profile-id
+                     :source-file-id (:source-file-id branch)}))
+            (rx/of
+             (rt/nav :dashboard-recent {:team-id team-id}))))))))
 
 (def ^:private
   schema:handle-file-restored

@@ -93,3 +93,11 @@
   (let [file    {:id branch-id :revn 8}
         pending {:profile-id (uuid/next) :verdict nil :verdict-revn nil :stale false}]
     (t/is (false? (brui/verdict-stale? review file pending)))))
+
+(t/deftest the-verdict-button-is-named-after-the-choice
+  (with-redefs [i18n/tr (fn ([key] key) ([key & _] key))]
+    (t/is (= "workspace.branch-review.review.send-verdict" (brui/verdict-action nil))
+          "before choosing, it says what it does")
+    (t/is (= "workspace.branch-review.review.approve" (brui/verdict-action "approved")))
+    (t/is (= "workspace.branch-review.review.request-changes"
+             (brui/verdict-action "changes-requested")))))

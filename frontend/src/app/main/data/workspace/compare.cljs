@@ -31,6 +31,10 @@
                 (`:canvas`)
      :peek      true while the canvas shows main in place of the branch
      :filter    the filter of the list, one of `filters`
+     :since     inside a branch review, the layers saved since it opened,
+                by id, each with who saved it last and when (`since-review`)
+     :select-id the layer whose change the list opens on, once the diff
+                is in
      :collapsed the ids of the groups folded in the list
      :counts    how many changes each direction lists, once it loaded
      :other-changes the changes of the direction the diff does not list,
@@ -46,6 +50,7 @@
    [app.common.data :as d]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
+   [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
    [app.main.data.workspace.drawing.common :as dwdc]
    [app.main.data.workspace.review :as dwrv]
@@ -71,7 +76,7 @@
   #{:linked :aligned})
 
 (def filters
-  #{:all :added :modified :deleted :conflict :not-viewed :left-out})
+  #{:all :since-review :added :modified :deleted :conflict :not-viewed :left-out})
 
 (def ^:private side-mode-storage-key
   ::side-mode)
@@ -174,34 +179,96 @@
 
 (defn enter
   "Compare `branch` with main on the canvas. The mode only opens on the
-  branch itself: with another file open (main included) nothing happens."
-  [branch]
-  (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
-  (ptk/reify ::enter
-    ptk/UpdateEvent
-    (update [_ state]
-      (if (= (:branch-file-id branch) (:current-file-id state))
-        (assoc state :workspace-compare
-               {:branch    (select-keys branch [:id :name :branch-file-id])
-                :phase     :compare
-                :view      :highlight
-                :side-mode (get-stored-side-mode)
-                :hidden    false
-                :selected  nil
-                :filter    :all
-                :collapsed #{}})
-        state))
+  branch itself: with another file open (main included) nothing happens.
+  Options (`opts`): `:filter` the list starts with, `:since` the layers
+  saved since a review opened (`since-review`), and `:select-id` the
+  layer whose change the list opens on."
+  ([branch] (enter branch nil))
+  ([branch {:keys [filter since select-id]}]
+   (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
+   (ptk/reify ::enter
+     ptk/UpdateEvent
+     (update [_ state]
+       (if (= (:branch-file-id branch) (:current-file-id state))
+         (assoc state :workspace-compare
+                (cond-> {:branch    (select-keys branch [:id :name :branch-file-id])
+                         :phase     :compare
+                         :view      :highlight
+                         :side-mode (get-stored-side-mode)
+                         :hidden    false
+                         :selected  nil
+                         :filter    (or filter :all)
+                         :collapsed #{}}
+                  (some? since)     (assoc :since since)
+                  (some? select-id) (assoc :select-id select-id)))
+         state))
 
+     ptk/WatchEvent
+     (watch [_ state _]
+       (if (comparing? state)
+         (rx/of (modal/hide)
+                (dwdc/clear-drawing)
+                (dws/deselect-all true)
+                (dwb/fetch-branch-diff (:id branch))
+                ;; the bar offers what the open review leaves to do
+                (dwbr/fetch-branch-reviews))
+         (rx/empty))))))
+
+(defn since-review
+  "The layers the saves of the branch changed since the review opened,
+  from its `activity` (`dwrv/fetch-activity`): by id, who saved each one
+  last (`:profile-id`) and when (`:at`)."
+  [activity]
+  (into {}
+        (map (fn [{:keys [id profile-id changed-at]}]
+               [id {:profile-id profile-id :at changed-at}]))
+        (:entries activity)))
+
+(defn- review-branch
+  "The branch of the review `pr`, shaped as a branch row for `enter`."
+  [pr]
+  {:id (:file-branch-id pr)
+   :branch-file-id (:source-file-id pr)
+   :name (:branch-name pr)})
+
+(defn- open-review-changes
+  [shape-id]
+  (ptk/reify ::open-review-changes
     ptk/WatchEvent
     (watch [_ state _]
-      (if (comparing? state)
-        (rx/of (modal/hide)
-               (dwdc/clear-drawing)
-               (dws/deselect-all true)
-               ;; the changes of a branch review give way to these ones
-               (dwrv/hide-changes)
-               (dwb/fetch-branch-diff (:id branch)))
-        (rx/empty)))))
+      (let [pr    (get-in state [:workspace-pr-preview :info])
+            activity (:workspace-review-activity state)
+            since (when (and (= (:id pr) (:pr-id activity))
+                             (= :loaded (:status activity)))
+                    (since-review activity))]
+        (if (some? pr)
+          (rx/of (enter (review-branch pr)
+                        {:since since
+                         ;; nothing new since the review opened: every change
+                         :filter (if (seq since) :since-review :all)
+                         :select-id shape-id}))
+          (rx/empty))))))
+
+(defn compare-review-changes
+  "Look at the changes of the branch of the open review in the compare
+  mode, the one every comparison uses, on what changed since the review
+  opened (`:since-review`) and with the change of the layer `shape-id`
+  chosen when there is one. The activity of the review says what is new:
+  it is asked for again, so the latest saves count, and the mode opens
+  once it answers (on every change when it cannot be had)."
+  ([] (compare-review-changes nil))
+  ([shape-id]
+   (ptk/reify ::compare-review-changes
+     ptk/WatchEvent
+     (watch [_ state stream]
+       (if-let [pr-id (get-in state [:workspace-pr-preview :info :id])]
+         (rx/merge
+          (->> stream
+               (rx/filter dwrv/activity-answered?)
+               (rx/take 1)
+               (rx/map (fn [_] (open-review-changes shape-id))))
+          (rx/of (dwrv/fetch-activity pr-id)))
+         (rx/empty))))))
 
 (defn exit
   "Leave the compare mode. The file was never touched, so there is

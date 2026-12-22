@@ -1,0 +1,38 @@
+{
+  "~:changes": [
+    {
+      "~:kind": "~:shape",
+      "~:status": "~:modified",
+      "~:id": "~uc7ce0794-0992-8105-8004-38f280443a01",
+      "~:page-id": "~uc7ce0794-0992-8105-8004-38f280443a02",
+      "~:key": "shape/c7ce0794-0992-8105-8004-38f280443a02/c7ce0794-0992-8105-8004-38f280443a01",
+      "~:label": "Checkout button",
+      "~:changed-attrs": {
+        "~:rx": { "~:source": 0, "~:branch": 8 }
+      }
+    },
+    {
+      "~:kind": "~:color",
+      "~:status": "~:modified",
+      "~:id": "~uc7ce0794-0992-8105-8004-38f2804439a1",
+      "~:key": "color//c7ce0794-0992-8105-8004-38f2804439a1",
+      "~:label": "Brand",
+      "~:changed-attrs": {
+        "~:color": { "~:source": "#000000", "~:branch": "#ff0000" }
+      }
+    }
+  ],
+  "~:conflicts": [],
+  "~:stats": {
+    "~:added": 0,
+    "~:modified": 2,
+    "~:deleted": 0,
+    "~:conflicts": 0
+  },
+  "~:meta": {
+    "~:base-at": "~m1713536343369",
+    "~:source-at": "~m1713873823633",
+    "~:branch-at": "~m1713873823633",
+    "~:source-revn": 11
+  }
+}

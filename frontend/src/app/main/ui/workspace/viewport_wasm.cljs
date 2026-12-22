@@ -756,8 +756,7 @@
       ;; the changes of a branch review and the layer picker of a task
       [:> review-overlays* {:vbox vbox
                             :vport vport
-                            :zoom zoom
-                            :page-id page-id}]
+                            :zoom zoom}]
 
       ;; the changes of the branch against main, in the compare mode
       (when ^boolean comparing?

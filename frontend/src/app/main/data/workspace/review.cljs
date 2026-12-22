@@ -29,7 +29,6 @@
    [app.main.data.workspace.layout :as dwl]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.repo :as rp]
-   [app.main.router :as rt]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -223,6 +222,19 @@
               :people (:people result)
               :last-save (:last-save result)}))))
 
+(defn- activity-failed
+  [pr-id]
+  (ptk/reify ::activity-failed
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc state :workspace-review-activity {:pr-id pr-id :status :error}))))
+
+(defn activity-answered?
+  "Whether `event` answers a fetch of the activity, loaded or failed."
+  [event]
+  (or (ptk/type? ::activity-fetched event)
+      (ptk/type? ::activity-failed event)))
+
 (defn fetch-activity
   "Load what the saves of the branch did since the review `pr-id` opened."
   [pr-id]
@@ -238,10 +250,7 @@
     (watch [_ _ _]
       (->> (rp/cmd! :get-branch-review-activity {:id pr-id})
            (rx/map (partial activity-fetched pr-id))
-           (rx/catch (fn [_]
-                       (rx/of (fn [state]
-                                (assoc state :workspace-review-activity
-                                       {:pr-id pr-id :status :error})))))))))
+           (rx/catch (fn [_] (rx/of (activity-failed pr-id))))))))
 
 ;; --- Layers as a sitting left them
 
@@ -299,13 +308,7 @@
          (rx/of (modal/show :review-details {:pr pr :tab tab}))
          (rx/empty))))))
 
-;; --- Changes on the canvas
-
-(defn- change-entries
-  [state]
-  (let [filter (get-in state [:workspace-review-local :change-filter] :all)]
-    (cond->> (get-in state [:workspace-review-activity :entries])
-      (not= :all filter) (filterv #(= filter (:kind %))))))
+;; --- Changes
 
 (defn set-change-filter
   [filter]
@@ -314,82 +317,6 @@
     ptk/UpdateEvent
     (update [_ state]
       (update state :workspace-review-local assoc :change-filter filter))))
-
-(defn- center-on-entry
-  [{:keys [page-id id] :as entry}]
-  (ptk/reify ::center-on-entry
-    ptk/WatchEvent
-    (watch [_ state _]
-      (rx/concat
-       (if (not= page-id (:current-page-id state))
-         (rx/of (rt/nav :workspace (assoc (rt/get-params state) :page-id page-id)
-                        {::rt/replace true}))
-         (rx/empty))
-       (->> (rx/of (dwtk/center-to-task {:page-id page-id
-                                         :shape-id id
-                                         :frame-id (:frame-id entry)}))
-            (rx/observe-on :async))))))
-
-(defn show-change
-  "Show the changes of the branch on the canvas, with the one at `index`
-  (of the filtered activity) in front, and take the viewport to it."
-  [index]
-  (ptk/reify ::show-change
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [total (count (change-entries state))
-            index (if (pos? total) (mod index total) 0)]
-        (update state :workspace-review-local assoc :show-changes {:index index})))
-
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [index (get-in state [:workspace-review-local :show-changes :index])]
-        (if-let [entry (get (change-entries state) index)]
-          (rx/of (modal/hide)
-                 (center-on-entry entry))
-          (rx/of (modal/hide)))))))
-
-(defn show-change-of
-  "Show on the canvas the change of the layer `id`."
-  [id]
-  (ptk/reify ::show-change-of
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [entries (change-entries state)
-            index   (or (first (keep-indexed (fn [i e] (when (= id (:id e)) i)) entries)) 0)]
-        (rx/of (show-change index))))))
-
-(declare hide-changes)
-
-(defn toggle-changes
-  "The show changes tool: show the changes on the canvas, or stop."
-  []
-  (ptk/reify ::toggle-changes
-    ptk/WatchEvent
-    (watch [_ state _]
-      (if (some? (get-in state [:workspace-review-local :show-changes]))
-        (rx/of (hide-changes))
-        (let [pr-id (review-id state)]
-          (rx/concat
-           (if (some? pr-id) (rx/of (fetch-activity pr-id)) (rx/empty))
-           (rx/of (fn [state]
-                    (update state :workspace-review-local assoc :show-changes {:index 0})))))))))
-
-(defn hide-changes
-  []
-  (ptk/reify ::hide-changes
-    ptk/UpdateEvent
-    (update [_ state]
-      (update state :workspace-review-local dissoc :show-changes))))
-
-(defn back-to-details
-  "Leave the changes on the canvas and go back to the activity."
-  []
-  (ptk/reify ::back-to-details
-    ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/of (hide-changes)
-             (open-details "activity")))))
 
 (defn reset-review-local
   []

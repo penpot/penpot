@@ -23,6 +23,7 @@
    [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.review :as dwrv]
    [app.main.refs :as refs]
+   [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
@@ -441,52 +442,57 @@
 
 ;; --- Review dialog (approve / request changes)
 
+(defn- verdicts
+  "The verdicts a reviewer chooses from, each with what it says."
+  []
+  [{:id "approved"
+    :label (tr "workspace.branch-review.review.approve")
+    :hint (tr "workspace.branch-review.review.approve-hint")}
+   {:id "changes-requested"
+    :label (tr "workspace.branch-review.review.request-changes")
+    :hint (tr "workspace.branch-review.review.request-changes-hint")}])
+
+(defn verdict-action
+  "The label of the main button of the verdict dialog for the verdict
+  `verdict` chosen: the verdict itself, or \"Send verdict\" before one is
+  chosen."
+  [verdict]
+  (case verdict
+    "approved"          (tr "workspace.branch-review.review.approve")
+    "changes-requested" (tr "workspace.branch-review.review.request-changes")
+    (tr "workspace.branch-review.review.send-verdict")))
+
 (mf/defc branch-review-verdict-dialog*
-  "The verdict of a reviewer: Approve or Request changes. Without a
-  comment, each button submits its verdict at once. Once the reviewer
-  adds a comment, the buttons pick the verdict and Send submits both."
+  "The verdict of a reviewer: one of two options, then an optional
+  comment, sent by the main button, which is named after the verdict
+  chosen. Nothing is sent until a verdict is chosen."
   {::mf/register modal/components
    ::mf/register-as :branch-review-verdict}
   [{:keys [pr]}]
-  (let [comment-id  (mf/use-id)
-        commenting* (mf/use-state false)
-        commenting? (deref commenting*)
-        verdict*    (mf/use-state nil)
-        verdict     (deref verdict*)
-        comment*    (mf/use-state "")
-        comment     (deref comment*)
-
-        submit
-        (mf/use-fn
-         (mf/deps pr comment)
-         (fn [verdict]
-           (st/emit! (dwbr/submit-review (:id pr) verdict
-                                         (let [c (str/trim comment)]
-                                           (when-not (str/blank? c) c)))
-                     (modal/hide))))
+  (let [comment-id (mf/use-id)
+        verdict*   (mf/use-state nil)
+        verdict    (deref verdict*)
+        comment*   (mf/use-state "")
+        comment    (deref comment*)
 
         on-comment-change
         (mf/use-fn #(reset! comment* (dom/get-target-val %)))
 
-        on-add-comment
-        (mf/use-fn #(reset! commenting* true))
-
         on-verdict
         (mf/use-fn
-         (mf/deps commenting? submit)
          (fn [event]
-           (let [verdict (-> (dom/get-current-target event)
-                             (dom/get-data "verdict"))]
-             (if commenting?
-               (reset! verdict* verdict)
-               (submit verdict)))))
+           (reset! verdict* (-> (dom/get-current-target event)
+                                (dom/get-data "verdict")))))
 
         on-send
         (mf/use-fn
-         (mf/deps verdict submit)
+         (mf/deps pr verdict comment)
          (fn [_]
            (when (some? verdict)
-             (submit verdict))))
+             (st/emit! (dwbr/submit-review (:id pr) verdict
+                                           (let [c (str/trim comment)]
+                                             (when-not (str/blank? c) c)))
+                       (modal/hide)))))
 
         on-close
         (mf/use-fn #(st/emit! (modal/hide)))]
@@ -500,48 +506,114 @@
                                        (rvc/route-target pr (tr "workspace.branches.main")))}]
 
      [:> modal-content* {:class (stl/css :dialog-content)}
-      ;; with a comment the buttons only pick the verdict, so they say
-      ;; which one is picked
-      [:div {:class (stl/css :verdict-buttons)}
-       [:> button* {:variant (if (= verdict "approved") "primary" "secondary")
-                    :icon i/tick
-                    :aria-pressed (when commenting? (= verdict "approved"))
-                    :data-verdict "approved"
+      [:div {:class (stl/css :field)}
+       [:span {:class (stl/css :field-label) :id (str comment-id "-verdict")}
+        (tr "workspace.branch-review.review.verdict-label")]
+       [:div {:class (stl/css :verdict-options)
+              :role "radiogroup"
+              :aria-labelledby (str comment-id "-verdict")}
+        (for [{:keys [id label hint]} (verdicts)]
+          [:button {:key id
+                    :class (stl/css-case :verdict-option true
+                                         :is-selected (= verdict id))
+                    :role "radio"
+                    :aria-checked (= verdict id)
+                    :data-verdict id
                     :on-click on-verdict}
-        (tr "workspace.branch-review.review.approve")]
-       [:> button* {:variant (if (= verdict "changes-requested") "primary" "secondary")
-                    :icon i/triangle-alert
-                    :aria-pressed (when commenting? (= verdict "changes-requested"))
-                    :data-verdict "changes-requested"
-                    :on-click on-verdict}
-        (tr "workspace.branch-review.review.request-changes")]]
+           [:span {:class (stl/css :verdict-radio)}]
+           [:span {:class (stl/css :verdict-text)}
+            [:span {:class (stl/css :verdict-label)} label]
+            [:span {:class (stl/css :verdict-hint)} hint]]])]]
 
-      (if commenting?
-        [:div {:class (stl/css :field)}
-         [:label {:class (stl/css :field-label) :for comment-id}
-          (tr "workspace.branch-review.review.comment-label")]
-         [:> textarea* {:id comment-id
-                        :class (stl/css :field-textarea)
-                        :value comment
-                        :placeholder (tr "workspace.branch-review.review.comment-placeholder")
-                        :on-change on-comment-change
-                        :rows 3}]]
-        [:> button* {:class (stl/css :add-comment)
-                     :variant "ghost"
-                     :icon i/add
-                     :on-click on-add-comment}
-         (tr "workspace.branch-review.review.add-comment")])]
+      [:div {:class (stl/css :field)}
+       [:label {:class (stl/css :field-label) :for comment-id}
+        (tr "workspace.branch-review.review.comment-label")]
+       [:> textarea* {:id comment-id
+                      :class (stl/css :field-textarea)
+                      :value comment
+                      :placeholder (tr "workspace.branch-review.review.comment-placeholder")
+                      :on-change on-comment-change
+                      :rows 3}]]]
 
      [:> modal-footer* {:class (stl/css :dialog-footer)}
       [:> button* {:class (stl/css :dialog-action)
                    :variant "secondary" :on-click on-close}
        (tr "labels.cancel")]
-      (when commenting?
+      [:> button* {:class (stl/css :dialog-action)
+                   :variant "primary"
+                   :disabled (nil? verdict)
+                   :on-click on-send}
+       (verdict-action verdict)]]]))
+
+;; --- The branch ended
+
+(def ^:private mark
+  "Stands in the text for the names it shows in bold."
+  "\u001f")
+
+(mf/defc emphasized*
+  "`text`, made with `mark` in place of each of `values`, with the values
+  in bold."
+  {::mf/private true}
+  [{:keys [text values]}]
+  [:*
+   (for [[idx part] (map-indexed vector (str/split text mark))]
+     [:* {:key idx}
+      part
+      (when-let [value (get values idx)]
+        [:strong {:class (stl/css :ended-name)} value])])])
+
+(mf/defc branch-ended-dialog*
+  "The branch the user was on has ended: whether its changes reached
+  main, and what became of its `review`, by `author`. The workspace has
+  no file left, so the dialog only leaves: to the dashboard of `team`,
+  or to `main`. The modal wrapper passes the props without camelCasing
+  them, so each is one word."
+  {::mf/register modal/components
+   ::mf/register-as :branch-ended}
+  [{:keys [review author team main]}]
+  (let [profiles (mf/deref refs/profiles)
+        person   (rvc/profile-name profiles (or author (:closed-by review)))
+        branch   (dm/str "\"" (:branch-name review) "\"")
+        title    (dm/str "\"" (:title review) "\"")
+        message  (case (:status review)
+                   "applied" (tr "workspace.branch-review.ended.applied" mark mark title)
+                   ;; ended with nothing on it that main lacked
+                   "merged"  (tr "workspace.branch-review.ended.merged" mark mark title)
+                   "closed"  (tr "workspace.branch-review.ended.closed" mark mark title)
+                   nil)
+
+        on-dashboard
+        (mf/use-fn
+         (mf/deps team)
+         #(st/emit! (modal/hide) (rt/nav :dashboard-recent {:team-id team})))
+
+        on-main
+        (mf/use-fn
+         (mf/deps main)
+         #(st/emit! (modal/hide) (dwb/open-branch main)))]
+
+    ;; there is nothing to go back to: only the buttons close it
+    [:> modal* {:is-open true
+                :is-dismissable false
+                :hide-close true
+                :on-open-change (fn [_])}
+     [:> modal-header* {:title (tr "workspace.branch-review.ended.title")}]
+     [:> modal-content* {:class (stl/css :dialog-content)}
+      [:> text* {:as "p" :typography t/body-large :class (stl/css :ended-message)}
+       (if (some? message)
+         [:> emphasized* {:text message :values [person branch]}]
+         (tr "workspace.branch-review.ended.unknown"))]]
+     [:> modal-footer* {:class (stl/css :dialog-footer)}
+      [:> button* {:class (stl/css :dialog-action)
+                   :variant "secondary"
+                   :on-click on-dashboard}
+       (tr "workspace.branch-review.ended.dashboard")]
+      (when (some? main)
         [:> button* {:class (stl/css :dialog-action)
                      :variant "primary"
-                     :disabled (nil? verdict)
-                     :on-click on-send}
-         (tr "workspace.branch-review.review.send")])]]))
+                     :on-click on-main}
+         (tr "workspace.branch-review.ended.open-main")])]]))
 
 ;; --- Details dialog
 

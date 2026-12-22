@@ -1304,6 +1304,20 @@
                         (->> @calls (map first) (filter #{:apply-file-branch :end-file-branch}))))
                (rx/dispose! store))))))
 
+(t/deftest ^:async an-apply-that-ends-the-branch-tells-the-assignees-as-asked
+  (let [calls  (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd!                   (end-stub calls {:status :merged :moved-task-ids []})
+              dom/reload-current-window (reload-stub (atom 0))
+              dwb/open-branch           (fn [_] (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:end true :notify false}))
+               (await (async/wait-for #(some (fn [[cmd]] (= cmd :end-file-branch)) @calls)
+                                      "the end follows the apply"))
+               (t/is (false? (:notify-assignees (last-call calls :end-file-branch)))
+                     "nobody is told when the user said not to")
+               (rx/dispose! store))))))
+
 (t/deftest ^:async an-end-sends-applied-only-when-asked
   (let [calls (atom [])]
     (await (mock/with-mocks*

@@ -216,7 +216,11 @@
                                                :pages-index (:pages-index data)
                                                :pages (:pages data)})
                             (get-in [:counts :all]))))
-        first-key  (some-> (first rows) dwcp/item-key)
+        ;; the list opens on the change of the layer it was asked for
+        first-key  (or (some #(when (and (some? (:select-id mode)) (= (:select-id mode) (:id %)))
+                                (dwcp/item-key %))
+                             rows)
+                       (some-> (first rows) dwcp/item-key))
         ;; the entry of the layer under the pointer, while the canvas
         ;; answers for the layers with a change (`hover-ids`)
         pointed    (mf/with-memo [rows objects hover-ids]

@@ -198,13 +198,71 @@
 
 // --- Review dialog (verdict buttons)
 
-.verdict-buttons {
+// the two verdicts, one of which the reviewer chooses
+.verdict-options {
   display: flex;
   gap: var(--sp-s);
 }
 
-.add-comment {
-  align-self: flex-start;
+.verdict-option {
+  --verdict-option-border-color: var(--color-background-quaternary);
+
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-s);
+  padding: var(--sp-m);
+  border: $b-1 solid var(--verdict-option-border-color);
+  border-radius: $br-8;
+  background: var(--color-background-tertiary);
+  cursor: pointer;
+  text-align: start;
+
+  &:hover,
+  &.is-selected {
+    --verdict-option-border-color: var(--color-accent-primary);
+  }
+}
+
+.verdict-radio {
+  flex-shrink: 0;
+  inline-size: $sz-16;
+  block-size: $sz-16;
+  border: $b-1 solid var(--color-foreground-secondary);
+  border-radius: 50%;
+
+  .is-selected & {
+    border: px2rem(5) solid var(--color-accent-primary);
+  }
+}
+
+.verdict-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxs);
+}
+
+.verdict-label {
+  @include use-typography("body-medium");
+
+  color: var(--color-foreground-primary);
+}
+
+.verdict-hint {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+// --- The branch ended
+
+.ended-message {
+  margin: 0;
+  color: var(--color-foreground-secondary);
+}
+
+.ended-name {
+  color: var(--color-foreground-primary);
 }
 
 // --- Details dialog

@@ -11,6 +11,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.common.time :as ct]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
@@ -25,6 +26,7 @@
    [app.main.ui.ds.product.progress-bar :refer [progress-bar*]]
    [app.main.ui.shortcuts :refer [shortcuts-keys*]]
    [app.main.ui.workspace.compare.common :as cc]
+   [app.main.ui.workspace.review.common :as rvc]
    [app.main.ui.workspace.review.panel :refer [thread-card*]]
    [app.main.ui.workspace.review.tasks :refer [task-list*]]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
@@ -247,6 +249,17 @@
           [:> context-head* {:label (tr "workspace.compare.layer.tasks" (count todo))}]
           [:> task-list* {:tasks todo :show-review true}]])])))
 
+(mf/defc since-review-line*
+  "Who changed the layer after the review opened, and when."
+  {::mf/private true}
+  [{:keys [since]}]
+  (let [profiles (mf/deref refs/profiles)]
+    [:> text* {:as "p" :typography t/body-small :class (stl/css :since-review)}
+     [:> i/icon* {:icon-id i/clock :size "s" :class (stl/css :since-review-icon)}]
+     (tr "workspace.compare.since-review.changed"
+         (rvc/profile-name profiles (:profile-id since))
+         (ct/format-inst (:at since) :localized-time))]))
+
 (mf/defc compare-detail*
   []
   (let [comparison (cc/use-comparison)
@@ -276,5 +289,8 @@
 
       :else
       [:div {:class (stl/css :compare-detail)}
+       (when-let [since (and (= :shape (:kind item))
+                             (get (:since comparison) (:id item)))]
+         [:> since-review-line* {:since since}])
        [:> change* {:comparison comparison :is-review review?}]
        [:> layer-context* {:item item :data (:data comparison)}]])))
