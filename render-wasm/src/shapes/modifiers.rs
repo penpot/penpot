@@ -174,8 +174,33 @@ impl SnapGeometry {
 }
 
 /// Rounds a transform so the parts of the shape the gesture changed land on
-/// the pixel grid, leaving everything else exactly where it is.
-fn set_pixel_precision(transform: &mut Matrix, bounds: &mut Bounds, snap: SnapGeometry) {
+/// the pixel grid, leaving everything else exactly where it is. `before` is
+/// the shape bounds the transform starts from and `bounds` the result.
+fn set_pixel_precision(
+    transform: &mut Matrix,
+    before: &Bounds,
+    bounds: &mut Bounds,
+    snap: SnapGeometry,
+) {
+    // A move sets the translation to the whole-pixel target minus the start,
+    // instead of adding a correction to the entry translation: at large
+    // coordinates each `f32` addition would leave a sub-pixel remainder.
+    // `snap` is not checked for a resize: a translation cannot change the
+    // size, but `f32` bounds that cross a power of two can measure a
+    // different width or height after the move.
+    if transform.is_translate() {
+        if snap.x {
+            let x = (before.min_x() + transform.translate_x()).round();
+            transform.set_translate_x(x - before.min_x());
+        }
+        if snap.y {
+            let y = (before.min_y() + transform.translate_y()).round();
+            transform.set_translate_y(y - before.min_y());
+        }
+        *bounds = before.transform(transform);
+        return;
+    }
+
     // Target corner, taken before the size correction: that correction scales
     // about the bounds center, and the translation below undoes the corner
     // displacement it causes. An unsnapped axis targets its own value.
@@ -371,7 +396,12 @@ fn propagate_transform(
     if pixel_precision.enabled() {
         let snap = SnapGeometry::new(&shape_bounds_before, &shape_bounds_after, pixel_precision);
         if snap.any() {
-            set_pixel_precision(&mut transform, &mut shape_bounds_after, snap);
+            set_pixel_precision(
+                &mut transform,
+                &shape_bounds_before,
+                &mut shape_bounds_after,
+                snap,
+            );
         }
     }
 
@@ -700,7 +730,7 @@ mod tests {
         let mut transform = Matrix::translate((5.2, 3.7));
 
         let snap = SnapGeometry::new(&bounds, &bounds_after, PixelPrecision::Both);
-        set_pixel_precision(&mut transform, &mut bounds_after, snap);
+        set_pixel_precision(&mut transform, &bounds, &mut bounds_after, snap);
 
         assert!(is_close_to(bounds_after.width(), 100.5));
         assert!(is_close_to(bounds_after.height(), 50.3));
@@ -716,7 +746,7 @@ mod tests {
         let mut transform = Matrix::scale((1.1, 1.1));
 
         let snap = SnapGeometry::new(&bounds, &bounds_after, PixelPrecision::Both);
-        set_pixel_precision(&mut transform, &mut bounds_after, snap);
+        set_pixel_precision(&mut transform, &bounds, &mut bounds_after, snap);
 
         assert!(is_close_to(
             bounds_after.width(),
@@ -813,7 +843,7 @@ mod tests {
         let mut transform = Matrix::translate((5.2, 0.0));
 
         let snap = SnapGeometry::new(&bounds, &bounds_after, PixelPrecision::OnlyX);
-        set_pixel_precision(&mut transform, &mut bounds_after, snap);
+        set_pixel_precision(&mut transform, &bounds, &mut bounds_after, snap);
 
         assert!(is_close_to(bounds_after.min_x(), 16.0));
         assert!(is_close_to(bounds_after.min_y(), 20.6));
@@ -826,7 +856,7 @@ mod tests {
         let mut transform = Matrix::translate((0.0, 3.7));
 
         let snap = SnapGeometry::new(&bounds, &bounds_after, PixelPrecision::OnlyY);
-        set_pixel_precision(&mut transform, &mut bounds_after, snap);
+        set_pixel_precision(&mut transform, &bounds, &mut bounds_after, snap);
 
         assert!(is_close_to(bounds_after.min_x(), 10.4));
         assert!(is_close_to(bounds_after.min_y(), 24.0));
@@ -839,7 +869,7 @@ mod tests {
         let mut transform = Matrix::scale((1.5, 1.5));
 
         let snap = SnapGeometry::new(&bounds, &bounds_after, PixelPrecision::Both);
-        set_pixel_precision(&mut transform, &mut bounds_after, snap);
+        set_pixel_precision(&mut transform, &bounds, &mut bounds_after, snap);
 
         assert!(is_close_to(bounds_after.width(), 1.0));
         assert!(is_close_to(bounds_after.height(), 1.0));
@@ -896,6 +926,182 @@ mod tests {
             assert!(is_close_to(bounds.width(), 100.5));
             assert!(is_close_to(bounds.height(), 50.3));
         }
+    }
+
+    fn snapped_transform(
+        state: &State,
+        id: Uuid,
+        entry: Matrix,
+        precision: PixelPrecision,
+    ) -> Matrix {
+        let entries = [TransformEntry::from_input(id, entry)];
+        let result = propagate_modifiers(state, &entries, precision).unwrap();
+        result
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.transform)
+            .unwrap()
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_move_far_from_origin_is_exact() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(256.0, 33512.0, 356.0, 33562.0);
+        }
+
+        let transform = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((-14.6, 0.3)),
+            PixelPrecision::Both,
+        );
+
+        assert_eq!(transform.translate_x(), -15.0);
+        assert_eq!(transform.translate_y(), 0.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_only_x_move_far_from_origin_is_exact() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(256.0, 33512.0, 356.0, 33562.0);
+        }
+
+        let transform = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((-14.6, 0.0)),
+            PixelPrecision::OnlyX,
+        );
+
+        assert_eq!(transform.translate_x(), -15.0);
+        assert_eq!(transform.translate_y(), 0.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_axis_lock_keeps_the_other_axis_delta() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(256.0, 33512.0, 356.0, 33562.0);
+        }
+
+        let only_x = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((-14.6, 0.3)),
+            PixelPrecision::OnlyX,
+        );
+        assert_eq!(only_x.translate_x(), -15.0);
+        assert_eq!(only_x.translate_y(), 0.3);
+
+        let only_y = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((0.3, -14.6)),
+            PixelPrecision::OnlyY,
+        );
+        assert_eq!(only_y.translate_x(), 0.3);
+        assert_eq!(only_y.translate_y(), -15.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_move_across_f32_boundary_keeps_size() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            // The edges sit on both sides of 32768, where the f32 step
+            // doubles, so the moved bounds measure 100.501953 wide.
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(32767.0, 0.0, 32867.5, 50.3);
+        }
+
+        let transform = snapped_transform(
+            &state,
+            shape_id,
+            Matrix::translate((0.35, 0.0)),
+            PixelPrecision::Both,
+        );
+
+        assert!(transform.is_translate(), "a move became {:?}", transform);
+        assert_eq!(transform.translate_x(), 0.0);
+        assert_eq!(transform.translate_y(), 0.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_board_child_gets_exact_move() {
+        let board_id = Uuid::new_v4();
+        let child_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            let child = state.shapes.add_shape(child_id);
+            child.set_selrect(256.0, 33512.0, 356.0, 33562.0);
+
+            let board = state.shapes.add_shape(board_id);
+            board.set_shape_type(Type::Frame(Frame::default()));
+            board.add_child(child_id);
+            board.set_selrect(0.0, 33500.0, 600.0, 33700.0);
+        }
+
+        let entries = [TransformEntry::from_input(
+            board_id,
+            Matrix::translate((-14.6, 0.3)),
+        )];
+        let result = propagate_modifiers(&state, &entries, PixelPrecision::Both).unwrap();
+        let find = |id: Uuid| {
+            result
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.transform)
+                .unwrap()
+        };
+
+        let board_transform = find(board_id);
+        let child_transform = find(child_id);
+
+        assert_eq!(child_transform, board_transform);
+        assert_eq!(child_transform.translate_x(), -15.0);
+        assert_eq!(child_transform.translate_y(), 0.0);
+    }
+
+    #[test]
+    fn test_propagate_pixel_precision_near_move_with_tiny_scale_lands_on_grid() {
+        let shape_id = Uuid::new_v4();
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        {
+            let shape = state.shapes.add_shape(shape_id);
+            shape.set_selrect(2500.0, 0.0, 2501.0, 10.0);
+        }
+
+        let mut entry = Matrix::translate((-1000.0, 0.0));
+        entry.post_scale((1.0003, 1.0), None);
+        entry.post_translate(Point::new(1000.0, 0.0));
+
+        let transform = snapped_transform(&state, shape_id, entry, PixelPrecision::Both);
+        let bounds = state
+            .shapes
+            .get(&shape_id)
+            .unwrap()
+            .bounds()
+            .transform(&transform);
+
+        assert!(
+            is_close_to(bounds.min_x(), bounds.min_x().round()),
+            "shape landed off the pixel grid at x = {}",
+            bounds.min_x()
+        );
     }
 
     #[test]
