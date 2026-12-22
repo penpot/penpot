@@ -267,19 +267,19 @@
          (set! cf/flags flags)
          (done)))))
 
-(defn- run-cases!
+(defn- run-cases
   [test-fn cases done]
   (if-let [token-case (first cases)]
-    (test-fn token-case #(run-cases! test-fn (rest cases) done))
+    (test-fn token-case #(run-cases test-fn (rest cases) done))
     (done)))
 
 (t/deftest remap-tokens-with-tokenscript
   (t/async done
-    (with-tokenscript #(run-cases! run-token-remap-test! token-remap-cases %) done)))
+    (with-tokenscript #(run-cases run-token-remap-test! token-remap-cases %) done)))
 
 (t/deftest remap-aliases-with-tokenscript
   (t/async done
-    (with-tokenscript #(run-cases! run-alias-remap-test! token-remap-cases %) done)))
+    (with-tokenscript #(run-cases run-alias-remap-test! token-remap-cases %) done)))
 
 (t/deftest rename-token-group-test
   (t/async done
