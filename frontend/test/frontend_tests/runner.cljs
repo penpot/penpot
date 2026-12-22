@@ -218,6 +218,7 @@
    [frontend-tests.util.avatars-test]
    [frontend-tests.util.code-gen-markup-svg-wasm-test]
    [frontend-tests.util.dom.dnd-test]
+   [frontend-tests.util.dom.foreign-changes-test]
    [frontend-tests.worker-snap-test]
    [frontend-tests.worker.exports-test]
    [frontend-tests.worker.index-test]
@@ -452,6 +453,7 @@
    'frontend-tests.util.avatars-test
    'frontend-tests.util.code-gen-markup-svg-wasm-test
    'frontend-tests.util.dom.dnd-test
+   'frontend-tests.util.dom.foreign-changes-test
    'frontend-tests.util-zip-test
    'frontend-tests.worker-snap-test])
 
