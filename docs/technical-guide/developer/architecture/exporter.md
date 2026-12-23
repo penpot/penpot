@@ -7,7 +7,7 @@ desc: Learn about self-hosting, configuration, architecture (backend, frontend),
 
 When exporting file contents to a file, we want the result to be exactly the
 same as the user sees in screen. To achieve this, we use a headless browser
-installed in the backend host, and controled via puppeteer automation. The
+installed in the backend host, and controlled via puppeteer automation. The
 browser loads the frontend app from the static webserver, and executes it like
 a normal user browser. It visits a special endpoint that renders one shape
 inside a file. Then, if takes a screenshot if we are exporting to a bitmap
