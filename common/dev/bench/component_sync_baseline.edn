@@ -1,5 +1,5 @@
 ;; Component sync benchmark baseline, written by `scripts/bench-components record`.
-{:commit "a225f567b6",
+{:commit "778ee38703",
  :date "2026-12-23",
  :machine
  {:cpu "Intel(R) Core(TM) Ultra 7 255H",
@@ -8,22 +8,22 @@
   :jvm "27.0.1.1"},
  :results
  {:deepest-edit-through-three-levels
-  {:mean-ms 8.184, :lower-q-ms 8.089, :passes 4},
+  {:mean-ms 8.363, :lower-q-ms 8.209, :passes 4},
   :edit-through-a-chain-of-dependents
-  {:mean-ms 16.034, :lower-q-ms 15.805, :passes 3},
+  {:mean-ms 16.094, :lower-q-ms 15.864, :passes 3},
   :edit-through-a-layered-library
-  {:mean-ms 29.773, :lower-q-ms 28.971, :passes 51},
+  {:mean-ms 30.63, :lower-q-ms 29.623, :passes 51},
   :edit-through-many-mains
-  {:mean-ms 13.793, :lower-q-ms 13.407, :passes 101},
+  {:mean-ms 14.196, :lower-q-ms 13.757, :passes 101},
   :library-update-into-copies
-  {:mean-ms 21.775, :lower-q-ms 21.501, :passes 1},
+  {:mean-ms 22.379, :lower-q-ms 21.685, :passes 1},
   :main-edit-among-many-shapes
-  {:mean-ms 0.997, :lower-q-ms 0.957, :passes 1},
+  {:mean-ms 1.09, :lower-q-ms 1.03, :passes 1},
   :main-edit-into-10-copies
-  {:mean-ms 0.386, :lower-q-ms 0.38, :passes 1},
+  {:mean-ms 0.393, :lower-q-ms 0.382, :passes 1},
   :main-edit-into-100-copies
-  {:mean-ms 3.758, :lower-q-ms 3.701, :passes 1},
+  {:mean-ms 3.835, :lower-q-ms 3.763, :passes 1},
   :main-edit-into-1000-copies
-  {:mean-ms 39.211, :lower-q-ms 38.627, :passes 1},
+  {:mean-ms 40.301, :lower-q-ms 39.553, :passes 1},
   :variant-switch-into-copies
-  {:mean-ms 7.762, :lower-q-ms 7.511, :passes 2}}}
+  {:mean-ms 7.946, :lower-q-ms 7.759, :passes 2}}}
