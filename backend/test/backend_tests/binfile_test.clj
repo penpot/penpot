@@ -10573,7 +10573,7 @@
        :main-instance-page (uuid/custom 1 1)}])
     file))
 
-(defn- drop-components-v2!
+(defn- drop-components-v2
   "Store the file without the `components/v2` feature, as a file from
   before components v2."
   [file-id]
@@ -10628,7 +10628,7 @@
 
     (t/testing "a file without components/v2 that has a component is rejected"
       (let [file    (prepare-file-with-component profile 1)
-            _       (drop-components-v2! (:id file))
+            _       (drop-components-v2 (:id file))
             package (export-package version (:id file))
             before  (count (db/query th/*system* :file {:project-id (:default-project-id profile)}))
             error   (import-error version profile package)]
@@ -10638,7 +10638,7 @@
 
     (t/testing "a file without components/v2 and without components is imported with it"
       (let [file    (prepare-simple-file profile 2)
-            _       (drop-components-v2! (:id file))
+            _       (drop-components-v2 (:id file))
             package (export-package version (:id file))
             [id]    (import-file version profile package)]
         (t/is (contains? (imported-features id) "components/v2"))))

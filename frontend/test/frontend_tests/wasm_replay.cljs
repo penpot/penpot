@@ -54,9 +54,9 @@
   []
   (= "plain" (query-param "engine")))
 
-(def ^:private plain-install! ftm/install!)
+(def ^:private plain-install ftm/install-situation)
 
-(defn- load-objects!
+(defn- load-objects
   "Load the shapes of the current page of `state` into the WASM engine when
    they differ from those of `old`."
   [_ _ old state]
@@ -64,23 +64,23 @@
     (when (and (some? objects) (not (identical? objects (dsh/lookup-page-objects old))))
       (wasm.api/set-objects objects))))
 
-(defn- wasm-install!
-  "Install `situation` as `ftm/install!` does, with the WASM engine on and
+(defn- wasm-install
+  "Install `situation` as `ftm/install-situation` does, with the WASM engine on and
    holding the shapes of the current page, which it loads again whenever
    they change: the shapes stay plain maps, which the engine does not
    follow by themselves."
   [situation]
-  (plain-install! situation)
+  (plain-install situation)
   (st/emit! #(update % :features (fnil conj #{}) "render-wasm/v1"))
   (wasm.api/set-objects (dsh/lookup-page-objects @st/state))
-  (add-watch st/state ::wasm-objects load-objects!)
+  (add-watch st/state ::wasm-objects load-objects)
   situation)
 
-(defn- svg-install!
-  "Install `situation` as `ftm/install!` does, with the WASM engine off even
+(defn- svg-install
+  "Install `situation` as `ftm/install-situation` does, with the WASM engine off even
    when the page's configuration turns it on."
   [situation]
-  (plain-install! situation)
+  (plain-install situation)
   (st/emit! #(update % :features disj "render-wasm/v1"))
   situation)
 
@@ -138,15 +138,15 @@
       (js/console.log "WASM-REPLAY propagate" (pr-str entries) "=>" (pr-str result)))
     result))
 
-(def ^:private plain-step! ftm/run-generated-step)
+(def ^:private plain-step ftm/run-generated-step)
 
-(defn- logged-step!
+(defn- logged-step
   "Run a step as `ftm/run-generated-step` does, logging it."
   [live op]
   (js/console.log "WASM-REPLAY step" (pr-str (type op)))
-  (plain-step! live op))
+  (plain-step live op))
 
-(defn- log-shapes!
+(defn- log-shapes
   "Log the shapes of the current page at the end of a program when the page
    names the `debug` query parameter: name, type, id, parent name and id, rectangle,
    transform, touched groups, shape ref, layout, and a text's characters and
@@ -182,7 +182,7 @@
                                  (some-> (.-stack cause) (subs 0 1500)))
                  (t/do-report {:type :error :message (ex-message cause) :actual cause})))))
     (finally
-      (log-shapes!)
+      (log-shapes)
       (remove-watch st/state ::wasm-objects)
       ((:after ftm/fixture))))
   (let [counters (:report-counters (t/get-current-env))]
@@ -207,7 +207,7 @@
                         :layouts @wasm-layouts}))
         results))))
 
-(defn- watch-shape!
+(defn- watch-shape
   "Log the events the store handles and each change of the place of the
    shapes the replayed operations target."
   []
@@ -230,17 +230,17 @@
   "Load the WASM engine on a canvas of the page, then replay the programs."
   []
   (enable-console-print!)
-  (set! ftm/run-generated-step logged-step!)
+  (set! ftm/run-generated-step logged-step)
   (set! ftm/op->events replay-events)
   (if (plain-engine?)
-    (set! ftm/install! svg-install!)
-    (do (set! ftm/install! wasm-install!)
+    (set! ftm/install-situation svg-install)
+    (do (set! ftm/install-situation wasm-install)
         (set! wasm.api/propagate-modifiers counted-propagate)
         (set! dwwt/resize-wasm-text kept-text-size)
         (set! dwwt/resize-wasm-text-debounce kept-text-size)
         (set! dwwt/resize-wasm-text-all kept-text-size)))
   (when (query-param "watch")
-    (watch-shape!))
+    (watch-shape))
   (.addEventListener js/globalThis "unhandledrejection"
                      #(js/console.log "WASM-REPLAY unhandled" (str (.-reason %))))
   (p/let [_      @wasm.api/module

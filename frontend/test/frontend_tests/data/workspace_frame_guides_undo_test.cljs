@@ -47,7 +47,7 @@
 
 (t/deftest ^:async one-undo-reverts-a-rotation-of-a-main-with-a-guide
   ;; the guide does not move, and adds no commit of its own
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (await (ftm/await-step [(add-guide :main-root)]))
   (await (ftm/await-step [(dwt/increase-rotation [(thi/id :main-root)] 45)]))
   (t/is (= 45 (rotation-of :main-root)))
@@ -58,7 +58,7 @@
   (t/is (= 0 (rotation-of :copy-root))))
 
 (t/deftest ^:async one-undo-reverts-a-move-of-a-main-with-its-guide
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (await (ftm/await-step [(add-guide :main-root)]))
   (let [x (:x (ths/get-shape (ftm/current-file) :main-root))]
     (await (ftm/await-step [(dwt/update-position (thi/id :main-root) {:x (+ x 50)})]))

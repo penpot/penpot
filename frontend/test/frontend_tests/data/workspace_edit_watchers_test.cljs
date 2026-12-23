@@ -26,7 +26,7 @@
   "Install a component with a copy, start the edit watchers `starts` times,
   edit the main child and resolve with the number of undo entries added."
   [starts]
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (dotimes [_ (dec starts)]
     (st/emit! (dw/initialize-edit-watchers)))
   (swap! st/state dissoc :workspace-undo)

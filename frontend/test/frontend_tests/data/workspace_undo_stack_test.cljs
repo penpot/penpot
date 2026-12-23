@@ -64,7 +64,7 @@
     (let [file (-> (thf/sample-file :file)
                    (ths/add-sample-shape :first :type :rect :opacity 1)
                    (ths/add-sample-shape :second :type :rect :opacity 1))
-          _ (ftm/install! (tm/make-situation file))
+          _ (ftm/install-situation (tm/make-situation file))
           before (ftm/snapshot)
           first-group (uuid/next)
           second-group (uuid/next)
@@ -92,7 +92,7 @@
         (t/is (uc/same-state? after (ftm/snapshot)))))))
 
 (t/deftest ^:async undo-and-redo-an-entry-without-undo-group
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (let [changes (fill-main-child-changes red)]
     (await (ftm/await-step [(dch/commit-changes {:redo-changes (:redo-changes changes)
                                                  :undo-changes (:undo-changes changes)

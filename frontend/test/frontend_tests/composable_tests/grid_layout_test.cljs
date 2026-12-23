@@ -93,7 +93,7 @@
   ([]
    (await (install-grid cls/initial-grid-layout)))
   ([layout]
-   (ftm/install! (tm/make-situation (get-grid-file layout)))
+   (ftm/install-situation (tm/make-situation (get-grid-file layout)))
    (t/is (= :settled (await (ftm/await-step
                              [(ptk/data-event :layout/update {:ids [(thi/id :main) (thi/id :copy) (thi/id :other)]})]))))
    (t/is (= (get-cells :main) (get-cells :copy) (get-cells :other)))))
@@ -104,7 +104,7 @@
      (await (install-grid (dissoc cls/initial-grid-layout :layout-grid-dir)))
      (t/is (not (contains? (get-shape :main) :layout-grid-dir)))
      (let [initial (tm/make-situation (ftm/current-file))
-           _       (ftm/uninstall!)
+           _       (ftm/uninstall-situation)
            grown   (loop [live (ftm/start-generated initial)
                           ops  [(n/add-child :main :extra-a :width 20 :height 20)
                                 (n/add-child :main :extra-b :width 20 :height 20)]]
@@ -129,7 +129,7 @@
        (t/is (not= rows (get-cells :main)))
        (t/is (empty? (:touched (get-shape :copy))))
        (t/is (empty? (:touched (get-shape :other)))))
-     (ftm/uninstall!))))
+     (ftm/uninstall-situation))))
 
 (t/deftest ^:async grid-growth-keeps-overrides-within-inherited-tracks
   (await
@@ -138,7 +138,7 @@
              turn-copy? [false true]]
        (await (install-grid))
        (let [initial (tm/make-situation (ftm/current-file))
-             _       (ftm/uninstall!)
+             _       (ftm/uninstall-situation)
              ops     (concat (when (= direction :column) [(n/edit-grid :main :direction :column)])
                              [(n/edit-grid :copy :cell {:row 1 :column 1 :props {:align-self :end}})]
                              (when turn-copy? [(n/edit-grid :copy :direction (if (= direction :row) :column :row))])
@@ -169,7 +169,7 @@
            (t/is (= :settled (await (ftm/await-step [(dwl/sync-file file-id file-id :components (thi/id :component))]))))
            (t/is (uc/same-state? before (ftm/snapshot))))
          (t/is (empty? (uc/failures (await (ftm/finish-generated (ftm/refresh-generated grown))))))
-         (ftm/uninstall!))))))
+         (ftm/uninstall-situation))))))
 
 (t/deftest ^:async grid-direction-overrides-survive-main-edits-update-main-and-reset
   (await

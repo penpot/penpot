@@ -59,12 +59,12 @@
     (t/is (= {:type :set :attr :name :val "Price"} (second fixed)))))
 
 (t/deftest ^:async a-sync-gives-the-copy-family-variants
-  (ftm/install! (tm/make-situation
-                 (-> (cthf/sample-file :file1)
-                     (cthtx/add-text-component-with-copy [[["Price: "] ["$10" {:weight 700}]]])
-                     ;; the copy changes its family, as the editor does
-                     (cthtx/set-text :copy-child [[["Price: " (assoc in-test-font :font-variant-id "400")]
-                                                   ["$10" (assoc in-test-font :weight 700 :font-variant-id "700")]]]))))
+  (ftm/install-situation (tm/make-situation
+                          (-> (cthf/sample-file :file1)
+                              (cthtx/add-text-component-with-copy [[["Price: "] ["$10" {:weight 700}]]])
+                              ;; the copy changes its family, as the editor does
+                              (cthtx/set-text :copy-child [[["Price: " (assoc in-test-font :font-variant-id "400")]
+                                                            ["$10" (assoc in-test-font :weight 700 :font-variant-id "700")]]]))))
   (t/is (= [["Price: " "400"] ["$10" "700"]] (run-variants :copy-child)))
   ;; the main makes all of it bold: "$10" keeps its family's bold, and the
   ;; rest takes the main's weight with a variant of the main's family

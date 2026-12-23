@@ -35,7 +35,7 @@
         (doseq [[k v] previous]
           (unchecked-set js/globalThis k v))))))
 
-(defn- blur!
+(defn- blur-input
   "Blur the input of `container` the way React would on a real blur."
   [container]
   (let [input (.querySelector container "input")
@@ -57,7 +57,7 @@
             on-blur (fn [event] (swap! blurs conj (.. event -target -value)))
             root    (rdc/createRoot container)]
         (react/act #(.render root (element "Property 2" on-blur)))
-        (react/act #(blur! container))
+        (react/act #(blur-input container))
         (react/act #(.render root (element "Property 1" on-blur)))
         (react/act #(.unmount root))
         (t/is (= ["Property 2"] @blurs))))))

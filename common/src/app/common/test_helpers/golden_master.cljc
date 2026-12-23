@@ -221,7 +221,7 @@
   (let [pad (fn [n width] (let [s (str n)] (str (apply str (repeat (- width (count s)) "0")) s)))]
     (str dir "/" kind "/" (name group) "/" (pad variant 3) "-" (pad state 2) ".txt")))
 
-(defn- write-text!
+(defn- write-text
   [path text]
   #?(:clj
      (let [file (io/file path)]
@@ -233,9 +233,9 @@
        (.mkdirSync fs (.dirname node-path path) #js {:recursive true})
        (.writeFileSync fs path text))))
 
-(defn- write-lines!
+(defn- write-lines
   [path lines]
-  (write-text! path (str (str/join "\n" lines) "\n")))
+  (write-text path (str (str/join "\n" lines) "\n")))
 
 (defn read-digests
   "The digests recorded in the EDN file at `path`, or nil when there is
@@ -250,33 +250,33 @@
        (when (.existsSync fs path)
          (reader/read-string (.readFileSync fs path "utf8"))))))
 
-(defn write-digests!
+(defn write-digests
   "Write `digests`, a map of group keys to variants' digests, to the EDN
    file at `path`."
   [path digests]
-  (write-text! path (str ";; Golden master digests, written by the golden master test.\n"
-                         "{"
-                         (str/join "\n " (for [[group variants] (sort-by (comp str key) digests)]
-                                           (str (pr-str group) "\n ["
-                                                (str/join "\n  " (map pr-str variants))
-                                                "]")))
-                         "}\n")))
+  (write-text path (str ";; Golden master digests, written by the golden master test.\n"
+                        "{"
+                        (str/join "\n " (for [[group variants] (sort-by (comp str key) digests)]
+                                          (str (pr-str group) "\n ["
+                                               (str/join "\n  " (map pr-str variants))
+                                               "]")))
+                        "}\n")))
 
 (defn- variant-digests
   [{:keys [transcript states]}]
   {:transcript transcript
    :states     (mapv digest states)})
 
-(defn record-group!
+(defn record-group
   "Write the lines of each state of `variants` under `<dir>/recorded/` and
    return their digests."
   [dir group variants]
   (doseq [[i {:keys [transcript states]}] (map-indexed vector variants)
           [j lines] (map-indexed vector states)]
-    (write-lines! (state-path dir "recorded" group i j) (cons transcript lines)))
+    (write-lines (state-path dir "recorded" group i j) (cons transcript lines)))
   (mapv variant-digests variants))
 
-(defn compare-group!
+(defn compare-group
   "Assert that `variants` match `recorded`, the digests of `group`, writing
    the lines of each state that differs under `<dir>/actual/`."
   [dir group variants recorded]
@@ -292,5 +292,5 @@
         (doseq [[j lines want got] (map vector (range) states (:states expected) (:states actual))]
           (let [path (state-path dir "actual" group i j)]
             (when (not= want got)
-              (write-lines! path (cons transcript lines)))
+              (write-lines path (cons transcript lines)))
             (t/is (= want got) (str "state " j " differs: " path))))))))

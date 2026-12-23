@@ -52,9 +52,9 @@
       (ctho/add-rect :rect-a)
       (ctho/add-rect :rect-b)))
 
-(defn- install-file!
+(defn- install-file
   [file]
-  (ftm/install! (tm/make-situation file)))
+  (ftm/install-situation (tm/make-situation file)))
 
 (defn- shape
   [label]
@@ -103,7 +103,7 @@
   (count (ctkl/components-seq (data))))
 
 (t/deftest ^:async detach-components-is-one-undo-entry
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [before (undo-entries)]
     (t/is (= :settled (await (step (dwl/detach-components [(cthi/id :copy-a) (cthi/id :copy-b)])))))
     (t/is (not (linked? :copy-a)))
@@ -114,7 +114,7 @@
     (t/is (linked? :copy-b))))
 
 (t/deftest ^:async detach-selected-components
-  (install-file! (two-components))
+  (install-file (two-components))
   (t/testing "nothing happens when a selected shape is inside a copy"
     (await (step (select :copy-a :copy-b-child) dwl/detach-selected-components))
     (t/is (linked? :copy-a))
@@ -125,7 +125,7 @@
     (t/is (not (linked? :copy-b)))))
 
 (t/deftest ^:async reset-components-is-one-undo-entry
-  (install-file! (two-components))
+  (install-file (two-components))
   (await (step (set-fill :copy-a-child :copy-b-child)))
   (t/is (= override (fill :copy-a-child)))
   (let [before (undo-entries)]
@@ -145,7 +145,7 @@
                      (= (cthi/id component-label) (:component-id %))))))
 
 (t/deftest ^:async multi-swap-is-one-undo-entry
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [before (undo-entries)]
     (await (step (dwl/component-multi-swap [(shape :copy-a) (shape :copy-b)]
                                            (:id (ftm/current-file))
@@ -158,7 +158,7 @@
     (t/is (= 0 (count (copies-of :c2))))))
 
 (t/deftest ^:async add-multiple-components-is-one-undo-entry
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [before (undo-entries)]
     (await (step (select :rect-a :rect-b) (dwl/add-multiple-components)))
     (t/is (= 4 (component-count)))
@@ -167,18 +167,18 @@
     (t/is (= 2 (component-count)))))
 
 (t/deftest ^:async add-multiple-components-refuses-a-selection-with-a-copy-child
-  (install-file! (two-components))
+  (install-file (two-components))
   (await (step (select :rect-a :copy-a-child) (dwl/add-multiple-components)))
   (t/is (= 2 (component-count))))
 
 (t/deftest ^:async add-component-sets-the-id-ref
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [id-ref (atom nil)]
     (await (step (dwl/add-component id-ref [(cthi/id :rect-a)])))
     (t/is (some? (ctkl/get-component (data) @id-ref)))))
 
 (t/deftest ^:async duplicate-component-makes-a-new-main
-  (install-file! (two-components))
+  (install-file (two-components))
   (await (step (dwl/duplicate-component (:id (ftm/current-file)) (cthi/id :c1))))
   (let [new-component (->> (ctkl/components-seq (data))
                            (remove #(#{(cthi/id :c1) (cthi/id :c2)} (:id %)))
@@ -187,7 +187,7 @@
     (t/is (some? (shape-by-id (:main-instance-id new-component))))))
 
 (t/deftest ^:async restore-components-is-one-undo-entry
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [file-id (:id (ftm/current-file))]
     (await (step (dwl/delete-component {:id (cthi/id :c1)})
                  (dwl/delete-component {:id (cthi/id :c2)})))
@@ -205,8 +205,8 @@
                     (cthc/instantiate-component :lib-c :copy
                                                 :library library
                                                 :children-labels [:copy-child]))]
-    (ftm/install! (-> (tm/make-situation file)
-                      (tm/with-aux-files {(:id library) library})))
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library) library})))
     (await (step (set-fill :copy-child)))
     (await (step (dwl/update-component (cthi/id :copy))))
     (let [library' (get-in @st/state [:files (:id library)])]
@@ -220,13 +220,13 @@
       (t/is (= "#333333" (fill :copy-child))))))
 
 (t/deftest ^:async rename-component-to-a-blank-name
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [before (:name (ctkl/get-component (data) (cthi/id :c1)))]
     (await (step (dwl/rename-component (cthi/id :c1) "   ")))
     (t/is (= before (:name (ctkl/get-component (data) (cthi/id :c1)))))))
 
 (t/deftest ^:async instantiate-component-sets-the-id-ref
-  (install-file! (two-components))
+  (install-file (two-components))
   (let [id-ref (atom nil)]
     (await (step (dwl/instantiate-component (:id (ftm/current-file)) (cthi/id :c2)
                                             (gpt/point 0 0) {:id-ref id-ref :origin "plugin"})))
@@ -276,8 +276,8 @@
                      (delete-main :lib-main)
                      (ctht/update-tokens-lib #(ctob/update-token % (cthi/id :lib-set) (cthi/id :radius)
                                                                  (fn [token] (assoc token :value 50)))))]
-    (ftm/install! (-> (tm/make-situation file)
-                      (tm/with-aux-files {(:id library') library'})))
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library') library'})))
     (await (step (dwl/restore-component (:id library') (cthi/id :lib-c))))
     (let [main (cths/get-shape (get-in @st/state [:files (:id library')]) :lib-main)]
       (t/is (= [50 50 50 50] ((juxt :r1 :r2 :r3 :r4) main))))))

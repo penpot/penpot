@@ -97,7 +97,7 @@
     (set! dwth/update-thumbnail orig)
     (reset! original-update-thumbnail nil)))
 
-(declare uninstall!)
+(declare uninstall-situation)
 
 ;; Whether shapes were WASM shape proxies before the running test. A test that
 ;; starts the WASM renderer can leave `cts/wasm-enabled?` on for later tests.
@@ -107,7 +107,7 @@
 (def fixture
   "An `:each` fixture for tests that run the component watcher: a fresh label
    map, no thumbnail rendering and shapes as records (see
-   `wasm-shapes-before`), and the watchers `install!` starts stopped at the
+   `wasm-shapes-before`), and the watchers `install-situation` starts stopped at the
    end. Its `:after` runs after an async test's `done`, so it covers the
    whole test."
   {:before (fn []
@@ -116,7 +116,7 @@
              (reset! wasm-shapes-before cts/wasm-enabled?)
              (set! cts/wasm-enabled? false))
    :after  (fn []
-             (uninstall!)
+             (uninstall-situation)
              (restore-thumbnail!)
              (set! cts/wasm-enabled? @wasm-shapes-before))})
 
@@ -659,7 +659,7 @@
   [situation]
   (uc/mark-baseline situation (undo-index) (snapshot)))
 
-(defn- settle!
+(defn- settle-store
   "Emit `event` and wait for it to settle. Resolves with nil, or with the
    reason it did not settle."
   [event]
@@ -673,7 +673,7 @@
    `expected` and the undo index `expected-index`, recording failures of
    `phase` at `step`. Resolves with `[situation settled?]`."
   [situation event step phase expected expected-index]
-  (.then (settle! event)
+  (.then (settle-store event)
          (fn [error]
            (if error
              [(uc/add-error situation step phase error) false]
@@ -721,7 +721,7 @@
   (letfn [(step [times]
             (if (or (done?) (>= times limit))
               (js/Promise.resolve [situation times])
-              (.then (settle! event)
+              (.then (settle-store event)
                      (fn [error]
                        (if error
                          [(uc/add-error situation nil phase error) times]
@@ -817,7 +817,7 @@
   (thgm/state-lines (store-files) extra
                     {:position-data? (not (features/active-feature? @st/state "render-wasm/v1"))}))
 
-(defn- observe-golden-step!
+(defn- observe-golden-step
   []
   (swap! golden-steps conj (golden-state nil)))
 
@@ -831,15 +831,15 @@
        :states     (conj @golden-steps (golden-state {:undo-failures failures}))})
     {:transcript "the variant failed" :states []}))
 
-(defn- check-golden-master!
+(defn- check-golden-master
   "Record or compare the golden master `variants` of the case `group`."
   [group variants]
   (if (golden-recording?)
-    (thgm/write-digests! golden-digests-path
-                         (assoc (or (thgm/read-digests golden-digests-path) {})
-                                group (thgm/record-group! golden-lines-dir group variants)))
-    (thgm/compare-group! golden-lines-dir group variants
-                         (get (thgm/read-digests golden-digests-path) group))))
+    (thgm/write-digests golden-digests-path
+                        (assoc (or (thgm/read-digests golden-digests-path) {})
+                               group (thgm/record-group golden-lines-dir group variants)))
+    (thgm/compare-group golden-lines-dir group variants
+                        (get (thgm/read-digests golden-digests-path) group))))
 
 (defn- run-ops
   "Run the op units `ops` in order, each `sync-op?` one on the live file and
@@ -869,7 +869,7 @@
         (sync-op? op)
         (let [situation (run-sync-op situation op)]
           (when (and (not (::generated situation)) (contains? golden-kinds kind))
-            (observe-golden-step!))
+            (observe-golden-step))
           (run-ops situation (rest ops)))
         :else
         (do
@@ -894,7 +894,7 @@
                        :else
                        (let [situation (record-op situation op)]
                          (when (and (not (::generated situation)) (contains? golden-kinds kind))
-                           (observe-golden-step!))
+                           (observe-golden-step))
                          (cond
                            check-step?
                            ;; go on from the redone file, as the pure runner does
@@ -953,7 +953,7 @@
            (rx/take-until (rx/filter (ptk/type? ::headless-text-measurement) stream))
            (rx/take-until (rx/filter (ptk/type? ::stop-headless-text-measurement) stream))))))
 
-(defn install!
+(defn install-situation
   "Install `situation` in the global store and start the watchers the workspace
    starts, replacing the previous variant's, plus the headless stand-in for
    the DOM text measurement. Restores the global store first (a preceding
@@ -970,8 +970,8 @@
             (headless-text-measurement))
   situation)
 
-(defn uninstall!
-  "Stop the watchers `install!` started and forget their pending work, so
+(defn uninstall-situation
+  "Stop the watchers `install-situation` started and forget their pending work, so
    they do not react to what later tests do with the store."
   []
   (st/emit! (dw/finalize-edit-watchers)
@@ -988,7 +988,7 @@
   (-> situation
       (assoc ::undo-check? true ::generated true)
       (uc/with-runner :frontend)
-      (install!)
+      (install-situation)
       (mark-baseline)))
 
 (defn- get-generated-references
@@ -1106,7 +1106,7 @@
 (defn- resume-generated-editor
   [{:keys [situation undo]}]
   (let [file (tm/file situation)]
-    (uninstall!)
+    (uninstall-situation)
     (st/emit! (ptk/reify ::resume-generated-editor
                 ptk/UpdateEvent
                 (update [_ state]
@@ -1186,7 +1186,7 @@
   (let [situation (-> (setup)
                       (assoc ::undo-check? undo-check?)
                       (uc/with-runner :frontend)
-                      (install!))]
+                      (install-situation))]
     (.then (run-ops (cond-> situation undo-check? (mark-baseline)) ops)
            (fn [situation]
              (if (and situation undo-check?)
@@ -1238,7 +1238,7 @@
                                            (when asserter
                                              (asserter situation))
                                            (t/is (< made (assertions-made)) "the variant made no assertion")
-                                           (uc/check! situation case-map)
+                                           (uc/check-case situation case-map)
                                            (swap! applied into (uc/applying-marks situation case-map))))))
                               (.catch (fn [e]
                                         (t/report {:type :error :message "the variant raised an error"
@@ -1246,8 +1246,8 @@
          (t/is (seq variants) "the case has no variant")
          (reset! st/on-error (fn [e] (swap! step-errors conj e) (on-error e)))
          (-> (reduce (fn [p variant] (.then p #(judge variant))) (js/Promise.resolve) variants)
-             (.then #(uc/check-marks-applied! case-map :frontend @applied))
-             (.then #(check-golden-master! group @golden))
+             (.then #(uc/check-marks-applied case-map :frontend @applied))
+             (.then #(check-golden-master group @golden))
              (.catch (fn [e] (t/report {:type :error :message "the case raised an error"
                                         :expected nil :actual e})))
              (.finally (fn []

@@ -100,9 +100,9 @@
               (recur next-state next-live (rest tuples))))
           (let [checked (await (ftm/finish-generated live))]
             (t/is (empty? (uc/failures checked)) (pr-str (uc/failures checked)))
-            (ftm/uninstall!)))))
+            (ftm/uninstall-situation)))))
     (catch :default error
-      (ftm/uninstall!)
+      (ftm/uninstall-situation)
       (throw error))))
 
 (defn ^:async replay
@@ -134,7 +134,7 @@
        (t/is (= [2 3] (mapv #(count (get shape %)) [:layout-grid-rows :layout-grid-columns])))
        (t/is (= (dissoc (:files before) owner) (dissoc (:files (ftm/snapshot)) owner)))
        (t/is (empty? (uc/failures (await (ftm/finish-generated second)))))
-       (ftm/uninstall!))
+       (ftm/uninstall-situation))
      (await (replay-program program)))))
 
 (def update-main-intent-programs
@@ -178,7 +178,7 @@
          (t/is (= :requested-update-main (:phase failure)) (pr-str failure))
          (let [checked (await (ftm/finish-generated result))]
            (t/is (empty? (uc/failures checked)) (pr-str (uc/failures checked))))
-         (ftm/uninstall!)
+         (ftm/uninstall-situation)
          (let [failure (await (mock/with-mocks* {dwl/update-component-sync (fn ([id _] (dwl/reset-component id)) ([id _ _] (dwl/reset-component id)))}
                                 (try (await (replay-program {:world world :ops ops})) nil
                                      (catch :default error (ex-data error)))))]
@@ -290,7 +290,7 @@
                (t/is (= old-fill (get-in (tm/shape-by-id live (first (:shapes (tm/shape-by-id live control)))) [:fills 0 :fill-color])))
                (t/is (nil? (oracle/check live {})))
                (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))))
-           (ftm/uninstall!)))))))
+           (ftm/uninstall-situation)))))))
 
 (t/deftest ^:async selective-library-reset-replays-through-undo-and-redo
   (await (replay {:world [0 0 {:library true :library-depth 0 :stale-libraries true}]
@@ -348,7 +348,7 @@
          (t/is (= inputs (cf/reference-libraries live (tm/shape-by-id live target))))
          (t/is (nil? (oracle/check live {})))
          (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))
-         (ftm/uninstall!))))))
+         (ftm/uninstall-situation))))))
 
 (t/deftest ^:async reference-only-library-acceptance-keeps-the-older-undo-journal
   (await
@@ -389,7 +389,7 @@
            (t/is (= (:data loaded) (:data (get (cf/reference-libraries live (tm/shape-by-id live copy)) owner))))
            (t/is (nil? (oracle/check live {})))
            (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async library-acceptance-at-the-history-limit-keeps-its-reference-journal
   (await
@@ -426,7 +426,7 @@
            (t/is (= (:data loaded) (:data (get (cf/reference-libraries live (tm/shape-by-id live copy)) owner))))
            (t/is (nil? (oracle/check live {})))
            (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async accepted-source-child-undo-keeps-backend-parity
   (await (replay {:world [0 0 {:library true :library-depth 0 :library-grid true :stale-libraries true}]
@@ -475,7 +475,7 @@
                               :when (uuid? (:shape-ref shape))]
                           (:shape-ref shape)))))
        (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async update-main-refreshes-library-reference-inputs-through-undo-and-redo
   (await (replay {:world [0 0 {:library true :library-depth 0 :stale-libraries true}]
@@ -545,7 +545,7 @@
            (t/is (= (:data source) (:data (get (cf/reference-libraries live (tm/shape-by-id live control)) owner))))
            (t/is (nil? (oracle/check live {})))
            (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async source-history-checkpoints-legitimate-consumer-writes
   (await
@@ -581,7 +581,7 @@
        (t/is (= 0.4 (get-in base [:snapshot :files owner :data :pages-index page-id :objects main :opacity])))
        (t/is (= "#ff0000" (get-in base [:snapshot :files owner :data :pages-index page-id :objects child :fills 0 :fill-color])))
        (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async source-history-checkpoints-preserve-no-ops-and-older-entries
   (await
@@ -626,7 +626,7 @@
          (t/is (= 0.4 (:opacity (tm/shape-by-id file main))))
          (t/is (= "#00ff00" (get-in (tm/shape-by-id file child) [:fills 0 :fill-color])))
          (t/is (empty? (uc/failures (await (ftm/finish-generated live))))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async source-handoff-reports-and-retains-a-broken-consumer-segment
   (await
@@ -656,7 +656,7 @@
        (t/is (= #{[:file :file1 :object :random-library-copy-0-0 :opacity]}
                 (:signature (first (uc/failures live)))))
        (t/is (= 0 (:depth (uc/baseline live))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async source-editors-retain-their-own-undo-and-redo-histories
   (doseq [ops [[[:library-add-child 0] [:library-add-child 0] [:library-undo 0]
@@ -699,7 +699,7 @@
        (t/is (= [2 3] (mapv #(count (get shape %)) [:layout-grid-rows :layout-grid-columns])))
        (t/is (= props (select-keys cell (keys props))))
        (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async authored-grid-histories-use-independent-cell-expectations
   (doseq [ops [[[:grid-direction 0 0 1 1] [:grid-direction 0 0 1 0]

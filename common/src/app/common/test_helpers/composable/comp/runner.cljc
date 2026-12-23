@@ -47,7 +47,7 @@
    `old-data`, the file data before `changes` applied."
   cll/changed-components)
 
-(defn- validate-settled!
+(defn- validate-settled
   "Validate the situation's file, resolving components against its other
    files. Only a settled file is valid: between two passes of a sync cascade,
    an outer copy can still point at the component its main no longer uses.
@@ -108,7 +108,7 @@
   (let [{:keys [situation syncs]}
         (sync-with-layout situation (cf/changed-components before situation changes)
                           (n/layout-reflow? changes))]
-    [(validate-settled! situation) syncs]))
+    [(validate-settled situation) syncs]))
 
 (defn- push-undo-group
   "Add `group`, the changes of one user operation and its syncs in order, to
@@ -123,7 +123,7 @@
 
 (defn- apply-group
   [situation side group]
-  (validate-settled!
+  (validate-settled
    (reduce #(cf/apply-changes %1 %2 side) situation group)))
 
 (defn- move-group
@@ -194,7 +194,7 @@
                          "`n/IComponentOperation`")
                     {:type ::unknown-op :op op}))))
 
-(defn- check-recorded-changes!
+(defn- check-recorded-changes
   "Throw unless `op` recorded its changes exactly when it is a user operation."
   [op kind recorded?]
   (cond
@@ -314,7 +314,7 @@
         before                        (when undo-check? (snapshot situation))
         depth                         (undo-depth situation)
         [recorded? changes situation] (n/take-changes (tm/apply-to op situation))]
-    (check-recorded-changes! op kind recorded?)
+    (check-recorded-changes op kind recorded?)
     (cond-> (if (nil? changes)
               situation
               (let [[situation syncs] (if sync?
@@ -378,7 +378,7 @@
      - `:undo-check?` (default true, false when the case map turns the check
        off) runs the undo/redo round trip of
        `app.common.test-helpers.composable.comp.undo-check`; its failures are
-       recorded in the situation for `uc/check!`;
+       recorded in the situation for `uc/check-case`;
      - `:observe`, a function called with the situation after each user,
        undo and redo operation settles (the golden master records them)."
   ([case-map] (run-variant case-map {}))
@@ -395,7 +395,7 @@
                (run-op (setup) operation opts))
        ;; assembly steps and a user step that changed nothing are not
        ;; validated on their own
-       (:sync? opts) (validate-settled!)))))
+       (:sync? opts) (validate-settled)))))
 
 (defn step
   "Run a resolved random operation, retaining the runner's undo stacks.

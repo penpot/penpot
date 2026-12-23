@@ -29,7 +29,7 @@
 (def ^:private old-color "#111111")
 (def ^:private new-color "#222222")
 
-(defn- install!
+(defn- install-library
   "A library with a component :ca and a component :cb whose main nests a
    copy of :ca, and a file with a copy of each."
   []
@@ -45,8 +45,8 @@
                     (cthc/instantiate-component :cb :copy-b
                                                 :library library
                                                 :children-labels [:copy-b-nested :copy-b-nested-child]))]
-    (ftm/install! (-> (tm/make-situation file)
-                      (tm/with-aux-files {(:id library) library})))
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library) library})))
     library))
 
 (defn- fill-of
@@ -65,7 +65,7 @@
    (mock/with-mocks*
      {rp/cmd!  (mock/stub (fn [& _] (rx/of nil)))
       rx/timer mock/timer-mock}
-     (let [library (install!)]
+     (let [library (install-library)]
        (await (ftm/await-step [(ftm/fill-commit :copy-a-child new-color {})]))
        (await (ftm/await-step [(dwl/update-component-sync (cthi/id :copy-a) (:id library))]))
        (let [library' (get-in @st/state [:files (:id library)])]
@@ -79,7 +79,7 @@
    (mock/with-mocks*
      {rp/cmd! (mock/stub (fn [& _] (rx/of nil)))
       rx/timer mock/timer-mock}
-     (let [library (install!)]
+     (let [library (install-library)]
        (await (ftm/await-step [(ftm/fill-commit :copy-a-child new-color {})]))
        (let [before (ftm/snapshot)]
          (await (ftm/await-step [(dwl/update-component-sync (cthi/id :copy-a) (:id library))]))

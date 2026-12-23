@@ -60,11 +60,11 @@
        (cths/update-shape :lib-main-child :fills (cths/sample-fills-color :fill-color new-color)))
      file]))
 
-(defn- install-with-library!
+(defn- install-with-library
   [changed?]
   (let [[library file] (library-and-file changed?)]
-    (ftm/install! (-> (tm/make-situation file)
-                      (tm/with-aux-files {(:id library) library})))
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library) library})))
     library))
 
 (defn- live-library
@@ -136,7 +136,7 @@
    (mock/with-mocks*
      {rp/cmd!   rpc-on-subscribe
       rx/timer  mock/timer-mock}
-     (install-with-library! true)
+     (install-with-library true)
      (t/is (= :settled (await (ftm/await-step [(dwl/notify-sync-file)] 1000 sync-dialog-shown?))))
      ((-> (notification) :accept :callback))
      (await (await-until #(= new-color (copy-fill))))
@@ -152,7 +152,7 @@
    (mock/with-mocks*
      {rp/cmd!   rpc-on-subscribe
       rx/timer  mock/timer-mock}
-     (install-with-library! true)
+     (install-with-library true)
      (let [events (atom [])
            sub    (rx/sub! (->> st/stream
                                 (rx/map ptk/type)
@@ -168,7 +168,7 @@
   (await
    (mock/with-mocks*
      {rp/cmd! mock/rpc-cmd-mock}
-     (install-with-library! true)
+     (install-with-library true)
      (await (ftm/await-step [(dwl/notify-sync-file)] 1000 sync-dialog-shown?))
      ((-> (notification) :cancel :callback))
      (t/is (some? (:ignore-sync-until (ftm/current-file))))
@@ -180,7 +180,7 @@
        (t/is (not (sync-dialog-shown?)))))))
 
 (t/deftest ^:async no-sync-dialog-when-the-sync-changes-nothing
-  (install-with-library! false)
+  (install-with-library false)
   (st/emit! (dwl/notify-sync-file))
   (await (sleep 50))
   (t/is (not (sync-dialog-shown?))))
@@ -193,7 +193,7 @@
       (assoc-in state [:permissions :can-edit] false))))
 
 (t/deftest ^:async no-sync-dialog-without-edit-permission
-  (install-with-library! true)
+  (install-with-library true)
   (st/emit! (view-only) (dwl/notify-sync-file))
   (await (sleep 50))
   (t/is (not (sync-dialog-shown?))))
@@ -211,7 +211,7 @@
   (await
    (mock/with-mocks*
      {dwl/fetch-library-thumbnails (mock/stub (fn [_] (ptk/data-event ::no-thumbnails)))}
-     (let [library (install-with-library! true)]
+     (let [library (install-with-library true)]
        (await (ftm/await-step [(dwl/ext-library-changed (:id library) (js/Date. 5000) 7
                                                         [(rename-change library)])]))
        (let [library' (live-library)]
@@ -226,7 +226,7 @@
    (mock/with-mocks*
      {rp/cmd!   rpc-on-subscribe
       rx/timer  mock/timer-mock}
-     (let [library (install-with-library! true)]
+     (let [library (install-with-library true)]
        (await (ftm/await-step [(dwl/set-updating-library true)
                                (dwl/sync-file (:id (ftm/current-file)) (:id library))]))
        (t/is (= new-color (copy-fill)))

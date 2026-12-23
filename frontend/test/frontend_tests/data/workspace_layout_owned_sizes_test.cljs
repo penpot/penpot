@@ -35,7 +35,7 @@
     (tm/make-situation file)))
 
 (t/deftest ^:async a-resize-of-a-copy-child-leaves-its-hugging-board-untouched
-  (ftm/install! (hug-component-with-copy))
+  (ftm/install-situation (hug-component-with-copy))
   (await (ftm/await-step [(dwt/update-dimensions [(thi/id :copy-child)] :width 80)]))
   (let [file  (ftm/current-file)
         child (ths/get-shape file :copy-child)

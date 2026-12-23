@@ -69,7 +69,7 @@
            cell      (first (filter #(= [2 1] [(:row %) (:column %)])
                                     (vals (:layout-grid-cells copy))))
            child-id  (first (:shapes cell))
-           _         (ftm/install! initial)]
+           _         (ftm/install-situation initial)]
        (t/is (some? child-id))
        (t/is (= :settled (await (ftm/await-step [(ptk/data-event :layout/update {:ids [main-id copy-id other-id]})]))))
        (let [before (ftm/snapshot)]
@@ -98,7 +98,7 @@
              (t/is (uc/same-state? overridden (ftm/snapshot)))
              (t/is (= :settled (await (ftm/await-step [dwu/redo]))))
              (t/is (uc/same-state? removed (ftm/snapshot))))))
-       (ftm/uninstall!)))))
+       (ftm/uninstall-situation)))))
 
 (t/deftest ^:async removed-grid-tracks-shorten-spans-but-keep-authored-track-lists
   (await
@@ -113,7 +113,7 @@
              copy     (tm/shape-by-id initial copy-id)
              cell     (first (filter #(= coord [(:row %) (:column %)]) (vals (:layout-grid-cells copy))))
              child-id (first (:shapes cell))
-             _        (ftm/install! initial)]
+             _        (ftm/install-situation initial)]
          (t/is (= :settled (await (ftm/await-step [(ptk/data-event :layout/update {:ids [main-id copy-id]})]))))
          (when own-tracks?
            (t/is (= :settled (await (ftm/await-step [(dwsl/change-layout-track [copy-id] axis 0 {:value 137})])))))
@@ -140,7 +140,7 @@
              (t/is (uc/same-state? after (ftm/snapshot)))
              (t/is (= :settled (await (ftm/await-step [(dwl/sync-file (:id (ftm/current-file)) (:id (ftm/current-file)))]))))
              (t/is (uc/same-state? after (ftm/snapshot)))))
-         (ftm/uninstall!))))))
+         (ftm/uninstall-situation))))))
 
 (t/deftest ^:async making-a-grid-copy-child-absolute-keeps-parent-cells-derived
   (await
@@ -153,7 +153,7 @@
            source-id (:shape-ref (tm/shape-by-id situation sibling))
            get-cell  (fn [parent id] (first (filter #(some #{id} (:shapes %))
                                                     (vals (:layout-grid-cells parent)))))
-           _         (ftm/install! situation)]
+           _         (ftm/install-situation situation)]
        (t/is (= :settled (await (ftm/await-step [(ptk/data-event :layout/update {:ids [main-id copy-id]})]))))
        (let [before (ftm/snapshot)]
          (t/is (= :settled (await (ftm/await-step [(dwsl/update-layout-child [child-id] {:layout-item-absolute true})]))))
@@ -190,7 +190,7 @@
                           (tho/add-rect :child-c :parent-label :main-root :width 50 :height 30)
                           (thc/make-component :component :main-root)
                           (thc/instantiate-component :component :copy))
-             _        (ftm/install! (tm/make-situation file))
+             _        (ftm/install-situation (tm/make-situation file))
              group    (uuid/next)
              outer-id (js/Symbol)]
          (t/is (= :settled (await (ftm/await-step
@@ -285,7 +285,7 @@
                           (thc/make-component :b :root-b)
                           (thc/instantiate-component :a :copy)
                           (thc/instantiate-component :a :copy2))
-                 situation (ftm/install! (tm/make-situation file))
+                 situation (ftm/install-situation (tm/make-situation file))
                  before (ftm/snapshot)]
              (st/emit! #(update % :features (fnil conj #{}) "render-wasm/v1"))
              (t/is (= :settled
@@ -324,7 +324,7 @@
                    (thtx/add-text-component-with-copy (if (= mode :partial)
                                                         [[["Read the guide" {:size 22}]]]
                                                         expected)))
-          _ (ftm/install! (tm/make-situation file))
+          _ (ftm/install-situation (tm/make-situation file))
           before (ftm/snapshot)
           typography (get-in file [:data :typographies (thi/id :heading)])]
       (when (= mode :editing-inherited)
@@ -376,7 +376,7 @@
                                                    :font-style "italic" :font-size "22"
                                                    :line-height "1.6" :letter-spacing "2" :text-transform "uppercase")
                         (thtx/add-text-component-with-copy text))
-               _ (ftm/install! (tm/make-situation file))
+               _ (ftm/install-situation (tm/make-situation file))
                typography (get-in file [:data :typographies (thi/id :heading)])]
            (st/emit! #(update % :features (fnil conj #{}) "render-wasm/v1"))
            (t/is (= :settled
@@ -429,7 +429,7 @@
                  text-id (thi/id (if component? :main-child :text))
                  file (-> file
                           (ths/add-sample-shape :rect :type :rect :opacity 1))
-                 _ (ftm/install! (tm/make-situation file))
+                 _ (ftm/install-situation (tm/make-situation file))
                  before (ftm/snapshot)]
              (st/emit! #(update % :features (fnil conj #{}) "render-wasm/v1"))
              (reset! ready false)
@@ -576,7 +576,7 @@
                            (str "burst redo seed " seed ", remaining " remaining))
                      (recur state (dec remaining))))))))))
       (finally
-        (ftm/uninstall!)
+        (ftm/uninstall-situation)
         (rx/end! release)))))
 
 (t/deftest ^:async seeded-edits-arrive-during-pending-sync
@@ -777,7 +777,7 @@
     (await
      (mock/with-mocks*
        {dwl/sync-file (deferred-sync-file sync-file slow-sync)}
-       (ftm/install! (setup/simple-component-with-labeled-copy))
+       (ftm/install-situation (setup/simple-component-with-labeled-copy))
        (t/is (= :settled (await (ftm/await-step [(fill-main-child red)]))))
        (t/is (= red (ftm/fill-of :copy-child)))))))
 
@@ -788,7 +788,7 @@
     (await
      (mock/with-mocks*
        {dwl/sync-file (deferred-sync-file sync-file slow-sync)}
-       (ftm/install! (setup/simple-component-with-labeled-copy))
+       (ftm/install-situation (setup/simple-component-with-labeled-copy))
        (await (ftm/await-step [(fill-main-child red)]))
        (t/is (= red (ftm/fill-of :copy-child)) "the edit step ends synced")
 
@@ -813,7 +813,7 @@
   ;; Undo and redo start no sync: the watcher only touches the component, a
   ;; timer turn after the commit. A step that resolved on the commit alone
   ;; would finish before that touch.
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (await (ftm/await-step [(fill-main-child red)]))
   (let [component     #{(thi/id :component1)}
         [touched sub] (watch-touches)]
@@ -827,7 +827,7 @@
 (t/deftest ^:async dropped-commit-steps-settle
   ;; Translation and derived commits start no sync; their steps must still
   ;; resolve.
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (t/is (= :settled (await (ftm/await-step [(ftm/fill-commit :main-child red {:translation? true})]))))
   (t/is (= :settled (await (ftm/await-step [(ftm/fill-commit :main-child red {:skip-component-sync? true})])))))
 
@@ -838,7 +838,7 @@
   (let [sync-file dwl/sync-file]
     (mock/with-mocks*
       {dwl/sync-file (deferred-sync-file sync-file endless-sync)}
-      (ftm/install! (setup/simple-component-with-labeled-copy))
+      (ftm/install-situation (setup/simple-component-with-labeled-copy))
       (-> (ftm/await-step [(fill-main-child red)] 100)
           (.then (fn [result] [result (:id (ftm/current-file))]))))))
 
@@ -849,7 +849,7 @@
 (t/deftest ^:async timed-out-step-does-not-hold-up-the-next-variant
   ;; The endless sync stays pending; installing the next variant forgets it.
   (await (run-endless-step))
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (t/is (empty? (wrf/pending)))
   (t/is (= :settled (await (ftm/await-step [(fill-main-child red)]))))
   (t/is (= red (ftm/fill-of :copy-child))))
@@ -857,9 +857,9 @@
 (t/deftest ^:async install-forgets-work-no-watcher-owns
   ;; With no layout watcher running, stopping one clears nothing: the install
   ;; itself must forget the pending work.
-  (ftm/uninstall!)
+  (ftm/uninstall-situation)
   (wrf/start! :sync-file [(random-uuid)])
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (t/is (empty? (wrf/pending))))
 
 (t/deftest skipped-optional-keeps-the-undo-baseline

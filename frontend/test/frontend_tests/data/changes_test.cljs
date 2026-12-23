@@ -19,7 +19,7 @@
 
 (t/deftest change-without-page-leaves-the-pages-alone
   (t/async done
-    (ftm/install! (setup/simple-component-with-copy))
+    (ftm/install-situation (setup/simple-component-with-copy))
     (let [file    (ftm/current-file)
           pages   (set (keys (get-in file [:data :pages-index])))
           changes (-> (pcb/empty-changes)
