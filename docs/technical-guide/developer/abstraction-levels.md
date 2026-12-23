@@ -145,7 +145,7 @@ Each structure in this module has:
 * **Additional helper functions** the protocol should be made as small and compact
   as possible. If we need functions for business logic or complex queries that
   do not need to directly access the internal structure, but can be implemented by
-  only calling the abstract procotol, they should be created as standalone functions.
+  only calling the abstract protocol, they should be created as standalone functions.
   At this level, they must be functions that operate only on instances of the given
   domain model entity. They must always ensure the internal integrity of the data.
 
