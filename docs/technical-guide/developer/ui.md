@@ -99,7 +99,7 @@ As a rule of thumb:
 - Components own the stuff they instantiate themselves.
 - Slotted components or <code class="language-clojure">children</code> belong to the place they have been instantiated.
 
-This ownership materializes in other areas, like **styles**. For instance, parent components are usually reponsible for placing their children into a layout. Or, as mentioned earlier, we should avoid manipulating the styles of a component we don't have ownership over.
+This ownership materializes in other areas, like **styles**. For instance, parent components are usually responsible for placing their children into a layout. Or, as mentioned earlier, we should avoid manipulating the styles of a component we don't have ownership over.
 
 ## Styling components
 
@@ -392,7 +392,7 @@ If you cannot use a native element because of styling (like a <code class="langu
 
 When using images as icons, they should have an <code class="language-html">aria-label</code>, <code class="language-html">alt</code>, or similar if they are not decorative and there's no text around to tag the button. Think, for instance, of a generic toolbar without text labels, just icon buttons.
 
-For decorative images, they don't need to be anounced to assistive devices and should have <code class="language-html">aria-hidden</code> set to <code class="language-html">true</code>.
+For decorative images, they don't need to be announced to assistive devices and should have <code class="language-html">aria-hidden</code> set to <code class="language-html">true</code>.
 
 ### Component patterns
 
