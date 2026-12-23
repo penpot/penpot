@@ -17,7 +17,7 @@ Outbound webhooks are event calls from Penpot to other applications, that
 notify some particular event has occurred (e.g. a file has been created or
 updated, a comment has been added, etc.).
 
-#### Webhooks managament
+#### Webhooks management
 In Penpot, webhooks are configured at Team level-
 
 ![Webhooks area](/img/tech-guide/webhooks.webp)
@@ -55,7 +55,7 @@ The listed spec details all required (<code class="language-bash">:req</code> or
 (<code class="language-bash">:opt-un</code>) attributes of the RPC parameters.
 
 The payload of the webhook is similar, but there may be some changes (some
-parameters ommited or others added). The recommended way of understanding the
+parameters omitted or others added). The recommended way of understanding the
 webhook calls is by using <a href="https://webhook.site/" target="_blank">Webhook.site</a>.
 Generate a site URL and set it into Penpot. Then you can inspect the calls received.
 
