@@ -173,7 +173,7 @@ file export).
 
 Also have code that imports any SVG file and convert elements back into shapes.
 If it's a SVG exported by Penpot, it reads the metadata to reconstruct the
-shapes exactly as they were. If not, it infers the atributes with a best effort
+shapes exactly as they were. If not, it infers the attributes with a best effort
 approach.
 
 In addition to the identifier ones (the id, the name and the type of element),
