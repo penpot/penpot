@@ -1643,7 +1643,7 @@
       (let [data    (dsh/lookup-file-data state)
             now     (ct/now)
             changes (reduce (fn [changes id]
-                              (pcb/update-component changes id #(assoc % :modified-at now)))
+                              (pcb/touch-component changes id now))
                             (-> (pcb/empty-changes it)
                                 (pcb/with-library-data data))
                             ids)]

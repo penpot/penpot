@@ -18,6 +18,7 @@
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.types.component :as ctk]
+   [app.common.types.components-list :as ctkl]
    [app.common.types.file :as ctf]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
@@ -1021,6 +1022,24 @@
 
          (apply-changes-local {:apply-to-library? apply-changes-local-library?})))))
 
+(defn- optional-fields-change
+  "The `:annotation`, `:variant-id`, `:variant-properties` and `:removed-attrs`
+   entries of a `:mod-component` change that takes `from` to `to`. A field is
+   present when `to` has a value for it. `:removed-attrs` names the fields that
+   only `from` has, and is empty when nothing is removed."
+  [from to]
+  (let [field (fn [component k]
+                (cond-> (get component k)
+                  (= k :variant-properties) not-empty))]
+    (reduce (fn [result k]
+              (let [value (field to k)]
+                (cond
+                  (some? value)          (assoc result k value)
+                  (some? (field from k)) (update result :removed-attrs conj k)
+                  :else                  result)))
+            {:removed-attrs []}
+            ctkl/removable-attrs)))
+
 (defn update-component
   "Update a component record.
 
@@ -1042,39 +1061,44 @@
                                               :path (:path new-component)
                                               :main-instance-id (:main-instance-id new-component)
                                               :main-instance-page (:main-instance-page new-component)
-                                              :annotation (:annotation new-component)
                                               :modified-at (:modified-at new-component)}
 
                                        objects? (assoc :objects (:objects new-component))
 
-                                       (some? (:variant-id new-component))
-                                       (assoc :variant-id (:variant-id new-component))
-                                       (nil? (:variant-id new-component))
-                                       (dissoc :variant-id)
-                                       (seq (:variant-properties new-component))
-                                       (assoc :variant-properties (:variant-properties new-component))
-                                       (not (seq (:variant-properties new-component)))
-                                       (dissoc :variant-properties)))
+                                       :always
+                                       (into (optional-fields-change prev-component new-component))))
           (update :undo-changes conj (cond-> {:type :mod-component
                                               :id id
                                               :name (:name prev-component)
                                               :path (:path prev-component)
                                               :main-instance-id (:main-instance-id prev-component)
-                                              :main-instance-page (:main-instance-page prev-component)
-                                              :annotation (:annotation prev-component)}
+                                              :main-instance-page (:main-instance-page prev-component)}
 
                                        objects? (assoc :objects (:objects prev-component))
 
-                                       (some? (:variant-id prev-component))
-                                       (assoc :variant-id (:variant-id prev-component))
-                                       (nil? (:variant-id prev-component))
-                                       (dissoc :variant-id)
-                                       (seq (:variant-properties prev-component))
-                                       (assoc :variant-properties (:variant-properties prev-component))
-                                       (not (seq (:variant-properties prev-component)))
-                                       (dissoc :variant-properties)))
+                                       :always
+                                       (into (optional-fields-change new-component prev-component))))
           (cond-> apply-changes-local-library?
             (apply-changes-local {:apply-to-library? true})))
+      changes)))
+
+(defn touch-component
+  "Set the `:modified-at` of a component. `:only-modified-at` makes the change
+   apply nothing else, so a stale copy of the component cannot overwrite data
+   that another session changed. The change still carries the annotation and
+   variant data of the component, because a client or server that does not know
+   `:only-modified-at` removes the ones that are absent.
+   It emits nothing when the library data has no such component."
+  [changes id modified-at]
+  (assert-library! changes)
+  (let [library-data (::library-data (meta changes))]
+    (if-let [component (get-in library-data [:components id])]
+      (update changes :redo-changes conj
+              (into {:type :mod-component
+                     :id id
+                     :modified-at modified-at
+                     :only-modified-at true}
+                    (optional-fields-change component component)))
       changes)))
 
 (defn delete-component

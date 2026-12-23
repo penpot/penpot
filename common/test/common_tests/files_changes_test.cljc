@@ -23,6 +23,7 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.test-helpers.variants :as thv]
    [app.common.time :as ct]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
@@ -345,6 +346,280 @@
       (let [data' (ch/process-changes data [{:type :mod-component
                                              :id component-id :objects {}}])]
         (t/is (= {} (get-in data' [:components component-id :objects])))))))
+
+(defn- make-variant-file
+  []
+  (-> (thf/sample-file :file1)
+      (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+      (thc/update-component :c01 {:annotation "Server note"})))
+
+(defn- stale-library-data
+  "The library data of a session that has not received the variant data, the
+  annotation, the name and the path of the component `label`."
+  [file label]
+  (let [id (thi/id label)]
+    (update-in (:data file) [:components id]
+               #(-> %
+                    (dissoc :variant-id :variant-properties :annotation)
+                    (assoc :name "Stale name" :path "Stale path")))))
+
+(defn- apply-undo-changes
+  [file changes]
+  (ctf/update-file-data file #(ch/process-changes % (:undo-changes changes) true)))
+
+(defn- touch-change
+  [data id modified-at]
+  (-> (pcb/empty-changes nil)
+      (pcb/with-library-data data)
+      (pcb/touch-component id modified-at)))
+
+(t/deftest touch-from-a-stale-copy-changes-only-modified-at
+  (let [file     (make-variant-file)
+        id       (thi/id :c01)
+        before   (thc/get-component file :c01)
+        stale    (stale-library-data file :c01)
+        later    (ct/inst 1000)
+        changes  (touch-change stale id later)
+        file'    (thf/apply-changes file changes)
+        after    (thc/get-component file' :c01)]
+
+    (t/is (= later (:modified-at after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))
+    (t/is (= "Server note" (:annotation after)))
+    (t/is (= (:name before) (:name after)))
+    (t/is (= (:path before) (:path after)))))
+
+(t/deftest touch-ignores-the-outdated-values-it-carries
+  (let [file   (make-variant-file)
+        id     (thi/id :c01)
+        before (thc/get-component file :c01)
+        stale  (update-in (:data file) [:components id] assoc
+                          :annotation "Old note"
+                          :variant-id (uuid/next)
+                          :variant-properties [{:name "Old" :value "Old"}])
+        file'  (thf/apply-changes file (touch-change stale id (ct/inst 1000)))
+        after  (thc/get-component file' :c01)]
+
+    (t/is (= (:annotation before) (:annotation after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))))
+
+(t/deftest rename-from-a-stale-copy-keeps-variant-data
+  (let [file    (make-variant-file)
+        id      (thi/id :c01)
+        before  (thc/get-component file :c01)
+        stale   (stale-library-data file :c01)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data stale)
+                    (pcb/update-component id #(assoc % :name "Renamed")))
+        change  (first (:redo-changes changes))
+        file'   (thf/apply-changes file changes :validate? false)
+        after   (thc/get-component file' :c01)]
+
+    (t/is (= "Renamed" (:name after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))
+    (t/is (= "Server note" (:annotation after)))
+    (t/is (not (contains? change :annotation)))
+    (t/is (not (contains? change :variant-id)))
+    (t/is (not (contains? change :variant-properties)))))
+
+(t/deftest rename-of-a-plain-component-carries-no-optional-keys
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data (:data file))
+                    (pcb/update-component (thi/id :c01) #(assoc % :name "Renamed")))]
+    (doseq [change (concat (:redo-changes changes) (:undo-changes changes))]
+      (t/is (= [] (:removed-attrs change)))
+      (t/is (not (contains? change :annotation)))
+      (t/is (not (contains? change :variant-id)))
+      (t/is (not (contains? change :variant-properties))))))
+
+(t/deftest touch-carries-the-optional-fields-for-consumers-without-the-marker
+  (let [file      (make-variant-file)
+        id        (thi/id :c01)
+        component (thc/get-component file :c01)
+        change    (first (:redo-changes (touch-change (:data file) id (ct/inst 1000))))]
+
+    (t/is (true? (:only-modified-at change)))
+    (t/is (= [] (:removed-attrs change)))
+    (t/is (= (select-keys component [:annotation :variant-id :variant-properties])
+             (select-keys change [:annotation :variant-id :variant-properties])))
+    (t/is (not (contains? change :name)))
+    (t/is (not (contains? change :path)))))
+
+(t/deftest touch-of-a-missing-component-emits-no-change
+  (let [file    (make-variant-file)
+        changes (touch-change (:data file) (uuid/next) (ct/inst 1000))]
+    (t/is (empty? (:redo-changes changes)))))
+
+(t/deftest mod-component-removes-variant-data-and-annotation-on-explicit-nil
+  (let [file  (make-variant-file)
+        id    (thi/id :c01)
+        data' (ch/process-changes (:data file)
+                                  [{:type :mod-component
+                                    :id id
+                                    :variant-id nil
+                                    :variant-properties nil
+                                    :annotation nil}]
+                                  false)
+        comp' (get-in data' [:components id])]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (not (contains? comp' :variant-properties)))
+    (t/is (not (contains? comp' :annotation)))))
+
+(defn- apply-mod-component
+  "Apply a `:mod-component` change with `attrs` to the component `label`, and
+  return that component."
+  [file label attrs]
+  (let [id (thi/id label)]
+    (-> (:data file)
+        (ch/process-changes [(merge {:type :mod-component :id id} attrs)])
+        (get-in [:components id]))))
+
+(t/deftest mod-component-without-removed-attrs-removes-absent-fields
+  (let [file  (make-variant-file)
+        comp' (apply-mod-component file :c01 {:modified-at (ct/inst 1000)})]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (not (contains? comp' :variant-properties)))
+    (t/is (not (contains? comp' :annotation)))))
+
+(t/deftest mod-component-with-empty-removed-attrs-keeps-absent-fields
+  (let [file   (make-variant-file)
+        before (thc/get-component file :c01)
+        comp'  (apply-mod-component file :c01 {:removed-attrs []})]
+
+    (t/is (= (:variant-id before) (:variant-id comp')))
+    (t/is (= (:variant-properties before) (:variant-properties comp')))
+    (t/is (= "Server note" (:annotation comp')))))
+
+(t/deftest mod-component-removes-only-the-listed-attrs
+  (let [file   (make-variant-file)
+        before (thc/get-component file :c01)
+        comp'  (apply-mod-component file :c01 {:removed-attrs [:variant-id]})]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (= (:variant-properties before) (:variant-properties comp')))
+    (t/is (= "Server note" (:annotation comp')))))
+
+(t/deftest mod-component-only-modified-at-removes-nothing
+  (let [file   (make-variant-file)
+        before (thc/get-component file :c01)
+        comp'  (apply-mod-component file :c01 {:modified-at (ct/inst 1000)
+                                               :only-modified-at true
+                                               :removed-attrs [:annotation]})]
+
+    (t/is (= (:variant-id before) (:variant-id comp')))
+    (t/is (= (:variant-properties before) (:variant-properties comp')))
+    (t/is (= "Server note" (:annotation comp')))))
+
+(t/deftest update-component-removal-lists-the-removed-fields
+  (let [file    (make-variant-file)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data (:data file))
+                    (pcb/update-component (thi/id :c01)
+                                          #(dissoc % :variant-id :variant-properties :annotation)))
+        change  (first (:redo-changes changes))]
+
+    (t/is (= #{:annotation :variant-id :variant-properties}
+             (set (:removed-attrs change))))
+    (t/is (not (contains? change :annotation)))
+    (t/is (not (contains? change :variant-id)))
+    (t/is (not (contains? change :variant-properties)))))
+
+(t/deftest update-component-undo-of-an-addition-lists-the-removed-fields
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data (:data file))
+                    (pcb/update-component (thi/id :c01)
+                                          #(assoc % :annotation "Added"
+                                                  :variant-id (uuid/next)
+                                                  :variant-properties [{:name "P" :value "V"}])))
+        change  (first (:undo-changes changes))]
+
+    (t/is (= #{:annotation :variant-id :variant-properties}
+             (set (:removed-attrs change))))
+    (t/is (not (contains? change :annotation)))
+    (t/is (not (contains? change :variant-id)))
+    (t/is (not (contains? change :variant-properties)))))
+
+(defn- without-removed-attrs
+  "Encode `change` as a session that does not know `:removed-attrs` sends it: a
+  removed field is just absent."
+  [change]
+  (if (= :mod-component (:type change))
+    (into {}
+          (remove (fn [[k v]]
+                    (or (= :removed-attrs k)
+                        (and (#{:annotation :variant-id :variant-properties} k)
+                             (nil? v)))))
+          change)
+    change))
+
+(t/deftest variant-moved-out-of-its-set-without-removed-attrs-leaves-a-valid-file
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02))
+        page    (thf/current-page file)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-page page)
+                    (pcb/with-objects (:objects page))
+                    (pcb/with-library-data (:data file))
+                    (cls/generate-relocate uuid/zero 0 #{(thi/id :m01)})
+                    (update :redo-changes #(mapv without-removed-attrs %)))
+        file'   (thf/apply-changes file changes)
+        comp'   (thc/get-component file' :c01)]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (not (contains? comp' :variant-properties)))))
+
+(t/deftest update-component-removal-round-trips-through-undo
+  (let [file    (make-variant-file)
+        id      (thi/id :c01)
+        before  (thc/get-component file :c01)
+        data    (:data file)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data data)
+                    (pcb/update-component id #(dissoc % :variant-id :variant-properties :annotation)))
+        removed (thf/apply-changes file changes :validate? false)
+        comp-r  (thc/get-component removed :c01)
+        undone  (apply-undo-changes removed changes)
+        comp-u  (thc/get-component undone :c01)]
+
+    (t/testing "the redo change removes the fields"
+      (t/is (not (contains? comp-r :variant-id)))
+      (t/is (not (contains? comp-r :variant-properties)))
+      (t/is (not (contains? comp-r :annotation))))
+
+    (t/testing "the undo change restores them"
+      (t/is (= (:variant-id before) (:variant-id comp-u)))
+      (t/is (= (:variant-properties before) (:variant-properties comp-u)))
+      (t/is (= (:annotation before) (:annotation comp-u))))))
+
+(t/deftest undo-of-an-update-component-that-adds-fields-removes-them
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02))
+        id      (thi/id :c01)
+        data    (update-in (:data file) [:components id]
+                           dissoc :variant-id :variant-properties :annotation)
+        file    (assoc file :data data)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data data)
+                    (pcb/update-component id #(assoc % :annotation "Added"
+                                                     :variant-id (thi/id :v01)
+                                                     :variant-properties [{:name "P" :value "V"}])))
+        added   (thf/apply-changes file changes :validate? false)
+        undone  (apply-undo-changes added changes)
+        comp-u  (thc/get-component undone :c01)]
+
+    (t/is (= "Added" (:annotation (thc/get-component added :c01))))
+    (t/is (not (contains? comp-u :variant-id)))
+    (t/is (not (contains? comp-u :variant-properties)))
+    (t/is (not (contains? comp-u :annotation)))))
 
 (t/deftest shape-change-scoped-to-a-component-matches-the-whole-map-change
   (let [{:keys [data child-id component-id]} (make-deleted-component)

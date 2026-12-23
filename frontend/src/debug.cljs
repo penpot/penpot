@@ -1022,7 +1022,8 @@
                               (:id (first (ctkl/components-seq data))))]
     {:type :mod-component
      :id component-id
-     :main-instance-id (uuid/next)}))
+     :main-instance-id (uuid/next)
+     :removed-attrs []}))
 
 (defn ^:export saveBrokenData
   "Saves, skipping backend validation, data that fails it: the kinds of
