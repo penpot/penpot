@@ -131,6 +131,7 @@
    [frontend-tests.logic.update-position-test]
    [frontend-tests.logic.wasm-modifiers-bool-test]
    [frontend-tests.logic.wasm-modifiers-nil-id-test]
+   [frontend-tests.logic.wasm-modifiers-rotation-test]
    [frontend-tests.logic.wasm-pixel-snap-test]
    [frontend-tests.main-errors-test]
    [frontend-tests.main.refs-test]
@@ -483,6 +484,7 @@
    'frontend-tests.logic.update-position-test
    'frontend-tests.logic.wasm-modifiers-bool-test
    'frontend-tests.logic.wasm-modifiers-nil-id-test
+   'frontend-tests.logic.wasm-modifiers-rotation-test
    'frontend-tests.logic.wasm-pixel-snap-test
    'frontend-tests.plugins.comments-test
    'frontend-tests.plugins.context-shapes-test
