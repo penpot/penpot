@@ -8473,6 +8473,152 @@ msgstr "Más colores de la biblioteca"
 msgid "workspace.options.more-token-colors"
 msgstr "Más tokens de color"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion"
+msgstr "Movimiento"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.add"
+msgstr "Añadir movimiento"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.add-layer"
+msgstr "Añadir capa"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.corners"
+msgstr "Esquinas"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.edit"
+msgstr "Editar movimiento"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.end"
+msgstr "Fin"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.layers"
+msgid_plural "workspace.options.motion.layers"
+msgstr[0] "%s capa"
+msgstr[1] "%s capas"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.more"
+msgstr "Más"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.move-down"
+msgstr "Bajar"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.move-up"
+msgstr "Subir"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.moved-by"
+msgstr "Movida por: %s · %s"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.opacity"
+msgstr "Opacidad %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.order"
+msgstr "Orden"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.origin"
+msgstr "Origen"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.origin-bottom"
+msgstr "Abajo"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.origin-center"
+msgstr "Centro"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.origin-left"
+msgstr "Izquierda"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.origin-right"
+msgstr "Derecha"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.origin-top"
+msgstr "Arriba"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-custom"
+msgstr "Personalizado"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-grow"
+msgstr "Crecer"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-lift"
+msgstr "Elevar"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-press"
+msgstr "Pulsar"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-reveal-text"
+msgstr "Mostrar texto"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.presets"
+msgstr "Efectos"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.remove"
+msgstr "Eliminar movimiento"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.remove-layer"
+msgstr "Quitar capa"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.rotate"
+msgstr "Rotar °"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.scale"
+msgstr "Escala %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.stagger"
+msgstr "Entre capas"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.start"
+msgstr "Inicio"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.svg-info"
+msgstr "Las partes de un SVG importado no pueden tener movimientos. Usa la capa que las contiene."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-hover"
+msgstr "Al pasar el ratón"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-press"
+msgstr "Al pulsar"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.x"
+msgstr "X"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.y"
+msgstr "Y"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:516
 msgid "workspace.options.no-font-results"
 msgstr "No hay fuentes coincidentes"

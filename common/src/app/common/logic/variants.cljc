@@ -13,6 +13,7 @@
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]))
 
@@ -247,6 +248,53 @@
   (let [new-touched (ctf/get-touched-from-ref-chain-until-target-ref container libraries shape nil)]
     (assoc shape :touched new-touched)))
 
+(defn- keep-motions
+  "Copy the motions changed in the shapes of the original copy to the related
+  ones of the new copy, when the mains of both have the same.
+
+  `get-ref-id` gives the shape of the original main for one of the copy, and
+  `get-related` the shape of the new copy for one of the original main."
+  [changes orig-touched original-shapes orig-ref-objects get-ref-id get-related]
+  (let [orig-moving (filter #(and (ctk/touched-group? % :motions-group)
+                                  (nil? (ctk/get-swap-slot %)))
+                            orig-touched)]
+    (if (empty? orig-moving)
+      changes
+      (let [objects      (pcb/get-objects changes)
+            get-new-id   (comp :id get-related)
+            ids-map      (into {}
+                               (keep (fn [{:keys [id]}]
+                                       (when-let [new-id (some-> (get-ref-id id) get-new-id)]
+                                         [id new-id])))
+                               original-shapes)
+            ;; The swapped shapes have been moved to the new copy
+            orig-exists? #(contains? objects %)
+            same?        (fn [ref-shape new-shape]
+                           (= (map #(dissoc % :id)
+                                   (:motions (ctsm/update-motions ref-shape
+                                                                  ctsm/remap-targets
+                                                                  (into {}
+                                                                        (keep #(when-let [id (get-new-id %)] [% id]))
+                                                                        (keys orig-ref-objects))
+                                                                  orig-exists?)))
+                              (map #(dissoc % :id) (:motions new-shape))))]
+        (reduce (fn [changes orig-shape]
+                  (let [ref-id    (get-ref-id (:id orig-shape))
+                        new-shape (some->> (get-new-id ref-id) (get objects))]
+                    (if (and (some? new-shape)
+                             (same? (get orig-ref-objects ref-id) new-shape))
+                      (pcb/update-shapes changes
+                                         [(:id new-shape)]
+                                         #(-> (if-let [motions (:motions orig-shape)]
+                                                (assoc % :motions motions)
+                                                (dissoc % :motions))
+                                              (ctsm/update-motions ctsm/remap-targets ids-map orig-exists?)
+                                              (update :touched ctk/set-touched-group :motions-group))
+                                         {:ignore-touched true})
+                      changes)))
+                changes
+                orig-moving)))))
+
 (defn generate-keep-touched
   "This is used as part of the switch process, when you switch from
    an original-shape to a new-shape. It generate changes to
@@ -369,6 +417,16 @@
                    changes)]
              [changes parents-of-swapped]))
          [changes []]
-         orig-touched)]
+         orig-touched)
+
+        changes
+        (keep-motions changes
+                      orig-touched
+                      original-shapes
+                      orig-ref-objects
+                      #(:id (find-shape-ref-child-of container libraries
+                                                     (get page-objects %)
+                                                     (:id orig-base-ref-shape)))
+                      #(some->> (get o-ref-shapes-p-map %) (get new-shapes-map)))]
     [changes parents-of-swapped]))
 

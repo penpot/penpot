@@ -38,6 +38,7 @@
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.shape.layout :as ctsl]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.text :as txt]
    [app.common.types.token :as cto]
    [app.common.types.token-values :as cttv]
@@ -100,6 +101,10 @@
   `(when (enabled-container? ~id)
      (log/log ~level ~@params)))
 
+(declare find-main-container)
+(declare update-motions-copy)
+(declare update-motions-main)
+(declare add-synced-pair)
 (declare generate-sync-container)
 (declare generate-sync-shape)
 (declare generate-sync-text-shape)
@@ -894,19 +899,25 @@
             root-main      shape-main]
 
         (if component
-          (generate-sync-shape-direct-recursive changes
-                                                container
-                                                shape-inst
-                                                component
-                                                library
-                                                file
-                                                libraries
-                                                shape-main
-                                                root-inst
-                                                root-main
-                                                reset?
-                                                initial-root?
-                                                nil)
+          (-> (generate-sync-shape-direct-recursive changes
+                                                    container
+                                                    shape-inst
+                                                    component
+                                                    library
+                                                    file
+                                                    libraries
+                                                    shape-main
+                                                    root-inst
+                                                    root-main
+                                                    reset?
+                                                    initial-root?
+                                                    nil)
+              (cond-> (some? shape-main)
+                (update-motions-copy container
+                                     (find-main-container container shape-inst shape-main library file libraries component)
+                                     shape-main
+                                     shape-inst
+                                     (not reset?))))
 
           ;; If the component is not found, because the master component has been
           ;; deleted or the library unlinked, do nothing.
@@ -1049,6 +1060,9 @@
           changes
           (cond-> changes
             :always
+            (add-synced-pair shape-main shape-inst)
+
+            :always
             (update-attrs shape-inst
                           shape-main
                           root-inst
@@ -1144,7 +1158,8 @@
                                :child-main (str (:name child-main) " " (pretty-uuid (:id child-main))))
                     ;; A swapped child follows its parent and, if the user didn't move it,
                     ;; goes to the place of the slot's occupant in the main
-                    (generate-follow-parent changes container child-inst shape-inst shape-after
+                    (generate-follow-parent (add-synced-pair changes child-main child-inst {:swapped? true})
+                                            container child-inst shape-inst shape-after
                                             (when-not (ctk/touched-group? child-inst :geometry-group)
                                               #(gpt/add (geometry-sync-delta % child-main root-inst root-main)
                                                         main-gap))))
@@ -1241,17 +1256,20 @@
                          (generate-rename-component (:component-id shape-inst) clean-name library))
 
         changes        (if component
-                         (generate-sync-shape-inverse-recursive changes
-                                                                container
-                                                                shape-inst
-                                                                component
-                                                                library
-                                                                file
-                                                                libraries
-                                                                shape-main
-                                                                root-inst
-                                                                root-main
-                                                                initial-root?)
+                         (-> (generate-sync-shape-inverse-recursive changes
+                                                                    container
+                                                                    shape-inst
+                                                                    component
+                                                                    library
+                                                                    file
+                                                                    libraries
+                                                                    shape-main
+                                                                    root-inst
+                                                                    root-main
+                                                                    initial-root?)
+                             (update-motions-main container
+                                                  (ctf/get-component-container library component)
+                                                  shape-inst))
                          changes)
 
         changes        (cond-> changes
@@ -1295,7 +1313,8 @@
 
           changes (cond-> changes
                     :always
-                    (-> (update-attrs shape-main
+                    (-> (add-synced-pair shape-inst shape-main)
+                        (update-attrs shape-main
                                       shape-inst
                                       root-main
                                       root-inst
@@ -1371,7 +1390,7 @@
                                :child-inst (str (:name child-inst) " " (pretty-uuid (:id child-inst)))
                                :child-main (str (:name child-main) " " (pretty-uuid (:id child-main))))
                     ;; For now we don't make any sync here.
-                    changes)
+                    (add-synced-pair changes child-inst child-main {:swapped? true}))
 
           moved (fn [changes child-inst child-main]
                   (move-shape
@@ -1413,6 +1432,89 @@
 
 
 ;; ---- Operation generation helpers ----
+
+;; ---- Motions ----
+
+(defn- add-synced-pair
+  "Note that `dest-shape` is synced from `origin-shape`, to update its motions
+  later. When it's swapped it has the motions of its own component, but it can
+  be the target of others."
+  [changes origin-shape dest-shape & {:keys [swapped?] :or {swapped? false}}]
+  (vary-meta changes update ::synced-pairs (fnil conj [])
+             {:origin origin-shape :dest dest-shape :swapped? swapped?}))
+
+(defn- get-instance-shapes
+  "All the shapes of the outermost component instance that has the shape."
+  [objects shape]
+  (cfh/get-children-with-self objects (:id (or (ctn/get-instance-root objects shape) shape))))
+
+(defn- update-motions
+  "Copy the motions of the origin shapes to the ones synced from them. The
+  targets are other shapes, so this has to be done when all of them are known.
+
+  `get-other-ids` gives the equivalents of the shapes that were not synced now,
+  and `keep-target?` says if a target that has no equivalent stays as it is."
+  [changes container omit-touched? get-other-ids keep-target?]
+  (let [pairs   (::synced-pairs (meta changes))
+        changes (vary-meta changes dissoc ::synced-pairs)]
+    (if (not-any? #(or (-> % :origin :motions) (-> % :dest :motions)) pairs)
+      changes
+      (let [ids-map (into (get-other-ids)
+                          (map (juxt (comp :id :origin) (comp :id :dest)))
+                          pairs)
+
+            update-shape
+            (fn [changes {:keys [origin dest]}]
+              (let [motions (-> origin
+                                (ctsm/update-motions ctsm/remap-targets ids-map keep-target?)
+                                (get :motions))
+                    change  (fn [motions]
+                              (make-change container
+                                           {:type :mod-obj
+                                            :id (:id dest)
+                                            :operations [{:type :set
+                                                          :attr :motions
+                                                          :val motions
+                                                          :ignore-touched true}]}))]
+                (if (or (= motions (:motions dest))
+                        (and omit-touched? (ctk/touched-group? dest :motions-group)))
+                  changes
+                  (-> changes
+                      (update :redo-changes conj (change motions))
+                      (update :undo-changes conj (change (:motions dest)))))))]
+        (->> (remove :swapped? pairs)
+             (reduce update-shape changes)
+             (pcb/apply-changes-local))))))
+
+(defn- update-motions-copy
+  "Synchronizes the motions from the main shape to the copy and its children."
+  [changes container main-container shape-main shape-inst omit-touched?]
+  (let [objects  (:objects container)
+        main-ids (delay (into #{}
+                              (map :id)
+                              (get-instance-shapes (:objects main-container) shape-main)))]
+    (update-motions changes
+                    container
+                    omit-touched?
+                    #(into {}
+                           (comp (filter :shape-ref)
+                                 (map (juxt :shape-ref :id)))
+                           (get-instance-shapes objects shape-inst))
+                    #(and (contains? objects %)
+                          (not (contains? @main-ids %))))))
+
+(defn- update-motions-main
+  "Synchronizes the motions from the copy and its children to the main shape."
+  [changes container main-container shape-inst]
+  (let [copy-ids (delay (into #{}
+                              (map :id)
+                              (get-instance-shapes (:objects container) shape-inst)))]
+    (update-motions changes
+                    main-container
+                    false
+                    (constantly {})
+                    #(and (contains? (:objects main-container) %)
+                          (not (contains? @copy-ids %))))))
 
 (defn- compare-children
   [changes shape-inst children-inst children-main container-inst container-main file libraries only-inst-cb only-main-cb both-cb swapped-cb moved-cb inverse? reset?]
@@ -1568,8 +1670,9 @@
 
     (if (and (ctk/touched-group? parent-shape :shapes-group) omit-touched?)
       changes
-      (-> changes'
-          (pcb/apply-changes-local)))))
+      (->> new-shapes
+           (reduce #(add-synced-pair %1 (ctn/get-shape component-page (:shape-ref %2)) %2) changes')
+           (pcb/apply-changes-local)))))
 
 (defn- add-shape-to-main
   [changes shape index component component-container page root-instance root-main]
@@ -1677,10 +1780,13 @@
                                                       {:type :reg-objects
                                                        :shapes all-parents}))
         changes' (reduce mod-obj-change changes' updated-shapes)
-        changes' (reduce del-obj-change changes' new-shapes)]
+        changes' (reduce del-obj-change changes' new-shapes)
 
-    (-> changes'
-        (pcb/apply-changes-local))))
+        new-shapes-by-id (d/index-by :id new-shapes)]
+
+    (->> updated-shapes
+         (reduce #(add-synced-pair %1 %2 (get new-shapes-by-id (:shape-ref %2))) changes')
+         (pcb/apply-changes-local))))
 
 (defn- remove-shape
   [changes shape container omit-touched?]
@@ -3444,6 +3550,7 @@
 
                (gsh/move delta)
                (d/update-when :interactions #(ctsi/remap-interactions % ids-map objects))
+               (ctsm/update-motions ctsm/remap-targets ids-map #(contains? (:objects page) %))
 
                (cond-> (ctsl/grid-layout? obj)
                  (ctsl/remap-grid-cells ids-map))

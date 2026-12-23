@@ -19,6 +19,7 @@
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.text :as cttx]
    [app.common.types.token :as ctt]
    [app.common.uuid :as uuid]
@@ -448,11 +449,12 @@
                            :frame-id frame-id
                            :dest-objects (:objects page))
 
-         ;; Fix empty parent-id and remap all grid cells to the new ids.
+         ;; Fix empty parent-id and remap all grid cells and motions to the new ids.
          remap-ids
          (fn [shape]
            (as-> shape $
              (update $ :parent-id #(or % (:frame-id $)))
+             (ctsm/update-motions $ ctsm/remap-targets @ids-map #(contains? (:objects page) %))
              (cond-> $
                (ctl/grid-layout? shape)
                (ctl/remap-grid-cells @ids-map))))]

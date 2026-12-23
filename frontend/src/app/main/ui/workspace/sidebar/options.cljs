@@ -31,6 +31,7 @@
    [app.main.ui.workspace.sidebar.options.menus.grid-cell :as grid-cell]
    [app.main.ui.workspace.sidebar.options.menus.interactions :refer [interactions-menu*]]
    [app.main.ui.workspace.sidebar.options.menus.layout-container :as layout-container]
+   [app.main.ui.workspace.sidebar.options.menus.motions :refer [motions-menu*]]
    [app.main.ui.workspace.sidebar.options.page :as page]
    [app.main.ui.workspace.sidebar.options.shapes.bool :as bool]
    [app.main.ui.workspace.sidebar.options.shapes.circle :as circle]
@@ -309,7 +310,10 @@
         (case options-mode
           :prototype
           [:div {:class (stl/css :element-options :interaction-options)}
-           [:> interactions-menu* {:shape (first shapes)}]]
+           [:> interactions-menu* {:shape (first shapes)}]
+           (when (seq shapes)
+             [:> motions-menu* {:key (str (:id (first shapes)) "-" (count shapes))
+                                :shapes shapes}])]
 
           :inspect
           [:div {:class (stl/css :element-options :inspect-options)}

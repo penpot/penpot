@@ -16,6 +16,7 @@
    [app.common.geom.point :as gpt]
    [app.common.types.shape.smart-animate :as ctsa]
    [app.main.ui.viewer.interactions :as interactions]
+   [app.main.ui.viewer.motion :as motion]
    [app.main.ui.viewer.quiet :as quiet]
    [app.main.ui.viewer.smart-animate :as smart-animate]
    [app.util.dom :as dom]
@@ -54,10 +55,6 @@
                   (- (:x dest-rect) (:x dest-size)))
                (- (- (:y orig-rect) (:y size))
                   (- (:y dest-rect) (:y dest-size))))))
-
-(defn- reduced-motion?
-  []
-  (.-matches ^js (.matchMedia globals/window "(prefers-reduced-motion: reduce)")))
 
 (defn- apply-translate
   [node offset]
@@ -111,7 +108,7 @@
                      :offset (gpt/negate position)})
         duration   (-> interaction :animation :duration)
         board-top  (get-board-top section viewport orig-frame size zoom)
-        reduced?   (reduced-motion?)]
+        reduced?   (motion/reduced-motion?)]
 
     (smart-animate/unclip container)
     (run! #(.pause ^js %) (:animations transition))

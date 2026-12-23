@@ -108,7 +108,7 @@
 ;;     default behavior when absent
 
 (def ^:private empty-collections
-  [:fills :strokes :shadow :exports :interactions :grids :shapes
+  [:fills :strokes :shadow :exports :interactions :motions :grids :shapes
    :touched :applied-tokens :component-property-references])
 
 ;; --- Compaction

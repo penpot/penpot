@@ -1,0 +1,143 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+@use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
+@use "ds/mixins.scss" as *;
+@use "ds/typography.scss" as t;
+@use "../../../sidebar/common/sidebar.scss" as sidebar;
+
+.section {
+  @include sidebar.option-grid-structure;
+
+  padding-inline-start: var(--sp-m);
+}
+
+.title {
+  grid-column: span 8;
+}
+
+.title-bar {
+  padding-inline-start: var(--sp-xxs);
+}
+
+.content {
+  grid-column: span 8;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-l);
+  margin-block-start: var(--sp-xs);
+}
+
+.motion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+}
+
+.row {
+  @include sidebar.option-grid-structure;
+}
+
+.row-label {
+  grid-column: span 3;
+  display: flex;
+  align-items: center;
+}
+
+.row-name {
+  @include two-line-text-ellipsis;
+  @include t.use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+.row-field {
+  grid-column: span 5;
+}
+
+.order {
+  display: flex;
+  gap: var(--sp-xs);
+}
+
+.target {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  padding: var(--sp-xs) var(--sp-s) var(--sp-s);
+  border: $b-1 solid var(--color-background-quaternary);
+  border-radius: $br-8;
+}
+
+.target-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: $sz-32;
+}
+
+.target-name {
+  @include t.use-typography("body-small");
+  @include text-ellipsis;
+
+  color: var(--color-foreground-primary);
+}
+
+.values {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+
+.values-title,
+.values-name {
+  @include t.use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+.values-start {
+  grid-column: 2;
+}
+
+.values-end {
+  grid-column: 3;
+}
+
+.look-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: $sz-32;
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-xs);
+}
+
+.value-field {
+  min-inline-size: 0;
+}
+
+.more {
+  align-self: start;
+}
+
+.mover {
+  inline-size: 100%;
+}
+
+.info {
+  @include t.use-typography("body-small");
+
+  grid-column: span 8;
+  margin: 0;
+  color: var(--color-foreground-secondary);
+}

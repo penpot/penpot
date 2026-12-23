@@ -107,6 +107,7 @@
    :bool-type               :content-group
    :bool-content            :content-group
    :exports                 :exports-group
+   :motions                 :motions-group
    :grids                   :grids-group
 
    :show-content            :show-content
@@ -431,13 +432,17 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Attributes that sync updates automatically: all sync attrs except the
-;; flex-child attrs (kept on swap) and the layout-grid-cells property.
+;; flex-child attrs (kept on swap), the layout-grid-cells property and the
+;; motions.
 (def updatable-attrs
   (->> (keys sync-attrs)
        ;; We don't update the flex-child attrs
        (remove swap-keep-attrs)
        ;; We don't do automatic update of the `layout-grid-cells` property.
-       (remove #(= :layout-grid-cells %))))
+       (remove #(= :layout-grid-cells %))
+       ;; The motions have the ids of other shapes, that are different in each
+       ;; copy. They are synced when all the shapes of the copy are known.
+       (remove #(= :motions %))))
 
 ;; Attrs whose value drifts by float noise when a shape is moved; they
 ;; are compared with tolerance during sync. The rest compare exactly.

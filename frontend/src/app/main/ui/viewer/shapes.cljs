@@ -25,7 +25,9 @@
    [app.main.ui.shapes.shape :refer [shape-container]]
    [app.main.ui.shapes.svg-raw :as svg-raw]
    [app.main.ui.shapes.text :as text]
+   [app.main.ui.viewer.motion :as motion]
    [app.util.dom :as dom]
+   [app.util.keyboard :as kbd]
    [app.util.object :as obj]
    [app.util.timers :as tm]
    [okulary.core :as l]
@@ -230,15 +232,55 @@
   [event]
   (some? (some-> ^js (dom/get-current-target event) (.closest "[inert]"))))
 
+(defonce ^:private ^{:doc "The layer where a finger went down, and the place.
+  Until it goes up it's not known if it's a click or the start of a scroll."}
+  touched
+  (volatile! nil))
+
+(defn- activate-clicks
+  [shape base-frame frame-offset objects overlays]
+  (doseq [interaction (filter #(= (:event-type %) :click) (:interactions shape))]
+    (activate-interaction interaction shape base-frame frame-offset objects overlays)))
+
 (defn- on-pointer-down
   [event shape base-frame frame-offset objects overlays]
   (let [interactions (->> (:interactions shape)
                           (filter #(or (= (:event-type %) :click)
-                                       (= (:event-type %) :mouse-press))))]
+                                       (= (:event-type %) :mouse-press))))
+        touch?       (motion/touch? event)]
     (when (and (seq interactions) (not (going-away? event)))
       (dom/stop-propagation event)
+      (when touch?
+        (vreset! touched {:shape-id (:id shape)
+                          :place (motion/get-place event)}))
       (doseq [interaction interactions]
-        (activate-interaction interaction shape base-frame frame-offset objects overlays)))))
+        (when-not (and touch? (= (:event-type interaction) :click))
+          (activate-interaction interaction shape base-frame frame-offset objects overlays))))))
+
+(defn- on-tap
+  "The click of a finger is when it goes up, if it's still in the same place."
+  [event shape base-frame frame-offset objects overlays]
+  (let [{:keys [shape-id place]} @touched]
+    (when (and (motion/touch? event)
+               (= shape-id (:id shape)))
+      (vreset! touched nil)
+      (when (and (motion/tap? place (motion/get-place event))
+                 (not (going-away? event)))
+        (activate-clicks shape base-frame frame-offset objects overlays)))))
+
+(defn- on-pointer-cancel
+  "The browser takes the finger to scroll the page."
+  [_event]
+  (vreset! touched nil))
+
+(defn- on-key-down
+  [event shape base-frame frame-offset objects overlays]
+  (when (and (identical? (dom/get-target event) (dom/get-current-target event))
+             (or (kbd/enter? event) (kbd/space? event))
+             (ctsi/actionable? (:interactions shape)))
+    (dom/prevent-default event)
+    (dom/stop-propagation event)
+    (activate-clicks shape base-frame frame-offset objects overlays)))
 
 (defn- on-pointer-up
   [event shape base-frame frame-offset objects overlays]
@@ -319,7 +361,9 @@
         on-pd (mf/use-fn (mf/deps shape base-frame frame-offset all-objects overlays)
                          #(on-pointer-down % shape base-frame frame-offset all-objects overlays))
         on-pu (mf/use-fn (mf/deps shape base-frame frame-offset all-objects overlays)
-                         #(on-pointer-up % shape base-frame frame-offset all-objects overlays))
+                         (fn [event]
+                           (on-pointer-up event shape base-frame frame-offset all-objects overlays)
+                           (on-tap event shape base-frame frame-offset all-objects overlays)))
         on-pe (mf/use-fn (mf/deps shape base-frame frame-offset all-objects overlays)
                          #(on-pointer-enter % shape base-frame frame-offset all-objects overlays))
         on-pl (mf/use-fn (mf/deps shape base-frame frame-offset all-objects overlays)
@@ -332,6 +376,7 @@
     [:g {:style {:cursor (when (ctsi/actionable? interactions) "pointer")}
          :on-pointer-down on-pd
          :on-pointer-up on-pu
+         :on-pointer-cancel on-pointer-cancel
          :on-pointer-enter on-pe
          :on-pointer-leave on-pl}
      [:rect {:x (- x 1)
@@ -391,25 +436,60 @@
           svg-element?       (and (= :svg-raw (:type shape))
                                   (not= :svg (get-in shape [:content :tag])))
 
+          shape-id           (:id shape)
+          player             (mf/use-ctx motion/player-ctx)
+          owner?             (motion/owner? player shape-id)
+          clickable?         (ctsi/actionable? interactions)
+
           ;; The objects parameter has the shapes that we must draw. It may be a subset of
           ;; all-objects in some cases (e.g. if there are fixed elements). But for interactions
           ;; handling we need access to all objects inside the page.
 
           on-pointer-down
-          (mf/use-fn (mf/deps shape base-frame frame-offset all-objects)
-                     #(on-pointer-down % shape base-frame frame-offset all-objects overlays))
+          (mf/use-fn (mf/deps player shape base-frame frame-offset all-objects)
+                     (fn [event]
+                       ;; The interactions stop the event, so the motions go first
+                       (when-not (going-away? event)
+                         (motion/on-press player shape-id))
+                       (on-pointer-down event shape base-frame frame-offset all-objects overlays)))
 
           on-pointer-up
-          (mf/use-fn (mf/deps shape base-frame frame-offset all-objects)
-                     #(on-pointer-up % shape base-frame frame-offset all-objects overlays))
+          (mf/use-fn (mf/deps player shape base-frame frame-offset all-objects)
+                     (fn [event]
+                       (motion/on-release player shape-id)
+                       (on-pointer-up event shape base-frame frame-offset all-objects overlays)
+                       (on-tap event shape base-frame frame-offset all-objects overlays)))
+
+          on-pointer-cancel
+          (mf/use-fn (mf/deps player shape-id)
+                     (fn [event]
+                       (motion/on-release player shape-id)
+                       (on-pointer-cancel event)))
 
           on-pointer-enter
-          (mf/use-fn (mf/deps shape base-frame frame-offset all-objects)
-                     #(on-pointer-enter % shape base-frame frame-offset all-objects overlays))
+          (mf/use-fn (mf/deps player shape base-frame frame-offset all-objects)
+                     (fn [event]
+                       (when-not (going-away? event)
+                         (motion/on-enter player shape-id event))
+                       (on-pointer-enter event shape base-frame frame-offset all-objects overlays)))
 
           on-pointer-leave
+          (mf/use-fn (mf/deps player shape base-frame frame-offset all-objects)
+                     (fn [event]
+                       (motion/on-leave player shape-id event)
+                       (on-pointer-leave event shape base-frame frame-offset all-objects overlays)))
+
+          on-focus
+          (mf/use-fn (mf/deps player shape-id)
+                     #(motion/on-focus player shape-id %))
+
+          on-blur
+          (mf/use-fn (mf/deps player shape-id)
+                     #(motion/on-blur player shape-id %))
+
+          on-key-down
           (mf/use-fn (mf/deps shape base-frame frame-offset all-objects)
-                     #(on-pointer-leave % shape base-frame frame-offset all-objects overlays))]
+                     #(on-key-down % shape base-frame frame-offset all-objects overlays))]
 
       (mf/with-effect []
         (let [sems (on-load shape base-frame frame-offset objects overlays)]
@@ -417,17 +497,34 @@
 
       (if-not svg-element?
         [:> shape-container {:shape shape
-                             :cursor (when (ctsi/actionable? interactions) "pointer")
+                             :cursor (when clickable? "pointer")
+                             :data-motion-owner (when owner? (str shape-id))
+                             :tab-index (when (or owner? clickable?) 0)
                              :on-pointer-down on-pointer-down
                              :on-pointer-up on-pointer-up
+                             :on-pointer-cancel on-pointer-cancel
                              :on-pointer-enter on-pointer-enter
-                             :on-pointer-leave on-pointer-leave}
+                             :on-pointer-leave on-pointer-leave
+                             :on-focus (when owner? on-focus)
+                             :on-blur (when owner? on-blur)
+                             :on-key-down (when clickable? on-key-down)}
 
-         [:& component {:shape shape
-                        :frame frame
-                        :childs childs
-                        :is-child-selected? true
-                        :objects objects}]
+         (when owner?
+           [:> motion/hit-area* {:shape shape
+                                 :transform (gsh/transform-str shape)}])
+
+         (if (motion/moved? player shape-id)
+           [:& motion/moved-shape {:component component
+                                   :shape shape
+                                   :frame frame
+                                   :childs childs
+                                   :is-child-selected? true
+                                   :objects objects}]
+           [:& component {:shape shape
+                          :frame frame
+                          :childs childs
+                          :is-child-selected? true
+                          :objects objects}])
 
          [:& interaction {:shape shape
                           :interactions interactions

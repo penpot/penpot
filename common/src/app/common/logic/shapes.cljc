@@ -21,6 +21,7 @@
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.shape.token :as ctst]
    [app.common.types.text :as ctt]
    [app.common.types.token :as cto]
@@ -440,6 +441,18 @@
              (into descendants-to-delete)
              (into empty-parents))
 
+         ;; A motion usually moves the layers that are inside of others, so the
+         ;; descendants count too. The shape that is being swapped keeps its id.
+         motion-targets
+         (reduce disj all-deleted-ids ignore-flows-for)
+
+         moving-shapes
+         (into []
+               (comp (remove #(contains? all-deleted-ids (:id %)))
+                     (filter #(ctsm/targets-any? (:motions %) motion-targets))
+                     (map :id))
+               (vals objects))
+
          changes
          (reduce (fn [changes [id flow]]
                    (if (and (contains? all-deleted-ids (:starting-frame flow))
@@ -509,7 +522,10 @@
                                                            (into []
                                                                  (remove #(and (ctsi/has-destination %)
                                                                                (id-to-delete? (:destination %))))
-                                                                 interactions))))))
+                                                                 interactions)))))
+                     (pcb/update-shapes moving-shapes
+                                        #(ctsm/update-motions % ctsm/remove-targets motion-targets)
+                                        {:ignore-touched true}))
 
          modified-components (ctn/get-all-instance-roots objects all-deleted-ids)
 

@@ -30,6 +30,7 @@
    [app.common.types.shape.export :as ctse]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.shape.layout :as ctsl]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.shape.shadow :as ctss]
    [app.common.types.shape.text :as ctsx]
    [app.common.types.stroke :as stroke]
@@ -317,6 +318,7 @@
     [::sm/one-of blend-modes]]
    [:interactions {:optional true}
     [:vector {:gen/max 2} ctsi/schema:interaction]]
+   [:motions {:optional true} ctsm/schema:motions]
    [:shadow {:optional true}
     [:vector {:gen/max 1} ctss/schema:shadow]]
    [:blur {:optional true} ctsb/schema:blur]
@@ -617,7 +619,7 @@
     :remote-synced :shape-ref :touched :blocked :collapsed :locked
     :hidden :masked-group :fills :proportion :proportion-lock :constraints-h
     :constraints-v :fixed-scroll :r1 :r2 :r3 :r4 :rotation :opacity :grids :exports
-    :strokes :blend-mode :interactions :shadow :blur :background-blur :grow-type :applied-tokens
+    :strokes :blend-mode :interactions :motions :shadow :blur :background-blur :grow-type :applied-tokens
     :token-values :plugin-data})
 
 (def ^:private allowed-shape-geom-attrs #{:x :y :width :height})

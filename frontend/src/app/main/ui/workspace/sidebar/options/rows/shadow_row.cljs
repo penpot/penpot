@@ -44,11 +44,13 @@
              (on-reorder from-pos to-space-between-pos))))
 
         [dprops dref]
-        (h/use-sortable
-         :data-type "penpot/shadow-entry"
-         :on-drop on-drop
-         :detect-center? false
-         :data {:index index})
+        (if (some? on-reorder)
+          (h/use-sortable
+           :data-type "penpot/shadow-entry"
+           :on-drop on-drop
+           :detect-center? false
+           :data {:index index})
+          [nil nil])
 
         on-remove
         (mf/use-fn (mf/deps index) #(on-remove index))

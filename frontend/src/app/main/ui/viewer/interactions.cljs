@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.common.geom.point :as gpt]
    [app.common.types.page :as ctp]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.shape.smart-animate :as ctsa]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -21,6 +22,7 @@
    [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.hooks :as h]
+   [app.main.ui.viewer.motion :as motion]
    [app.main.ui.viewer.shapes :as shapes]
    [app.main.ui.viewer.viewport-common :as vpc]
    [app.main.ui.viewer.viewport-wasm :as viewport.wasm]
@@ -155,10 +157,11 @@
 
         objects (:objects page)
 
-        ;; Smart animate moves each layer by itself, but the canvas of the
-        ;; wasm render only has pixels.
+        ;; Smart animate and the motions move each layer by itself, but the
+        ;; canvas of the wasm render only has pixels.
         needs-svg?   (mf/with-memo [objects]
-                       (ctsa/uses-smart-animate? objects))
+                       (or (ctsa/uses-smart-animate? objects)
+                           (ctsm/uses-motions? objects)))
         render-wasm? (and (features/use-feature "render-wasm/v1")
                           (contains? cf/flags :available-viewer-wasm)
                           (not needs-svg?))]
@@ -216,13 +219,15 @@
                                         :size size
                                         :delta delta
                                         :is-fixed is-fixed}]
-      [:> viewport-svg* {:page page
-                         :frame frame
-                         :base base
-                         :offset offset
-                         :size size
-                         :delta delta
-                         :is-fixed is-fixed}])))
+      [:> motion/player-provider* {:objects objects
+                                   :is-still (true? is-secondary)}
+       [:> viewport-svg* {:page page
+                          :frame frame
+                          :base base
+                          :offset offset
+                          :size size
+                          :delta delta
+                          :is-fixed is-fixed}]])))
 
 (mf/defc flows-menu*
   {::mf/wrap [mf/memo]}
