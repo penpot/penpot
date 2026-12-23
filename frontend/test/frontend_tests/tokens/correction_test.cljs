@@ -476,7 +476,7 @@
           (rx/take 2)
           (rx/last)))))
 
-(t/deftest a-copy-synced-from-an-out-of-date-library-main-is-set-again
+(t/deftest a-copy-synced-from-an-out-of-date-library-main-keeps-its-value
   (t/async
     done
     (let [;; the main holds the value of a previous version of the token
@@ -489,14 +489,23 @@
           store    (ths/setup-store consumer {:libraries [library]})
           commits  (tohs/watch-commits store)
           copy-id  (cthi/id :copy-root)]
-      (run-correction
-       store done consumer [(dwl/sync-file (:id consumer) (:id library))]
+      (tohs/run-store
+       store done
+       [(dwtc/initialize (:id consumer))
+        (dwtc/check-page {:opening? true})
+        (dwl/sync-file (:id consumer) (:id library))]
        (fn [state]
          (let [copy (cths/get-shape (ths/get-file-from-state state) :copy-root)]
-           (t/is (= [10 50] (copy-values @commits copy-id))
-                 "the sync brings the value of the main, the correction sets it again")
+           (t/is (= [] (copy-values @commits copy-id))
+                 "the sync takes the value of the file, not the one of the main")
            (t/is (= 50 (:r1 copy)))
-           (t/is (= {:r1 50} (:token-values copy)))))))))
+           (t/is (= {:r1 50} (:token-values copy)))))
+       (fn [stream]
+         (->> stream
+              (rx/filter (ptk/type? ::dwl/sync-file*))
+              (rx/take 1)
+              ;; past the commits that the sync would make
+              (rx/delay 200)))))))
 
 (t/deftest a-copy-reset-from-an-out-of-date-main-is-set-again
   (t/async

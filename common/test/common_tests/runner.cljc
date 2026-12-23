@@ -120,6 +120,7 @@
    [common-tests.logic.swap-in-main-test]
    [common-tests.logic.swap-keeps-id-test]
    [common-tests.logic.swap-missing-library-test]
+   [common-tests.logic.sync-tokens-test]
    [common-tests.logic.text-editor-output-test]
    [common-tests.logic.text-notation-test]
    [common-tests.logic.text-override-operations-test]
@@ -297,6 +298,7 @@
    'common-tests.logic.swap-in-main-test
    'common-tests.logic.swap-keeps-id-test
    'common-tests.logic.swap-missing-library-test
+   'common-tests.logic.sync-tokens-test
    'common-tests.logic.text-editor-output-test
    'common-tests.logic.text-notation-test
    'common-tests.logic.text-override-operations-test

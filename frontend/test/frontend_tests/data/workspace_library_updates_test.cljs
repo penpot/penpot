@@ -146,7 +146,7 @@
      (t/is (not= synced-at (:synced-at (live-library))))
      (t/is (= :settled (await (await-sync-status-sent)))))))
 
-(t/deftest ^:async updating-a-library-propagates-the-file-tokens
+(t/deftest ^:async updating-a-library-runs-no-token-propagation
   ;; the update of the sync dialog and of the libraries dialog's updates tab
   (await
    (mock/with-mocks*
@@ -162,7 +162,7 @@
                                                                        [(:id (live-library))])]))))
        (await (await-until #(= new-color (copy-fill))))
        (rx/dispose! sub)
-       (t/is (= [::dwl/sync-file ::dwtp/propagate-workspace-tokens] @events))))))
+       (t/is (= [::dwl/sync-file] @events))))))
 
 (t/deftest ^:async sync-dialog-dismiss-ignores-the-changes
   (await

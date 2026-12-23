@@ -19,6 +19,7 @@
    [app.common.logic.instances :as cli]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.logic.sync-tokens :as clst]
    [app.common.logic.tokens :as clo]
    [app.common.logic.variants :as clv]
    [app.common.path-names :as cpn]
@@ -837,13 +838,66 @@
 
            (rx/take-until stopper-s)))))))
 
-(defn reset-component
-  "Cancels all modifications in the shape with the given id, and all its children, in
-  the current page. Set all attributes equal to the ones in the linked component,
-  and untouched."
-  [id]
-  (dm/assert! (uuid? id))
-  (ptk/reify ::reset-component
+;; ---- Tokens of the component syncs
+
+(defn- resolve-file-tokens
+  "Observable of the active tokens of the current file resolved, or of nil
+  when it has none. It emits at once when the workspace already has them
+  resolved."
+  [state stream]
+  (let [sets     (dwta/active-tokens state)
+        resolved (dwtc/current-resolution state)]
+    (cond
+      (empty? sets)    (rx/of nil)
+      (some? resolved) (rx/of resolved)
+      :else
+      (->> (dwta/resolve-sets sets (dwta/base-font-size state))
+           (rx/take 1)
+           ;; The sync goes on with the values of the mains
+           (rx/catch (fn [cause]
+                       (log/error :hint "unable to resolve the tokens for a component sync"
+                                  :cause cause)
+                       (rx/of nil)))
+           (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream))))))
+
+(defn- get-sync-tokens
+  "Observable of the resolved tokens for a component sync in the current
+  file. With `external?`, the mains are in a library, which can give its
+  tokens other values: the tokens are resolved, and the file is pending
+  meanwhile. The mains of the file itself hold its values already, unless a
+  change of the tokens has not reached their page yet: then the tokens are
+  taken only when the workspace has them resolved, so the sync is never
+  late."
+  [state stream external?]
+  (if external?
+    (->> (resolve-file-tokens state stream)
+         (wrf/with-pending :token [(:current-file-id state)]))
+    (rx/of (dwtc/current-resolution state))))
+
+(defn- make-resolved-tokens-ctx
+  "The resolved-tokens-ctx to sync components in the current file with
+  `resolved-tokens` (`clst/make-resolved-tokens-ctx`)."
+  [state resolved-tokens]
+  (clst/make-resolved-tokens-ctx resolved-tokens {:fonts @fonts/fontsdb
+                                                  :record-values? (dwta/lazy? state)}))
+
+(defn- any-library-copies?
+  "Whether the shapes `ids` of the current page are copies of components of
+  a library, or hold any."
+  [state ids]
+  (let [file-id (:current-file-id state)
+        objects (dsh/lookup-page-objects state)]
+    (->> ids
+         (mapcat #(cfh/get-children-with-self objects %))
+         (some #(and (ctk/instance-head? %) (not= file-id (:component-file %))))
+         (boolean))))
+
+(declare sync-auto-grow-text-ids-on-page)
+
+(defn- reset-component*
+  "`reset-component` with the `resolved-tokens` of the file."
+  [id resolved-tokens]
+  (ptk/reify ::reset-component*
     ptk/WatchEvent
     (watch [it state _]
       (log/info :msg "RESET-COMPONENT of shape" :id (str id))
@@ -858,14 +912,40 @@
 
             changes
             (-> (pcb/empty-changes it)
-                (cll/generate-reset-component file libraries container id))]
+                (cll/generate-reset-component file libraries container id
+                                              (make-resolved-tokens-ctx state resolved-tokens)))
+
+            ;; the texts that take the font of a token are not measured yet
+            remeasure-ids
+            (when (and (some? resolved-tokens)
+                       (features/active-feature? state "render-wasm/v1"))
+              (seq (sync-auto-grow-text-ids-on-page changes page-id (:objects container))))
+
+            undo-group (when remeasure-ids (uuid/next))
+            changes    (pcb/set-undo-group changes undo-group)]
 
         (log/debug :msg "RESET-COMPONENT finished" :js/rchanges (log-changes
                                                                  (:redo-changes changes)
                                                                  file))
         (rx/of (dwu/start-undo-transaction undo-id)
                (dch/commit-changes changes)
+               (when remeasure-ids
+                 (dwwt/resize-wasm-text-all (vec remeasure-ids)
+                                            {:skip-component-sync? true
+                                             :undo-group undo-group}))
                (dwu/commit-undo-transaction undo-id))))))
+
+(defn reset-component
+  "Cancels all modifications in the shape with the given id, and all its children, in
+  the current page. Set all attributes equal to the ones in the linked component,
+  and untouched. The attributes with a token take its value in the current file."
+  [id]
+  (dm/assert! (uuid? id))
+  (ptk/reify ::reset-component
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (->> (get-sync-tokens state stream (any-library-copies? state [id]))
+           (rx/map #(reset-component* id %))))))
 
 (defn reset-components
   "Cancels all modifications in the shapes with the given ids"
@@ -873,12 +953,15 @@
   (dm/assert! (seq ids))
   (ptk/reify ::reset-components
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [undo-id (js/Symbol)]
-        (rx/concat
-         (rx/of (dwu/start-undo-transaction undo-id))
-         (rx/map #(reset-component %) (rx/from ids))
-         (rx/of (dwu/commit-undo-transaction undo-id)))))))
+    (watch [_ state stream]
+      (->> (get-sync-tokens state stream (any-library-copies? state ids))
+           (rx/mapcat
+            (fn [resolved-tokens]
+              (let [undo-id (js/Symbol)]
+                (rx/concat
+                 (rx/of (dwu/start-undo-transaction undo-id))
+                 (rx/map #(reset-component* % resolved-tokens) (rx/from ids))
+                 (rx/of (dwu/commit-undo-transaction undo-id))))))))))
 
 (defn update-component
   "Modify the component linked to the shape with the given id, in the
@@ -969,12 +1052,13 @@
 (defn- component-sync-events
   "The events that sync the copies of the component `component-id` of the
   library `file-id`: in the current file, and in the library when it is
-  another file."
-  [state component-id file-id undo-group]
+  another file. `resolved-tokens` are those of the current file, if they are
+  known."
+  [state component-id file-id undo-group resolved-tokens]
   (let [current-file-id (:current-file-id state)]
-    [(sync-file current-file-id file-id :components component-id undo-group)
+    [(sync-file current-file-id file-id :components component-id undo-group resolved-tokens)
      (when (not= current-file-id file-id)
-       (sync-file file-id file-id :components component-id undo-group))]))
+       (sync-file file-id file-id :components component-id undo-group resolved-tokens))]))
 
 (defn update-component-sync
   "Update the main of the copy `shape-id` from the copy (see
@@ -983,24 +1067,29 @@
   ([shape-id file-id undo-group]
    (ptk/reify ::update-component-sync
      ptk/WatchEvent
-     (watch [_ state _]
+     (watch [_ state stream]
        (let [page         (dsh/lookup-page state)
              shape        (ctn/get-shape page shape-id)
              component-id (:component-id shape)
              undo-id      (js/Symbol)
              ;; One undo group for the update and the syncs, in any file
              undo-group   (or undo-group (uuid/next))]
-         (apply rx/of
-                (concat
-                 [(dwu/start-undo-transaction undo-id)
-                  (update-component shape-id undo-group)
+         ;; The tokens are resolved before the transaction opens, so the syncs
+         ;; run inside it
+         (->> (get-sync-tokens state stream (not= file-id (:current-file-id state)))
+              (rx/mapcat
+               (fn [resolved-tokens]
+                 (apply rx/of
+                        (concat
+                         [(dwu/start-undo-transaction undo-id)
+                          (update-component shape-id undo-group)
 
-                  ;; These calls are necessary for properly sync thumbnails
-                  ;; when a main component does not live in the same page.
-                  (update-component-thumbnail-sync state component-id file-id "frame")
-                  (update-component-thumbnail-sync state component-id file-id "component")]
-                 (component-sync-events state component-id file-id undo-group)
-                 [(dwu/commit-undo-transaction undo-id)])))))))
+                          ;; These calls are necessary for properly sync thumbnails
+                          ;; when a main component does not live in the same page.
+                          (update-component-thumbnail-sync state component-id file-id "frame")
+                          (update-component-thumbnail-sync state component-id file-id "component")]
+                         (component-sync-events state component-id file-id undo-group resolved-tokens)
+                         [(dwu/commit-undo-transaction undo-id)]))))))))))
 
 (defn update-component-thumbnails
   "Update the thumbnails of `components`, a coll of [component-id file-id]:
@@ -1330,11 +1419,132 @@
     (update [_ state]
       (d/update-in-when state [:files library-id] assoc :synced-at synced-at))))
 
+(defn- sync-file*
+  "The work of `sync-file`, from the state when the tokens are resolved.
+  `synced-at` is the sync date that the sync replaced, or `::unchanged`;
+  `resolved-tokens`, the ones of the current file."
+  [file-id library-id asset-type asset-id undo-group resolved-tokens synced-at]
+  (ptk/reify ::sync-file*
+    ptk/WatchEvent
+    (watch [it state stream]
+      (when (some? (dsh/lookup-file-data state file-id)) ; The file may be closed meanwhile
+        (let [ldata           (dsh/lookup-file-data state file-id)
+              libraries       (dsh/lookup-libraries state)
+              current-file-id (:current-file-id state)
+
+              ;; the components of the file the sync changes are synced
+              ;; too, until none is left, in one commit
+              {:keys [changes component-ids]}
+              (cll/generate-sync-file-cascade (pcb/empty-changes it)
+                                              undo-group
+                                              asset-type
+                                              file-id
+                                              asset-id
+                                              library-id
+                                              libraries
+                                              current-file-id
+                                              (when (= file-id current-file-id)
+                                                (make-resolved-tokens-ctx state resolved-tokens)))
+
+              changes         (fix-font-variants changes)
+
+              find-frames     (fn [change]
+                                (->> (ch/frames-changed ldata change)
+                                     (map #(assoc %1 :page-id (:page-id change)))))
+
+              updated-frames  (->> changes
+                                   :redo-changes
+                                   (mapcat find-frames)
+                                   distinct)
+
+              pending-ids     (dwmp/sync-file-pending-ids file-id changes)
+
+              current-page-id (:current-page-id state)
+              page-objects    (dsh/lookup-page-objects state file-id current-page-id)
+              wasm?           (features/active-feature? state "render-wasm/v1")
+
+              ;; the texts measured again join the undo of the sync
+              undo-group      (or undo-group
+                                  (when (and wasm?
+                                             (seq (sync-auto-grow-text-ids-on-page changes current-page-id page-objects)))
+                                    (uuid/next)))
+              changes         (pcb/set-undo-group changes undo-group)
+
+              frontend-sync
+              (sync-file-frontend-events
+               file-id
+               changes
+               updated-frames
+               undo-group
+               current-page-id
+               page-objects
+               wasm?)]
+
+          (log/debug :msg "SYNC-FILE finished" :js/rchanges (log-changes
+                                                             (:redo-changes changes)
+                                                             ldata))
+          (rx/concat
+           ;; Keep the sync pending until its layout work starts.
+           (wrf/with-pending :sync-file pending-ids frontend-sync)
+
+           ;; the copies in the current file of the library components the
+           ;; sync changed follow them
+           (when (not= file-id current-file-id)
+             (->> component-ids
+                  (map #(sync-file current-file-id file-id :components % undo-group resolved-tokens))
+                  (rx/from)))
+
+           ;; only a sync of the whole library marks it as synced
+           (when (and (not= file-id library-id) (nil? asset-id))
+             (let [stopper-s     (rx/filter (ptk/type? ::dw/finalize-workspace) stream)
+                   rolled-back-s (->> stream
+                                      (rx/filter (ptk/type? ::dps/rolled-back))
+                                      (rx/filter #(contains? (:file-ids (deref %)) file-id)))
+                   restore       (if (= ::unchanged synced-at)
+                                   (rx/empty)
+                                   (rx/of (restore-library-synced-at library-id synced-at)))
+                   ;; Checked once the rollback has undone the sync locally
+                   notify        #(->> (dps/wait-persisted)
+                                       (rx/map (fn [_] (notify-sync-file))))]
+               (->> (rx/merge
+                     ;; The server rejected the sync: its commits were undone
+                     (rx/map (constantly ::rolled-back) rolled-back-s)
+                     ;; The flush of the sync commits starts within 3 s; a save
+                     ;; that fails for good ends the wait with no value
+                     (->> (rx/timer 3000)
+                          (rx/mapcat (fn [_] (dps/wait-persisted)))
+                          (rx/map (constantly ::saved))
+                          (rx/if-empty ::failed)))
+                    (rx/take 1)
+                    (rx/take-until stopper-s)
+                    (rx/mapcat (fn [outcome]
+                                 (case outcome
+                                   ::saved
+                                   (mark-library-synced file-id library-id)
+
+                                   ;; Never saved: the update notice can show again
+                                   ;; once the release of the failed save undoes the sync
+                                   ::failed
+                                   (rx/concat
+                                    restore
+                                    (->> rolled-back-s
+                                         (rx/take 1)
+                                         (rx/take-until stopper-s)
+                                         (rx/mapcat (fn [_] (notify)))))
+
+                                   ::rolled-back
+                                   (rx/concat restore (notify))))))))))))))
+
 (defn sync-file
   "Synchronize the given file from the given library. Walk through all
   shapes in all pages in the file that use some color, typography or
   component of the library, and copy the new values to the shapes. Do
   it also for shapes inside components of the local file library.
+
+  The copies in the current file take the values that the tokens have in
+  it, not the ones of the library. `resolved-tokens` are the active tokens
+  of the current file, for a caller that has them; otherwise they are
+  resolved first when the sync needs them.
 
   If it's known that only one asset has changed, you can give its
   type and id, and only shapes that use it will be synced, thus avoiding
@@ -1345,6 +1555,8 @@
   ([file-id library-id asset-type asset-id]
    (sync-file file-id library-id asset-type asset-id nil))
   ([file-id library-id asset-type asset-id undo-group]
+   (sync-file file-id library-id asset-type asset-id undo-group nil))
+  ([file-id library-id asset-type asset-id undo-group resolved-tokens]
    (dm/assert! (uuid? file-id))
    (dm/assert! (uuid? library-id))
    (dm/assert! (or (nil? asset-type)
@@ -1363,7 +1575,7 @@
            state))
 
        ptk/WatchEvent
-       (watch [it state stream]
+       (watch [_ state stream]
          (when (and (some? file-id) (some? library-id)) ; Prevent race conditions while navigating out of the file
            (let [tx              (dm/get-in state [:workspace-undo :transaction])
                  ;; The sync commit and its text re-measure share one undo
@@ -1375,117 +1587,23 @@
                  ;; undo and roll back together
                  undo-group      (or undo-group (:undo-group tx) (:commit-group tx) (uuid/next))
 
-                 _               (log/info :msg "SYNC-FILE"
-                                           :file (debug-pretty-file file-id state)
-                                           :library (debug-pretty-file library-id state)
-                                           :asset-type asset-type
-                                           :asset-id asset-id
-                                           :undo-group undo-group)
+                 components?     (or (nil? asset-type) (= :components asset-type))
+                 external?       (and components?
+                                      (= file-id (:current-file-id state))
+                                      (not= file-id library-id))]
 
-                 ldata           (dsh/lookup-file-data state file-id)
-                 libraries       (dsh/lookup-libraries state)
-                 current-file-id (:current-file-id state)
+             (log/info :msg "SYNC-FILE"
+                       :file (debug-pretty-file file-id state)
+                       :library (debug-pretty-file library-id state)
+                       :asset-type asset-type
+                       :asset-id asset-id
+                       :undo-group undo-group)
 
-                 ;; the components of the file the sync changes are synced
-                 ;; too, until none is left, in one commit
-                 {:keys [changes component-ids]}
-                 (cll/generate-sync-file-cascade (pcb/empty-changes it)
-                                                 undo-group
-                                                 asset-type
-                                                 file-id
-                                                 asset-id
-                                                 library-id
-                                                 libraries
-                                                 current-file-id)
-
-                 changes         (fix-font-variants changes)
-
-                 find-frames     (fn [change]
-                                   (->> (ch/frames-changed ldata change)
-                                        (map #(assoc %1 :page-id (:page-id change)))))
-
-                 updated-frames  (->> changes
-                                      :redo-changes
-                                      (mapcat find-frames)
-                                      distinct)
-
-                 pending-ids     (dwmp/sync-file-pending-ids file-id changes)
-
-                 current-page-id (:current-page-id state)
-                 page-objects    (dsh/lookup-page-objects state file-id current-page-id)
-                 wasm?           (features/active-feature? state "render-wasm/v1")
-
-                 ;; the texts measured again join the undo of the sync
-                 undo-group      (or undo-group
-                                     (when (and wasm?
-                                                (seq (sync-auto-grow-text-ids-on-page changes current-page-id page-objects)))
-                                       (uuid/next)))
-                 changes         (pcb/set-undo-group changes undo-group)
-
-                 frontend-sync
-                 (sync-file-frontend-events
-                  file-id
-                  changes
-                  updated-frames
-                  undo-group
-                  current-page-id
-                  page-objects
-                  wasm?)]
-
-             (log/debug :msg "SYNC-FILE finished" :js/rchanges (log-changes
-                                                                (:redo-changes changes)
-                                                                ldata))
-             (rx/concat
-              ;; Keep the sync pending until its layout work starts.
-              (wrf/with-pending :sync-file pending-ids frontend-sync)
-
-              ;; the copies in the current file of the library components the
-              ;; sync changed follow them
-              (when (not= file-id current-file-id)
-                (->> component-ids
-                     (map #(sync-file current-file-id file-id :components % undo-group))
-                     (rx/from)))
-
-              ;; only a sync of the whole library marks it as synced
-              (when (and (not= file-id library-id) (nil? asset-id))
-                (let [stopper-s     (rx/filter (ptk/type? ::dw/finalize-workspace) stream)
-                      rolled-back-s (->> stream
-                                         (rx/filter (ptk/type? ::dps/rolled-back))
-                                         (rx/filter #(contains? (:file-ids (deref %)) file-id)))
-                      restore       (if (= ::unchanged @synced-at)
-                                      (rx/empty)
-                                      (rx/of (restore-library-synced-at library-id @synced-at)))
-                      ;; Checked once the rollback has undone the sync locally
-                      notify        #(->> (dps/wait-persisted)
-                                          (rx/map (fn [_] (notify-sync-file))))]
-                  (->> (rx/merge
-                        ;; The server rejected the sync: its commits were undone
-                        (rx/map (constantly ::rolled-back) rolled-back-s)
-                        ;; The flush of the sync commits starts within 3 s; a save
-                        ;; that fails for good ends the wait with no value
-                        (->> (rx/timer 3000)
-                             (rx/mapcat (fn [_] (dps/wait-persisted)))
-                             (rx/map (constantly ::saved))
-                             (rx/if-empty ::failed)))
-                       (rx/take 1)
-                       (rx/take-until stopper-s)
-                       (rx/mapcat (fn [outcome]
-                                    (case outcome
-                                      ::saved
-                                      (mark-library-synced file-id library-id)
-
-                                      ;; Never saved: the update notice can show again
-                                      ;; once the release of the failed save undoes the sync
-                                      ::failed
-                                      (rx/concat
-                                       restore
-                                       (->> rolled-back-s
-                                            (rx/take 1)
-                                            (rx/take-until stopper-s)
-                                            (rx/mapcat (fn [_] (notify)))))
-
-                                      ::rolled-back
-                                      (rx/concat restore (notify))))))))))))))))
+             (->> (if (some? resolved-tokens)
+                    (rx/of resolved-tokens)
+                    (get-sync-tokens state stream external?))
+                  (rx/map #(sync-file* file-id library-id asset-type asset-id
+                                       undo-group % @synced-at))))))))))
 
 
 ;; FIXME: the data should be set on the backend for clock consistency
@@ -1521,24 +1639,25 @@
          (ctf/used-assets-changed-since file-data library sync-date))))))
 
 (defn update-libraries
-  "Sync the file `file-id` from each library of `library-ids`, then
-  propagate the file's tokens, so that its copies take the token values
-  of the file's token status, not the library's."
+  "Sync the file `file-id`, the current one, from each library of
+  `library-ids`. Its tokens are resolved once for all of them."
   [file-id library-ids]
   (ptk/reify ::update-libraries
     ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/concat
-       (rx/from (map #(sync-file file-id %) library-ids))
-       (rx/of (dwtp/propagate-workspace-tokens))))))
+    (watch [_ state stream]
+      (->> (get-sync-tokens state stream true)
+           (rx/mapcat (fn [resolved-tokens]
+                        (rx/from (mapv #(sync-file file-id % nil nil nil resolved-tokens) library-ids))))))))
 
 (defn notify-sync-file
   "Notify the user that there are updates in the libraries used by the
-   current file, and ask if he wants to update them now."
+   current file, and ask if he wants to update them now. A library change
+   that leaves the file as it is, because its tokens have other values here,
+   is not an update."
   []
   (ptk/reify ::notify-sync-file
     ptk/WatchEvent
-    (watch [_ state _]
+    (watch [_ state stream]
       (let [file-id      (:current-file-id state)
             file         (dsh/lookup-file state file-id)
             file-data    (get file :data)
@@ -1558,10 +1677,12 @@
           ;; Defer the expensive change generation check to avoid blocking the UI.
           ;; For files with many libraries, this prevents stuttering/freezing.
           (->> (rx/timer 0)
-               (rx/map (fn [_]
+               (rx/mapcat (fn [_] (resolve-file-tokens state stream)))
+               (rx/map (fn [resolved-tokens]
                          ;; This runs asynchronously on the next tick.
                          ;; Filter libraries to only those that would produce actual sync changes.
-                         (let [libraries (dsh/lookup-libraries state)]
+                         (let [libraries           (dsh/lookup-libraries state)
+                               resolved-tokens-ctx (make-resolved-tokens-ctx state resolved-tokens)]
                            (filterv (fn [library]
                                       (seq (:redo-changes
                                             (cll/generate-sync-file-changes
@@ -1573,7 +1694,8 @@
                                              (:id library)
                                              libraries
                                              file-id
-                                             true))))
+                                             true
+                                             resolved-tokens-ctx))))
                                     libraries-need-sync))))
                (rx/filter seq)
                (rx/map (fn [libraries-with-changes]
@@ -1663,7 +1785,7 @@
                (concat
                 [(touch-component component-id)
                  (dwu/start-undo-transaction undo-id)]
-                (component-sync-events state component-id file-id undo-group)
+                (component-sync-events state component-id file-id undo-group nil)
                 [(dwu/commit-undo-transaction undo-id)]))))))
 
 (def ^:private propagation-tail-ms

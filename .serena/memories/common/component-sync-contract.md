@@ -68,6 +68,7 @@ Intended semantics of copies, `:touched` and component sync. This is the spec: w
 
 ## Component modified marking
 
+- Token values in a sync: the copies take the values the tokens have in the file that receives the sync, not those of the main. `app.common.logic.sync-tokens` puts them in the main before the walk, so new children, sizes and layout margins get them too, and a library change the file does not show gives no change (no update notice). Without a `resolved-tokens-ctx`, or for a token the file does not resolve, the main's values are used. The frontend resolves the tokens before it opens the undo transaction, as that is asynchronous; no token propagation follows a library update. Tokens belong to the current file: never pass its `resolved-tokens-ctx` to a sync of another file.
 - A main is marked modified (`:modified-at`, drives library update prompts) by authored changes and by token-propagated values. `:position-data` regeneration never marks it.
 
 ## Change ops
