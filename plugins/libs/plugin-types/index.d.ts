@@ -184,7 +184,7 @@ export interface ActiveUser extends User {
 /**
  * Type of all the animations that can be added to an interaction.
  */
-export type Animation = Dissolve | Slide | Push;
+export type Animation = Dissolve | Slide | Push | SmartAnimate;
 
 /**
  * Represents blur properties in Penpot.
@@ -4643,6 +4643,29 @@ export interface Slide {
   /**
    * Function that the slide effect will follow for the interpolation.
    * Defaults to `linear`.
+   */
+  readonly easing?: 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out';
+}
+
+/**
+ * Smart animate animation. The layers with the same name and type in both boards
+ * move, scale and rotate from one place to the other; the rest fade.
+ * It can only be used with the `navigate-to` action.
+ */
+export interface SmartAnimate {
+  /**
+   * Type of the animation.
+   */
+  readonly type: 'smart-animate';
+
+  /**
+   * Duration of the animation effect.
+   */
+  readonly duration: number;
+
+  /**
+   * Function that the smart animate effect will follow for the interpolation.
+   * Defaults to `ease-out`.
    */
   readonly easing?: 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out';
 }

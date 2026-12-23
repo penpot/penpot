@@ -71,7 +71,7 @@
   #{:in :out})
 
 (def animation-types
-  #{:dissolve :slide :push})
+  #{:dissolve :slide :push :smart-animate})
 
 (def schema:dissolve-animation
   [:map {:title "AnimationDisolve"}
@@ -98,16 +98,24 @@
    [:easing [::sm/one-of easing-types]]
    [:direction [::sm/one-of direction-types]]])
 
+(def schema:smart-animate-animation
+  [:map {:title "SmartAnimateAnimation"}
+   [:animation-type [:= :smart-animate]]
+   [:duration ::sm/safe-int]
+   [:easing [::sm/one-of easing-types]]])
+
 (def schema:animation
   [:multi {:dispatch :animation-type
            :title "Animation"
            :gen/gen (sg/one-of (sg/generator schema:dissolve-animation)
                                (sg/generator schema:slide-animation)
-                               (sg/generator schema:push-animation))
+                               (sg/generator schema:push-animation)
+                               (sg/generator schema:smart-animate-animation))
            :decode/json #(update % :animation-type keyword)}
    [:dissolve schema:dissolve-animation]
    [:slide schema:slide-animation]
-   [:push schema:push-animation]])
+   [:push schema:push-animation]
+   [:smart-animate schema:smart-animate-animation]])
 
 (sm/register! ::animation schema:animation)
 
@@ -591,13 +599,21 @@
   ; Push animation is not allowed for overlay actions
   (= :navigate action-type))
 
+(defn allow-smart-animate?
+  [action-type]
+  ; Smart animate needs an origin and a destination board to match their layers,
+  ; so it is not allowed for overlay actions
+  (= :navigate action-type))
+
 (defn allowed-animation?
   [action-type animation-type]
   ; Some specific combinations are forbidden, but may occur if the action type
   ; is changed from a type that allows the animation to another one that doesn't.
-  ; Currently the only case is an overlay action with push animation.
-  (or (not= animation-type :push)
-      (allow-push? action-type)))
+  ; Currently the only cases are the overlay actions with push or smart animate.
+  (case animation-type
+    :push          (allow-push? action-type)
+    :smart-animate (allow-smart-animate? action-type)
+    true))
 
 (defn set-animation-type
   [interaction animation-type]
@@ -636,11 +652,17 @@
         (update :animation assoc
                 :duration (get-in interaction [:animation :duration] 300)
                 :easing (get-in interaction [:animation :easing] :linear)
-                :direction (get-in interaction [:animation :direction] :right))))))
+                :direction (get-in interaction [:animation :direction] :right))
+
+        (= animation-type :smart-animate)
+        (assoc :animation
+               {:animation-type animation-type
+                :duration (get-in interaction [:animation :duration] 300)
+                :easing (get-in interaction [:animation :easing] :ease-out)})))))
 
 (defn has-duration?
   [interaction]
-  (#{:dissolve :slide :push} (-> interaction :animation :animation-type)))
+  (#{:dissolve :slide :push :smart-animate} (-> interaction :animation :animation-type)))
 
 (defn set-duration
   [interaction duration]
@@ -654,7 +676,7 @@
 
 (defn has-easing?
   [interaction]
-  (#{:dissolve :slide :push} (-> interaction :animation :animation-type)))
+  (#{:dissolve :slide :push :smart-animate} (-> interaction :animation :animation-type)))
 
 (defn set-easing
   [interaction easing]

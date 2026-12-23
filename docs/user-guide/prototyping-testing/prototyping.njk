@@ -117,6 +117,7 @@ desc: This Penpot user guide explains how to prototype interactions, connect boa
   <li><strong>Dissolve</strong>.</li>
   <li><strong>Slide</strong>.</li>
   <li><strong>Push</strong>.</li>
+  <li><strong>Smart animate</strong>.</li>
 </ul>
 
 <h3 id="prototyping-animations-dissolve">Dissolve</h3>
@@ -152,6 +153,16 @@ desc: This Penpot user guide explains how to prototype interactions, connect boa
 <p>Push animations will move the destination board into view pushing out the origin board.</p>
 <ul>
   <li>Direction (right, down, left, top).</li>
+  <li>Easing.</li>
+  <li>Duration.</li>
+</ul>
+
+<h3 id="prototyping-animations-smart-animate">Smart animate</h3>
+<p>Smart animate looks for the layers that are in both boards and moves each one from its place in the origin board to its place in the destination board. It animates the position, the size, the rotation and the opacity. The layers that are only in one of the boards fade.</p>
+<p>Two layers match when they have the same name and the same type, and their parent layers match too. The easiest way to get it right is to duplicate the board and change the copy.</p>
+<p>It is only available for the "Navigate to" action.</p>
+<p>Options:</p>
+<ul>
   <li>Easing.</li>
   <li>Duration.</li>
 </ul>

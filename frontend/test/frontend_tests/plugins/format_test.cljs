@@ -68,3 +68,12 @@
     (t/is (= 3 (aget stroke "strokeWidthRight")))
     (t/is (= 4 (aget stroke "strokeWidthBottom")))
     (t/is (= 5 (aget stroke "strokeWidthLeft")))))
+
+(t/deftest test-format-smart-animate
+  (let [result (format/format-animation {:animation-type :smart-animate
+                                         :duration 450
+                                         :easing :ease-in-out})]
+    (t/is (= {"type" "smart-animate"
+              "duration" 450
+              "easing" "ease-in-out"}
+             (js->clj result)))))

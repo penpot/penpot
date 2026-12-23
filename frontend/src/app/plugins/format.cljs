@@ -470,6 +470,11 @@
             :direction (format-key (:direction animation))
             :duration (:duration animation)
             :easing (format-key (:easing animation))}
+
+       :smart-animate
+       #js {:type "smart-animate"
+            :duration (:duration animation)
+            :easing (format-key (:easing animation))}
        nil))))
 
 ;;export type Action =

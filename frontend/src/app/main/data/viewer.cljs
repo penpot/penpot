@@ -896,11 +896,15 @@
            :always
            (assoc :viewer-overlays [])
 
+           ;; The new navigation replaces the one that was still playing
            (some? animation)
-           (assoc-in [:viewer-animations (:id frame)]
-                     {:kind :go-to-frame
-                      :orig-frame-id (:id frame)
-                      :animation animation}))))
+           (update :viewer-animations
+                   (fn [animations]
+                     (-> (d/removem (fn [[_ {:keys [kind]}]] (= :go-to-frame kind)) animations)
+                         (assoc (:id frame)
+                                {:kind :go-to-frame
+                                 :orig-frame-id (:id frame)
+                                 :animation animation})))))))
 
      ptk/WatchEvent
      (watch [_ state _]

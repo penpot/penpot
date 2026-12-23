@@ -8037,6 +8037,10 @@ msgstr "Push"
 msgid "workspace.options.interaction-animation-slide"
 msgstr "Slide"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animation-smart-animate"
+msgstr "Smart animate"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:364
 msgid "workspace.options.interaction-auto"
 msgstr "auto"

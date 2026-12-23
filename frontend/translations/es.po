@@ -8121,6 +8121,10 @@ msgstr "Empujar"
 msgid "workspace.options.interaction-animation-slide"
 msgstr "Deslizar"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animation-smart-animate"
+msgstr "Animación inteligente"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:364
 msgid "workspace.options.interaction-auto"
 msgstr "automático"

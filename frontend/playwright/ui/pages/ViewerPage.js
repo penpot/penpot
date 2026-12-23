@@ -72,6 +72,21 @@ export class ViewerPage extends BaseWebSocketPage {
     );
   }
 
+  async setupFileWithSmartAnimate() {
+    await this.mockRPC(
+      /get\-view\-only\-bundle\?/,
+      "viewer/get-view-only-bundle-smart-animate.json",
+    );
+    await this.mockRPC(
+      "get-comment-threads?file-id=*",
+      "workspace/get-comment-threads-empty.json",
+    );
+    await this.mockRPC(
+      "get-file-fragment?file-id=*&fragment-id=*",
+      "viewer/get-file-fragment-smart-animate.json",
+    );
+  }
+
   async setupFileWithRotatedBoardStroke() {
     await this.mockRPC(
       /get\-view\-only\-bundle\?/,

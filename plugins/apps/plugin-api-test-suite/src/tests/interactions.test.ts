@@ -334,6 +334,38 @@ describe('Interactions', () => {
         }
       }
     });
+
+    test('smart animate animation round-trips', (ctx) => {
+      const dest = board(ctx);
+      const r = rect(ctx);
+      const interaction = r.addInteraction('click', {
+        type: 'navigate-to',
+        destination: dest,
+        animation: {
+          type: 'smart-animate',
+          duration: 450,
+          easing: 'ease-in-out',
+        },
+      });
+      expect(interaction.action.type).toBe('navigate-to');
+      if (interaction.action.type === 'navigate-to') {
+        const animation = interaction.action.animation;
+        expect(animation?.type).toBe('smart-animate');
+        expect(animation?.duration).toBeCloseTo(450, 0);
+        expect(animation?.easing).toBe('ease-in-out');
+      }
+    });
+
+    test('smart animate eases out by default', (ctx) => {
+      const interaction = rect(ctx).addInteraction('click', {
+        type: 'navigate-to',
+        destination: board(ctx),
+        animation: { type: 'smart-animate', duration: 300 },
+      });
+      if (interaction.action.type === 'navigate-to') {
+        expect(interaction.action.animation?.easing).toBe('ease-out');
+      }
+    });
   });
 
   test('an interaction can be removed', (ctx) => {
@@ -614,6 +646,18 @@ describe('Interactions', () => {
       }
       otherPage.remove();
     }
+  });
+
+  test('smart animate is rejected for overlay actions', (ctx) => {
+    const overlay = board(ctx);
+    const r = rect(ctx);
+    expect(() =>
+      r.addInteraction('click', {
+        type: 'open-overlay',
+        destination: overlay,
+        animation: { type: 'smart-animate', duration: 300, easing: 'linear' },
+      }),
+    ).toThrow();
   });
 
   test('push animation is rejected for overlay actions and replacements', (ctx) => {

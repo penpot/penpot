@@ -2,6 +2,8 @@
 
 ### 🚀 Features
 
+- **plugin-types, plugins-runtime:** Added the `SmartAnimate` animation (`type: 'smart-animate'`) for the `navigate-to` action. The layers with the same name and type in both boards move from one place to the other.
+
 ### 🩹 Fixes
 
 - **plugin-runtime:** `openPage` resolves once the page can be exported. With the WebGL renderer, `shape.export` on a shape whose page is not open rejects with an error that the page must be open, and no export resolves with an empty or invalid image.

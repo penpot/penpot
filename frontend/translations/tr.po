@@ -7372,6 +7372,10 @@ msgstr "İt"
 msgid "workspace.options.interaction-animation-slide"
 msgstr "Kaydır"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animation-smart-animate"
+msgstr "Akıllı animasyon"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:364
 msgid "workspace.options.interaction-auto"
 msgstr "otomatik"

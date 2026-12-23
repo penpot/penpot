@@ -391,6 +391,7 @@
            {:id "bottom-center" :label (tr "workspace.options.interaction-pos-bottom-center")}])
 
         allow-push? (ctsi/allow-push? (:action-type interaction))
+        allow-smart-animate? (ctsi/allow-smart-animate? (:action-type interaction))
 
         way-opts
         (mf/with-memo []
@@ -409,12 +410,14 @@
             :label (tr "workspace.options.interaction-direction-up")}])
 
         animation-opts
-        (mf/with-memo [allow-push?]
+        (mf/with-memo [allow-push? allow-smart-animate?]
           (cond-> [{:id "none"     :label (tr "workspace.options.interaction-animation-none")}
                    {:id "dissolve" :label (tr "workspace.options.interaction-animation-dissolve")}
                    {:id "slide"    :label (tr "workspace.options.interaction-animation-slide")}]
             allow-push?
-            (conj {:id "push" :label (tr "workspace.options.interaction-animation-push")})))
+            (conj {:id "push" :label (tr "workspace.options.interaction-animation-push")})
+            allow-smart-animate?
+            (conj {:id "smart-animate" :label (tr "workspace.options.interaction-animation-smart-animate")})))
 
         easing-options
         (mf/with-memo []

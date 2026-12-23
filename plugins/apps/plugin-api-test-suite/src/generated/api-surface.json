@@ -516,6 +516,7 @@
       "y"
     ],
     "Slide": ["direction", "duration", "easing", "offsetEffect", "type", "way"],
+    "SmartAnimate": ["duration", "easing", "type"],
     "Stroke": [
       "strokeAlignment",
       "strokeCapEnd",
@@ -8277,6 +8278,26 @@
         "array": false
       }
     },
+    "SmartAnimate": {
+      "type": {
+        "decl": "SmartAnimate",
+        "kind": "get",
+        "type": null,
+        "array": false
+      },
+      "duration": {
+        "decl": "SmartAnimate",
+        "kind": "get",
+        "type": null,
+        "array": false
+      },
+      "easing": {
+        "decl": "SmartAnimate",
+        "kind": "get",
+        "type": null,
+        "array": false
+      }
+    },
     "Stroke": {
       "strokeColor": {
         "decl": "Stroke",
@@ -11927,13 +11948,14 @@
       }
     },
     "Animation": {
-      "variants": ["Dissolve", "Slide", "Push"],
+      "variants": ["Dissolve", "Slide", "Push", "SmartAnimate"],
       "discriminant": {
         "field": "type",
         "map": {
           "dissolve": "Dissolve",
           "slide": "Slide",
-          "push": "Push"
+          "push": "Push",
+          "smart-animate": "SmartAnimate"
         }
       }
     },

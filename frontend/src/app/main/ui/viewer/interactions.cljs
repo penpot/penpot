@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.common.geom.point :as gpt]
    [app.common.types.page :as ctp]
+   [app.common.types.shape.smart-animate :as ctsa]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.comments :as dcm]
@@ -138,8 +139,15 @@
         size   (h/use-equal-memo size)
         base   base-frame
 
+        objects (:objects page)
+
+        ;; Smart animate moves each layer by itself, but the canvas of the
+        ;; wasm render only has pixels.
+        needs-svg?   (mf/with-memo [objects]
+                       (ctsa/uses-smart-animate? objects))
         render-wasm? (and (features/use-feature "render-wasm/v1")
-                          (contains? cf/flags :available-viewer-wasm))]
+                          (contains? cf/flags :available-viewer-wasm)
+                          (not needs-svg?))]
 
     (mf/with-effect [mode]
       (let [on-click

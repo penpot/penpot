@@ -712,6 +712,58 @@
         (t/is (= :left (-> new-interaction :animation :direction)))))))
 
 
+(t/deftest smart-animate-has-duration-and-easing-defaults
+  (let [interaction (ctsi/set-animation-type ctsi/default-interaction :smart-animate)]
+    (t/is (= {:animation-type :smart-animate
+              :duration 300
+              :easing :ease-out}
+             (:animation interaction)))
+    (t/is (some? (ctsi/check-interaction interaction)))))
+
+(t/deftest smart-animate-keeps-only-the-options-it-uses
+  (let [interaction (-> ctsi/default-interaction
+                        (ctsi/set-animation-type :slide)
+                        (ctsi/set-duration 1000)
+                        (ctsi/set-easing :ease-in)
+                        (ctsi/set-animation-type :smart-animate))]
+    (t/is (= {:animation-type :smart-animate
+              :duration 1000
+              :easing :ease-in}
+             (:animation interaction)))))
+
+(t/deftest smart-animate-options-can-be-changed
+  (let [interaction (-> ctsi/default-interaction
+                        (ctsi/set-animation-type :smart-animate)
+                        (ctsi/set-duration 450)
+                        (ctsi/set-easing :linear))]
+    (t/is (= 450 (-> interaction :animation :duration)))
+    (t/is (= :linear (-> interaction :animation :easing)))
+    (t/is (not (ctsi/has-way? interaction)))
+    (t/is (not (ctsi/has-direction? interaction)))
+    (t/is (not (ctsi/has-offset-effect? interaction)))
+    (t/is (= (:animation interaction)
+             (ctsi/invert-direction (:animation interaction))))))
+
+(t/deftest smart-animate-is-only-allowed-when-navigating
+  (t/is (ctsi/allowed-animation? :navigate :smart-animate))
+  (t/is (not (ctsi/allowed-animation? :open-overlay :smart-animate)))
+  (t/is (not (ctsi/allowed-animation? :toggle-overlay :smart-animate)))
+  (t/is (not (ctsi/allowed-animation? :close-overlay :smart-animate))))
+
+(t/deftest smart-animate-is-removed-when-the-action-becomes-an-overlay
+  (let [interaction (-> ctsi/default-interaction
+                        (ctsi/set-animation-type :smart-animate)
+                        (ctsi/set-action-type :open-overlay))]
+    (t/is (nil? (:animation interaction)))))
+
+(t/deftest smart-animate-can-be-replaced-by-another-animation
+  (let [interaction (-> ctsi/default-interaction
+                        (ctsi/set-animation-type :smart-animate)
+                        (ctsi/set-animation-type :push))]
+    (t/is (= :push (-> interaction :animation :animation-type)))
+    (t/is (= :right (-> interaction :animation :direction)))
+    (t/is (some? (ctsi/check-interaction interaction)))))
+
 (t/deftest allowed-animation
   (let [i1 (ctsi/set-action-type ctsi/default-interaction :open-overlay)
         i2 (ctsi/set-action-type ctsi/default-interaction :close-overlay)

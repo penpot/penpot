@@ -147,6 +147,7 @@
    [common-tests.types.shape-decode-encode-test]
    [common-tests.types.shape-interactions-test]
    [common-tests.types.shape-layout-test]
+   [common-tests.types.shape-smart-animate-test]
    [common-tests.types.shape-test]
    [common-tests.types.stroke-test]
    [common-tests.types.team-test]
@@ -299,6 +300,7 @@
    'common-tests.types.shape-decode-encode-test
    'common-tests.types.shape-interactions-test
    'common-tests.types.shape-layout-test
+   'common-tests.types.shape-smart-animate-test
    'common-tests.types.shape-test
    'common-tests.types.stroke-test
    'common-tests.types.team-test
