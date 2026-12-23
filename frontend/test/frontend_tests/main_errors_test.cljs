@@ -626,17 +626,20 @@
   (errors/reset-report-governor!)
   (vreset! @#'errors/update-loop-warned-at 0)
   (vreset! @#'errors/update-loop-run nil)
-  (let [events (atom [])
-        loop-ev (ptk/reify ::test-update-loop-source)]
+  (let [events    (atom [])
+        scheduled (atom nil)
+        loop-ev   (ptk/reify ::test-update-loop-source)]
     (await
      (mock/with-mocks*
        {st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
         ptk/in-flight-events  (fn [_] [loop-ev])
         st/format-last-events (mock/stub (fn [& _] "(stub last events)"))
         rt/get-current-href   (constantly "https://penpot.example.com/#/workspace")
-        tm/schedule           (mock/stub (fn [_ f] (f)))}
+        tm/schedule           (mock/stub (fn [_ f] (reset! scheduled f)))}
        (errors/on-update-loop {:rounds 26})
-       ;; A second trip within the window is not reported again
+       (errors/on-update-loop {:rounds 26})
+       (@scheduled)
+       ;; A trip after the report, within the window, is not reported again
        (errors/on-update-loop {:rounds 26})
        (t/is (= 1 (count @events)))
        (let [props (deref (first @events))]
@@ -671,6 +674,31 @@
        (let [report (:report (deref (first @events)))]
          (t/is (str/includes? report ":trips 3"))
          (t/is (str/includes? report ":last-trip-stack")))))))
+
+(t/deftest ^:async update-loop-with-a-single-trip-is-not-reported
+  ;; A long chain of updates that ends (a burst of plugin changes, per
+  ;; example) trips the scheduler once; only a loop that goes on trips it
+  ;; again. A single trip does not use up the report window either.
+  (errors/reset-report-governor!)
+  (vreset! @#'errors/update-loop-warned-at 0)
+  (vreset! @#'errors/update-loop-run nil)
+  (let [events    (atom [])
+        scheduled (atom nil)]
+    (await
+     (mock/with-mocks*
+       {st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
+        ptk/in-flight-events  (fn [_] [])
+        st/format-last-events (mock/stub (fn [& _] "(stub last events)"))
+        rt/get-current-href   (constantly "https://penpot.example.com/#/workspace")
+        tm/schedule           (mock/stub (fn [_ f] (reset! scheduled f)))}
+       (errors/on-update-loop {:rounds 26})
+       (@scheduled)
+       (t/is (empty? @events))
+       ;; A real loop right after is still observed and reported
+       (errors/on-update-loop {:rounds 26})
+       (errors/on-update-loop {:rounds 26})
+       (@scheduled)
+       (t/is (= 1 (count @events)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Expired organization SSO session

@@ -20,7 +20,7 @@
 (defn capture-pointer
   [event]
   (when-let [viewport @viewport-ref]
-    (.setPointerCapture viewport (.-pointerId event))))
+    (dom/set-pointer-capture viewport (.-pointerId event))))
 
 (defn- init-observer
   [node]

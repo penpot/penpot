@@ -87,6 +87,20 @@
                                       "    at https://unpkg.com/@inkeep/cxkit-js@0.5.119/dist/embed.js:70:572605"))]
     (t/is (true? (errors/is-ignorable-exception? cause)))))
 
+(t/deftest test-ignorable-inkeep-readonly-error-firefox
+  ;; Firefox words the error its own way and keeps the version range the
+  ;; widget was requested with in the URL
+  (let [cause (make-error "TypeError" "\"constructor\" is read-only"
+                          :stack (str "insertBefore@https://unpkg.com/@inkeep/cxkit-js@%5E0.5.40/dist/embed.js:70:519038\n"
+                                      "Inkeep<@https://unpkg.com/@inkeep/cxkit-js@%5E0.5.40/dist/embed.js:70:572605\n"
+                                      "@https://unpkg.com/@inkeep/cxkit-js@%5E0.5.40/dist/embed.js:82:375234"))]
+    (t/is (true? (errors/is-ignorable-exception? cause)))))
+
+(t/deftest test-application-firefox-readonly-error-is-not-ignored
+  (let [cause (make-error "TypeError" "\"constructor\" is read-only"
+                          :stack "insertBefore@https://design.penpot.app/js/main.js:1:2")]
+    (t/is (false? (errors/is-ignorable-exception? cause)))))
+
 (t/deftest test-application-readonly-constructor-error-is-not-ignored
   (let [cause (make-error "TypeError"
                           "Cannot assign to read only property 'constructor' of object '[object Object]'"

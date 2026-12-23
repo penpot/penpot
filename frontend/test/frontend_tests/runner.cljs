@@ -57,6 +57,7 @@
    [frontend-tests.data.workspace-libraries-link-test]
    [frontend-tests.data.workspace-libraries-load-test]
    [frontend-tests.data.workspace-libraries-sync-test]
+   [frontend-tests.data.workspace-library-colors-test]
    [frontend-tests.data.workspace-mcp-test]
    [frontend-tests.data.workspace-media-test]
    [frontend-tests.data.workspace-notifications-test]
@@ -195,6 +196,7 @@
    [frontend-tests.tokens.logic.tokens-source-test]
    [frontend-tests.tokens.logic.tokens-status-test]
    [frontend-tests.tokens.lookup-test]
+   [frontend-tests.tokens.missing-tokens-status-test]
    [frontend-tests.tokens.previews-test]
    [frontend-tests.tokens.progress-test]
    [frontend-tests.tokens.propagation-test]
@@ -230,6 +232,7 @@
    [frontend-tests.ui.dashboard-drag-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-linking-test]
+   [frontend-tests.ui.dashboard-import-status-test]
    [frontend-tests.ui.dashboard-move-files-test]
    [frontend-tests.ui.dashboard-search-test]
    [frontend-tests.ui.dialog-keyboard-test]
@@ -304,6 +307,8 @@
    [frontend-tests.util.avatars-test]
    [frontend-tests.util.code-gen-markup-svg-wasm-test]
    [frontend-tests.util.dom.dnd-test]
+   [frontend-tests.util.dom.foreign-changes-test]
+   [frontend-tests.util.dom.pointer-test]
    [frontend-tests.worker-index-test]
    [frontend-tests.worker-snap-test]
    [frontend-tests.worker.component-thumbnails-test]
@@ -388,6 +393,7 @@
    'frontend-tests.data.workspace-libraries-link-test
    'frontend-tests.data.workspace-libraries-load-test
    'frontend-tests.data.workspace-libraries-sync-test
+   'frontend-tests.data.workspace-library-colors-test
    'frontend-tests.data.workspace-mcp-test
    'frontend-tests.data.workspace-media-test
    'frontend-tests.data.workspace-notifications-test
@@ -526,6 +532,7 @@
    'frontend-tests.tokens.logic.token-data-test
    'frontend-tests.tokens.logic.token-dimension-application-test
    'frontend-tests.tokens.logic.token-remapping-test
+   'frontend-tests.tokens.missing-tokens-status-test
    'frontend-tests.tokens.referenced-token-value-test
    'frontend-tests.tokens.shadow-form-test
    'frontend-tests.tokens.style-dictionary-test
@@ -558,6 +565,7 @@
    'frontend-tests.ui.dashboard-drag-test
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-linking-test
+   'frontend-tests.ui.dashboard-import-status-test
    'frontend-tests.ui.dashboard-move-files-test
    'frontend-tests.ui.dashboard-search-test
    'frontend-tests.ui.dialog-keyboard-test
@@ -634,6 +642,8 @@
    'frontend-tests.util.avatars-test
    'frontend-tests.util.code-gen-markup-svg-wasm-test
    'frontend-tests.util.dom.dnd-test
+   'frontend-tests.util.dom.foreign-changes-test
+   'frontend-tests.util.dom.pointer-test
    'frontend-tests.util-zip-test
    'frontend-tests.worker-index-test
    'frontend-tests.worker-snap-test])

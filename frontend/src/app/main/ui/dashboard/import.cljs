@@ -93,12 +93,16 @@
 
 (defn- update-with-analyze-result
   [entries {:keys [file-id status] :as updated}]
-  (let [entries (filterv (comp uuid? :file-id) entries)
+  ;; The first results replace the entries of the dropped files, which are
+  ;; still being analyzed. A file that failed its analysis has no file id:
+  ;; its entry stays, and it never matches the result of another file.
+  (let [entries (filterv #(not= :analyze (:status %)) entries)
         status  (case status
                   :success :import-ready
                   :error :analyze-error)
         updated (assoc updated :status status)]
-    (if (some #(= file-id (:file-id %)) entries)
+    (if (and (some? file-id)
+             (some #(= file-id (:file-id %)) entries))
       (mapv (fn [entry]
               (if (= (:file-id entry) file-id)
                 (merge entry updated)
@@ -109,7 +113,11 @@
 (defn- update-entry-status
   [entries message]
   (mapv (fn [entry]
-          (if (= (:file-id entry) (:file-id message))
+          ;; a message without a file id (the resolution of the libraries)
+          ;; is about no entry, not about the ones that failed their analysis
+          ;; and have no file id either
+          (if (and (some? (:file-id message))
+                   (= (:file-id entry) (:file-id message)))
             (let [status (case (:status message)
                            :progress :import-progress
                            :started  :import-progress

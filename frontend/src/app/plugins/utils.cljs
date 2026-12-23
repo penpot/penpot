@@ -17,6 +17,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.types.tokens-status :as ctos]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.tokens.correction :as-alias dwtc]
@@ -154,10 +155,14 @@
             (cfo/get-tokens-lib))))
 
 (defn locate-tokens-status
+  "The tokens status of the file. A file with tokens but no status reads
+  as the empty one, as in the workspace."
   [file-id]
   (let [file      (locate-file file-id)
         file-data (ctf/file-data file)]
-    (cfo/get-tokens-status file-data)))
+    (or (cfo/get-tokens-status file-data)
+        (when (some? (locate-tokens-lib file-id))
+          ctos/empty-tokens-status))))
 
 (defn locate-token-theme
   [file-id id]

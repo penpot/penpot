@@ -2039,3 +2039,33 @@
         (.addSet catalog #js {"name" "NewSet"})
         (t/is (= 1 (count @errors)))
         (t/is (= [plugin-id :addSet "Plugin doesn't have 'content:write' permission"] (first @errors)))))))
+
+(t/deftest a-file-without-tokens-status-reads-every-theme-and-set-as-inactive
+  ;; Some files hold a tokens library and no status: the plugin getters
+  ;; read it as the empty status instead of throwing
+  (let [set-id   (uuid/next)
+        theme-id (uuid/next)
+        token-id (uuid/next)
+        file     (-> (ctht/sample-file-with-tokens
+                      :lib-fn #(-> %
+                                   (ctob/add-set (ctob/make-token-set :id set-id :name "Core"))
+                                   (ctob/add-theme (ctob/make-token-theme :id theme-id
+                                                                          :name "Light"
+                                                                          :group "Mode"
+                                                                          :sets #{"Core"}))
+                                   (ctob/add-token set-id (ctob/make-token :id token-id
+                                                                           :name "color.primary"
+                                                                           :type :color
+                                                                           :value "#FF0000"))))
+                     (update :data dissoc :tokens-status))
+        store    (ths/setup-store file)
+        _        (set! st/state store)
+        plugin   "00000000-0000-0000-0000-000000000000"
+        file-id  (:id file)
+        theme    (ptok/token-theme-proxy plugin file-id theme-id)
+        token-set (ptok/token-set-proxy plugin file-id set-id)
+        token    (ptok/token-proxy plugin file-id set-id token-id)]
+    (t/is (nil? (get-in @store [:files file-id :data :tokens-status])))
+    (t/is (false? (obj/get theme "active")))
+    (t/is (false? (obj/get token-set "active")))
+    (t/is (nil? (obj/get token "resolvedValue")))))

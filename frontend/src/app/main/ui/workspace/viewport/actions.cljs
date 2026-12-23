@@ -55,9 +55,7 @@
        ;; Capture mouse pointer to detect the movements even if cursor
        ;; leaves the viewport or the browser itself
        ;; https://developer.mozilla.org/en-US/docs/Web/API/Element/setPointerCapture
-       (if editor
-         (.setPointerCapture editor (.-pointerId event))
-         (.setPointerCapture target (.-pointerId event))))
+       (dom/set-pointer-capture (or editor target) (.-pointerId event)))
 
      (when (or (dom/class? (dom/get-target event) "viewport-controls")
                (dom/class? (dom/get-target event) "viewport-selrect")
@@ -298,9 +296,8 @@
    (fn [event]
      (dom/stop-propagation event)
 
-     (let [target (dom/get-target event)]
-       ;; Release pointer on mouse up
-       (.releasePointerCapture target (.-pointerId event)))
+     ;; Release pointer on mouse up
+     (dom/release-pointer event)
 
      (let [native-event (dom/event->native-event event)
            ctrl? (kbd/ctrl? native-event)

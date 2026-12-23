@@ -83,11 +83,14 @@
     dialog))
 
 (defn- press-enter
-  [window target]
-  (let [event (new (.-KeyboardEvent window) "keydown"
-                   #js {:key "Enter" :code "Enter" :bubbles true :cancelable true})]
-    (.dispatchEvent target event)
-    event))
+  ([window target]
+   (press-enter window target {}))
+  ([window target {:keys [repeat] :or {repeat false}}]
+   (let [event (new (.-KeyboardEvent window) "keydown"
+                    #js {:key "Enter" :code "Enter" :bubbles true :cancelable true
+                         :repeat (boolean repeat)})]
+     (.dispatchEvent target event)
+     event)))
 
 (defn- press-enter-focused
   [container window]
@@ -391,6 +394,24 @@
          (let [event (press-enter window (focused-dialog container))]
            (t/is (true? (.-defaultPrevented event)))
            (t/is (= 1 @accepted))
+           (t/is (= 0 @closed))))))))
+
+(t/deftest ^:async plugin-permissions-ignores-held-enter
+  (let [accepted (atom 0)
+        closed   (atom 0)]
+    (await
+     (with-dialog
+       {:plugin-permissions plugins/plugins-permissions-dialog}
+       :plugin-permissions
+       {:plugin {:name "Test" :host "example.com" :permissions #{}}
+        :on-accept #(swap! accepted inc)
+        :on-close #(swap! closed inc)}
+       (^:async fn [{:keys [container window]}]
+         (let [event (press-enter window
+                                  (focused-dialog container)
+                                  {:repeat true})]
+           (t/is (false? (.-defaultPrevented event)))
+           (t/is (= 0 @accepted))
            (t/is (= 0 @closed))))))))
 
 

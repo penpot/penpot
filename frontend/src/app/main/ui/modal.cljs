@@ -69,11 +69,13 @@
             (let [key (events/listen
                        dialog EventType.KEYDOWN
                        (fn [event]
-                         (when (and (k/enter? event)
-                                    (identical? dialog (dom/get-target event)))
-                           (dom/prevent-default event)
-                           (dom/stop-propagation event)
-                           (on-enter))))]
+                         (let [^js bevent (.getBrowserEvent ^js event)]
+                           (when (and (k/enter? event)
+                                      (not (.-repeat bevent))
+                                      (identical? dialog (dom/get-target event)))
+                             (dom/prevent-default event)
+                             (dom/stop-propagation event)
+                             (on-enter)))))]
               #(events/unlistenByKey key))))))
 
     [:> modal* {:is-open true
