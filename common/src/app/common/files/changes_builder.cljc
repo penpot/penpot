@@ -1039,14 +1039,15 @@
          (update :undo-changes
                  (fn [undo-changes]
                    (-> undo-changes
-                       ;; marked deleted, keeping its main's shapes, so a
-                       ;; copy another file made of it still finds it
-                       (conj {:type :del-component
-                              :id id})
                        (into (comp (map :id)
                                    (map lookupf)
                                    (map mk-change))
-                             updated-shapes))))
+                             updated-shapes)
+                       ;; marked deleted, keeping its main's shapes, so a
+                       ;; copy another file made of it still finds it; it runs
+                       ;; first, while they are still a component
+                       (conj {:type :del-component
+                              :id id}))))
 
          (apply-changes-local {:apply-to-library? apply-changes-local-library?})))))
 
