@@ -210,10 +210,13 @@
       (cty/remove-typography-from-node)))
 
 (defn- find-font-family
-  "Case insensitive lookup of a font of `fonts` by family."
+  "Case insensitive lookup of a font of `fonts` by family, then by display
+  name."
   [fonts family]
-  (let [family (str/lower family)]
-    (d/seek #(= family (str/lower (:family %))) (vals fonts))))
+  (let [family (str/lower family)
+        fonts' (vals fonts)]
+    (or (d/seek #(= family (str/lower (:family %))) fonts')
+        (d/seek #(= family (some-> (:name %) str/lower)) fonts'))))
 
 (defn- font-family-attrs
   [value fonts]

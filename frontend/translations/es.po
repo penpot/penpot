@@ -1885,6 +1885,10 @@ msgstr "Revisa tu conexión a internet y cualquier extensión del navegador, pro
 msgid "errors.module-load.main-message"
 msgstr "No se pudo descargar una parte de Penpot"
 
+#: src/app/main/data/auth.cljs
+msgid "errors.oidc-retry"
+msgstr "No se pudo completar el inicio de sesión. Vuelve a intentarlo."
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Solo el creador de la versión puede bloquearla"
