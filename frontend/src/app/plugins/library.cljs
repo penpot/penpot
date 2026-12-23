@@ -696,11 +696,20 @@
   [file-id variant-id]
   (cfv/find-variant-components (-> file-id u/locate-file :data) variant-id))
 
+(defn- current-file?
+  "Whether `file-id` is the file open in the workspace, the one the variant
+  events change."
+  [file-id]
+  (= file-id (:current-file-id @st/state)))
+
+(def ^:private not-in-current-file
+  "The variant is not in the current file")
+
 (defn- on-current-page?
   "Whether the main of `component`, of the file `file-id`, is on the page the
-  workspace shows: the variant events build their changes there."
+  workspace shows, where a new variant is added."
   [file-id component]
-  (and (= file-id (:current-file-id @st/state))
+  (and (current-file? file-id)
        (u/page-active? (:main-instance-page component))))
 
 (def ^:private not-on-current-page
@@ -766,8 +775,8 @@
         (not (r/check-permission plugin-id "library:write"))
         (u/not-valid plugin-id :addProperty "Plugin doesn't have 'library:write' permission")
 
-        (not (on-current-page? file-id (first (get-variant-components file-id id))))
-        (u/not-valid plugin-id :addProperty not-on-current-page)
+        (not (current-file? file-id))
+        (u/not-valid plugin-id :addProperty not-in-current-file)
 
         :else
         (st/emit!
@@ -788,8 +797,8 @@
           (not (ctv/can-remove-property? properties))
           (u/not-valid plugin-id :removeProperty "A variant must keep at least one property")
 
-          (not (on-current-page? file-id (first (get-variant-components file-id id))))
-          (u/not-valid plugin-id :removeProperty not-on-current-page)
+          (not (current-file? file-id))
+          (u/not-valid plugin-id :removeProperty not-in-current-file)
 
           :else
           (st/emit!
@@ -810,8 +819,8 @@
           (not (r/check-permission plugin-id "library:write"))
           (u/not-valid plugin-id :renameProperty "Plugin doesn't have 'library:write' permission")
 
-          (not (on-current-page? file-id (first (get-variant-components file-id id))))
-          (u/not-valid plugin-id :renameProperty not-on-current-page)
+          (not (current-file? file-id))
+          (u/not-valid plugin-id :renameProperty not-in-current-file)
 
           :else
           (st/emit!
@@ -1126,8 +1135,8 @@
           (not (r/check-permission plugin-id "library:write"))
           (u/not-valid plugin-id :setVariantProperty "Plugin doesn't have 'library:write' permission")
 
-          (not (on-current-page? file-id (u/locate-library-component file-id id)))
-          (u/not-valid plugin-id :setVariantProperty not-on-current-page)
+          (not (current-file? file-id))
+          (u/not-valid plugin-id :setVariantProperty not-in-current-file)
 
           :else
           (st/emit!

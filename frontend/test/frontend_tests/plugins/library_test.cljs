@@ -509,24 +509,34 @@
             (library/lib-component-proxy "test-plugin" file-id (uuid/next))))
     {:errors @errors :emitted @emitted}))
 
-(t/deftest variant-edits-need-the-variant-on-the-current-page
-  (let [file-id (uuid/next)
-        page-id (uuid/next)
-        edits   {:addVariant         #(.addVariant ^js %1)
-                 :addProperty        #(.addProperty ^js %1)
-                 :removeProperty     #(.removeProperty ^js %1 0)
-                 :renameProperty     #(.renameProperty ^js %1 0 "shade")
-                 :setVariantProperty #(.setVariantProperty ^js %2 0 "blue")}]
+(t/deftest variant-edits-by-page-and-file
+  (let [file-id    (uuid/next)
+        page-id    (uuid/next)
+        edits      {:addVariant         #(.addVariant ^js %1)
+                    :addProperty        #(.addProperty ^js %1)
+                    :removeProperty     #(.removeProperty ^js %1 0)
+                    :renameProperty     #(.renameProperty ^js %1 0 "shade")
+                    :setVariantProperty #(.setVariantProperty ^js %2 0 "blue")}
+        edit       (fn [call current-file current-page]
+                     (variant-edit-errors {:file-id file-id :page-id page-id
+                                           :current-file current-file :current-page current-page} call))
+        accepted?  (fn [{:keys [errors emitted]}]
+                     (and (empty? errors) (seq emitted)))
+        refused    (fn [prop {:keys [errors emitted]}]
+                     (t/is (= [prop] (map first errors)))
+                     (t/is (empty? emitted)))]
     (doseq [[prop call] edits]
       (t/testing (name prop)
-        (let [here  (variant-edit-errors {:file-id file-id :page-id page-id
-                                          :current-file file-id :current-page page-id} call)
-              there (variant-edit-errors {:file-id file-id :page-id page-id
-                                          :current-file file-id :current-page (uuid/next)} call)]
-          (t/is (empty? (:errors here)))
-          (t/is (seq (:emitted here)))
-          (t/is (= [[prop "The variant is not on the current page"]] (:errors there)))
-          (t/is (empty? (:emitted there))))))))
+        (t/testing "with the variant on the current page"
+          (t/is (accepted? (edit call file-id page-id))))
+        (t/testing "with the variant on another page of the file"
+          (let [result (edit call file-id (uuid/next))]
+            ;; the new variant is a duplicate made on the page shown
+            (if (= prop :addVariant)
+              (refused prop result)
+              (t/is (accepted? result)))))
+        (t/testing "with the variant in another file"
+          (refused prop (edit call (uuid/next) (uuid/next))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; connectLibrary
