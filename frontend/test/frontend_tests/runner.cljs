@@ -259,6 +259,7 @@
    [frontend-tests.ui.measurements-test]
    [frontend-tests.ui.measures-menu-props-test]
    [frontend-tests.ui.modal-test]
+   [frontend-tests.ui.nudge-modal-test]
    [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
    [frontend-tests.ui.paste-without-formatting-menu-test]
@@ -585,6 +586,7 @@
    'frontend-tests.ui.measurements-test
    'frontend-tests.ui.measures-menu-props-test
    'frontend-tests.ui.modal-test
+   'frontend-tests.ui.nudge-modal-test
    'frontend-tests.ui.options-path-editing-test
    'frontend-tests.ui.organization-team-switch-test
    'frontend-tests.ui.paste-without-formatting-menu-test

@@ -14,19 +14,8 @@
    [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.layout.modal :refer [modal-header* modal-content*]]
    [app.main.ui.modal :refer [dialog*]]
-   [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
-   [app.util.keyboard :as k]
-   [goog.events :as events]
-   [rumext.v2 :as mf])
-  (:import goog.events.EventType))
-
-(defn- on-keydown
-  [event]
-  (when (k/enter? event)
-    (dom/prevent-default event)
-    (dom/stop-propagation event)
-    (modal/hide!)))
+   [rumext.v2 :as mf]))
 
 (mf/defc nudge-modal
   {::mf/register modal/components
@@ -37,11 +26,8 @@
         update-big   (mf/use-fn #(st/emit! (dw/update-nudge {:big %})))
         update-small (mf/use-fn #(st/emit! (dw/update-nudge {:small %})))]
 
-    (mf/with-effect
-      (->> (events/listen js/document EventType.KEYDOWN on-keydown)
-           (partial events/unlistenByKey)))
-
-    [:> dialog* {:size "small"}
+    [:> dialog* {:size "small"
+                 :on-enter modal/hide!}
      [:> modal-header* {:title (tr "modals.nudge-title")}]
      [:> modal-content* {:class (stl/css :modal-content)}
       [:div {:class (stl/css :input-wrapper)}
