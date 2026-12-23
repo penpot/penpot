@@ -383,7 +383,8 @@
       ;; explicitly navigates to other section or page; (2) when user
       ;; leaves the editor.
       (let [editor (dm/get-in state [:workspace-editor-state id])
-            update-name? (or (nil? content) (= name (gen-name editor)))]
+            update-name? (or (nil? content)
+                             (txt/named-after? name (ted/get-editor-current-plain-text editor)))]
         (->> (rx/merge
               (rx/filter (ptk/type? ::rt/navigate) stream)
               (rx/filter #(= ::finalize-editor-state %) stream))
@@ -1298,7 +1299,7 @@
   [shape]
   (let [text (some-> (:content shape) txt/content->text)]
     (or (empty? text)
-        (= (:name shape) (txt/generate-shape-name text)))))
+        (txt/named-after? (:name shape) text))))
 
 (defn update-text-shape-content
   [id content & {:keys [update-name? name finalize? save-undo? original-content]
