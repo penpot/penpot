@@ -11,6 +11,7 @@
    [app.common.i18n :refer [tr]]
    [app.common.logging :as log]
    [app.common.schema :as sm]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
@@ -270,6 +271,7 @@
         type  (cto/dtcg-token-type->token-type type)
         value (case type
                 :font-family (ctob/convert-dtcg-font-family value)
+                :cubic-bezier (ctob/convert-dtcg-cubic-bezier value)
                 :typography  (ctob/convert-dtcg-typography-composite value)
                 :shadow      (ctob/convert-dtcg-shadow-composite value)
                 value)]
@@ -971,7 +973,8 @@
   background."
   [{:keys [objects background-token]}]
   (cond-> (into #{}
-                (mapcat (comp vals :applied-tokens))
+                (mapcat (fn [{:keys [applied-tokens motions]}]
+                          (concat (vals applied-tokens) (ctsm/token-names motions))))
                 (vals objects))
     (some? background-token) (conj background-token)))
 

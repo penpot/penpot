@@ -1521,6 +1521,18 @@
     ;; Reference value
     value))
 
+(defn convert-dtcg-cubic-bezier
+  "Convert the four numbers of a curve to the text that is edited. A reference
+  is already a text."
+  [value]
+  (if (sequential? value)
+    (str/join ", " value)
+    value))
+
+(defn- cubic-bezier-token->dtcg-token
+  [value]
+  (d/nilv (cto/parse-cubic-bezier value) value))
+
 (def ^:private dtcg-shadow-keys
   {"offsetX" :offset-x
    "offsetY" :offset-y
@@ -1568,6 +1580,7 @@
   [token-type value]
   (case token-type
     :font-family (convert-dtcg-font-family value)
+    :cubic-bezier (convert-dtcg-cubic-bezier value)
     :typography  (convert-dtcg-typography-composite value)
     :shadow      (shadows-with-penpot-keys value)
     value))
@@ -1778,7 +1791,8 @@
   [token]
   {:value (cond-> (:value token)
             (= :typography (:type token)) typography-token->dtcg-token
-            (= :shadow (:type token)) shadow-token->dtcg-token)
+            (= :shadow (:type token)) shadow-token->dtcg-token
+            (= :cubic-bezier (:type token)) cubic-bezier-token->dtcg-token)
    :type (cto/token-type->dtcg-token-type (:type token))
    :description (:description token)})
 

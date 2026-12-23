@@ -55,6 +55,8 @@
     :dimensions i/expand
     :sizing i/expand
     :shadow i/drop-shadow
+    :duration i/clock
+    :cubic-bezier i/easing-ease-in-out
     "add"))
 
 (defn- type-unfolded?
@@ -73,11 +75,11 @@
 
 (defn- pill-click-action
   "Clicking a token pill applies or removes the token on the selection,
-  or warns while a text is being edited. Number tokens and an empty
-  selection do nothing."
+  or warns while a text is being edited. Number tokens, the ones of the
+  motions and an empty selection do nothing."
   [token selected-shapes is-editing-text]
   (cond
-    (= :number (:type token)) nil
+    (contains? #{:number :duration :cubic-bezier} (:type token)) nil
     (empty? selected-shapes)  nil
     is-editing-text           :warn-text-edition
     :else                     :toggle))

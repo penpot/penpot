@@ -174,17 +174,21 @@
       [:> frame-container props
        [:> frame-thumbnail-image props]])))
 
+(defn sort-children
+  "The layers of a board in the order that they have to be drawn."
+  [shape childs]
+  (cond-> childs
+    (ctl/any-layout? shape)
+    (ctl/sort-layout-children-z-index (and (ctl/flex-layout? shape)
+                                           (ctl/reverse? shape)))))
+
 (defn frame-shape
   [shape-wrapper]
   (mf/fnc frame-shape
     {::mf/wrap-props false}
     [props]
     (let [shape         (unchecked-get props "shape")
-          childs        (unchecked-get props "childs")
-          reverse?      (and (ctl/flex-layout? shape) (ctl/reverse? shape))
-          childs        (cond-> childs
-                          (ctl/any-layout? shape)
-                          (ctl/sort-layout-children-z-index reverse?))]
+          childs        (sort-children shape (unchecked-get props "childs"))]
 
       [:> frame-container props
        [:g.frame-children

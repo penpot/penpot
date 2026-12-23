@@ -168,3 +168,96 @@ test("The layers of other places have the name of their parent", async ({
     "Board / Rectangle",
   ]);
 });
+
+test("A motion can start when its layer appears", async ({ page }) => {
+  const { menu } = await openBoard(page);
+  await addMotion(menu);
+  await menu.getByRole("combobox").filter({ hasText: "Hover" }).click();
+  await page.getByRole("option", { name: "When it appears" }).click();
+
+  // What was not changed is the usual of the new trigger
+  await expect(menu.getByText("1 layer · 600 ms")).toBeVisible();
+  await expect(field(menu, "Opacity %, Start")).toHaveValue("0");
+  await expect(field(menu, "Scale %, End")).toHaveValue("100");
+  // It has no state where the layer can have another look
+  await expect(menu.getByRole("button", { name: "Add fill" })).toHaveCount(0);
+
+  await menu.getByRole("combobox").filter({ hasText: "Once" }).click();
+  await page.getByRole("option", { name: "Every time" }).click();
+  await menu.getByRole("button", { name: "More" }).click();
+  await expect(field(menu, "Visible %")).toHaveValue("20");
+  await fill(field(menu, "Visible %"), "50");
+  await expect(field(menu, "Visible %")).toHaveValue("50");
+  await expect(
+    menu.getByRole("combobox").filter({ hasText: "Every time" }),
+  ).toBeVisible();
+});
+
+test("A motion can follow the scroll", async ({ page }) => {
+  const { menu } = await openBoard(page);
+  await addEffect(menu, "Parallax");
+  await expect(menu.getByText("1 layer · 0–100%")).toBeVisible();
+
+  await menu.getByRole("button", { name: "Edit motion" }).click();
+  await expect(field(menu, "Y, Start")).toHaveValue("-60");
+  await expect(field(menu, "Y, End")).toHaveValue("60");
+  // There is no time in it
+  await expect(field(menu, "Duration")).toHaveCount(0);
+
+  await menu.getByRole("button", { name: "More" }).click();
+  await fill(field(menu, "Scroll end %"), "50");
+  await expect(menu.getByText("1 layer · 0–50%")).toBeVisible();
+  // The start can't be after the end
+  await fill(field(menu, "Scroll start %"), "80");
+  await expect(field(menu, "Scroll start %")).toHaveValue("49");
+});
+
+test("A motion can be a loop", async ({ page }) => {
+  const { menu } = await openBoard(page);
+  await addEffect(menu, "Spin");
+  await addEffect(menu, "Float");
+  await expect(menu.getByText("1 layer · 8000 ms")).toBeVisible();
+  await expect(menu.getByText("1 layer · 2000 ms")).toBeVisible();
+
+  await menu.getByRole("button", { name: "Edit motion" }).first().click();
+  await expect(field(menu, "Rotate °, End")).toHaveValue("360");
+  await menu
+    .getByRole("combobox")
+    .filter({ hasText: "From the start" })
+    .click();
+  await page.getByRole("option", { name: "Back and forth" }).click();
+  await expect(
+    menu.getByRole("combobox").filter({ hasText: "Back and forth" }),
+  ).toBeVisible();
+});
+
+test("The layers of a board can be a marquee", async ({ page }) => {
+  const { workspace, menu } = await openBoard(page);
+  // A rectangle has nothing inside
+  await menu.getByRole("button", { name: "Add motion" }).click();
+  await expect(menu.getByRole("button", { name: "Spin" })).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Marquee" })).toHaveCount(0);
+
+  await workspace.layers.getByText("Board").first().click();
+  await addEffect(menu, "Marquee");
+  await expect(menu.getByText("1 layer · 60 px/s")).toBeVisible();
+
+  await menu.getByRole("button", { name: "Edit motion" }).click();
+  await fill(field(menu, "Speed px/s"), "120");
+  await expect(menu.getByText("1 layer · 120 px/s")).toBeVisible();
+  await fill(field(menu, "Hover speed %"), "30");
+  await expect(field(menu, "Hover speed %")).toHaveValue("30");
+  await menu.getByRole("combobox").filter({ hasText: "To the left" }).click();
+  await page.getByRole("option", { name: "Up", exact: true }).click();
+  await expect(
+    menu.getByRole("combobox").filter({ hasText: "Up" }),
+  ).toBeVisible();
+  // What it doesn't use is not there
+  await expect(field(menu, "Duration")).toHaveCount(0);
+  await expect(menu.getByPlaceholder("Add layer")).toHaveCount(0);
+
+  // With another trigger it's a normal motion again
+  await menu.getByRole("combobox").filter({ hasText: "In a loop" }).click();
+  await page.getByRole("option", { name: "Hover", exact: true }).click();
+  await expect(field(menu, "Scale %, End")).toHaveValue("105");
+});

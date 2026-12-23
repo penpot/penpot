@@ -149,6 +149,23 @@
            :references references}
           {:errors [(error :error.style-dictionary/invalid-token-value value)]})))))
 
+(defn- parse-sd-token-motion-value
+  "Parses `value` of a duration or of a curve with `parse-fn`."
+  [parse-fn value]
+  (let [value      (js->clj value)
+        references (seq (cto/find-token-value-references value))
+        parsed     (when-not references (parse-fn value))]
+    (cond
+      references
+      {:errors [(error :error.style-dictionary/missing-reference references)]
+       :references references}
+
+      (some? parsed)
+      {:value parsed}
+
+      :else
+      {:errors [(error :error.style-dictionary/invalid-token-value value)]})))
+
 (defn- parse-sd-token-opacity-value
   "Parses `value` of a dimensions `sd-token` into a map like `{:value 1 :unit \"px\"}`.
   If the `value` is not parseable and/or has missing references returns a map with `:errors`.
@@ -528,6 +545,8 @@
                                      :shadow (parse-sd-token-shadow-value value)
                                      :color (parse-sd-token-color-value value)
                                      :opacity (parse-sd-token-opacity-value value)
+                                     :duration (parse-sd-token-motion-value cto/parse-duration value)
+                                     :cubic-bezier (parse-sd-token-motion-value cto/parse-cubic-bezier value)
                                      :stroke-width (parse-sd-token-stroke-width-value value)
                                      :number (parse-sd-token-number-value value)
                                      (parse-sd-token-general-value value)))

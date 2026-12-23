@@ -9,6 +9,7 @@
   shapes that are still encoded, and kept while the page doesn't change."
   (:require
    [app.common.types.objects-map :as omap]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.uuid :as uuid]))
 
 (def ^:private encoded-applied-tokens
@@ -80,11 +81,21 @@
 ;; Index of each objects map: `{:by-token {name #{id}} :by-shape {id [name]}}`
 (defonce ^:private cache (js/WeakMap.))
 
+(defn- encoded-motion-tokens?
+  "If the shape has motions with tokens. There are few of them, and they are
+  decoded."
+  [encoded]
+  (and (not (neg? (.indexOf encoded "\"~:motions\"")))
+       (not (neg? (.indexOf encoded "\"~:tokens\"")))))
+
 (defn- shape-token-names
   [objects id]
-  (or (when (omap/objects-map? objects)
-        (some-> (omap/get-encoded objects id) encoded-token-names))
-      (some-> (get objects id) :applied-tokens vals)))
+  (let [encoded (when (omap/objects-map? objects)
+                  (omap/get-encoded objects id))]
+    (or (when (and (some? encoded) (not (encoded-motion-tokens? encoded)))
+          (encoded-token-names encoded))
+        (when-let [{:keys [applied-tokens motions]} (get objects id)]
+          (concat (vals applied-tokens) (ctsm/token-names motions))))))
 
 (defn- add-shape
   [index id token-names]
@@ -143,7 +154,7 @@
                          (case type
                            (:add-obj :del-obj) [id]
                            :mod-obj (when (some #(or (= :assign (:type %))
-                                                     (= :applied-tokens (:attr %)))
+                                                     (contains? #{:applied-tokens :motions} (:attr %)))
                                                 operations)
                                       [id])
                            nil))))

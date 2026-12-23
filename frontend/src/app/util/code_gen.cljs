@@ -9,7 +9,10 @@
    [app.util.code-beautify :as cb]
    [app.util.code-gen.markup-html :as html]
    [app.util.code-gen.markup-svg :as svg]
-   [app.util.code-gen.style-css :as css]))
+   [app.util.code-gen.script-motion :as script]
+   [app.util.code-gen.style-css :as css]
+   [app.util.code-gen.style-motion :as motion]
+   [cuerdas.core :as str]))
 
 (defn generate-markup-code
   [objects type shapes]
@@ -30,8 +33,17 @@
   ([objects type root-shapes all-shapes options]
    (let [generate-style
          (case type
-           "css" css/generate-style)]
-     (generate-style objects root-shapes all-shapes options))))
+           "css" css/generate-style)
+         options (assoc options :root-shapes (into #{} (map :id) root-shapes))]
+     (->> [(generate-style objects root-shapes all-shapes options)
+           (motion/generate-style objects all-shapes options)]
+          (remove str/blank?)
+          (str/join "\n\n")))))
+
+(defn generate-script-code
+  "The script of the motions that the css can't play, or nil if there is none."
+  [objects all-shapes]
+  (script/generate-script objects all-shapes))
 
 (defn prelude
   [type]

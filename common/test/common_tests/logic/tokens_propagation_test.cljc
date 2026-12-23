@@ -16,6 +16,7 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.tokens :as tht]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.text :as txt]
    [app.common.types.token-values :as cttv]
    [app.common.uuid :as uuid]
@@ -539,3 +540,24 @@
        (t/is (mth/close? 30 (:height text)) "the axis the layout fills keeps its size")
        (t/is (mth/close? 82 (:x (get objects' (thi/id :sibling)))) "the sibling is pushed")
        (t/is (mth/close? 92 (:width (get objects' (thi/id :layout)))) "the hug board grows"))))
+
+(t/deftest motion-tokens
+  (let [motion   (-> (ctsm/default-motion :hover (uuid/next))
+                     (ctsm/set-token :duration {:name "time" :resolved-value 200}))
+        file     (-> (thf/sample-file :file1)
+                     (tho/add-rect :rect1)
+                     (tho/add-rect :rect2)
+                     (ths/update-shape :rect1 :motions [motion])
+                     (apply-tokens :rect1 {:r1 "radius"}))
+        objects  (:objects (thf/current-page file))
+        outdated (fn [values] (cltp/out-of-date-targets objects (resolved values) :unassigned? true))
+        targets  (outdated {"time" 300 "radius" 12})
+        file'    (thf/apply-changes file (propagation-changes file targets {"time" 300 "radius" 12}))
+        rect     (ths/get-shape file' :rect1)]
+    (t/is (= {(thi/id :rect1) #{:motions :r1}} targets))
+    (t/is (= {} (outdated {"time" 200})))
+    (t/is (= {} (outdated {})))
+    (t/is (= 300 (get-in rect [:motions 0 :duration])))
+    (t/is (= {:duration "time"} (get-in rect [:motions 0 :tokens])))
+    (t/is (= 12 (:r1 rect)))
+    (t/is (empty? (:touched rect)))))

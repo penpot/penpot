@@ -645,6 +645,21 @@
             :fields [{:label "Opacity"
                       :key :opacity}]}}
 
+   ;; They are applied to the motions, from the prototype sidebar
+   :duration
+   {:title "Duration"
+    :attributes #{}
+    :modal {:key :tokens/duration
+            :fields [{:label "Duration"
+                      :key :duration}]}}
+
+   :cubic-bezier
+   {:title "Easing"
+    :attributes #{}
+    :modal {:key :tokens/cubic-bezier
+            :fields [{:label "Easing"
+                      :key :cubic-bezier}]}}
+
    :number
    {:title "Number"
     :attributes ctt/rotation-keys

@@ -131,9 +131,21 @@
   [properties]
   [:& token-update-create-modal properties])
 
+(mf/defc cubic-bezier-modal
+  {::mf/register modal/components
+   ::mf/register-as :tokens/cubic-bezier}
+  [properties]
+  [:& token-update-create-modal properties])
+
 (mf/defc dimensions-modal
   {::mf/register modal/components
    ::mf/register-as :tokens/dimensions}
+  [properties]
+  [:& token-update-create-modal properties])
+
+(mf/defc duration-modal
+  {::mf/register modal/components
+   ::mf/register-as :tokens/duration}
   [properties]
   [:& token-update-create-modal properties])
 

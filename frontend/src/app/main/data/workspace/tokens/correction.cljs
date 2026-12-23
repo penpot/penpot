@@ -23,6 +23,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.logging :as l]
    [app.common.logic.tokens-propagation :as cltp]
+   [app.common.types.shape.motion :as ctsm]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence :as-alias dps]
@@ -96,7 +97,9 @@
 
 (defn- guard-key
   [id attr resolved shape]
-  [id attr (get-in resolved [(get-in shape [:applied-tokens attr]) :resolved-value])])
+  [id attr (if (= :motions attr)
+             (mapv #(get-in resolved [% :resolved-value]) (ctsm/token-names (:motions shape)))
+             (get-in resolved [(get-in shape [:applied-tokens attr]) :resolved-value]))])
 
 (defn- without-guarded
   "`targets` without the token attributes this session already set to the

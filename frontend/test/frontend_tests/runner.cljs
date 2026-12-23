@@ -6,6 +6,7 @@
    [clojure.tools.cli :refer [parse-opts]]
    [frontend-tests.basic-shapes-test]
    [frontend-tests.browser-history-test]
+   [frontend-tests.code-gen-motion-test]
    [frontend-tests.code-gen-style-test]
    [frontend-tests.composable-tests.comp.sync-test]
    [frontend-tests.config-test]
@@ -286,6 +287,7 @@
    [frontend-tests.ui.viewer-motion-test]
    [frontend-tests.ui.viewer-scroll-animation-test]
    [frontend-tests.ui.viewer-smart-animate-test]
+   [frontend-tests.ui.viewer-split-text-test]
    [frontend-tests.ui.viewport-texts-html-test]
    [frontend-tests.ui.viewport-top-bar-test]
    [frontend-tests.ui.webgl-unavailable-modal-test]
@@ -338,6 +340,7 @@
 
 (def test-namespaces
   ['frontend-tests.basic-shapes-test
+   'frontend-tests.code-gen-motion-test
    'frontend-tests.code-gen-style-test
    'frontend-tests.composable-tests.comp.sync-test
    'frontend-tests.config-test
@@ -626,6 +629,7 @@
    'frontend-tests.ui.viewer-scroll-animation-test
    'frontend-tests.ui.viewer-lost-hover-test
    'frontend-tests.ui.viewer-smart-animate-test
+   'frontend-tests.ui.viewer-split-text-test
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test
    'frontend-tests.ui.webgl-unavailable-modal-test

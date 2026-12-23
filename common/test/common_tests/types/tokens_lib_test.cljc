@@ -1921,7 +1921,7 @@
                                       "$extensions" {"com.figma" {"scopes" ["ALL"]}}}
                                "lab" {"$value" {"colorSpace" "lab" "components" [50 20 30]}}
                                "oklch" {"$value" {"colorSpace" "oklch" "components" [0.628 0.2577 29.23]}}}
-                      "motion" {"fast" {"$type" "duration" "$value" {"value" 100 "unit" "ms"}}}
+                      "motion" {"fast" {"$type" "transition" "$value" {"duration" {"value" 100 "unit" "ms"}}}}
                       "broken" {"$extends" "{missing}"}}
               "$metadata" {"tokenSetOrder" ["core"]}}
         {:keys [tokens-lib unknown-types unsupported]} (ctob/import-decoded-json json "")]
@@ -1930,7 +1930,7 @@
     (t/testing "colors keep their color space"
       (t/is (= "lab(50, 20, 30)" (:value (ctob/get-token-by-name tokens-lib "core" "color.lab"))))
       (t/is (= "oklch(0.628, 0.2577, 29.23)" (:value (ctob/get-token-by-name tokens-lib "core" "color.oklch")))))
-    (t/is (= {"core.motion.fast" "duration"} unknown-types))
+    (t/is (= {"core.motion.fast" "transition"} unknown-types))
     (t/is (= #{{:property "$deprecated" :path "core.color.old"}
                {:property "$extensions" :path "core.color.old"}
                {:property "$description" :path "core.color"}
@@ -2212,3 +2212,23 @@
                tset-b (ctob/get-set decoded-tokens-lib (thi/id :test-token-set))]
            (t/is (= (ctob/get-name tset-a) "foo / bar"))
            (t/is (= (ctob/get-name tset-b) "foo/bar")))))))
+
+#?(:clj
+   (t/deftest motion-tokens-dtcg-json
+     (let [json       {"motion" {"fast"  {"$type" "duration" "$value" {"value" 200 "unit" "ms"}}
+                                 "slow"  {"$type" "duration" "$value" "1.5s"}
+                                 "out"   {"$type" "cubicBezier" "$value" [0.4 0 0.2 1]}
+                                 "alias" {"$type" "cubicBezier" "$value" "{motion.out}"}}}
+           tokens-lib (ctob/parse-decoded-json json "core")
+           value      (fn [tokens-lib name]
+                        (:value (ctob/get-token-by-name tokens-lib "core" name)))
+           exported   (ctob/export-dtcg-json tokens-lib)]
+       (t/is (= "200ms" (value tokens-lib "motion.fast")))
+       (t/is (= "1.5s" (value tokens-lib "motion.slow")))
+       (t/is (= "0.4, 0, 0.2, 1" (value tokens-lib "motion.out")))
+       (t/is (= "{motion.out}" (value tokens-lib "motion.alias")))
+       (t/is (= {"$type" "cubicBezier" "$value" [0.4 0.0 0.2 1.0]}
+                (select-keys (get-in exported ["core" "motion" "out"]) ["$type" "$value"])))
+       (t/is (= "200ms" (get-in exported ["core" "motion" "fast" "$value"])))
+       (t/is (= "0.4, 0.0, 0.2, 1.0"
+                (value (ctob/parse-decoded-json exported "") "motion.out"))))))

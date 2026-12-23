@@ -8,6 +8,7 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.schema.generators :as sg]
    [app.common.time :as ct]
@@ -88,7 +89,9 @@
   {:boolean         "boolean"
    :border-radius   "borderRadius"
    :color           "color"
+   :cubic-bezier    "cubicBezier"
    :dimensions      "dimension"
+   :duration        "duration"
    :font-family     "fontFamilies"
    :font-size       "fontSizes"
    :font-weight     "fontWeights"
@@ -592,6 +595,8 @@
    :sided-margins      [:spacing :dimensions]
    :line-height        [:line-height :number]
    :opacity            [:opacity]
+   :duration           [:duration]
+   :easing             [:cubic-bezier]
    :stroke-width       [:stroke-width :dimensions]
    :stroke-width-top   [:stroke-width :dimensions]
    :stroke-width-right [:stroke-width :dimensions]
@@ -656,6 +661,35 @@
   "Joins font family `value` into a string to be edited with a single input."
   [font-families]
   (str/join ", " font-families))
+
+(defn parse-duration
+  "The milliseconds of a duration like `200ms` or `1.5s`, or nil when it isn't
+  one. A plain number is in milliseconds."
+  [value]
+  (when-let [[_ number unit] (re-matches #"\s*(\d+(?:\.\d+)?|\.\d+)\s*(ms|s)?\s*" (str value))]
+    (when-let [number (d/parse-double number)]
+      (mth/round (cond-> number (= "s" unit) (* 1000))))))
+
+(defn valid-cubic-bezier?
+  "The four numbers of a curve. The first and the third ones are times, that
+  can't go out of it."
+  [value]
+  (and (sequential? value)
+       (= 4 (count value))
+       (every? number? value)
+       (<= 0 (nth value 0) 1)
+       (<= 0 (nth value 2) 1)))
+
+(defn parse-cubic-bezier
+  "The four numbers of a curve like `0.4, 0, 0.2, 1`, also inside of brackets or
+  of `cubic-bezier()`, or nil when it isn't one."
+  [value]
+  (let [numbers (if (string? value)
+                  (->> (str/split (str/replace value #"^\s*(cubic-bezier\(|\[)|[\])]\s*$" "") ",")
+                       (mapv #(d/parse-double (str/trim %))))
+                  value)]
+    (when (valid-cubic-bezier? numbers)
+      (vec numbers))))
 
 (def text-decoration-values #{"none" "underline" "strike-through"})
 

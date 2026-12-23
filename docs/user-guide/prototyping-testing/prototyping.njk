@@ -178,6 +178,57 @@ desc: This Penpot user guide explains how to prototype interactions, connect boa
   <li>Duration.</li>
 </ul>
 
+<h2 id="prototyping-motion">Motion</h2>
+<p>Motions make the layers of a board move without changing to another board: a card that lifts under the pointer, a title that appears word by word, a picture that goes slower than the page. You can see them at the View mode.</p>
+<p>An interaction makes a change that stays, like opening an overlay. A motion goes back when what started it ends, or plays by itself.</p>
+
+<h3 id="prototyping-motion-add">Add a motion</h3>
+<ol>
+  <li>Select one or more layers.</li>
+  <li>Open the <strong>Prototype</strong> tab of the right sidebar and press “+” at the <strong>Motion</strong> section.</li>
+  <li>Choose an effect, or <strong>Custom</strong> to start from scratch.</li>
+</ol>
+<p>Every effect is a normal motion, so you can change all its values after adding it.</p>
+
+<h3 id="prototyping-motion-triggers">When it starts</h3>
+<ul>
+  <li><strong>Hover</strong>: while the pointer is over the layer, or when it gets the focus of the keyboard. On touch screens a tap keeps it until you touch another place.</li>
+  <li><strong>Press</strong>: while the layer is pressed.</li>
+  <li><strong>When it appears</strong>: when the layer enters the screen, once or every time.</li>
+  <li><strong>While scrolling</strong>: the scroll moves it forward and back.</li>
+  <li><strong>In a loop</strong>: it never stops, and it rests while nobody can see it.</li>
+</ul>
+
+<h3 id="prototyping-motion-effects">Effects</h3>
+<ul>
+  <li><strong>Lift</strong>, <strong>Grow</strong>, <strong>Press</strong> and <strong>Reveal text</strong>, for the pointer.</li>
+  <li><strong>Fade up</strong>, <strong>Fade in</strong> and <strong>Scale in</strong>, for the layers that appear.</li>
+  <li><strong>Word by word</strong> and <strong>Letter by letter</strong>, only for texts.</li>
+  <li><strong>Parallax</strong>, for the scroll.</li>
+  <li><strong>Float</strong> and <strong>Spin</strong>, that never stop.</li>
+  <li><strong>Marquee</strong>, only for boards: their layers go around without a gap. Turn on “Clip content” in the board.</li>
+</ul>
+
+<h3 id="prototyping-motion-layers">Move other layers</h3>
+<p>The layer that starts a motion can move others of its board. Use <strong>Add layer</strong> to choose them: each one has its own position, scale, rotation, opacity and look. With <strong>Between layers</strong> they start one after the other.</p>
+
+<h3 id="prototyping-motion-tokens">Tokens</h3>
+<p>The duration and the curve of a motion can follow a <strong>Duration</strong> or an <strong>Easing</strong> token. When the token changes, so do all the motions that use it. If the token is deleted, the motions keep their last value.</p>
+
+<h3 id="prototyping-motion-code">Code</h3>
+<p>The Code tab of the inspect mode gives the CSS of the hovers, presses and loops. A <strong>JS</strong> section with a small script, that needs no library, is shown when the board has motions that CSS can't play.</p>
+
+<h3 id="prototyping-motion-accessibility">Reduced motion</h3>
+<p>If the system of the visitor asks for less motion, the changes are immediate, nothing plays by itself and all the content can be seen. The exported code does the same.</p>
+
+<h3 id="prototyping-motion-limits">Limits</h3>
+<ul>
+  <li>The parts of an imported SVG can't have motions. Use the layer that contains them.</li>
+  <li>The texts with strokes, or written from right to left, appear in one piece.</li>
+  <li>The hover of a layer inside of a marquee also moves its copies.</li>
+  <li>In the exported code, two motions that change the same value of a layer at the same time don't add up.</li>
+</ul>
+
 <h2 id="prototyping-flows">Flows</h2>
 <p>Design projects usually need to define multiple casuistics for different devices and user journeys. Flows allow you to define one or multiple starting points within the same page so you can better organize and present your prototypes.</p>
 

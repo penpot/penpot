@@ -60,15 +60,6 @@
   [node offset]
   (dom/set-style! node "translate" (if (zero? offset) "" (dm/str "0 " offset "px"))))
 
-(defn- get-board-top
-  "Distance from the start of the scroll to the top of the board. It's not
-  measured in the node of the board, that also has its clickable area."
-  [section viewport board size zoom]
-  (+ (- (:top (dom/get-bounding-rect viewport))
-        (:top (dom/get-bounding-rect section)))
-     (dom/get-scroll-pos section)
-     (* zoom (- (:y (:selrect board)) (:y size)))))
-
 (defn- get-position
   "The progress of a scene for the current scroll, and what it has to go down."
   [{:keys [interaction]} section board-top zoom]
@@ -82,7 +73,7 @@
   "True when the scene has to be shown right now. Before it starts it looks like
   the board that is below, so there is no hurry to prepare it."
   [{:keys [orig-frame] :as scene} {:keys [section viewport size zoom]}]
-  (let [board-top  (get-board-top section viewport orig-frame size zoom)
+  (let [board-top  (motion/get-content-top section viewport (:selrect orig-frame) size zoom)
         height     (* zoom (:height (:selrect orig-frame)))
         {:keys [progress pin-offset]} (get-position scene section board-top zoom)
         bottom     (+ board-top height (* zoom pin-offset))]
@@ -107,7 +98,7 @@
                      :dest-size dest-size
                      :offset (gpt/negate position)})
         duration   (-> interaction :animation :duration)
-        board-top  (get-board-top section viewport orig-frame size zoom)
+        board-top  (motion/get-content-top section viewport (:selrect orig-frame) size zoom)
         reduced?   (motion/reduced-motion?)]
 
     (smart-animate/unclip container)
@@ -200,6 +191,7 @@
        :size dest-size
        :page page
        :is-secondary true
+       :is-settled true
        :interactions-mode interactions-mode}]]))
 
 (mf/defc scroll-scenes*

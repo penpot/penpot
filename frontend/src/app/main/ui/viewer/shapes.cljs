@@ -440,6 +440,9 @@
           player             (mf/use-ctx motion/player-ctx)
           owner?             (motion/owner? player shape-id)
           clickable?         (ctsi/actionable? interactions)
+          ;; The copies of a marquee can be clicked, but only the drawn layer
+          ;; has the focus and starts by itself
+          copy?              (mf/use-ctx motion/copy-ctx)
 
           ;; The objects parameter has the shapes that we must draw. It may be a subset of
           ;; all-objects in some cases (e.g. if there are fixed elements). But for interactions
@@ -492,14 +495,15 @@
                      #(on-key-down % shape base-frame frame-offset all-objects overlays))]
 
       (mf/with-effect []
-        (let [sems (on-load shape base-frame frame-offset objects overlays)]
-          (partial run! tm/dispose! sems)))
+        (when-not copy?
+          (let [sems (on-load shape base-frame frame-offset objects overlays)]
+            (partial run! tm/dispose! sems))))
 
       (if-not svg-element?
         [:> shape-container {:shape shape
                              :cursor (when clickable? "pointer")
                              :data-motion-owner (when owner? (str shape-id))
-                             :tab-index (when (or owner? clickable?) 0)
+                             :tab-index (when (and (or owner? clickable?) (not copy?)) 0)
                              :on-pointer-down on-pointer-down
                              :on-pointer-up on-pointer-up
                              :on-pointer-cancel on-pointer-cancel
@@ -509,7 +513,7 @@
                              :on-blur (when owner? on-blur)
                              :on-key-down (when clickable? on-key-down)}
 
-         (when owner?
+         (when (or owner? (motion/watched? player shape-id))
            [:> motion/hit-area* {:shape shape
                                  :transform (gsh/transform-str shape)}])
 
@@ -536,9 +540,28 @@
                        :childs childs
                        :objects objects}]))))
 
+(defn- frame-shape
+  "A board, that can have its layers going around."
+  [shape-container]
+  (let [still-frame (frame/frame-shape shape-container)]
+    (mf/fnc frame-shape
+      {::mf/wrap-props false}
+      [props]
+      (let [shape   (unchecked-get props "shape")
+            childs  (unchecked-get props "childs")
+            player  (mf/use-ctx motion/player-ctx)
+            track   (motion/get-marquee player (:id shape))]
+        (if (and (some? track) (seq childs))
+          [:> frame/frame-container props
+           [:> motion/marquee* {:shape shape
+                                :track track
+                                :childs (frame/sort-children shape childs)
+                                :component shape-container}]]
+          [:> still-frame props])))))
+
 (defn frame-wrapper
   [shape-container]
-  (generic-wrapper-factory (frame/frame-shape shape-container)))
+  (generic-wrapper-factory (frame-shape shape-container)))
 
 (defn group-wrapper
   [shape-container]

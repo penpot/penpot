@@ -93,3 +93,77 @@
 (t/deftest a-finger-that-moves-is-not-a-tap
   (t/is (motion/tap? [10 10] [13 14]))
   (t/is (not (motion/tap? [10 10] [10 30]))))
+
+(t/deftest a-layer-waits-until-its-owner-appears
+  (let [motion (make-motion :appear image)
+        tracks (get (motion/index-motions {card {:id card :motions [motion]}}) image)]
+    (t/is (= (assoc ctsm/neutral-values :y 24 :opacity 0)
+             (motion/get-appear-values tracks #{})))
+    (t/is (= ctsm/neutral-values
+             (motion/get-appear-values tracks #{[card (:id motion)]})))
+    ;; The hover doesn't know anything about it
+    (t/is (= ctsm/neutral-values (motion/get-rest-values tracks)))))
+
+(t/deftest a-layer-bigger-than-the-screen-can-appear
+  (let [screen {:width 400 :height 800}]
+    (t/is (mth/close? 0.5 (motion/get-threshold 0.5 {:width 100 :height 100} screen)))
+    (t/is (mth/close? 0.05 (motion/get-threshold 0.5 {:width 400 :height 8000} screen)))
+    (t/is (mth/close? 0.5 (motion/get-threshold 0.5 {:width 0 :height 0} screen)))))
+
+(t/deftest the-progress-goes-from-one-side-of-the-screen-to-the-other
+  (let [progress (fn [scroll & {:as motion}]
+                   (motion/scroll-progress {:top 1000
+                                            :height 200
+                                            :viewport 800
+                                            :scroll scroll
+                                            :motion motion}))]
+    (t/is (mth/close? 0 (progress 200)))
+    (t/is (mth/close? 0.5 (progress 700)))
+    (t/is (mth/close? 1 (progress 1200)))
+    (t/is (mth/close? 0 (progress 0)))
+    (t/is (mth/close? 1 (progress 5000)))
+    (t/is (mth/close? 1 (progress 700 :range [0 0.5])))
+    (t/is (mth/close? 0.5 (progress 700 :range [0.25 0.75])))))
+
+(t/deftest the-layers-of-a-pinned-board-use-its-scroll
+  (let [interaction {:event-type :while-scrolling
+                     :destination button
+                     :scroll-start :top
+                     :scroll-distance 600
+                     :scroll-pin true}
+        objects     (fn [interaction]
+                      {uuid/zero {:id uuid/zero}
+                       card      {:id card :parent-id uuid/zero :interactions [interaction]}
+                       button    {:id button :parent-id uuid/zero}
+                       image     {:id image :parent-id card}})]
+    (t/is (= card (-> (motion/get-pinned-scene (objects interaction) image) :board :id)))
+    (t/is (= card (-> (motion/get-pinned-scene (objects interaction) card) :board :id)))
+    (t/is (nil? (motion/get-pinned-scene (objects interaction) button)))
+    (t/is (nil? (motion/get-pinned-scene (objects (assoc interaction :scroll-pin false)) image)))
+    (t/is (nil? (motion/get-pinned-scene (objects (assoc interaction :scroll-start :enter)) image)))))
+
+(t/deftest the-layers-of-a-loop-are-watched
+  (let [player (motion/make-player {card {:id card :motions [(make-motion :loop image)]}}
+                                   (volatile! #{})
+                                   false)]
+    (t/is (motion/watched? player image))
+    (t/is (not (motion/watched? player card)))))
+
+(t/deftest the-loops-that-rotate-are-inside
+  (let [turn  (ctsm/preset-motion :spin image [])
+        float (ctsm/preset-motion :float image [])
+        order (fn [& motions]
+                (->> (get (motion/index-motions {image {:id image :motions motions}}) image)
+                     (motion/sort-loops)
+                     (map (comp :id :motion))))]
+    (t/is (= [(:id turn) (:id float)] (order turn float)))
+    (t/is (= [(:id turn) (:id float)] (order float turn)))))
+
+(t/deftest only-a-board-makes-a-marquee-of-itself
+  (let [motion (ctsm/preset-motion :marquee card [])
+        player #(motion/make-player {card {:id card :motions [%]}} (volatile! #{}) false)]
+    (t/is (= motion (:motion (motion/get-marquee (player motion) card))))
+    (t/is (motion/watched? (player motion) card))
+    (t/is (empty? (motion/sort-loops (get-in (player motion) [:tracks card]))))
+    (t/is (nil? (motion/get-marquee (player (assoc-in motion [:targets 0 :shape] image)) image)))
+    (t/is (nil? (motion/get-marquee nil card)))))

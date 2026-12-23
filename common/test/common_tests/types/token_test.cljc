@@ -178,3 +178,21 @@
            {:value "{x} cd}" :cursor 3}))
   (t/is (= (cto/insert-ref "{a}{bc}" 5 "x")
            {:value "{a}{x}" :cursor 6})))
+
+(t/deftest durations-are-in-milliseconds
+  (t/is (= 200 (cto/parse-duration "200ms")))
+  (t/is (= 1500 (cto/parse-duration "1.5s")))
+  (t/is (= 200 (cto/parse-duration " 200 ")))
+  (t/is (nil? (cto/parse-duration "200px")))
+  (t/is (nil? (cto/parse-duration "-200ms")))
+  (t/is (nil? (cto/parse-duration "fast"))))
+
+(t/deftest a-curve-has-four-numbers
+  (t/is (= [0.4 0 0.2 1] (mapv #(if (== % (int %)) (int %) %) (cto/parse-cubic-bezier "0.4, 0, 0.2, 1"))))
+  (t/is (= (cto/parse-cubic-bezier "0.34, 1.56, 0.64, 1")
+           (cto/parse-cubic-bezier "cubic-bezier(0.34, 1.56, 0.64, 1)")
+           (cto/parse-cubic-bezier "[0.34, 1.56, 0.64, 1]")))
+  (t/is (= [0.4 -1 0.2 1] (cto/parse-cubic-bezier [0.4 -1 0.2 1])))
+  (t/is (nil? (cto/parse-cubic-bezier "0.4, 0, 0.2")))
+  (t/is (nil? (cto/parse-cubic-bezier "1.4, 0, 0.2, 1")))
+  (t/is (nil? (cto/parse-cubic-bezier "ease"))))

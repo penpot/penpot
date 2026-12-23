@@ -13,6 +13,7 @@
    [app.common.logic.tokens :as clo]
    [app.common.types.container :as ctn :refer [shapes-seq]]
    [app.common.types.file :refer [object-containers-seq]]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
@@ -34,8 +35,9 @@
 (defn scan-shape-applied-tokens
   "Scan a shape for applied token references to a specific token name"
   [shape token-name container]
-  (when-let [applied-tokens (:applied-tokens shape)]
-    (for [[attribute applied-token-name] applied-tokens
+  (let [entries (concat (:applied-tokens shape)
+                        (map #(vector :motions %) (ctsm/token-names (:motions shape))))]
+    (for [[attribute applied-token-name] entries
           :when (= applied-token-name token-name)]
       {:type :applied-token
        :shape-id (:id shape)
@@ -143,9 +145,15 @@
                      (pcb/with-file-data file-data)
                      (pcb/update-shapes (keys attributes-by-shape)
                                         (fn [shape]
-                                          (let [attributes (get attributes-by-shape (:id shape))]
-                                            (update shape :applied-tokens
-                                                    #(merge % (cft/attributes-map attributes {:name new-token-name})))))
+                                          (let [attributes (get attributes-by-shape (:id shape))
+                                                applied    (disj attributes :motions)]
+                                            (cond-> shape
+                                              (seq applied)
+                                              (update :applied-tokens
+                                                      #(merge % (cft/attributes-map applied {:name new-token-name})))
+
+                                              (contains? attributes :motions)
+                                              (update :motions ctsm/rename-tokens {old-token-name new-token-name}))))
                                         {:ignore-touched true}))]
              (pcb/concat-changes changes container-changes)))
          (-> (pcb/empty-changes)

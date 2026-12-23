@@ -8402,8 +8402,20 @@ msgid "workspace.options.motion.add-layer"
 msgstr "Add layer"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.amount"
+msgstr "Visible %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.corners"
 msgstr "Corners"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.direction-alternate"
+msgstr "Back and forth"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.direction-normal"
+msgstr "From the start"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.edit"
@@ -8418,6 +8430,42 @@ msgid "workspace.options.motion.layers"
 msgid_plural "workspace.options.motion.layers"
 msgstr[0] "%s layer"
 msgstr[1] "%s layers"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-clip-info"
+msgstr "Turn on “Clip content” in this board, or its layers will be seen outside of it."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-direction"
+msgstr "Direction"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-down"
+msgstr "Down"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-gap"
+msgstr "Gap"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-hover-speed"
+msgstr "Hover speed %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-left"
+msgstr "To the left"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-right"
+msgstr "To the right"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-speed"
+msgstr "Speed px/s"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-up"
+msgstr "Up"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.more"
@@ -8472,12 +8520,32 @@ msgid "workspace.options.motion.preset-custom"
 msgstr "Custom"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-fade-in"
+msgstr "Fade in"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-fade-up"
+msgstr "Fade up"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-float"
+msgstr "Float"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.preset-grow"
 msgstr "Grow"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.preset-lift"
 msgstr "Lift"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-marquee"
+msgstr "Marquee"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-parallax"
+msgstr "Parallax"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.preset-press"
@@ -8488,8 +8556,32 @@ msgid "workspace.options.motion.preset-reveal-text"
 msgstr "Reveal text"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-scale-in"
+msgstr "Scale in"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-spin"
+msgstr "Spin"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-split-letters"
+msgstr "Letter by letter"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-split-words"
+msgstr "Word by word"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.presets"
 msgstr "Effects"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.range-end"
+msgstr "Scroll end %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.range-start"
+msgstr "Scroll start %"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.remove"
@@ -8500,12 +8592,44 @@ msgid "workspace.options.motion.remove-layer"
 msgstr "Remove layer"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.repeat"
+msgstr "Play"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.repeat-every-time"
+msgstr "Every time"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.repeat-once"
+msgstr "Once"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.rotate"
 msgstr "Rotate °"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.scale"
 msgstr "Scale %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split"
+msgstr "Text"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-each"
+msgstr "Between pieces"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-letter"
+msgstr "Letter by letter"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-none"
+msgstr "In one piece"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-word"
+msgstr "Word by word"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.stagger"
@@ -8520,12 +8644,24 @@ msgid "workspace.options.motion.svg-info"
 msgstr "The parts of an imported SVG can't have motions. Use the layer that contains them."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-appear"
+msgstr "When it appears"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.trigger-hover"
 msgstr "Hover"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-loop"
+msgstr "In a loop"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.trigger-press"
 msgstr "Press"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-scroll"
+msgstr "While scrolling"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.x"
@@ -9663,6 +9799,10 @@ msgstr "Create one."
 msgid "workspace.tokens.create-token"
 msgstr "Create new %s token"
 
+#: src/app/main/ui/workspace/tokens/management/forms/form_container.cljs
+msgid "workspace.tokens.cubic-bezier-value-enter"
+msgstr "0.4, 0, 0.2, 1 or {alias}"
+
 #: src/app/main/ui/workspace/sidebar/assets/file_library.cljs:101
 msgid "workspace.tokens.current-tokens-source-tooltip"
 msgstr "This is the current Tokens source"
@@ -9690,6 +9830,10 @@ msgstr "Duplicate Tokens Group"
 #: src/app/main/data/workspace/tokens/library_edit.cljs:425
 msgid "workspace.tokens.duplicate-suffix"
 msgstr "copy"
+
+#: src/app/main/ui/workspace/tokens/management/forms/form_container.cljs
+msgid "workspace.tokens.duration-value-enter"
+msgstr "200ms, 1.5s or {alias}"
 
 #: src/app/main/ui/workspace/tokens/management/context_menu.cljs:416
 msgid "workspace.tokens.edit"

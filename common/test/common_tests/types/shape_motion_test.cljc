@@ -71,7 +71,139 @@
     (t/is (= motion (ctsm/update-look painted card dissoc :r1)))
     (t/is (= motion (ctsm/update-look motion image assoc :r1 8)))))
 
+;; --- Trigger
+
+(t/deftest another-trigger-changes-what-nobody-edited
+  (let [motion (ctsm/set-trigger (make-motion card) :appear)]
+    (t/is (= (dissoc (ctsm/default-motion :appear card) :id)
+             (dissoc motion :id)))))
+
+(t/deftest another-trigger-keeps-what-was-edited
+  (let [motion (-> (make-motion card)
+                   (assoc :duration 350)
+                   (ctsm/set-step-value card 1 :scale 2)
+                   (ctsm/set-trigger :appear))]
+    (t/is (= 350 (:duration motion)))
+    (t/is (= [{:at 1 :scale 2}] (get-in motion [:targets 0 :steps])))))
+
+(t/deftest another-trigger-removes-what-it-does-not-have
+  (let [motion (-> (first (with-look :hover look))
+                   (ctsm/set-trigger :appear)
+                   (assoc :amount 0.5 :repeat :every-time))]
+    (t/is (ctsm/valid-motions? [motion]))
+    (t/is (nil? (get-in motion [:targets 0 :look])))
+    (t/is (= #{} (set (keys (select-keys (ctsm/set-trigger motion :hover) [:amount :repeat])))))))
+
+(t/deftest the-amount-is-a-part-of-the-layer
+  (let [motion (ctsm/default-motion :appear card)]
+    (t/is (ctsm/valid-motions? [(assoc motion :amount 1 :repeat :once)]))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :amount 1.5)])))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :repeat :twice)])))))
+
+(t/deftest the-range-of-the-scroll-has-to-grow
+  (let [motion (ctsm/default-motion :scroll card)
+        with   #(vector (assoc motion :range %))]
+    (t/is (ctsm/valid-motions? (with [0.2 0.8])))
+    (t/is (not (ctsm/valid-motions? (with [0.8 0.2]))))
+    (t/is (not (ctsm/valid-motions? (with [0.5 0.5]))))
+    (t/is (not (ctsm/valid-motions? (with [0 1.5]))))))
+
+(t/deftest the-ends-of-the-range-do-not-cross
+  (let [motion (-> (ctsm/default-motion :scroll card)
+                   (ctsm/set-range-value 1 0.5))]
+    (t/is (= [0 0.5] (:range motion)))
+    (t/is (= [0.49 0.5] (:range (ctsm/set-range-value motion 0 0.8))))
+    (t/is (= [0 0.01] (:range (ctsm/set-range-value motion 1 0))))
+    (t/is (nil? (:range (ctsm/set-trigger motion :hover))))))
+
+(t/deftest a-loop-has-a-direction
+  (let [motion (ctsm/set-trigger (make-motion card) :loop)]
+    (t/is (= :alternate (:direction motion)))
+    (t/is (= :ease-in-out (:easing motion)))
+    (t/is (ctsm/valid-motions? [motion (assoc motion :direction :normal)]))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :direction :sideways)])))
+    (t/is (nil? (:direction (ctsm/set-trigger motion :hover))))))
+
 ;; --- Presets
+
+(t/deftest only-a-text-that-appears-is-divided
+  (let [motion (ctsm/preset-motion :split-letters card [])]
+    (t/is (= {:by :letter :each 30} (get-in motion [:targets 0 :split])))
+    (t/is (ctsm/valid-motions? [motion]))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :trigger :hover)])))
+    (t/is (nil? (get-in (ctsm/set-trigger motion :hover) [:targets 0 :split])))
+    (t/is (= {:by :word :each 10}
+             (get-in (ctsm/set-split motion card {:by :word :each 10}) [:targets 0 :split])))
+    (t/is (not (contains? (get-in (ctsm/set-split motion card nil) [:targets 0]) :split)))
+    (t/is (= motion (ctsm/set-split motion image nil)))
+    (t/is (ctsm/can-have-preset? :split-words {:type :text}))
+    (t/is (not (ctsm/can-have-preset? :split-words {:type :rect})))))
+
+(t/deftest a-marquee-is-a-loop-of-one-board
+  (let [motion (ctsm/preset-motion :marquee card [])]
+    (t/is (= ctsm/default-marquee (:marquee motion)))
+    (t/is (ctsm/valid-motions? [motion]))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :trigger :hover)])))
+    (t/is (not (ctsm/valid-motions? [(update motion :targets conj {:shape (uuid/next) :steps [{:at 1}]})])))
+    (t/is (not (ctsm/valid-motions? [(assoc-in motion [:marquee :speed] 0)])))
+    (t/is (ctsm/can-have-preset? :marquee {:type :frame}))
+    (t/is (not (ctsm/can-have-preset? :marquee {:type :rect})))
+    (let [motion (ctsm/set-trigger motion :hover)]
+      (t/is (nil? (:marquee motion)))
+      (t/is (= [{:at 1 :scale 1.05}] (get-in motion [:targets 0 :steps]))))))
+
+(defn- covered?
+  "Check that there is never a hole bigger than the gap in the board."
+  [{:keys [distance copies]} board content]
+  (let [end (+ (:x board) (:width board))]
+    (every? (fn [part]
+              (let [places (->> copies
+                                (map #(- (+ (:x content) %) (* part distance)))
+                                (filter #(and (< % end)
+                                              (> (+ % (:width content)) (:x board))))
+                                (sort))
+                    hole   (- distance (:width content))]
+                (and (seq places)
+                     (<= (- (first places) (:x board)) (+ hole 0.001))
+                     (<= (- end (+ (last places) (:width content))) (+ hole 0.001))
+                     (every? (fn [[a b]] (mth/close? distance (- b a))) (partition 2 1 places)))))
+            [0 0.25 0.5 0.75 0.999])))
+
+(t/deftest the-copies-of-a-marquee-fill-the-board
+  (let [layout (fn [board content]
+                 (ctsm/marquee-layout {:direction :left :gap 20} board content))
+        board  {:x 50 :y 0 :width 200 :height 40}]
+    (t/testing "the drawn one and the ones that fit"
+      (let [content {:x 60 :y 10 :width 140 :height 20}]
+        (t/is (= {:distance 160 :copies [0 160 320]} (layout board content)))
+        (t/is (covered? (layout board content) board content))))
+
+    (t/testing "a content bigger than the board needs only another one"
+      (let [content {:x 50 :y 10 :width 900 :height 20}]
+        (t/is (= [0 920] (:copies (layout board content))))))
+
+    (t/testing "a content that is not in the start has one before"
+      (let [content {:x 150 :y 10 :width 60 :height 20}]
+        (t/is (some neg? (:copies (layout board content))))
+        (t/is (covered? (layout board content) board content))))
+
+    (t/testing "there are never more than eight"
+      (let [board   {:x 0 :y 0 :width 1440 :height 40}
+            content {:x 0 :y 0 :width 10 :height 20}
+            result  (layout board content)]
+        (t/is (<= 2 (count (:copies result)) 8))
+        (t/is (= 288 (:distance result)))
+        (t/is (covered? result board content))))
+
+    (t/testing "the vertical ones use the height"
+      (t/is (= 60 (:distance (ctsm/marquee-layout {:direction :up :gap 20}
+                                                  {:x 0 :y 0 :width 100 :height 100}
+                                                  {:x 0 :y 0 :width 90 :height 40})))))))
+
+(t/deftest the-spin-does-not-change-its-speed
+  (t/is (= {:direction :normal :easing :linear}
+           (select-keys (ctsm/preset-motion :spin card []) [:direction :easing]))))
+
 
 (t/deftest the-presets-are-valid-motions
   (doseq [{:keys [id trigger]} ctsm/presets]
@@ -200,3 +332,41 @@
   (let [motion (assoc (make-motion card) :delay 100 :stagger 40)]
     (t/is (= [100 140 180] (mapv #(ctsm/target-delay motion %) (range 3))))
     (t/is (= 100 (ctsm/target-delay (dissoc motion :stagger) 2)))))
+
+(t/deftest a-motion-takes-values-from-tokens
+  (let [motion (-> (ctsm/default-motion :hover card)
+                   (ctsm/set-token :duration {:name "time.fast" :resolved-value 150.4})
+                   (ctsm/set-token :easing {:name "curve.out" :resolved-value [0.4 0 0.2 1]}))]
+    (t/is (= 150 (:duration motion)))
+    (t/is (= [0.4 0 0.2 1] (:easing motion)))
+    (t/is (= {:duration "time.fast" :easing "curve.out"} (:tokens motion)))
+    (t/is (ctsm/valid-motions? [motion]))
+    (t/is (= "cubic-bezier(0.4, 0, 0.2, 1)" (ctsm/easing->css (:easing motion))))
+    (t/is (= "ease-out" (ctsm/easing->css :ease-out)))
+    (t/is (= ["time.fast" "curve.out"] (ctsm/token-names [motion motion])))
+    ;; A value set by hand forgets its token
+    (t/is (= {:easing "curve.out"} (:tokens (ctsm/set-value motion :duration 300))))
+    (t/is (not (contains? (-> motion
+                              (ctsm/detach-token :duration)
+                              (ctsm/detach-token :easing))
+                          :tokens)))
+    ;; The time of a token is not the usual one of the trigger, even if it's the same
+    (t/is (= 200 (-> (ctsm/set-token motion :duration {:name "time" :resolved-value 200})
+                     (ctsm/set-trigger :press)
+                     (:duration))))))
+
+(t/deftest the-motions-follow-their-tokens
+  (let [motions [(-> (ctsm/default-motion :hover card)
+                     (ctsm/set-token :duration {:name "time" :resolved-value 200}))]]
+    (t/is (= 300 (-> (ctsm/set-token-values motions {"time" {:resolved-value 300}})
+                     (get-in [0 :duration]))))
+    ;; Without the token, or if it's wrong, the value is kept
+    (t/is (= motions (ctsm/set-token-values motions {})))
+    (t/is (= motions (ctsm/set-token-values motions {"time" {:errors [{}]}})))
+    (t/is (= ["quick"] (ctsm/token-names (ctsm/rename-tokens motions {"time" "quick"}))))))
+
+(t/deftest only-valid-curves-are-saved
+  (let [motion (ctsm/default-motion :hover card)]
+    (t/is (ctsm/valid-motions? [(assoc motion :easing [0.34 1.56 0.64 1])]))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :easing [1.34 1.56 0.64 1])])))
+    (t/is (not (ctsm/valid-motions? [(assoc motion :easing [0.34 1.56 0.64])])))))

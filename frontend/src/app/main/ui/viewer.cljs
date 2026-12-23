@@ -35,6 +35,7 @@
    [app.main.ui.viewer.interactions :as interactions]
    [app.main.ui.viewer.login]
    [app.main.ui.viewer.lost-hover :refer [use-lost-hover]]
+   [app.main.ui.viewer.motion :as motion]
    [app.main.ui.viewer.quiet :as quiet]
    [app.main.ui.viewer.scroll-animation :as scroll-animation]
    [app.main.ui.viewer.share-link]
@@ -461,6 +462,7 @@
         orig-viewport-ref    (mf/use-ref nil)
         current-viewport-ref (mf/use-ref nil)
         viewer-section-ref   (mf/use-ref nil)
+        motion-memory        (mf/with-memo [] (volatile! #{}))
 
         current-animations (mf/deref current-animations-ref)
 
@@ -843,23 +845,24 @@
              :share-id share-id}]
 
            [:& (mf/provider ctx/current-zoom) {:value zoom}
-            [:& viewer-wrapper
-             {:wrapper-size wrapper-size
-              :orig-frame orig-frame
-              :orig-viewport-ref orig-viewport-ref
-              :smart-animate smart-animate?
-              :page page
-              :file file
-              :users users
-              :current-viewport-ref current-viewport-ref
-              :size size
-              :frame frame
-              :interactions-mode interactions-mode
-              :overlays overlays
-              :zoom zoom
-              :section section
-              :section-ref viewer-section-ref
-              :index index}]]))]]
+            [:& (mf/provider motion/memory-ctx) {:value motion-memory}
+             [:& viewer-wrapper
+              {:wrapper-size wrapper-size
+               :orig-frame orig-frame
+               :orig-viewport-ref orig-viewport-ref
+               :smart-animate smart-animate?
+               :page page
+               :file file
+               :users users
+               :current-viewport-ref current-viewport-ref
+               :size size
+               :frame frame
+               :interactions-mode interactions-mode
+               :overlays overlays
+               :zoom zoom
+               :section section
+               :section-ref viewer-section-ref
+               :index index}]]]))]]
 
      [:& header/header {:project project
                         :index index

@@ -63,7 +63,8 @@
      "fontSizes"     with-percent
      "lineHeights"   with-percent
      "borderWidth"   length-units
-     "letterSpacing" length-units}))
+     "letterSpacing" length-units
+     "duration"      {"ms" "ms" "s" "ms"}}))
 
 (def ^:private config
   (delay (tscfg/accept-units (tsc/default-config) token-units)))
@@ -166,6 +167,17 @@
     (/ (sym/value s) 100)
     (symbol->value s)))
 
+(defn- duration->value
+  "Durations are in milliseconds, also the ones without a unit. With the unit of
+  another thing the result is a text, that is not valid."
+  [s]
+  (if (sym/number-with-unit? s)
+    (case (:unit s)
+      "ms" (sym/value s)
+      "s"  (* 1000 (sym/value s))
+      (str (sym/value s) (:unit s)))
+    (symbol->value s)))
+
 (defn- line-height->ratio
   "Line heights in pixels or rems are stored relative to the font size.
   Returns the ratio or an error when the font size is not available."
@@ -214,6 +226,7 @@
      :text-case       {:value (text-case->value (symbol->value s))}
      :text-decoration {:value (text-decoration->value (symbol->value s))}
      :opacity         {:value (fraction->value s)}
+     :duration        {:value (duration->value s)}
      {:value (symbol->value s)})))
 
 (defn- convert-token-value
@@ -244,6 +257,14 @@
       :text-decoration
       (when-not (and (string? value) (cto/valid-text-decoration value))
         (error :error.style-dictionary/invalid-token-value-text-decoration value))
+
+      :duration
+      (when-not (and (number? value) (<= 0 value))
+        (error :error.style-dictionary/invalid-token-value value))
+
+      :cubic-bezier
+      (when-not (cto/valid-cubic-bezier? value)
+        (error :error.style-dictionary/invalid-token-value (if (sequential? value) (str/join ", " value) value)))
 
       :font-weight
       (when-not (cto/valid-font-weight-variant (str value))

@@ -26,6 +26,7 @@
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.attrs :refer [editable-attrs]]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.shape.radius :as ctsr]
    [app.common.types.shape.token :as ctst]
    [app.common.types.stroke :as cts]
@@ -473,6 +474,13 @@
           (update-shapes ids update-shape nil)
           (cond-> (seq reg-ids) (pcb/resize-parents reg-ids))))))
 
+(defn- set-motion-values
+  "Set in the motions of the shapes `ids` the values of their tokens."
+  [changes ids resolved-tokens]
+  (if (empty? ids)
+    changes
+    (update-shapes changes ids #(update % :motions ctsm/set-token-values resolved-tokens) [:motions])))
+
 (defn- fix-layout-items-sizing
   "Keep the sizing of the shapes with new layout item limits, of their
   children and of their parents consistent with their layouts."
@@ -660,13 +668,19 @@
                       (keep (fn [[id values]]
                               (let [values (values-to-set objects (get objects id) values)]
                                 (when (seq values) [id values]))))
-                      values)]
-    (if (empty? values)
+                      values)
+        motion-ids (into []
+                         (keep (fn [[id attrs]]
+                                 (when (and (contains? attrs :motions) (contains? objects id))
+                                   id)))
+                         targets)]
+    (if (and (empty? values) (empty? motion-ids))
       changes
       (let [layout-ids (changed-layout-ids objects updates)
             local      (-> (pcb/empty-changes)
                            (with-meta (select-keys (meta changes) [::pcb/page ::pcb/page-id]))
                            (pcb/with-objects objects)
+                           (set-motion-values motion-ids resolved-tokens)
                            (set-shape-values updates values opts)
                            (fix-layout-items-sizing updates))
             wasm?      (= :wasm (:geometry opts))
@@ -745,17 +759,29 @@
   [values]
   (into {} (map (fn [[token-name value]] [token-name {:name token-name :resolved-value value}])) values))
 
+(defn- out-of-date-motions?
+  "Unlike the other attributes, the motions tell by themselves if they have the
+  values of their tokens."
+  [{:keys [motions]} resolved-tokens]
+  (and (some :tokens motions)
+       (not= motions (ctsm/set-token-values motions resolved-tokens))))
+
 (defn out-of-date-targets
   "Targets with the token attributes of the shapes of `objects` (only the
   shapes `ids` with them) that are out of date with `resolved-tokens`;
-  unassigned ones only with `unassigned?`."
+  unassigned ones only with `unassigned?`. The motions with tokens are the
+  attribute `:motions`."
   [objects resolved-tokens & {:keys [ids unassigned?]}]
   (into {}
         (keep (fn [id]
-                (let [shape (get objects id)]
-                  (when (seq (:applied-tokens shape))
-                    (let [attrs (cttv/out-of-date-attrs shape resolved-tokens {:unassigned? unassigned?})]
-                      (when (seq attrs) [id attrs]))))))
+                (let [shape (get objects id)
+                      attrs (cond-> #{}
+                              (seq (:applied-tokens shape))
+                              (into (cttv/out-of-date-attrs shape resolved-tokens {:unassigned? unassigned?}))
+
+                              (out-of-date-motions? shape resolved-tokens)
+                              (conj :motions))]
+                  (when (seq attrs) [id attrs]))))
         (or ids (keys objects))))
 
 (defn mark-unassigned

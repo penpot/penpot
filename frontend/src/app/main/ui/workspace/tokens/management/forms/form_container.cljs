@@ -56,6 +56,12 @@
         text-decoration-props
         (mf/spread-props props {:input-value-placeholder (tr "workspace.tokens.text-decoration-value-enter")})
 
+        duration-props
+        (mf/spread-props props {:input-value-placeholder (tr "workspace.tokens.duration-value-enter")})
+
+        cubic-bezier-props
+        (mf/spread-props props {:input-value-placeholder (tr "workspace.tokens.cubic-bezier-value-enter")})
+
         font-weight-props
         (mf/spread-props props {:input-value-placeholder (tr "workspace.tokens.font-weight-value-enter")})]
 
@@ -67,4 +73,6 @@
       :text-case [:> generic/form* text-case-props]
       :text-decoration [:> generic/form* text-decoration-props]
       :font-weight [:> generic/form* font-weight-props]
+      :duration [:> generic/form* duration-props]
+      :cubic-bezier [:> generic/form* cubic-bezier-props]
       [:> generic/form* props])))

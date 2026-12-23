@@ -7705,8 +7705,20 @@ msgid "workspace.options.motion.add-layer"
 msgstr "Katman ekle"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.amount"
+msgstr "Görünen %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.corners"
 msgstr "Köşeler"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.direction-alternate"
+msgstr "Gidip gelerek"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.direction-normal"
+msgstr "Baştan"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.edit"
@@ -7721,6 +7733,42 @@ msgid "workspace.options.motion.layers"
 msgid_plural "workspace.options.motion.layers"
 msgstr[0] "%s katman"
 msgstr[1] "%s katman"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-clip-info"
+msgstr "Bu panoda “İçeriği kırp” seçeneğini aç; yoksa katmanlar panonun dışında da görünür."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-direction"
+msgstr "Yön"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-down"
+msgstr "Aşağı"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-gap"
+msgstr "Aralık"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-hover-speed"
+msgstr "Üstündeyken hız %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-left"
+msgstr "Sola"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-right"
+msgstr "Sağa"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-speed"
+msgstr "Hız px/sn"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.marquee-up"
+msgstr "Yukarı"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.more"
@@ -7775,12 +7823,32 @@ msgid "workspace.options.motion.preset-custom"
 msgstr "Özel"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-fade-in"
+msgstr "Belir"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-fade-up"
+msgstr "Aşağıdan belir"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-float"
+msgstr "Süzül"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.preset-grow"
 msgstr "Büyüt"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.preset-lift"
 msgstr "Yükselt"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-marquee"
+msgstr "Kayan şerit"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-parallax"
+msgstr "Paralaks"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.preset-press"
@@ -7791,8 +7859,32 @@ msgid "workspace.options.motion.preset-reveal-text"
 msgstr "Metni aç"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-scale-in"
+msgstr "Büyüyerek belir"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-spin"
+msgstr "Dön"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-split-letters"
+msgstr "Harf harf"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.preset-split-words"
+msgstr "Kelime kelime"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.presets"
 msgstr "Efektler"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.range-end"
+msgstr "Kaydırma sonu %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.range-start"
+msgstr "Kaydırma başı %"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.remove"
@@ -7803,12 +7895,44 @@ msgid "workspace.options.motion.remove-layer"
 msgstr "Katmanı çıkar"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.repeat"
+msgstr "Oynatma"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.repeat-every-time"
+msgstr "Her seferinde"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.repeat-once"
+msgstr "Bir kez"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.rotate"
 msgstr "Dönme °"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.scale"
 msgstr "Ölçek %"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split"
+msgstr "Metin"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-each"
+msgstr "Parça arası"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-letter"
+msgstr "Harf harf"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-none"
+msgstr "Tek parça"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.split-word"
+msgstr "Kelime kelime"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.stagger"
@@ -7823,12 +7947,24 @@ msgid "workspace.options.motion.svg-info"
 msgstr "İçe aktarılan SVG'nin parçalarına hareket verilemez. Onları içeren katmanı kullanın."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-appear"
+msgstr "Görününce"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.trigger-hover"
 msgstr "Üzerine gelince"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-loop"
+msgstr "Sürekli"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.trigger-press"
 msgstr "Basınca"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
+msgid "workspace.options.motion.trigger-scroll"
+msgstr "Kaydırırken"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/motions.cljs
 msgid "workspace.options.motion.x"
@@ -8848,6 +8984,10 @@ msgstr "Bir tane oluşturun."
 msgid "workspace.tokens.create-token"
 msgstr "Yeni %s tokeni oluştur"
 
+#: src/app/main/ui/workspace/tokens/management/forms/form_container.cljs
+msgid "workspace.tokens.cubic-bezier-value-enter"
+msgstr "0.4, 0, 0.2, 1 ya da {alias}"
+
 #: src/app/main/ui/workspace/sidebar/assets/file_library.cljs:101
 msgid "workspace.tokens.current-tokens-source-tooltip"
 msgstr "Bu geçerli token kaynağıdır"
@@ -8871,6 +9011,10 @@ msgstr "Token Gruplarının Kopyasını Oluştur"
 #: src/app/main/data/workspace/tokens/library_edit.cljs:425
 msgid "workspace.tokens.duplicate-suffix"
 msgstr "kopyala"
+
+#: src/app/main/ui/workspace/tokens/management/forms/form_container.cljs
+msgid "workspace.tokens.duration-value-enter"
+msgstr "200ms, 1.5s ya da {alias}"
 
 #: src/app/main/ui/workspace/tokens/management/context_menu.cljs:416
 msgid "workspace.tokens.edit"

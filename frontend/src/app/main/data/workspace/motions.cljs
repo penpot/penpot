@@ -32,7 +32,8 @@
     (watch [_ _ _]
       (rx/of (dwsh/update-shapes shape-ids
                                  (fn [{:keys [id motions] :as shape} objects]
-                                   (if (< (count motions) ctsm/max-motions)
+                                   (if (and (< (count motions) ctsm/max-motions)
+                                            (ctsm/can-have-preset? preset-id shape))
                                      (let [text-ids (filter #(cfh/text-shape? objects %)
                                                             (cfh/get-children-ids objects id))]
                                        (update shape :motions ctsm/add-motion

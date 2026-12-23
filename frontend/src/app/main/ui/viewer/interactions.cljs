@@ -47,6 +47,8 @@
         vbox      (:vbox size)
         is-fixed  (true? is-fixed)
 
+        viewport-ref (motion/use-viewport-ref)
+
         ;; All of this has to be the same between renders: the wrappers are
         ;; components made from it, and new ones draw all the board again.
         frame     (mf/with-memo [frame is-fixed]
@@ -108,7 +110,8 @@
     [:& (mf/provider shapes/base-frame-ctx) {:value base}
      [:& (mf/provider shapes/frame-offset-ctx) {:value offset}
       (if is-fixed
-        [:svg {:class (stl/css :fixed)
+        [:svg {:ref viewport-ref
+               :class (stl/css :fixed)
                :view-box vbox
                :width (:width size)
                :height (:height size)
@@ -133,7 +136,8 @@
                         :z-index 1}}
           [:& wrapper-fixed {:shape fixed-frame :view-box vbox}]]
 
-         [:svg {:class (stl/css :not-fixed)
+         [:svg {:ref viewport-ref
+                :class (stl/css :not-fixed)
                 :view-box vbox
                 :width (:width size)
                 :height (:height size)
@@ -145,7 +149,7 @@
 
 (mf/defc viewport*
   {::mf/wrap [mf/memo]}
-  [{:keys [interactions-mode frame-offset size delta page frame base-frame is-fixed is-secondary]}]
+  [{:keys [interactions-mode frame-offset size delta page frame base-frame is-fixed is-secondary is-settled]}]
   (let [;; NOTE: with `use-equal-memo` hook we ensure that all values
         ;; conserves the reference identity for avoid unnecessary
         ;; dummy rerenders.
@@ -220,7 +224,9 @@
                                         :delta delta
                                         :is-fixed is-fixed}]
       [:> motion/player-provider* {:objects objects
-                                   :is-still (true? is-secondary)}
+                                   :size size
+                                   :is-still (true? is-secondary)
+                                   :is-settled is-settled}
        [:> viewport-svg* {:page page
                           :frame frame
                           :base base

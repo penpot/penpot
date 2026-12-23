@@ -1,10 +1,12 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { ViewerPage } from "../pages/ViewerPage";
 
 const fileId = "ce100000-0000-0000-0000-000000000001";
 const pageId = "ce100000-0000-0000-0000-000000000002";
 
 const scene = "ce100000-0001-0000-0000-000000000002";
+const card = "ce100000-0001-0000-0000-000000000003";
 const footer = "ce100000-0001-0000-0000-000000000004";
 const endCard = "ce100000-0003-0000-0000-000000000002";
 
@@ -33,10 +35,11 @@ const scrollScene = async (viewer, start, part) => {
   );
 };
 
-const openPage = async (page) => {
+const openPage = async (page, prepare = () => {}) => {
   const viewer = new ViewerPage(page);
   await viewer.setupLoggedInUser();
   await viewer.setupFileWithScrollAnimation();
+  await prepare();
   await viewer.goToViewer({ fileId, pageId });
   await expect(layer(viewer, footer)).toBeAttached();
   await expect(page.getByTestId("scroll-scene")).toBeAttached();
@@ -102,4 +105,55 @@ test("The destination gets the clicks only when it arrives", async ({
   await expect(board).not.toHaveAttribute("inert", "");
   await scrollScene(viewer, start, 0.2);
   await expect(board).toHaveAttribute("inert", "");
+});
+
+test("The layers of a pinned board move with its animation", async ({
+  page,
+}) => {
+  // The same file, with a scroll motion in the card of the scene
+  const addMotion = async () => {
+    const path = new URL(
+      "../../data/viewer/get-file-fragment-scroll-animation.json",
+      import.meta.url,
+    );
+    const fragment = JSON.parse(await readFile(path, "utf8"));
+    const shape = fragment["~:data"]["~:objects"][`~u${card}`]["~#shape"];
+    shape["~:motions"] = [
+      {
+        "~:id": "~uce100000-0009-0000-0000-000000000001",
+        "~:trigger": "~:scroll",
+        "~:duration": 0,
+        "~:delay": 0,
+        "~:easing": "~:linear",
+        "~:origin": "~:center",
+        "~:targets": [
+          {
+            "~:shape": `~u${card}`,
+            "~:steps": [{ "~:at": 0 }, { "~:at": 1, "~:rotate": 90 }],
+          },
+        ],
+      },
+    ];
+    await page.route(/get-file-fragment\?/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/transit+json",
+        body: JSON.stringify(fragment),
+      }),
+    );
+  };
+  const { viewer, start } = await openPage(page, addMotion);
+
+  const angle = async (part) => {
+    await scrollScene(viewer, start, part);
+    return layer(viewer, card)
+      .locator("> [data-motion='scroll']")
+      .evaluate((node) => {
+        const matrix = new DOMMatrix(getComputedStyle(node).transform);
+        return Math.round((Math.atan2(matrix.b, matrix.a) * 180) / Math.PI);
+      });
+  };
+  expect(await angle(0)).toBe(0);
+  expect(await angle(0.5)).toBe(45);
+  expect(await angle(1)).toBe(90);
 });

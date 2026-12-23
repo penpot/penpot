@@ -704,3 +704,41 @@
                    (t/is (= 30 (get-in resolved ["size" :resolved-value])) "1rem = the file's base font size")
                    (t/is (not (contains? resolved "broken")) "a token that doesn't resolve is left out")
                    (done)))))))
+
+(def ^:private motion-tokens
+  [{:name "fast" :value "200ms" :type :duration}
+   {:name "slow" :value "1.5s" :type :duration}
+   {:name "plain" :value "80" :type :duration}
+   {:name "alias" :value "{fast}" :type :duration}
+   {:name "length" :value "20px" :type :duration}
+   {:name "curve" :value "0.34, 1.56, 0.64, 1" :type :cubic-bezier}
+   {:name "back" :value "0.4, -0.5, 0.2, 1" :type :cubic-bezier}
+   {:name "curve-alias" :value "{curve}" :type :cubic-bezier}
+   {:name "short" :value "0.4, 0, 0.2" :type :cubic-bezier}
+   {:name "outside" :value "1.4, 0, 0.2, 1" :type :cubic-bezier}])
+
+(defn- check-motion-tokens
+  [resolved]
+  (let [value #(get-in resolved [% :resolved-value])]
+    (t/is (= 200 (value "fast")))
+    (t/is (= 1500 (value "slow")))
+    (t/is (= 80 (value "plain")))
+    (t/is (= 200 (value "alias")))
+    (t/is (= [0.34 1.56 0.64 1] (value "curve")))
+    (t/is (= [0.4 -0.5 0.2 1] (value "back")))
+    (t/is (= [0.34 1.56 0.64 1] (value "curve-alias")))
+    (doseq [name ["length" "short" "outside"]]
+      (t/is (nil? (value name)))
+      (t/is (= :error.style-dictionary/invalid-token-value (get-in resolved [name :errors 0 :error/code])) name))))
+
+(t/deftest resolve-motion-tokens-test
+  (check-motion-tokens (ts/resolve-tokens (apply tokens-map motion-tokens))))
+
+(t/deftest resolve-motion-tokens-style-dictionary-test
+  (t/async done
+    (->> (sd/resolve-tokens (apply tokens-map motion-tokens))
+         (rx/subs! check-motion-tokens
+                   (fn [cause]
+                     (t/is (nil? cause))
+                     (done))
+                   done))))

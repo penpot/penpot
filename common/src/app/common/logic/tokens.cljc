@@ -6,11 +6,13 @@
 
 (ns app.common.logic.tokens
   (:require
+   [app.common.data :as d]
    [app.common.files.changes :as ch]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [tokenscript.processor :as tsp]))
@@ -199,10 +201,15 @@
 ;; references themselves, never a matching piece of text. Shapes apply
 ;; tokens by name too, in `:applied-tokens`.
 
+(defn- applied-names
+  "Names of the tokens of a shape and of its motions."
+  [{:keys [applied-tokens motions]}]
+  (concat (vals applied-tokens) (ctsm/token-names motions)))
+
 (defn- shapes-applying
   "The shapes of `container` with one of the tokens of `names` applied."
   [container names]
-  (filter (fn [shape] (some names (vals (:applied-tokens shape))))
+  (filter (fn [shape] (some names (applied-names shape)))
           (ctn/shapes-seq container)))
 
 (defn- generate-rename-applied-tokens
@@ -217,7 +224,9 @@
                          (pcb/with-file-data file-data)
                          (pcb/update-shapes ids
                                             (fn [shape]
-                                              (update shape :applied-tokens update-vals #(get renames % %)))
+                                              (-> shape
+                                                  (d/update-when :applied-tokens update-vals #(get renames % %))
+                                                  (d/update-when :motions ctsm/rename-tokens renames)))
                                             {:ignore-touched true}))
                      (pcb/concat-changes changes))
                 changes)))
@@ -295,7 +304,7 @@
                      0)
         attributes (->> (ctf/object-containers-seq file-data)
                         (mapcat #(shapes-applying % names))
-                        (mapcat (comp vals :applied-tokens))
+                        (mapcat applied-names)
                         (filter names)
                         (count))]
     (+ tokens attributes)))

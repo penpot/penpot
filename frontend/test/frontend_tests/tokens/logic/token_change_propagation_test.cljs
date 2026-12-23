@@ -14,6 +14,7 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as tho]
+   [app.common.types.shape.motion :as ctsm]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.main.data.workspace.thumbnails :as dwt]
@@ -209,3 +210,41 @@
          (t/is (cleared? :board-1))
          (t/is (not (cleared? :board-2)))))
       (rx/dispose! store))))
+
+(defn- setup-file-with-motions
+  "Two rects with a hover that lasts as long as the token `time`."
+  []
+  (let [motion (-> (ctsm/default-motion :hover (thi/new-id! :target))
+                   (ctsm/set-token :duration {:name "time" :resolved-value 200}))]
+    (-> (tho/sample-file-with-tokens
+         :lib-fn #(-> %
+                      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-base)
+                                                         :name "base"))
+                      (ctob/add-token (thi/id :set-base)
+                                      (ctob/make-token {:id (thi/new-id! :time)
+                                                        :name "time"
+                                                        :value "200ms"
+                                                        :type :duration})))
+         :status-fn #(ctos/set-tokens-status % #{} #{(thi/id :set-base)}))
+        (ctho/add-rect :rect-1 :motions [motion])
+        (ctho/add-rect :rect-2 :motions [motion]))))
+
+(defn- durations-of
+  [store]
+  (let [file (ths/get-file-from-state @store)]
+    (mapv #(get-in (cths/get-shape file %) [:motions 0 :duration]) [:rect-1 :rect-2])))
+
+(t/deftest ^:async test-editing-a-token-updates-the-motions
+  (let [store (ths/setup-store (setup-file-with-motions))]
+    (await
+     (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+       (st/emit! (tohs/watch-undo-stack)
+                 dwu/reinitialize-undo
+                 (dwtl/update-token (thi/id :set-base) (thi/id :time) {:value "300ms"}))
+       (await (async/wait-for-store store #(and (= [300 300] (durations-of store))
+                                                (empty? (get-in @store [:workspace-undo :actions])))
+                                    "propagated"))
+       (st/emit! dwu/undo)
+       (await (async/wait-for-store store #(= [200 200] (durations-of store)) "undone"))
+       (t/is (= [200 200] (durations-of store)))))
+    (rx/dispose! store)))
