@@ -1277,7 +1277,7 @@ The container refuses to start if either value is not valid.
 There are other flags that are useful for a more customized Penpot experience. This section has the list of the flags meant
 for the user:
 
-- <code class="language-bash">enable-cors</code>: Enables the default cors cofiguration that allows all domains
+- <code class="language-bash">enable-cors</code>: Enables the default cors configuration that allows all domains
   (this configuration is designed only for dev purposes right now)
 - <code class="language-bash">enable-backend-api-doc</code>: Enables the <code class="language-bash">/api/doc</code>
   endpoint that lists all rpc methods available on backend
