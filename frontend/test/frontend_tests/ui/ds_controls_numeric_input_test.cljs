@@ -141,6 +141,12 @@
   (t/testing "works with nil focused-id (no current selection)"
     (t/is (= 0 (next-focus-index sample-options nil :down)))))
 
+(defn- next-immediate
+  "Resolves after the tasks React's scheduler queued with `setImmediate`
+  so far have run."
+  []
+  (js/Promise. (fn [resolve] (js/setImmediate resolve))))
+
 (defn- ^:async get-opacity-pill-text
   "The text of the pill of an opacity field at 50% with `token` applied."
   [token]
@@ -168,7 +174,8 @@
             (reset! text (some (fn [button]
                                  (not-empty (.-textContent button)))
                                (array-seq (.querySelectorAll container "button"))))
-            (rd/flushSync #(.unmount root)))))))
+            (rd/flushSync #(.unmount root))
+            (await (next-immediate)))))))
     @text))
 
 (t/deftest ^:async opacity-pill-shows-a-valid-token-as-a-percentage
