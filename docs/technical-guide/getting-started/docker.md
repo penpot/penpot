@@ -281,7 +281,7 @@ Besides, your host configuration needs to make a proxy to http://localhost:9001.
     may limit the usage of Penpot; as an example, the clipboard does not work with HTTP.
 </p>
 
-Below, you can see three examples with three different proxys:
+Below, you can see three examples with three different proxies:
 
 ### Example with NGINX
 
