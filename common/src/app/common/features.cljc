@@ -48,8 +48,6 @@
     "fdata/shape-data-type"
     "fdata/path-data"
     "components/v2"
-    "components/swap-group"
-    "components/text-overrides"
     "styles/v2"
     "layout/grid"
     "plugins/runtime"
@@ -70,8 +68,6 @@
     "styles/v2"
     "layout/grid"
     "components/v2"
-    "components/swap-group"
-    "components/text-overrides"
     "plugins/runtime"
     "design-tokens/v1"
     "tokens/numeric-input"
@@ -101,9 +97,7 @@
 ;; or modifying a file or creating or modifying a team
 (def no-team-inheritable-features
   #{"fdata/path-data"
-    "fdata/shape-data-type"
-    "components/swap-group"
-    "components/text-overrides"})
+    "fdata/shape-data-type"})
 
 ;; This is a set of features that does not require an explicit
 ;; migration like components/v2 or the migration is not mandatory to
@@ -114,8 +108,6 @@
         "design-tokens/v1"
         "fdata/shape-data-type"
         "fdata/path-data"
-        "components/swap-group"
-        "components/text-overrides"
         "tokens/numeric-input"
         "variants/v1"
         "token-values/v1"}
@@ -148,10 +140,16 @@
     :feature-token-values "token-values/v1"
     nil))
 
+;; Names of features that a file may store but that no longer exist
+(def ^:private removed-features
+  #{"components/swap-group"
+    "components/text-overrides"})
+
 (defn migrate-legacy-features
-  "A helper that translates old feature names to new names"
+  "A helper that translates old feature names to new names and drops the
+  names of removed features"
   [features]
-  (cond-> (or features #{})
+  (cond-> (reduce disj (or features #{}) removed-features)
     (contains? features "storage/pointer-map")
     (-> (conj "fdata/pointer-map")
         (disj "storage/pointer-map"))
@@ -231,7 +229,7 @@
   enabled features set on backend with the provided featured set by
   the penpot file"
   [enabled-features file-features]
-  (let [file-features (into #{} xf-remove-ephimeral file-features)
+  (let [file-features (into #{} xf-remove-ephimeral (migrate-legacy-features file-features))
         not-supported (-> enabled-features
                           (set/difference file-features)
                           ;; NOTE: we don't want to raise a feature-mismatch

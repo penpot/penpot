@@ -6,12 +6,11 @@
 
 (ns common-tests.files.convert-text-overrides-test
   "The conversion of the text override groups of files older than the
-   feature components/text-overrides (`:text-content-attribute` and
+   groups per style (`:text-content-attribute` and
    `:text-content-structure`) to one group for the letters and one per
    style. Texts are written in the notation of
    `app.common.test-helpers.texts`."
   (:require
-   [app.common.features :as cfeat]
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.migrations :as fmg]
    [app.common.test-helpers.components :as thc]
@@ -132,22 +131,19 @@
         file'          (binding [cfcp/*defer-unreachable* true]
                          (convert file))]
     (t/is (= (touched file :lib-copy-text) (touched file' :lib-copy-text)))
-    (t/is (::cfcp/deferred-texts (meta (:data file'))))
+    (t/is (cfcp/deferred? (:data file')))
     (t/is (= #{:content-group :text-content-fills}
              (touched (convert file' {(:id library) library}) :lib-copy-text)))))
 
-(t/deftest migration-converts-and-adds-the-feature
+(t/deftest migration-converts-the-old-flags
   (let [old  (-> (old-copy [[["Price: " {:color :red}] ["$10" {:weight 700 :color :red}]]]
                            #{:content-group :text-content-attribute})
-                 (update :features disj "components/text-overrides")
-                 (assoc :migrations (disj fmg/available-migrations "0046-recompute-text-overrides")))
+                 (assoc :migrations (disj fmg/available-migrations "0045-convert-component-overrides")))
         file (fmg/migrate-file old (delay {}))]
-    (t/is (contains? (:features file) "components/text-overrides"))
-    (t/is (contains? cfeat/default-features "components/text-overrides"))
     (t/is (= #{:content-group :text-content-fills} (touched file :copy-child)))))
 
 (t/deftest migration-converts-a-content-group-alone
   (let [old  (-> (old-copy [[["Cost: "] ["$10" {:weight 700}]]] #{:content-group})
-                 (assoc :migrations (disj fmg/available-migrations "0047-recompute-content-group-alone")))
+                 (assoc :migrations (disj fmg/available-migrations "0045-convert-component-overrides")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (= #{:content-group :text-content-text} (touched file :copy-child)))))

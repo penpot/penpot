@@ -5,10 +5,9 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns common-tests.files.convert-swap-slots-test
-  "The conversion of swap slots, the form files older than the feature
-  components/swap-group store swaps in, to override groups."
+  "The conversion of swap slots, the form files older than the
+  `:swap-group` override store swaps in, to override groups."
   (:require
-   [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.helpers :as cfh]
@@ -189,7 +188,7 @@
         file'          (binding [cfcp/*defer-unreachable* true]
                          (convert file))]
     (t/is (= (swap-state file :outer-star) (swap-state file' :outer-star)))
-    (t/is (::cfcp/deferred-swaps (meta (:data file'))))
+    (t/is (cfcp/deferred? (:data file')))
     (t/is (= {:shape-ref (thi/id :inner-star) :touched #{:swap-group}}
              (swap-state (convert file' {(:id library) library}) :outer-star)))))
 
@@ -217,7 +216,7 @@
         file'     (binding [cfcp/*defer-unreachable* true]
                     (convert file))]
     (t/is (= (swap-state file :outer-star) (swap-state file' :outer-star)))
-    (t/is (::cfcp/deferred-swaps (meta (:data file'))))
+    (t/is (cfcp/deferred? (:data file')))
     (t/is (= {:shape-ref (thi/id :inner-star) :touched #{:swap-group}}
              (swap-state (convert file' libraries) :outer-star)))))
 
@@ -250,16 +249,12 @@
     (t/is (= {:shape-ref slot :touched #{:swap-group}}
              (swap-state file :copy-star)))))
 
-(t/deftest migration-converts-and-adds-the-feature
+(t/deftest migration-converts-swap-slots
   (let [old  (-> (setup)
                  (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
-                 (update :features disj "components/swap-group")
                  (assoc :migrations (disj fmg/available-migrations
-                                          "0045-convert-swap-slots-to-swap-groups")))
+                                          "0045-convert-component-overrides")))
         file (fmg/migrate-file old (delay {}))]
-    (t/is (contains? (:features file) "components/swap-group"))
-    (t/is (not (contains? (:features old) "components/swap-group")))
-    (t/is (contains? cfeat/default-features "components/swap-group"))
     (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
              (swap-state file :copy-star)))))
 
@@ -366,7 +361,7 @@
         file    (binding [cfcp/*defer-unreachable* true]
                   (convert-pre-slot old))]
     (t/is (= (swap-state old :copy-star) (swap-state file :copy-star)))
-    (t/is (::cfcp/deferred-pre-slot-swaps (meta (:data file))))
+    (t/is (cfcp/deferred? (:data file)))
     (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
              (swap-state (convert-pre-slot file {(:id library) library}) :copy-star)))))
 
@@ -381,7 +376,7 @@
                     (without-slot :copy-star))
         file    (binding [cfcp/*defer-unreachable* true]
                   (convert-pre-slot old))]
-    (t/is (::cfcp/deferred-pre-slot-swaps (meta (:data file))))
+    (t/is (cfcp/deferred? (:data file)))
     (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
              (swap-state (convert-pre-slot file {(:id library) library}) :copy-star)))))
 
@@ -389,7 +384,7 @@
   (let [old  (-> (setup)
                  (tho/swap-component-in-shape :copy-star :heart :as-slot? true)
                  (without-slot :copy-star)
-                 (assoc :migrations (disj fmg/available-migrations "0049-mark-swaps-without-slot")))
+                 (assoc :migrations (disj fmg/available-migrations "0045-convert-component-overrides")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
              (swap-state file :copy-star)))))

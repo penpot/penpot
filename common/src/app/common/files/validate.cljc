@@ -485,8 +485,8 @@
 
 (defn- check-valid-touched
   "Validate that the text touched flags are coherent: a text override group
-  implies `:content-group`, and the groups of files older than the feature
-  components/text-overrides are gone."
+  implies `:content-group`, and the groups of files older than the overrides
+  per style are gone."
   [shape file page]
   (let [touched-groups   (or (:touched shape) #{})
         content-touched? (touched-groups :content-group)

@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.common.files.swap-slots
-  "Files older than the feature components/swap-group mark a swapped copy
+  "Files older than the `:swap-group` override mark a swapped copy
   head with a swap slot: a touched group `swap-slot-<id>`, where the id is
   the deepest main child of the position the head takes. Validation reports
   them, and the migrations read and repair them until

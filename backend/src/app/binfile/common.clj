@@ -1060,7 +1060,7 @@
 
 (defn process-imported-file
   "Process a file read from a binfile. The shapes in older forms that need a
-  library not linked yet are left for `convert-deferred!`."
+  library not linked yet are left for `convert-deferred-files`."
   [cfg {:keys [id] :as file}]
   (let [file (binding [cfcp/*defer-unreachable* true]
                (process-file cfg file))]
@@ -1068,7 +1068,7 @@
       (vswap! *state* update :deferred (fnil conj #{}) id))
     file))
 
-(defn convert-deferred!
+(defn convert-deferred-files
   "Convert the shapes the import left in older forms in its files, once the
   libraries of the files are linked."
   [cfg]
@@ -1076,7 +1076,7 @@
     (doseq [file-id (:deferred @*state*)]
       (let [file (get-file cfg file-id :realize? true :migrate? false)
             libs (get-resolved-file-libraries cfg file)]
-        (update-file! cfg (update file :data cfcp/convert-deferred libs))))))
+        (update-file! cfg (update file :data cfcp/convert-component-overrides libs))))))
 
 (defn- encode-file
   [cfg {:keys [id features] :as file}]

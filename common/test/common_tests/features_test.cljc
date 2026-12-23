@@ -32,6 +32,20 @@
     (t/is (= enabled
              (cfeat/check-file-features! enabled team-features)))))
 
+;; Files stored while the component overrides had features of their own.
+
+(def ^:private features-with-removed-ones
+  (conj cfeat/default-features "components/swap-group" "components/text-overrides"))
+
+(t/deftest removed-features-are-dropped-from-a-file
+  (t/is (= cfeat/default-features
+           (cfeat/migrate-legacy-features features-with-removed-ones))))
+
+(t/deftest file-with-removed-features-opens
+  (let [enabled (cfeat/get-team-enabled-features #{} {:features cfeat/default-features})]
+    (t/is (= enabled
+             (cfeat/check-file-features! enabled features-with-removed-ones)))))
+
 ;; The same newer version saves the resolved token values on the shapes
 ;; (`:token-values`). They are declared here so this version validates
 ;; and keeps them.

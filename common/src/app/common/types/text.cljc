@@ -831,7 +831,7 @@
 
 (defn text-overrides
   "The text override groups in the touched groups `touched`. Files older
-   than the feature components/text-overrides hold `:text-content-attribute`
+   than the groups per style hold `:text-content-attribute`
    (any style) and `:text-content-structure` (letters and styles), which
    stand for every group they may cover."
   [touched]
