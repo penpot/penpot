@@ -100,7 +100,8 @@
 (t/deftest suspended-shortcuts-do-not-run-or-prevent-default
   (let [calls     (atom 0)
         prevented (atom 0)
-        event     #js {:preventDefault (fn [] (swap! prevented inc))}
+        event     #js {:type "keydown"
+                       :preventDefault (fn [] (swap! prevented inc))}
         handler   (#'shortcuts/wrap-cb :test (fn [_] (swap! calls inc)))]
     (shortcuts/suspend-shortcuts)
     (try
@@ -113,10 +114,28 @@
     (t/is (= 1 @calls))
     (t/is (= 1 @prevented))))
 
+(t/deftest suspended-shortcuts-allow-keyup-callbacks
+  (let [types     (atom [])
+        prevented (atom 0)
+        event     #js {:type "keyup"
+                       :preventDefault (fn [] (swap! prevented inc))}
+        handler   (#'shortcuts/wrap-cb
+                   :test
+                   (fn [event]
+                     (swap! types conj (unchecked-get event "type"))))]
+    (shortcuts/suspend-shortcuts)
+    (try
+      (handler event)
+      (t/is (= ["keyup"] @types))
+      (t/is (= 1 @prevented))
+      (finally
+        (shortcuts/resume-shortcuts)))))
+
 (t/deftest ^:async a-ds-dialog-suspends-shortcuts-while-open
   (let [calls     (atom 0)
         prevented (atom 0)
-        event     #js {:preventDefault (fn [] (swap! prevented inc))}
+        event     #js {:type "keydown"
+                       :preventDefault (fn [] (swap! prevented inc))}
         handler   (#'shortcuts/wrap-cb :test (fn [_] (swap! calls inc)))]
     (await
      (with-dialog

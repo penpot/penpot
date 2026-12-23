@@ -217,7 +217,8 @@
   (pos? @shortcut-suspensions))
 
 (defn suspend-shortcuts
-  "Stop running shortcut callbacks until the matching `resume-shortcuts`."
+  "Stop running shortcut callbacks, except keyup, until the matching
+  `resume-shortcuts`."
   []
   (swap! shortcut-suspensions inc))
 
@@ -229,7 +230,10 @@
 (defn- wrap-cb
   [key cb]
   (fn [event]
-    (when-not (shortcuts-suspended?)
+    ;; Let keyup through while suspended so keys pressed before a dialog
+    ;; opened can release their state, such as measure distances.
+    (when-not (and (shortcuts-suspended?)
+                   (not= "keyup" (unchecked-get event "type")))
       (log/debug :msg (str "Shortcut" key))
       (when (unchecked-get event "preventDefault")
         (.preventDefault event))
