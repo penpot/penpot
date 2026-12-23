@@ -1266,16 +1266,11 @@ msgstr "設定を更新"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "あなたは組織「%s」のメンバーではなくなりました"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "ベータ"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
 "WebGL "
-"レンダリングはパフォーマンスを向上させる可能性がありますが、ベータ版のため動作が不安定な場合があります。キャンバス、エクスポート（SVG/"
-"PDF）、表示モードの間で見た目に違いが出ることがあります。"
+"レンダリングはパフォーマンスを向上させる可能性があります。キャンバス、エクスポート（SVG/PDF）、表示モードの間で見た目に違いが出ることがあります。"
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6126,7 +6121,7 @@ msgstr "定規ガイドへのスナップを無効化"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "WebGL レンダリングを無効化（ベータ）"
+msgstr "WebGL レンダリングを無効化"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6150,7 +6145,7 @@ msgstr "定規ガイドにスナップ"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "WebGL レンダリングを有効化（ベータ）"
+msgstr "WebGL レンダリングを有効化"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

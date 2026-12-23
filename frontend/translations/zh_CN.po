@@ -1032,13 +1032,9 @@ msgstr "取消发布库"
 msgid "dashboard.update-settings"
 msgstr "更新设置"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "测试版"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
-msgstr "WebGL 渲染可以提升性能，但目前仍处于测试阶段，稳定性可能较低。画布、导出内容（SVG/PDF）和查看模式之间可能存在一些视觉差异。"
+msgstr "WebGL 渲染可以提升性能。画布、导出内容（SVG/PDF）和查看模式之间可能存在一些视觉差异。"
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -5406,7 +5402,7 @@ msgstr "禁用“吸附到标尺参考线”"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "禁用 WebGL 渲染（测试版）"
+msgstr "禁用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -5430,7 +5426,7 @@ msgstr "启用“吸附到标尺参考线”"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "启用 WebGL 渲染（测试版）"
+msgstr "启用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

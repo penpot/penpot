@@ -1324,16 +1324,11 @@ msgstr "Einstellungen aktualisieren"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Sie sind kein Mitglied der Organisation %s mehr"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Die WebGL-Darstellung kann die Leistung verbessern, befindet sich aber in "
-"der Beta und kann weniger stabil sein. Zwischen Arbeitsfläche, Exporten "
-"(SVG/PDF) und der Ansicht können sichtbare Unterschiede auftreten."
+"Die WebGL-Darstellung kann die Leistung verbessern. Zwischen Arbeitsfläche, "
+"Exporten (SVG/PDF) und der Ansicht können sichtbare Unterschiede auftreten."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"

@@ -1335,16 +1335,12 @@ msgstr "Sauvegarder les paramètres"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Tu n'es plus membre de l'organisation %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Bêta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Le rendu WebGL peut améliorer la performance, mais est en bêta et peut être "
-"moins stable. Des différences visuelles peuvent apparaître entre le "
-"canevas, les exportations (SVG/PDF) et le mode visionnement."
+"Le rendu WebGL peut améliorer la performance. Des différences visuelles "
+"peuvent apparaître entre le canevas, les exportations (SVG/PDF) et le mode "
+"visionnement."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6395,7 +6391,7 @@ msgstr "Désactiver l'accrochage aux guides règles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Désactiver le rendu WebGL (bêta)"
+msgstr "Désactiver le rendu WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6419,7 +6415,7 @@ msgstr "Accrochage aux règles guides"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Activer le rendu WebGL (bêta)"
+msgstr "Activer le rendu WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

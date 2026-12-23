@@ -1328,15 +1328,10 @@ msgstr "Ayarları güncelle"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Artık %s organizasyonunun üyesi değilsiniz"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"WebGL görselleştirme performansı iyileştirebilir, ancak bu özellik henüz "
-"beta aşamasındadır ve daha az kararlı olabilir. Tuval, dışa aktarımlar "
+"WebGL görselleştirme performansı iyileştirebilir. Tuval, dışa aktarımlar "
 "(SVG/PDF) ve görüntüleme modu arasında bazı görsel farklılıklar ortaya "
 "çıkabilir."
 
@@ -6420,7 +6415,7 @@ msgstr "Cetvel kılavuzlarına tutturmayı devre dışı bırak"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "WebGL görselleştirmeyi devre dışı bırak (beta)"
+msgstr "WebGL görselleştirmeyi devre dışı bırak"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6444,7 +6439,7 @@ msgstr "Cetvel kılavuzlarına tuttur"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "WebGL görselleştirmeyi etkinleştir (beta)"
+msgstr "WebGL görselleştirmeyi etkinleştir"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

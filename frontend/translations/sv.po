@@ -1325,16 +1325,11 @@ msgstr "Uppdatera inställningarna"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Du är inte längre medlem i organisation %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"WebGL-rendering kan förbättra prestandan, men den är i beta och kan vara "
-"mindre stabil. Visuella skillnader kan förekomma mellan arbetsytan, "
-"exporterna (SVG/PDF) och visningsläget."
+"WebGL-rendering kan förbättra prestandan. Visuella skillnader kan förekomma "
+"mellan arbetsytan, exporterna (SVG/PDF) och visningsläget."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6420,7 +6415,7 @@ msgstr "Inaktivera fäst till linjaler"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Inaktivera WebGL-rendering (beta)"
+msgstr "Inaktivera WebGL-rendering"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6444,7 +6439,7 @@ msgstr "Fäst till linjaler"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Aktivera WebGL-rendering (beta)"
+msgstr "Aktivera WebGL-rendering"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

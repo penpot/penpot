@@ -1480,16 +1480,11 @@ msgstr "Update settings"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "You are no longer a member of the organization %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"WebGL rendering can improve performance, but it is in beta and may be less "
-"stable. Some visual differences may appear between the canvas, exports "
-"(SVG/PDF), and view mode."
+"WebGL rendering can improve performance. Some visual differences may appear "
+"between the canvas, exports (SVG/PDF), and view mode."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6989,7 +6984,7 @@ msgstr "Disable snap to ruler guides"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Disable WebGL rendering (beta)"
+msgstr "Disable WebGL rendering"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -7013,7 +7008,7 @@ msgstr "Snap to ruler guides"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Enable WebGL rendering (beta)"
+msgstr "Enable WebGL rendering"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

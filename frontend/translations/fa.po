@@ -1323,16 +1323,11 @@ msgstr "به‌روزرسانی تنظیمات"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "شما دیگر عضو سازمان %s نیستید"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "بتا"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"رندر WebGL می‌تواند عملکرد را بهبود دهد، اما در مرحلهٔ بتا است و ممکن است "
-"پایداری کمتری داشته باشد. ممکن است تفاوت‌های بصری بین بوم، خروجی‌ها "
-"(SVG/PDF) و حالت نمایش دیده شود."
+"رندر WebGL می‌تواند عملکرد را بهبود دهد. ممکن است تفاوت‌های بصری بین بوم، "
+"خروجی‌ها (SVG/PDF) و حالت نمایش دیده شود."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6358,7 +6353,7 @@ msgstr "غیرفعال کردن چفت شدن به راهنماهای خط‌ک�
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "غیرفعال کردن رندر WebGL (بتا)"
+msgstr "غیرفعال کردن رندر WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6382,7 +6377,7 @@ msgstr "چفت شدن به راهنماهای خط‌کش"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "فعال کردن رندر WebGL (بتا)"
+msgstr "فعال کردن رندر WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

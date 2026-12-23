@@ -1332,16 +1332,11 @@ msgstr "Actualitza la configuració"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Ja no sou membre de l'organització %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"El renderatge WebGL pot millorar el rendiment, però és en fase beta i "
-"potser menys estable. Poden aparèixer diferències visuals entre el llenç, "
-"les exportacions (SVG/PDF) i el mode de vista."
+"El renderatge WebGL pot millorar el rendiment. Poden aparèixer diferències "
+"visuals entre el llenç, les exportacions (SVG/PDF) i el mode de vista."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -6436,7 +6431,7 @@ msgstr "No ajustis a les guies de les regles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Desactiva el renderatge WebGL (beta)"
+msgstr "Desactiva el renderatge WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6460,7 +6455,7 @@ msgstr "Ajusta a les guies de les regles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Activa el renderatge WebGL (beta)"
+msgstr "Activa el renderatge WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"
