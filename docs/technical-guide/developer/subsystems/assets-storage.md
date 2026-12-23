@@ -16,7 +16,7 @@ that may be used for any kind of user uploaded files. Currently:
 There is an abstract interface and several implementations (or **backends**),
 depending on where the objects are actually stored:
 
- * <code class="language-clojure">:assets-fs</code> stores ojects in the file system, under a given base path.
+ * <code class="language-clojure">:assets-fs</code> stores objects in the file system, under a given base path.
  * <code class="language-clojure">:assets-s3</code> stores them in any cloud storage with an AWS-S3 compatible
    interface.
  * <code class="language-clojure">:assets-db</code> stores them inside the PostgreSQL database, in a special table
@@ -76,7 +76,7 @@ This is the same in all environments (devenv, production or on premise).
 
 ## Object buckets
 
-Obects may be organized in **buckets**, that are a kind of "intelligent" folders
+Objects may be organized in **buckets**, that are a kind of "intelligent" folders
 (not related to AWS-S3 buckets, this is a Penpot internal concept).
 
 The storage module may use the bucket (hardcoded) to make special treatment to
