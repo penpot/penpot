@@ -3214,7 +3214,8 @@ export interface LibraryVariantComponent extends LibraryComponent {
   variantError: string;
 
   /**
-   * Creates a duplicate of the current VariantComponent on its Variant
+   * Creates a duplicate of the current VariantComponent on its Variant.
+   * The Variant must be on the current page.
    */
   addVariant(): void;
 
@@ -4426,14 +4427,15 @@ export interface ShapeBase extends PluginData {
 
   /**
    * If the current shape is a component it will remove the component information and leave the
-   * shape as a "basic shape"
+   * shape as a "basic shape". The shape must be a component copy that is not inside another copy.
    */
   detach(): void;
 
   /**
-   * Swaps the component instance for another component, keeping the overrides
-   * when possible. Similar to the "swap component" action on the Penpot interface.
-   * The current shape must be a component copy instance.
+   * Swaps the component instance for another component. The overrides are kept only
+   * when both components are variants of the same set. Similar to the "swap component"
+   * action on the Penpot interface.
+   * The current shape must be the head of a component copy.
    * @param component The new component to replace the current one
    */
   swapComponent(component: LibraryComponent): void;
@@ -6238,7 +6240,8 @@ export interface Variants {
   variantComponents(): LibraryComponent[];
 
   /**
-   * Creates a duplicate of the main VariantComponent of this Variant
+   * Creates a duplicate of the main VariantComponent of this Variant.
+   * The Variant must be on the current page.
    */
   addVariant(): void;
 
