@@ -299,7 +299,8 @@
   "update file set project_id = ? where id = ANY(?)")
 
 (def ^:private sql:get-relations-across-teams
-  "SELECT flr.file_id, flr.library_file_id
+  "SELECT flr.file_id, flr.library_file_id,
+          (f.deleted_at IS NULL OR f.deleted_at > now()) AS is_restorable
      FROM file_library_rel AS flr
      JOIN file AS f ON (f.id = flr.file_id)
      JOIN project AS p ON (p.id = f.project_id)
@@ -311,11 +312,12 @@
 (defn- absorb-libraries-across-teams
   "Absorb each library linked to or from the files `file-ids` that is now
   in another team than the file using it into that file, and unlink them,
-  as deleting the library would. Run after the files move to another team."
+  as deleting the library would. A file in the trash is only unlinked once it
+  can't be restored. Run after the files move to another team."
   [{:keys [::db/conn] :as cfg} file-ids]
   (let [ids  (db/create-array conn "uuid" file-ids)
         rels (db/exec! conn [sql:get-relations-across-teams ids ids])]
-    (doseq [[library-id rels] (group-by :library-file-id rels)]
+    (doseq [[library-id rels] (group-by :library-file-id (filter :is-restorable rels))]
       ;; As on deletion, a failed absorption does not stop the move: the
       ;; savepoint undoes it for all the files using the library, which keep
       ;; the data they had and are unlinked too.

@@ -887,6 +887,36 @@
     (check-absorbed! copy1)
     (check-absorbed! copy3)))
 
+(t/deftest move-library-to-other-team-absorbs-it-into-restorable-files-only
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id profile)})
+        project1 (th/create-project* 1 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        project2 (th/create-project* 2 {:team-id (:id team)
+                                        :profile-id (:id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:id project1)
+                                     :is-shared true})
+        trashed  (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:id project1)})
+        expired  (th/create-file* 3 {:profile-id (:id profile)
+                                     :project-id (:id project1)})
+        copies   (mapv #(add-library-copy! profile library %) [trashed expired])
+        absorbed (atom [])
+        absorb   files/absorb-library]
+    (th/db-update! :file {:deleted-at (ct/in-future "24h")} {:id (:id trashed)})
+    (th/db-update! :file {:deleted-at (ct/in-past "24h")} {:id (:id expired)})
+    (with-redefs [files/absorb-library
+                  (fn [cfg id & {:keys [file-ids] :as params}]
+                    (swap! absorbed into file-ids)
+                    (absorb cfg id params))]
+      (move-files! profile project2 library))
+    (t/is (= [(:id trashed)] @absorbed))
+    (t/is (some? (get-in (bfc/get-file th/*system* (:id trashed) :include-deleted? true :realize? true)
+                         [:data :components (:c-id (first copies))])))
+    ;; both are unlinked
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
+
 (t/deftest move-file-to-other-team-absorbs-its-libraries
   (let [profile  (th/create-profile* 1 {:is-active true})
         team     (th/create-team* 1 {:profile-id (:id profile)})
