@@ -594,22 +594,6 @@
                                  (set/difference cfeat/backend-only-features))
                              #{}))))
 
-(defn- component-shape?
-  [shape]
-  (or (some? (:component-id shape))
-      (some? (:shape-ref shape))
-      (true? (:main-instance shape))))
-
-(defn- has-component-data?
-  "Whether a components v1 file holds library data that only the removed
-  v1 to v2 migration could convert: components, shapes linked to them, or
-  graphics (`:media`), which v2 turns into components."
-  [{:keys [components media pages-index]}]
-  (or (seq components)
-      (seq media)
-      (some (fn [page] (some component-shape? (vals (:objects page))))
-            (vals pages-index))))
-
 (defn check-components-v2
   "Check that an imported file can be stored as a components v2 file.
   A file without the `components/v2` feature is in the deprecated
@@ -621,7 +605,7 @@
     (contains? features "components/v2")
     file
 
-    (has-component-data? data)
+    (ctf/has-component-data? data)
     (ex/raise :type :restriction
               :code :file-in-components-v1
               :hint "components v1 is deprecated")
