@@ -11,7 +11,8 @@
    [app.common.time :as-alias ct]
    [app.common.types.plugins :as ctpg]
    [app.common.types.text :as txt]
-   [app.common.uuid :as uuid]))
+   [app.common.uuid :as uuid]
+   [cuerdas.core :as str]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SCHEMA
@@ -109,6 +110,15 @@
             (txt/transform-nodes #(not (contains? valid-file-ids (:typography-ref-file %)))
                                  remove-typography-from-node
                                  content))))
+
+(defn find-font-family
+  "Case insensitive lookup in `fonts` (a collection of fonts) by family,
+  then by display name: the built-in font has family `sourcesanspro` but
+  name `Source Sans Pro`, which is what users type in a font family token."
+  [fonts family]
+  (let [family (str/lower family)]
+    (or (d/seek #(= family (str/lower (:family %))) fonts)
+        (d/seek #(= family (some-> (:name %) str/lower)) fonts))))
 
 (defn closest-variant
   "The variant of `variants` closest to `target-weight`, preferring
