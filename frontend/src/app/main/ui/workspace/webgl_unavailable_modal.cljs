@@ -82,10 +82,14 @@
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}
-      [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-text)}
+      [:> text* {:as "p"
+                 :typography t/body-large
+                 :class (stl/css :modal-text)}
        message]
       [:hr {:class (stl/css :modal-divider)}]
-      [:> text* {:as "p" :typography t/body-medium :class (stl/css :modal-text)}
+      [:> text* {:as "p"
+                 :typography t/body-medium
+                 :class (stl/css :modal-text)}
        help-before
        [:a {:href help-url
             :target "_blank"
@@ -98,5 +102,7 @@
       [:> button* {:on-click close-and-go-dashboard
                    :variant "secondary"}
        (tr "webgl.modals.webgl-unavailable.cta-dashboard")]
-      [:> button* {:to help-url :target "_blank" :variant "primary"}
+      [:> button* {:to help-url
+                   :target "_blank"
+                   :variant "primary"}
        (tr "webgl.modals.webgl-unavailable.cta-troubleshooting")]]]))
