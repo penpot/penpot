@@ -24,15 +24,24 @@
                 (transduce xf:map-name conj (d/ordered-set))
                 (not-empty)))))
 
+(def ^:private newer-overrides-migration
+  "The migration of newer versions that converts the component overrides."
+  "0045-convert-component-overrides")
+
 (defn upsert-migrations!
   "Persist or update file migrations. Return the updated/inserted number
-  of rows"
+  of rows.
+
+  A file saved by this version can hold component overrides in the form that
+  `newer-overrides-migration` converts, so that migration is left as not
+  applied: a newer version runs it again, and it skips what is converted."
   [cfg {:keys [id] :as file}]
   (let [conn       (db/get-connection cfg)
         migrations (or (-> file meta ::fmg/migrated)
                        (-> file :migrations))
         columns    [:file-id :name]
         rows       (->> migrations
+                        (remove #(= % newer-overrides-migration))
                         (mapv (fn [name] [id name]))
                         (not-empty))]
 
@@ -40,6 +49,9 @@
       (ex/raise :type :internal
                 :code :missing-migrations
                 :hint "no migrations available on file"))
+
+    (when (contains? (:migrations file) newer-overrides-migration)
+      (db/delete! conn :file-migration {:file-id id :name newer-overrides-migration}))
 
     (-> (db/insert-many! conn :file-migration columns rows
                          {::db/return-keys false

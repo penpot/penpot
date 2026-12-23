@@ -581,6 +581,46 @@
                (t/is (= (count (:objects page')) 29)))))))
       done)))
 
+(defn- mark-as-newer-swap
+  "Stores the swap of `setup-swapped-copies-file` as a newer version does: with
+  the group `:swap-group` and the ref at the replaced shape."
+  [file]
+  (update-in file [:data :pages-index (cthf/current-page-id file) :objects (cthi/id :swapped-composed-3)]
+             #(-> (ctk/remove-swap-slot %)
+                  (assoc :shape-ref (cthi/id :copy-composed-1-in-composed-2))
+                  (update :touched (fnil conj #{}) :swap-group))))
+
+(t/deftest paste-copies-swapped-by-a-newer-version
+  (t/async done
+    (mock/with-mocks {uuid/next cthi/next-uuid}
+      (fn [done']
+        (let [file   (mark-as-newer-swap (setup-swapped-copies-file))
+              store  (ths/setup-store file)
+              events (concat (copy-paste-shape :copy-composed-2 file :target-container-id uuid/zero)
+                             (copy-paste-shape :swapped-composed-3 file :target-container-id uuid/zero)
+                             (copy-paste-shape :swapped-simple-2-frame file :target-container-id uuid/zero))]
+          (ths/run-store
+           store done' events
+           (fn [new-state]
+             (let [file'  (ths/get-file-from-state new-state)
+                   before (:objects (cthf/current-page file))
+                   pasted (->> (:objects (cthf/current-page file'))
+                               (vals)
+                               (remove #(contains? before (:id %))))
+                   swaps  (->> pasted
+                               (filter #(= (:component-id %) (:id (cthc/get-component file :composed-3))))
+                               (group-by (comp boolean :component-root)))]
+               (cthf/validate-file! file')
+               ;; 4 shapes of the whole copy, 3 of the swapped head and 2 of the head inside it
+               (t/is (= 9 (count pasted)))
+               ;; Pasted alone, the head is a plain copy of its own component
+               (t/is (= [[(cthi/id :frame-composed-3) false]]
+                        (map (juxt :shape-ref (comp boolean ctk/newer-swap?)) (get swaps true))))
+               ;; Pasted inside its copy, it is still a swap
+               (t/is (= [[(cthi/id :copy-composed-1-in-composed-2) true]]
+                        (map (juxt :shape-ref (comp boolean ctk/newer-swap?)) (get swaps false)))))))))
+      done)))
+
 ;; ---------------------------------------------------------------------------
 ;; Tests for issue-14302
 ;; Pasting a board with text shapes must clear stale position-data so the
