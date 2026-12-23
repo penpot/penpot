@@ -76,7 +76,7 @@ number of attributes to show and the display width.
 
 #### Use the js native functions
 
-The <code class="language-clojure">clj->js</code> function converts the clojure data structure into a javacript
+The <code class="language-clojure">clj->js</code> function converts the clojure data structure into a JavaScript
 object, interactively inspectable in the devtools.console.
 
 ```clojure
@@ -117,7 +117,7 @@ app.main.store.emit_BANG_(app.main.data.workspace.reset_zoom);
 ### Debug utility
 
 We have defined, at <code class="language-clojure">src/debug.cljs</code>, a <code class="language-clojure">debug</code> namespace with many functions
-easily accesible from devtools console.
+easily accessible from devtools console.
 
 #### Change log level
 
@@ -561,7 +561,7 @@ Locator queries are the methods to find DOM elements in the page. Your test shou
 
 - [<code class="language-js">page.getByPlaceholder</code>](https://playwright.dev/docs/locators#locate-by-placeholder): For when the placeholder text is more relevant than the label (or the label does not exist).
 
-- [<code class="language-js">page.getByText</code>](https://playwright.dev/docs/locators#locate-by-text): For the non-form elements that also do not have a role in the accesibility tree, but have a distintive text.
+- [<code class="language-js">page.getByText</code>](https://playwright.dev/docs/locators#locate-by-text): For the non-form elements that also do not have a role in the accessibility tree, but have a distinctive text.
 
 2. **Semantic queries**: Less preferable than the above, since the user experience when interacting with these attributes may differ significantly depending on the browser and assistive technology being used.
 
@@ -569,7 +569,7 @@ Locator queries are the methods to find DOM elements in the page. Your test shou
 
 - [<code class="language-js">page.byTitle</code>](https://playwright.dev/docs/locators#locate-by-title): For elements with a <code class="language-html">title</code>.
 
-3. **Test IDs**: If none of the queries above are feasible, we can locate by the <code class="language-html">data-testid</code> attribute. This locator is the least preffered since it's not user-interaction oriented.
+3. **Test IDs**: If none of the queries above are feasible, we can locate by the <code class="language-html">data-testid</code> attribute. This locator is the least preferred since it's not user-interaction oriented.
 
 - [<code class="language-js">page.getByTestId</code>](https://playwright.dev/docs/locators#locate-by-test-id): For elements with a <code class="language-html">data-testid</code> attribute.
 
