@@ -1116,6 +1116,9 @@
           (not (r/check-permission plugin-id "library:write"))
           (u/not-valid plugin-id :addVariant "Plugin doesn't have 'library:write' permission")
 
+          (not (on-current-page? file-id component))
+          (u/not-valid plugin-id :addVariant not-on-current-page)
+
           :else
           (st/emit!
            (se/event plugin-id "add-new-variant")

@@ -496,7 +496,8 @@
         emitted (atom [])]
     (with-redefs [r/check-permission              (constantly true)
                   u/not-valid                     (mock/stub (fn [_ prop msg] (swap! errors conj [prop msg])))
-                  u/locate-library-component      (constantly {:main-instance-page page-id
+                  u/locate-library-component      (constantly {:variant-id (uuid/next)
+                                                               :main-instance-page page-id
                                                                :variant-properties [{:name "color" :value "red"}
                                                                                     {:name "size" :value "s"}]})
                   library/get-variant-components  (constantly [{:main-instance-page page-id
@@ -512,11 +513,12 @@
 (t/deftest variant-edits-by-page-and-file
   (let [file-id    (uuid/next)
         page-id    (uuid/next)
-        edits      {:addVariant         #(.addVariant ^js %1)
-                    :addProperty        #(.addProperty ^js %1)
-                    :removeProperty     #(.removeProperty ^js %1 0)
-                    :renameProperty     #(.renameProperty ^js %1 0 "shade")
-                    :setVariantProperty #(.setVariantProperty ^js %2 0 "blue")}
+        edits      [["the variant set" :addVariant #(.addVariant ^js %1)]
+                    ["the variant component" :addVariant #(.addVariant ^js %2)]
+                    ["the variant set" :addProperty #(.addProperty ^js %1)]
+                    ["the variant set" :removeProperty #(.removeProperty ^js %1 0)]
+                    ["the variant set" :renameProperty #(.renameProperty ^js %1 0 "shade")]
+                    ["the variant component" :setVariantProperty #(.setVariantProperty ^js %2 0 "blue")]]
         edit       (fn [call current-file current-page]
                      (variant-edit-errors {:file-id file-id :page-id page-id
                                            :current-file current-file :current-page current-page} call))
@@ -525,8 +527,8 @@
         refused    (fn [prop {:keys [errors emitted]}]
                      (t/is (= [prop] (map first errors)))
                      (t/is (empty? emitted)))]
-    (doseq [[prop call] edits]
-      (t/testing (name prop)
+    (doseq [[target prop call] edits]
+      (t/testing (str (name prop) " of " target)
         (t/testing "with the variant on the current page"
           (t/is (accepted? (edit call file-id page-id))))
         (t/testing "with the variant on another page of the file"
