@@ -2199,14 +2199,15 @@
   that follows the letters the copy shows after the sync."
   [dest-shape origin-shape touched omit-touched?]
   (let [origin-name (:name origin-shape)]
-    (if (and (some? origin-name)
-             (= origin-name (txt/automatic-name (:content origin-shape))))
-      (let [content (if (and omit-touched? (touched :content-group))
-                      (txt/merge-overrides (:content dest-shape)
-                                           (:content origin-shape)
-                                           (txt/text-overrides touched))
-                      (:content origin-shape))]
-        (or (txt/automatic-name content) origin-name))
+    (if (and omit-touched?
+             (touched :content-group)
+             (txt/automatic-name? origin-name (:content origin-shape)))
+      (let [content (txt/merge-overrides (:content dest-shape)
+                                         (:content origin-shape)
+                                         (txt/text-overrides touched))]
+        (if (txt/automatic-name? origin-name content)
+          origin-name
+          (or (txt/automatic-name content) origin-name)))
       origin-name)))
 
 (defn- same-sync-value?

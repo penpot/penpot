@@ -12,6 +12,7 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.test-helpers.texts :as cthtx]
    [app.common.transit :as transit]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
@@ -25,6 +26,7 @@
    [app.util.text-editor :as ted]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [cuerdas.core :as str]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [potok.v2.core :as ptk]))
@@ -886,12 +888,14 @@
                                     (text-content {:text "Hello!" :font-weight "400"})))))
 
 (defn- ^:async edit-text-named
-  "The name of a text with `name` and the text \"hello world\" after the
+  "The name of a text with `name` and the paragraphs of `text` after the
    editor commits \"changed\", asking to rename it after its text."
-  [name]
+  [name text]
   (let [file    (-> (cthf/sample-file :file1)
                     (ctho/add-frame-with-text :frame :text "hello world"
-                                              :child-params {:name name}))
+                                              :child-params {:name name})
+                    (cths/update-shape :text :content
+                                       (cthtx/content (mapv (fn [line] [[line]]) (str/lines text)))))
         id      (:id (cths/get-shape file :text))
         content (txt/change-text (:content (cths/get-shape file :text)) "changed")
         state   (await (ths/run-store-promise
@@ -904,12 +908,18 @@
 ;; Scenario: the editor commits new text in a text named after its old
 ;; text. Proves: the name follows the text.
 (t/deftest ^:async editing-a-text-named-after-its-text-renames-it
-  (t/is (= "changed" (await (edit-text-named "hello world")))))
+  (t/is (= "changed" (await (edit-text-named "hello world" "hello world")))))
+
+;; Scenario: the editor commits new text in a text of two paragraphs whose
+;; name has the line break as it is. Proves: that name follows the text too.
+(t/deftest ^:async editing-a-text-named-with-line-breaks-renames-it
+  (doseq [name ["hello\nworld" "hello world"]]
+    (t/is (= "changed" (await (edit-text-named name "hello\nworld"))))))
 
 ;; Scenario: the editor commits new text in a text the user named. Proves:
 ;; the text keeps its name.
 (t/deftest ^:async editing-a-text-with-its-own-name-keeps-it
-  (t/is (= "Message" (await (edit-text-named "Message")))))
+  (t/is (= "Message" (await (edit-text-named "Message" "hello world")))))
 
 ;; Scenario: a text with two paragraphs that no range write has decorated
 ;; yet. Proves: the letters of the second paragraph count from the start

@@ -600,8 +600,8 @@
    ;; A text named after its letters follows the letters of the copy
    (and (= :name attr)
         (= :text (:type shape-main) (:type shape-inst))
-        (= (:name shape-main) (txt/automatic-name (:content shape-main)))
-        (= (:name shape-inst) (txt/automatic-name (:content shape-inst))))
+        (txt/automatic-name? (:name shape-main) (:content shape-main))
+        (txt/automatic-name? (:name shape-inst) (:content shape-inst)))
 
    ;; The :id of an image may differ between the copy and the main, because
    ;; each copy may reference its own copy of the image media. That is not an
