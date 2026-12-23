@@ -538,6 +538,40 @@
                                                  page (:objects page))]
     (thf/apply-changes file changes)))
 
+;; Scenario: a component is created, its creation undone, and the deleted
+;; component restored, as from a copy another file made of it. Proves: the
+;; undo stores the main as it was, so the restored component is valid.
+(t/deftest restore-component-whose-creation-was-undone
+  (let [file         (-> (thf/sample-file :file1)
+                         (tho/add-frame-with-child :frame1 :child1))
+        page         (thf/current-page file)
+        frame        (ths/get-shape file :frame1)
+        [_ component-id changes]
+        (cli/generate-add-component (-> (pcb/empty-changes nil (:id page))
+                                        (pcb/with-library-data (:data file)))
+                                    [frame] (:objects page) (:id page) (:id file) nil)
+        file-undone  (-> file
+                         (thf/apply-changes changes)
+                         (thf/apply-undo-changes changes))
+        page-undone  (thf/current-page file-undone)
+        changes      (cli/generate-restore-component (-> (pcb/empty-changes)
+                                                         (pcb/with-library-data (:data file-undone))
+                                                         (pcb/with-objects (:objects page-undone)))
+                                                     (:data file-undone)
+                                                     component-id
+                                                     (:id file-undone)
+                                                     page-undone
+                                                     (:objects page-undone))
+        file'        (thf/apply-changes file-undone changes)
+        component'   (ctkl/get-component (:data file') component-id)
+        root'        (ctf/get-component-root (:data file') component')]
+    (t/is (= (dissoc frame :touched) (dissoc (ths/get-shape file-undone :frame1) :touched)))
+    (t/is (true? (:deleted (ctkl/get-component (:data file-undone) component-id true))))
+    (t/is (some? component'))
+    (t/is (ctk/main-instance? root'))
+    (t/is (= component-id (:component-id root')))
+    (t/is (= (:id file') (:component-file root')))))
+
 (t/deftest restored-variant-takes-its-old-place-in-a-flex-set
   ;; :root1 is laid out first (x 30); after its delete :root2 moves there
   (let [file' (delete-and-restore-variant :root1 :root2 30 :component1)]
