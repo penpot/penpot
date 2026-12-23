@@ -10773,6 +10773,60 @@
                       (t/is (ctk/swapped? head))
                       (t/is (nil? (cfss/get-swap-slot head)))))))))
 
+(t/deftest import-converts-deferred-old-swaps-and-flips-once-libraries-are-linked
+  (cthi/reset-idmap!)
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        old-migs   (disj fmg/available-migrations
+                         "0049-mark-swaps-without-slot"
+                         "0050-add-flip-overrides")
+        library    (-> (cthf/sample-file :library)
+                       (ctho/add-simple-component :star :star-main :star-rect)
+                       (ctho/add-simple-component :heart :heart-main :heart-rect)
+                       (ctho/add-frame :card-main)
+                       (cthc/instantiate-component :star :card-star :parent-label :card-main)
+                       (cthc/make-component :card :card-main))
+        ;; a file with a copy of :card, with its own geometry, whose star is
+        ;; swapped for :heart as files from before swap slots store it
+        file       (-> (cthf/sample-file :file1)
+                       (cthc/instantiate-component :card :copy
+                                                   :library library
+                                                   :children-labels [:copy-star])
+                       (ctho/swap-component-in-shape :copy-star :heart :library library)
+                       (cths/update-shape :copy-star :shape-ref (cthi/id :heart-main))
+                       (cths/update-shape :copy-star :touched nil)
+                       (cths/update-shape :copy :touched #{:geometry-group})
+                       (assoc :project-id project-id)
+                       (assoc :migrations old-migs))
+        page-id    (-> file :data :pages first)
+        state      (fn [file label]
+                     (-> file :data :pages-index (get page-id) :objects (get (cthi/id label))
+                         (select-keys [:shape-ref :touched])))]
+
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (binding [bfc/*state* (volatile! {:index {}})]
+                    ;; stored in fragments, as the feature leaves it
+                    (bfc/insert-file! cfg (-> library
+                                              (assoc :project-id project-id)
+                                              (update :features conj "fdata/pointer-map")))
+
+                    ;; the library is not linked yet: the copy is left as it is
+                    (let [imported (bfc/process-imported-file cfg file)]
+                      (bfc/insert-file! cfg imported)
+                      (t/is (= #{(:id file)} (:deferred @bfc/*state*)))
+                      (t/is (= (state file :copy) (state imported :copy)))
+                      (t/is (= (state file :copy-star) (state imported :copy-star))))
+
+                    (db/insert! cfg :file-library-rel {:file-id (:id file)
+                                                       :library-file-id (:id library)})
+                    (bfc/convert-deferred! cfg)
+
+                    (let [file' (bfc/get-file cfg (:id file) :migrate? false :realize? true)]
+                      (t/is (= {:shape-ref (cthi/id :card-star) :touched #{:swap-group}}
+                               (state file' :copy-star)))
+                      (t/is (= #{:geometry-group} (:touched (state file' :copy))))))))))
+
 (t/deftest import-recomputes-deferred-text-overrides-once-libraries-are-linked
   (cthi/reset-idmap!)
   (let [profile    (th/create-profile* 1)

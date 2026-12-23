@@ -25,6 +25,7 @@
    [app.common.test-helpers.shapes :as ths]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
+   [app.common.types.file :as ctf]
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
@@ -257,3 +258,67 @@
         data (cfcp/add-flip-overrides (:data file) {})]
     (t/is (= #{:geometry-group} (:touched (get-in data [:pages-index (:id (thf/current-page file)) :objects
                                                         (thi/id :copy-child)]))))))
+
+(defn- add-flip-overrides
+  [file libraries]
+  (ctf/update-file-data file #(cfcp/add-flip-overrides % libraries)))
+
+(defn- library-copy
+  "[library file]: `file` holds the copies `:turned` and `:flipped` of a
+   component of `library`, as stored before the flip override."
+  []
+  (let [library   (setup)
+        libraries {(:id library) library}
+        file      (-> (thf/sample-file :file2)
+                      (thc/instantiate-component :component1 :turned :library library)
+                      (thc/instantiate-component :component1 :flipped :library library))
+        touch     (fn [file label action value]
+                    (let [page  (thf/current-page file)
+                          shape (ths/get-shape file label)]
+                      (thf/apply-changes
+                       file
+                       (n/transform-changes page shape (n/geometry-modifiers shape action value)
+                                            {:file file
+                                             :libraries (assoc libraries (:id file) file)}))))]
+    [library (-> file
+                 (touch :turned :rotate 15)
+                 (touch :flipped :flip-x nil)
+                 (ths/update-shape :flipped :touched #{:geometry-group}))]))
+
+;; Scenario: copies of a library's component, one turned and one flipped,
+;; are converted while the library is not loaded. Proves: neither takes a
+;; flip override until a later pass with the library tells which flips.
+(t/deftest flips-against-an-unreachable-main-can-be-left-for-later
+  (let [[library old] (library-copy)
+        file          (binding [cfcp/*defer-unreachable* true]
+                        (add-flip-overrides old {}))
+        file'         (add-flip-overrides file {(:id library) library})
+        touched       #(:touched (ths/get-shape %1 %2))]
+    (t/is (= #{:geometry-group} (touched file :turned)))
+    (t/is (= #{:geometry-group} (touched file :flipped)))
+    (t/is (::cfcp/deferred-flips (meta (:data file))))
+    (t/is (= #{:geometry-group} (touched file' :turned)))
+    (t/is (= #{:geometry-group :flip-group} (touched file' :flipped)))))
+
+;; Scenario: a head swapped to a component of the file, inside a copy of a
+;; component of a library that is not loaded, still refers to its own main.
+;; Proves: its flips are not compared with that main, which is not the one
+;; it will take them from.
+(t/deftest flips-of-a-swap-not-paired-yet-can-be-left-for-later
+  (let [library (-> (thf/sample-file :library)
+                    (tho/add-simple-component :star :star-main :star-rect)
+                    (tho/add-frame :card-main)
+                    (thc/instantiate-component :star :card-star :parent-label :card-main)
+                    (thc/make-component :card :card-main))
+        old     (-> (thf/sample-file :file2)
+                    (tho/add-simple-component :moon :moon-main :moon-rect)
+                    (thc/instantiate-component :card :copy
+                                               :library library
+                                               :children-labels [:copy-star])
+                    (tho/swap-component-in-shape :copy-star :moon :as-slot? true)
+                    (ths/update-shape :moon-main :flip-x true)
+                    (ths/update-shape :copy-star :touched #{:geometry-group}))
+        file    (binding [cfcp/*defer-unreachable* true]
+                  (add-flip-overrides old {}))]
+    (t/is (= #{:geometry-group} (:touched (ths/get-shape file :copy-star))))
+    (t/is (::cfcp/deferred-flips (meta (:data file))))))
