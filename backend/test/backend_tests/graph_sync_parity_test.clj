@@ -288,6 +288,41 @@
     (t/is (empty? skipped))
     (t/is (empty? diff) (pr-str diff))))
 
+(defn- annotated-component-round-trip
+  "Add a component with an annotation, apply a `:mod-component` change with
+  `attrs` to it, and return the round trip of the whole change list."
+  [attrs]
+  (let [component-id (uuid/next)
+        add          {:type :add-component
+                      :id component-id
+                      :name "Component"
+                      :path ""
+                      :main-instance-id frame-id
+                      :main-instance-page page-id
+                      :annotation "Current"}
+        change       (merge {:type :mod-component
+                             :id component-id
+                             :modified-at (ct/inst "2026-01-03T00:00:00Z")}
+                            attrs)]
+    (round-trip (concat changes [add change]))))
+
+(t/deftest mod-component-removes-the-listed-attrs
+  (let [{:keys [diff skipped]} (annotated-component-round-trip
+                                {:removed-attrs [:annotation]})]
+    (t/is (empty? skipped))
+    (t/is (empty? diff) (pr-str diff))))
+
+(t/deftest mod-component-without-removed-attrs-removes-absent-attrs
+  (let [{:keys [diff skipped]} (annotated-component-round-trip {})]
+    (t/is (empty? skipped))
+    (t/is (empty? diff) (pr-str diff))))
+
+(t/deftest mod-component-with-empty-removed-attrs-keeps-absent-attrs
+  (let [{:keys [diff skipped]} (annotated-component-round-trip
+                                {:removed-attrs []})]
+    (t/is (empty? skipped))
+    (t/is (empty? diff) (pr-str diff))))
+
 (t/deftest ingest-on-connection-requires-allocator
   ;; The allocator must outlive the connection, so ingest cannot make its own
   ;; inside the call — see `app.graph.arrow/with-allocator!`.

@@ -348,8 +348,10 @@
      [:id ::sm/uuid]
      [:name {:optional true} :string]
      [:path {:optional true} :string]
-     [:variant-id {:optional true} [:maybe ::sm/uuid]]
-     [:variant-properties {:optional true} [:maybe [:vector ctv/schema:variant-property]]]
+     [:variant-id {:optional true} ::sm/uuid]
+     [:variant-properties {:optional true} [:vector ctv/schema:variant-property]]
+     [:removed-attrs {:optional true}
+      [:vector [:enum :annotation :variant-id :variant-properties]]]
      [:only-modified-at {:optional true} :boolean]]]
 
    [:del-component
@@ -1252,7 +1254,7 @@
                      (get-in data [:components (:id params)]))
             (run! cts/check-shape-gradients (vals (:objects params)))))
   (ctkl/mod-component data (cond-> params
-                             only-modified-at (select-keys [:id :modified-at]))))
+                             only-modified-at (select-keys [:id :modified-at :only-modified-at]))))
 
 (defmethod process-change :del-component
   [data {:keys [id skip-undelete? delta]} _]

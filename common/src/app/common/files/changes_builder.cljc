@@ -18,6 +18,7 @@
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.types.component :as ctk]
+   [app.common.types.components-list :as ctkl]
    [app.common.types.file :as ctf]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
@@ -1022,10 +1023,10 @@
          (apply-changes-local {:apply-to-library? apply-changes-local-library?})))))
 
 (defn- optional-fields-change
-  "The `:annotation`, `:variant-id` and `:variant-properties` entries of a
-   `:mod-component` change that takes `from` to `to`. A key carries the value of
-   `to` when it has one, an explicit nil when only `from` has it (a removal),
-   and is absent when neither has it."
+  "The `:annotation`, `:variant-id`, `:variant-properties` and `:removed-attrs`
+   entries of a `:mod-component` change that takes `from` to `to`. A field is
+   present when `to` has a value for it. `:removed-attrs` names the fields that
+   only `from` has, and is empty when nothing is removed."
   [from to]
   (let [field (fn [component k]
                 (cond-> (get component k)
@@ -1033,11 +1034,11 @@
     (reduce (fn [result k]
               (let [value (field to k)]
                 (cond
-                  (some? value)             (assoc result k value)
-                  (some? (field from k))    (assoc result k nil)
-                  :else                     result)))
-            {}
-            [:annotation :variant-id :variant-properties])))
+                  (some? value)          (assoc result k value)
+                  (some? (field from k)) (update result :removed-attrs conj k)
+                  :else                  result)))
+            {:removed-attrs []}
+            ctkl/removable-attrs)))
 
 (defn update-component
   "Update a component record.
