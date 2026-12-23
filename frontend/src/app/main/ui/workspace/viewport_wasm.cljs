@@ -579,6 +579,7 @@
             ;; is set.
             (wasm.api/initialize-viewport base-objects zoom vbox
                                           :background background
+                                          :page-id page-id
                                           :on-shapes-ready
                                           (fn []
                                             ;; The target page's shapes are now loaded; arm
@@ -601,6 +602,7 @@
             ;; `_init_shapes_pool` / text upload.
             (wasm.api/initialize-viewport base-objects zoom vbox
                                           :background background
+                                          :page-id page-id
                                           :on-shapes-ready
                                           (fn []
                                             (st/emit! (dw/schedule-page-position-data

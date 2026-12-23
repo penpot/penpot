@@ -18,11 +18,17 @@
    [app.common.types.file :as ctf]
    [app.common.types.tokens-lib :as ctob]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
+   [app.main.features :as features]
    [app.main.store :as st]
    [app.plugins.register :as r]
+   [app.render-wasm.api :as wasm.api]
    [app.util.object :as obj]
-   [cuerdas.core :as str]))
+   [beicon.v2.core :as rx]
+   [cuerdas.core :as str]
+   [potok.v2.core :as ptk]))
 
 (defn valid-plugin-data-name?
   [name value]
@@ -59,6 +65,69 @@
   attempts to modify shapes that live on a different page."
   [page-id]
   (= page-id (:current-page-id @st/state)))
+
+(defn page-ready-to-export?
+  "True when `page-id` is active and, with the WASM renderer, its shapes
+  and pending resources are loaded so an export can return the image."
+  [page-id]
+  (and (page-active? page-id)
+       (or (not (features/active-feature? @st/state "render-wasm/v1"))
+           (wasm.api/page-export-ready? page-id))))
+
+(defn wait-page-export-ready
+  "Resolves when `page-id` can be exported. With the WASM renderer this
+  waits until the page shapes and their pending images and fonts are in
+  the renderer, which is later than the page initialization event."
+  [page-id]
+  (js/Promise.
+   (fn [resolve _]
+     (if (page-ready-to-export? page-id)
+       (resolve nil)
+       (let [done? (volatile! false)]
+         (->> st/stream
+              (rx/filter (fn [event]
+                           (or ((ptk/type? ::dwpg/initialized) event)
+                               ((ptk/type? ::wasm.api/page-export-ready) event))))
+              (rx/filter (fn [_] (page-ready-to-export? page-id)))
+              (rx/take 1)
+              (rx/subs! (fn [_]
+                          (when-not @done?
+                            (vreset! done? true)
+                            (resolve nil)))))
+         (when (and (not @done?) (page-ready-to-export? page-id))
+           (vreset! done? true)
+           (resolve nil)))))))
+
+(defn wait-page-open-ready
+  "Resolves when `openPage` can finish for `page-id`.
+
+  An already active page waits until it can be exported. Opening another
+  page also waits until that page holds the values of its tokens."
+  [page-id]
+  (if (page-active? page-id)
+    (wait-page-export-ready page-id)
+    (js/Promise.
+     (fn [resolve _]
+       (let [done?   (volatile! false)
+             tokens? (volatile! false)
+             sub*    (volatile! nil)
+             finish  (fn []
+                       (when (and (not @done?)
+                                  @tokens?
+                                  (page-ready-to-export? page-id))
+                         (vreset! done? true)
+                         (some-> @sub* rx/dispose!)
+                         (resolve nil)))]
+         (vreset! sub*
+                  (->> st/stream
+                       (rx/subs! (fn [event]
+                                   (when (and ((ptk/type? ::dwtc/tokens-ready) event)
+                                              (= page-id (:page-id (deref event))))
+                                     (vreset! tokens? true))
+                                   (finish)))))
+         (when @done?
+           (some-> @sub* rx/dispose!))
+         (finish))))))
 
 (defn locate-library-color
   [file-id id]
