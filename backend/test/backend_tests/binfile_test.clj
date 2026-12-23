@@ -10868,3 +10868,108 @@
 
                     (t/is (= #{:content-group :text-content-fills}
                              (touched (bfc/get-file cfg (:id file) :migrate? false :realize? true)))))))))
+
+(defn- old-linked-files
+  "A library and a file that uses it, as files from before the features of
+  swaps, flips and text overrides store them. The file has a copy of :card
+  with its own geometry and its star swapped with no slot, a copy of :page
+  with its star swapped with a slot, and a recolored copy of :label."
+  []
+  (let [migrations (disj fmg/available-migrations
+                         "0045-convert-swap-slots-to-swap-groups"
+                         "0046-recompute-text-overrides"
+                         "0049-mark-swaps-without-slot"
+                         "0050-add-flip-overrides")
+        named      (fn [file label]
+                     (assoc-in file
+                               [:data :pages-index (-> file :data :pages first)
+                                :objects (cthi/id label) :name]
+                               (name label)))
+        old        (fn [file]
+                     (-> file
+                         (assoc :migrations migrations)
+                         (update :features disj "components/swap-group" "components/text-overrides")))
+        library    (-> (swap-slot-library)
+                       (cthtx/add-text-component-with-copy [[["Price: "] ["$10" {:weight 700}]]])
+                       (named :card-star)
+                       (named :inner-star))
+        file       (-> (cthf/sample-file :file1)
+                       (cthc/instantiate-component :card :card-copy
+                                                   :library library
+                                                   :children-labels [:no-slot-swap])
+                       (ctho/swap-component-in-shape :no-slot-swap :heart :library library)
+                       (cths/update-shape :no-slot-swap :shape-ref (cthi/id :heart-main))
+                       (cths/update-shape :no-slot-swap :touched nil)
+                       (cths/update-shape :card-copy :touched #{:geometry-group})
+                       (cthc/instantiate-component :page :page-copy
+                                                   :library library
+                                                   :children-labels [:page-inner :slot-swap])
+                       (ctho/swap-component-in-shape :slot-swap :badge
+                                                     :library library
+                                                     :as-slot? true)
+                       (cthc/instantiate-component :component1 :label-copy
+                                                   :library library
+                                                   :children-labels [:label-text])
+                       (cths/update-shape :label-text :content
+                                          (cthtx/content [[["Price: " {:color :red}] ["$10" {:weight 700 :color :red}]]]))
+                       (cths/update-shape :label-text :touched #{:content-group :text-content-attribute})
+                       (named :card-copy)
+                       (named :no-slot-swap)
+                       (named :slot-swap)
+                       (named :label-text))]
+    {:library (assoc (old library) :name "Library")
+     :file (assoc (old file) :name "File")
+     :migrations migrations}))
+
+(t/deftest import-package-of-old-linked-files-converts-their-overrides
+  (cthi/reset-idmap!)
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        {:keys [library file migrations]} (old-linked-files)
+        _          (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (bfc/insert-file! cfg (assoc library :project-id project-id :is-shared true))
+                                 (bfc/insert-file! cfg (assoc file :project-id project-id))
+                                 (db/insert! cfg :file-library-rel {:file-id (:id file)
+                                                                    :library-file-id (:id library)})))
+        ;; written by a version that does not know the newer migrations
+        package    (with-redefs [fmg/available-migrations migrations]
+                     (export-file file :include-libraries true))
+        file-ids   (import-bundle profile package)
+        imported   (into {}
+                         (map (fn [id]
+                                (let [file (bfc/get-file th/*system* id :migrate? false :realize? true)]
+                                  [(:name file) file])))
+                         file-ids)
+        file'      (get imported (:name file))
+        library'   (get imported (:name library))
+        shapes     (fn [file]
+                     (-> file :data :pages-index vals first :objects vals))
+        shape      (fn [name]
+                     (d/seek #(= name (:name %)) (shapes file')))
+        main-name  (fn [shape]
+                     (:name (d/seek #(= (:shape-ref shape) (:id %)) (shapes library'))))]
+
+    (t/is (= 2 (count imported)))
+    (t/is (not= (:id file) (:id file')))
+    (t/is (= [(:id library')]
+             (map :library-file-id (th/db-query :file-library-rel {:file-id (:id file')}))))
+
+    (t/testing "a swap with no slot is marked and points at the main it replaces"
+      (t/is (= #{:swap-group} (:touched (shape "no-slot-swap"))))
+      (t/is (= "card-star" (main-name (shape "no-slot-swap")))))
+
+    (t/testing "a swap with a slot is marked and points at the main it replaces"
+      (t/is (ctk/swapped? (shape "slot-swap")))
+      (t/is (nil? (cfss/get-swap-slot (shape "slot-swap"))))
+      (t/is (= "inner-star" (main-name (shape "slot-swap")))))
+
+    (t/testing "a copy with its own geometry gets no flip override"
+      (t/is (= #{:geometry-group} (:touched (shape "card-copy")))))
+
+    (t/testing "a recolored text overrides its fills only"
+      (t/is (= #{:content-group :text-content-fills} (:touched (shape "label-text")))))
+
+    (t/testing "the files are valid"
+      (t/is (empty? (cfv/validate-file file' {(:id library') library'})))
+      (t/is (empty? (cfv/validate-file library' {}))))))
