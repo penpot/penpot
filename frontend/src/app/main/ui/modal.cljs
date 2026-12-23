@@ -9,6 +9,7 @@
   (:require
    [app.common.data.macros :as dm]
    [app.main.data.modal :as modal]
+   [app.main.data.shortcuts :as shortcuts]
    [app.main.store :as st]
    [app.main.ui.ds.layout.modal :refer [modal*]]
    [app.main.ui.hooks :as hooks]
@@ -48,6 +49,11 @@
       (when ds-dialog-ref
         (mf/set-ref-val! ds-dialog-ref true)
         #(mf/set-ref-val! ds-dialog-ref false)))
+
+    ;; Global shortcuts must not run behind an open dialog.
+    (mf/with-layout-effect []
+      (shortcuts/suspend-shortcuts)
+      shortcuts/resume-shortcuts)
 
     [:> modal* {:is-open true
                 :on-open-change on-open-change

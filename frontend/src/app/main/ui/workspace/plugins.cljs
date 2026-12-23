@@ -29,7 +29,6 @@
    [app.plugins.register :as preg]
    [app.util.avatars :as avatars]
    [app.util.dom :as dom]
-   [app.util.globals :as global]
    [app.util.i18n :as i18n :refer [tr]]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
@@ -416,10 +415,6 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
-
     [:> dialog* {:size "medium"
                  :on-close on-close-dialog}
      [:> modal-header* {:title (tr "workspace.plugins.permissions.title" (str/upper (:name plugin)))}]
@@ -476,10 +471,6 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
-
     [:> dialog* {:size "medium"
                  :on-close on-close-dialog}
      [:> modal-header* {:title (tr "workspace.plugins.permissions-update.title" (str/upper (:name plugin)))}]
@@ -525,10 +516,6 @@
            (st/emit! (ev/event {::ev/name "try-out-cancel"})
                      (modal/hide))
            (when on-close (on-close))))]
-
-    (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
 
     [:> dialog* {:size "medium"
                  :on-close on-close-dialog}

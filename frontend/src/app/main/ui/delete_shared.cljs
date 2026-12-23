@@ -17,9 +17,7 @@
    [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
    [beicon.v2.core :as rx]
-   [goog.events :as events]
    [rumext.v2 :as mf]))
 
 (def ^:private noop (constantly nil))
@@ -91,15 +89,6 @@
            (rx/map (juxt :id :name))
            (rx/reduce conj [])
            (rx/subs! #(reset! references* %))))
-
-    (mf/with-effect [accept-fn]
-      (letfn [(on-keydown [event]
-                (when (k/enter? event)
-                  (dom/prevent-default event)
-                  (dom/stop-propagation event)
-                  (accept-fn)))]
-        (let [key (events/listen js/document "keydown" on-keydown)]
-          (partial events/unlistenByKey key))))
 
     [:> dialog* {:size "medium"
                  :on-close cancel}

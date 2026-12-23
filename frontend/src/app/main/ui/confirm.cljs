@@ -17,11 +17,7 @@
    [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
-   [goog.events :as events]
-   [rumext.v2 :as mf])
-  (:import
-   goog.events.EventType))
+   [rumext.v2 :as mf]))
 
 (mf/defc confirm-dialog
   {::mf/register modal/components
@@ -66,17 +62,6 @@
          (fn [event]
            (dom/prevent-default event)
            (cancel)))]
-
-    (mf/with-effect
-      (letfn [(on-keydown [event]
-                (when (k/enter? event)
-                  (dom/prevent-default event)
-                  (dom/stop-propagation event)
-                  (st/emit! (modal/hide))
-                  (on-accept props)))]
-        (->> (events/listen js/document EventType.KEYDOWN on-keydown)
-             (partial events/unlistenByKey))))
-
 
     ;; A list of components needs more room than a plain question.
     [:> dialog* {:size (if (seq items) "medium" "small")
