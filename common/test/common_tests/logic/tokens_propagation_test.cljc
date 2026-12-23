@@ -212,6 +212,20 @@
                         (= "bold" (:font-variant-id %)))
                   (text-nodes text)))))
 
+(t/deftest font-tokens-by-display-name
+  (let [display-fonts {"sourcesanspro" {:id "sourcesanspro"
+                                        :family "sourcesanspro"
+                                        :name "Source Sans Pro"
+                                        :variants [{:id "regular" :weight "400" :style "normal"}]}}
+        file  (-> (thf/sample-file :file1)
+                  (tho/add-text :text1 "Hello")
+                  (apply-tokens :text1 {:font-family "family"}))
+        file' (propagate file {"family" ["Source Sans Pro"]} :fonts display-fonts)
+        text  (ths/get-shape file' :text1)]
+    (t/is (every? #(and (= "sourcesanspro" (:font-id %))
+                        (= "sourcesanspro" (:font-family %)))
+                  (text-nodes text)))))
+
 (t/deftest size-tokens
   (let [file  (-> (thf/sample-file :file1)
                   (tho/add-rect :rect1 :width 10 :height 10)

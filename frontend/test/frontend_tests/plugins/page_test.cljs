@@ -19,6 +19,7 @@
    [app.plugins.register :as r]
    [app.plugins.shape :as shape]
    [app.plugins.utils :as u]
+   [app.render-wasm.api :as wasm.api]
    [app.util.object :as obj]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as a]
@@ -28,8 +29,12 @@
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
-  {:before (fn [] (thw/setup-wasm-mocks!))
-   :after  thw/teardown-wasm-mocks!})
+  {:before (fn []
+             (thw/setup-wasm-mocks!)
+             (wasm.api/reset-page-export-ready))
+   :after  (fn []
+             (wasm.api/reset-page-export-ready)
+             (thw/teardown-wasm-mocks!))})
 
 (defn- setup
   "Creates a file with two pages (page1 as current) and a plugin context."
@@ -80,13 +85,19 @@
       (t/is (= plugin-id (obj/get sb2 "$plugin"))))))
 
 (defn- mock-page-initialized
-  "Simulates the effects of opening a page without routing: updates
-  current-page-id in state, then emits the public ::dwpg/initialized event
-  and the ::dwtc/tokens-ready that follows it."
+  "Simulates opening a page without routing: the page becomes current,
+  tokens are ready, and the renderer can export it."
   [store page-id]
   (ptk/emit! store #(assoc % :current-page-id page-id))
   (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id))
-  (ptk/emit! store (dwtc/tokens-ready page-id)))
+  (ptk/emit! store (dwtc/tokens-ready page-id))
+  (wasm.api/mark-page-export-ready page-id))
+
+(defn- mock-page-store-initialized
+  "Simulates initialize-page* only: the page is current, WASM is not ready."
+  [store page-id]
+  (ptk/emit! store #(assoc % :current-page-id page-id))
+  (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id)))
 
 (t/deftest test-open-page-returns-promise
   (let [^js context (:context (setup))
@@ -121,6 +132,54 @@
                    (done))))
 
       (mock-page-initialized store page2-id))))
+
+(t/deftest test-open-page-waits-until-wasm-export-ready
+  (t/async done
+    (let [result      (setup)
+          store       (:store result)
+          ^js context (:context result)
+          ^js pages   (.. context -currentFile -pages)
+          ^js page2   (aget pages 1)
+          page2-id    (obj/get page2 "$id")
+          resolved?   (atom false)]
+      (-> (.openPage context page2)
+          (.then (fn [_] (reset! resolved? true))))
+      (mock-page-store-initialized store page2-id)
+      (ptk/emit! store (dwtc/tokens-ready page2-id))
+      (js/setTimeout
+       (fn []
+         (t/is (not @resolved?))
+         (wasm.api/mark-page-export-ready page2-id)
+         (js/setTimeout
+          (fn []
+            (t/is @resolved?)
+            (done))
+          0))
+       0))))
+
+(t/deftest test-page-open-page-waits-until-wasm-export-ready
+  (t/async done
+    (let [result      (setup)
+          store       (:store result)
+          ^js context (:context result)
+          ^js pages   (.. context -currentFile -pages)
+          ^js page2   (aget pages 1)
+          page2-id    (obj/get page2 "$id")
+          resolved?   (atom false)]
+      (-> (.openPage page2)
+          (.then (fn [_] (reset! resolved? true))))
+      (mock-page-store-initialized store page2-id)
+      (ptk/emit! store (dwtc/tokens-ready page2-id))
+      (js/setTimeout
+       (fn []
+         (t/is (not @resolved?))
+         (wasm.api/mark-page-export-ready page2-id)
+         (js/setTimeout
+          (fn []
+            (t/is @resolved?)
+            (done))
+          0))
+       0))))
 
 (t/deftest test-flows-returns-empty-array-when-no-flows
   ;; page.flows must always return an array, even when the page has no flows

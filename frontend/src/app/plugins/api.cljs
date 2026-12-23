@@ -27,7 +27,6 @@
    [app.main.data.workspace.groups :as dwg]
    [app.main.data.workspace.media :as dwm]
    [app.main.data.workspace.selection :as dws]
-   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.data.workspace.variants :as dwv]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
@@ -645,21 +644,16 @@
           (do (st/emit! (dcm/go-to-workspace :page-id id ::rt/new-window true))
               (js/Promise.resolve nil))
 
-          ;; Navigating to the already-active page emits no initialization
-          ;; event, so resolve right away instead of waiting forever.
-          (u/page-active? id)
+          ;; Already exportable: resolve without navigating. An active page
+          ;; whose WASM load is still running waits below.
+          (u/page-ready-to-export? id)
           (js/Promise.resolve nil)
 
           :else
-          (js/Promise.
-           (fn [resolve _]
-             (->> st/stream
-                  ;; Resolve once the page holds the values of its tokens
-                  (rx/filter (ptk/type? ::dwtc/tokens-ready))
-                  (rx/filter #(= (:page-id (deref %)) id))
-                  (rx/take 1)
-                  (rx/subs! #(resolve nil)))
-             (st/emit! (dcm/go-to-workspace :page-id id)))))))
+          (let [ready (u/wait-page-open-ready id)]
+            (when-not (u/page-active? id)
+              (st/emit! (dcm/go-to-workspace :page-id id)))
+            ready))))
 
     :alignHorizontal
     (fn [shapes direction]

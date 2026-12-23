@@ -18,6 +18,7 @@
   margin-inline-end: var(--sp-l);
   border-block-start: $b-1 solid var(--color-background-quaternary);
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding-block-end: var(--sp-xxxl);
 }
 
