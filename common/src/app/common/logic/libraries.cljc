@@ -17,6 +17,7 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.component-index :as cfci]
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.modifiers :as gm]
@@ -108,6 +109,7 @@
 
 (declare generate-sync-container)
 (declare asset-user?)
+(declare find-asset-users)
 
 (declare generate-sync-shape-direct)
 (declare framed-root)
@@ -175,7 +177,8 @@
                  :file (pretty-file file-id libraries current-file-id)
                  :library (pretty-file library-id libraries current-file-id))
 
-  (let [file (get-in libraries [file-id :data])]
+  (let [file        (get-in libraries [file-id :data])
+        asset-user? (asset-user? asset-type asset-id library-id)]
     (loop [containers (ctf/object-containers-seq file)
            changes    changes]
       (let [container (first containers)]
@@ -187,30 +190,57 @@
                   changes
                   (generate-sync-container (pcb/empty-changes nil)
                                            asset-type
-                                           asset-id
                                            library-id
                                            container
+                                           (find-asset-users container asset-user?)
                                            libraries
                                            current-file-id))))))))
 
+(defn generate-sync-component-changes
+  "Generate changes to synchronize the copies, in the file `file-id`, of the
+  component `component-id` of the library `library-id`. `index` is the
+  component index of the file (`cfci/build-index`)."
+  [index file-id component-id library-id libraries current-file-id]
+  (container-log :info component-id
+                 :msg "Sync component"
+                 :file (pretty-file file-id libraries current-file-id)
+                 :library (pretty-file library-id libraries current-file-id))
+
+  (reduce (fn [changes [container shapes]]
+            (pcb/concat-changes
+             changes
+             (generate-sync-container (pcb/empty-changes nil)
+                                      :components
+                                      library-id
+                                      container
+                                      shapes
+                                      libraries
+                                      current-file-id)))
+          (pcb/empty-changes)
+          (cfci/get-instances index (get-in libraries [file-id :data]) library-id component-id)))
+
+(defn- find-asset-users
+  "The shapes of `container` that `asset-user?` accepts."
+  [container asset-user?]
+  (persistent!
+   (reduce-kv (fn [shapes _ shape]
+                (cond-> shapes (asset-user? shape) (conj! shape)))
+              (transient [])
+              (:objects container))))
+
 (defn- generate-sync-container
-  "Generate changes to synchronize all shapes in a particular container (a page
-  or a component) that use assets of the given type in the given library."
-  [changes asset-type asset-id library-id container libraries current-file-id]
+  "Generate changes to synchronize `shapes`, the shapes of a container (a
+  page or a component) that use assets of the given type in the given
+  library."
+  [changes asset-type library-id container shapes libraries current-file-id]
 
   (if (cfh/page? container)
     (container-log :debug (:id container) :msg "Sync page in local file" :page-id (:id container))
     (container-log :debug (:id container) :msg "Sync component in local library" :component-id (:id container)))
 
   (let [objects       (:objects container)
-        asset-user?   (asset-user? asset-type asset-id library-id)
         ;; Deepest first, so a copy places its swapped children after their own sync
-        linked-shapes (->> (persistent!
-                            (reduce-kv (fn [shapes _ shape]
-                                         (cond-> shapes (asset-user? shape) (conj! shape)))
-                                       (transient [])
-                                       objects))
-                           (sort-by #(- (count (cfh/get-parent-ids objects (:id %))))))]
+        linked-shapes (sort-by #(- (count (cfh/get-parent-ids objects (:id %)))) shapes)]
     (loop [shapes (seq linked-shapes)
            changes (-> changes
                        (pcb/with-container container)
@@ -2963,6 +2993,7 @@
       changes
       (loop [changes changes
              data    (cfc/process-changes (:data file) redo false)
+             index   nil
              ids     ids
              depth   0]
         (cond
@@ -2976,26 +3007,29 @@
               changes)
 
           :else
-          (let [[changes data ids]
-                (reduce (fn [[changes data next-ids] component-id]
+          (let [[changes data index ids]
+                (reduce (fn [[changes data index next-ids] component-id]
                           (let [libraries (assoc libraries file-id (assoc file :data data))
-                                sync      (generate-sync-file-changes (pcb/empty-changes nil)
-                                                                      nil
-                                                                      :components
-                                                                      file-id
-                                                                      component-id
-                                                                      file-id
-                                                                      libraries
-                                                                      file-id)
+                                sync      (generate-sync-component-changes index
+                                                                           file-id
+                                                                           component-id
+                                                                           file-id
+                                                                           libraries
+                                                                           file-id)
                                 sync-redo (:redo-changes sync)]
                             (if (seq sync-redo)
-                              [(pcb/concat-changes changes sync)
-                               (cfc/process-changes data sync-redo false)
-                               (into next-ids (changed-component-ids data sync-redo))]
-                              [changes data next-ids])))
-                        [changes data #{}]
+                              (let [data' (cfc/process-changes data sync-redo false)]
+                                [(pcb/concat-changes changes sync)
+                                 data'
+                                 (cfci/advance index data' sync-redo)
+                                 (into next-ids (changed-component-ids data sync-redo))])
+                              [changes data index next-ids])))
+                        [changes
+                         data
+                         (or index (cfci/advance (cfci/build-index (:data file)) data redo))
+                         #{}]
                         ids)]
-            (recur changes data ids (inc depth))))))))
+            (recur changes data index ids (inc depth))))))))
 
 ;; Bound repeated processing of a component, not the width of the graph.
 (def ^:private max-sync-passes 100)
@@ -3008,49 +3042,78 @@
         (mapcat (partial cfc/components-changed old-data))
         (:redo-changes changes)))
 
+(defn- queue-components
+  "Add `component-ids` to `queue`, the components a cascade has to sync, as
+   `{:pending :ranks}`: the pending ones by rank, and the rank of each
+   component. A component ranks before those whose main holds it, so each
+   one syncs once, with its main settled. The ranks are worked out when two
+   components are pending for the first time. One that they miss, because
+   the cascade itself nested its copies in other mains, goes last: that can
+   repeat a sync, but never miss it."
+  [{:keys [pending ranks]} index data component-ids]
+  (let [rank-in (fn [ranks] (map (juxt ranks identity)))]
+    (if (some? ranks)
+      (let [ranks (reduce (fn [ranks component-id]
+                            (cond-> ranks
+                              (not (contains? ranks component-id))
+                              (assoc component-id (count ranks))))
+                          ranks
+                          component-ids)]
+        {:ranks   ranks
+         :pending (into pending (rank-in ranks) component-ids)})
+      (let [component-ids (into (set (vals pending)) component-ids)
+            ranks         (when (next component-ids)
+                            (zipmap (cfci/sort-by-dependency index data component-ids) (range)))]
+        {:ranks   ranks
+         :pending (into (sorted-map) (rank-in (or ranks (constantly 0))) component-ids)}))))
+
 (defn- sync-cascade
-  "Sync the copies of the components `pending` of the file `file-id` in
-   that file, one per pass, and queue the components each pass changed,
-   until none is left. `data` is the file data after `changes`. Returns
-   `{:changes :data :component-ids :passes}`, with `component-ids` the
-   components synced."
-  [changes data file-id pending libraries current-file-id passes]
+  "Sync the copies of the components `component-ids` of the file `file-id`
+   in that file, one per pass, and queue the components each pass changed,
+   until none is left. `data` is the file data after `changes`, and `index`
+   its component index. Returns `{:changes :data :component-ids
+   :changed-ids :passes}`, with `component-ids` the components synced and
+   `changed-ids` those that a sync changed."
+  [changes data index file-id component-ids libraries current-file-id passes]
   (loop [changes  changes
          data     data
-         pending  (vec pending)
+         index    index
+         queue    (queue-components nil index data component-ids)
          synced   #{}
+         changed  #{}
          attempts {}
          passes   passes]
-    (cond
-      (empty? pending)
-      {:changes changes :data data :component-ids synced :passes passes}
+    (let [[rank component-id] (first (:pending queue))]
+      (cond
+        (nil? component-id)
+        {:changes changes :data data :component-ids synced :changed-ids changed :passes passes}
 
-      (>= (get attempts (first pending) 0) max-sync-passes)
-      (throw (ex-info "Component sync did not settle"
-                      {:type ::sync-not-settled
-                       :pending pending
-                       :passes passes}))
+        (>= (get attempts component-id 0) max-sync-passes)
+        (throw (ex-info "Component sync did not settle"
+                        {:type ::sync-not-settled
+                         :pending (vec (vals (:pending queue)))
+                         :passes passes}))
 
-      :else
-      (let [component-id (first pending)
-            libraries    (assoc-in libraries [file-id :data] data)
-            sync         (generate-sync-file-changes (pcb/empty-changes)
-                                                     nil
-                                                     :components
-                                                     file-id
-                                                     component-id
-                                                     file-id
-                                                     libraries
-                                                     current-file-id)
-            data'        (cfc/process-changes data (:redo-changes sync) false)
-            more         (->> (changed-components data sync)
-                              (remove (set pending)))]
-        (recur (pcb/concat-changes changes sync)
-               data'
-               (into (subvec pending 1) more)
-               (conj synced component-id)
-               (update attempts component-id (fnil inc 0))
-               (inc passes))))))
+        :else
+        (let [libraries (assoc-in libraries [file-id :data] data)
+              sync      (generate-sync-component-changes index
+                                                         file-id
+                                                         component-id
+                                                         file-id
+                                                         libraries
+                                                         current-file-id)
+              data'     (cfc/process-changes data (:redo-changes sync) false)
+              index'    (cfci/advance index data' (:redo-changes sync))
+              more      (disj (changed-components data sync) component-id)]
+          (recur (pcb/concat-changes changes sync)
+                 data'
+                 index'
+                 (-> (update queue :pending dissoc rank)
+                     (queue-components index' data' more))
+                 (conj synced component-id)
+                 (into changed more)
+                 (update attempts component-id (fnil inc 0))
+                 (inc passes)))))))
 
 (defn generate-sync-components-cascade
   "Sync the copies of the components `component-ids` of the file `file-id`
@@ -3061,22 +3124,64 @@
    order, the file data after them, the components synced and the number
    of passes."
   [changes file-id component-ids libraries current-file-id]
-  (sync-cascade changes (get-in libraries [file-id :data]) file-id component-ids
-                libraries current-file-id 0))
+  (let [data (get-in libraries [file-id :data])]
+    (sync-cascade changes data (cfci/build-index data) file-id component-ids
+                  libraries current-file-id 0)))
+
+(defn- sync-library-components
+  "Sync the copies, in the file `file-id`, of the components `component-ids`
+   of another library, one after another. Returns the changes, the file
+   data after them, its component index and the components of the file they
+   changed."
+  [changes data index file-id component-ids library-id libraries current-file-id]
+  (reduce (fn [[changes data index changed] component-id]
+            (let [sync  (generate-sync-component-changes index
+                                                         file-id
+                                                         component-id
+                                                         library-id
+                                                         (assoc-in libraries [file-id :data] data)
+                                                         current-file-id)
+                  data' (cfc/process-changes data (:redo-changes sync) false)]
+              [(pcb/concat-changes changes sync)
+               data'
+               (cfci/advance index data' (:redo-changes sync))
+               (into changed (changed-components data sync))]))
+          [changes data index #{}]
+          component-ids))
 
 (defn generate-sync-file-cascade
   "As `generate-sync-file-changes`, then the cascade of
    `generate-sync-components-cascade` from the components of `file-id`
-   that sync changed. Returns `{:changes :data :component-ids :passes}`."
+   that sync changed. For components, `asset-id` can also be a set of ids:
+   they sync in one cascade."
   [changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
-  (let [data  (get-in libraries [file-id :data])
-        sync  (generate-sync-file-changes (pcb/empty-changes) nil asset-type file-id asset-id
-                                          library-id libraries current-file-id)
-        data' (cfc/process-changes data (:redo-changes sync) false)]
-    (sync-cascade (-> (pcb/set-undo-group changes undo-group)
-                      (pcb/concat-changes sync))
-                  data' file-id (changed-components data sync)
-                  libraries current-file-id 1)))
+  (let [changes       (pcb/set-undo-group changes undo-group)
+        data          (get-in libraries [file-id :data])
+        component-ids (when (= :components asset-type)
+                        (if (uuid? asset-id) #{asset-id} asset-id))]
+    (cond
+      (nil? component-ids)
+      (let [sync    (generate-sync-file-changes (pcb/empty-changes)
+                                                undo-group asset-type file-id asset-id library-id
+                                                libraries current-file-id)
+            data'   (cfc/process-changes data (:redo-changes sync) false)
+            changed (changed-components data sync)
+            index   (when (seq changed)
+                      (cfci/advance (cfci/build-index data) data' (:redo-changes sync)))]
+        (sync-cascade (pcb/concat-changes changes sync)
+                      data' index file-id changed
+                      libraries current-file-id 1))
+
+      (= file-id library-id)
+      (sync-cascade changes data (cfci/build-index data) file-id component-ids
+                    libraries current-file-id 0)
+
+      :else
+      (let [[changes data index changed]
+            (sync-library-components changes data (cfci/build-index data) file-id component-ids
+                                     library-id libraries current-file-id)]
+        (sync-cascade changes data index file-id changed
+                      libraries current-file-id (count component-ids))))))
 
 (defn- settle-reset-placement
   "Place a reset nested head as an ordinary copy of its position when its

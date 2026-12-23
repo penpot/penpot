@@ -57,6 +57,123 @@
         first
         :fill-color)))
 
+(defn- add-nesting-component
+  "`file` with a component `label`, whose main `root-label` holds a copy of
+  each component of `heads`, a map of the label of a copy to the label of
+  its component."
+  [file label root-label heads]
+  (-> (reduce (fn [file [head-label component-label]]
+                (thc/instantiate-component file component-label head-label :parent-label root-label))
+              (tho/add-frame file root-label)
+              heads)
+      (thc/make-component label root-label)))
+
+(defn- sync-cascade
+  "The sync of the components `labels` of `file`, as the result of the
+  cascade and the file after it."
+  [file & labels]
+  (let [result (cll/generate-sync-components-cascade
+                (pcb/empty-changes) (:id file) (into #{} (map thi/id) labels)
+                {(:id file) file} (:id file))]
+    [result (thf/apply-changes file (:changes result))]))
+
+(defn- set-red
+  [file label]
+  (ths/update-shape file label :fills (ths/sample-fills-color :fill-color "#FF0000")))
+
+(t/deftest a-component-reached-by-paths-of-different-length-syncs-once
+  ;; :d holds :a, and also :c, that holds :b, that holds :a
+  (let [file            (-> (thf/sample-file :file1)
+                            (tho/add-simple-component :a :a-root :a-child)
+                            (add-nesting-component :b :b-root {:b-head :a})
+                            (add-nesting-component :c :c-root {:c-head :b})
+                            (add-nesting-component :d :d-root {:d-head-a :a :d-head-c :c})
+                            (thc/instantiate-component :d :d-copy)
+                            (set-red :a-child))
+        [result synced] (sync-cascade file :a)]
+    (t/is (= #{(thi/id :a) (thi/id :b) (thi/id :c) (thi/id :d)} (:component-ids result)))
+    (t/is (= 4 (:passes result)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :d-head-a)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :d-head-c)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :d-copy)))))
+
+(t/deftest a-path-through-a-deleted-component-syncs-each-component-once
+  ;; As above, with :b deleted: its stored main still passes the change on
+  (let [file            (-> (thf/sample-file :file1)
+                            (tho/add-simple-component :a :a-root :a-child)
+                            (add-nesting-component :b :b-root {:b-head :a})
+                            (add-nesting-component :c :c-root {:c-head :b})
+                            (add-nesting-component :d :d-root {:d-head-a :a :d-head-c :c})
+                            (thc/instantiate-component :d :d-copy)
+                            (tho/delete-shape :b-root)
+                            (set-red :a-child))
+        [result synced] (sync-cascade file :a :c)]
+    (t/is (= #{(thi/id :a) (thi/id :b) (thi/id :c) (thi/id :d)} (:component-ids result)))
+    (t/is (= 4 (:passes result)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :d-head-c)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :d-copy)))))
+
+(t/deftest components-that-hold-each-other-settle
+  ;; A damaged file: the main of :a holds a head of :b, whose main holds :a
+  (let [file            (-> (thf/sample-file :file1)
+                            (tho/add-simple-component :a :a-root :a-child)
+                            (add-nesting-component :b :b-root {:b-head :a})
+                            (thc/instantiate-component :b :b-copy)
+                            (tho/add-frame :a-inner :parent-label :a-root)
+                            (ths/update-shape :a-inner :component-id (thi/id :b))
+                            (ths/update-shape :a-inner :component-file (thi/id :file1))
+                            (set-red :a-child))
+        [result synced] (sync-cascade file :a :b)]
+    (t/is (= #{(thi/id :a) (thi/id :b)} (:component-ids result)))
+    (t/is (= "#FF0000" (first-child-fill-color synced :b-head)))))
+
+(t/deftest a-copy-that-the-cascade-nests-in-a-main-syncs-too
+  ;; The main of :b just got a copy of :x, that the copy of :b in the main
+  ;; of :c doesn't have yet, and :x changed too
+  (let [file            (-> (thf/sample-file :file1)
+                            (tho/add-simple-component :x :x-root :x-child)
+                            (tho/add-frame :b-root)
+                            (thc/make-component :b :b-root)
+                            (add-nesting-component :c :c-root {:c-head :b})
+                            (thc/instantiate-component :c :c-copy)
+                            (thc/instantiate-component :x :b-head-x :parent-label :b-root)
+                            (set-red :x-child))
+        [result synced] (sync-cascade file :b :x)]
+    (t/is (= #{(thi/id :x) (thi/id :b) (thi/id :c)} (:component-ids result)))
+    (t/is (= 3 (:passes result)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :c-head)))
+    (t/is (= "#FF0000" (tho/bottom-fill-color synced :c-copy)))))
+
+(defn- pull
+  "`file` after syncing its copies of `component-ids`, an id or a set of
+  them, of `library`."
+  [file library component-ids]
+  (let [result (cll/generate-sync-file-cascade
+                (pcb/empty-changes) nil :components (:id file) component-ids (:id library)
+                {(:id file) file (:id library) library} (:id file))]
+    (thf/apply-changes file (:changes result))))
+
+(t/deftest a-set-of-library-components-syncs-as-one-after-another
+  ;; The main of :local, a component of the file, holds copies of both
+  (let [library  (-> (thf/sample-file :library :is-shared true)
+                     (tho/add-simple-component :a :a-root :a-child)
+                     (tho/add-simple-component :b :b-root :b-child))
+        file     (-> (thf/sample-file :file1)
+                     (tho/add-frame :local-root)
+                     (thc/instantiate-component :a :a-head :parent-label :local-root :library library)
+                     (thc/instantiate-component :b :b-head :parent-label :local-root :library library)
+                     (thc/make-component :local :local-root)
+                     (thc/instantiate-component :local :local-copy
+                                                :children-labels [:copy-a-head :copy-b-head]))
+        library  (-> library (set-red :a-child) (set-red :b-child))
+        together (pull file library #{(thi/id :a) (thi/id :b)})
+        apart    (-> file
+                     (pull library (thi/id :a))
+                     (pull library (thi/id :b)))]
+    (t/is (= (:objects (thf/current-page apart)) (:objects (thf/current-page together))))
+    (doseq [label [:a-head :b-head :copy-a-head :copy-b-head]]
+      (t/is (= "#FF0000" (tho/bottom-fill-color together label))))))
+
 ;; Related .penpot file: common/test/cases/chained-components-changes-propagation.penpot
 (t/deftest test-propagation-with-anidated-components
   (letfn [(setup []

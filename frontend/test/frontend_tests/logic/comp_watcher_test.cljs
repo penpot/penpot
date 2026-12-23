@@ -24,6 +24,7 @@
    [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.data.workspace.tokens.drain :as-alias dwtd]
    [app.main.data.workspace.tokens.propagation :as dwtp]
+   [app.main.data.workspace.undo :as dwu]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [beicon.v2.core :as rx]
@@ -109,6 +110,98 @@
                   (dwpg/finalize-page (:id file) (cthf/current-page-id file)))
        (await (async/settle))))))
 
+(defn- setup-file-with-two-components
+  []
+  (-> (setup-file)
+      (ctho/add-simple-component-with-copy :component2
+                                           :main-root2
+                                           :main-child2
+                                           :copy-root2
+                                           :copy-root-params {:children-labels [:copy-child2]})))
+
+(defn- first-fill-color
+  [store label]
+  (-> (ths/get-file-from-state @store)
+      (cths/get-shape label)
+      :fills
+      first
+      :fill-color))
+
+(defn- fill-red
+  "An edit that fills the children of the mains of both components, in one
+  commit."
+  []
+  (dwsh/update-shapes [(cthi/id :main-child) (cthi/id :main-child2)]
+                      #(assoc % :fills [{:fill-color "#ff0000" :fill-opacity 1}])))
+
+(t/deftest ^:async an-edit-of-two-mains-syncs-their-copies-in-one-commit
+  (let [file    (setup-file-with-two-components)
+        store   (ths/setup-store file)
+        syncs   (atom 0)
+        touched (atom [])
+        sub     (rx/subs! (fn [event]
+                            (case (ptk/type event)
+                              ::dwl/sync-file       (swap! syncs inc)
+                              ::dwl/touch-component (swap! touched into (deref event))
+                              nil))
+                          (ptk/input-stream store))
+        shapes  #(-> (ths/get-file-from-state @store) cthf/current-page :objects)
+        before  (shapes)]
+    (await
+     (mock/with-mocks*
+       {st/state                  store
+        dwt.wasm/render-thumbnail noop-render-thumbnail}
+
+       (ptk/emit! store
+                  (dw/initialize-edit-watchers)
+                  (dwl/watch-component-changes))
+       (ptk/emit! store (fill-red))
+
+       (await (async/wait-for-store store #(= ["#ff0000" "#ff0000"]
+                                              [(first-fill-color store :copy-child)
+                                               (first-fill-color store :copy-child2)])
+                                    "both copies to turn red"))
+       (await (async/settle))
+       (t/is (= 1 @syncs) "one sync for both components")
+       (t/is (= #{(cthi/id :component1) (cthi/id :component2)} (set @touched))
+             "both components are marked as modified")
+
+       (ptk/emit! store dwu/undo)
+       (await (async/settle))
+       (t/is (= before (shapes)) "one undo restores the mains and the copies")
+
+       (ptk/emit! store
+                  (dw/finalize-edit-watchers)
+                  (dwpg/finalize-page (:id file) (cthf/current-page-id file)))
+       (await (async/settle))
+       (rx/dispose! sub)))))
+
+(t/deftest ^:async an-edit-of-two-mains-renders-both-thumbnails
+  (let [file    (setup-file-with-two-components)
+        store   (ths/setup-store file)
+        renders (atom #{})]
+    (await
+     (mock/with-mocks*
+       {st/state                  store
+        dwt.wasm/render-thumbnail (fn [_ _ frame-id & _]
+                                    (swap! renders conj frame-id)
+                                    (noop-render-thumbnail))}
+
+       (ptk/emit! store
+                  #(assoc % :features #{"render-wasm/v1"})
+                  (dw/initialize-edit-watchers)
+                  (dwl/watch-component-changes))
+       (ptk/emit! store (fill-red))
+
+       (await (async/wait-for #(seq @renders) "a thumbnail to render"))
+       (await (async/settle))
+       (t/is (= #{(cthi/id :main-root) (cthi/id :main-root2)} @renders))
+
+       (ptk/emit! store
+                  (dw/finalize-edit-watchers)
+                  (dwpg/finalize-page (:id file) (cthf/current-page-id file)))
+       (await (async/settle))))))
+
 (defn- setup-file-with-token
   "Like `setup-file`, with a radius token applied to the main and the copy,
   whose stored radius differs from the token value."
@@ -159,7 +252,7 @@
        (t/is (= 50 (radius :copy-root)) "the copy gets the token value")
        (t/is (= 1 (count (filter #{::dwl/touch-components} @emitted)))
              "the component is marked as modified once")
-       (t/is (not-any? #{::dwl/component-changed ::dwl/launch-component-sync} @emitted)
+       (t/is (not-any? #{::dwl/components-changed ::dwl/launch-component-sync} @emitted)
              "the copies are not synced again")
 
        (ptk/emit! store
@@ -209,7 +302,7 @@
 
        (t/is (= 1 (count (filter #{::dwl/touch-components} @emitted)))
              "the component is marked as modified once")
-       (t/is (not-any? #{::dwl/touch-component ::dwl/component-changed} @emitted)
+       (t/is (not-any? #{::dwl/touch-component ::dwl/components-changed} @emitted)
              "not as an undo nor as an edit")
 
        (ptk/emit! store

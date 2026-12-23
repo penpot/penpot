@@ -291,7 +291,7 @@
                         (rx/subs! #(reset! last-group (:undo-group (deref %)))))
         tx         (js/Symbol)
         ;; The component sync: commits with the group of the commit it
-        ;; follows, as `component-changed` does
+        ;; follows, as `components-changed` does
         sync       (ptk/reify ::sync
                      ptk/WatchEvent
                      (watch [_ _ _]

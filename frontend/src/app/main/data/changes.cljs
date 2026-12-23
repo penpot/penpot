@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   [app.common.files.component-index :as cfci]
    ;; Loading the namespace app.common.files.validate registers the `:validate-shapes`
    ;; method of `app.common.files.changes/process-change`, used when a commit is
    ;; applied locally.
@@ -183,12 +184,14 @@
                       fdata' (cpc/process-changes fdata' redo-changes false libraries)
                       pids   (into #{} xf:map-page-id redo-changes)
                       fdata' (reduce #(ctst/update-object-indices %1 %2) fdata' pids)]
-                  ;; The token lookup of each page follows its changes
+                  ;; The token lookup and the component index of each page
+                  ;; follow its changes
                   (doseq [pid pids]
-                    (tlookup/advance pid
-                                     (dm/get-in fdata [:pages-index pid :objects])
-                                     (dm/get-in fdata' [:pages-index pid :objects])
-                                     (concat undo-changes redo-changes)))
+                    (let [objects  (dm/get-in fdata [:pages-index pid :objects])
+                          objects' (dm/get-in fdata' [:pages-index pid :objects])
+                          changes  (concat undo-changes redo-changes)]
+                      (tlookup/advance pid objects objects' changes)
+                      (cfci/advance-page pid objects objects' changes)))
                   fdata'))]
 
           (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))

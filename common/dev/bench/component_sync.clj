@@ -91,7 +91,8 @@
 
 (defn- red-rects
   [file]
-  (->> (vals (:objects (thf/current-page file)))
+  (->> (ctpl/pages-seq (:data file))
+       (mapcat (comp vals :objects))
        (filter #(and (= :rect (:type %))
                      (= "#ff0000" (-> % :fills first :fill-color))))
        (count)))
@@ -131,6 +132,33 @@
                            (-> page
                                (update :objects into (map (juxt :id identity)) rects)
                                (update-in [:objects uuid/zero :shapes] into (map :id rects)))))))))
+
+(defn- add-plain-pages
+  "`file` with `n` more pages, labelled `page-<i>`, each with `size` plain
+   rects. The current page stays."
+  [file n size]
+  (let [page-id (thf/current-page-id file)]
+    (-> (reduce (fn [file i]
+                  (-> file
+                      (thf/add-sample-page (keyword (str "page-" i)))
+                      (add-plain-shapes size)))
+                file
+                (range n))
+        (vary-meta assoc :current-page-id page-id))))
+
+(defn- spread-copies
+  "`file` with a copy of each component of `labels`, labelled `copy-<i>`,
+   dealt one by one to the `n` pages of `add-plain-pages`. The current page
+   stays."
+  [file labels n]
+  (let [page-id (thf/current-page-id file)]
+    (-> (reduce-kv (fn [file i label]
+                     (-> file
+                         (thf/switch-to-page (keyword (str "page-" (mod i n))))
+                         (thc/instantiate-component label (keyword (str "copy-" i)))))
+                   file
+                   (vec labels))
+        (vary-meta assoc :current-page-id page-id))))
 
 (defn- main-edit-among-many-shapes
   "One main whose child changes, synced into 10 copies in a page that also
@@ -191,6 +219,72 @@
      :run      #(sync-cascade file {} ids)
      ;; the main, its images in b and c, and the copies
      :reds     303}))
+
+(defn- edit-through-many-mains
+  "A component a nested in 100 mains, each with a copy in one of 10 other
+   pages, which also hold 20000 plain shapes; a's child changes. Every main
+   is one more component to sync, whose copies must be found in the file."
+  []
+  (let [labels     (mapv #(keyword (str "outer-" %)) (range 100))
+        [file ids] (-> (reduce (fn [file label]
+                                 (nest file label (keyword (str (name label) "-root")) :a))
+                               (-> (thf/sample-file :file1)
+                                   (tho/add-simple-component :a :root-a :child-a))
+                               labels)
+                       (add-plain-pages 10 2000)
+                       (spread-copies labels 10)
+                       (edit :child-a red))]
+    {:key      :edit-through-many-mains
+     :describe "a main nested in 100 mains changes; their copies are spread over 10 pages of 20000 shapes"
+     :run      #(sync-cascade file {} ids)
+     ;; the main, its image in each outer main, and their copies
+     :reds     201}))
+
+(defn- nest-all
+  "`file` with a new component `label`, whose main holds a copy of each
+   component of `inner-labels`."
+  [file label inner-labels]
+  (let [root-label (keyword (str (name label) "-root"))]
+    (-> (reduce-kv (fn [file i inner-label]
+                     (thc/instantiate-component file inner-label
+                                                (keyword (str (name root-label) "-inner-" i))
+                                                :parent-label root-label))
+                   (tho/add-frame file root-label)
+                   inner-labels)
+        (thc/make-component label root-label))))
+
+(defn- edit-through-a-layered-library
+  "A design system of three levels over an icon: 10 components hold the
+   icon, 20 hold two of those and the icon, and 20 hold two of the second
+   level, one of the first and the icon. Each has a copy in one of 10 other
+   pages, which also hold 20000 plain shapes. The icon changes, and reaches
+   most components by paths of different length."
+  []
+  (let [level   (fn [n prefix] (mapv #(keyword (str prefix "-" %)) (range n)))
+        level-1 (level 10 "first")
+        level-2 (level 20 "second")
+        level-3 (level 20 "third")
+        pick    (fn [labels i] (nth labels (mod i (count labels))))
+        add     (fn [file labels inner-labels]
+                  (reduce-kv (fn [file i label] (nest-all file label (inner-labels i)))
+                             file
+                             labels))
+        [file ids]
+        (-> (thf/sample-file :file1)
+            (tho/add-simple-component :icon :root-icon :child-icon)
+            (add level-1 (fn [_] [:icon]))
+            (add level-2 (fn [i] [(pick level-1 i) (pick level-1 (* 7 (inc i))) :icon]))
+            (add level-3 (fn [i] [(pick level-2 i) (pick level-2 (* 7 (inc i)))
+                                  (pick level-1 i) :icon]))
+            (add-plain-pages 10 2000)
+            (spread-copies (concat level-1 level-2 level-3) 10)
+            (edit :child-icon red))]
+    {:key      :edit-through-a-layered-library
+     :describe "an icon under 3 levels of components changes; their copies are spread over 10 pages of 20000 shapes"
+     :run      #(sync-cascade file {} ids)
+     ;; the icon, then 1, 3 and 8 images in each main of a level, twice for
+     ;; the copies
+     :reds     461}))
 
 (defn- variant-switch-into-copies
   "A component whose main holds a copy of variant member v1, with 100 copies;
@@ -254,6 +348,8 @@
    #(main-edit-into-copies 1000)
    deepest-edit-through-three-levels
    edit-through-a-chain-of-dependents
+   edit-through-many-mains
+   edit-through-a-layered-library
    variant-switch-into-copies
    library-update-into-copies
    main-edit-among-many-shapes])

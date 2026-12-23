@@ -975,14 +975,14 @@
      @st/state component-id file-id "component")))
 
 (defn- component-sync-events
-  "The events that sync the copies of the component `component-id` of the
+  "The events that sync the copies of the components `component-ids` of the
   library `file-id`: in the current file, and in the library when it is
   another file."
-  [state component-id file-id undo-group]
+  [state component-ids file-id undo-group]
   (let [current-file-id (:current-file-id state)]
-    [(sync-file current-file-id file-id :components component-id undo-group)
+    [(sync-file current-file-id file-id :components component-ids undo-group)
      (when (not= current-file-id file-id)
-       (sync-file file-id file-id :components component-id undo-group))]))
+       (sync-file file-id file-id :components component-ids undo-group))]))
 
 (defn update-component-sync
   "Update the main of the copy `shape-id` from the copy (see
@@ -1007,7 +1007,7 @@
                   ;; when a main component does not live in the same page.
                   (update-component-thumbnail-sync state component-id file-id "frame")
                   (update-component-thumbnail-sync state component-id file-id "component")]
-                 (component-sync-events state component-id file-id undo-group)
+                 (component-sync-events state #{component-id} file-id undo-group)
                  [(dwu/commit-undo-transaction undo-id)])))))))
 
 (defn update-component-thumbnails
@@ -1346,8 +1346,9 @@
 
   If it's known that only one asset has changed, you can give its
   type and id, and only shapes that use it will be synced, thus avoiding
-  a lot of unneeded checks. Only a sync of the whole library marks it as
-  synced, so the updates of its other assets are still offered."
+  a lot of unneeded checks. For components, the id can also be a set.
+  Only a sync of the whole library marks it as synced, so the updates of
+  its other assets are still offered."
   ([file-id library-id]
    (sync-file file-id library-id nil nil))
   ([file-id library-id asset-type asset-id]
@@ -1358,7 +1359,9 @@
    (dm/assert! (or (nil? asset-type)
                    (contains? valid-asset-types asset-type)))
    (dm/assert! (or (nil? asset-id)
-                   (uuid? asset-id)))
+                   (uuid? asset-id)
+                   (and (= :components asset-type)
+                        (set? asset-id))))
    (let [;; The sync date this sync replaced, if it replaced one
          synced-at (volatile! ::unchanged)]
      (ptk/reify ::sync-file
@@ -1396,7 +1399,7 @@
 
                  ;; the components of the file the sync changes are synced
                  ;; too, until none is left, in one commit
-                 {:keys [changes component-ids]}
+                 {:keys [changes changed-ids]}
                  (cll/generate-sync-file-cascade (pcb/empty-changes it)
                                                  undo-group
                                                  asset-type
@@ -1449,10 +1452,9 @@
 
               ;; the copies in the current file of the library components the
               ;; sync changed follow them
-              (when (not= file-id current-file-id)
-                (->> component-ids
-                     (map #(sync-file current-file-id file-id :components % undo-group))
-                     (rx/from)))
+              (when (and (not= file-id current-file-id)
+                         (seq changed-ids))
+                (rx/of (sync-file current-file-id file-id :components changed-ids undo-group)))
 
               ;; only a sync of the whole library marks it as synced
               (when (and (not= file-id library-id) (nil? asset-id))
@@ -1653,14 +1655,14 @@
         (when-let [components (seq (filter shared? components))]
           (rx/of (update-component-thumbnails components)))))))
 
-(defn component-changed
-  "Notify that the component with the given id has changed: mark it modified
-  and sync its copies, in the current file and in its library, in one undo
-  entry. The watcher also updates its thumbnails."
-  [component-id file-id undo-group]
-  (ptk/reify ::component-changed
+(defn components-changed
+  "Notify that the components `component-ids`, a set, have changed: mark
+  them modified and sync their copies, in the current file and in their
+  library, in one undo entry. The watcher also updates their thumbnails."
+  [component-ids file-id undo-group]
+  (ptk/reify ::components-changed
     cljs.core/IDeref
-    (-deref [_] [component-id file-id])
+    (-deref [_] (map #(vector % file-id) component-ids))
 
     ptk/WatchEvent
     (watch [_ state _]
@@ -1669,9 +1671,9 @@
             undo-group (or undo-group (uuid/next))]
         (apply rx/of
                (concat
-                [(touch-component component-id)
-                 (dwu/start-undo-transaction undo-id)]
-                (component-sync-events state component-id file-id undo-group)
+                (map touch-component component-ids)
+                [(dwu/start-undo-transaction undo-id)]
+                (component-sync-events state component-ids file-id undo-group)
                 [(dwu/commit-undo-transaction undo-id)]))))))
 
 (def ^:private propagation-tail-ms
@@ -1707,7 +1709,7 @@
 
 (defn watch-component-changes
   "Watch the state for changes that affect to any main instance. If a change is detected will call
-   component-changed, so changes are immediately propagated to the component and copies."
+   components-changed, so changes are immediately propagated to the components and copies."
   []
   (ptk/reify ::watch-component-changes
     ptk/WatchEvent
@@ -1796,8 +1798,7 @@
                     (log/info :hint "detected component changes"
                               :ids (map str changed-components)
                               :undo-group undo-group)
-                    (map #(vector ::component-changed % (:id old-data) undo-group)
-                         changed-components))
+                    [[::components-changed changed-components (:id old-data) undo-group]])
 
                   :else
                   ;; Undos only bump :modified-at.
@@ -1808,15 +1809,15 @@
             get-component-events
             (fn [event old-data]
               (->> (get-component-changes old-data event)
-                   (map (fn [[type component-id file-id undo-group]]
+                   (map (fn [[type id file-id undo-group]]
                           (case type
-                            ::component-changed
-                            (component-changed component-id file-id undo-group)
+                            ::components-changed
+                            (components-changed id file-id undo-group)
 
                             ::propagated-component-changed
-                            (ptk/data-event ::propagated-component-changed [component-id file-id])
+                            (ptk/data-event ::propagated-component-changed [id file-id])
 
-                            (touch-component component-id))))
+                            (touch-component id))))
                    (rx/from)))
 
             component-events-s
@@ -1902,8 +1903,8 @@
                  (if (features/active-feature? state "render-wasm/v1")
                    (rx/merge
                     (->> component-events-s
-                         (rx/filter (ptk/type? ::component-changed))
-                         (rx/map deref)
+                         (rx/filter (ptk/type? ::components-changed))
+                         (rx/mapcat (comp rx/from deref))
                          (rx/map render-component-thumbnail-event))
                     ;; Shows the thumbnails the worker renders
                     (dwt.wasm/component-thumbnail-events))
@@ -1912,8 +1913,8 @@
                  ;; Persist to the server in batches, 5s after the user
                  ;; goes idle.
                  (->> component-events-s
-                      (rx/filter (ptk/type? ::component-changed))
-                      (rx/map deref)
+                      (rx/filter (ptk/type? ::components-changed))
+                      (rx/mapcat (comp rx/from deref))
                       (rx/buffer-until notifier-s)
                       (rx/map #(update-component-thumbnails (into #{} %))))
 

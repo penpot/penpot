@@ -85,6 +85,10 @@
  [{:transcript "remove-child {:target :main-child2}", :states ["e577acd9ad182b55" "9860fadafee2851b"]}]
  :edit-through-a-chain-of-dependents
  [{:transcript "edit-through-a-chain-of-dependents", :states ["f01847280b4ca424"]}]
+ :edit-through-a-layered-library
+ [{:transcript "edit-through-a-layered-library", :states ["004a6801ce5a2fea"]}]
+ :edit-through-many-mains
+ [{:transcript "edit-through-many-mains", :states ["96939266fe8ea58e"]}]
  :f
  [{:transcript "move-child {:target :main-child1, :parent :main-root, :to-index 2}", :states ["d4ad8d6a7a5c1eab" "5de4bc70bf0c1af1"]}]
  :h

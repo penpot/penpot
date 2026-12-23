@@ -45,6 +45,7 @@
    [common-tests.files-shape-compact-test]
    [common-tests.files.changes-builder-test]
    [common-tests.files.comp-processors-test]
+   [common-tests.files.component-index-test]
    [common-tests.files.convert-component-overrides-test]
    [common-tests.files.convert-swap-slots-test]
    [common-tests.files.convert-text-overrides-test]
@@ -221,6 +222,7 @@
    'common-tests.files-migrations-test
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test
+   'common-tests.files.component-index-test
    'common-tests.files.convert-component-overrides-test
    'common-tests.files.convert-swap-slots-test
    'common-tests.files.convert-text-overrides-test
