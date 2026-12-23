@@ -145,7 +145,7 @@
                              :main-root     :main-root
                              :copy-root     :copy-root})))
 
-(defn- label-copy-children!
+(defn- label-copy-children
   "Register each label of `labels` (main child label -> copy child label) on
    the child of the copy `copy-label` that references that main child."
   [file copy-label labels]
@@ -178,7 +178,7 @@
                  (tho/place-in-grid-columns :grid-root 3 {1 :child1 2 :child2})
                  (thc/make-component :grid :grid-root)
                  (thc/instantiate-component :grid :grid-copy))]
-    (label-copy-children! file :grid-copy {:child1 :copy-child1 :child2 :copy-child2})
+    (label-copy-children file :grid-copy {:child1 :copy-child1 :child2 :copy-child2})
     (tm/make-situation file {:main-root  :grid-root
                              :copy-root  :grid-copy
                              :main-child :child1
@@ -206,8 +206,8 @@
                  (tho/fit-group :group)
                  (thc/make-component :grouped :grouped-root)
                  (thc/instantiate-component :grouped :grouped-copy))]
-    (label-copy-children! file :grouped-copy {:group :copy-group})
-    (label-copy-children! file :copy-group {:child1 :copy-child1})
+    (label-copy-children file :grouped-copy {:group :copy-group})
+    (label-copy-children file :copy-group {:child1 :copy-child1})
     (tm/make-situation file {:main-root  :grouped-root
                              :copy-root  :grouped-copy
                              :main-child :child1
@@ -244,7 +244,7 @@
                    grid? (tho/place-in-grid-columns :row-root 3 (zipmap [1 2 3] subs)))
                  (thc/make-component $ :row :row-root)
                  (thc/instantiate-component $ :row :row-copy))]
-     (label-copy-children! file :row-copy (zipmap subs [:copy-sub1 :copy-sub2 :copy-sub3]))
+     (label-copy-children file :row-copy (zipmap subs [:copy-sub1 :copy-sub2 :copy-sub3]))
      (tm/make-situation file {:main-root :row-root
                               :copy-root :row-copy}))))
 

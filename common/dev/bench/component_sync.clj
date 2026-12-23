@@ -281,7 +281,7 @@
           :lower-q-ms (ms (first (:lower-q result)))
           :passes     passes}]))
 
-(defn- warm-up!
+(defn- warm-up
   [worlds]
   (doseq [{:keys [run]} worlds]
     (let [end (+ (System/currentTimeMillis) warmup-ms)]
@@ -292,7 +292,7 @@
   []
   (let [worlds (worlds)]
     (println "  warming up")
-    (warm-up! worlds)
+    (warm-up worlds)
     (into (sorted-map) (map measure) worlds)))
 
 (defn- sh-out
@@ -310,7 +310,7 @@
    :os    (str (System/getProperty "os.name") " " (System/getProperty "os.arch"))
    :jvm   (System/getProperty "java.version")})
 
-(defn- record!
+(defn- record-results
   [results]
   (let [baseline {:commit   (or (sh-out "git" "rev-parse" "--short" "HEAD") "unknown")
                   :date     (str (java.time.LocalDate/now))
@@ -323,7 +323,7 @@
     (println "Baseline written to" baseline-path)
     true))
 
-(defn- compare!
+(defn- compare-results
   "Print each world's time against the baseline. Returns false when a world
    is slower than its baseline by more than the tolerance. The lower
    quantile is compared: background load and GC pauses move it far less
@@ -353,7 +353,7 @@
   (println "Component sync benchmark")
   (let [results (run-all)
         ok?     (case (or mode "compare")
-                  "record"  (record! results)
-                  "compare" (compare! results))]
+                  "record"  (record-results results)
+                  "compare" (compare-results results))]
     (shutdown-agents)
     (System/exit (if ok? 0 1))))

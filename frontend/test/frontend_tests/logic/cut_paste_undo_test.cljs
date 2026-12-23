@@ -62,14 +62,14 @@
   [store]
   (count (get-in @store [:workspace-undo :items])))
 
-(defn- ^:async step!
+(defn- ^:async emit-step
   "Emits `event` and waits until it adds an undo step."
   [store event]
   (let [before (undo-steps store)]
     (ptk/emit! store event)
     (await (async/wait-for #(< before (undo-steps store)) "the undo step of the event"))))
 
-(defn- ^:async paste!
+(defn- ^:async paste-on-page2
   "Pastes `pdata` on the second page and waits for the pasted shape. A paste
   that joins its cut adds no undo step of its own."
   [store pdata]
@@ -90,14 +90,14 @@
         (ptk/emit! store (dw/finalize-edit-watchers))
         (rx/dispose! store)))))
 
-(defn- ^:async cut-to-page2!
+(defn- ^:async cut-to-page2
   "Cuts :rect1 on the first page and moves to the second one."
   [store]
   (ptk/emit! store (dws/select-shape (cthi/id :rect1)))
-  (await (step! store (dw/cut-selected)))
+  (await (emit-step store (dw/cut-selected)))
   (ptk/emit! store #(assoc % :current-page-id (cthi/id :page2))))
 
-(defn- ^:async undo!
+(defn- ^:async undo-last-step
   [store]
   (ptk/emit! store dwu/undo)
   (await (async/settle)))
@@ -111,9 +111,9 @@
      (with-store
        file
        (^:async fn [store]
-         (await (cut-to-page2! store))
-         (await (paste! store pdata))
-         (await (undo! store))
+         (await (cut-to-page2 store))
+         (await (paste-on-page2 store pdata))
+         (await (undo-last-step store))
          (t/is (empty? (page-rects @store :page2)) "the pasted copy is gone")
          (t/is (= [(cthi/id :rect1)] (map :id (page-rects @store :page1)))
                "the cut shape is back on its page")
@@ -128,10 +128,10 @@
      (with-store
        file
        (^:async fn [store]
-         (await (cut-to-page2! store))
-         (await (paste! store pdata))
-         (await (paste! store pdata))
-         (await (undo! store))
+         (await (cut-to-page2 store))
+         (await (paste-on-page2 store pdata))
+         (await (paste-on-page2 store pdata))
+         (await (undo-last-step store))
          (t/is (= 1 (count (page-rects @store :page2))) "the first paste stays")
          (t/is (empty? (page-rects @store :page1)) "the cut stays"))))))
 
@@ -144,11 +144,11 @@
      (with-store
        file
        (^:async fn [store]
-         (await (cut-to-page2! store))
-         (await (step! store (dch/commit-changes
-                              {:redo-changes [{:type :mod-page :id (cthi/id :page1) :name "Renamed"}]
-                               :undo-changes [{:type :mod-page :id (cthi/id :page1) :name "Page 1"}]})))
-         (await (paste! store pdata))
-         (await (undo! store))
+         (await (cut-to-page2 store))
+         (await (emit-step store (dch/commit-changes
+                                  {:redo-changes [{:type :mod-page :id (cthi/id :page1) :name "Renamed"}]
+                                   :undo-changes [{:type :mod-page :id (cthi/id :page1) :name "Page 1"}]})))
+         (await (paste-on-page2 store pdata))
+         (await (undo-last-step store))
          (t/is (empty? (page-rects @store :page2)) "the paste is undone")
          (t/is (empty? (page-rects @store :page1)) "the cut stays"))))))

@@ -34,7 +34,7 @@
               (ted/create-editor-state (ted/import-content content)))))
 
 (t/deftest ^:async an-edit-of-a-copy-text-touches-its-content-only
-  (ftm/install! (setup/simple-text-component-with-copy))
+  (ftm/install-situation (setup/simple-text-component-with-copy))
   (let [id (thi/id :copy-text)]
     (await (ftm/await-step [(measure id {:width 140})
                             (type-content id (tht/content [[["hello there"]]]))

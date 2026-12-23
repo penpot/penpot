@@ -29,7 +29,7 @@
 (def ^:private red "#ff0000")
 
 (t/deftest ^:async consecutive-main-edits-undo-and-redo-with-their-copies
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (st/emit! (ftm/fill-commit :main-child red {}))
   (st/emit! (ftm/fill-commit :main-child "#00ff00" {}))
   (st/emit! (ftm/fill-commit :main-child "#0000ff" {}))
@@ -56,7 +56,7 @@
    atom with the ids of the components the watcher touched. Fails the test
    when the wait does not settle."
   [done commit-opts check]
-  (ftm/install! (setup/simple-component-with-labeled-copy))
+  (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (let [file-id (:id (ftm/current-file))
         touched (atom #{})
         sub     (rx/sub! (rx/filter (ptk/type? ::dwl/touch-component) st/stream)
@@ -114,7 +114,7 @@
 (t/deftest translation-of-a-copy-nested-in-a-main-syncs-the-copies
   ;; a copy placed in a main is part of it: moving it is an edit of the main
   (t/async done
-    (ftm/install! (setup/nested-component-with-copy))
+    (ftm/install-situation (setup/nested-component-with-copy))
     (st/emit! (ftm/fill-commit :main2-nested-head red {:translation? true}))
     (-> (pwrf/wait-for-layout-update nil 2000)
         (.then #(t/is (= red (ftm/fill-of :copy2-child))))
@@ -129,7 +129,7 @@
   ;; the flag only turns the thumbnails of components off
   (t/async done
     (with-redefs [cf/flags (disj cf/flags :component-thumbnails)]
-      (ftm/install! (setup/simple-component-with-labeled-copy)))
+      (ftm/install-situation (setup/simple-component-with-labeled-copy)))
     (st/emit! (ftm/fill-commit :main-child red {}))
     (-> (pwrf/wait-for-layout-update nil 2000)
         (.then #(t/is (= red (ftm/fill-of :copy-child))))

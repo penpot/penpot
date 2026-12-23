@@ -129,14 +129,14 @@
 (t/deftest golden-master
   (if (recording?)
     (do
-      (thgm/write-digests! digests-path
-                           (into {} (map (fn [[group variants]]
-                                           [group (thgm/record-group! lines-dir group variants)]))
-                                 (groups)))
+      (thgm/write-digests digests-path
+                          (into {} (map (fn [[group variants]]
+                                          [group (thgm/record-group lines-dir group variants)]))
+                                (groups)))
       (t/is true))
     (let [recorded (thgm/read-digests digests-path)
           groups   (vec (groups))]
       (t/is (= (set (keys recorded)) (set (map first groups)))
             "the cases and worlds differ from the recorded ones")
       (doseq [[group variants] groups]
-        (thgm/compare-group! lines-dir group variants (get recorded group))))))
+        (thgm/compare-group lines-dir group variants (get recorded group))))))

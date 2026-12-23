@@ -18,7 +18,7 @@
    past the last one. Inline `Test` operations are not run again.
 
    The runners record each failed check in the situation, with its
-   `:signature`, the set of what differs (see `signature`), and `check!`
+   `:signature`, the set of what differs (see `signature`), and `check-case`
    asserts on them after the case's own asserter. The case map's
    `:undo-check` may hold:
      - `:off`, the reason the case turns the check off;
@@ -279,7 +279,7 @@
            (nil? (:step failure))
            (= (tm/node-id op) (get-in failure [:step :id])))))
 
-(defn- check-mark!
+(defn- check-mark
   [{:keys [bug fails] :as mark}]
   (when-not (and (map? fails) (seq fails))
     (throw (ex-info (str "Known undo failure " bug " pins no failure: give it "
@@ -296,14 +296,14 @@
    variants: marks of its runner whose `:op` ran and whose `:when` holds."
   [situation case-map]
   (let [marks (get-in case-map [:undo-check :known-failures])]
-    (run! check-mark! marks)
+    (run! check-mark marks)
     (filterv (fn [{:keys [op] pred :when :as mark}]
                (and (for-runner? mark (::runner situation))
                     (or (nil? op) (tm/applied? situation op))
                     (or (nil? pred) (pred situation))))
              marks)))
 
-(defn check-marks-applied!
+(defn check-marks-applied
   "Assert that every known failure of `case-map` for `runner` applied to at
    least one variant; `applied` holds the marks that did (see
    `applying-marks`). A mark that applies nowhere pins nothing."
@@ -340,7 +340,7 @@
          (str "\n  expected only: " (pr-str (first diff))
               "\n  actual only:   " (pr-str (second diff))))))
 
-(defn check!
+(defn check-case
   "Assert that the round trip of `situation`, a variant of `case-map`, found
    no failure but the case's known ones, and that each known one happened."
   [situation case-map]

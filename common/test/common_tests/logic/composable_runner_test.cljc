@@ -489,7 +489,7 @@
                                   :operation edit})
         pin       #{[:file :file1 :object :copy-root :name]}
         known     {:bug "F0" :fails {:undo pin :redo pin :variant-undo pin} :op edit}
-        check     #(report-types (fn [] (uc/check! situation {:undo-check %})))]
+        check     #(report-types (fn [] (uc/check-case situation {:undo-check %})))]
     (t/is (= [:fail :fail :fail] (check {})))
     (t/is (= [] (check {:known-failures [known]})))
     (t/is (= [:fail] (check {:known-failures [(assoc-in known [:fails :variant-redo] pin)]})))
@@ -521,9 +521,9 @@
         pin       #{[:file :file1 :object :copy-root :name]}
         mark      {:bug "F0" :fails {:undo pin} :op edit}
         case-map  {:undo-check {:known-failures [mark]}}]
-    (t/is (= [:fail] (report-types #(uc/check-marks-applied! case-map :pure []))))
-    (t/is (= [] (report-types #(uc/check-marks-applied! case-map :pure [mark]))))
-    (t/is (= [] (report-types #(uc/check-marks-applied!
+    (t/is (= [:fail] (report-types #(uc/check-marks-applied case-map :pure []))))
+    (t/is (= [] (report-types #(uc/check-marks-applied case-map :pure [mark]))))
+    (t/is (= [] (report-types #(uc/check-marks-applied
                                 {:undo-check {:known-failures [(assoc mark :runners #{:pure})]}}
                                 :frontend []))))))
 

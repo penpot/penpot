@@ -35,10 +35,10 @@
                          (asserter situation))
                        (let [n @made]
                          (t/is (pos? n) "the variant made no assertion"))
-                       (uc/check! situation case-map)
+                       (uc/check-case situation case-map)
                        (swap! applied into (uc/applying-marks situation case-map))
                        (reset! made 0))))))
-    (uc/check-marks-applied! case-map :pure @applied)))
+    (uc/check-marks-applied case-map :pure @applied)))
 
 (t/deftest case-b-copy-override-survives-later-main-change
   (check (cases/copy-override-survives-later-main-change)))

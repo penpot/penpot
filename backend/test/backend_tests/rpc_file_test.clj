@@ -2242,7 +2242,7 @@
       (t/is (= (:id file-2) (:file-id (get rows 0))))
       (t/is (nil? (:deleted-at (get rows 0)))))))
 
-(defn- create-library-copy!
+(defn- create-library-copy
   "Create a shared library with a component and a file using it with a copy
   of it. Returns the profile, both files and the ids involved."
   []
@@ -2309,7 +2309,7 @@
     {:profile profile :library library :file file
      :c-id c-id :inst-id inst-id :f-page f-page}))
 
-(defn- check-absorbed!
+(defn- check-absorbed
   "Check that the file of `setup` holds the library component, with its copy
   pointing at it."
   [{:keys [profile file c-id inst-id f-page]}]
@@ -2322,22 +2322,22 @@
              (get-in out [:result :data :pages-index f-page :objects inst-id :component-file])))))
 
 (t/deftest unpublish-library-absorbs-it-into-the-files-using-it
-  (let [{:keys [profile library] :as setup} (create-library-copy!)]
+  (let [{:keys [profile library] :as setup} (create-library-copy)]
     (t/is (th/success? (th/command! {::th/type :set-file-shared
                                      ::rpc/profile-id (:id profile)
                                      :id (:id library)
                                      :is-shared false})))
-    (check-absorbed! setup)))
+    (check-absorbed setup)))
 
 (t/deftest delete-shared-library-absorbs-it-into-the-files-using-it
   ;; Deleting the file unlinks it from its users at once; the job that
   ;; follows must still find them and give them the components they use.
-  (let [{:keys [profile library] :as setup} (create-library-copy!)]
+  (let [{:keys [profile library] :as setup} (create-library-copy)]
     (t/is (th/success? (th/command! {::th/type :delete-file
                                      ::rpc/profile-id (:id profile)
                                      :id (:id library)})))
     (th/run-pending-jobs)
-    (check-absorbed! setup)))
+    (check-absorbed setup)))
 
 (t/deftest delete-shared-library-with-storage-file-data
   (binding [cf/config (assoc cf/config :file-data-backend "storage")]
