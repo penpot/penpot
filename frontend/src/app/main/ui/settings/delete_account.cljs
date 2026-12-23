@@ -59,8 +59,7 @@
             (rx/dispose! sub)))
         (reset! organizations* [])))
 
-    [:> dialog* {:size "medium"
-                 :on-enter on-accept}
+    [:> dialog* {:size "medium"}
      [:> modal-header* {:title (tr "modals.delete-account.title")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

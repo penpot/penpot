@@ -431,7 +431,7 @@
          (t/is (= [::profile/update-profile-props ::modal/hide-modal]
                   (event-types events))))))))
 
-(t/deftest ^:async delete-account-modal-accepts-enter-when-dialog-is-focused
+(t/deftest ^:async delete-account-modal-does-not-accept-enter-from-dialog
   (await
    (mock/with-mocks*
      {repo/cmd! (mock/stub (fn [& _] (rx/empty)))}
@@ -442,9 +442,8 @@
         {}
         (^:async fn [{:keys [container window events]}]
           (let [event (press-enter-focused container window)]
-            (t/is (true? (.-defaultPrevented event)))
-            (t/is (= [::modal/hide-modal ::profile/request-account-deletion]
-                     (event-types events))))))))))
+            (t/is (false? (.-defaultPrevented event)))
+            (t/is (empty? @events)))))))))
 
 (t/deftest ^:async export-dialog-accepts-enter-when-dialog-is-focused
   (let [called (atom false)]
