@@ -202,7 +202,7 @@
         file       (update-in file [:data :components comp-id] dissoc :modified-at)
         store      (ths/setup-store file {:renderer :svg})
         [sub made] (record-commits store)]
-    (ptk/emit! store lock (dwl/touch-component comp-id))
+    (ptk/emit! store lock (dwl/touch-components [comp-id]))
     (await (async/wait-for #(seq @made) "the touch is committed"))
     (rx/dispose! sub)
     (t/is (= [true] @made))

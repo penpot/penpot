@@ -142,7 +142,7 @@
         sub     (rx/subs! (fn [event]
                             (case (ptk/type event)
                               ::dwl/sync-file       (swap! syncs inc)
-                              ::dwl/touch-component (swap! touched into (deref event))
+                              ::dwl/touch-components (swap! touched conj (set (deref event)))
                               nil))
                           (ptk/input-stream store))
         shapes  #(-> (ths/get-file-from-state @store) cthf/current-page :objects)
@@ -163,12 +163,15 @@
                                     "both copies to turn red"))
        (await (async/settle))
        (t/is (= 1 @syncs) "one sync for both components")
-       (t/is (= #{(cthi/id :component1) (cthi/id :component2)} (set @touched))
-             "both components are marked as modified")
+       (t/is (= [#{(cthi/id :component1) (cthi/id :component2)}] @touched)
+             "one commit marks both components as modified")
 
+       (reset! touched [])
        (ptk/emit! store dwu/undo)
        (await (async/settle))
        (t/is (= before (shapes)) "one undo restores the mains and the copies")
+       (t/is (= [#{(cthi/id :component1) (cthi/id :component2)}] @touched)
+             "one commit marks them after the undo too")
 
        (ptk/emit! store
                   (dw/finalize-edit-watchers)
@@ -302,8 +305,8 @@
 
        (t/is (= 1 (count (filter #{::dwl/touch-components} @emitted)))
              "the component is marked as modified once")
-       (t/is (not-any? #{::dwl/touch-component ::dwl/components-changed} @emitted)
-             "not as an undo nor as an edit")
+       (t/is (not-any? #{::dwl/components-changed} @emitted)
+             "not as an edit")
 
        (ptk/emit! store
                   (dw/finalize-edit-watchers)

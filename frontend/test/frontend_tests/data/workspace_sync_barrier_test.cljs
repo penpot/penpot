@@ -59,7 +59,7 @@
   (ftm/install-situation (setup/simple-component-with-labeled-copy))
   (let [file-id (:id (ftm/current-file))
         touched (atom #{})
-        sub     (rx/sub! (rx/filter (ptk/type? ::dwl/touch-component) st/stream)
+        sub     (rx/sub! (rx/filter (ptk/type? ::dwl/touch-components) st/stream)
                          #(swap! touched into @%))]
     (st/emit! (ftm/fill-commit (:labels commit-opts :main-child) red (dissoc commit-opts :labels)))
     (let [open? (sync-pending? file-id)]

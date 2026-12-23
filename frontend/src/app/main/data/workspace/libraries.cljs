@@ -1608,11 +1608,17 @@
                                      :callback do-update}
                             :tag :sync-dialog))))))))))
 
-(defn- touch-components
+(defn touch-components
   "Update the modified-at attribute of the components with the given ids
   to now, in a single commit."
   [ids]
+  (dm/assert!
+   "expected a collection of uuids for `ids`"
+   (every? uuid? ids))
   (ptk/reify ::touch-components
+    cljs.core/IDeref
+    (-deref [_] ids)
+
     ptk/WatchEvent
     (watch [it state _]
       (let [data    (dsh/lookup-file-data state)
@@ -1628,20 +1634,6 @@
                                     :save-undo? false
                                     ;; Follows a change already made, a rollback included
                                     :ignore-save-lock true}))))))
-
-(defn touch-component
-  "Update the modified-at attribute of the component to now"
-  [id]
-  (dm/assert!
-   "expected valid uuid for `id`"
-   (uuid? id))
-  (ptk/reify ::touch-component
-    cljs.core/IDeref
-    (-deref [_] [id])
-
-    ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/of (touch-components [id])))))
 
 (defn- persist-shared-component-thumbnails
   "Update the thumbnails of `components`, a coll of [component-id file-id],
@@ -1671,8 +1663,8 @@
             undo-group (or undo-group (uuid/next))]
         (apply rx/of
                (concat
-                (map touch-component component-ids)
-                [(dwu/start-undo-transaction undo-id)]
+                [(touch-components component-ids)
+                 (dwu/start-undo-transaction undo-id)]
                 (component-sync-events state component-ids file-id undo-group)
                 [(dwu/commit-undo-transaction undo-id)]))))))
 
@@ -1802,7 +1794,7 @@
 
                   :else
                   ;; Undos only bump :modified-at.
-                  (map #(vector ::touch-component %) changed-components))))
+                  [[::touch-components changed-components]])))
 
             ;; Sync each transition before a later user commit can replace its
             ;; state or separate its sync from its undo group.
@@ -1817,7 +1809,7 @@
                             ::propagated-component-changed
                             (ptk/data-event ::propagated-component-changed [id file-id])
 
-                            (touch-component id))))
+                            (touch-components id))))
                    (rx/from)))
 
             component-events-s
@@ -1918,11 +1910,11 @@
                       (rx/buffer-until notifier-s)
                       (rx/map #(update-component-thumbnails (into #{} %))))
 
-                 ;; Undo/redo emit touch-component instead.
+                 ;; Undo/redo emit touch-components instead.
                  (->> component-events-s
-                      (rx/filter (ptk/type? ::touch-component))
-                      (rx/map deref)
-                      (rx/map render-component-thumbnail-event))
+                      (rx/filter (ptk/type? ::touch-components))
+                      (rx/mapcat (comp rx/from deref))
+                      (rx/map #(render-component-thumbnail-event [%])))
 
                  rolled-back-thumbnails-s)
                 (rx/empty)))
