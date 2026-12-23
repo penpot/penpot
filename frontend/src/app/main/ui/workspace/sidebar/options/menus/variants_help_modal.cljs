@@ -25,7 +25,8 @@
   (let [on-close (mf/use-fn #(modal/hide!))]
     [:> dialog* {:size "xlarge"
                  :is-dismissable true
-                 :on-close on-close}
+                 :on-close on-close
+                 :on-enter on-close}
      [:> modal-header* {:title (tr "workspace.options.component.variants-help-modal.title")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

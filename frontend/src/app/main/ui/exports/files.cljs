@@ -410,6 +410,14 @@
            (dom/prevent-default event)
            (start-export)))
 
+        on-enter
+        (mf/use-fn
+         (mf/deps status tracking-view on-accept)
+         (fn []
+           (when (and (= status :prepare)
+                      (not (:started tracking-view)))
+             (on-accept nil))))
+
         on-change
         (mf/use-fn
          (fn [event]
@@ -432,7 +440,8 @@
         (start-export)))
 
     [:> dialog* {:size "medium"
-                 :on-close on-cancel}
+                 :on-close on-cancel
+                 :on-enter on-enter}
      [:> modal-header* {:title (tr "files-export-modal.title")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

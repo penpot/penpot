@@ -327,8 +327,18 @@
   [{:keys [on-accept blocked-emails]}]
   (let [expanded* (mf/use-state false)
         expanded? (deref expanded*)
-        on-toggle (mf/use-fn #(swap! expanded* not))]
-    [:> dialog* {:size "medium"}
+
+        on-toggle (mf/use-fn #(swap! expanded* not))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps on-accept)
+         (fn []
+           (modal/hide!)
+           (on-accept)))]
+
+    [:> dialog* {:size "medium"
+                 :on-enter on-accept-dialog}
      [:> modal-header* {:title (tr "modals.invite-restricted-members.title")}]
 
      [:> modal-content* {:class (stl/css :modal-restricted-content)}
@@ -361,9 +371,7 @@
       [:> button*
        {:variant "primary"
         :type "button"
-        :on-click (fn []
-                    (modal/hide!)
-                    (on-accept))}
+        :on-click on-accept-dialog}
        (tr "modals.invite-restricted-members.send")]]]))
 
 
@@ -909,7 +917,8 @@
   {::mf/register modal/components
    ::mf/register-as :invitation-modal}
   [{:keys [selected delete on-confirm]}]
-  [:> dialog* {:size "small"}
+  [:> dialog* {:size "small"
+               :on-enter on-confirm}
    [:> modal-header* {:title (if delete
                                (tr "dashboard.invitation-modal.title.delete-invitations")
                                (tr "dashboard.invitation-modal.title.resend-invitations"))}]

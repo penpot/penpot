@@ -9,6 +9,7 @@
   (:require
    [app.common.data.macros :as dm]
    [app.main.data.modal :as modal]
+   [app.main.data.shortcuts :as shortcuts]
    [app.main.store :as st]
    [app.main.ui.ds.layout.modal :refer [modal*]]
    [app.main.ui.hooks :as hooks]
@@ -30,9 +31,14 @@
   modal is shown or hidden with `modal/show` and `modal/hide`. The close
   button, Escape and, when `is-dismissable`, a click outside all run
   `on-close` (by default, hide the modal); a dialog with a cancel
-  action passes it as `on-close`."
-  [{:keys [on-close size is-dismissable hide-close children] :as props}]
+  action passes it as `on-close`.
+
+  When `on-enter` is provided, pressing Enter while the dialog itself has
+  focus runs it. Focused controls inside the dialog keep their native
+  keyboard behavior."
+  [{:keys [on-close on-enter size is-dismissable hide-close children] :as props}]
   (let [ds-dialog-ref (:ds-dialog (mf/use-ctx wrapper-context))
+        body-ref      (mf/use-ref nil)
         testid        (unchecked-get props "data-testid")
 
         on-open-change
@@ -49,6 +55,27 @@
         (mf/set-ref-val! ds-dialog-ref true)
         #(mf/set-ref-val! ds-dialog-ref false)))
 
+    ;; Global shortcuts must not run behind an open dialog.
+    (mf/with-layout-effect []
+      (shortcuts/suspend-shortcuts)
+      shortcuts/resume-shortcuts)
+
+    (mf/with-layout-effect [on-enter]
+      (when on-enter
+        (let [^js body   (mf/ref-val body-ref)
+              ^js dialog (when (some? body)
+                           (.closest body "[role='dialog']"))]
+          (when (some? dialog)
+            (let [key (events/listen
+                       dialog EventType.KEYDOWN
+                       (fn [event]
+                         (when (and (k/enter? event)
+                                    (identical? dialog (dom/get-target event)))
+                           (dom/prevent-default event)
+                           (dom/stop-propagation event)
+                           (on-enter))))]
+              #(events/unlistenByKey key))))))
+
     [:> modal* {:is-open true
                 :on-open-change on-open-change
                 :is-dismissable (boolean is-dismissable)
@@ -57,7 +84,8 @@
      ;; The DS modal drops unknown props, so the test id goes on a
      ;; wrapper that takes no room in the DS layout.
      [:div {:class (stl/css :dialog-body)
-            :data-testid testid}
+            :data-testid testid
+            :ref body-ref}
       children]]))
 
 (defn- on-esc-clicked

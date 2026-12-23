@@ -17,9 +17,7 @@
    [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
    [beicon.v2.core :as rx]
-   [goog.events :as events]
    [rumext.v2 :as mf]))
 
 (def ^:private noop (constantly nil))
@@ -61,13 +59,19 @@
 
         hint         (tr "modals.delete-unpublish-shared-confirm.activated.hint" (i18n/c count-files))
 
-        accept-fn
+        accept
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (modal/hide))
            (on-accept)))
+
+        accept-fn
+        (mf/use-fn
+         (mf/deps accept)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept)))
 
         cancel
         (mf/use-fn
@@ -92,17 +96,9 @@
            (rx/reduce conj [])
            (rx/subs! #(reset! references* %))))
 
-    (mf/with-effect [accept-fn]
-      (letfn [(on-keydown [event]
-                (when (k/enter? event)
-                  (dom/prevent-default event)
-                  (dom/stop-propagation event)
-                  (accept-fn)))]
-        (let [key (events/listen js/document "keydown" on-keydown)]
-          (partial events/unlistenByKey key))))
-
     [:> dialog* {:size "medium"
-                 :on-close cancel}
+                 :on-close cancel
+                 :on-enter accept}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

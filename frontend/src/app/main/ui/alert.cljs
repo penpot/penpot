@@ -17,8 +17,6 @@
    [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
-   [goog.events :as events]
    [rumext.v2 :as mf]))
 
 (mf/defc alert-dialog
@@ -55,17 +53,9 @@
            (dom/prevent-default event)
            (accept)))]
 
-    (mf/with-effect []
-      (letfn [(on-keydown [event]
-                (when (k/enter? event)
-                  (dom/prevent-default event)
-                  (dom/stop-propagation event)
-                  (st/emit! (modal/hide))
-                  (on-accept props)))]
-        (->> (events/listen js/document "keydown" on-keydown)
-             (partial events/unlistenByKey))))
     [:> dialog* {:size "medium"
-                 :on-close accept}
+                 :on-close accept
+                 :on-enter accept}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

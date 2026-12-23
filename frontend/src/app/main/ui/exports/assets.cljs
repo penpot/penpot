@@ -53,9 +53,10 @@
         accept-fn
         (fn [event]
           (dom/prevent-default event)
-          (st/emit! (modal/hide)
-                    (de/request-multiple-export {:exports enabled-exports :cmd cmd :name name})
-                    (de/export-shapes-event enabled-exports origin)))
+          (when-not (or in-progress? all-unchecked?)
+            (st/emit! (modal/hide)
+                      (de/request-multiple-export {:exports enabled-exports :cmd cmd :name name})
+                      (de/export-shapes-event enabled-exports origin))))
 
         on-toggle-enabled
         (mf/use-fn
@@ -73,7 +74,8 @@
                            (mapv #(assoc % :enabled (not all-checked?)) exports))))]
 
     ;; The frames list is narrow; the shapes list shows size and format.
-    [:> dialog* {:size (if (= cmd :export-frames) "small" "medium")}
+    [:> dialog* {:size (if (= cmd :export-frames) "small" "medium")
+                 :on-enter accept-fn}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

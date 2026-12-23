@@ -73,7 +73,8 @@
                                 (st/emit! (customize/reset-all-custom-shortcuts))
                                 (st/emit! (modal/hide))))]
 
-    [:> dialog* {:size "medium"}
+    [:> dialog* {:size "medium"
+                 :on-enter handle-accept-dialog}
      [:> modal-header* {:title (tr "restore-shortcuts.modal-title")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

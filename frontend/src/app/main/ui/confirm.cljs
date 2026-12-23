@@ -17,11 +17,7 @@
    [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
-   [goog.events :as events]
-   [rumext.v2 :as mf])
-  (:import
-   goog.events.EventType))
+   [rumext.v2 :as mf]))
 
 (mf/defc confirm-dialog
   {::mf/register modal/components
@@ -46,12 +42,18 @@
         accept-style (or accept-style :danger)
         title        (or title (tr "ds.confirm-title"))
 
-        accept-fn
-        (mf/use-callback
-         (fn [event]
-           (dom/prevent-default event)
+        accept
+        (mf/use-fn
+         (fn []
            (st/emit! (modal/hide))
            (on-accept props)))
+
+        accept-fn
+        (mf/use-fn
+         (mf/deps accept)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept)))
 
         ;; The close button, Escape and the cancel button all cancel.
         cancel
@@ -67,20 +69,10 @@
            (dom/prevent-default event)
            (cancel)))]
 
-    (mf/with-effect
-      (letfn [(on-keydown [event]
-                (when (k/enter? event)
-                  (dom/prevent-default event)
-                  (dom/stop-propagation event)
-                  (st/emit! (modal/hide))
-                  (on-accept props)))]
-        (->> (events/listen js/document EventType.KEYDOWN on-keydown)
-             (partial events/unlistenByKey))))
-
-
     ;; A list of components needs more room than a plain question.
     [:> dialog* {:size (if (seq items) "medium" "small")
-                 :on-close cancel}
+                 :on-close cancel
+                 :on-enter accept}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

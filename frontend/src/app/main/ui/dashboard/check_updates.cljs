@@ -200,7 +200,8 @@
            (st/emit! (modal/hide))
            (check-for-updates! (:base cf/version))))]
 
-    [:> dialog* {:size "medium"}
+    [:> dialog* {:size "medium"
+                 :on-enter on-try-again}
      [:> modal-header* {:class (stl/css :modal-title-row)}
       [:> icon* {:icon-id i/msg-neutral
                  :class (stl/css :modal-title-icon)
@@ -232,7 +233,8 @@
   (let [on-close
         (mf/use-fn #(st/emit! (modal/hide)))]
 
-    [:> dialog* {:size "medium"}
+    [:> dialog* {:size "medium"
+                 :on-enter on-close}
      [:> modal-header* {:class (stl/css :modal-title-row)}
       [:> icon* {:icon-id i/tick
                  :class (stl/css :modal-title-icon)
@@ -277,7 +279,8 @@
                                 :version installed}))
            (dom/open-new-window release-notes-url)))]
 
-    [:> dialog* {:size "medium"}
+    [:> dialog* {:size "medium"
+                 :on-enter on-release-notes}
      [:> modal-header* {:class (stl/css :modal-title-row)}
       [:> icon* {:icon-id i/info
                  :class (stl/css :modal-title-icon)

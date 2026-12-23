@@ -29,7 +29,6 @@
    [app.plugins.register :as preg]
    [app.util.avatars :as avatars]
    [app.util.dom :as dom]
-   [app.util.globals :as global]
    [app.util.i18n :as i18n :refer [tr]]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
@@ -394,16 +393,22 @@
         permissions
         (-> plugin :permissions set)
 
-        on-accept-dialog
+        accept-dialog
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (ev/event {::ev/name "allow-plugin-permissions"
                                 :host host
                                 :permissions (str/join ", " permissions)})
                      (modal/hide))
            (when on-accept (on-accept))))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps accept-dialog)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept-dialog)))
 
         on-close-dialog
         (mf/use-fn
@@ -416,12 +421,9 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
-
     [:> dialog* {:size "medium"
-                 :on-close on-close-dialog}
+                 :on-close on-close-dialog
+                 :on-enter accept-dialog}
      [:> modal-header* {:title (tr "workspace.plugins.permissions.title" (str/upper (:name plugin)))}]
 
      [:> modal-content* {:class (stl/css :modal-content :permissions-content)}
@@ -454,16 +456,22 @@
         permissions
         (-> plugin :permissions set)
 
-        on-accept-dialog
+        accept-dialog
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (ev/event {::ev/name "allow-plugin-permissions"
                                 :host host
                                 :permissions (->> permissions (str/join ", "))})
                      (modal/hide))
            (when on-accept (on-accept))))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps accept-dialog)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept-dialog)))
 
         on-close-dialog
         (mf/use-fn
@@ -476,12 +484,9 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
-
     [:> dialog* {:size "medium"
-                 :on-close on-close-dialog}
+                 :on-close on-close-dialog
+                 :on-enter accept-dialog}
      [:> modal-header* {:title (tr "workspace.plugins.permissions-update.title" (str/upper (:name plugin)))}]
 
      [:> modal-content* {:class (stl/css :modal-content :permissions-content)}
@@ -508,14 +513,20 @@
 
   (let [{:keys [icon host name]} plugin
 
-        on-accept-dialog
+        accept-dialog
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (ev/event {::ev/name "try-out-accept"})
                      (modal/hide))
            (when on-accept (on-accept))))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps accept-dialog)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept-dialog)))
 
         on-close-dialog
         (mf/use-fn
@@ -526,12 +537,9 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (.addEventListener ^js global/document "keydown" on-accept-dialog)
-      #(.removeEventListener ^js global/document "keydown" on-accept-dialog))
-
     [:> dialog* {:size "medium"
-                 :on-close on-close-dialog}
+                 :on-close on-close-dialog
+                 :on-enter accept-dialog}
      [:> modal-header* {:class (stl/css :try-out-header)}
       [:div {:class (stl/css :plugin-icon)}
        [:img {:src (if (some? icon)

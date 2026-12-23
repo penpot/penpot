@@ -86,7 +86,8 @@
            (st/emit! (ss/import-custom-shortcuts imported-shortcuts all-shortcuts-raw))
            (st/emit! (modal/hide))))]
 
-    [:> dialog* {:size "large"}
+    [:> dialog* {:size "large"
+                 :on-enter handle-apply}
      [:> modal-header* {:title (tr "import-shortcuts.diff-modal-title")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}
