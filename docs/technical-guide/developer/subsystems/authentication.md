@@ -47,7 +47,7 @@ This is used in the second registration page, that finally calls
 <code class="language-clojure">:register-profile</code> with the token and the rest of profile data. This function
 is reused in all the registration methods, and it's responsible of creating the
 user profile in the database. Then, it sends the confirmation email if using
-penpot backend, or directly opens a session (see below) for othe methods or if
+penpot backend, or directly opens a session (see below) for other methods or if
 the user has been invited from a team.
 
 The confirmation email has a link to <code class="language-clojure">/auth/verify-token</code>, that has a handler
@@ -72,7 +72,7 @@ service provider.
 
 Then checks if this is an already registered profile or not. In the first case
 it opens a session, and in the second one calls<code class="language-clojure">:register-profile</code> to create a
-new user in the sytem.
+new user in the system.
 
 For the known service providers, the addresses of the protocol endpoints are
 hardcoded. But for a generic OIDC service, there is a discovery protocol to ask
@@ -154,7 +154,7 @@ described above.
 ## Handling unfinished registrations and bouncing users
 
 All tokens have an expiration date, and when they are put in a permanent
-storage, a garbage colector task visits it periodically to cleand old items.
+storage, a garbage collector task visits it periodically to clean old items.
 
 Also our email sever registers email bounces and spam complaint reportings
 (see <code class="language-text">backend/src/app/emails.clj</code>). When the email of one profile receives too
