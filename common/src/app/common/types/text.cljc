@@ -292,6 +292,15 @@
   (let [text (str/replace text #"\s*\n\s*" " ")]
     (subs text 0 (min 280 (count text)))))
 
+(defn named-after?
+  "Whether `name` follows the letters `text`: it is the name they give (see
+  `generate-shape-name`), or their first 280 characters with the line breaks
+  as they are, the form stored names may have."
+  [name text]
+  (and (not (str/empty? text))
+       (or (= name (generate-shape-name text))
+           (= name (subs text 0 (min 280 (count text)))))))
+
 (defn- compare-text-attr
   "Compare two attribute values and return true if they are different.
    Take into account the following:
@@ -1314,6 +1323,11 @@
   [content]
   (let [name (generate-shape-name (content->text content))]
     (when (not= name "") name)))
+
+(defn automatic-name?
+  "Whether `name` follows the letters of the text `content`."
+  [name content]
+  (named-after? name (content->text content)))
 
 (defn content->text+styles
   "Given a root node of a text content extracts the texts with its associated styles"

@@ -406,3 +406,16 @@
   (t/is (= "Hello world Ends Sunday" (cttx/generate-shape-name "Hello world\nEnds Sunday")))
   (t/is (= "One Two" (cttx/generate-shape-name "One \n\n Two")))
   (t/is (= 280 (count (cttx/generate-shape-name (apply str (repeat 300 "a")))))))
+
+(t/deftest the-name-that-follows-a-text
+  (let [long-text (str "One\n\nTwo " (apply str (repeat 300 "a")))]
+    (t/testing "the name it gets"
+      (t/is (cttx/named-after? "Hello world" "Hello\nworld"))
+      (t/is (cttx/named-after? (cttx/generate-shape-name long-text) long-text)))
+    (t/testing "a name with the line breaks of the text"
+      (t/is (cttx/named-after? "Hello\nworld" "Hello\nworld"))
+      (t/is (cttx/named-after? (subs long-text 0 280) long-text)))
+    (t/testing "any other name, or a text with no letters"
+      (t/is (not (cttx/named-after? "Title" "Hello\nworld")))
+      (t/is (not (cttx/named-after? "" "")))
+      (t/is (not (cttx/named-after? nil "Hello"))))))

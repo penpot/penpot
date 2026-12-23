@@ -1174,3 +1174,18 @@
                       (ths/update-shape :main-child :name "Title")
                       (sync-component1))]
         (t/is (= "Title" (:name (ths/get-shape file' :copy-child))))))))
+
+(t/deftest a-name-with-line-breaks-follows-the-letters
+  (let [file (-> (thf/sample-file :file1)
+                 (thtx/add-text-component-with-copy [[["hello"]] [["world"]]])
+                 (type-letters :main-child [[["hello"]] [["world"]]])
+                 (ths/update-shape :main-child :name "hello\nworld")
+                 (ths/update-shape :main-child :touched nil)
+                 (sync-component1))]
+    (t/testing "an unchanged text keeps the name of the main"
+      (t/is (= "hello\nworld" (:name (ths/get-shape file :copy-child)))))
+    (t/testing "a copy that typed its letters keeps the name they give"
+      (let [file' (-> file
+                      (type-letters :copy-child [[["copy text"]]])
+                      (sync-component1))]
+        (t/is (= "copy text" (:name (ths/get-shape file' :copy-child))))))))
