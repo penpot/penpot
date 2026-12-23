@@ -174,6 +174,38 @@
     (doseq [label [:a-head :b-head :copy-a-head :copy-b-head]]
       (t/is (= "#FF0000" (tho/bottom-fill-color together label))))))
 
+(t/deftest a-cascade-reports-the-components-its-first-pass-changed
+  ;; The main of :b holds a copy of :a. A sync that starts from another asset,
+  ;; or from another library, changes :a in its first pass and :b after it.
+  (t/testing "from a color"
+    (let [file   (-> (thf/sample-file :file1)
+                     (ths/add-sample-library-color :color :color "#FF0000")
+                     (tho/add-simple-component :a :a-root :a-child))
+          file   (-> file
+                     (ths/update-shape :a-child :fills
+                                       (ths/sample-fills-color :fill-color "#000000"
+                                                               :fill-color-ref-id (thi/id :color)
+                                                               :fill-color-ref-file (:id file)))
+                     (add-nesting-component :b :b-root {:b-head :a}))
+          result (cll/generate-sync-file-cascade
+                  (pcb/empty-changes) nil :colors (:id file) (thi/id :color) (:id file)
+                  {(:id file) file} (:id file))]
+      (t/is (= #{(thi/id :a) (thi/id :b)} (:changed-ids result)))))
+
+  (t/testing "from a component of another library"
+    (let [library (-> (thf/sample-file :library :is-shared true)
+                      (tho/add-simple-component :lib :lib-root :lib-child))
+          file    (-> (thf/sample-file :file1)
+                      (tho/add-frame :a-root)
+                      (thc/instantiate-component :lib :lib-head :parent-label :a-root :library library)
+                      (thc/make-component :a :a-root)
+                      (add-nesting-component :b :b-root {:b-head :a}))
+          library (set-red library :lib-child)
+          result  (cll/generate-sync-file-cascade
+                   (pcb/empty-changes) nil :components (:id file) (thi/id :lib) (:id library)
+                   {(:id file) file (:id library) library} (:id file))]
+      (t/is (= #{(thi/id :a) (thi/id :b)} (:changed-ids result))))))
+
 ;; Related .penpot file: common/test/cases/chained-components-changes-propagation.penpot
 (t/deftest test-propagation-with-anidated-components
   (letfn [(setup []

@@ -3071,16 +3071,17 @@
   "Sync the copies of the components `component-ids` of the file `file-id`
    in that file, one per pass, and queue the components each pass changed,
    until none is left. `data` is the file data after `changes`, and `index`
-   its component index. Returns `{:changes :data :component-ids
-   :changed-ids :passes}`, with `component-ids` the components synced and
-   `changed-ids` those that a sync changed."
-  [changes data index file-id component-ids libraries current-file-id passes]
+   its component index. `changed-ids` holds the components an earlier sync
+   changed. Returns `{:changes :data :component-ids :changed-ids :passes}`,
+   with `component-ids` the components synced and `changed-ids` those that a
+   sync changed, the earlier one included."
+  [changes data index file-id component-ids changed-ids libraries current-file-id passes]
   (loop [changes  changes
          data     data
          index    index
          queue    (queue-components nil index data component-ids)
          synced   #{}
-         changed  #{}
+         changed  changed-ids
          attempts {}
          passes   passes]
     (let [[rank component-id] (first (:pending queue))]
@@ -3125,7 +3126,7 @@
    of passes."
   [changes file-id component-ids libraries current-file-id]
   (let [data (get-in libraries [file-id :data])]
-    (sync-cascade changes data (cfci/build-index data) file-id component-ids
+    (sync-cascade changes data (cfci/build-index data) file-id component-ids #{}
                   libraries current-file-id 0)))
 
 (defn- sync-library-components
@@ -3169,18 +3170,18 @@
             index   (when (seq changed)
                       (cfci/advance (cfci/build-index data) data' (:redo-changes sync)))]
         (sync-cascade (pcb/concat-changes changes sync)
-                      data' index file-id changed
+                      data' index file-id changed changed
                       libraries current-file-id 1))
 
       (= file-id library-id)
-      (sync-cascade changes data (cfci/build-index data) file-id component-ids
+      (sync-cascade changes data (cfci/build-index data) file-id component-ids #{}
                     libraries current-file-id 0)
 
       :else
       (let [[changes data index changed]
             (sync-library-components changes data (cfci/build-index data) file-id component-ids
                                      library-id libraries current-file-id)]
-        (sync-cascade changes data index file-id changed
+        (sync-cascade changes data index file-id changed changed
                       libraries current-file-id (count component-ids))))))
 
 (defn- settle-reset-placement
