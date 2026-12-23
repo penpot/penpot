@@ -71,7 +71,8 @@
    [app.plugins.utils :as u]
    [app.util.http :as http]
    [app.util.object :as obj]
-   [beicon.v2.core :as rx]))
+   [beicon.v2.core :as rx]
+   [promesa.core :as p]))
 
 (declare shape-proxy)
 (declare shape-proxy?)
@@ -1676,37 +1677,30 @@
                    (if (and wasm-enabled?
                             (contains? #{:jpeg :webp :png :pdf :svg} export-type))
                      ;; Render in the browser with render-wasm.
-                     (js/Promise.
-                      (fn [resolve reject]
-                        (cond
-                          (not (u/page-active? page-id))
-                          (u/reject-not-valid reject :export "The page must be open to export this shape")
-
-                          :else
+                     ;; The Plugin API returns a native Promise. A promesa
+                     ;; thenable is not `instanceof Promise`, and its `then`
+                     ;; keeps the chain rejected when a handler returns a value.
+                     (js/Promise.resolve
+                      (let [reject-closed
+                            #(u/reject-not-valid p/rejected :export "The page must be open to export this shape")]
+                        (if-not (u/page-active? page-id)
+                          (reject-closed)
                           (-> (u/wait-page-export-ready page-id)
-                              (.then
+                              (p/then
                                (fn [_]
-                                 (try
-                                   (cond
-                                     (not (u/page-active? page-id))
-                                     (u/reject-not-valid reject :export "The page must be open to export this shape")
-
-                                     :else
-                                     (let [export {:file-id   file-id
-                                                   :page-id   page-id
-                                                   :object-id id
-                                                   :type      export-type
-                                                   :scale     (:scale value 1)}
-                                           bytes  (wasm.exports/export-bytes export)]
-                                       (if (and (some? bytes)
-                                                (pos? (.-byteLength ^js bytes)))
-                                         (do
-                                           (st/emit! (se/event plugin-id "export-shapes" :method "wasm"))
-                                           (resolve (js/Uint8Array. bytes)))
-                                         (u/reject-not-valid reject :export "Export returned an empty or invalid image"))))
-                                   (catch :default cause
-                                     (reject cause)))))
-                              (.catch reject)))))
+                                 (if-not (u/page-active? page-id)
+                                   (reject-closed)
+                                   (let [bytes (wasm.exports/export-bytes
+                                                {:file-id   file-id
+                                                 :page-id   page-id
+                                                 :object-id id
+                                                 :type      export-type
+                                                 :scale     (:scale value 1)})]
+                                     (if (and (some? bytes) (pos? (.-byteLength ^js bytes)))
+                                       (do
+                                         (st/emit! (se/event plugin-id "export-shapes" :method "wasm"))
+                                         (js/Uint8Array. bytes))
+                                       (u/reject-not-valid p/rejected :export "Export returned an empty or invalid image"))))))))))
 
                      ;; Render via the exporter service.
                      (let [shape (u/locate-shape file-id page-id id)
