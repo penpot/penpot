@@ -381,7 +381,7 @@ The storybook local server is started on tmux **window 2** and will listen
 for changes in the styles, components or stories defined in the folders
 under the design system namespace: `app.main.ui.ds`.
 
-You can open the broser on http://localhost:6006/ to see it.
+You can open the browser on http://localhost:6006/ to see it.
 
 For more information about storybook check:
 
