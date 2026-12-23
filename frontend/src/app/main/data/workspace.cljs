@@ -615,7 +615,11 @@
                (->> stream
                     (rx/filter dch/changes-applied?)
                     (rx/map deref)
-                    (rx/mapcat
+                    ;; `changes-recorded` can start thousands of commits (the
+                    ;; sync of a main used all over a file). Not `mapcat`: it
+                    ;; queues them and runs each one inside the end of the one
+                    ;; before, which overflows the stack and stops the store.
+                    (rx/merge-map
                      (fn [{:keys [commit] :as transition}]
                        (let [{:keys [file-id save-undo? undo-changes redo-changes undo-group
                                      tags stack-undo? selected-before translation?]} commit]
