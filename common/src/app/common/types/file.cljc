@@ -219,6 +219,22 @@
   (when file
     (update file :data f)))
 
+(defn- component-shape?
+  [shape]
+  (or (some? (:component-id shape))
+      (some? (:shape-ref shape))
+      (true? (:main-instance shape))))
+
+(defn has-component-data?
+  "Whether the file has components, shapes linked to them, or graphics
+  (`:media`), which components v1 files stored apart from the components."
+  [{:keys [components media pages-index]}]
+  (boolean
+   (or (seq components)
+       (seq media)
+       (some (fn [page] (some component-shape? (vals (:objects page))))
+             (vals pages-index)))))
+
 (defn containers-seq
   "Generate a sequence of all pages, wrapped as containers. Live
   components hold no objects: their main instances are page shapes."
