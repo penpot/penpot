@@ -192,6 +192,28 @@
            (:easing (parser/parse-animation #js {:type "smart-animate"
                                                  :duration 300})))))
 
+(t/deftest test-parse-animate-to
+  (let [result (parser/parse-interaction "while-scrolling"
+                                         #js {:type "animate-to"
+                                              :scrollStart "enter"
+                                              :scrollDistance 400
+                                              :pin false}
+                                         nil)]
+    (t/is (= {:event-type :while-scrolling
+              :action-type :animate-to
+              :scroll-start :enter
+              :scroll-distance 400
+              :scroll-pin false
+              :animation {:animation-type :smart-animate
+                          :duration 1000
+                          :easing :linear}}
+             result))
+    (t/is (true? (sm/validate ctsi/schema:interaction result)))))
+
+(t/deftest test-parse-animate-to-defaults
+  (let [result (parser/parse-action #js {:type "animate-to"})]
+    (t/is (= ctsi/default-scroll-options result))))
+
 (t/deftest test-parse-id-treats-blank-as-absent
   ;; `""` is truthy in ClojureScript, so an unguarded blank id reaches
   ;; `uuid/parse`. Plugins pass ids straight from JS, where an absent

@@ -81,3 +81,44 @@ test("Smart animate is only offered to navigate", async ({ page }) => {
     0,
   );
 });
+
+test("While scrolling is only offered to boards and has its own options", async ({
+  page,
+}) => {
+  const workspace = new WorkspacePage(page);
+  await workspace.setupEmptyFile();
+  await workspace.goToWorkspace();
+  const sidebar = workspace.rightSidebar;
+  const select = sidebar.getByRole("combobox");
+
+  await page.keyboard.press("b");
+  await workspace.clickWithDragViewportAt(150, 200, 120, 120);
+  await expect(workspace.layers.getByTestId("layer-row")).toHaveCount(1);
+  await sidebar.getByRole("tab", { name: "Prototype" }).click();
+  await sidebar.getByRole("button", { name: "Add interaction" }).click();
+  await sidebar.getByRole("button", { name: "Options" }).first().click();
+
+  await select.filter({ hasText: "On click" }).click();
+  await page.getByRole("option", { name: "While scrolling" }).click();
+  await expect(select.filter({ hasText: "Animate to" })).toBeVisible();
+  await expect(
+    select.filter({ hasText: "When it reaches the top" }),
+  ).toBeVisible();
+  const distance = sidebar.getByRole("textbox", { name: "Scroll distance" });
+  await expect(distance).toHaveValue("900");
+  const pin = sidebar.getByRole("checkbox", { name: "Keep the board still" });
+  await expect(pin).toBeChecked();
+
+  await distance.fill("400");
+  await distance.press("Enter");
+  await expect(distance).toHaveValue("400");
+
+  await select.filter({ hasText: "When it reaches the top" }).click();
+  await page.getByRole("option", { name: "When it enters the window" }).click();
+  await expect(pin).toHaveCount(0);
+
+  await select.filter({ hasText: "While scrolling" }).click();
+  await page.getByRole("option", { name: "On click" }).click();
+  await expect(select.filter({ hasText: "Navigate to" })).toBeVisible();
+  await expect(distance).toHaveCount(0);
+});

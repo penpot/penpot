@@ -349,3 +349,23 @@
      :entering
      (mapv #(calc-unmatched-frames dest-objects % (get-in deltas [(:parent %) :dest]))
            entering)}))
+
+;; --- SCROLL
+
+(defn calc-scroll-progress
+  "How much of the transition corresponds to a position of the scroll.
+
+  `scroll`, `viewport-height` and `board-top` are pixels of the screen, and
+  `board-top` is measured from the start of the scroll, without pin. Returns
+  `:progress`, from 0 to 1, and `:pin-offset`, what the board has to go down to
+  stay still, in the units of the design."
+  [{:keys [scroll-start scroll-distance scroll-pin]}
+   {:keys [scroll viewport-height board-top zoom]}]
+  (let [start    (if (= :enter scroll-start)
+                   (- board-top viewport-height)
+                   board-top)
+        advanced (-> (/ (- scroll start) zoom)
+                     (mth/clamp 0 scroll-distance))]
+    {:progress (/ advanced scroll-distance)
+     ;; A board that enters from the bottom would be still out of the window
+     :pin-offset (if (and scroll-pin (= :top scroll-start)) advanced 0)}))

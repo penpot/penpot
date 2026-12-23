@@ -1,6 +1,14 @@
 {
   "interfaces": {
     "ActiveUser": ["position", "zoom"],
+    "AnimateTo": [
+      "animation",
+      "destination",
+      "pin",
+      "scrollDistance",
+      "scrollStart",
+      "type"
+    ],
     "Blur": ["hidden", "id", "value"],
     "Board": [
       "addFlexLayout",
@@ -747,6 +755,44 @@
         "decl": "User",
         "kind": "get",
         "type": null,
+        "array": false
+      }
+    },
+    "AnimateTo": {
+      "type": {
+        "decl": "AnimateTo",
+        "kind": "get",
+        "type": null,
+        "array": false
+      },
+      "destination": {
+        "decl": "AnimateTo",
+        "kind": "get",
+        "type": "Board",
+        "array": false
+      },
+      "scrollStart": {
+        "decl": "AnimateTo",
+        "kind": "get",
+        "type": null,
+        "array": false
+      },
+      "scrollDistance": {
+        "decl": "AnimateTo",
+        "kind": "get",
+        "type": null,
+        "array": false
+      },
+      "pin": {
+        "decl": "AnimateTo",
+        "kind": "get",
+        "type": null,
+        "array": false
+      },
+      "animation": {
+        "decl": "AnimateTo",
+        "kind": "get",
+        "type": "SmartAnimate",
         "array": false
       }
     },
@@ -11933,7 +11979,8 @@
         "ToggleOverlay",
         "CloseOverlay",
         "PreviousScreen",
-        "OpenUrl"
+        "OpenUrl",
+        "AnimateTo"
       ],
       "discriminant": {
         "field": "type",
@@ -11943,7 +11990,8 @@
           "toggle-overlay": "ToggleOverlay",
           "close-overlay": "CloseOverlay",
           "previous-screen": "PreviousScreen",
-          "open-url": "OpenUrl"
+          "open-url": "OpenUrl",
+          "animate-to": "AnimateTo"
         }
       }
     },

@@ -33,6 +33,7 @@
    [app.main.ui.viewer.inspect :as inspect]
    [app.main.ui.viewer.interactions :as interactions]
    [app.main.ui.viewer.login]
+   [app.main.ui.viewer.scroll-animation :as scroll-animation]
    [app.main.ui.viewer.share-link]
    [app.main.ui.viewer.smart-animate :as smart-animate]
    [app.main.ui.viewer.thumbnails :refer [thumbnails-panel*]]
@@ -226,7 +227,7 @@
 (mf/defc viewer-wrapper
   {::mf/wrap-props false}
   [{:keys [wrapper-size orig-frame orig-viewport-ref orig-size page file users current-viewport-ref
-           size frame interactions-mode overlays zoom section index]}]
+           size frame interactions-mode overlays zoom section section-ref index]}]
   (mf/use-layout-effect (mf/deps) (fn [] rwv/release-viewer-viewport))
 
   [:*
@@ -272,6 +273,16 @@
         :size size
         :page page
         :interactions-mode interactions-mode}]
+
+      [:> scroll-animation/scroll-scenes*
+       {:page page
+        :frame frame
+        :size size
+        :zoom zoom
+        :section-ref section-ref
+        :viewport-ref current-viewport-ref
+        :interactions-mode interactions-mode
+        :calculate-size calculate-size}]
 
       (for [overlay overlays]
         [:& viewer-overlay
@@ -690,6 +701,7 @@
               :overlays overlays
               :zoom zoom
               :section section
+              :section-ref viewer-section-ref
               :index index}]]))]]
 
      [:& header/header {:project project

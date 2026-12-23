@@ -648,6 +648,60 @@ describe('Interactions', () => {
     }
   });
 
+  test('while scrolling animates a board to another one', (ctx) => {
+    const origin = board(ctx);
+    const interaction = origin.addInteraction('while-scrolling', {
+      type: 'animate-to',
+      destination: board(ctx),
+      scrollStart: 'enter',
+      scrollDistance: 400,
+      pin: false,
+      animation: { type: 'smart-animate', duration: 1000, easing: 'ease-in' },
+    });
+    expect(interaction.trigger).toBe('while-scrolling');
+    expect(interaction.action.type).toBe('animate-to');
+    if (interaction.action.type === 'animate-to') {
+      expect(interaction.action.scrollStart).toBe('enter');
+      expect(interaction.action.scrollDistance).toBe(400);
+      expect(interaction.action.pin).toBe(false);
+      expect(interaction.action.animation?.easing).toBe('ease-in');
+    }
+  });
+
+  test('animate to has defaults for the scroll', (ctx) => {
+    const interaction = board(ctx).addInteraction('while-scrolling', {
+      type: 'animate-to',
+      destination: board(ctx),
+    });
+    if (interaction.action.type === 'animate-to') {
+      expect(interaction.action.scrollStart).toBe('top');
+      expect(interaction.action.scrollDistance).toBe(900);
+      expect(interaction.action.pin).toBe(true);
+      expect(interaction.action.animation?.easing).toBe('linear');
+    }
+  });
+
+  test('the scroll trigger and the other actions do not mix', (ctx) => {
+    const origin = board(ctx);
+    const destination = board(ctx);
+    expect(() =>
+      origin.addInteraction('click', { type: 'animate-to', destination }),
+    ).toThrow();
+    expect(() =>
+      origin.addInteraction('while-scrolling', {
+        type: 'navigate-to',
+        destination,
+      }),
+    ).toThrow();
+    expect(() =>
+      origin.addInteraction('while-scrolling', {
+        type: 'animate-to',
+        destination,
+        scrollDistance: 0,
+      }),
+    ).toThrow();
+  });
+
   test('smart animate is rejected for overlay actions', (ctx) => {
     const overlay = board(ctx);
     const r = rect(ctx);

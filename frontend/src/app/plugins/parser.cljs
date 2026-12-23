@@ -534,6 +534,18 @@
           :destination (-> (obj/get action "destination") (obj/get "$id"))
           :animation (-> (obj/get action "animation") parse-animation)}
 
+         :animate-to
+         {:action-type action-type
+          :destination (-> (obj/get action "destination") (obj/get "$id"))
+          :scroll-start (or (-> (obj/get action "scrollStart") parse-keyword)
+                            (:scroll-start ctsi/default-scroll-options))
+          :scroll-distance (d/nilv (obj/get action "scrollDistance")
+                                   (:scroll-distance ctsi/default-scroll-options))
+          :scroll-pin (d/nilv (obj/get action "pin")
+                              (:scroll-pin ctsi/default-scroll-options))
+          :animation (or (-> (obj/get action "animation") parse-animation)
+                         (:animation ctsi/default-scroll-options))}
+
          :previous-screen
          {:action-type :prev-screen}
 

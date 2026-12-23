@@ -34,7 +34,13 @@
     :mouse-over
     :mouse-enter
     :mouse-leave
-    :after-delay})
+    :after-delay
+    :while-scrolling})
+
+(def trigger-event-types
+  "The events that run an action once. While scrolling is different: it moves an
+  animation back and forth, so it has its own action."
+  (disj event-types :while-scrolling))
 
 (def action-types
   #{:navigate
@@ -42,7 +48,13 @@
     :toggle-overlay
     :close-overlay
     :prev-screen
-    :open-url})
+    :open-url
+    :animate-to})
+
+(def scroll-start-types
+  "When the scroll starts to count: when the top of the board gets to the top of
+  the window or when it enters from the bottom."
+  #{:top :enter})
 
 (def overlay-positioning-types
   #{:manual
@@ -122,6 +134,9 @@
 (def check-animation!
   (sm/check-fn schema:animation))
 
+(def schema:scroll-distance
+  [::sm/int {:min 1 :max 100000}])
+
 (def schema:generic-interaction-attrs
   [:map {:title "GenericInteractionAttrs"}
    [:action-type {:optional true} [::sm/one-of action-types]]
@@ -134,12 +149,15 @@
    [:close-click-outside {:optional true} :boolean]
    [:background-overlay {:optional true} :boolean]
    [:position-relative-to {:optional true} [:maybe ::sm/uuid]]
-   [:url {:optional true} :string]])
+   [:url {:optional true} :string]
+   [:scroll-start {:optional true} [::sm/one-of scroll-start-types]]
+   [:scroll-distance {:optional true} schema:scroll-distance]
+   [:scroll-pin {:optional true} :boolean]])
 
 (def schema:navigate-interaction
   [:map {:title "NavigateInteraction"}
    [:action-type [:= :navigate]]
-   [:event-type [::sm/one-of event-types]]
+   [:event-type [::sm/one-of trigger-event-types]]
    [:destination {:optional true} [:maybe ::sm/uuid]]
    [:preserve-scroll {:optional true} :boolean]
    [:animation {:optional true} schema:animation]])
@@ -147,7 +165,7 @@
 (def schema:open-overlay-interaction
   [:map {:title "OpenOverlayInteraction"}
    [:action-type [:= :open-overlay]]
-   [:event-type [::sm/one-of event-types]]
+   [:event-type [::sm/one-of trigger-event-types]]
    [:overlay-position {:optional true} ::gpt/point]
    [:overlay-pos-type {:optional true} [::sm/one-of overlay-positioning-types]]
    [:destination {:optional true} [:maybe ::sm/uuid]]
@@ -159,7 +177,7 @@
 (def schema:toggle-overlay-interaction
   [:map {:title "ToggleOverlayInteraction"}
    [:action-type [:= :toggle-overlay]]
-   [:event-type [::sm/one-of event-types]]
+   [:event-type [::sm/one-of trigger-event-types]]
    [:overlay-position {:optional true} ::gpt/point]
    [:overlay-pos-type {:optional true} [::sm/one-of overlay-positioning-types]]
    [:destination {:optional true} [:maybe ::sm/uuid]]
@@ -171,7 +189,7 @@
 (def schema:close-overlay-interaction
   [:map {:title "CloseOverlayInteraction"}
    [:action-type [:= :close-overlay]]
-   [:event-type [::sm/one-of event-types]]
+   [:event-type [::sm/one-of trigger-event-types]]
    [:destination {:optional true} [:maybe ::sm/uuid]]
    [:animation {:optional true} schema:animation]
    [:position-relative-to {:optional true} [:maybe ::sm/uuid]]])
@@ -179,13 +197,23 @@
 (def schema:prev-scren-interaction
   [:map {:title "PrevScreenInteraction"}
    [:action-type [:= :prev-screen]]
-   [:event-type [::sm/one-of event-types]]])
+   [:event-type [::sm/one-of trigger-event-types]]])
 
 (def schema:open-url-interaction
   [:map {:title "OpenUrlInteraction"}
    [:action-type [:= :open-url]]
-   [:event-type [::sm/one-of event-types]]
+   [:event-type [::sm/one-of trigger-event-types]]
    [:url :string]])
+
+(def schema:animate-to-interaction
+  [:map {:title "AnimateToInteraction"}
+   [:action-type [:= :animate-to]]
+   [:event-type [:= :while-scrolling]]
+   [:destination {:optional true} [:maybe ::sm/uuid]]
+   [:scroll-start [::sm/one-of scroll-start-types]]
+   [:scroll-distance schema:scroll-distance]
+   [:scroll-pin :boolean]
+   [:animation schema:smart-animate-animation]])
 
 (def schema:interaction
   [:schema {:title "Interaction"
@@ -194,7 +222,8 @@
                                 (sg/generator schema:close-overlay-interaction)
                                 (sg/generator schema:toggle-overlay-interaction)
                                 (sg/generator schema:prev-scren-interaction)
-                                (sg/generator schema:open-url-interaction))}
+                                (sg/generator schema:open-url-interaction)
+                                (sg/generator schema:animate-to-interaction))}
    [:and
     schema:generic-interaction-attrs
     [:multi {:dispatch :action-type :title "InteractionAttrs"}
@@ -203,7 +232,8 @@
      [:toggle-overlay schema:toggle-overlay-interaction]
      [:close-overlay schema:close-overlay-interaction]
      [:prev-screen schema:prev-scren-interaction]
-     [:open-url schema:open-url-interaction]]]])
+     [:open-url schema:open-url-interaction]
+     [:animate-to schema:animate-to-interaction]]]])
 
 (def check-interaction
   (sm/check-fn schema:interaction))
@@ -221,6 +251,15 @@
 
 (def default-delay 600)
 
+(def default-scroll-options
+  {:action-type :animate-to
+   :scroll-start :top
+   :scroll-distance 900
+   :scroll-pin true
+   :animation {:animation-type :smart-animate
+               :duration 1000
+               :easing :linear}})
+
 ;; -- Helpers for interaction
 
 (declare calc-overlay-pos-initial)
@@ -229,8 +268,12 @@
 (defn valid-event-type-for-shape?
   [shape event-type]
   (and (contains? event-types event-type)
-       (or (not= event-type :after-delay)
+       (or (not (contains? #{:after-delay :while-scrolling} event-type))
            (cfh/frame-shape? shape))))
+
+(defn has-scroll-options?
+  [interaction]
+  (= (:event-type interaction) :while-scrolling))
 
 (defn set-event-type
   [interaction event-type shape]
@@ -240,21 +283,35 @@
 
   (if (= (:event-type interaction) event-type)
     interaction
-    (case event-type
+    (let [interaction
+          (cond-> interaction
+            (has-scroll-options? interaction)
+            (-> (dissoc :scroll-start :scroll-distance :scroll-pin :animation)
+                (assoc :action-type :navigate
+                       :preserve-scroll false)))]
+      (case event-type
 
-      :after-delay
-      (assoc interaction
-             :event-type event-type
-             :delay (get interaction :delay default-delay))
+        :after-delay
+        (assoc interaction
+               :event-type event-type
+               :delay (get interaction :delay default-delay))
 
-      (assoc interaction
-             :event-type event-type))))
+        :while-scrolling
+        (-> (select-keys interaction [:destination])
+            (assoc :event-type event-type)
+            (merge default-scroll-options))
+
+        (assoc interaction
+               :event-type event-type)))))
 
 (defn set-action-type
   [interaction action-type]
   (assert (check-interaction interaction))
   (assert (contains? action-types action-type)
           "Should be a valid event type")
+  (assert (= (= :animate-to action-type)
+             (has-scroll-options? interaction))
+          "action type incompatible with the event type")
 
   (let [new-interaction
         (if (= (:action-type interaction) action-type)
@@ -315,13 +372,40 @@
         (and (sm/valid-safe-int? delay)
              (not (neg? delay))))))
 
+(defn set-scroll-start
+  [interaction scroll-start]
+  (assert (check-interaction interaction))
+  (assert (contains? scroll-start-types scroll-start)
+          "expected valid scroll start")
+  (assert (has-scroll-options? interaction)
+          "expected compatible interaction event type")
+  (assoc interaction :scroll-start scroll-start))
+
+(defn set-scroll-distance
+  [interaction distance]
+  (assert (check-interaction interaction))
+  (assert (sm/validate schema:scroll-distance distance)
+          "expected a positive distance")
+  (assert (has-scroll-options? interaction)
+          "expected compatible interaction event type")
+  (assoc interaction :scroll-distance distance))
+
+(defn set-scroll-pin
+  [interaction pin?]
+  (assert (check-interaction interaction))
+  (assert (boolean? pin?)
+          "expected boolean for `pin?`")
+  (assert (has-scroll-options? interaction)
+          "expected compatible interaction event type")
+  (assoc interaction :scroll-pin pin?))
+
 ;; FIXME: rename to proper name, very confusing one because it does
 ;; not checks if interaction has distination, it checks if it can have
 ;; one.
 
 (defn has-destination
   [interaction]
-  (#{:navigate :open-overlay :toggle-overlay :close-overlay}
+  (#{:navigate :open-overlay :toggle-overlay :close-overlay :animate-to}
    (:action-type interaction)))
 
 (defn destination?
@@ -603,17 +687,18 @@
   [action-type]
   ; Smart animate needs an origin and a destination board to match their layers,
   ; so it is not allowed for overlay actions
-  (= :navigate action-type))
+  (contains? #{:navigate :animate-to} action-type))
 
 (defn allowed-animation?
   [action-type animation-type]
   ; Some specific combinations are forbidden, but may occur if the action type
   ; is changed from a type that allows the animation to another one that doesn't.
-  ; Currently the only cases are the overlay actions with push or smart animate.
+  ; Currently the only cases are the overlay actions with push or smart animate,
+  ; and the scroll, that only has smart animate.
   (case animation-type
     :push          (allow-push? action-type)
     :smart-animate (allow-smart-animate? action-type)
-    true))
+    (not= :animate-to action-type)))
 
 (defn set-animation-type
   [interaction animation-type]

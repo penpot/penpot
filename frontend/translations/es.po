@@ -8101,6 +8101,14 @@ msgstr "Acción"
 msgid "workspace.options.interaction-after-delay"
 msgstr "Tiempo"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animate-to"
+msgstr "Animar a"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animate-to-dest"
+msgstr "Animar a: %s"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:576
 msgid "workspace.options.interaction-animation"
 msgstr "Animación"
@@ -8289,6 +8297,26 @@ msgstr "Pantalla anterior"
 msgid "workspace.options.interaction-relative-to"
 msgstr "Relativo a"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-distance"
+msgstr "Distancia"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-pin"
+msgstr "Mantener el tablero fijo mientras se anima"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-start"
+msgstr "Inicio"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-start-enter"
+msgstr "Al entrar en la ventana"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-start-top"
+msgstr "Al llegar arriba"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:59, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:352, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:366, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:367
 msgid "workspace.options.interaction-self"
 msgstr "mismo"
@@ -8324,6 +8352,10 @@ msgstr "Mientras pasa encima"
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:40, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:336
 msgid "workspace.options.interaction-while-pressing"
 msgstr "Mientras pulsa"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-while-scrolling"
+msgstr "Al desplazarse"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:743
 msgid "workspace.options.interactions"

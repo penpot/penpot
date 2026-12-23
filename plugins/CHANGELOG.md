@@ -3,6 +3,7 @@
 ### 🚀 Features
 
 - **plugin-types, plugins-runtime:** Added the `SmartAnimate` animation (`type: 'smart-animate'`) for the `navigate-to` action. The layers with the same name and type in both boards move from one place to the other.
+- **plugin-types, plugins-runtime:** Added the `while-scrolling` trigger and its action `AnimateTo` (`type: 'animate-to'`) for boards. The board animates towards another one with the scroll.
 
 ### 🩹 Fixes
 

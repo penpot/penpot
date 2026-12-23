@@ -568,6 +568,14 @@
             :destination (when (:destination interaction) (shape-proxy plugin file-id page-id (:destination interaction)))
             :animation (format-animation (:animation interaction))}
 
+       :animate-to
+       #js {:type "animate-to"
+            :destination (when (:destination interaction) (shape-proxy plugin file-id page-id (:destination interaction)))
+            :scrollStart (format-key (:scroll-start interaction))
+            :scrollDistance (:scroll-distance interaction)
+            :pin (:scroll-pin interaction)
+            :animation (format-animation (:animation interaction))}
+
        :prev-screen
        #js {:type "previous-screen"}
 

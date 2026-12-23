@@ -8017,6 +8017,14 @@ msgstr "Action"
 msgid "workspace.options.interaction-after-delay"
 msgstr "After delay"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animate-to"
+msgstr "Animate to"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-animate-to-dest"
+msgstr "Animate to: %s"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:576
 msgid "workspace.options.interaction-animation"
 msgstr "Animation"
@@ -8205,6 +8213,26 @@ msgstr "Previous screen"
 msgid "workspace.options.interaction-relative-to"
 msgstr "Relative to"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-distance"
+msgstr "Scroll distance"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-pin"
+msgstr "Keep the board still while it animates"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-start"
+msgstr "Start"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-start-enter"
+msgstr "When it enters the window"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-scroll-start-top"
+msgstr "When it reaches the top"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:59, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:352, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:366, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:367
 msgid "workspace.options.interaction-self"
 msgstr "self"
@@ -8240,6 +8268,10 @@ msgstr "While Hovering"
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:40, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:336
 msgid "workspace.options.interaction-while-pressing"
 msgstr "While Pressing"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs
+msgid "workspace.options.interaction-while-scrolling"
+msgstr "While scrolling"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:743
 msgid "workspace.options.interactions"

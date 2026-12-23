@@ -282,6 +282,7 @@
    [frontend-tests.ui.text-editor-v3-input-test]
    [frontend-tests.ui.text-styles-test]
    [frontend-tests.ui.truncated-text-test]
+   [frontend-tests.ui.viewer-scroll-animation-test]
    [frontend-tests.ui.viewer-smart-animate-test]
    [frontend-tests.ui.viewport-texts-html-test]
    [frontend-tests.ui.viewport-top-bar-test]
@@ -619,6 +620,7 @@
    'frontend-tests.ui.text-editor-v3-input-test
    'frontend-tests.ui.text-styles-test
    'frontend-tests.ui.truncated-text-test
+   'frontend-tests.ui.viewer-scroll-animation-test
    'frontend-tests.ui.viewer-smart-animate-test
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test

@@ -12,6 +12,7 @@
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.bounds :as gsb]
    [app.common.math :as mth]
+   [app.common.schema :as sm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.uuid :as uuid]
@@ -763,6 +764,96 @@
     (t/is (= :push (-> interaction :animation :animation-type)))
     (t/is (= :right (-> interaction :animation :direction)))
     (t/is (some? (ctsi/check-interaction interaction)))))
+
+(defn- make-scroll-interaction
+  []
+  (ctsi/set-event-type ctsi/default-interaction
+                       :while-scrolling
+                       (cts/setup-shape {:type :frame :x 0 :y 0 :width 10 :height 10})))
+
+(t/deftest while-scrolling-is-only-valid-for-boards
+  (let [board (cts/setup-shape {:type :frame :x 0 :y 0 :width 10 :height 10})
+        rect  (cts/setup-shape {:type :rect :x 0 :y 0 :width 10 :height 10})]
+    (t/is (ctsi/valid-event-type-for-shape? board :while-scrolling))
+    (t/is (not (ctsi/valid-event-type-for-shape? rect :while-scrolling)))))
+
+(t/deftest while-scrolling-sets-its-own-action-and-options
+  (let [interaction (make-scroll-interaction)]
+    (t/is (= {:event-type :while-scrolling
+              :action-type :animate-to
+              :destination nil
+              :scroll-start :top
+              :scroll-distance 900
+              :scroll-pin true
+              :animation {:animation-type :smart-animate
+                          :duration 1000
+                          :easing :linear}}
+             interaction))
+    (t/is (some? (ctsi/check-interaction interaction)))))
+
+(t/deftest while-scrolling-keeps-the-destination
+  (let [board       (cts/setup-shape {:type :frame :x 0 :y 0 :width 10 :height 10})
+        destination (uuid/next)
+        interaction (-> ctsi/default-interaction
+                        (ctsi/set-destination destination)
+                        (ctsi/set-event-type :while-scrolling board))]
+    (t/is (= destination (:destination interaction)))
+    (t/is (= destination (:destination (ctsi/set-event-type interaction :click board))))))
+
+(t/deftest leaving-while-scrolling-goes-back-to-navigate
+  (let [board       (cts/setup-shape {:type :frame :x 0 :y 0 :width 10 :height 10})
+        interaction (ctsi/set-event-type (make-scroll-interaction) :after-delay board)]
+    (t/is (= {:event-type :after-delay
+              :action-type :navigate
+              :destination nil
+              :preserve-scroll false
+              :delay 600}
+             interaction))
+    (t/is (some? (ctsi/check-interaction interaction)))))
+
+(t/deftest scroll-options-can-be-changed
+  (let [interaction (-> (make-scroll-interaction)
+                        (ctsi/set-scroll-start :enter)
+                        (ctsi/set-scroll-distance 400)
+                        (ctsi/set-scroll-pin false)
+                        (ctsi/set-easing :ease-in-out))]
+    (t/is (= :enter (:scroll-start interaction)))
+    (t/is (= 400 (:scroll-distance interaction)))
+    (t/is (false? (:scroll-pin interaction)))
+    (t/is (= :ease-in-out (-> interaction :animation :easing)))
+    (t/is (some? (ctsi/check-interaction interaction)))))
+
+(t/deftest scroll-distance-has-to-be-positive
+  (t/is (not (sm/validate ctsi/schema:interaction
+                          (assoc (make-scroll-interaction) :scroll-distance 0)))))
+
+(t/deftest scroll-and-the-other-actions-do-not-mix
+  (t/is (not (sm/validate ctsi/schema:interaction
+                          (assoc (make-scroll-interaction) :event-type :click))))
+  (t/is (not (sm/validate ctsi/schema:interaction
+                          (assoc ctsi/default-interaction :event-type :while-scrolling)))))
+
+(t/deftest scroll-only-uses-smart-animate
+  (t/is (ctsi/allowed-animation? :animate-to :smart-animate))
+  (t/is (not (ctsi/allowed-animation? :animate-to :dissolve)))
+  (t/is (not (ctsi/allowed-animation? :animate-to :push)))
+  (t/is (not (ctsi/has-animation? (make-scroll-interaction)))))
+
+(t/deftest scroll-does-not-belong-to-a-flow
+  (let [destination (uuid/next)
+        interaction (ctsi/set-destination (make-scroll-interaction) destination)]
+    (t/is (ctsi/destination? interaction))
+    (t/is (not (ctsi/navs-to? interaction destination)))
+    (t/is (not (ctsi/flow-origin? [interaction])))))
+
+(t/deftest copies-of-a-scroll-board-go-to-the-copy-of-the-destination
+  (let [old         (uuid/next)
+        new         (uuid/next)
+        interaction (ctsi/set-destination (make-scroll-interaction) old)]
+    (t/is (= new (-> (ctsi/remap-interactions [interaction] {old new} {})
+                     first
+                     :destination)))
+    (t/is (empty? (ctsi/remap-interactions [interaction] {} {})))))
 
 (t/deftest allowed-animation
   (let [i1 (ctsi/set-action-type ctsi/default-interaction :open-overlay)

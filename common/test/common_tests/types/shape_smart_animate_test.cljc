@@ -301,3 +301,43 @@
                     (add-children dest-id menu-2)
                     (add-children (id 2) (make-shape (id 3) "Badge" :rect {})))]
     (t/is (every? unit-matrix? (first (:entering (calc-frames objects)))))))
+
+;; --- Scroll
+
+(defn- calc-scroll
+  ([scroll] (calc-scroll scroll {}))
+  ([scroll options]
+   (ctsa/calc-scroll-progress
+    (merge {:scroll-start :top :scroll-distance 400 :scroll-pin true}
+           (select-keys options [:scroll-start :scroll-pin]))
+    {:scroll scroll
+     :viewport-height 800
+     :board-top 1000
+     :zoom (:zoom options 1)})))
+
+(t/deftest nothing-moves-before-the-board-gets-to-the-top
+  (t/is (= {:progress 0 :pin-offset 0} (calc-scroll 0)))
+  (t/is (= {:progress 0 :pin-offset 0} (calc-scroll 1000))))
+
+(t/deftest the-pinned-board-follows-the-scroll-while-it-moves
+  (let [{:keys [progress pin-offset]} (calc-scroll 1200)]
+    (t/is (mth/close? 0.5 progress))
+    (t/is (mth/close? 200 pin-offset))))
+
+(t/deftest the-board-stays-at-the-end-after-the-distance
+  (t/is (= {:progress 1 :pin-offset 400} (calc-scroll 5000))))
+
+(t/deftest without-pin-the-board-goes-away-with-the-page
+  (t/is (= 0 (:pin-offset (calc-scroll 1200 {:scroll-pin false})))))
+
+(t/deftest the-scroll-can-count-from-the-bottom-of-the-window
+  (t/is (= 0 (:progress (calc-scroll 200 {:scroll-start :enter}))))
+  (let [{:keys [progress pin-offset]} (calc-scroll 400 {:scroll-start :enter})]
+    (t/is (mth/close? 0.5 progress))
+    (t/is (= 0 pin-offset))))
+
+(t/deftest the-distance-is-measured-in-the-design-and-not-in-the-screen
+  (let [{:keys [progress pin-offset]} (calc-scroll 1100 {:zoom 0.5})]
+    (t/is (mth/close? 0.5 progress))
+    (t/is (mth/close? 200 pin-offset)))
+  (t/is (mth/close? 0.25 (:progress (calc-scroll 1200 {:zoom 2})))))

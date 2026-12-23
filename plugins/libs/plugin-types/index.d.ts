@@ -152,7 +152,8 @@ export type Action =
   | ToggleOverlay
   | CloseOverlay
   | PreviousScreen
-  | OpenUrl;
+  | OpenUrl
+  | AnimateTo;
 
 /**
  * Represents an active user in Penpot, extending the `User` interface.
@@ -3529,6 +3530,46 @@ export interface NavigateTo {
 }
 
 /**
+ * It animates the board towards the destination while the user scrolls. It goes
+ * back when the scroll does. It can only be used with the `while-scrolling` trigger.
+ */
+export interface AnimateTo {
+  /**
+   * Type of action
+   */
+  readonly type: 'animate-to';
+
+  /**
+   * Board that has the final state of the layers.
+   */
+  readonly destination: Board;
+
+  /**
+   * When the scroll starts to count: when the board gets to the `top` of the
+   * window or when it starts to `enter` from the bottom. Defaults to `top`.
+   */
+  readonly scrollStart?: 'top' | 'enter';
+
+  /**
+   * How much scroll the animation takes, in the units of the design.
+   * Defaults to 900.
+   */
+  readonly scrollDistance?: number;
+
+  /**
+   * When true the board stays still in the window until the animation ends.
+   * It has no effect when the start is `enter`. Defaults to true.
+   */
+  readonly pin?: boolean;
+
+  /**
+   * Animation of the layers. Only its easing matters, because the duration
+   * depends on the scroll. Defaults to a linear one.
+   */
+  readonly animation?: SmartAnimate;
+}
+
+/**
  * It opens a board right over the current board.
  */
 export interface OpenOverlay extends OverlayAction {
@@ -5038,8 +5079,10 @@ export type TrackType = 'flex' | 'fixed' | 'percent' | 'auto';
  * - `mouse-enter` triggers when the user moves the mouse inside the shape (even if no mouse button is pressed)
  * - `mouse-leave` triggers when the user moves the mouse outside the shape.
  * - `after-delay` triggers after the `delay` time has passed even if no interaction from the user happens.
+ * - `while-scrolling` goes back and forth with the scroll. It's only for boards and only with the `animate-to` action.
  */
-export type Trigger = 'click' | 'mouse-enter' | 'mouse-leave' | 'after-delay';
+export type Trigger =
+  'click' | 'mouse-enter' | 'mouse-leave' | 'after-delay' | 'while-scrolling';
 
 /**
  * Represents the base properties and methods of a Design Token in Penpot, shared by
