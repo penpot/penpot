@@ -6,10 +6,16 @@
 
 (ns frontend-tests.ui.ds-controls-numeric-input-test
   (:require
+   ["react-dom" :as rd]
    [app.common.data :as d]
-   [app.main.ui.ds.controls.numeric-input :refer [next-focus-index parse-value token-shortcut]]
+   [app.main.ui.ds.controls.numeric-input :refer [next-focus-index numeric-input* parse-value token-shortcut]]
    [app.main.ui.formats :as fmt]
-   [cljs.test :as t :include-macros true]))
+   [app.util.dom :as dom]
+   [app.util.i18n :as i18n]
+   [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.mock :as mock]
+   [frontend-tests.helpers.transfer-dialog :as fixture]
+   [rumext.v2 :as mf]))
 
 ;; ── format-number / parse-double roundtrip ──
 ;; These tests guard against the contamination chain that caused issue #10638:
@@ -134,3 +140,47 @@
 
   (t/testing "works with nil focused-id (no current selection)"
     (t/is (= 0 (next-focus-index sample-options nil :down)))))
+
+(defn- ^:async get-opacity-pill-text
+  "The text of the pill of an opacity field at 50% with `token` applied."
+  [token]
+  (let [text (atom nil)]
+    (await
+     (fixture/with-dom
+       {}
+       (^:async fn [{:keys [document app container ^js root]}]
+         (await
+          (mock/with-mocks*
+            {dom/get-root (fn [] app)
+             dom/get-body (fn [] (.-body document))
+             dom/create-element (fn
+                                  ([tag] (.createElement document tag))
+                                  ([ns tag] (.createElementNS document ns tag))
+                                  ([doc ns tag] (.createElementNS doc ns tag)))
+             i18n/tr (fn ([key] key) ([key & _] key))}
+            (rd/flushSync
+             #(.render root (mf/element numeric-input*
+                                        #js {:name :opacity
+                                             :property "Opacity"
+                                             :value 50
+                                             :appliedTokenName (:name token)
+                                             :tokens {:opacity [token]}})))
+            (reset! text (some (fn [button]
+                                 (not-empty (.-textContent button)))
+                               (array-seq (.querySelectorAll container "button"))))
+            (rd/flushSync #(.unmount root)))))))
+    @text))
+
+(t/deftest ^:async opacity-pill-shows-a-valid-token-as-a-percentage
+  (t/is (= "40" (await (get-opacity-pill-text {:id (random-uuid)
+                                               :name "fade"
+                                               :type :opacity
+                                               :value "40%"
+                                               :resolved-value 0.4})))))
+
+(t/deftest ^:async opacity-pill-shows-the-layer-opacity-when-the-token-is-broken
+  (t/is (= "50" (await (get-opacity-pill-text {:id (random-uuid)
+                                               :name "fade"
+                                               :type :opacity
+                                               :value "1 / 0"
+                                               :errors [{:error/code :error.token/invalid}]})))))
