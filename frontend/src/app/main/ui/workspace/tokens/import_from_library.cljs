@@ -56,7 +56,8 @@
            (show-libraries-dialog)))]
 
     [:> dialog* {:size "medium"
-                 :on-close cancel}
+                 :on-close cancel
+                 :on-enter import}
      [:> modal-header* {:title (tr "modals.import-library-tokens.title")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}
