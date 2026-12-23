@@ -455,7 +455,7 @@
 
 (t/deftest ref-not-in-near-main
   ;; a swapped copy that lost its position: it refers to the root of its own
-  ;; component, as files older than components/swap-group did, with no slot
+  ;; component, as files older than `:swap-group` did, with no slot
   (let [file (-> (two-nested)
                  (tho/add-simple-component :component3 :main3-root :main3-child)
                  (tho/swap-component-in-shape :copy-a :component3 :new-shape-label :swapped :as-slot? true)

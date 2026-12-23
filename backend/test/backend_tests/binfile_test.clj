@@ -10695,7 +10695,7 @@
         (t/is (= file (bfc/check-components-v2 file)))))))
 
 (defn- swap-slot-library
-  "A library, in the form files older than the feature components/swap-group
+  "A library, in the form files older than the `:swap-group` override
   have, whose :page main holds a copy of :card with its star swapped for
   :heart."
   []
@@ -10717,7 +10717,7 @@
   (cthi/reset-idmap!)
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
-        old-migs   (disj fmg/available-migrations "0045-convert-swap-slots-to-swap-groups")
+        old-migs   (disj fmg/available-migrations "0045-convert-component-overrides")
         library    (swap-slot-library)
         ;; a file with a copy of :page whose star is swapped for :badge
         file       (-> (cthf/sample-file :file1)
@@ -10728,8 +10728,7 @@
                                                      :library library
                                                      :as-slot? true)
                        (assoc :project-id project-id)
-                       (assoc :migrations old-migs)
-                       (update :features disj "components/swap-group"))
+                       (assoc :migrations old-migs))
         page-id    (-> file :data :pages first)]
 
     (db/tx-run! th/*system*
@@ -10743,13 +10742,12 @@
                     (let [imported (bfc/process-imported-file cfg file)]
                       (bfc/insert-file! cfg imported)
                       (t/is (= #{(:id file)} (:deferred @bfc/*state*)))
-                      (t/is (contains? (:features imported) "components/swap-group"))
                       (t/is (some? (-> imported :data :pages-index (get page-id) :objects
                                        (get (cthi/id :outer-star)) cfss/get-swap-slot))))
 
                     (db/insert! cfg :file-library-rel {:file-id (:id file)
                                                        :library-file-id (:id library)})
-                    (bfc/convert-deferred! cfg)
+                    (bfc/convert-deferred-files cfg)
 
                     (let [head (-> (bfc/get-file cfg (:id file) :migrate? false :realize? true)
                                    :data :pages-index (get page-id) :objects
@@ -10763,8 +10761,7 @@
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
         old-migs   (disj fmg/available-migrations
-                         "0049-mark-swaps-without-slot"
-                         "0050-add-flip-overrides")
+                         "0045-convert-component-overrides")
         library    (-> (cthf/sample-file :library)
                        (ctho/add-simple-component :star :star-main :star-rect)
                        (ctho/add-simple-component :heart :heart-main :heart-rect)
@@ -10805,7 +10802,7 @@
 
                     (db/insert! cfg :file-library-rel {:file-id (:id file)
                                                        :library-file-id (:id library)})
-                    (bfc/convert-deferred! cfg)
+                    (bfc/convert-deferred-files cfg)
 
                     (let [file' (bfc/get-file cfg (:id file) :migrate? false :realize? true)]
                       (t/is (= {:shape-ref (cthi/id :card-star) :touched #{:swap-group}}
@@ -10816,7 +10813,7 @@
   (cthi/reset-idmap!)
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
-        old-migs   (disj fmg/available-migrations "0046-recompute-text-overrides")
+        old-migs   (disj fmg/available-migrations "0045-convert-component-overrides")
         main       [[["Price: "] ["$10" {:weight 700}]]]
         library    (-> (cthf/sample-file :library)
                        (cthtx/add-text-component-with-copy main))
@@ -10830,8 +10827,7 @@
                                           (cthtx/content [[["Price: " {:color :red}] ["$10" {:weight 700 :color :red}]]]))
                        (cths/update-shape :lib-copy-text :touched #{:content-group :text-content-attribute})
                        (assoc :project-id project-id)
-                       (assoc :migrations old-migs)
-                       (update :features disj "components/text-overrides"))
+                       (assoc :migrations old-migs))
         page-id    (-> file :data :pages first)
         touched    #(-> % :data :pages-index (get page-id) :objects (get (cthi/id :lib-copy-text)) :touched)]
 
@@ -10844,12 +10840,11 @@
                     (let [imported (bfc/process-imported-file cfg file)]
                       (bfc/insert-file! cfg imported)
                       (t/is (= #{(:id file)} (:deferred @bfc/*state*)))
-                      (t/is (contains? (:features imported) "components/text-overrides"))
                       (t/is (= #{:content-group :text-content-attribute} (touched imported))))
 
                     (db/insert! cfg :file-library-rel {:file-id (:id file)
                                                        :library-file-id (:id library)})
-                    (bfc/convert-deferred! cfg)
+                    (bfc/convert-deferred-files cfg)
 
                     (t/is (= #{:content-group :text-content-fills}
                              (touched (bfc/get-file cfg (:id file) :migrate? false :realize? true)))))))))
@@ -10861,10 +10856,7 @@
   with its star swapped with a slot, and a recolored copy of :label."
   []
   (let [migrations (disj fmg/available-migrations
-                         "0045-convert-swap-slots-to-swap-groups"
-                         "0046-recompute-text-overrides"
-                         "0049-mark-swaps-without-slot"
-                         "0050-add-flip-overrides")
+                         "0045-convert-component-overrides")
         named      (fn [file label]
                      (assoc-in file
                                [:data :pages-index (-> file :data :pages first)
@@ -10872,8 +10864,7 @@
                                (name label)))
         old        (fn [file]
                      (-> file
-                         (assoc :migrations migrations)
-                         (update :features disj "components/swap-group" "components/text-overrides")))
+                         (assoc :migrations migrations)))
         library    (-> (swap-slot-library)
                        (cthtx/add-text-component-with-copy [[["Price: "] ["$10" {:weight 700}]]])
                        (named :card-star)

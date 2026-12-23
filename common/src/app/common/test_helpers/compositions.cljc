@@ -426,8 +426,8 @@
 
 (defn swap-component-
   "Swap the specified shape by the component specified by component-tag. With
-  `as-slot?`, store the swap the way files older than the feature
-  components/swap-group do."
+  `as-slot?`, store the swap the way files older than the
+  `:swap-group` override do."
   [file shape component-tag & {:keys [page-label propagate-fn keep-touched? new-shape-label library as-slot?]}]
   (let [page    (if page-label
                   (thf/get-page file page-label)

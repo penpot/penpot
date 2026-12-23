@@ -237,7 +237,7 @@
                                              #(-> (disj % :flip-group) (conj :geometry-group)))))
                               data
                               [:copy-root])))
-      (assoc :migrations (disj fmg/available-migrations "0050-add-flip-overrides"))))
+      (assoc :migrations (disj fmg/available-migrations "0045-convert-component-overrides"))))
 
 (t/deftest migration-keeps-a-flip-the-copy-authored
   (let [file (-> (setup) (transform :copy-root :flip-x) (before-flip-override)
@@ -296,7 +296,7 @@
         touched       #(:touched (ths/get-shape %1 %2))]
     (t/is (= #{:geometry-group} (touched file :turned)))
     (t/is (= #{:geometry-group} (touched file :flipped)))
-    (t/is (::cfcp/deferred-flips (meta (:data file))))
+    (t/is (cfcp/deferred? (:data file)))
     (t/is (= #{:geometry-group} (touched file' :turned)))
     (t/is (= #{:geometry-group :flip-group} (touched file' :flipped)))))
 
@@ -321,4 +321,4 @@
         file    (binding [cfcp/*defer-unreachable* true]
                   (add-flip-overrides old {}))]
     (t/is (= #{:geometry-group} (:touched (ths/get-shape file :copy-star))))
-    (t/is (::cfcp/deferred-flips (meta (:data file))))))
+    (t/is (cfcp/deferred? (:data file)))))

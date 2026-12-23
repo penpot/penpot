@@ -264,7 +264,7 @@
   "When true, the conversions of older forms that need a copy's near main
   (`convert-swap-slots`, `convert-text-overrides`, `convert-pre-slot-swaps`,
   `add-flip-overrides`) leave as they are the shapes they need more libraries
-  for, and mark the data for a later pass (`convert-deferred`)."
+  for, and mark the data for a later pass."
   false)
 
 (defn- find-swap-position
@@ -346,7 +346,7 @@
 
 (defn convert-swap-slots
   "Store the swaps of the file as override groups. Files older than the
-  feature components/swap-group mark a swapped copy head with a swap slot
+  `:swap-group` override mark a swapped copy head with a swap slot
   (a `swap-slot-<id>` touched group) and point its :shape-ref at the root of
   its own component. Now the head keeps the :shape-ref of the near main child
   it replaces and carries the touched group :swap-group.
@@ -360,7 +360,7 @@
 
   Every pairing is found on the data as it was. With
   `*defer-unreachable*`, a slot with no child to pair it with, which a
-  library may hold, is left, and the data carries `::deferred-swaps` in its
+  library may hold, is left, and the data carries `::deferred` in its
   metadata."
   [file-data libraries]
   (let [file      {:id (:id file-data) :data file-data}
@@ -408,7 +408,7 @@
         file-data (ctf/update-containers file-data convert-container)]
     (cond-> file-data
       @deferred?
-      (vary-meta assoc ::deferred-swaps true))))
+      (vary-meta assoc ::deferred true))))
 
 (defn- swap-without-slot?
   "Whether the copy head `shape` holds a swap made before swap slots: with no
@@ -444,7 +444,7 @@
   would place it. A head whose near main cannot be reached, or with no
   such child, is left as it is. Every pairing is found on the data as it
   was. With `*defer-unreachable*`, the data carries
-  `::deferred-pre-slot-swaps` in its metadata when a library not loaded may
+  `::deferred` in its metadata when a library not loaded may
   tell of more swaps."
   [file-data libraries]
   (let [file      {:id (:id file-data) :data file-data}
@@ -480,7 +480,7 @@
         file-data (ctf/update-containers file-data convert-container)]
     (cond-> file-data
       @deferred?
-      (vary-meta assoc ::deferred-pre-slot-swaps true))))
+      (vary-meta assoc ::deferred true))))
 
 (defn- mirror-flips
   "The flips `shape` shows, [x? y?]: its flags, or for a group, which clears
@@ -506,7 +506,7 @@
   against the main's root now also holds `:flip-group`, so it keeps them;
   where they are the same it takes its main's flips from now on. A shape
   whose near main cannot be reached keeps them too; with
-  `*defer-unreachable*` it is left, and the data carries `::deferred-flips`
+  `*defer-unreachable*` it is left, and the data carries `::deferred`
   in its metadata."
   [file-data libraries]
   (let [file      {:id (:id file-data) :data file-data}
@@ -555,14 +555,14 @@
         file-data (ctf/update-containers file-data convert-container)]
     (cond-> file-data
       @deferred?
-      (vary-meta assoc ::deferred-flips true))))
+      (vary-meta assoc ::deferred true))))
 
 (def ^:private legacy-text-groups
   #{:text-content-attribute :text-content-structure :text-content-structure-same-attrs})
 
 (defn legacy-text-touched?
   "Whether `shape` holds the text override groups of files older than the
-  feature components/text-overrides."
+  text overrides per style."
   [shape]
   (boolean (some legacy-text-groups (:touched shape))))
 
@@ -580,7 +580,7 @@
 
 (defn recompute-text-touched
   "The touched groups of a copy text `shape` that holds the text override
-  groups of files older than the feature components/text-overrides, given
+  groups of files older than the text overrides per style, given
   its near main `ref`: each text override group the old ones allowed
   (`cttx/text-overrides`) where the copy differs from `ref`, or all of them
   when `ref` is nil. A shape that is not a copy keeps none."
@@ -599,7 +599,7 @@
 
 (defn convert-text-overrides
   "Store the text overrides of the file's copies per letters and per style.
-  Files older than the feature components/text-overrides mark a copy text
+  Files older than those groups mark a copy text
   with `:text-content-attribute` (any style) and `:text-content-structure`
   (the number of paragraphs or runs, with `:text-content-structure-same-attrs`
   when the styles were uniform); now it holds `:text-content-text` and
@@ -609,7 +609,7 @@
   old ones allowed where it differs. When the near main cannot be reached it
   takes every group they allowed, so that it loses no override; with
   `*defer-unreachable*` it is left, and the data carries
-  `::deferred-texts` in its metadata."
+  `::deferred` in its metadata."
   [file-data libraries]
   (let [file      {:id (:id file-data) :data file-data}
         deferred? (volatile! false)
@@ -633,21 +633,19 @@
         file-data (ctf/update-containers file-data convert-container)]
     (cond-> file-data
       @deferred?
-      (vary-meta assoc ::deferred-texts true))))
+      (vary-meta assoc ::deferred true))))
 
 (defn deferred?
   "Whether a conversion left shapes of the file for a later pass, see
   `*defer-unreachable*`."
   [file-data]
-  (let [data (meta file-data)]
-    (or (contains? data ::deferred-swaps)
-        (contains? data ::deferred-texts)
-        (contains? data ::deferred-pre-slot-swaps)
-        (contains? data ::deferred-flips))))
+  (contains? (meta file-data) ::deferred))
 
-(defn convert-deferred
-  "Convert the shapes left for a pass with more libraries, in the order the
-  migrations run the conversions."
+(defn convert-component-overrides
+  "Store as override groups the swaps, text overrides and flips of the
+  file's copies that are in the form of older files. The order matters: a
+  text or a flip is compared with the near main that a converted swap refers
+  to. What is already converted is left as it is."
   [file-data libraries]
   (-> file-data
       (convert-swap-slots libraries)

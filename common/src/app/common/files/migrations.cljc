@@ -2687,46 +2687,16 @@
   [data _]
   (normalize-file-page-flows data ctp/recover-page-flows))
 
-(defmethod migrate-data "0045-convert-swap-slots-to-swap-groups"
-  [data _]
-  (some-> cfeat/*new* (swap! conj "components/swap-group"))
-  (let [libraries (if (:libs data)
-                    (deref (:libs data))
-                    {})]
-    (cfcp/convert-swap-slots data libraries)))
-
-(defmethod migrate-data "0046-recompute-text-overrides"
-  [data _]
-  (some-> cfeat/*new* (swap! conj "components/text-overrides"))
-  (let [libraries (if (:libs data)
-                    (deref (:libs data))
-                    {})]
-    (cfcp/convert-text-overrides data libraries)))
-
-(defmethod migrate-data "0047-recompute-content-group-alone"
-  [data _]
-  ;; copy texts that older files mark with `:content-group` alone, which
-  ;; 0046 left; it converts nothing else again
-  (let [libraries (if (:libs data)
-                    (deref (:libs data))
-                    {})]
-    (cfcp/convert-text-overrides data libraries)))
-
-(defmethod migrate-data "0049-mark-swaps-without-slot"
-  ;; swaps made before swap slots, which 0045 found no slot for
+(defmethod migrate-data "0045-convert-component-overrides"
+  ;; The swaps, text overrides and flips of copies in the form of older files.
+  ;; It leaves the converted ones as they are, so it can run on a file again.
+  ;; Keep this exact id: the previous version removes it from the files it
+  ;; saves, so that they are converted again.
   [data _]
   (let [libraries (if (:libs data)
                     (deref (:libs data))
                     {})]
-    (cfcp/convert-pre-slot-swaps data libraries)))
-
-(defmethod migrate-data "0050-add-flip-overrides"
-  ;; flips become an override apart from the geometry of a copy
-  [data _]
-  (let [libraries (if (:libs data)
-                    (deref (:libs data))
-                    {})]
-    (cfcp/add-flip-overrides data libraries)))
+    (cfcp/convert-component-overrides data libraries)))
 
 (defmethod migrate-data "0048-repair-svg-attr-maps"
   ;; Some imported files hold an svg attribute other than `:style` as a map
@@ -2866,9 +2836,5 @@
          "0042-deprecate-image-type"
          normalize-page-flows-id
          "0044-repair-stored-page-flows"
-         "0045-convert-swap-slots-to-swap-groups"
-         "0046-recompute-text-overrides"
-         "0047-recompute-content-group-alone"
-         "0048-repair-svg-attr-maps"
-         "0049-mark-swaps-without-slot"
-         "0050-add-flip-overrides"]))
+         "0045-convert-component-overrides"
+         "0048-repair-svg-attr-maps"]))

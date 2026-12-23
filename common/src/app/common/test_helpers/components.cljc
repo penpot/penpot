@@ -149,8 +149,8 @@
     file'))
 
 (defn swap-slot-of
-  "The swap slot a swap of `shape` stored, in files older than the feature
-  components/swap-group: the deepest main child of its position, when the
+  "The swap slot a swap of `shape` stored, in files older than the
+  `:swap-group` override: the deepest main child of its position, when the
   shape is inside a component."
   [file libraries shape]
   (let [page    (thf/current-page file)
@@ -159,8 +159,8 @@
       (cfcp/find-swap-slot shape page file (assoc libraries (:id file) file)))))
 
 (defn store-swap-as-slot
-  "Store the swap of the head `head-id` the way files older than the feature
-  components/swap-group do: its :shape-ref on the root of its own component,
+  "Store the swap of the head `head-id` the way files older than the
+  `:swap-group` override do: its :shape-ref on the root of its own component,
   and the swap slot `slot` in :touched."
   [file libraries head-id slot]
   (let [page      (thf/current-page file)
@@ -179,7 +179,7 @@
 
 (defn component-swap
   "Swap the shape for a copy of the component. With `as-slot?`, store the swap
-  the way files older than the feature components/swap-group do."
+  the way files older than the `:swap-group` override do."
   [file shape-label new-component-label new-shape-label & {:keys [library children-labels as-slot?] :as params}]
   (let [shape            (ths/get-shape file shape-label)
         library          (or library file)
