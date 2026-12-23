@@ -339,6 +339,119 @@
     (t/is (= (first (:shapes copy-root')) (:id copy-child2')))
     (t/is (= (nth (:shapes copy-root') 2) (:id copy-child3')))))
 
+(defn- move-in-main
+  "Moves the child of `:main-root` to `index` without syncing the copies."
+  [file label index]
+  (let [page (thf/current-page file)]
+    (thf/apply-changes file
+                       (cls/generate-relocate (-> (pcb/empty-changes nil)
+                                                  (pcb/with-page-id (:id page))
+                                                  (pcb/with-objects (:objects page)))
+                                              (thi/id :main-root)
+                                              index
+                                              #{(thi/id label)})
+                       :validate? false)))
+
+(defn- fill-color
+  [file label]
+  (get-in (ths/get-shape file label) [:fills 0 :fill-color]))
+
+(t/deftest test-sync-changes-of-a-moved-shape
+  (let [file  (-> (thf/sample-file :file1)
+                  (tho/add-component-with-many-children-and-copy
+                   :component1
+                   :main-root
+                   [:main-child1 :main-child2 :main-child3]
+                   :copy-root
+                   :copy-root-params {:children-labels [:copy-child1 :copy-child2 :copy-child3]}))
+        file' (reduce (fn [file label]
+                        (ths/update-shape file label :fills (ths/sample-fills-color :fill-color "#fabada")))
+                      (move-in-main file :main-child3 0)
+                      [:main-child1 :main-child3])
+        file' (tho/propagate-component-changes file' :component1)]
+    (t/is (= (mapv thi/id [:copy-child3 :copy-child1 :copy-child2])
+             (:shapes (ths/get-shape file' :copy-root))))
+    (t/is (= "#fabada" (fill-color file' :copy-child1)))
+    (t/is (= "#fabada" (fill-color file' :copy-child3)))
+    (t/is (not= "#fabada" (fill-color file' :copy-child2)))
+    (t/is (every? #(nil? (:touched (ths/get-shape file' %)))
+                  [:copy-child1 :copy-child2 :copy-child3]))))
+
+(t/deftest test-sync-keeps-the-overrides-of-a-moved-shape
+  (let [file' (-> (thf/sample-file :file1)
+                  (tho/add-component-with-many-children-and-copy
+                   :component1
+                   :main-root
+                   [:main-child1 :main-child2 :main-child3]
+                   :copy-root
+                   :copy-root-params {:children-labels [:copy-child1 :copy-child2 :copy-child3]})
+                  (ths/update-shape :copy-child3 :fills (ths/sample-fills-color :fill-color "#abcdef"))
+                  (move-in-main :main-child3 0)
+                  (ths/update-shape :main-child3 :fills (ths/sample-fills-color :fill-color "#fabada"))
+                  (tho/propagate-component-changes :component1))]
+    (t/is (= "#abcdef" (fill-color file' :copy-child3)))
+    (t/is (= #{:fill-group} (:touched (ths/get-shape file' :copy-child3))))))
+
+(defn- setup-nested-heads
+  "A main with two nested stars, and a copy of it."
+  []
+  (-> (thf/sample-file :file1)
+      (tho/add-simple-component :star :star-main :star-rect)
+      (tho/add-simple-component :heart :heart-main :heart-rect)
+      (tho/add-frame :main-root)
+      (thc/instantiate-component :star :main-star1 :parent-label :main-root)
+      (thc/instantiate-component :star :main-star2 :parent-label :main-root)
+      (thc/make-component :component1 :main-root)
+      (thc/instantiate-component :component1 :copy-root
+                                 :children-labels [:copy-star1 :copy-star2])))
+
+(t/deftest test-sync-a-moved-and-swapped-head
+  ;; Swapping the second star also moves it to the first position
+  (let [file' (tho/swap-component-in-shape (setup-nested-heads) :main-star2 :heart
+                                           :propagate-fn #(tho/propagate-component-changes % :component1))
+        heads (map #(ths/get-shape-by-id file' %) (:shapes (ths/get-shape file' :copy-root)))]
+    (t/is (empty? (cfv/validate-file file' {})))
+    (t/is (= [(:id (thc/get-component file' :heart)) (:id (thc/get-component file' :star))]
+             (map :component-id heads)))))
+
+(t/deftest test-sync-a-moved-and-detached-head
+  (let [file  (-> (setup-nested-heads)
+                  (move-in-main :main-star2 0))
+        page  (thf/current-page file)
+        file' (-> file
+                  (thf/apply-changes (cll/generate-detach-component (pcb/empty-changes nil (:id page))
+                                                                    (thi/id :main-star2)
+                                                                    (:data file)
+                                                                    (:id page)
+                                                                    {(:id file) file})
+                                     :validate? false)
+                  (tho/propagate-component-changes :component1))]
+    (t/is (empty? (cfv/validate-file file' {})))
+    (t/is (not (ctk/instance-head? (ths/get-shape file' :copy-star2))))
+    (t/is (ctk/instance-head? (ths/get-shape file' :copy-star1)))))
+
+(t/deftest test-sync-inverse-changes-of-a-moved-shape
+  (let [file      (-> (thf/sample-file :file1)
+                      (tho/add-component-with-many-children-and-copy
+                       :component1
+                       :main-root
+                       [:main-child1 :main-child2]
+                       :copy-root
+                       :copy-root-params {:children-labels [:copy-child1 :copy-child2]})
+                      (move-in-main :main-child2 0)
+                      (ths/update-shape :copy-child1 :fills (ths/sample-fills-color :fill-color "#fabada")))
+        container (ctn/make-container (thf/current-page file) :page)
+        changes   (-> (pcb/empty-changes)
+                      (pcb/with-container container)
+                      (cll/generate-sync-shape-inverse (:data file)
+                                                       {(:id file) file}
+                                                       container
+                                                       (thi/id :copy-root)))
+        file'     (thf/apply-changes file changes)]
+    (t/is (= (mapv thi/id [:main-child1 :main-child2])
+             (:shapes (ths/get-shape file' :main-root))))
+    (t/is (= "#fabada" (fill-color file' :main-child1)))))
+
 (t/deftest test-sync-when-changing-upper
   (let [;; ==== Setup
         file   (-> (thf/sample-file :file1)
