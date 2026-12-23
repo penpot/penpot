@@ -34,7 +34,7 @@
        :strokeColor
        {:get (fn [] (:stroke-color @state))
         :set (fn [v]
-               (swap! state #(-> % (assoc :stroke-color v) (dissoc :stroke-color-gradient :stroke-image)))
+               (swap! state #(-> % (assoc :stroke-color (parser/parse-hex v)) (dissoc :stroke-color-gradient :stroke-image)))
                (on-change! [:stroke-color]))}
 
        :strokeColorRefFile

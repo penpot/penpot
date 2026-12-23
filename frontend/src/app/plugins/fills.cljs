@@ -18,7 +18,7 @@
       :fillColor
       {:get (fn [] (:fill-color @state))
        :set (fn [v]
-              (swap! state #(-> % (assoc :fill-color v) (dissoc :fill-color-gradient :fill-image)))
+              (swap! state #(-> % (assoc :fill-color (parser/parse-hex v)) (dissoc :fill-color-gradient :fill-image)))
               (on-change!))}
 
       :fillOpacity
