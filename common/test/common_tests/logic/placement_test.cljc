@@ -53,7 +53,7 @@
    modifiers of the SVG renderer."
   [objects ops]
   {:matrices  (clp/calculate-ignore-tree objects (keys ops)
-                                         (clp/matrices-transform (update-vals ops matrix)))
+                                         (clp/matrices-transform (update-vals ops matrix) nil))
    :modifiers (clp/calculate-ignore-tree objects (keys ops)
                                          (clp/modifiers-transform
                                           (update-vals ops (fn [op] {:modifiers (modifiers op)}))))})

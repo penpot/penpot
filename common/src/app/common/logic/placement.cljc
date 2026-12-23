@@ -21,7 +21,8 @@
    [app.common.geom.shapes :as gsh]
    [app.common.math :as mth]
    [app.common.types.component :as ctk]
-   [app.common.types.container :as ctn]))
+   [app.common.types.container :as ctn]
+   [app.common.types.modifiers :as ctm]))
 
 (defn- check-delta
   "If the shape is a component instance, check whether the transformation is a
@@ -178,6 +179,16 @@
 
 (defn matrices-transform
   "A cached transform (see `cached-transform`) that applies to each shape its
-   matrix in `transforms`, a map of ids to matrices."
-  [transforms]
-  (cached-transform #(gsh/apply-transform % (get transforms (dm/get-prop % :id)))))
+   matrix in `transforms`, a map of ids to matrices. `modif-tree` has the
+   modifiers whose structure operations the caller applies afterwards: a turn
+   in them is stored as rotation, so it is not read as flips."
+  [transforms modif-tree]
+  (cached-transform
+   (fn [shape]
+     (let [id        (dm/get-prop shape :id)
+           modifiers (dm/get-in modif-tree [id :modifiers])]
+       (gsh/apply-transform shape
+                            (get transforms id)
+                            (if (some? modifiers)
+                              (ctm/structure-rotation modifiers)
+                              0))))))

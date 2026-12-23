@@ -646,11 +646,12 @@
       :as params}]
   (let [transforms      (coerce-transforms transforms)
         translation?    (boolean translation?)
-        transform-shape (clp/matrices-transform transforms)
+        user-ids        (set (keys modif-tree))
+        modif-tree      (propagate-structure-modifiers modif-tree objects)
+        transform-shape (clp/matrices-transform transforms modif-tree)
         ;; Only decides which shapes get touched flags
         ignore-tree     (when-not (:ignore-touched params)
-                          (clp/calculate-ignore-tree objects (keys transforms) transform-shape (set (keys modif-tree))))
-        modif-tree      (propagate-structure-modifiers modif-tree objects)
+                          (clp/calculate-ignore-tree objects (keys transforms) transform-shape user-ids))
         ids             (into (set (keys modif-tree)) xf:without-uuid-zero (keys transforms))
         ;; Their content moves with them, so it needs no new calculation
         moved-bool-ids  (rigid-bool-ids objects transforms ids)
