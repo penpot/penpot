@@ -43,7 +43,8 @@
   (let [on-close (mf/use-fn #(st/emit! (modal/hide)))]
     [:> dialog* {:size "medium"
                  :hide-close true
-                 :on-close on-close}
+                 :on-close on-close
+                 :on-enter on-close}
      [:> modal-header* {:title (tr "workspace.file-restored.title")}]
      [:> modal-content* {:class (stl/css :modal-content)}
       [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-text)}
