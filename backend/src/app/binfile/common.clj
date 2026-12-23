@@ -1064,27 +1064,24 @@
           (vary-meta dissoc ::fmg/migrated)))))
 
 (defn process-imported-file
-  "Process a file read from a binfile. The swap slots and old text overrides
-  whose near main is in a library not linked yet are left for
-  `convert-deferred!`."
+  "Process a file read from a binfile. The shapes in older forms that need a
+  library not linked yet are left for `convert-deferred!`."
   [cfg {:keys [id] :as file}]
   (let [file (binding [cfcp/*defer-unreachable* true]
-               (process-file cfg file))
-        data (meta (:data file))]
-    (when (or (::cfcp/deferred-swaps data) (::cfcp/deferred-texts data))
+               (process-file cfg file))]
+    (when (cfcp/deferred? (:data file))
       (vswap! *state* update :deferred (fnil conj #{}) id))
     file))
 
 (defn convert-deferred!
-  "Convert the swap slots and old text overrides the import left in its
-  files, once the libraries of the files are linked."
+  "Convert the shapes the import left in older forms in its files, once the
+  libraries of the files are linked."
   [cfg]
-  (doseq [file-id (:deferred @*state*)]
-    (let [file (get-file cfg file-id :realize? true :migrate? false)
-          libs (get-resolved-file-libraries cfg file)]
-      (update-file! cfg (update file :data #(-> %
-                                                (cfcp/convert-swap-slots libs)
-                                                (cfcp/convert-text-overrides libs)))))))
+  (fdata/with-pointers cfg
+    (doseq [file-id (:deferred @*state*)]
+      (let [file (get-file cfg file-id :realize? true :migrate? false)
+            libs (get-resolved-file-libraries cfg file)]
+        (update-file! cfg (update file :data cfcp/convert-deferred libs))))))
 
 (defn- encode-file
   [cfg {:keys [id features] :as file}]

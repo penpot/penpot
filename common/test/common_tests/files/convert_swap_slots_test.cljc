@@ -193,6 +193,34 @@
     (t/is (= {:shape-ref (thi/id :inner-star) :touched #{:swap-group}}
              (swap-state (convert file' {(:id library) library}) :outer-star)))))
 
+;; Scenario: the near main of a swapped head is in the file, but the chain
+;; that holds its slot goes on into a library that is not loaded. Proves:
+;; the swap is left for later, not paired with a child that does not exist.
+(t/deftest slot-behind-an-unreachable-library-can-be-left-for-later
+  (let [library   (-> (thf/sample-file :library) (add-components))
+        libraries {(:id library) library}
+        file      (-> (thf/sample-file :file1)
+                      (tho/add-frame :page-main)
+                      (thc/instantiate-component :card :inner-copy
+                                                 :library library
+                                                 :parent-label :page-main
+                                                 :children-labels [:inner-star])
+                      (thc/make-component :page :page-main)
+                      (thc/instantiate-component :page :outer-copy
+                                                 :children-labels [:outer-inner :outer-star])
+                      (tho/swap-component-in-shape :outer-star :heart
+                                                   :library library
+                                                   :as-slot? true)
+                      ;; the deepest main child of the position
+                      (ths/update-shape :outer-star :touched
+                                        #{(cfss/build-swap-slot-group (thi/id :card-star))}))
+        file'     (binding [cfcp/*defer-unreachable* true]
+                    (convert file))]
+    (t/is (= (swap-state file :outer-star) (swap-state file' :outer-star)))
+    (t/is (::cfcp/deferred-swaps (meta (:data file'))))
+    (t/is (= {:shape-ref (thi/id :inner-star) :touched #{:swap-group}}
+             (swap-state (convert file' libraries) :outer-star)))))
+
 (t/deftest slot-inherited-from-an-unreachable-main-is-dropped
   ;; the near main is in a library that is not loaded: the copy refers to
   ;; its slot, the child of that main that was swapped there
@@ -291,8 +319,9 @@
     (ths/update-shape file label :touched (not-empty (:touched (cfss/remove-swap-slot shape))))))
 
 (defn- convert-pre-slot
-  [file]
-  (ctf/update-file-data file #(cfcp/convert-pre-slot-swaps % {})))
+  ([file] (convert-pre-slot file {}))
+  ([file libraries]
+   (ctf/update-file-data file #(cfcp/convert-pre-slot-swaps % libraries))))
 
 ;; Scenario: a copy holds a swap made before swap slots. Proves: the
 ;; conversion pairs it with the child it replaces and marks it as a swap,
@@ -322,6 +351,39 @@
   (let [old  (setup)
         file (convert-pre-slot old)]
     (t/is (= (swap-state old :copy-star) (swap-state file :copy-star)))))
+
+;; Scenario: a copy of a library's component holds a swap made before swap
+;; slots, and the library is not loaded. Proves: the head is left as it is
+;; and the data says so, and a later pass with the library marks the swap.
+(t/deftest swap-without-slot-can-be-left-for-later
+  (let [library (-> (thf/sample-file :library) (add-components))
+        old     (-> (thf/sample-file :file1)
+                    (thc/instantiate-component :card :copy
+                                               :library library
+                                               :children-labels [:copy-star])
+                    (tho/swap-component-in-shape :copy-star :heart :library library :as-slot? true)
+                    (without-slot :copy-star))
+        file    (binding [cfcp/*defer-unreachable* true]
+                  (convert-pre-slot old))]
+    (t/is (= (swap-state old :copy-star) (swap-state file :copy-star)))
+    (t/is (::cfcp/deferred-pre-slot-swaps (meta (:data file))))
+    (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
+             (swap-state (convert-pre-slot file {(:id library) library}) :copy-star)))))
+
+;; Scenario: a copy of a component of the file holds a swap made before swap
+;; slots to a component of a library that is not loaded. Proves: the swap,
+;; which only that component tells, is left for later.
+(t/deftest swap-without-slot-to-an-unreachable-component-can-be-left-for-later
+  (let [library (-> (thf/sample-file :library)
+                    (tho/add-simple-component :moon :moon-main :moon-rect))
+        old     (-> (setup)
+                    (tho/swap-component-in-shape :copy-star :moon :library library :as-slot? true)
+                    (without-slot :copy-star))
+        file    (binding [cfcp/*defer-unreachable* true]
+                  (convert-pre-slot old))]
+    (t/is (::cfcp/deferred-pre-slot-swaps (meta (:data file))))
+    (t/is (= {:shape-ref (thi/id :card-star) :touched #{:swap-group}}
+             (swap-state (convert-pre-slot file {(:id library) library}) :copy-star)))))
 
 (t/deftest migration-marks-swaps-without-slot
   (let [old  (-> (setup)
