@@ -141,7 +141,7 @@ for the development environment. This one outputs traces of level <code class="l
 higher to a file, and <code class="language-text">debug</code> or higher to a <code class="language-text">zmq</code> queue, that may be
 subscribed for other parts of the application for further processing.
 
-The ouput for a trace in <code class="language-text">logs/main.log</code> uses the format
+The output for a trace in <code class="language-text">logs/main.log</code> uses the format
 
 ```bash
 [<date time>] : <level> <namespace> - <key1=val1> <key2=val2> ...
