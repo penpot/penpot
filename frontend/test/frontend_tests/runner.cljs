@@ -67,6 +67,7 @@
    [frontend-tests.data.workspace-libraries-sync-test]
    [frontend-tests.data.workspace-libraries-test]
    [frontend-tests.data.workspace-library-links-test]
+   [frontend-tests.data.workspace-library-tokens-test]
    [frontend-tests.data.workspace-library-updates-test]
    [frontend-tests.data.workspace-mcp-test]
    [frontend-tests.data.workspace-media-test]
@@ -420,6 +421,7 @@
    'frontend-tests.data.workspace-text-modifier-test
    'frontend-tests.data.workspace-libraries-test
    'frontend-tests.data.workspace-library-links-test
+   'frontend-tests.data.workspace-library-tokens-test
    'frontend-tests.data.workspace-library-updates-test
    'frontend-tests.data.workspace-mcp-test
    'frontend-tests.data.workspace-media-test

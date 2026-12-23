@@ -26,6 +26,7 @@
    [app.common.geom.shapes.text :as gst]
    [app.common.logging :as log]
    [app.common.logic.library-assets :as clla]
+   [app.common.logic.sync-tokens :as clst]
    [app.common.math :as mth]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
@@ -161,8 +162,10 @@
   If an asset id is given, only shapes linked to this particular asset will
   be synchronized.
 
-  If early-return? is true, stops as soon as the first change is generated."
-  [changes file-id asset-type asset-id library-id libraries current-file-id early-return?]
+  If early-return? is true, stops as soon as the first change is generated.
+
+  `resolved-tokens-ctx` holds the tokens of the file (see `generate-sync-shape-direct`)."
+  [changes file-id asset-type asset-id library-id libraries current-file-id early-return? resolved-tokens-ctx]
   (assert (contains? #{:colors :components :typographies} asset-type))
   (assert (or (nil? asset-id) (uuid? asset-id)))
   (assert (uuid? file-id))
@@ -191,12 +194,13 @@
                                            library-id
                                            container
                                            libraries
-                                           current-file-id))))))))
+                                           current-file-id
+                                           resolved-tokens-ctx))))))))
 
 (defn- generate-sync-container
   "Generate changes to synchronize all shapes in a particular container (a page
   or a component) that use assets of the given type in the given library."
-  [changes asset-type asset-id library-id container libraries current-file-id]
+  [changes asset-type asset-id library-id container libraries current-file-id resolved-tokens-ctx]
 
   (if (cfh/page? container)
     (container-log :debug (:id container) :msg "Sync page in local file" :page-id (:id container))
@@ -230,7 +234,9 @@
                                                                libraries
                                                                (assoc container :objects objects')
                                                                (:id shape')
-                                                               false)
+                                                               false
+                                                               nil
+                                                               resolved-tokens-ctx)
                      :colors       (clla/generate-sync-colors changes library-id shape' libraries)
                      :typographies (clla/generate-sync-typographies changes library-id (assoc container :objects objects')
                                                                     shape' libraries))
@@ -409,10 +415,16 @@
 (defn generate-sync-shape-direct
   "Generate changes to synchronize one shape that is the root of a component
   instance, and all its children, from the given component. With
-  `subtree-id`, only that shape of the copy and its children are synced."
+  `subtree-id`, only that shape of the copy and its children are synced.
+  With `resolved-tokens-ctx`, the tokens of the file of the copy (see
+  `app.common.logic.sync-tokens/make-resolved-tokens-ctx`), the attributes
+  with a token applied take the value of the token in that file, instead of the
+  value the main has in its own."
   ([changes file libraries container shape-id reset?]
-   (generate-sync-shape-direct changes file libraries container shape-id reset? nil))
+   (generate-sync-shape-direct changes file libraries container shape-id reset? nil nil))
   ([changes file libraries container shape-id reset? subtree-id]
+   (generate-sync-shape-direct changes file libraries container shape-id reset? subtree-id nil))
+  ([changes file libraries container shape-id reset? subtree-id resolved-tokens-ctx]
    (shape-log :debug shape-id container
               :msg "Sync shape direct" :shape-inst (str shape-id) :reset? reset?)
    (let [changes    (if (pcb/has-objects? changes)
@@ -432,26 +444,29 @@
                             (ctf/get-content-ref-shape library component shape-inst))
                main-container (find-main-container container shape-inst shape-main
                                                    library file libraries component)
+               main-container (clst/resolve-main-shapes resolved-tokens-ctx main-container (:id shape-main)
+                                                        (cfh/get-children-with-self (:objects container) shape-id))
                main-container (main-in-parent-orientation main-container shape-main container shape-inst reset?)
                shape-main (ctn/get-shape main-container (:id shape-main))]
            (-> (sync-copy-recursive changes
-                                    {:container      container
-                                     :main-container main-container
-                                     :component      component
-                                     :library        library
-                                     :file           file
-                                     :libraries      libraries
+                                    {:container           container
+                                     :main-container      main-container
+                                     :component           component
+                                     :library             library
+                                     :file                file
+                                     :libraries           libraries
+                                     :resolved-tokens-ctx resolved-tokens-ctx
                                      ;; Reset also places new children in the main's frame.
-                                     :root-inst      (if reset?
-                                                       (dissoc shape-inst :touched)
-                                                       (framed-root container shape-inst shape-main))
-                                     :root-main      shape-main
-                                     :reset?         reset?
-                                     :subtree        subtree-id
+                                     :root-inst           (if reset?
+                                                            (dissoc shape-inst :touched)
+                                                            (framed-root container shape-inst shape-main))
+                                     :root-main           shape-main
+                                     :reset?              reset?
+                                     :subtree             subtree-id
                                      ;; the copy shapes from the root down to the subtree
-                                     :path           (when subtree-id
-                                                       (into #{subtree-id}
-                                                             (cfh/get-parent-ids (:objects container) subtree-id)))}
+                                     :path                (when subtree-id
+                                                            (into #{subtree-id}
+                                                                  (cfh/get-parent-ids (:objects container) subtree-id)))}
                                     shape-inst
                                     shape-main)
                (cond-> (nil? subtree-id) (reassign-parent-grid-cells container shape-id))))
@@ -919,8 +934,8 @@
   are and only places a swapped child; a reset (`:reset?`) overwrites the
   overrides and clears them. `ctx` holds what stays the same along the
   walk: the copy's `:container`, the `:main-container` of the main shapes,
-  the `:component` and its `:library`, the sync's `:file` and
-  `:libraries`, the roots `:root-inst` and `:root-main`, and `:reset?`.
+  the `:component` and its `:library`, the sync's `:file`, `:libraries`
+  and `:resolved-tokens-ctx`, the roots `:root-inst` and `:root-main`, and `:reset?`.
   The main shapes of the children of a copy shape that keeps its own
   geometry are placed like it first, so they get their expected geometry.
   The children of a grid copy with its own cells follow the flow of those
@@ -2212,7 +2227,8 @@
 
 (defn- same-sync-value?
   "Compare numeric values exactly, including integer/float representations
-   inside geometry. Every nonzero difference still requires a sync."
+   inside geometry. Every nonzero difference still requires a sync. The ids
+   of the shadows tell them apart in their list, but don't show."
   [attr value other]
   (or (= value other)
       (let [same-number? (fn [a b] (and (number? a) (number? b) (== a b)))]
@@ -2226,6 +2242,8 @@
                                  (and (same-number? (:x a) (:x b))
                                       (same-number? (:y a) (:y b))))
                                (map vector value other)))
+          :shadow (and (sequential? value) (sequential? other)
+                       (= (map #(dissoc % :id) value) (map #(dissoc % :id) other)))
           (same-number? value other)))))
 
 (defn- sync-attr-operations
@@ -2610,7 +2628,7 @@
   component, as the layout no longer sizes it. One that fills where the
   layout skews that shape takes the lengths of its own component and the
   turn of that shape, which the layout then skews as it skewed the shape."
-  [changes {:keys [root-inst root-main container file libraries]} shape-inst shape-main]
+  [changes {:keys [root-inst root-main container file libraries resolved-tokens-ctx]} shape-inst shape-main]
   (let [objects  (:objects container)
         placed   (ctk/reposition-shape shape-main root-main root-inst)
         sizings  [:layout-item-h-sizing :layout-item-v-sizing]
@@ -2624,7 +2642,7 @@
                    (let [changes (pcb/apply-changes-local changes)]
                      (-> (generate-sync-shape-direct changes file libraries
                                                      (assoc container :objects (pcb/get-objects changes))
-                                                     (:id shape-inst) false)
+                                                     (:id shape-inst) false nil resolved-tokens-ctx)
                          (pcb/apply-changes-local)))
                    changes)
         objects  (if skew? (pcb/get-objects changes) objects)
@@ -2639,7 +2657,7 @@
             placed  (get objects (:id shape-inst))]
         (if (some #(and (= :fill (get shape-inst %)) (not= :fill (get placed %))) sizings)
           (generate-sync-shape-direct changes file libraries (assoc container :objects objects)
-                                      (:id shape-inst) false)
+                                      (:id shape-inst) false nil resolved-tokens-ctx)
           changes))
       changes)))
 
@@ -2915,16 +2933,19 @@
   "Add to `changes` the sync of the file `file-id` with the assets of
   `asset-type` of the library `library-id` (all types when nil): its
   components, then its colors, then its typographies. Each pass reads the
-  file as the passes before it leave it."
+  file as the passes before it leave it. `resolved-tokens-ctx` holds the tokens
+  of the file `file-id` (see `generate-sync-shape-direct`)."
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
-   (generate-sync-file-changes changes undo-group asset-type file-id asset-id library-id libraries current-file-id false))
+   (generate-sync-file-changes changes undo-group asset-type file-id asset-id library-id libraries current-file-id false nil))
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id early-return?]
+   (generate-sync-file-changes changes undo-group asset-type file-id asset-id library-id libraries current-file-id early-return? nil))
+  ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id early-return? resolved-tokens-ctx]
    (let [done? (fn [c] (and early-return? (seq (:redo-changes c))))
          sync  (fn [[changes libraries] pass-type]
                  (if (and (or (nil? asset-type) (= asset-type pass-type))
                           (not (done? changes)))
                    (let [changes' (generate-sync-file changes file-id pass-type asset-id library-id
-                                                      libraries current-file-id early-return?)
+                                                      libraries current-file-id early-return? resolved-tokens-ctx)
                          added    (drop (count (:redo-changes changes)) (:redo-changes changes'))]
                      [changes'
                       (cond-> libraries
@@ -3014,7 +3035,7 @@
    until none is left. `data` is the file data after `changes`. Returns
    `{:changes :data :component-ids :passes}`, with `component-ids` the
    components synced."
-  [changes data file-id pending libraries current-file-id passes]
+  [changes data file-id pending libraries current-file-id resolved-tokens-ctx passes]
   (loop [changes  changes
          data     data
          pending  (vec pending)
@@ -3041,7 +3062,9 @@
                                                      component-id
                                                      file-id
                                                      libraries
-                                                     current-file-id)
+                                                     current-file-id
+                                                     false
+                                                     resolved-tokens-ctx)
             data'        (cfc/process-changes data (:redo-changes sync) false)
             more         (->> (changed-components data sync)
                               (remove (set pending)))]
@@ -3062,28 +3085,32 @@
    of passes."
   [changes file-id component-ids libraries current-file-id]
   (sync-cascade changes (get-in libraries [file-id :data]) file-id component-ids
-                libraries current-file-id 0))
+                libraries current-file-id nil 0))
 
 (defn generate-sync-file-cascade
   "As `generate-sync-file-changes`, then the cascade of
    `generate-sync-components-cascade` from the components of `file-id`
-   that sync changed. Returns `{:changes :data :component-ids :passes}`."
-  [changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
-  (let [data  (get-in libraries [file-id :data])
-        sync  (generate-sync-file-changes (pcb/empty-changes) nil asset-type file-id asset-id
-                                          library-id libraries current-file-id)
-        data' (cfc/process-changes data (:redo-changes sync) false)]
-    (sync-cascade (-> (pcb/set-undo-group changes undo-group)
-                      (pcb/concat-changes sync))
-                  data' file-id (changed-components data sync)
-                  libraries current-file-id 1)))
+   that sync changed. `resolved-tokens-ctx` holds the tokens of the file
+   `file-id` (see `generate-sync-shape-direct`). Returns
+   `{:changes :data :component-ids :passes}`."
+  ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
+   (generate-sync-file-cascade changes undo-group asset-type file-id asset-id library-id libraries current-file-id nil))
+  ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id resolved-tokens-ctx]
+   (let [data  (get-in libraries [file-id :data])
+         sync  (generate-sync-file-changes (pcb/empty-changes) nil asset-type file-id asset-id
+                                           library-id libraries current-file-id false resolved-tokens-ctx)
+         data' (cfc/process-changes data (:redo-changes sync) false)]
+     (sync-cascade (-> (pcb/set-undo-group changes undo-group)
+                       (pcb/concat-changes sync))
+                   data' file-id (changed-components data sync)
+                   libraries current-file-id resolved-tokens-ctx 1))))
 
 (defn- settle-reset-placement
   "Place a reset nested head as an ordinary copy of its position when its
    geometry was overridden, or a copy between it and the head that owns its
    ref keeps its own: its subtree takes the placement a sync of that head
    gives. Other heads keep the placement they have."
-  [changes file libraries container shape-id]
+  [changes file libraries container shape-id resolved-tokens-ctx]
   (let [objects (pcb/get-objects changes)
         shape   (get objects shape-id)
         parent  (get objects (:parent-id shape))
@@ -3108,7 +3135,7 @@
                                                          (pcb/with-container container)
                                                          (pcb/with-objects objects))
                                                      file (assoc libraries (:id file) file)
-                                                     container (:id head) false)
+                                                     container (:id head) false nil resolved-tokens-ctx)
                 placed   (pcb/get-objects proposal)
                 ;; the sync places the parent before its layout does; follow the parent where it is
                 offset   (if-let [proposed (get placed (:id parent))]
@@ -3133,14 +3160,16 @@
    when its parent is the copy of the ref's layout parent, or a swapped head
    whose main is that parent. Sync passes them from parent to children, so
    the reset of the head alone keeps them."
-  [changes file libraries container shape-id]
+  [changes file libraries container shape-id resolved-tokens-ctx]
   (let [objects (pcb/get-objects changes)
         shape   (get objects shape-id)
         parent  (get objects (:parent-id shape))
         ref     (when (and (:layout parent) (:shape-ref parent))
                   (ctf/find-ref-shape file (assoc container :objects objects) libraries shape
                                       :include-deleted? true :with-context? true))
-        ref-parent (get-in (meta ref) [:container :objects (:parent-id ref)])
+        ref-container (clst/resolve-main-shapes resolved-tokens-ctx (:container (meta ref)) (:id ref) nil)
+        ref           (get-in ref-container [:objects (:id ref)])
+        ref-parent    (get-in ref-container [:objects (:parent-id ref)])
         ;; whether sync pairs the parent with the ref's parent
         paired? (or (= (:id ref-parent) (:shape-ref parent))
                     (and (ctk/main-instance? ref-parent)
@@ -3155,12 +3184,15 @@
   component of the main shape it refers to, keeping its id. A nested head
   also takes its position's placement and inherited layout item values,
   and its grid parent's cells follow when that takes it in or out of the
-  flow."
-  [changes file-full libraries container id]
-  (-> changes
-      (pcb/with-container container)
-      (pcb/with-objects (:objects container))
-      (generate-sync-shape-direct file-full libraries container id true)
-      (settle-reset-placement file-full libraries container id)
-      (reset-layout-item file-full libraries container id)
-      (reassign-parent-grid-cells container id)))
+  flow. `resolved-tokens-ctx` holds the tokens of the file (see
+  `generate-sync-shape-direct`)."
+  ([changes file-full libraries container id]
+   (generate-reset-component changes file-full libraries container id nil))
+  ([changes file-full libraries container id resolved-tokens-ctx]
+   (-> changes
+       (pcb/with-container container)
+       (pcb/with-objects (:objects container))
+       (generate-sync-shape-direct file-full libraries container id true nil resolved-tokens-ctx)
+       (settle-reset-placement file-full libraries container id resolved-tokens-ctx)
+       (reset-layout-item file-full libraries container id resolved-tokens-ctx)
+       (reassign-parent-grid-cells container id))))
