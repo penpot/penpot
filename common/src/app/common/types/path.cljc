@@ -577,11 +577,13 @@
         ;; No close subpaths for svgs imported
         maybe-close (if svg? identity subpath/close-subpaths)]
     (and (= :path (:type shape))
-         (not (->> shape
-                   :content
-                   (maybe-close)
-                   (subpath/get-subpaths)
-                   (every? subpath/is-closed?))))))
+         ;; Merging the subpaths is quadratic, avoid it when it's not needed
+         (or (subpath/has-loose-end? (subpath/get-subpaths (:content shape)))
+             (not (->> shape
+                       :content
+                       (maybe-close)
+                       (subpath/get-subpaths)
+                       (every? subpath/is-closed?)))))))
 
 (defn convert-to-path
   "Transform a shape to a path shape"

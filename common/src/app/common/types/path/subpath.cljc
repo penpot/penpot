@@ -134,6 +134,20 @@
 (defn is-closed? [subpath]
   (pt= (:from subpath) (:to subpath)))
 
+(defn has-loose-end?
+  "True when the first open subpath starts in a point that no other subpath
+  touches, so it can't be closed by merging it with others. It's a fast way to
+  detect an open path; false doesn't mean that the path is closed."
+  [subpaths]
+  (if-let [open (d/seek (complement is-closed?) subpaths)]
+    (let [point (:from open)]
+      (not-any? (fn [other]
+                  (and (not (identical? open other))
+                       (or (pt= point (:from other))
+                           (pt= point (:to other)))))
+                subpaths))
+    false))
+
 (def ^:private xf-mapcat-data
   (mapcat :data))
 

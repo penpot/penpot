@@ -129,34 +129,6 @@
       (some? (:blur shape))
       (some #(pos? (get shape % 0)) [:r1 :r2 :r3 :r4])))
 
-(defn same-appearance?
-  "True when moving, scaling and rotating one of the layers is enough to get the
-  other one. The opacity is not compared because it can be interpolated."
-  [orig dest]
-  (let [;; The content of a path or a boolean holds coordinates that change when
-        ;; it moves. Compare only the amount of segments.
-        content? (or (cfh/path-shape? orig) (cfh/bool-shape? orig))
-        attrs    (cond->> appearance-attrs content? (remove #{:content}))]
-    (and (= (select-keys orig attrs)
-            (select-keys dest attrs))
-         (or (not content?)
-             (= (count (:content orig))
-                (count (:content dest))))
-         (or (cfh/text-shape? orig)
-             (not (resized? orig dest))
-             (not (deformed-by-resize? orig))))))
-
-(defn uses-smart-animate?
-  "True when any of the shapes has an interaction with this animation."
-  [objects]
-  (boolean
-   (some (fn [shape]
-           (some #(= :smart-animate (-> % :animation :animation-type))
-                 (:interactions shape)))
-         (vals objects))))
-
-;; --- PLACEMENT
-
 (defn- get-font-size
   "The font size of a text that uses only one, or nil."
   [shape]
@@ -170,6 +142,119 @@
         (if (string? size)
           (parse-double size)
           size)))))
+
+(defn- count-lines
+  [shape]
+  (count (into #{} (map #(mth/round (:y %))) (:position-data shape))))
+
+(defn- only-changes-font-size?
+  "True when the text is the same with bigger or smaller letters. If the lines
+  are not the same it can't be reached by scaling it."
+  [orig dest]
+  (and (cfh/text-shape? orig)
+       (some? (get-font-size orig))
+       (some? (get-font-size dest))
+       (pos? (count-lines orig))
+       (= (count-lines orig) (count-lines dest))
+       (= (txt/transform-nodes #(dissoc % :font-size) (:content orig))
+          (txt/transform-nodes #(dissoc % :font-size) (:content dest)))))
+
+(defn same-appearance?
+  "True when moving, scaling and rotating one of the layers is enough to get the
+  other one. The opacity is not compared because it can be interpolated."
+  [orig dest]
+  (let [;; The content of a path or a boolean holds coordinates that change when
+        ;; it moves. Compare only the amount of segments.
+        content? (or (cfh/path-shape? orig) (cfh/bool-shape? orig))
+        scaled?  (only-changes-font-size? orig dest)
+        attrs    (cond->> appearance-attrs
+                   (or content? scaled?)
+                   (remove #{:content}))]
+    (and (= (select-keys orig attrs)
+            (select-keys dest attrs))
+         (or (not content?)
+             (= (count (:content orig))
+                (count (:content dest))))
+         (or (cfh/text-shape? orig)
+             (not (resized? orig dest))
+             (not (deformed-by-resize? orig))))))
+
+(defn- same-place?
+  "True when both layers are in the same place of the boxes that contain them."
+  [orig dest orig-root dest-root]
+  (let [distance (fn [shape root side]
+                   (- (get-in shape [:selrect side])
+                      (get-in root [:selrect side])))]
+    (and (mth/close? (distance orig orig-root :x) (distance dest dest-root :x) 0.01)
+         (mth/close? (distance orig orig-root :y) (distance dest dest-root :y) 0.01)
+         (gmt/m-equal (or (:transform orig) (gmt/matrix))
+                      (or (:transform dest) (gmt/matrix))
+                      0.0001))))
+
+(defn- same-inside?
+  "True when both layers, and all what they contain, only differ in the place
+  where the topmost ones are."
+  [objects orig-root dest-root orig dest]
+  (and (= (:type orig) (:type dest))
+       (= (get orig :opacity 1) (get dest :opacity 1))
+       (same-place? orig dest orig-root dest-root)
+       (not (resized? orig dest))
+       (= (get-font-size orig) (get-font-size dest))
+       (same-appearance? orig dest)
+       (or (not (container? orig))
+           (let [orig-children (get-visible-children objects orig)
+                 dest-children (get-visible-children objects dest)]
+             (and (= (map :name orig-children) (map :name dest-children))
+                  (every? true? (map #(same-inside? objects orig-root dest-root %1 %2)
+                                     orig-children
+                                     dest-children)))))))
+
+(defn- collapsable?
+  [objects {:keys [orig dest parent]}]
+  (let [orig (get objects orig)
+        dest (get objects dest)]
+    (and (some? parent)
+         (container? orig)
+         (same-inside? objects orig dest orig dest))))
+
+(defn collapse-pairs
+  "Most of the layers of two similar boards are equal. Receives the result of
+  `match-shapes` and removes the pairs inside a board or group that is the same
+  in both sides, which is marked as `:whole` and moves in one piece."
+  [objects {:keys [pairs] :as match}]
+  (let [{:keys [indexes result]}
+        (reduce (fn [{:keys [indexes result] :as state} [index {:keys [parent] :as pair}]]
+                  (let [new-parent (some->> parent (get indexes))]
+                    (if (and (some? parent)
+                             (or (nil? new-parent)
+                                 (:whole (nth result new-parent))))
+                      state
+                      {:indexes (assoc indexes index (count result))
+                       :result  (conj result
+                                      (cond-> (assoc pair :parent new-parent)
+                                        (collapsable? objects pair)
+                                        (assoc :whole true)))})))
+                {:indexes {} :result []}
+                (map-indexed vector pairs))
+
+        update-parent
+        (fn [layer] (update layer :parent indexes))]
+
+    (-> match
+        (assoc :pairs result)
+        (update :leaving #(mapv update-parent %))
+        (update :entering #(mapv update-parent %)))))
+
+(defn uses-smart-animate?
+  "True when any of the shapes has an interaction with this animation."
+  [objects]
+  (boolean
+   (some (fn [shape]
+           (some #(= :smart-animate (-> % :animation :animation-type))
+                 (:interactions shape)))
+         (vals objects))))
+
+;; --- PLACEMENT
 
 (defn- get-placement
   "The place of a shape as its center plus the length and the angle of its
@@ -217,6 +302,48 @@
      :angle-y (+ angle-x between)
      :font-size (when (and from-font to-font)
                   (interpolate from-font to-font progress))}))
+
+(defn- rotate-placement
+  "Turn the placement around a point."
+  [placement angle {:keys [x y]}]
+  (let [cos   (mth/cos angle)
+        sin   (mth/sin angle)
+        dx    (- (:x placement) x)
+        dy    (- (:y placement) y)]
+    (-> placement
+        (assoc :x (+ x (- (* dx cos) (* dy sin))))
+        (assoc :y (+ y (* dx sin) (* dy cos)))
+        (update :angle-x + angle)
+        (update :angle-y + angle))))
+
+(defn- interpolate-in-parent
+  "The layers inside one that rotates have to describe an arc, not a straight
+  line: interpolate them as if the parent was not rotated."
+  [from to progress parent-from parent-to parent-current]
+  (-> (interpolate-placement (rotate-placement from (- (:angle-x parent-from)) parent-from)
+                             (rotate-placement to (- (:angle-x parent-to)) parent-to)
+                             progress)
+      (rotate-placement (:angle-x parent-current) parent-current)))
+
+(defn- calc-currents
+  "The placements of each pair for every progress. The parents go before their
+  children."
+  [pairs placements steps]
+  (reduce (fn [result [{:keys [parent]} {:keys [from to]}]]
+            (let [{parent-from :from parent-to :to} (some->> parent (nth placements))
+                  parent-currents (some->> parent (nth result))]
+              (conj result
+                    (into []
+                          (map-indexed
+                           (fn [index progress]
+                             (if (some? parent)
+                               (interpolate-in-parent from to progress
+                                                      parent-from parent-to
+                                                      (nth parent-currents index))
+                               (interpolate-placement from to progress))))
+                          steps))))
+          []
+          (map vector pairs placements)))
 
 (defn- placement->matrix
   "The matrix that takes the unit square, centered at 0, to the placement."
@@ -291,13 +418,21 @@
        (mth/almost-zero? (+ (* a c) (* b d)))))
 
 (defn- calc-unmatched-frames
-  "The layers without pair move with their parent but are never deformed by it."
-  [objects {:keys [id]} parent-deltas]
+  "The layers without pair move with their parent but are never deformed by it.
+  Those that are directly in the board stay where they are: a page that was
+  scrolled would drag them across the window."
+  [objects {:keys [id parent]} parent-deltas]
   (let [{:keys [x y width height]} (:selrect (get objects id))
         center (gpt/point (+ x (/ width 2)) (+ y (/ height 2)))]
     (mapv (fn [delta]
-            (if (rigid? delta)
+            (cond
+              (zero? parent)
+              (calc-local-delta (gmt/matrix) delta)
+
+              (rigid? delta)
               (gmt/matrix)
+
+              :else
               (let [target (gpt/transform center delta)]
                 (calc-local-delta
                  (gmt/translate-matrix (- (:x target) (:x center))
@@ -322,11 +457,11 @@
         back       (gpt/negate offset)
 
         deltas
-        (mapv (fn [{:keys [from to text?]}]
-                (let [currents (mapv #(interpolate-placement from to %) steps)]
-                  {:orig (mapv #(calc-delta (shift % back) (shift from back) text?) currents)
-                   :dest (mapv #(calc-delta % to text?) currents)}))
-              placements)
+        (mapv (fn [{:keys [from to text?]} currents]
+                {:orig (mapv #(calc-delta (shift % back) (shift from back) text?) currents)
+                 :dest (mapv #(calc-delta % to text?) currents)})
+              placements
+              (calc-currents pairs placements steps))
 
         get-local
         (fn [index side]

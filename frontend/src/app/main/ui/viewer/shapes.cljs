@@ -224,12 +224,18 @@
                                    fixed-base?))))
     nil))
 
+(defn- going-away?
+  "The board that a navigation leaves behind stays in the page for a while, and
+  the browser still tells it that the mouse went out."
+  [event]
+  (some? (some-> ^js (dom/get-current-target event) (.closest "[inert]"))))
+
 (defn- on-pointer-down
   [event shape base-frame frame-offset objects overlays]
   (let [interactions (->> (:interactions shape)
                           (filter #(or (= (:event-type %) :click)
                                        (= (:event-type %) :mouse-press))))]
-    (when (seq interactions)
+    (when (and (seq interactions) (not (going-away? event)))
       (dom/stop-propagation event)
       (doseq [interaction interactions]
         (activate-interaction interaction shape base-frame frame-offset objects overlays)))))
@@ -238,7 +244,7 @@
   [event shape base-frame frame-offset objects overlays]
   (let [interactions (->> (:interactions shape)
                           (filter #(= (:event-type %) :mouse-press)))]
-    (when (seq interactions)
+    (when (and (seq interactions) (not (going-away? event)))
       (dom/stop-propagation event)
       (doseq [interaction interactions]
         (deactivate-interaction interaction shape base-frame frame-offset objects overlays)))))
@@ -248,7 +254,7 @@
   (let [interactions (->> (:interactions shape)
                           (filter #(or (= (:event-type %) :mouse-enter)
                                        (= (:event-type %) :mouse-over))))]
-    (when (seq interactions)
+    (when (and (seq interactions) (not (going-away? event)))
       (dom/stop-propagation event)
       (doseq [interaction interactions]
         (activate-interaction interaction shape base-frame frame-offset objects overlays)))))
@@ -259,7 +265,8 @@
                               (filter #(= (:event-type %) :mouse-leave)))
         interactions-inv (->> (:interactions shape)
                               (filter #(= (:event-type %) :mouse-over)))]
-    (when (or (seq interactions) (seq interactions-inv))
+    (when (and (or (seq interactions) (seq interactions-inv))
+               (not (going-away? event)))
       (dom/stop-propagation event)
       (doseq [interaction interactions]
         (activate-interaction interaction shape base-frame frame-offset objects overlays))

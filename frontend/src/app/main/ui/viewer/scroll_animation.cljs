@@ -16,11 +16,16 @@
    [app.common.geom.point :as gpt]
    [app.common.types.shape.smart-animate :as ctsa]
    [app.main.ui.viewer.interactions :as interactions]
+   [app.main.ui.viewer.quiet :as quiet]
    [app.main.ui.viewer.smart-animate :as smart-animate]
    [app.util.dom :as dom]
    [app.util.globals :as globals]
    [goog.events :as events]
    [rumext.v2 :as mf]))
+
+(def ^:private quiet-time
+  "Milliseconds without scroll or mouse movements to prepare the next scene."
+  200)
 
 (defn get-scenes
   "The boards inside `frame`, or itself, that animate while scrolling. A board
@@ -67,6 +72,26 @@
      (dom/get-scroll-pos section)
      (* zoom (- (:y (:selrect board)) (:y size)))))
 
+(defn- get-position
+  "The progress of a scene for the current scroll, and what it has to go down."
+  [{:keys [interaction]} section board-top zoom]
+  (ctsa/calc-scroll-progress interaction
+                             {:scroll (dom/get-scroll-pos section)
+                              :viewport-height (:height (dom/get-client-size section))
+                              :board-top board-top
+                              :zoom zoom}))
+
+(defn- started?
+  "True when the scene has to be shown right now. Before it starts it looks like
+  the board that is below, so there is no hurry to prepare it."
+  [{:keys [orig-frame] :as scene} {:keys [section viewport size zoom]}]
+  (let [board-top  (get-board-top section viewport orig-frame size zoom)
+        height     (* zoom (:height (:selrect orig-frame)))
+        {:keys [progress pin-offset]} (get-position scene section board-top zoom)
+        bottom     (+ board-top height (* zoom pin-offset))]
+    (and (pos? progress)
+         (> bottom (dom/get-scroll-pos section)))))
+
 (defn- play-scene
   "Prepare the transition and return the function that moves it to the current
   scroll and the one that removes it."
@@ -94,11 +119,7 @@
     {:move
      (fn []
        (let [{:keys [progress pin-offset]}
-             (ctsa/calc-scroll-progress interaction
-                                        {:scroll (dom/get-scroll-pos section)
-                                         :viewport-height (:height (dom/get-client-size section))
-                                         :board-top board-top
-                                         :zoom zoom})
+             (get-position scene section board-top zoom)
              progress   (if reduced? (if (< progress 0.5) 0 1) progress)
              pin-offset (if reduced? 0 pin-offset)]
 
@@ -181,14 +202,43 @@
        :frame-offset position
        :size dest-size
        :page page
+       :is-secondary true
        :interactions-mode interactions-mode}]]))
 
 (mf/defc scroll-scenes*
   "All the boards of `frame` that animate with the scroll."
-  [{:keys [page frame] :as props}]
-  (let [objects (:objects page)
-        scenes  (mf/with-memo [objects frame]
-                  (get-scenes objects frame))]
-    (for [scene scenes]
+  [{:keys [page frame size zoom section-ref viewport-ref] :as props}]
+  (let [objects  (:objects page)
+        scenes   (mf/with-memo [objects frame]
+                   (get-scenes objects frame))
+        get-id   (comp :id :orig-frame)
+
+        ;; Each scene adds another board to the page: prepare those that can be
+        ;; seen, and the others one by one when the user is not doing anything
+        ready*   (mf/use-state #{})
+        ready    (deref ready*)
+        waiting  (mf/with-memo [scenes ready]
+                   (into [] (remove #(contains? ready (get-id %))) scenes))]
+
+    (mf/with-effect [waiting size zoom]
+      (when (seq waiting)
+        (let [section   (mf/ref-val section-ref)
+              context   {:section section
+                         :viewport (mf/ref-val viewport-ref)
+                         :size size
+                         :zoom zoom}
+              add       (fn [scenes]
+                          (when (seq scenes)
+                            (swap! ready* into (map get-id) scenes)))
+              on-scroll (fn [_]
+                          (add (filter #(started? % context) waiting)))
+              key       (events/listen section "scroll" on-scroll)
+              cancel    (quiet/on-quiet section quiet-time #(add (take 1 waiting)))]
+          (on-scroll nil)
+          (fn []
+            (events/unlistenByKey key)
+            (cancel)))))
+
+    (for [scene (filter #(contains? ready (get-id %)) scenes)]
       [:> scroll-scene* (mf/spread-props props {:key (dm/str (-> scene :orig-frame :id))
                                                 :scene scene})])))

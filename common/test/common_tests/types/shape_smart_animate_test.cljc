@@ -130,6 +130,48 @@
               {:orig (id 2) :dest (id 4) :parent 1}]
              (rest (:pairs result))))))
 
+(defn- make-menus
+  "Two boards with a menu that has an item in different places."
+  [item-1 item-2]
+  (-> (make-boards)
+      (add-children orig-id (make-shape (id 1) "Menu" :group {:x 0 :y 0}))
+      (add-children (id 1) (make-shape (id 2) "Item" :rect item-1))
+      (add-children dest-id (make-shape (id 3) "Menu" :group {:x 200 :y 0}))
+      (add-children (id 3) (make-shape (id 4) "Item" :rect item-2))))
+
+(defn- collapse
+  [objects]
+  (ctsa/collapse-pairs objects (ctsa/match-shapes objects orig-id dest-id)))
+
+(t/deftest a-group-that-only-moves-is-one-piece
+  (let [objects (make-menus {:x 10 :y 10} {:x 210 :y 10})
+        pairs   (:pairs (collapse objects))]
+    (t/is (= [orig-id (id 1)] (map :orig pairs)))
+    (t/is (true? (:whole (second pairs))))))
+
+(t/deftest a-group-with-a-layer-that-moves-is-not-one-piece
+  (let [objects (make-menus {:x 10 :y 10} {:x 220 :y 10})
+        match   (ctsa/match-shapes objects orig-id dest-id)]
+    (t/is (= match (ctsa/collapse-pairs objects match)))))
+
+(t/deftest a-group-with-a-layer-that-changes-is-not-one-piece
+  (let [objects (make-menus {:x 10 :y 10} {:x 210 :y 10 :opacity 0.5})
+        match   (ctsa/match-shapes objects orig-id dest-id)]
+    (t/is (= match (ctsa/collapse-pairs objects match)))))
+
+(t/deftest the-layers-after-one-piece-keep-their-parent
+  (let [objects (-> (make-menus {:x 10 :y 10} {:x 210 :y 10})
+                    (add-children orig-id (make-shape (id 5) "List" :group {:x 0 :y 60}))
+                    (add-children (id 5) (make-shape (id 6) "Row" :rect {:x 0 :y 60}))
+                    (add-children dest-id (make-shape (id 7) "List" :group {:x 200 :y 60}))
+                    (add-children (id 7) (make-shape (id 8) "Row" :rect {:x 230 :y 60}))
+                    (add-children (id 7) (make-shape (id 9) "New" :rect {:x 200 :y 90})))
+        {:keys [pairs entering]} (collapse objects)
+        get-parent (fn [layer] (:orig (nth pairs (:parent layer))))]
+    (t/is (= [orig-id (id 1) (id 5) (id 6)] (map :orig pairs)))
+    (t/is (= (id 5) (get-parent (last pairs))))
+    (t/is (= (id 5) (get-parent (first entering))))))
+
 (t/deftest hidden-layers-are-ignored
   (let [objects (-> (make-boards)
                     (add-children orig-id (make-shape (id 1) "Card" :rect {:hidden true}))
@@ -225,6 +267,22 @@
                          (gpt/point 100 40) (gpt/point 80 40)]
                         (apply-matrix item-2 global)))))
 
+(t/deftest a-layer-inside-one-that-rotates-describes-an-arc
+  (let [center  (gpt/point 150 150)
+        turn    (fn [shape]
+                  (gsh/transform-shape shape (ctm/rotation-modifiers shape center 90)))
+        wheel   (make-shape (id 1) "Wheel" :frame {:x 100 :y 100 :width 100 :height 100})
+        name-1  (make-shape (id 2) "Name" :rect {:x 100 :y 140 :width 20 :height 20})
+        objects (-> (make-boards)
+                    (add-children orig-id wheel)
+                    (add-children (id 1) name-1)
+                    (add-children dest-id (turn (assoc wheel :id (id 3))))
+                    (add-children (id 3) (turn (assoc name-1 :id (id 4)))))
+        [_ parent child] (:pairs (calc-frames objects))
+        global  (gmt/multiply (nth (:orig parent) 1) (nth (:orig child) 1))]
+    (t/is (unit-matrix? (nth (:orig child) 1)))
+    (t/is (mth/close? 40 (gpt/distance center (gpt/transform (gpt/point 110 150) global))))))
+
 (t/deftest the-offset-places-the-origin-viewport
   (let [orig    (make-shape (id 1) "Card" :rect {:x 0 :y 0})
         dest    (make-shape (id 2) "Card" :rect {:x 0 :y 0})
@@ -278,6 +336,30 @@
         layer   (second (:pairs (calc-frames objects)))]
     (t/is (gmt/m-equal (gmt/scale-matrix (gpt/point 2 2)) (last (:orig layer)) 0.001))))
 
+(defn- with-lines
+  [shape lines]
+  (assoc shape :position-data (mapv (fn [y] {:x 0 :y y}) lines)))
+
+(t/deftest bigger-letters-have-the-same-appearance
+  (let [orig (with-lines (make-text (id 1) "20" {}) [20])
+        dest (with-lines (make-text (id 2) "40" {}) [40])]
+    (t/is (true? (ctsa/same-appearance? orig dest)))))
+
+(t/deftest bigger-letters-in-other-lines-change-the-appearance
+  (let [orig (with-lines (make-text (id 1) "20" {}) [20])
+        dest (with-lines (make-text (id 2) "40" {}) [40 80])]
+    (t/is (false? (ctsa/same-appearance? orig dest)))))
+
+(t/deftest a-group-with-bigger-letters-is-not-one-piece
+  (let [text    (fn [n size] (with-lines (make-text (id n) size {:x 10 :y 10}) [20]))
+        objects (-> (make-boards)
+                    (add-children orig-id (make-shape (id 1) "Menu" :group {:x 0 :y 0}))
+                    (add-children (id 1) (text 2 "20"))
+                    (add-children dest-id (make-shape (id 3) "Menu" :group {:x 0 :y 0}))
+                    (add-children (id 3) (text 4 "40")))
+        match   (ctsa/match-shapes objects orig-id dest-id)]
+    (t/is (= match (ctsa/collapse-pairs objects match)))))
+
 (t/deftest an-entering-layer-is-not-deformed-by-its-parent
   (let [menu-1  (make-shape (id 1) "Menu" :group {:x 0 :y 0 :width 100 :height 100})
         menu-2  (make-shape (id 2) "Menu" :group {:x 0 :y 0 :width 200 :height 100})
@@ -292,6 +374,19 @@
     (t/is (same-points? [(gpt/point 40 40) (gpt/point 60 40)
                          (gpt/point 60 60) (gpt/point 40 60)]
                         (apply-matrix badge global)))))
+
+(t/deftest layers-without-pair-in-the-board-stay-in-their-place
+  (let [old     (make-shape (id 1) "Old" :rect {:x 10 :y 10})
+        new     (make-shape (id 2) "New" :rect {:x 60 :y 60})
+        objects (-> (make-boards) (add-children orig-id old) (add-children dest-id new))
+        ;; As if the page of the origin was scrolled
+        {:keys [pairs leaving entering]} (calc-frames objects (gpt/point 0 -500))
+        board   (first pairs)
+        global  (fn [side layer index]
+                  (gmt/multiply (nth (get board side) index) (nth layer index)))]
+    (doseq [index [0 1 2]]
+      (t/is (unit-matrix? (global :orig (first leaving) index)))
+      (t/is (unit-matrix? (global :dest (first entering) index))))))
 
 (t/deftest an-entering-layer-goes-with-a-parent-that-only-moves
   (let [menu-1  (make-shape (id 1) "Menu" :group {:x 0})

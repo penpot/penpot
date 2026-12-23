@@ -14,6 +14,7 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes.bounds :as gsb]
    [app.common.types.shape.interactions :as ctsi]
+   [app.common.types.shape.smart-animate :as ctsa]
    [app.common.types.text :as txt]
    [app.main.data.comments :as dcm]
    [app.main.data.viewer :as dv]
@@ -33,6 +34,8 @@
    [app.main.ui.viewer.inspect :as inspect]
    [app.main.ui.viewer.interactions :as interactions]
    [app.main.ui.viewer.login]
+   [app.main.ui.viewer.lost-hover :refer [use-lost-hover]]
+   [app.main.ui.viewer.quiet :as quiet]
    [app.main.ui.viewer.scroll-animation :as scroll-animation]
    [app.main.ui.viewer.share-link]
    [app.main.ui.viewer.smart-animate :as smart-animate]
@@ -54,6 +57,15 @@
 
 (def current-overlays-ref
   (l/derived :viewer-overlays st/state))
+
+(def ^:private no-offset
+  (gpt/point 0 0))
+
+(def ^:private max-drawn-boards 16)
+
+(def ^:private quiet-time
+  "Milliseconds without scroll or mouse movements to draw the next board."
+  300)
 
 (defn- calculate-size
   "Calculate the total size we must reserve for the frame, including possible paddings
@@ -224,83 +236,210 @@
           :page page
           :interactions-mode interactions-mode}]])]))
 
+(mf/defc viewer-board*
+  "A board of the page with its own size. Those that are not `visible` wait,
+  already drawn, for a navigation that shows them."
+  {::mf/private true
+   ::mf/wrap [mf/memo]}
+  [{:keys [page frame zoom container-ref is-current is-visible interactions-mode children]}]
+  (let [size (mf/with-memo [page frame zoom]
+               (calculate-size (:objects page) frame zoom))]
+    [:div {:class (stl/css :viewport-container)
+           :ref container-ref
+           :inert (when-not is-current true)
+           :style {:width (:width size)
+                   :height (:height size)
+                   :display (when-not is-visible "none")
+                   :z-index (if is-current 1 0)
+                   :position "relative"}}
+
+     [:> interactions/viewport*
+      {:frame frame
+       :base-frame frame
+       :frame-offset no-offset
+       :size size
+       :page page
+       :is-secondary (not is-current)
+       :interactions-mode interactions-mode}]
+
+     children]))
+
+(defn- reusable?
+  "The delays of a board start when it's drawn, so those that have them can't be
+  drawn before they are shown."
+  [objects frame-id]
+  (and (some? (get objects frame-id))
+       (->> (cfh/get-children-ids-with-self objects frame-id)
+            (mapcat #(:interactions (get objects %)))
+            (not-any? #(= :after-delay (:event-type %))))))
+
+(defn- get-next-boards
+  "The boards where a smart animate can go from `frame`, first those that only
+  need the mouse to pass over a layer."
+  [objects frame]
+  (->> (cfh/get-children-ids-with-self objects (:id frame))
+       (mapcat #(:interactions (get objects %)))
+       (filter #(and (= :navigate (:action-type %))
+                     (= :smart-animate (-> % :animation :animation-type))))
+       (sort-by #(if (= :click (:event-type %)) 1 0))
+       (map :destination)
+       (distinct)))
+
+(defn- use-drawn-boards
+  "Ids of the boards that have to be in the page, even if they are not visible:
+  the last ones that were shown and the next ones that can be. Drawing a board
+  is the slowest part of a navigation, and a smart animate has to start as soon
+  as the mouse enters."
+  [{:keys [page frame orig-frame section-ref]}]
+  (let [objects (:objects page)
+        smart?  (mf/with-memo [objects]
+                  (ctsa/uses-smart-animate? objects))
+        drawn*  (mf/use-state [])
+        drawn   (deref drawn*)
+
+        add
+        (mf/use-fn
+         (fn [id]
+           (swap! drawn* (fn [drawn]
+                           (vec (take-last max-drawn-boards
+                                           (conj (filterv #(not= id %) drawn) id)))))))
+
+        next-id
+        (mf/with-memo [objects frame drawn smart?]
+          (when smart?
+            (->> (get-next-boards objects frame)
+                 (take (dec max-drawn-boards))
+                 (d/seek #(and (not (d/index-of drawn %))
+                               (reusable? objects %))))))]
+
+    (mf/with-effect [objects frame smart?]
+      (when (and smart? (reusable? objects (:id frame)))
+        (add (:id frame))))
+
+    (mf/with-effect [next-id orig-frame]
+      (when (and (some? next-id) (nil? orig-frame))
+        (quiet/on-quiet (mf/ref-val section-ref) quiet-time #(add next-id))))
+
+    (when smart? drawn)))
+
+(defn- get-boards
+  "The boards to draw. The ones that can be reused have always the same key, so
+  a navigation shows and hides them instead of drawing them again."
+  [{:keys [objects frames frame orig-frame drawn]}]
+  (let [get-key (fn [{:keys [id]} role]
+                  (cond
+                    (nil? drawn)            role
+                    (reusable? objects id)  (dm/str id)
+                    :else                   (dm/str role "-" id)))
+        shown   (cond-> [{:key (get-key frame "current") :frame frame :current? true}]
+                  (and (some? orig-frame) (not= (:id frame) (:id orig-frame)))
+                  (conj {:key (get-key orig-frame "orig") :frame orig-frame :orig? true})
+
+                  (= (:id frame) (:id orig-frame))
+                  (conj {:key "same" :frame orig-frame :orig? true}))
+        used    (into #{} (map (comp :id :frame)) shown)]
+    (->> drawn
+         (remove used)
+         (filter #(and (contains? frames %) (reusable? objects %)))
+         (map (fn [id] {:key (dm/str id) :frame (get frames id)}))
+         (into shown)
+         ;; The order can't change: moving a node stops what it's playing
+         (sort-by :key))))
+
 (mf/defc viewer-wrapper
   {::mf/wrap-props false}
-  [{:keys [wrapper-size orig-frame orig-viewport-ref orig-size page file users current-viewport-ref
+  [{:keys [wrapper-size orig-frame orig-viewport-ref smart-animate page file users current-viewport-ref
            size frame interactions-mode overlays zoom section section-ref index]}]
+
   (mf/use-layout-effect (mf/deps) (fn [] rwv/release-viewer-viewport))
+  (let [objects (:objects page)
+        drawn   (use-drawn-boards {:page page
+                                   :frame frame
+                                   :orig-frame orig-frame
+                                   :section-ref section-ref})
 
-  [:*
-   [:& viewer-pagination-and-sidebar
-    {:section section
-     :index index
-     :page page
-     :users users
-     :frame frame
-     :interactions-mode interactions-mode}]
+        _       (use-lost-hover {:objects objects
+                                 :frame frame
+                                 :orig-frame orig-frame
+                                 :section-ref section-ref
+                                 :viewport-ref current-viewport-ref})
 
-   [:div {:class (stl/css :viewer-wrapper)
-          :style {:width (:width wrapper-size)
-                  :height (:height wrapper-size)}}
-    [:div {:class (stl/css :viewer-clipper)}
+        ;; The animation arrives before the board. Smart animate doesn't need to
+        ;; draw the same one twice in the meantime.
+        origin  (when-not (and smart-animate (= (:id frame) (:id orig-frame)))
+                  orig-frame)
 
-     (when orig-frame
-       [:div {:class (stl/css :viewport-container)
-              :ref orig-viewport-ref
-              :style {:width (:width orig-size)
-                      :height (:height orig-size)
-                      :position "relative"}}
+        ;; They aren't the same maps as those of the objects, and a board is
+        ;; drawn again if its map is another one
+        frames  (mf/with-memo [page]
+                  (d/index-by :id (:frames page)))
 
-        [:> interactions/viewport*
-         {:frame orig-frame
-          :base-frame orig-frame
-          :frame-offset (gpt/point 0 0)
-          :size orig-size
-          :page page
-          :users users
-          :interactions-mode interactions-mode}]])
+        boards  (mf/with-memo [objects frames frame origin drawn]
+                  (get-boards {:objects objects
+                               :frames frames
+                               :frame frame
+                               :orig-frame origin
+                               :drawn drawn}))]
+    [:*
+     [:& viewer-pagination-and-sidebar
+      {:section section
+       :index index
+       :page page
+       :users users
+       :frame frame
+       :interactions-mode interactions-mode}]
 
-     [:div {:class (stl/css :viewport-container)
-            :ref current-viewport-ref
-            :style {:width (:width size)
-                    :height (:height size)
-                    :position "relative"}}
+     [:div {:class (stl/css :viewer-wrapper)
+            :style {:width (:width wrapper-size)
+                    :height (:height wrapper-size)}}
+      ;; The board that was clicked stays in the page behind the new one, and the
+      ;; browser would select the texts between both
+      [:div {:class (stl/css :viewer-clipper)
+             :style {:user-select (when (some? drawn) "none")}}
 
-      [:> interactions/viewport*
-       {:frame frame
-        :base-frame frame
-        :frame-offset (gpt/point 0 0)
-        :size size
-        :page page
-        :interactions-mode interactions-mode}]
+       (for [{:keys [key current? orig?] :as board} boards]
+         [:> viewer-board*
+          {:key key
+           :page page
+           :frame (:frame board)
+           :zoom zoom
+           :container-ref (cond
+                            current? current-viewport-ref
+                            orig?    orig-viewport-ref)
+           :is-current (true? current?)
+           :is-visible (or (true? current?) (true? orig?))
+           :interactions-mode interactions-mode}
 
-      [:> scroll-animation/scroll-scenes*
-       {:page page
-        :frame frame
-        :size size
-        :zoom zoom
-        :section-ref section-ref
-        :viewport-ref current-viewport-ref
-        :interactions-mode interactions-mode
-        :calculate-size calculate-size}]
+          (when current?
+            [:*
+             ;; They would cover the layers that a navigation is still moving
+             (when (nil? orig-frame)
+               [:> scroll-animation/scroll-scenes*
+                {:page page
+                 :frame frame
+                 :size size
+                 :zoom zoom
+                 :section-ref section-ref
+                 :viewport-ref current-viewport-ref
+                 :interactions-mode interactions-mode
+                 :calculate-size calculate-size}])
 
-      (for [overlay overlays]
-        [:& viewer-overlay
-         {:overlay overlay
-          :key (dm/str (:id overlay))
-          :page page
-          :frame frame
-          :zoom zoom
-          :wrapper-size wrapper-size
-          :interactions-mode interactions-mode}])]]
+             (for [overlay overlays]
+               [:& viewer-overlay
+                {:overlay overlay
+                 :key (dm/str (:id overlay))
+                 :page page
+                 :frame frame
+                 :zoom zoom
+                 :wrapper-size wrapper-size
+                 :interactions-mode interactions-mode}])])])]
 
-
-    (when (= section :comments)
-      [:& comments-layer {:file file
-                          :users users
-                          :frame frame
-                          :page page
-                          :zoom zoom}])]])
+      (when (= section :comments)
+        [:& comments-layer {:file file
+                            :users users
+                            :frame frame
+                            :page page
+                            :zoom zoom}])]]))
 
 (mf/defc viewer-content*
   [{:keys [data page-id share-id section index interactions-mode share]}]
@@ -354,6 +493,9 @@
         playing-ref     (mf/use-ref nil)
         interrupted-ref (mf/use-ref nil)
 
+        ;; How much the page moved because of the last navigation
+        nav-scroll-diff-ref (mf/use-ref 0)
+
         ;; The animation of a navigation arrives before its board. If it interrupts
         ;; a smart animate, that one goes on until everything is ready.
         current-animations
@@ -376,6 +518,12 @@
             (when animation-with-origin
               (d/seek #(= (:id %) (:orig-frame-id animation-with-origin)) frames))))
 
+        smart-animate?
+        (->> (vals current-animations)
+             (some #(and (= :go-to-frame (:kind %))
+                         (= :smart-animate (-> % :animation :animation-type))))
+             (boolean))
+
         size
         (mf/with-memo [frame zoom]
           (when frame
@@ -397,13 +545,18 @@
                 progress    (when (and (= (:id orig-frame) (:dest-frame-id interrupted))
                                        (= (:id dest-frame) (:orig-frame-id interrupted)))
                               (- 1 (:progress interrupted)))
-                stop        (smart-animate/animate-boards (assoc params :progress progress) on-finish)
+                stop        (smart-animate/animate-boards
+                             (assoc params
+                                    :progress progress
+                                    :scroll-diff (mf/ref-val nav-scroll-diff-ref))
+                             on-finish)
                 playing     {:orig-frame-id (:id orig-frame)
                              :dest-frame-id (:id dest-frame)
                              :animations current-animations}]
 
             (mf/set-ref-val! interrupted-ref nil)
             (when (not= (:id orig-frame) (:id dest-frame))
+              (mf/set-ref-val! nav-scroll-diff-ref 0)
               (mf/set-ref-val! playing-ref playing))
 
             (fn []
@@ -522,7 +675,10 @@
        (when (number? nav-scroll)
          (let [viewer-section (dom/get-element "viewer-section")]
            (st/emit! (dv/reset-nav-scroll))
-           (dom/set-scroll-pos! viewer-section nav-scroll)))))
+           (let [last-scroll (dom/get-scroll-pos viewer-section)]
+             (dom/set-scroll-pos! viewer-section nav-scroll)
+             (mf/set-ref-val! nav-scroll-diff-ref
+                              (- last-scroll (dom/get-scroll-pos viewer-section))))))))
 
     (mf/use-layout-effect
      (mf/deps fullscreen?)
@@ -578,6 +734,7 @@
                  :orig-size orig-size
                  :dest-size size
                  :wrapper-size wrapper-size
+                 :zoom zoom
                  :visible-height (:height (dom/get-client-size (mf/ref-val viewer-section-ref)))}
                 #(st/emit! (dv/complete-animation)))
                (interactions/animate-go-to-frame
@@ -690,7 +847,7 @@
              {:wrapper-size wrapper-size
               :orig-frame orig-frame
               :orig-viewport-ref orig-viewport-ref
-              :orig-size orig-size
+              :smart-animate smart-animate?
               :page page
               :file file
               :users users

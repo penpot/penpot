@@ -107,16 +107,23 @@
               #(mf/deferred % ts/idle-then-raf)]}
   [{:keys [is-selected frame on-click index objects page-id thumbnail-data]}]
 
-  (let [children-ids (cfh/get-children-ids objects (:id frame))
-        children-bounds (gsh/shapes->rect (concat [frame] (->> children-ids (keep (d/getf objects)))))]
+  (let [thumbnail (get thumbnail-data (dm/str page-id (:id frame)))
+
+        ;; Keep the same frame between renders, otherwise the whole board is
+        ;; drawn again just to change which one is selected
+        frame
+        (mf/with-memo [frame objects thumbnail]
+          (let [children-ids    (cfh/get-children-ids objects (:id frame))
+                children-bounds (gsh/shapes->rect (concat [frame] (->> children-ids (keep (d/getf objects)))))]
+            (-> frame
+                (assoc :thumbnail thumbnail)
+                (assoc :children-bounds children-bounds))))]
 
     [:button {:class (stl/css :thumbnail-item)
               :on-click #(on-click % index)}
      [:div {:class (stl/css-case :thumbnail-preview true
                                  :selected is-selected)}
-      [:& render/frame-svg {:frame (-> frame
-                                       (assoc :thumbnail (get thumbnail-data (dm/str page-id (:id frame))))
-                                       (assoc :children-bounds children-bounds))
+      [:& render/frame-svg {:frame frame
                             :objects objects
                             :use-thumbnails true}]]
      [:div {:class (stl/css :thumbnail-info)

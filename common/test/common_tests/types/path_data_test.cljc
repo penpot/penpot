@@ -2059,6 +2059,30 @@
     (t/is (mth/close? 0.0 (:x1 rect) 0.1))
     (t/is (mth/close? 0.0 (:y1 rect) 0.1))))
 
+(t/deftest open-path-with-separate-lines
+  (let [content [{:command :move-to :params {:x 0 :y 0}}
+                 {:command :line-to :params {:x 10 :y 0}}
+                 {:command :move-to :params {:x 0 :y 20}}
+                 {:command :line-to :params {:x 10 :y 20}}]]
+    (t/is (true? (path/shape-with-open-path? {:type :path :content content})))))
+
+(t/deftest closed-path-made-of-touching-lines
+  (let [content [{:command :move-to :params {:x 0 :y 0}}
+                 {:command :line-to :params {:x 10 :y 0}}
+                 {:command :move-to :params {:x 10 :y 10}}
+                 {:command :line-to :params {:x 10 :y 0}}
+                 {:command :move-to :params {:x 10 :y 10}}
+                 {:command :line-to :params {:x 0 :y 0}}]]
+    (t/is (false? (path/shape-with-open-path? {:type :path :content content})))))
+
+(t/deftest closed-subpath-next-to-an-open-one
+  (let [content [{:command :move-to :params {:x 0 :y 0}}
+                 {:command :line-to :params {:x 10 :y 0}}
+                 {:command :line-to :params {:x 0 :y 0}}
+                 {:command :move-to :params {:x 0 :y 0}}
+                 {:command :line-to :params {:x 50 :y 50}}]]
+    (t/is (true? (path/shape-with-open-path? {:type :path :content content})))))
+
 (t/deftest path-close-subpaths
   (let [content [{:command :move-to :params {:x 0.0 :y 0.0}}
                  {:command :line-to :params {:x 10.0 :y 0.0}}

@@ -85,7 +85,7 @@ test("Smart animate moves a layer from one board to the other", async ({
   expect(await opacity(layer(viewer, end.card))).toBe(1);
 
   await finishAnimations(viewer);
-  await expect(layer(viewer, start.card)).toHaveCount(0);
+  await expect(layer(viewer, start.card)).toBeHidden();
   const last = await place(viewer, end.card);
   expect(last.x).toBeCloseTo(from.x + 240, 0);
   expect(last.y).toBeCloseTo(from.y + 140, 0);
@@ -115,7 +115,7 @@ test("Smart animate leaves the board as it was drawn", async ({ page }) => {
   expect(await opacity(background)).toBe(0);
 
   await finishAnimations(viewer);
-  await expect(layer(viewer, start.card)).toHaveCount(0);
+  await expect(layer(viewer, start.card)).toBeHidden();
   expect(await opacity(background)).toBe(1);
   await expect
     .poll(() => viewer.page.evaluate(() => document.getAnimations().length))
@@ -133,10 +133,13 @@ test("Going back in the middle continues from the same point", async ({
   // All in the page, so the time between the frames is the real one
   const frames = await page.evaluate(
     async ([startCard, endCard]) => {
-      const find = (id) =>
-        document.querySelector(
+      // The boards that are not visible stay in the page
+      const find = (id) => {
+        const node = document.querySelector(
           `svg.main_ui_viewer_interactions__not-fixed [id='shape-${id}']`,
         );
+        return node?.getClientRects().length ? node : null;
+      };
       const left = (node) =>
         node.querySelector(".fills").getBoundingClientRect().x;
       const section = document.querySelector("#viewer-section");
@@ -164,4 +167,64 @@ test("Going back in the middle continues from the same point", async ({
     expect(x).toBeLessThan(frames[i] + 1);
   });
   expect(frames.at(-1)).toBeCloseTo(from.x, 0);
+});
+
+test("A board that was already drawn is not drawn again", async ({ page }) => {
+  const viewer = await openStart(page);
+  await layer(viewer, start.card).evaluate((node) => (node.marked = true));
+
+  await layer(viewer, start.card).click();
+  await holdAnimations(viewer, 500);
+  await finishAnimations(viewer);
+  await expect(layer(viewer, start.card)).toBeHidden();
+
+  await layer(viewer, end.card).click();
+  await holdAnimations(viewer, 500);
+  await finishAnimations(viewer);
+  await expect(layer(viewer, end.card)).toBeHidden();
+  await expect(layer(viewer, start.card)).toBeVisible();
+  expect(
+    await layer(viewer, start.card).evaluate((node) => node.marked === true),
+  ).toBe(true);
+});
+
+test("The boards that wait in the page do not zoom too", async ({ page }) => {
+  const viewer = await openStart(page);
+  // The next board is drawn while the user does nothing
+  await expect(layer(viewer, end.card)).toBeAttached();
+
+  const width = async () => (await place(viewer, start.card)).width;
+  const initial = await width();
+  await page.keyboard.press("+");
+  await expect.poll(width).toBeGreaterThan(initial);
+  const oneStep = await width();
+  await page.keyboard.press("-");
+  await expect.poll(width).toBeCloseTo(initial, 0);
+
+  await page.mouse.move(400, 400);
+  await page.keyboard.down("ControlOrMeta");
+  await page.mouse.wheel(0, -100);
+  await page.keyboard.up("ControlOrMeta");
+  await expect.poll(width).toBeCloseTo(oneStep, 0);
+});
+
+test("Only a click out of the interactive layers shows where they are", async ({
+  page,
+}) => {
+  const viewer = await openStart(page);
+  const areas = page.locator(
+    `svg.main_ui_viewer_interactions__not-fixed rect[fill-opacity="0.2"]`,
+  );
+
+  // Nobody releases the button so fast that the board is still the same
+  await layer(viewer, start.card).hover();
+  await page.mouse.down();
+  await holdAnimations(viewer, 500);
+  await page.mouse.up();
+  await expect(areas).toHaveCount(0);
+  await finishAnimations(viewer);
+  await expect(layer(viewer, start.card)).toBeHidden();
+
+  await layer(viewer, end.board).click({ position: { x: 5, y: 5 } });
+  await expect(areas.first()).toBeAttached();
 });

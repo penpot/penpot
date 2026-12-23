@@ -30,23 +30,37 @@
    [goog.events :as events]
    [rumext.v2 :as mf]))
 
+(def ^:private no-delta
+  (gpt/point 0 0))
+
+(defonce ^:private ^{:doc "If the last press was on an interactive layer. The
+  board that gets the press may not be the one that gets the click."}
+  pressed?
+  (volatile! false))
+
 (mf/defc viewport-svg*
   {::mf/wrap [mf/memo]}
   [{:keys [page frame base offset size is-fixed delta]}]
-  (let [delta     (or delta (gpt/point 0 0))
+  (let [delta     (or delta no-delta)
         vbox      (:vbox size)
         is-fixed  (true? is-fixed)
 
-        frame     (cond-> frame is-fixed (assoc :fixed-scroll true))
+        ;; All of this has to be the same between renders: the wrappers are
+        ;; components made from it, and new ones draw all the board again.
+        frame     (mf/with-memo [frame is-fixed]
+                    (cond-> frame is-fixed (assoc :fixed-scroll true)))
 
         objects   (:objects page)
-        objects   (cond-> objects is-fixed (assoc-in [(:id frame) :fixed-scroll] true))
+        objects   (mf/with-memo [objects frame is-fixed]
+                    (cond-> objects is-fixed (assoc-in [(:id frame) :fixed-scroll] true)))
 
-        fixed-ids (vpc/get-fixed-ids objects)
+        fixed-ids (mf/with-memo [objects]
+                    (vpc/get-fixed-ids objects))
 
         not-fixed-ids
-        (->> (remove (set fixed-ids) (keys objects))
-             (remove #(= % uuid/zero)))
+        (mf/with-memo [objects fixed-ids]
+          (->> (remove (set fixed-ids) (keys objects))
+               (remove #(= % uuid/zero))))
 
         calculate-objects
         (fn [ids]
@@ -129,7 +143,7 @@
 
 (mf/defc viewport*
   {::mf/wrap [mf/memo]}
-  [{:keys [interactions-mode frame-offset size delta page frame base-frame is-fixed]}]
+  [{:keys [interactions-mode frame-offset size delta page frame base-frame is-fixed is-secondary]}]
   (let [;; NOTE: with `use-equal-memo` hook we ensure that all values
         ;; conserves the reference identity for avoid unnecessary
         ;; dummy rerenders.
@@ -149,38 +163,50 @@
                           (contains? cf/flags :available-viewer-wasm)
                           (not needs-svg?))]
 
-    (mf/with-effect [mode]
-      (let [on-click
-            (fn [_]
-              (when (= mode :show-on-click)
-                (st/emit! (dv/flash-interactions))))
+    ;; There can be many boards in the page, but the events of the window have
+    ;; to be handled only once
+    (mf/with-effect [mode is-secondary]
+      (when-not is-secondary
+        (let [;; A press on an interactive layer already shows where it is, and by
+              ;; the time of the click the board can be another one
+              on-pointer-down
+              (fn [event]
+                (vreset! pressed? (some? (some-> ^js (dom/get-target event)
+                                                 (.closest "[cursor='pointer'], [style*='cursor: pointer']")))))
 
-            on-mouse-wheel
-            (fn [event]
-              (when (kbd/mod? event)
-                (dom/prevent-default event)
-                (let [event (dom/event->browser-event event)
-                      delta (+ (.-deltaY ^js event)
-                               (.-deltaX ^js event))]
-                  (if (pos? delta)
-                    (st/emit! dv/decrease-zoom)
-                    (st/emit! dv/increase-zoom)))))
+              on-click
+              (fn [_]
+                (when (and (= mode :show-on-click) (not @pressed?))
+                  (st/emit! (dv/flash-interactions))))
 
-            on-key-down
-            (fn [event]
-              (when (kbd/esc? event)
-                (st/emit! (dcm/close-thread))))
+              on-mouse-wheel
+              (fn [event]
+                (when (kbd/mod? event)
+                  (dom/prevent-default event)
+                  (let [event (dom/event->browser-event event)
+                        delta (+ (.-deltaY ^js event)
+                                 (.-deltaX ^js event))]
+                    (if (pos? delta)
+                      (st/emit! dv/decrease-zoom)
+                      (st/emit! dv/increase-zoom)))))
+
+              on-key-down
+              (fn [event]
+                (when (kbd/esc? event)
+                  (st/emit! (dcm/close-thread))))
 
 
-            ;; bind with passive=false to allow the event to be cancelled
-            ;; https://stackoverflow.com/a/57582286/3219895
-            key1 (events/listen goog/global "wheel" on-mouse-wheel #js {"passive" false})
-            key2 (events/listen goog/global "keydown" on-key-down)
-            key3 (events/listen goog/global "click" on-click)]
-        (fn []
-          (events/unlistenByKey key1)
-          (events/unlistenByKey key2)
-          (events/unlistenByKey key3))))
+              ;; bind with passive=false to allow the event to be cancelled
+              ;; https://stackoverflow.com/a/57582286/3219895
+              key1 (events/listen goog/global "wheel" on-mouse-wheel #js {"passive" false})
+              key2 (events/listen goog/global "keydown" on-key-down)
+              key3 (events/listen goog/global "click" on-click)
+              key4 (events/listen goog/global "pointerdown" on-pointer-down true)]
+          (fn []
+            (events/unlistenByKey key4)
+            (events/unlistenByKey key1)
+            (events/unlistenByKey key2)
+            (events/unlistenByKey key3)))))
 
     (if ^boolean render-wasm?
       [:> viewport.wasm/viewport-wasm* {:page page

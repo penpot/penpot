@@ -95,3 +95,38 @@
   (let [layers (calc-layers (make-objects [] []))]
     (t/is (= [0 0] (:background (get-layer layers dest-id))))
     (t/is (nil? (get-layer layers orig-id)))))
+
+(t/deftest a-layer-that-goes-away-is-not-covered-by-the-ones-below-it
+  (let [layers (calc-layers (make-objects [(make-shape (id 1) "Card" :rect {:x 1000})
+                                           (make-shape (id 2) "Old" :rect {:x 1010})]
+                                          [(make-shape (id 3) "Card" :rect {:x 2000})]))]
+    (t/is (= [1 1 0] (:opacity (get-layer layers (id 1)))))
+    (t/is (= [0 1 1] (:offset (get-layer layers (id 1)))))
+    (t/is (= [0 0] (:opacity (get-layer layers (id 3)))))))
+
+(t/deftest a-layer-over-the-one-that-goes-away-still-covers-it
+  (let [layers (calc-layers (make-objects [(make-shape (id 1) "Old" :rect {:x 1010})
+                                           (make-shape (id 2) "Card" :rect {:x 1000})]
+                                          [(make-shape (id 3) "Card" :rect {:x 2000})]))]
+    (t/is (= [0 0] (:opacity (get-layer layers (id 2)))))
+    (t/is (nil? (get-layer layers (id 3))))))
+
+(t/deftest a-layer-does-not-hide-under-one-that-comes-below-it
+  (let [layers (calc-layers (make-objects [(make-shape (id 1) "Card" :rect {:x 1000})
+                                           (make-shape (id 2) "Old" :rect {:x 1010})]
+                                          [(make-shape (id 3) "New" :rect {:x 2010})
+                                           (make-shape (id 4) "Card" :rect {:x 2000})]))]
+    (t/is (= [0 0] (:opacity (get-layer layers (id 1)))))))
+
+(t/deftest a-group-that-does-not-change-is-hidden-in-one-piece
+  (let [objects (-> (make-objects [(make-shape (id 1) "Menu" :group {:x 1000})]
+                                  [(make-shape (id 2) "Menu" :group {:x 2000})])
+                    (assoc-in [(id 1) :shapes] [(id 3)])
+                    (assoc-in [(id 2) :shapes] [(id 4)])
+                    (assoc (id 3) (make-shape (id 3) "Item" :rect {:x 1010}))
+                    (assoc (id 4) (make-shape (id 4) "Item" :rect {:x 2010})))
+        layers  (calc-layers objects)]
+    (t/is (= [0 0] (:opacity (get-layer layers (id 1)))))
+    (t/is (nil? (get-layer layers (id 2))))
+    (t/is (nil? (get-layer layers (id 3))))
+    (t/is (nil? (get-layer layers (id 4))))))

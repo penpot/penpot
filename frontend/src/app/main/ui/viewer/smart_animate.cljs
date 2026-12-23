@@ -16,9 +16,10 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.types.shape.smart-animate :as ctsa]
-   [app.main.ui.viewer.viewport-common :as vpc]
-   [app.util.dom :as dom]))
+   [app.util.dom :as dom]
+   [app.util.object :as obj]))
 
 (def ^:private steps
   "The rotations need intermediate keyframes; 24 look continuous."
@@ -36,6 +37,72 @@
   [values shape]
   (every? #(= % (get-opacity shape)) values))
 
+(defn- get-paint-order
+  "The ids of the layers inside a board, from the bottom to the top."
+  [objects id]
+  (into []
+        (mapcat #(cons % (get-paint-order objects %)))
+        (:shapes (get objects id))))
+
+(defn- overlaps?
+  [shape other]
+  (grc/overlaps-rects? (grc/points->rect (:points shape))
+                       (grc/points->rect (:points other))))
+
+(defn- find-over
+  "The layers of `ids` that are over the layer in its board, and touch it."
+  [objects order ids id]
+  (let [shape (get objects id)]
+    (->> (rseq order)
+         (take-while #(not= % id))
+         (filter #(contains? ids %))
+         (filter #(overlaps? shape (get objects %))))))
+
+(defn- find-under
+  [objects order ids id]
+  (find-over objects (into [] (rseq order)) ids id))
+
+(defn- calc-below
+  "All the origin viewport is below the destination one. When a layer looks the
+  same in both, it's shown in the destination, unless it would cover something
+  that was over it and goes away. Returns the ids of the origin layers that
+  have to be shown in the origin instead."
+  [objects orig-frame dest-frame {:keys [pairs leaving entering]}]
+  (let [visible?   (fn [id] (not (zero? (get-opacity (get objects id)))))
+        same?      (fn [{:keys [orig dest]}]
+                     (ctsa/same-appearance? (get objects orig) (get objects dest)))
+        orig-order (get-paint-order objects (:id orig-frame))
+        dest-order (get-paint-order objects (:id dest-frame))
+        changing   (into []
+                         (comp (remove #(= (:id orig-frame) (:orig %)))
+                               (remove same?))
+                         pairs)
+        ;; The box of a path says little about where it's drawn, so it's not
+        ;; a reason to leave a layer over one that goes away
+        path?      (fn [id] (let [shape (get objects id)]
+                              (or (cfh/path-shape? shape) (cfh/bool-shape? shape))))
+        goes       (into #{} (filter visible?) (concat (map :id leaving) (map :orig changing)))
+        comes      (into #{}
+                         (comp (filter visible?) (remove path?))
+                         (concat (map :id entering) (map :dest changing)))
+        candidates (into {}
+                         (comp (remove #(and (not (:whole %))
+                                             (ctsa/container? (get objects (:dest %)))))
+                               (filter same?)
+                               (map (juxt :orig :dest)))
+                         pairs)]
+    (if (empty? goes)
+      #{}
+      (reduce (fn [result id]
+                (if-let [dest (get candidates id)]
+                  (cond-> result
+                    (and (seq (find-over objects orig-order (into goes result) id))
+                         (empty? (find-under objects dest-order comes dest)))
+                    (conj id))
+                  result))
+              #{}
+              (rseq orig-order)))))
+
 (defn- make-layer
   "The animation of one layer, or nil if it doesn't change. The opacity replaces
   the one of the shape while it plays."
@@ -51,14 +118,14 @@
         :opacity opacity}))))
 
 (defn- make-pair
-  [orig dest same? {orig-matrices :orig dest-matrices :dest}]
+  [orig dest {:keys [same? below? whole?]} {orig-matrices :orig dest-matrices :dest}]
   (let [orig-opacity (get-opacity orig)
         dest-opacity (get-opacity dest)
         between      [orig-opacity dest-opacity]]
     (cond
       ;; The boards and groups show their children from both sides, only the
       ;; background of the board has to be chosen.
-      (ctsa/container? dest)
+      (and (ctsa/container? dest) (not whole?))
       (cond-> [(make-layer :orig orig orig-matrices between)
                (make-layer :dest dest dest-matrices between)]
         (cfh/frame-shape? dest)
@@ -66,6 +133,12 @@
                 [{:side :dest :id (:id dest) :background [0 0]}]
                 [{:side :orig :id (:id orig) :background [1 1 1 0]}
                  {:side :dest :id (:id dest) :background [0 1]}])))
+
+      ;; The origin goes away at the very end, when the destination is itself again
+      (and same? below?)
+      [(some-> (make-layer :orig orig orig-matrices [orig-opacity dest-opacity 0])
+               (assoc :offset [0 1 1]))
+       (make-layer :dest dest dest-matrices [0 0])]
 
       same?
       [(make-layer :orig orig orig-matrices [0 0])
@@ -82,15 +155,33 @@
       [(make-layer :orig orig orig-matrices [orig-opacity orig-opacity orig-opacity 0])
        (make-layer :dest dest dest-matrices [0 dest-opacity])])))
 
+(defn- move-to-viewport
+  "Put the box of the layers in the coordinates of the viewport. It's the only
+  thing that the frames need, and moving the entire shapes is much slower."
+  [objects size ids]
+  (into {}
+        (map (fn [id]
+               (let [shape (get objects id)]
+                 [id (update shape :selrect
+                             (fn [{:keys [x y width height]}]
+                               {:x (- x (:x size))
+                                :y (- y (:y size))
+                                :width width
+                                :height height}))])))
+        ids))
+
 (defn calc-layers
   "Calculate what every layer has to do to go from the board `orig-frame` to the
   board `dest-frame`. The sizes are those of their viewports and `offset` is the
   position of the origin viewport seen from the destination one."
   [{:keys [objects orig-frame dest-frame orig-size dest-size offset]}]
-  (let [no-delta     (gpt/point 0 0)
-        orig-objects (vpc/prepare-objects orig-frame orig-size no-delta objects)
-        dest-objects (vpc/prepare-objects dest-frame dest-size no-delta objects)
-        match        (ctsa/match-shapes objects (:id orig-frame) (:id dest-frame))
+  (let [match        (->> (ctsa/match-shapes objects (:id orig-frame) (:id dest-frame))
+                          (ctsa/collapse-pairs objects))
+        orig-ids     (map :id (:leaving match))
+        dest-ids     (map :id (:entering match))
+        orig-objects (move-to-viewport objects orig-size (into orig-ids (map :orig (:pairs match))))
+        dest-objects (move-to-viewport objects dest-size (into dest-ids (map :dest (:pairs match))))
+        below        (calc-below objects orig-frame dest-frame match)
         frames       (ctsa/calc-frames (assoc match
                                               :orig-objects orig-objects
                                               :dest-objects dest-objects
@@ -98,10 +189,14 @@
                                        steps)]
     (into []
           (comp cat (remove nil?))
-          [(mapcat (fn [{:keys [orig dest]} matrices]
+          [(mapcat (fn [{:keys [orig dest whole]} matrices]
                      (let [orig (get objects orig)
                            dest (get objects dest)]
-                       (make-pair orig dest (ctsa/same-appearance? orig dest) matrices)))
+                       (make-pair orig dest
+                                  {:same? (ctsa/same-appearance? orig dest)
+                                   :below? (contains? below (:id orig))
+                                   :whole? whole}
+                                  matrices)))
                    (:pairs match)
                    (:pairs frames))
            (map (fn [{:keys [id]} matrices]
@@ -140,8 +235,15 @@
   [node keyframes options]
   (.animate ^js node keyframes options))
 
+(defn- index-layer-nodes
+  "All the nodes of the layers of a viewport by the id of their node. Searching
+  them one by one goes through all the page each time."
+  [viewport]
+  (when (some? viewport)
+    (group-by #(.-id ^js %) (dom/query-all viewport "[id^='shape-']"))))
+
 (defn- animate-layer
-  [viewport {:keys [id type matrices opacity background]} options]
+  [nodes {:keys [id type matrices opacity offset background]} options]
   (into []
         (mapcat
          (fn [node]
@@ -151,13 +253,15 @@
 
              (some? opacity)
              (conj (animate-node (get-opacity-node node type)
-                                 #js {:opacity (into-array opacity)}
+                                 (cond-> #js {:opacity (into-array opacity)}
+                                   (some? offset)
+                                   (obj/set! "offset" (into-array offset)))
                                  options))
 
              (some? background)
              (into (map #(animate-node % #js {:opacity (into-array background)} options))
                    (get-background-nodes node)))))
-        (get-layer-nodes viewport id)))
+        (get nodes (dm/str "shape-" id))))
 
 (defn- calc-offset
   "Where the origin viewport is seen from the destination one, without zoom. The
@@ -196,12 +300,15 @@
         orig-options (make-options "both")
         dest-options (make-options "none")
 
+        orig-nodes (index-layer-nodes orig-viewport)
+        dest-nodes (index-layer-nodes dest-viewport)
+
         animations
         (into []
               (mapcat (fn [{:keys [side] :as layer}]
                         (if (= :orig side)
-                          (animate-layer orig-viewport layer orig-options)
-                          (animate-layer dest-viewport layer dest-options))))
+                          (animate-layer orig-nodes layer orig-options)
+                          (animate-layer dest-nodes layer dest-options))))
               (calc-layers params))]
 
     {:animations animations
@@ -229,21 +336,29 @@
 
 (defn animate-boards
   "Play the transition and call `on-finish` when it ends. It can start with a
-  part already done, the `progress`. Returns a function that stops it, leaves
-  the viewports as they were and returns the progress it had, if any."
+  part already done, the `progress`. The origin stays where it was seen before
+  the navigation moved the scroll, `scroll-diff` pixels away. Returns a function
+  that stops it, leaves the viewports as they were and returns the progress it
+  had, if any."
   [{:keys [animation orig-viewport dest-viewport orig-frame dest-frame
-           orig-size dest-size wrapper-size visible-height progress]
+           orig-size dest-size wrapper-size visible-height progress
+           scroll-diff zoom]
     :as params}
    on-finish]
   (let [;; A page longer than the window is seen from its top
         top?       (> (:height wrapper-size) visible-height)
-        offset     (calc-offset orig-size dest-size top?)
-        viewports  [orig-viewport dest-viewport]
+        scroll-diff (d/nilv scroll-diff 0)
+        offset     (-> (calc-offset orig-size dest-size top?)
+                       (update :y - (/ scroll-diff (d/nilv zoom 1))))
+        viewports  (remove nil? [orig-viewport dest-viewport])
 
         _          (doseq [viewport viewports]
                      (unclip viewport)
                      (when top?
                        (dom/set-style! viewport "align-self" "start")))
+
+        _          (when (and (some? orig-viewport) (not (zero? scroll-diff)))
+                     (dom/set-style! orig-viewport "translate" (dm/str "0 " (- scroll-diff) "px")))
 
         transition (when (not= (:id orig-frame) (:id dest-frame))
                      (make-transition (assoc params :offset offset)))
@@ -267,5 +382,6 @@
           ((:cancel transition)))
         (doseq [viewport viewports]
           (restore-clip viewport)
-          (dom/set-style! viewport "align-self" ""))
+          (dom/set-style! viewport "align-self" "")
+          (dom/set-style! viewport "translate" ""))
         progress))))
