@@ -149,3 +149,23 @@
                  "only the sets of the library are active")
            (t/is (not (contains? (ctos/get-active-set-ids status) nil))
                  "the tokens status does not carry a nil set id")))))))
+
+(t/deftest activating-a-theme-saves-a-status-in-a-file-without-one
+  ;; A file with tokens and no status reads as every theme inactive; the
+  ;; first activation saves a status with the theme and its sets
+  (t/async
+    done
+    (let [file     (update (setup-file) :data dissoc :tokens-status)
+          store    (ths/setup-store file)
+          theme-id (thi/id :theme-inactive)
+          set-id   (thi/id :set-inactive)
+          events   [(dwtl/set-token-theme-active theme-id true)]]
+
+      (tohs/run-store-async
+       store done events
+       (fn [new-state]
+         (let [status (get-tokens-status (ths/get-file-from-state new-state))]
+           (t/is (ctos/tokens-status? status) "the file has a status")
+           (t/is (ctos/theme-active? status theme-id))
+           (t/is (ctos/set-active? status set-id))
+           (t/is (not (ctos/theme-active? status (thi/id :theme-active))))))))))

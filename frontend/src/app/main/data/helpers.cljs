@@ -13,7 +13,8 @@
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
-   [app.common.types.path :as path]))
+   [app.common.types.path :as path]
+   [app.common.types.tokens-status :as ctos]))
 
 (defn lookup-profile
   ([state]
@@ -51,9 +52,14 @@
     (cfo/get-tokens-lib tokens-source-data)))
 
 (defn lookup-tokens-status
+  "The tokens status of the current file. A file with tokens but no
+  status (some imports set the library alone) reads as an empty status,
+  with every theme and set inactive; the first change to it saves one."
   [state]
   (let [current-file-data (lookup-file-data state)] ;; Tokens status is always in the current file
-    (cfo/get-tokens-status current-file-data)))
+    (or (cfo/get-tokens-status current-file-data)
+        (when (some? (lookup-tokens-lib state))
+          ctos/empty-tokens-status))))
 
 (defn get-page
   [fdata page-id]
