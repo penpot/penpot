@@ -59,13 +59,19 @@
 
         hint         (tr "modals.delete-unpublish-shared-confirm.activated.hint" (i18n/c count-files))
 
-        accept-fn
+        accept
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (modal/hide))
            (on-accept)))
+
+        accept-fn
+        (mf/use-fn
+         (mf/deps accept)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept)))
 
         cancel
         (mf/use-fn
@@ -91,7 +97,8 @@
            (rx/subs! #(reset! references* %))))
 
     [:> dialog* {:size "medium"
-                 :on-close cancel}
+                 :on-close cancel
+                 :on-enter accept}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

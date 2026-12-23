@@ -54,7 +54,8 @@
            (accept)))]
 
     [:> dialog* {:size "medium"
-                 :on-close accept}
+                 :on-close accept
+                 :on-enter accept}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

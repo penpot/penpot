@@ -42,12 +42,18 @@
         accept-style (or accept-style :danger)
         title        (or title (tr "ds.confirm-title"))
 
-        accept-fn
-        (mf/use-callback
-         (fn [event]
-           (dom/prevent-default event)
+        accept
+        (mf/use-fn
+         (fn []
            (st/emit! (modal/hide))
            (on-accept props)))
+
+        accept-fn
+        (mf/use-fn
+         (mf/deps accept)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept)))
 
         ;; The close button, Escape and the cancel button all cancel.
         cancel
@@ -65,7 +71,8 @@
 
     ;; A list of components needs more room than a plain question.
     [:> dialog* {:size (if (seq items) "medium" "small")
-                 :on-close cancel}
+                 :on-close cancel
+                 :on-enter accept}
      [:> modal-header* {:title title}]
 
      [:> modal-content* {:class (stl/css :modal-content)}

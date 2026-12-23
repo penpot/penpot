@@ -387,7 +387,8 @@
     ;; Illustration on the left, text on the right: the title stays in
     ;; the text column instead of the DS header.
     [:> dialog* {:size "large"
-                 :on-close handle-close-dialog}
+                 :on-close handle-close-dialog
+                 :on-enter handle-close-dialog}
      [:> modal-content* {:class (stl/css :modal-success-content)}
       [:div {:class (stl/css :modal-start)}
        [:> raw-svg* {:id (if (= "light" (:theme profile)) "logo-subscription-light" "logo-subscription")
@@ -882,10 +883,19 @@
         (mf/use-fn
          (fn []
            (modal/hide!)
-           (dnt/go-to-nitrate-billing)))]
+           (dnt/go-to-nitrate-billing)))
+
+        handle-primary-click
+        (mf/use-fn
+         (mf/deps subscription-type has-billing-access? handle-continue-click)
+         (fn []
+           (if has-billing-access?
+             (handle-continue-click)
+             (dom/open-new-window (dm/str "mailto:sales@penpot.app?subject=Switch%20to%20the%20" subscription-type "%20plan")))))]
 
     [:> dialog* {:size "large"
-                 :on-close handle-close-dialog}
+                 :on-close handle-close-dialog
+                 :on-enter handle-primary-click}
      [:> modal-header* {:title (tr "nitrate.contact-sales.title" subscription-type)}]
 
      [:> modal-content* {:class (stl/css :modal-content)}
@@ -904,15 +914,12 @@
                    :type "button"
                    :on-click handle-close-dialog}
        (tr "ds.confirm-cancel")]
-      (if has-billing-access?
-        [:> button* {:variant "primary"
-                     :type "button"
-                     :on-click handle-continue-click}
-         (tr "labels.continue")]
-        [:> button* {:variant "primary"
-                     :type "button"
-                     :on-click #(dom/open-new-window (dm/str "mailto:sales@penpot.app?subject=Switch%20to%20the%20" subscription-type "%20plan"))}
-         (tr "nitrate.contact-sales.button")])]]))
+      [:> button* {:variant "primary"
+                   :type "button"
+                   :on-click handle-primary-click}
+       (if has-billing-access?
+         (tr "labels.continue")
+         (tr "nitrate.contact-sales.button"))]]]))
 
 (mf/defc nitrate-cancel-contact-sales-dialog
   {::mf/register modal/components
@@ -931,10 +938,17 @@
         handle-close-dialog
         (mf/use-fn
          (fn []
-           (modal/hide!)))]
+           (modal/hide!)))
+
+        on-contact-us
+        (mf/use-fn
+         (mf/deps mailto-url)
+         (fn []
+           (dom/open-new-window mailto-url)))]
 
     [:> dialog* {:size "large"
-                 :on-close handle-close-dialog}
+                 :on-close handle-close-dialog
+                 :on-enter on-contact-us}
      [:> modal-header* {:title (tr "nitrate.subscription.settings.manual-cancel")}]
 
      [:> modal-content* {:class (stl/css :modal-content)}
@@ -947,5 +961,5 @@
       [:> button* {:class (stl/css :button-full-width)
                    :variant "primary"
                    :type "button"
-                   :on-click #(dom/open-new-window mailto-url)}
+                   :on-click on-contact-us}
        (tr "labels.contact-us")]]]))

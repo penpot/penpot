@@ -42,7 +42,8 @@
 
     ;; Illustration on the left, text on the right: the title stays in
     ;; the text column instead of the DS header.
-    [:> dialog* {:size "large"}
+    [:> dialog* {:size "large"
+                 :on-enter on-create-organization}
      [:> modal-content* {:class (stl/css :modal-content)}
       [:div {:class (stl/css :modal-start)}
        [:> raw-svg* {:id svg-id

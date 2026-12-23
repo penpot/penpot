@@ -1302,7 +1302,8 @@
     ;; Every exit (its button or Escape) records that the user saw it.
     [:> dialog* {:size "large"
                  :hide-close true
-                 :on-close handle-gotit-click}
+                 :on-close handle-gotit-click
+                 :on-enter handle-gotit-click}
      [:> modal-header* {:title "IMPORTANT INFORMATION ABOUT NEW COMPONENTS"}]
      [:> modal-content* {}
       [:div {:class (stl/css :info-content)}
