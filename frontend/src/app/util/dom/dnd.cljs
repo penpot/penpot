@@ -91,8 +91,10 @@
 
 (defn has-type?
   [e data-type]
-  (let [dt (.-dataTransfer e)]
-    (.includes (.-types dt) data-type)))
+  (boolean
+   (when-let [dt (.-dataTransfer e)]
+     (when-let [types (.-types dt)]
+       (.includes types data-type)))))
 
 (defn from-child?
   [e]
