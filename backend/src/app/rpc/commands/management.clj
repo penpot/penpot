@@ -12,7 +12,6 @@
    [app.binfile.v3 :as bf.v3]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
-   [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -298,42 +297,20 @@
 (def sql:move-files
   "update file set project_id = ? where id = ANY(?)")
 
-(def ^:private sql:get-relations-across-teams
-  "SELECT flr.file_id, flr.library_file_id,
-          (f.deleted_at IS NULL OR f.deleted_at > now()) AS is_restorable
-     FROM file_library_rel AS flr
-     JOIN file AS f ON (f.id = flr.file_id)
-     JOIN project AS p ON (p.id = f.project_id)
-     JOIN file AS lf ON (lf.id = flr.library_file_id)
-     JOIN project AS lp ON (lp.id = lf.project_id)
-    WHERE (flr.file_id = ANY(?) OR flr.library_file_id = ANY(?))
-      AND lp.team_id != p.team_id")
-
-(defn- absorb-libraries-across-teams
-  "Absorb each library linked to or from the files `file-ids` that is now
-  in another team than the file using it into that file, and unlink them,
-  as deleting the library would. A file in the trash is only unlinked once it
-  can't be restored. Run after the files move to another team."
-  [{:keys [::db/conn] :as cfg} file-ids]
-  (let [ids  (db/create-array conn "uuid" file-ids)
-        rels (db/exec! conn [sql:get-relations-across-teams ids ids])]
-    (doseq [[library-id rels] (group-by :library-file-id (filter :is-restorable rels))]
-      ;; As on deletion, a failed absorption does not stop the move: the
-      ;; savepoint undoes it for all the files using the library, which keep
-      ;; the data they had and are unlinked too.
-      (let [sp (db/savepoint conn "absorb-library")]
-        (try
-          (files/absorb-library cfg library-id :file-ids (mapv :file-id rels))
-          (catch Throwable cause
-            (db/rollback! conn sp)
-            (l/warn :hint "error on absorbing library"
-                    :library-id (str library-id)
-                    :cause cause))
-          (finally
-            (db/release! conn sp)))))
-    (doseq [{:keys [file-id library-file-id]} rels]
-      (db/delete! conn :file-library-rel {:file-id file-id
-                                          :library-file-id library-file-id}))))
+(def sql:delete-broken-relations
+  "with broken as (
+     (select * from file_library_rel as flr
+       inner join file as f on (flr.file_id = f.id)
+       inner join project as p on (f.project_id = p.id)
+       inner join file as lf on (flr.library_file_id = lf.id)
+       inner join project as lp on (lf.project_id = lp.id)
+       where p.id = ANY(?)
+         and lp.team_id != p.team_id)
+   )
+   delete from file_library_rel as rel
+    using broken as br
+    where rel.file_id = br.file_id
+      and rel.library_file_id = br.library_file_id")
 
 (defn move-files
   [{:keys [::db/conn] :as cfg} {:keys [profile-id ids project-id] :as params}]
@@ -342,6 +319,8 @@
         files   (->> (db/exec! conn [sql:get-files fids])
                      (map files/decode-row))
         source  (into #{} (map :project-id) files)
+        pids    (->> (conj source project-id)
+                     (db/create-array conn "uuid"))
         ;; A move carries a single origin team in its props: refuse
         ;; mixed-origin requests up front instead of guessing.
         source-teams (into #{} (keep :team-id) files)]
@@ -378,7 +357,8 @@
       ;; move all files to the project
       (db/exec-one! conn [sql:move-files project-id fids])
 
-      (absorb-libraries-across-teams cfg ids)
+      ;; delete possible broken relations on moved files
+      (db/exec-one! conn [sql:delete-broken-relations pids])
 
       ;; Update the modification date of the all affected projects
       ;; ensuring that the destination project is the most recent one.
@@ -432,8 +412,7 @@
 
   The operation also:
   - Updates the project's team assignment
-  - Absorbs the libraries now in another team than the files using them
-    into those files, and unlinks them
+  - Cleans up any broken library relations after the move
 
   Throws:
   - :cant-move-to-same-team if trying to move project to its current team
@@ -442,7 +421,10 @@
   [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id project-id] :as params}]
   ;; Lock before reading or validating; retain get-by-id's not-found behavior.
   (proj/get-project-for-update cfg project-id)
-  (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})]
+  (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})
+        pids    (->> (db/query conn :project {:team-id (:team-id project)} {:columns [:id]})
+                     (map :id)
+                     (db/create-array conn "uuid"))]
 
     (when (= team-id (:team-id project))
       (ex/raise :type :validation
@@ -470,11 +452,8 @@
                 {:team-id team-id}
                 {:id project-id})
 
-    (absorb-libraries-across-teams cfg (->> (db/query conn :file
-                                                      {:project-id project-id}
-                                                      {:columns [:id]
-                                                       ::db/remove-deleted false})
-                                            (map :id)))
+    ;; delete possible broken relations on moved files
+    (db/exec-one! conn [sql:delete-broken-relations pids])
 
     ;; The project, and everything under it, leaves the source team. The
     ;; destination team only gains access, so it is not announced.
