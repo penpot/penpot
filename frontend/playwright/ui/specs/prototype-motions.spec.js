@@ -153,3 +153,18 @@ test("A hover can change the fill, the shadow and the corners", async ({
   await menu.getByRole("button", { name: "Remove shadow" }).click();
   await expect(menu.getByRole("button", { name: "Add shadow" })).toBeVisible();
 });
+
+test("The layers of other places have the name of their parent", async ({
+  page,
+}) => {
+  const { workspace, menu } = await openBoard(page);
+  // Another rectangle in the same board, with the same name
+  await page.keyboard.press("ControlOrMeta+d");
+  await expect(workspace.layers.getByTestId("layer-row")).toHaveCount(3);
+  await addMotion(menu);
+  await menu.getByPlaceholder("Add layer").click();
+  await expect(page.getByRole("option")).toHaveText([
+    "Board",
+    "Board / Rectangle",
+  ]);
+});

@@ -85,3 +85,12 @@
     pointer-events: auto;
   }
 }
+
+// The browser puts an outline in the layers with any focus, and the clicks and
+// the taps give it too
+.fixed,
+.not-fixed {
+  g:focus:not(:focus-visible) {
+    outline: none;
+  }
+}

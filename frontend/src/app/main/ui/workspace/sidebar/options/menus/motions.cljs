@@ -83,15 +83,29 @@
   (not (cfh/svg-raw-shape? shape)))
 
 (defn get-target-shapes
-  "The layers that a layer can move: the ones of its outermost board."
+  "The layers that a layer can move: the ones of its outermost board, being the
+  ones that it contains the first."
   [objects shape-id]
   (let [root-id (->> (cfh/get-parent-ids objects shape-id)
                      (cons shape-id)
                      (remove uuid/zero?)
                      (last))]
-    (->> (cfh/get-children-ids-with-self objects root-id)
+    (->> (concat (cfh/get-children-ids-with-self objects shape-id)
+                 (cfh/get-children-ids-with-self objects root-id))
+         (distinct)
          (keep (d/getf objects))
          (filter can-move?))))
+
+(defn get-layer-label
+  "The name of a layer, as seen from another one. The boards usually repeat the
+  names of their layers, so the ones of other places have the name of their
+  parent too."
+  [objects shape-id {:keys [id name parent-id]}]
+  (if (or (= id shape-id)
+          (= parent-id shape-id)
+          (uuid/zero? parent-id))
+    name
+    (dm/str (dm/get-in objects [parent-id :name]) " / " name)))
 
 (defn get-movers
   "The other layers that move this one, with the motion that does it."
@@ -245,10 +259,9 @@
 
 (mf/defc target-item*
   {::mf/private true}
-  [{:keys [target shape has-look is-removable on-remove on-change on-change-look]}]
+  [{:keys [target shape name has-look is-removable on-remove on-change on-change-look]}]
   (let [shape-id     (:shape target)
         steps        (:steps target)
-        name         (:name shape "--")
         start-label  (tr "workspace.options.motion.start")
         end-label    (tr "workspace.options.motion.end")
 
@@ -362,7 +375,9 @@
             (let [used (into #{} (map :shape) targets)]
               (->> (get-target-shapes objects shape-id)
                    (remove #(contains? used (:id %)))
-                   (mapv (fn [{:keys [id name]}] {:id (str id) :label name}))))))]
+                   (mapv (fn [shape]
+                           {:id (str (:id shape))
+                            :label (get-layer-label objects shape-id shape)}))))))]
 
     [:div {:class (stl/css :motion)}
      [:> prototype-pill* {:title (trigger-name (:trigger motion))
@@ -403,6 +418,9 @@
           [:> target-item* {:key (dm/str shape)
                             :target target
                             :shape (get objects shape)
+                            :name (if-let [shape (get objects shape)]
+                                    (get-layer-label objects shape-id shape)
+                                    "--")
                             :has-look (contains? ctsm/look-triggers (:trigger motion))
                             :on-change-look change-look
                             :is-removable (> (count targets) 1)

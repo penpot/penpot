@@ -250,6 +250,16 @@ test("The mouse gives the focus without starting the hover", async ({
   await page.mouse.up();
   await leave(viewer);
   await expect.poll(() => scale(viewer, image)).toBeCloseTo(1, 2);
+
+  // It's not shown either: the outline is only for the keyboard
+  const outline = () =>
+    page.evaluate(() => {
+      const node = document.activeElement;
+      return [node.id, getComputedStyle(node).outlineStyle];
+    });
+  expect(await outline()).toEqual([`shape-${card}`, "none"]);
+  await page.keyboard.press("Tab");
+  expect((await outline())[1]).toBe("auto");
 });
 
 test.describe("With a finger", () => {
