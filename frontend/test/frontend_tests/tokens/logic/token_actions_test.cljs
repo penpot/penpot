@@ -1352,8 +1352,7 @@
             text-1 (cths/get-shape file :text-1)
             events [(dwta/apply-token {:shape-ids [(:id text-1)]
                                        :attributes #{:font-family}
-                                       :token (toht/get-token file "body-font")
-                                       :on-update-shape dwta/update-font-family})]]
+                                       :token (toht/get-token file "body-font")})]]
         (tohs/run-store-async
          store done events
          (fn [new-state]
