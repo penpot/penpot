@@ -262,9 +262,9 @@
 
 (def ^:dynamic *defer-unreachable*
   "When true, the conversions of older forms that need a copy's near main
-  (`convert-swap-slots`, `convert-text-overrides`) leave as they are the
-  shapes whose near main they cannot reach, for a later pass with more
-  libraries."
+  (`convert-swap-slots`, `convert-text-overrides`, `convert-pre-slot-swaps`,
+  `add-flip-overrides`) leave as they are the shapes they need more libraries
+  for, and mark the data for a later pass (`convert-deferred`)."
   false)
 
 (defn- find-swap-position
@@ -359,8 +359,9 @@
   other slot (a swap in a main, or a slot a copy inherited) is dropped.
 
   Every pairing is found on the data as it was. With
-  `*defer-unreachable*`, a slot whose near main cannot be reached is
-  left, and the data carries `::deferred-swaps` in its metadata."
+  `*defer-unreachable*`, a slot with no child to pair it with, which a
+  library may hold, is left, and the data carries `::deferred-swaps` in its
+  metadata."
   [file-data libraries]
   (let [file      {:id (:id file-data) :data file-data}
         deferred? (volatile! false)
@@ -374,25 +375,26 @@
               shape'
               (let [parent-ref (ctf/find-content-ref-shape file container libraries parent
                                                            :include-deleted? true
-                                                           :with-context? true)]
+                                                           :with-context? true)
+                    in-copy?   (swap-made-in-copy? shape slot parent-ref file libraries)
+                    position   (when (and in-copy? (some? parent-ref))
+                                 (find-swap-position parent-ref libraries slot))]
                 (cond
-                  (not (swap-made-in-copy? shape slot parent-ref file libraries))
+                  (not in-copy?)
                   shape'
 
-                  (and (nil? parent-ref) *defer-unreachable*)
+                  (and (nil? position) *defer-unreachable*)
                   (do (vreset! deferred? true)
                       shape)
 
                   :else
-                  (let [position (when parent-ref
-                                   (find-swap-position parent-ref libraries slot))]
-                    (cond-> (-> shape'
-                                (assoc :shape-ref (or (:id position) slot))
-                                (update :touched (fnil conj #{}) :swap-group))
-                      ;; keep it where the user sees it
-                      (and (some? position)
-                           (away-from-position? file container libraries shape position))
-                      (update :touched conj :geometry-group))))))))
+                  (cond-> (-> shape'
+                              (assoc :shape-ref (or (:id position) slot))
+                              (update :touched (fnil conj #{}) :swap-group))
+                    ;; keep it where the user sees it
+                    (and (some? position)
+                         (away-from-position? file container libraries shape position))
+                    (update :touched conj :geometry-group)))))))
 
         convert-container
         (fn [container]
@@ -420,6 +422,19 @@
          (and (some? component)
               (= (:shape-ref shape) (:main-instance-id component))))))
 
+(defn- maybe-swap-without-slot?
+  "Whether the copy head `shape` may hold a swap made before swap slots that
+  only a library not loaded can tell: the near main of its parent,
+  `parent-ref`, or its own component cannot be reached."
+  [shape parent-ref file libraries]
+  (and (nil? (cfss/get-swap-slot shape))
+       (not (ctk/touched-group? shape :swap-group))
+       (not-any? #(= % (:shape-ref shape)) (:shapes parent-ref))
+       (let [component (ctf/resolve-component shape file libraries :include-deleted? true)]
+         (or (nil? component)
+             (and (nil? parent-ref)
+                  (= (:shape-ref shape) (:main-instance-id component)))))))
+
 (defn convert-pre-slot-swaps
   "Store as override groups the swaps of the file made before swap slots,
   which left the swapped copy head pointing at the root of its own
@@ -428,9 +443,12 @@
   its geometry is marked as touched when it sits elsewhere than that child
   would place it. A head whose near main cannot be reached, or with no
   such child, is left as it is. Every pairing is found on the data as it
-  was."
+  was. With `*defer-unreachable*`, the data carries
+  `::deferred-pre-slot-swaps` in its metadata when a library not loaded may
+  tell of more swaps."
   [file-data libraries]
-  (let [file {:id (:id file-data) :data file-data}
+  (let [file      {:id (:id file-data) :data file-data}
+        deferred? (volatile! false)
 
         convert-shape
         (fn [container shape]
@@ -443,6 +461,9 @@
                     position   (when (and (some? parent-ref)
                                           (swap-without-slot? shape parent-ref file libraries))
                                  (find-replaced-shape file container libraries shape))]
+                (when (and *defer-unreachable*
+                           (maybe-swap-without-slot? shape parent-ref file libraries))
+                  (vreset! deferred? true))
                 (when (some? position)
                   (cond-> (-> shape
                               (assoc :shape-ref (:id position))
@@ -454,8 +475,12 @@
         convert-container
         (fn [container]
           (let [converted (into [] (keep #(convert-shape container %)) (vals (:objects container)))]
-            (reduce #(assoc-in %1 [:objects (:id %2)] %2) container converted)))]
-    (ctf/update-containers file-data convert-container)))
+            (reduce #(assoc-in %1 [:objects (:id %2)] %2) container converted)))
+
+        file-data (ctf/update-containers file-data convert-container)]
+    (cond-> file-data
+      @deferred?
+      (vary-meta assoc ::deferred-pre-slot-swaps true))))
 
 (defn- mirror-flips
   "The flips `shape` shows, [x? y?]: its flags, or for a group, which clears
@@ -480,9 +505,23 @@
   whose flips against its copy root differ from those of its near main
   against the main's root now also holds `:flip-group`, so it keeps them;
   where they are the same it takes its main's flips from now on. A shape
-  whose near main cannot be reached keeps them too."
+  whose near main cannot be reached keeps them too; with
+  `*defer-unreachable*` it is left, and the data carries `::deferred-flips`
+  in its metadata."
   [file-data libraries]
-  (let [file {:id (:id file-data) :data file-data}
+  (let [file      {:id (:id file-data) :data file-data}
+        deferred? (volatile! false)
+
+        ;; until the near main of its parent is reached, a head may hold a
+        ;; swap not paired yet, which refers to its own main
+        unpaired?
+        (fn [container shape]
+          (let [parent (ctn/get-shape container (:parent-id shape))]
+            (and (ctk/instance-head? shape)
+                 (ctk/in-component-copy? parent)
+                 (or (some? (cfss/get-swap-slot shape))
+                     (nil? (ctf/find-content-ref-shape file container libraries parent
+                                                       :include-deleted? true))))))
 
         convert-shape
         (fn [container shape]
@@ -499,14 +538,24 @@
                               (if (= (:id shape) (:id root))
                                 (not= (mirror-flips shape) (mirror-flips ref))
                                 (not= (flips-against shape root) (flips-against ref ref-root))))]
-              (when own?
+              (cond
+                (and *defer-unreachable*
+                     (or (nil? ref) (unpaired? container shape)))
+                (do (vreset! deferred? true)
+                    nil)
+
+                own?
                 (update shape :touched conj :flip-group)))))
 
         convert-container
         (fn [container]
           (let [converted (into [] (keep #(convert-shape container %)) (vals (:objects container)))]
-            (reduce #(assoc-in %1 [:objects (:id %2)] %2) container converted)))]
-    (ctf/update-containers file-data convert-container)))
+            (reduce #(assoc-in %1 [:objects (:id %2)] %2) container converted)))
+
+        file-data (ctf/update-containers file-data convert-container)]
+    (cond-> file-data
+      @deferred?
+      (vary-meta assoc ::deferred-flips true))))
 
 (def ^:private legacy-text-groups
   #{:text-content-attribute :text-content-structure :text-content-structure-same-attrs})
@@ -585,3 +634,23 @@
     (cond-> file-data
       @deferred?
       (vary-meta assoc ::deferred-texts true))))
+
+(defn deferred?
+  "Whether a conversion left shapes of the file for a later pass, see
+  `*defer-unreachable*`."
+  [file-data]
+  (let [data (meta file-data)]
+    (or (contains? data ::deferred-swaps)
+        (contains? data ::deferred-texts)
+        (contains? data ::deferred-pre-slot-swaps)
+        (contains? data ::deferred-flips))))
+
+(defn convert-deferred
+  "Convert the shapes left for a pass with more libraries, in the order the
+  migrations run the conversions."
+  [file-data libraries]
+  (-> file-data
+      (convert-swap-slots libraries)
+      (convert-text-overrides libraries)
+      (convert-pre-slot-swaps libraries)
+      (add-flip-overrides libraries)))
