@@ -856,12 +856,12 @@
        (t/is (= red (ftm/fill-of :copy-child)))))))
 
 (defn- watch-touches
-  "Collect the ids of the components that `touch-component` events touch from
+  "Collect the ids of the components that `touch-components` events touch from
   now on. Returns `[ids-atom subscription]`."
   []
   (let [touched (atom #{})
-        sub     (rx/sub! (rx/filter (ptk/type? ::dwl/touch-component) st/stream)
-                         (fn [event] (swap! touched conj (first @event))))]
+        sub     (rx/sub! (rx/filter (ptk/type? ::dwl/touch-components) st/stream)
+                         (fn [event] (swap! touched into (map first) @event)))]
     [touched sub]))
 
 (t/deftest ^:async undo-and-redo-steps-wait-for-the-watcher

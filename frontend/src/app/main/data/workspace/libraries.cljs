@@ -1717,53 +1717,40 @@
                                      :callback do-update}
                             :tag :sync-dialog))))))))))
 
-(defn- commit-component-touches
-  [origin state ids target-id revision-undo-group context]
-  (let [file-id (or target-id (:current-file-id state))]
-    (when (dch/restore-allows-commit? state file-id context)
-      (let [data    (dsh/lookup-file-data state file-id)
-            now     (ct/now)
-            changes (reduce (fn [changes id] (pcb/touch-component changes id now))
-                            (-> (pcb/empty-changes origin)
-                                (pcb/with-library-data data))
-                            ids)]
-        (when (seq (:redo-changes changes))
-          (rx/of (dch/commit-changes {:origin origin
-                                      :file-id file-id
-                                      :redo-changes (:redo-changes changes)
-                                      :undo-changes []
-                                      :save-undo? false
-                                      :revision-tags #{:derived/touch-component}
-                                      :revision-undo-group revision-undo-group
-                                      ::dch/derived-from context
-                                      ;; Follows an already applied change, including undo/redo.
-                                      :ignore-save-lock true})))))))
-
-(defn- touch-components
-  [ids file-id revision-undo-group context]
-  (ptk/reify ::touch-components
-    ptk/WatchEvent
-    (watch [it state _]
-      (commit-component-touches it state ids file-id revision-undo-group context))))
-
-(defn touch-component
-  "Update the modified-at attribute of the component to now"
-  ([id] (touch-component id nil))
-  ([id revision-undo-group]
-   (touch-component id revision-undo-group nil))
-  ([id revision-undo-group context]
-   (touch-component id revision-undo-group (:file-id context) context))
-  ([id revision-undo-group file-id context]
+(defn touch-components
+  "Update the modified-at attribute of the components `ids` of the file
+  `file-id` (the open one when nil) to now, in a single commit. `context`
+  is the state of the edit it follows, if any (`dch/get-commit-context`)."
+  ([ids] (touch-components ids nil nil nil))
+  ([ids file-id revision-undo-group context]
    (dm/assert!
-    "expected valid uuid for `id`"
-    (uuid? id))
-   (ptk/reify ::touch-component
+    "expected a collection of uuids for `ids`"
+    (every? uuid? ids))
+   (ptk/reify ::touch-components
      cljs.core/IDeref
-     (-deref [_] [id file-id])
+     (-deref [_] (map #(vector % file-id) ids))
 
      ptk/WatchEvent
      (watch [it state _]
-       (commit-component-touches it state [id] file-id revision-undo-group context)))))
+       (let [file-id (or file-id (:current-file-id state))]
+         (when (dch/restore-allows-commit? state file-id context)
+           (let [data    (dsh/lookup-file-data state file-id)
+                 now     (ct/now)
+                 changes (reduce (fn [changes id] (pcb/touch-component changes id now))
+                                 (-> (pcb/empty-changes it)
+                                     (pcb/with-library-data data))
+                                 ids)]
+             (when (seq (:redo-changes changes))
+               (rx/of (dch/commit-changes {:origin it
+                                           :file-id file-id
+                                           :redo-changes (:redo-changes changes)
+                                           :undo-changes []
+                                           :save-undo? false
+                                           :revision-tags #{:derived/touch-component}
+                                           :revision-undo-group revision-undo-group
+                                           ::dch/derived-from context
+                                           ;; Follows an already applied change, including undo/redo.
+                                           :ignore-save-lock true}))))))))))
 
 (defn- persist-shared-component-thumbnails
   "Update the thumbnails of `components`, a coll of [component-id file-id],
@@ -1792,12 +1779,10 @@
 
      ptk/WatchEvent
      (watch [_ _ _]
-       (rx/concat
-        (->> (rx/from component-ids)
-             (rx/map #(touch-component % revision-undo-group file-id (::source-context provenance))))
-        (rx/of
-         (launch-components-sync component-ids file-id undo-group
-                                 (assoc provenance :revision-undo-group revision-undo-group))))))))
+       (rx/of
+        (touch-components component-ids file-id revision-undo-group (::source-context provenance))
+        (launch-components-sync component-ids file-id undo-group
+                                (assoc provenance :revision-undo-group revision-undo-group)))))))
 
 (def ^:private propagation-tail-ms
   "Wait after the work that sets the token values ends, for the commits
@@ -1939,7 +1924,7 @@
 
                   :else
                   ;; Undos only bump :modified-at.
-                  (map #(vector [::touch-component % file-id nil provenance] revision-undo-group)
+                  (map #(vector [::touch-components % file-id nil provenance] revision-undo-group)
                        changed-components))))
 
             get-component-events
@@ -1951,9 +1936,19 @@
                             (components-changed id file-id undo-group revision-undo-group provenance)
                             ::propagated-component-changed
                             (ptk/data-event ::propagated-component-changed
-                                            [id file-id (::source-context provenance) revision-undo-group])
-                            (touch-component id revision-undo-group file-id
-                                             (::source-context provenance)))))
+                                            [id file-id (::source-context provenance) revision-undo-group]))))
+                   (rx/from)))
+
+            ;; One touch for all the components that share the file, the
+            ;; source state and the undo group
+            get-touch-events
+            (fn [components]
+              (->> components
+                   (group-by (fn [[[_ _ file-id _ provenance] revision-undo-group]]
+                               [file-id (::source-context provenance) revision-undo-group]))
+                   (map (fn [[[file-id context revision-undo-group] entries]]
+                          (touch-components (into #{} (map (comp second first)) entries)
+                                            file-id revision-undo-group context)))
                    (rx/from)))
 
             with-sync-barriers
@@ -1992,7 +1987,7 @@
                                             (reduce (fn [groups [key group]]
                                                       (assoc groups key (when (= group (get groups key group)) group)))
                                                     (d/ordered-map)))]
-                            (with-sync-barriers (get-component-events groups) (map second batch)))))))
+                            (with-sync-barriers (get-touch-events groups) (map second batch)))))))
                  (rx/share))
 
             notifier-s
@@ -2085,10 +2080,10 @@
                       (rx/buffer-until notifier-s)
                       (rx/map #(update-component-thumbnails (into #{} %))))
 
-                 ;; Undo/redo emit touch-component instead.
+                 ;; Undo/redo emit touch-components instead.
                  (->> component-events-s
-                      (rx/filter (ptk/type? ::touch-component))
-                      (rx/map deref)
+                      (rx/filter (ptk/type? ::touch-components))
+                      (rx/mapcat (comp rx/from deref))
                       (rx/map render-component-thumbnail-event))
 
                  rolled-back-thumbnails-s)

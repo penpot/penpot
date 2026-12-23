@@ -1625,7 +1625,7 @@
 
 (defn- get-touch-commits
   [commits]
-  (filterv #(= ::dwl/touch-component (:origin %)) @commits))
+  (filterv #(= ::dwl/touch-components (:origin %)) @commits))
 
 (t/deftest ^:async a-standalone-touch-does-not-claim-the-last-undo-group
   (await
@@ -1633,7 +1633,7 @@
      (^:async fn [{:keys [store page-id commits] :as fixture}]
        (let [group (uuid/next)]
          (ptk/emit! store (change-opacity page-id :main-child 1 0.5 {:undo-group group})
-                    (dwl/touch-component (cthi/id :component)))
+                    (dwl/touch-components [(cthi/id :component)]))
          (let [[source touch] (await (flush-commits fixture 2))
                [local] (get-touch-commits commits)]
            (t/is (= [group nil] (mapv :undo-group [source touch])))
