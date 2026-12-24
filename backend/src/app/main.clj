@@ -871,8 +871,9 @@
         [{:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :session-gc}
 
-         {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :objects-gc}
+         (when-not (contains? cf/flags :pause-file-history)
+           {:cron #penpot/cron "0 0 0 * * ?" ;; daily
+            :job :objects-gc})
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :storage-gc-deleted}

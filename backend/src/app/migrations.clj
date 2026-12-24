@@ -553,7 +553,10 @@
     :fn (mg/resource "app/migrations/sql/0161-mod-file-table-cleanup.sql")}
 
    {:name "0162-mod-storage-object-fillfactor"
-    :fn (mg/resource "app/migrations/sql/0162-mod-storage-object-fillfactor.sql")}])
+    :fn (mg/resource "app/migrations/sql/0162-mod-storage-object-fillfactor.sql")}
+
+   {:name "0163-add-file-change-cutover"
+    :fn (mg/resource "app/migrations/sql/0163-add-file-change-cutover.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

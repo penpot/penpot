@@ -535,6 +535,10 @@
     (not (slow-retry-pending? pstate))
     (dissoc :recovering)))
 
+(defn- reload-required?
+  [pstate]
+  (= :reload-required (get-in pstate [:error :code])))
+
 (defn- persistence-failed
   [commit-id cause]
   (ptk/reify ::persistence-failed
@@ -564,8 +568,14 @@
          ;; The terminal toast replaces the reconnect notice, hidden by tag.
          (rx/of (ptk/data-event ::error cause)
                 (ntf/hide :tag reconnecting-tag))
-         (if (notify-failure? pstate)
+         (cond
+           (reload-required? pstate)
+           (rx/of (errors/reload-required-notification))
+
+           (notify-failure? pstate)
            (rx/of (queue-failed-event pstate))
+
+           :else
            (rx/empty))
          ;; A transport failure that outlasts the backoff can still pass, so
          ;; the queue keeps trying at a slow pace.
@@ -579,7 +589,7 @@
       ;; Notifies without the global handlers, which may reload the file or
       ;; navigate away and lose the retained changes.
       (let [pstate (:persistence state)]
-        (when (notify-failure? pstate)
+        (when (and (not (reload-required? pstate)) (notify-failure? pstate))
           (errors/flash-persistence cause
                                     :retrying (slow-retry-pending? pstate)
                                     :busy (busy-server-error? (ex-data cause))))))))
@@ -956,6 +966,14 @@
                  :else
                  (persistence-failed commit-id cause)))))))
 
+(defn- stop-for-reload
+  [commit-id file-id]
+  (rx/of (persistence-failed commit-id
+                             (ex-info "The server requires a page reload"
+                                      {:type :persistence
+                                       :code :reload-required
+                                       :file-id file-id}))))
+
 (defn- send-queued-commit
   "Sends one queued commit and maps its outcome to persistence events."
   [request-id session-id {:keys [id file-id file-revn file-vern features] :as commit}]
@@ -982,8 +1000,12 @@
          ;; A response that carries no revision, including one that never
          ;; arrived, is treated as a failed save rather than a saved file.
          (rx/if-empty nil)
-         (rx/mapcat (fn [{:keys [revn rejected lagged]}]
-                      (if (and (int? revn) (<= 0 revn))
+         (rx/mapcat (fn [{:keys [revn rejected lagged reload]}]
+                      (cond
+                        (true? reload)
+                        (stop-for-reload id file-id)
+
+                        (and (int? revn) (<= 0 revn))
                         (rx/concat
                          (rx/of (update-file-revn file-id revn))
                          ;; Reverts the rejected commits before the queue moves on
@@ -991,12 +1013,17 @@
                            (rx/of (rollback-rejected commit rejected))
                            (rx/empty))
                          (rx/of (settle-saved-commit commit lagged)))
+
+                        :else
                         (rx/throw (ex-info "The save response has no valid revision"
                                            {:type :persistence
                                             :code :invalid-save-response
                                             :file-id file-id})))))
          (rx/catch (fn [cause]
-                     (rx/of (save-attempt-failed id cause (- (inst-ms (ct/now)) sent-at))))))))
+                     (let [{:keys [status type code]} (ex-data cause)]
+                       (if (and (= 400 status) (= :validation type) (= :update-file-v2-required code))
+                         (stop-for-reload id file-id)
+                         (rx/of (save-attempt-failed id cause (- (inst-ms (ct/now)) sent-at))))))))))
 
 (defn- persist-commit
   "Sends the queued commit, stamping the attempt first. A commit whose
@@ -1091,12 +1118,14 @@
      (update [_ state]
        (update state :persistence
                (fn [pstate]
-                 (-> pstate
-                     (dissoc :error :attempts :retry-token :retry-for)
-                     (assoc :run-id (uuid/next)
-                            :status :saving
-                            :recovering recovering)
-                     (update :last-progress-at d/nilv (inst-ms (ct/now)))))))
+                 (if (reload-required? pstate)
+                   pstate
+                   (-> pstate
+                       (dissoc :error :attempts :retry-token :retry-for)
+                       (assoc :run-id (uuid/next)
+                              :status :saving
+                              :recovering recovering)
+                       (update :last-progress-at d/nilv (inst-ms (ct/now))))))))
      ptk/WatchEvent
      (watch [_ _ _]
        (rx/of (run-persistence-task))))))
@@ -1287,12 +1316,15 @@
   (ptk/reify ::recover-persistence
     ptk/WatchEvent
     (watch [_ state _]
-      (let [{:keys [queue status run-id suspended]} (:persistence state)]
+      (let [{:keys [queue status run-id suspended] :as pstate} (:persistence state)]
         (rx/concat
          (if (and opened-file? suspended)
            (rx/of (restore-retries))
            (rx/empty))
          (cond
+           (reload-required? pstate)
+           (rx/empty)
+
            ;; A live retry episode owns its recovery through the backoff
            ;; scheduler; resuming here would bypass the attempt budget.
            ;; A suspended one has no scheduler left.

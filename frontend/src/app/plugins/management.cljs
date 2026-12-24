@@ -561,9 +561,7 @@
                          (rx/tap (fn [_]
                                    (update-dashboard team-id
                                                      (fn [state]
-                                                       (->> state
-                                                            (ptk/update (dd/delete-file {:id id :project-id project-id}))
-                                                            (ptk/update (dd/file-deleted project-id)))))))
+                                                       (ptk/update (dd/file-deleted {:id id :project-id project-id}) state)))))
                          (rx/map (constantly nil)))))))))
 
 (defn create-context

@@ -18,6 +18,7 @@
    [app.config :as cf]
    [app.main.constants :as mconst]
    [app.main.data.common :as dcm]
+   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.fonts :as df]
    [app.main.data.helpers :as dsh]
@@ -379,40 +380,57 @@
 ;; --- EVENT: delete-project
 
 (defn delete-project
-  [{:keys [id] :as params}]
+  [{:keys [id team-id]}]
   (ptk/reify ::delete-project
-    ptk/UpdateEvent
-    (update [_ state]
-      (update state :projects dissoc id))
-
     ptk/WatchEvent
     (watch [_ _ _]
-      (->> (rp/cmd! :delete-project {:id id})
-           (rx/ignore)))))
+      (if (cutover/paused?)
+        (rx/of (cutover/paused-notification))
+        (->> (rp/cmd! :delete-project {:id id})
+             (rx/mapcat
+              (fn [_]
+                (rx/of #(update % :projects dissoc id)
+                       (dcm/go-to-dashboard-recent :team-id team-id)
+                       (ntf/success (tr "dashboard.success-delete-project"))))))))))
 
-;; --- EVENT: delete-file
+;; --- EVENT: delete-files
 
 (defn file-deleted
-  [project-id]
+  [{:keys [id project-id]}]
   (ptk/reify ::file-deleted
-    ptk/UpdateEvent
-    (update [_ state]
-      (d/update-in-when state [:projects project-id :count] dec))))
-
-(defn delete-file
-  [{:keys [id project-id] :as params}]
-  (ptk/reify ::delete-file
     ptk/UpdateEvent
     (update [_ state]
       (-> state
           (d/update-when :files dissoc id)
           (d/update-when :shared-files dissoc id)
-          (d/update-when :recent-files dissoc id)))
+          (d/update-when :recent-files dissoc id)
+          (d/update-in-when [:projects project-id :count] dec)))))
 
+(defn delete-dashboard-files
+  [files]
+  (ptk/reify ::delete-dashboard-files
     ptk/WatchEvent
     (watch [_ _ _]
-      (->> (rp/cmd! :delete-file {:id id})
-           (rx/map (partial file-deleted project-id))))))
+      (if (cutover/paused?)
+        (rx/of (cutover/paused-notification))
+        (->> (rx/from files)
+             (rx/merge-map
+              (fn [{:keys [id] :as file}]
+                (->> (rp/cmd! :delete-file {:id id})
+                     (rx/map (constantly [:deleted file]))
+                     (rx/catch #(rx/of [:errors %])))))
+             (rx/reduce (fn [result [kind value]] (update result kind conj value))
+                        {:deleted [] :errors []})
+             (rx/mapcat
+              (fn [{:keys [deleted errors]}]
+                (rx/concat
+                 (rx/from (map file-deleted deleted))
+                 (when (seq deleted)
+                   (rx/of (clear-selected-files)))
+                 (if-let [error (first errors)]
+                   (rx/throw error)
+                   (when (seq deleted)
+                     (rx/of (ntf/success (tr "dashboard.success-delete-file" (i18n/c (count deleted)))))))))))))))
 
 ;; --- Rename File
 
@@ -440,6 +458,14 @@
 
 ;; --- Set File shared
 
+(defn- update-file-shared
+  [state id is-shared]
+  (-> state
+      (d/update-in-when [:files id :is-shared] (constantly is-shared))
+      (d/update-in-when [:recent-files id :is-shared] (constantly is-shared))
+      (cond-> (not is-shared)
+        (d/update-when :shared-files dissoc id))))
+
 (defn set-file-shared
   [{:keys [id is-shared] :as params}]
   (ptk/reify ::set-file-shared
@@ -451,26 +477,27 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (-> state
-          (d/update-in-when [:files id :is-shared] (constantly is-shared))
-          (d/update-in-when [:recent-files id :is-shared] (constantly is-shared))
-          (cond-> (not is-shared)
-            (d/update-when :shared-files dissoc id))))
+      (if is-shared
+        (update-file-shared state id true)
+        state))
 
     ptk/WatchEvent
     (watch [_ _ _]
-      (let [mdata  (meta params)
-            origin (::ev/origin mdata "dashboard")]
-        (rx/concat
-         (->> (rp/cmd! :set-file-shared (with-meta {:id id :is-shared is-shared} mdata))
-              (rx/ignore))
-         (when is-shared
-           (->> (rp/cmd! :get-file-summary {:id id})
-                (rx/map (fn [summary]
-                          (when (-> summary :variants :count pos?)
-                            (ev/event (merge {::ev/name "set-file-variants-shared"
-                                              ::ev/origin origin}
-                                             (select-keys mdata [::ev/context])))))))))))))
+      (if (and (not is-shared) (cutover/paused?))
+        (rx/throw (ex-info "Cutover operation is paused"
+                           {:type :restriction :code :cutover-operation-paused}))
+        (let [mdata   (meta params)
+              request (rp/cmd! :set-file-shared (with-meta {:id id :is-shared is-shared} mdata))]
+          (if is-shared
+            (rx/concat
+             (rx/ignore request)
+             (->> (rp/cmd! :get-file-summary {:id id})
+                  (rx/map (fn [summary]
+                            (when (-> summary :variants :count pos?)
+                              (ev/event (merge {::ev/name "set-file-variants-shared"
+                                                ::ev/origin (::ev/origin mdata "dashboard")}
+                                               (select-keys mdata [::ev/context]))))))))
+            (rx/map (fn [_] #(update-file-shared % id false)) request)))))))
 
 (defn set-file-thumbnail
   [file-id thumbnail-id]
@@ -822,7 +849,9 @@
               (rx/catch (fn [error]
                           (rx/concat
                            (rx/of (dcm/clear-progress))
-                           (on-error error))))))))))
+                           (if (cutover/paused-error? (ex-data error))
+                             (rx/of (cutover/paused-notification))
+                             (on-error error)))))))))))
 
 (defn delete-files-immediately
   [{:keys [team-id ids] :as params}]
@@ -946,7 +975,9 @@
                  (rx/catch (fn [error]
                              (rx/concat
                               (rx/of (dcm/clear-progress))
-                              (on-error error))))))))))))
+                              (if (cutover/paused-error? (ex-data error))
+                                (rx/of (cutover/paused-notification))
+                                (on-error error)))))))))))))
 
 
 
