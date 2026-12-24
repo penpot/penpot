@@ -336,12 +336,13 @@
 
 (def consumer
   "The allowlisted full rows travel to the admin console."
-  {:id      consumers/admin-console
-   :flag    :admin-console
-   :label   "admin-console"
-   :options {:pause-ms 60000}
-   :prepare prepare
-   :process process-chunk})
+  {:id            consumers/admin-console
+   :flag          :admin-console
+   :label         "admin-console"
+   :extra-columns [:id]
+   :options       {:pause-ms 60000}
+   :prepare       prepare
+   :process       process-chunk})
 
 (defmethod ig/init-key ::consumer
   [_ cfg]

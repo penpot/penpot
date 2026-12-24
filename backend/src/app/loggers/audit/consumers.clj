@@ -23,6 +23,11 @@
    the metrics. Each transport exports its own consumer definition. The
    garbage collection of the buffer lives in `app.loggers.audit.gc`.
 
+  The chunk query selects the shared event and cursor columns. A consumer
+  can request more as a vector of supported keys in `:extra-columns`
+  (currently `[:id]` for the Admin Console). The default query does not
+  require an `id` column.
+
   A consumer is a loop in a thread, not a job: the pass takes the tick
   lock, drains up to the frontier it found at its start and sleeps. The
   position is the pair `(xid, seq)`: the transaction that wrote the row
@@ -47,11 +52,19 @@
 (def nexus 1)
 (def admin-console 2)
 
+(def ^:private extra-column-sql
+  {:id "a.id"})
+
 (defn- check
   "Assert the shape of a consumer definition: the keys the framework needs to
   run its loop. A plain map fails at the use without this."
-  [consumer]
+  [{:keys [depends-on extra-columns] :as consumer}]
   (assert (integer? (:id consumer)) "consumer id must be an integer")
+  (assert (or (nil? depends-on) (integer? depends-on))
+          "consumer dependency id must be an integer")
+  (assert (or (nil? extra-columns)
+              (and (vector? extra-columns) (every? extra-column-sql extra-columns)))
+          "consumer extra columns must be a vector of supported column keys")
   (assert (keyword? (:flag consumer)) "consumer flag must be a keyword")
   (assert (string? (:label consumer)) "consumer label must be a string")
   (assert (fn? (:process consumer)) "consumer process must be a function")
@@ -169,16 +182,15 @@
   The tuple comparison walks the `(xid, seq)` index from the cursor; the
   snapshot cut leaves out every row whose transaction is still in flight,
   and the watermark bounds the pass to what was visible when it started,
-  so the pass always ends. The order is the insertion order that commits
-  respect: a transaction with a lower `xid` committed (or aborted) before
-  a higher one can be visible, and `seq` unties the rows of a single
-  transaction.
+  so the pass always ends. The second upper bound is the dependency
+  cursor, or the watermark again for a consumer without a dependency.
+  A transaction with a lower `xid` must finish before the query can expose
+  a higher one, and `seq` orders the rows of a single transaction.
 
   No `SKIP LOCKED` and no row lock: the tick mutex and the cursor lock
   already serialize the passes of this consumer, and the rows are only
    read."
-  "SELECT a.id,
-          a.name,
+  "SELECT %sa.name,
           a.type,
           a.source,
           a.created_at,
@@ -192,22 +204,24 @@
      FROM audit_log a
     WHERE (a.xid, a.seq) > (?::xid8, ?::bigint)
       AND (a.xid, a.seq) <= (?::xid8, ?::bigint)
+      AND (a.xid, a.seq) <= (?::xid8, ?::bigint)
       AND a.xid <= pg_snapshot_xmin(pg_current_snapshot())
     ORDER BY a.xid ASC, a.seq ASC
      LIMIT ?")
 
-(def ^:private sql:full-chunk
-  (format sql:chunk "a.props" "a.context"))
-
-(def ^:private sql:telemetry-chunk
-  (format sql:chunk
-          "CASE WHEN a.source LIKE 'telemetry:%' THEN a.props END"
-          "CASE WHEN a.source LIKE 'telemetry:%' THEN a.context END"))
+(defn- chunk-sql
+  [{:keys [id extra-columns]}]
+  (let [prefix (apply str (map #(str (extra-column-sql %) ", ") extra-columns))]
+    (if (= telemetry id)
+      (format sql:chunk prefix
+              "CASE WHEN a.source LIKE 'telemetry:%' THEN a.props END"
+              "CASE WHEN a.source LIKE 'telemetry:%' THEN a.context END")
+      (format sql:chunk prefix "a.props" "a.context"))))
 
 (def ^:private sql:last-visible
   "The frontier of the pass: the newest row whose transaction is already
-  committed, with the same visibility rule the chunk uses. The pass drains
-  up to it, so it always ends and every chunk but the last is full.
+   committed, with the same visibility rule the chunk uses. The pass never
+   drains past this row, so it always ends.
 
   The `ORDER BY` names the table column: `xid` alone would resolve to the
   text projection (`xid_text`) and sort '999' above '1000'."
@@ -272,14 +286,12 @@
         ::busy))))
 
 (defn- get-chunk-rows
-  [cfg consumer cursor watermark]
-  (->> (db/exec! cfg [(if (= telemetry (:id consumer))
-                        sql:telemetry-chunk
-                        sql:full-chunk)
-                      (:xid-text cursor) (:seq cursor)
-                      (:xid-text watermark) (:seq watermark)
-                      (or (:chunk-size (:options consumer)) chunk-size)])
-       (not-empty)))
+  [cfg sql cursor watermark limit-cursor limit]
+  (not-empty (db/exec! cfg [sql
+                            (:xid-text cursor) (:seq cursor)
+                            (:xid-text watermark) (:seq watermark)
+                            (:xid-text limit-cursor) (:seq limit-cursor)
+                            limit])))
 
 (defn- advance-cursor
   [{:keys [::db/conn]} consumer row]
@@ -287,8 +299,11 @@
 
 (defn- drain-chunks
   "Drain one consumer cursor chunk by chunk, one transaction per chunk, up
-  to the watermark of the pass. The processor receives the rows of each
-  chunk and returns {:processed n :skipped n}; the cursor advances past
+   to the watermark of the pass. An optional `:depends-on` adds the committed
+   cursor of another consumer as a bound, read without locking it in each
+   chunk. If that cursor is missing, the pass ends without reading more rows.
+   The processor receives the rows and returns {:processed n :skipped n};
+   the cursor advances past
   every row of the chunk in the same transaction, so a refusal (or a
   throw) rolls the advance back and the chunk is retried on the next pass.
   The send runs inside that transaction too: the `FOR UPDATE` on the
@@ -296,31 +311,38 @@
   `pg_snapshot_xmin` back for every consumer until the chunk ends.
   `totals` is updated after each committed chunk, so a pass that aborts
   later still reports what it already archived. Answers the totals."
-  [cfg conn consumer process-chunk watermark totals]
-  (loop []
-    ;; One transaction per chunk on the connection that holds the tick:
-    ;; fetch, process and advance commit (or roll back) together, and the
-    ;; next chunk sees a fresh snapshot. A pass needs no second connection.
-    (if-let [res (db/tx-run! (-> cfg (dissoc ::db/pool) (assoc ::db/conn conn))
-                             (fn [cfg]
-                               (db/exec! cfg ["SET LOCAL lock_timeout = '30s'"])
-                               (let [consumer-id (:id consumer)
-                                     cursor      (or (lock-cursor cfg consumer-id)
-                                                     (do (ensure-cursor cfg consumer-id)
-                                                         (lock-cursor cfg consumer-id)))]
-                                 (when-let [rows (get-chunk-rows cfg consumer cursor watermark)]
-                                   (let [res (process-chunk cfg rows)]
-                                     (advance-cursor cfg consumer-id (peek rows))
-                                     res)))))]
-      (do
-        ;; Committed: its rows count even if a later chunk fails.
-        (vswap! totals (fn [{:keys [processed skipped chunks]}]
-                         {:processed (+ (long processed) (long (or (:processed res) 0)))
-                          :skipped   (+ (long skipped) (long (or (:skipped res) 0)))
-                          :chunks    (inc (long chunks))}))
-        (px/sleep 100)
-        (recur))
-      @totals)))
+  [cfg conn {:keys [id depends-on options] :as consumer} process-chunk watermark totals]
+  (let [sql   (chunk-sql consumer)
+        limit (or (:chunk-size options) chunk-size)
+        cfg   (-> cfg (dissoc ::db/pool) (assoc ::db/conn conn))]
+    (loop []
+      ;; One transaction per chunk on the connection that holds the tick:
+      ;; fetch, process and advance commit (or roll back) together, and the
+      ;; next chunk sees a fresh snapshot. A pass needs no second connection.
+      (if-let [res (db/tx-run! cfg
+                               (fn [cfg]
+                                 (db/exec! cfg ["SET LOCAL lock_timeout = '30s'"])
+                                 (let [cursor       (or (lock-cursor cfg id)
+                                                        (do (ensure-cursor cfg id)
+                                                            (lock-cursor cfg id)))
+                                       limit-cursor (if (some? depends-on)
+                                                      (db/exec-one! cfg [sql:get-cursor depends-on])
+                                                      watermark)
+                                       rows         (when limit-cursor
+                                                      (get-chunk-rows cfg sql cursor watermark limit-cursor limit))]
+                                   (when rows
+                                     (let [res (process-chunk cfg rows)]
+                                       (advance-cursor cfg id (peek rows))
+                                       res)))))]
+        (do
+          ;; Committed: its rows count even if a later chunk fails.
+          (vswap! totals (fn [{:keys [processed skipped chunks]}]
+                           {:processed (+ (long processed) (long (or (:processed res) 0)))
+                            :skipped   (+ (long skipped) (long (or (:skipped res) 0)))
+                            :chunks    (inc (long chunks))}))
+          (px/sleep 100)
+          (recur))
+        @totals))))
 
 (def ^:private sql:lag
   "Events confirmed in the buffer that this consumer has not processed
@@ -460,11 +482,14 @@
   "Start the daemon thread of one consumer: a pass, a pause, forever.
 
   The pass may throw: the loop logs the failure and keeps going, because a
-  consumer that stops on the first refused chunk stops for good. Answers the
-  thread, to be interrupted on halt."
+  consumer that stops on the first refused chunk stops for good. A `::retry`
+  exception may specify `:pause-ms` for this pause. The chunk transaction
+  and tick lock end before the pause begins. Answers the thread, to be
+  interrupted on halt."
   [cfg consumer]
   (check consumer)
-  (let [label (:label consumer)]
+  (let [label         (:label consumer)
+        default-pause (or (:pause-ms (:options consumer)) sleep-ms)]
     (px/thread
       {:name (str "penpot/audit-consumer/" label)}
       (l/inf :hint "started" :consumer label)
@@ -473,17 +498,21 @@
           (when (px/interrupted?)
             (throw (InterruptedException. "interrupted")))
 
-          (try
-            (run-pass cfg consumer)
-            (catch InterruptedException cause
-              (throw cause))
-            (catch Throwable cause
-              (when-not (= ::retry (:type (ex-data cause)))
-                (l/err :hint "consumer pass failed, retrying after the pause"
-                       :consumer label
-                       :cause cause))))
-
-          (px/sleep (or (:pause-ms (:options consumer)) sleep-ms))
+          (let [retry-pause (try
+                              (run-pass cfg consumer)
+                              nil
+                              (catch InterruptedException cause
+                                (throw cause))
+                              (catch Throwable cause
+                                (let [{:keys [type pause-ms]} (ex-data cause)]
+                                  (if (= ::retry type)
+                                    pause-ms
+                                    (do
+                                      (l/err :hint "consumer pass failed, retrying after the pause"
+                                             :consumer label
+                                             :cause cause)
+                                      nil)))))]
+            (px/sleep (or retry-pause default-pause)))
           (recur))
 
         (catch InterruptedException _
