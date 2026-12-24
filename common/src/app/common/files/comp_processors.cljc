@@ -581,9 +581,10 @@
 (defn recompute-text-touched
   "The touched groups of a copy text `shape` that holds the text override
   groups of files older than the text overrides per style, given
-  its near main `ref`: each text override group the old ones allowed
-  (`cttx/text-overrides`) where the copy differs from `ref`, or all of them
-  when `ref` is nil. A shape that is not a copy keeps none."
+   its near main `ref`: each text override group the old ones allowed
+   (`cttx/text-overrides`) where the copy differs from `ref`, or all of them
+   when `ref` is nil. Existing per-style groups survive even when the style
+   equals the main's. A shape that is not a copy keeps none."
   [shape ref]
   (let [touched (:touched shape)
         allowed (cond
@@ -591,7 +592,10 @@
                   (content-group-alone? shape)         cttx/text-groups
                   :else                                (cttx/text-overrides touched))
         groups  (if (some? ref)
-                  (set/intersection allowed (cttx/override-groups (:content ref) (:content shape)))
+                  (into (set/intersection allowed (cttx/override-groups (:content ref) (:content shape)))
+                        (filter #(and (contains? cttx/style-units %)
+                                      (contains? allowed %)))
+                        touched)
                   allowed)]
     (cond-> (set/difference touched cttx/text-groups legacy-text-groups #{:content-group})
       (seq groups)
@@ -606,8 +610,9 @@
   one group per style unit (`cttx/style-units`). Older files still mark it
   with `:content-group` alone, which allows every group. Each copy text with
   the old groups is compared with its near main, and takes the groups the
-  old ones allowed where it differs. When the near main cannot be reached it
-  takes every group they allowed, so that it loses no override; with
+  old ones allowed where it differs, keeping any per-style groups it already
+  holds. When the near main cannot be reached it takes every group the old
+  ones allowed, so that it loses no override; with
   `*defer-unreachable*` it is left, and the data carries
   `::deferred` in its metadata."
   [file-data libraries]

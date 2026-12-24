@@ -14,6 +14,7 @@
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.migrations :as fmg]
    [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
@@ -141,6 +142,28 @@
                  (assoc :migrations (disj fmg/available-migrations "0045-convert-component-overrides")))
         file (fmg/migrate-file old (delay {}))]
     (t/is (= #{:content-group :text-content-fills} (touched file :copy-child)))))
+
+(t/deftest migration-keeps-a-converted-style-override-on-a-text-edited-during-rollback
+  (let [migration "0045-convert-component-overrides"
+        copy-text [[["Price" {:family "Inter" :size 20}]]]
+        old       (-> (thf/sample-file :file1)
+                      (thtx/add-text-component-with-copy [[["Price" {:size 20}]]])
+                      (ths/update-shape :copy-child :content (thtx/content copy-text))
+                      ;; The size was already an override when the older version changed the font.
+                      (ths/update-shape :copy-child :touched
+                                        #{:content-group :text-content-size :text-content-attribute})
+                      (assoc :migrations (disj fmg/available-migrations migration)))
+        file      (fmg/migrate-file old (delay {}))
+        converted (-> file
+                      (update :migrations disj migration)
+                      (fmg/migrate-file (delay {})))
+        synced    (-> file
+                      (thtx/set-text :main-child [[["Price" {:size 24}]]])
+                      (tho/propagate-component-changes :component1))]
+    (t/is (= #{:content-group :text-content-family :text-content-size}
+             (touched file :copy-child)))
+    (t/is (= (ths/get-shape file :copy-child) (ths/get-shape converted :copy-child)))
+    (t/is (= copy-text (thtx/text-of synced :copy-child)))))
 
 (t/deftest migration-converts-a-content-group-alone
   (let [old  (-> (old-copy [[["Cost: "] ["$10" {:weight 700}]]] #{:content-group})
