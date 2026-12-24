@@ -15,6 +15,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
    [app.main :as-alias main]
@@ -121,6 +122,7 @@
    ::db/transaction true}
   [cfg {:keys [::rpc/profile-id file-id label]}]
   (files/check-edition-permissions! cfg profile-id file-id)
+  (fchanges/check-history-writes)
   ;; NOTE: the file is intentionally NOT realized here: the snapshot
   ;; shares fragment rows with the live file (same as automatic
   ;; snapshots) instead of storing a materialized copy. file-gc treats
@@ -165,6 +167,7 @@
 
   ;; Check permissions
   (files/check-edition-permissions! pool profile-id file-id)
+  (fchanges/check-history-writes)
   (let [team  (teams/get-team pool
                               :profile-id profile-id
                               :file-id file-id)
@@ -233,6 +236,7 @@
   [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id id label]}]
   (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
     (files/check-edition-permissions! conn profile-id (:file-id snapshot))
+    (fchanges/check-history-writes)
     (fsnap/update! conn (assoc snapshot :label label))))
 
 (def ^:private schema:remove-file-snapshot
@@ -248,6 +252,7 @@
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id id]}]
   (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
     (files/check-edition-permissions! conn profile-id (:file-id snapshot))
+    (fchanges/check-history-writes)
 
     (when (not= (:created-by snapshot) "user")
       (ex/raise :type :validation
@@ -285,6 +290,7 @@
   [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id id]}]
   (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
     (files/check-edition-permissions! conn profile-id (:file-id snapshot))
+    (fchanges/check-history-writes)
 
     (when (not= (:created-by snapshot) "user")
       (ex/raise :type :validation
@@ -326,6 +332,7 @@
   [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id id]}]
   (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
     (files/check-edition-permissions! conn profile-id (:file-id snapshot))
+    (fchanges/check-history-writes)
 
     (when (not= (:created-by snapshot) "user")
       (ex/raise :type :validation

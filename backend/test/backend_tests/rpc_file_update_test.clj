@@ -271,6 +271,22 @@
     (t/is (= 1 (count (get-file-changes ctx))))
     (t/is (empty? messages))))
 
+(t/deftest paused-file-history-records-only-accepted-changes
+  (with-redefs [cf/flags (conj cf/flags :pause-file-history)]
+    (let [{:keys [file-id page-id] :as ctx} (create-file)
+          accepted (commit (th/add-rect-change page-id (uuid/next)))
+          rejected (commit (conflicting-page-change))
+          partial  (update-file ctx {:changes-with-metadata [accepted rejected]})
+          refused  (update-file ctx {:revn 1 :changes-with-metadata [rejected]})]
+      (t/is (th/success? partial))
+      (t/is (= [(:commit-id rejected)] (get-in partial [:result :rejected :commit-ids])))
+      (t/is (= [(:changes accepted)] (mapv :changes (get-in partial [:result :lagged]))))
+      (t/is (th/success? refused))
+      (t/is (= [(:commit-id rejected)] (get-in refused [:result :rejected :commit-ids])))
+      (t/is (empty? (get-in refused [:result :lagged])))
+      (t/is (= [1] (mapv :revn (th/db-query :file-change-cutover {:file-id file-id}))))
+      (t/is (empty? (get-file-changes ctx))))))
+
 (t/deftest update-file-audit-event-carries-the-change-id-only-when-written
   ;; `:file-change-id` points at the revision row of the save. A save whose
   ;; first commit is rejected and keeps no prefix writes no row, so its

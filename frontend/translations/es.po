@@ -1648,6 +1648,10 @@ msgstr ""
 "No se puede conectar con el servidor. Comprueba tu conexión e inténtalo de "
 "nuevo."
 
+#: src/app/main/data/cutover.cljs
+msgid "errors.cutover-operation-paused"
+msgstr "Esta acción no está disponible mientras se actualiza Penpot. Inténtalo más tarde."
+
 #: src/app/main/errors.cljs:1028
 msgid "errors.deprecated"
 msgstr ""
@@ -1897,6 +1901,10 @@ msgstr ""
 "ayudarnos a arreglarlo y recarga la página, o sal de este fichero y vuelve "
 "a abrirlo, para seguir editando."
 
+#: src/app/main/data/persistence.cljs
+msgid "errors.save-handoff-stopped"
+msgstr "No hemos podido confirmar que se guardaran todos los cambios. Mantén esta pestaña abierta y descarga el informe para ayudarnos a investigar."
+
 #: src/app/main/errors.cljs:706
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"
@@ -1925,6 +1933,10 @@ msgstr ""
 "Esta página tiene datos dañados que no se pueden reparar automáticamente, "
 "así que sus cambios no se pueden guardar y se han deshecho. Contacta con "
 "soporte."
+
+#: src/app/main/errors.cljs
+msgid "errors.save-reload-required"
+msgstr "Recarga la página para seguir editando. Puedes perder los cambios sin guardar."
 
 #: src/app/main/data/persistence.cljs:609
 msgid "errors.save-retrying"
@@ -8838,6 +8850,10 @@ msgstr "**Edición desactivada** porque no se pueden guardar los cambios."
 msgid "workspace.save-failure.stopped"
 msgstr "**Edición desactivada** porque no se pueden guardar los cambios."
 
+#: src/app/main/ui/workspace/viewport/top_bar.cljs
+msgid "workspace.save-handoff.saving"
+msgstr "Estamos guardando tus cambios antes de actualizar el editor."
+
 #: src/app/main/ui/workspace/context_menu.cljs:667
 msgid "workspace.shape.menu.add-flex"
 msgstr "Añadir flex layout"
@@ -10081,7 +10097,7 @@ msgstr "Restaurar versión"
 msgid "workspace.versions.button.save"
 msgstr "Guardar versión"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:100
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "No se ha creado la versión porque tus cambios no se han podido guardar."
 
@@ -10125,7 +10141,7 @@ msgstr "Versión sin nombre"
 msgid "workspace.versions.repair.version"
 msgstr "Antes de la reparación automática, %s"
 
-#: src/app/main/data/workspace/versions.cljs:253
+#: src/app/main/data/workspace/versions.cljs:270
 msgid "workspace.versions.restore-warning"
 msgstr "¿Quieres restaurar esta versión?"
 
@@ -10136,6 +10152,12 @@ msgstr "Acciones"
 #: src/app/main/ui/workspace/sidebar.cljs:256
 msgid "workspace.versions.tab.history"
 msgstr "Histórico"
+
+#: src/app/main/data/workspace/versions.cljs:74
+msgid "workspace.versions.temporarily-unavailable"
+msgstr ""
+"Por ahora no se pueden hacer cambios en las versiones del archivo. "
+"Inténtalo más tarde."
 
 #: src/app/main/ui/ds/product/milestone.cljs:84, src/app/main/ui/ds/product/milestone_group.cljs:91
 msgid "workspace.versions.version-menu"

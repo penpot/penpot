@@ -19,6 +19,7 @@
    [app.main.data.modal :as-alias modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence.commits :as pcm]
+   [app.main.data.persistence.handoff :as handoff]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.edition :as dwe]
@@ -28,6 +29,7 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
@@ -242,8 +244,9 @@
   "True when the queue is halted by a transport failure that the slow retry
   cycle keeps sending. A commit whose attempts keep failing slowly is not
   sent again: each attempt may cost the backend the whole save."
-  [{:keys [status error slow-failures] :as pstate}]
+  [{:keys [status error slow-failures handoff] :as pstate}]
   (and (= :error status)
+       (nil? handoff)
        (transient-error? error)
        (retry-window-open? pstate)
        (< (or slow-failures 0) max-slow-failures)))
@@ -429,6 +432,11 @@
   (let [ids (into #{} (map :id) commits)]
     (into [] (remove #(contains? ids (:id %))) buffer)))
 
+(defn- persistable-commit?
+  [commit]
+  (or (not (contains? commit :redo-changes))
+      (seq (:redo-changes commit))))
+
 (defn- buffer-commit
   "Keeps a local commit in the buffer until the next flush."
   [commit]
@@ -535,54 +543,81 @@
     (not (slow-retry-pending? pstate))
     (dissoc :recovering)))
 
+(defn- reload-handoff-page
+  []
+  (swap! st/ongoing-tasks disj :persistence)
+  (dom/reload-current-window true))
+
 (defn- persistence-failed
-  [commit-id cause]
-  (ptk/reify ::persistence-failed
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [data (ex-data cause)]
-        (update state :persistence
-                (fn [pstate]
-                  (-> pstate
-                      (assoc :status :error
-                             :error (assoc data
-                                           :type :persistence
-                                           :code (:code data :save-failed)
-                                           :cause-type (:type data)
-                                           :commit-id commit-id
-                                           :hint (ex-message cause)
-                                           ::errors/handled? true))
-                      (update :failing-since d/nilv (inst-ms (ct/now)))
-                      (dissoc :run-id :last-progress-at :stall-reported
-                              :attempts :retry-token :retry-for)
-                      (end-stopped-slow-cycle))))))
+  [commit-id cause & {:keys [reload-handoff]}]
+  (let [reload? (when reload-handoff (volatile! false))]
+    (ptk/reify ::persistence-failed
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [data (ex-data cause)]
+          (update state :persistence
+                  (fn [pstate]
+                    (when reload?
+                      (vreset! reload? (= :draining (:handoff pstate))))
+                    (-> pstate
+                        (assoc :status :error
+                               :error (assoc data
+                                             :type :persistence
+                                             :code (:code data :save-failed)
+                                             :cause-type (:type data)
+                                             :commit-id commit-id
+                                             :hint (ex-message cause)
+                                             ::errors/handled? true))
+                        (update :failing-since d/nilv (inst-ms (ct/now)))
+                        (cond-> (or (= :draining (:handoff pstate)) (= :handoff-v1-uncertain (:code data)))
+                          (assoc :handoff (if (and reload? @reload?) :reloading :blocked)))
+                        (dissoc :run-id :last-progress-at :stall-reported
+                                :attempts :retry-token :retry-for)
+                        (end-stopped-slow-cycle))))))
 
-    ptk/WatchEvent
-    (watch [_ state stream]
-      (let [pstate (:persistence state)]
-        (rx/merge
-         ;; The terminal toast replaces the reconnect notice, hidden by tag.
-         (rx/of (ptk/data-event ::error cause)
-                (ntf/hide :tag reconnecting-tag))
-         (if (notify-failure? pstate)
-           (rx/of (queue-failed-event pstate))
-           (rx/empty))
-         ;; A transport failure that outlasts the backoff can still pass, so
-         ;; the queue keeps trying at a slow pace.
-         (if (and (not (:suspended pstate))
-                  (slow-retry-pending? pstate))
-           (slow-retry-cycle stream)
-           (rx/empty)))))
+      ptk/WatchEvent
+      (watch [_ state stream]
+        (let [pstate (:persistence state)]
+          (rx/merge
+           ;; The terminal toast replaces the reconnect notice, hidden by tag.
+           (rx/of (ptk/data-event ::error cause)
+                  (ntf/hide :tag reconnecting-tag))
+           (cond
+             (= :reload-required (get-in pstate [:error :code]))
+             (rx/of (errors/reload-required-notification))
 
-    ptk/EffectEvent
-    (effect [_ state _]
-      ;; Notifies without the global handlers, which may reload the file or
-      ;; navigate away and lose the retained changes.
-      (let [pstate (:persistence state)]
-        (when (notify-failure? pstate)
-          (errors/flash-persistence cause
-                                    :retrying (slow-retry-pending? pstate)
-                                    :busy (busy-server-error? (ex-data cause))))))))
+             (notify-failure? pstate)
+             (rx/of (queue-failed-event pstate))
+
+             :else
+             (rx/empty))
+           ;; A transport failure that outlasts the backoff can still pass, so
+           ;; the queue keeps trying at a slow pace.
+           (if (and (not (:suspended pstate))
+                    (slow-retry-pending? pstate))
+             (slow-retry-cycle stream)
+             (rx/empty)))))
+
+      ptk/EffectEvent
+      (effect [_ state _]
+        (let [pstate (:persistence state)]
+          (cond
+            (and reload? @reload?)
+            (reload-handoff-page)
+
+            (and (not= :reload-required (get-in pstate [:error :code]))
+                 (notify-failure? pstate))
+            (if (= :blocked (:handoff pstate))
+              ;; A connection failure or an uncertain v1 attempt must not
+              ;; reload or navigate away with unconfirmed edits.
+              (errors/flash :cause cause
+                            :tag errors/persistence-failed-tag
+                            :timeout nil
+                            :report-link? true
+                            :hint (tr "errors.save-handoff-stopped"))
+              (errors/flash-persistence cause
+                                        :retrying (slow-retry-pending? pstate)
+                                        :busy (busy-server-error? (ex-data cause))))))))))
 
 (defn- persistence-transient-failure
   "Transient save failure: the head commit stays queued and a retry is
@@ -895,13 +930,13 @@
                           :hint hint)))))))
 
 (defn- update-file-request
-  "Issues the `update-file` request, tracked as active for its lifetime."
-  [request-id params]
+  "Issues the save request, tracked as active for its lifetime."
+  [request-id cmd params]
   (rx/create
    (fn [subscriber]
      (swap! active-requests conj request-id)
      (let [source       (try
-                          (rp/cmd! :update-file params)
+                          (rp/cmd! cmd params)
                           (catch :default cause
                             (rx/throw cause)))
            subscription (.subscribe source subscriber)]
@@ -914,12 +949,17 @@
   The attempt stamp and the send decision both read this, so a commit is
   only ever stamped with a request that is actually going to be sent."
   [state commit-id]
-  (let [commit (dm/get-in state [:persistence :index commit-id])]
+  (let [pstate (:persistence state)
+        commit (get-in pstate [:index commit-id])]
     (cond
-      (= :error (dm/get-in state [:persistence :status]))  :halted
+      (or (= :error (:status pstate))
+          (contains? #{:blocked :reloading} (:handoff pstate))) :halted
       (nil? commit)                                        :missing-commit
       (::acknowledged commit)                              :acknowledged
       (contains? @active-requests (::request-id commit))   :in-flight
+      ;; A v2 request whose transport completed may still be delivering
+      ;; its result to the store. Never retry it in that interval either.
+      (and (:handoff pstate) (::request-id commit))         :in-flight
       ;; Saved, waiting for the changes stored before it
       (::awaiting commit)                                  :in-flight
       (stale-commit? state commit)                         :stale
@@ -947,6 +987,9 @@
     (watch [_ state _]
       (let [commit (dm/get-in state [:persistence :index commit-id])]
         (rx/of (cond
+                 (dm/get-in state [:persistence :handoff])
+                 (persistence-failed commit-id cause)
+
                  (and (some? commit) (stale-commit? state commit))
                  (commit-persisted commit)
 
@@ -956,23 +999,100 @@
                  :else
                  (persistence-failed commit-id cause)))))))
 
+(defn- begin-handoff
+  [commit-id request-id]
+  (ptk/reify ::begin-handoff
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [{:keys [queue index handoff]} (:persistence state)
+            commit (get index commit-id)]
+        (if (and (nil? handoff) (= commit-id (peek queue)) (= request-id (::request-id commit))
+                 (not (::earlier-v1-uncertain commit)))
+          (update state :persistence
+                  #(-> %
+                       (assoc :handoff :draining :status :saving)
+                       (dissoc :attempts :retry-for :retry-token :recovering)
+                       (update-in [:index commit-id] dissoc ::request-id)))
+          state)))
+
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [{:keys [queue index handoff]} (:persistence state)
+            commit (get index commit-id)]
+        (cond
+          (not= (peek queue) commit-id)
+          (rx/empty)
+
+          (= :draining handoff)
+          (rx/of (plk/sync-failure-lock)
+                 (run-persistence-task))
+
+          (and (nil? handoff) (= request-id (::request-id commit)))
+          (rx/of (persistence-failed commit-id
+                                     (ex-info "An earlier v1 save may already have applied"
+                                              {:type :persistence
+                                               :code :handoff-v1-uncertain
+                                               :file-id (:file-id commit)})))
+
+          :else
+          (rx/empty))))))
+
+(defn- retain-rejected-suffix
+  [commit-id rejected]
+  (let [ids (set (:commit-ids rejected))]
+    (fn [state]
+      (let [entry    (get-in state [:persistence :index commit-id])
+            pending  (filterv #(contains? ids (:id %)) (:commits entry))]
+        (-> state
+            (assoc-in [:persistence :index commit-id :commits] pending)
+            (update :persistence pcm/prune-remote-changes (:file-id entry)))))))
+
+(defn- v2-save-failed
+  [commit-id cause]
+  ;; A browser transport error, including a request timeout without a
+  ;; response, does not prove that the backend is reachable for a reload.
+  (persistence-failed commit-id cause
+                      :reload-handoff (not (contains? #{:network :offline} (:type (ex-data cause))))))
+
+(defn- receive-v2
+  [commit params answer]
+  (let [{:keys [id file-id]} commit
+        {:keys [written rejected]} answer]
+    (if (handoff/valid-receipt? params answer)
+      (let [revn (or (:revn (peek written)) (:revn answer))]
+        (if (some? rejected)
+          (rx/of (retain-rejected-suffix id rejected)
+                 (update-file-revn file-id revn)
+                 (v2-save-failed id (ex-info "The server rejected changes during the save handoff"
+                                             {:type :persistence :code :handoff-v2-rejected
+                                              :file-id file-id :rejected rejected})))
+          (rx/of (update-file-revn file-id revn)
+                 (commit-persisted commit))))
+      (rx/throw (ex-info "The v2 save result could not be confirmed"
+                         {:type :persistence :code :handoff-v2-invalid-receipt :file-id file-id})))))
+
 (defn- send-queued-commit
   "Sends one queued commit and maps its outcome to persistence events."
-  [request-id session-id {:keys [id file-id file-revn file-vern features] :as commit}]
-  (let [sent-at (inst-ms (ct/now))
-        params  (-> {:id file-id
-                     :revn (max file-revn (get @revn-data file-id 0))
-                     :vern file-vern
-                     :session-id session-id
-                     :origin (:origin commit)
-                     :created-at (:created-at commit)
-                     :commit-id id
-                     :features features}
-                    (with-changes commit))]
+  [request-id state {:keys [id file-id file-revn file-vern features] :as commit} v2?]
+  (let [sent-at    (inst-ms (ct/now))
+        session-id (:session-id state)
+        cursor     (get @revn-data file-id 0)
+        cmd        (if v2? :update-file-v2 :update-file)
+        params     (if v2?
+                     (handoff/get-params session-id (max cursor (get-in state [:files file-id :revn] 0)) commit)
+                     (with-changes {:id file-id
+                                    :revn (max file-revn cursor)
+                                    :vern file-vern
+                                    :session-id session-id
+                                    :origin (:origin commit)
+                                    :created-at (:created-at commit)
+                                    :commit-id id
+                                    :features features}
+                       commit))]
     ;; UI read-only mode does not invalidate already queued edits.
-    (->> (update-file-request request-id params)
-         ;; Fails an unanswered request as a transient network error, so the
-         ;; retry path resends it instead of blocking the queue.
+    (->> (update-file-request request-id cmd params)
+         ;; A timeout uses the network failure path: v1 can retry, while
+         ;; handoff preserves the pending edits without resending or reloading.
          (rx/timeout save-request-timeout-ms
                      (rx/throw (ex-info "The save request timed out"
                                         {:type :network
@@ -982,8 +1102,19 @@
          ;; A response that carries no revision, including one that never
          ;; arrived, is treated as a failed save rather than a saved file.
          (rx/if-empty nil)
-         (rx/mapcat (fn [{:keys [revn rejected lagged]}]
-                      (if (and (int? revn) (<= 0 revn))
+         (rx/mapcat (fn [{:keys [revn rejected lagged reload] :as answer}]
+                      (cond
+                        v2?
+                        (receive-v2 commit params answer)
+
+                        (true? reload)
+                        (rx/of (persistence-failed id
+                                                   (ex-info "The server requires a page reload"
+                                                            {:type :persistence
+                                                             :code :reload-required
+                                                             :file-id file-id})))
+
+                        (and (int? revn) (<= 0 revn))
                         (rx/concat
                          (rx/of (update-file-revn file-id revn))
                          ;; Reverts the rejected commits before the queue moves on
@@ -991,17 +1122,27 @@
                            (rx/of (rollback-rejected commit rejected))
                            (rx/empty))
                          (rx/of (settle-saved-commit commit lagged)))
+
+                        :else
                         (rx/throw (ex-info "The save response has no valid revision"
                                            {:type :persistence
                                             :code :invalid-save-response
                                             :file-id file-id})))))
          (rx/catch (fn [cause]
-                     (rx/of (save-attempt-failed id cause (- (inst-ms (ct/now)) sent-at))))))))
+                     (cond
+                       v2?
+                       (rx/of (v2-save-failed id cause))
+
+                       (handoff/v2-required? (ex-data cause))
+                       (rx/of (begin-handoff id request-id))
+
+                       :else
+                       (rx/of (save-attempt-failed id cause (- (inst-ms (ct/now)) sent-at)))))))))
 
 (defn- persist-commit
   "Sends the queued commit, stamping the attempt first. A commit whose
-  earlier request is no longer in flight is sent again: changes are
-  idempotent, so a save the backend already applied can be applied again.
+  earlier v1 request is no longer in flight can be sent again under the
+  legacy retry policy. V2 requests are never retried during handoff.
   Carries an optional `:token`: retry timers pass the episode token, and a
   stale token (superseded episode) stays silent instead of sending or
   failing."
@@ -1016,12 +1157,15 @@
                    (= :ready (attempt-state state commit-id)))
             ;; Stamp the attempt before any I/O, so a request in flight is
             ;; never sent twice in parallel.
-            (assoc-in state [:persistence :index commit-id ::request-id] request-id)
+            (update-in state [:persistence :index commit-id]
+                       #(cond-> (assoc % ::request-id request-id)
+                          (::request-id %) (assoc ::earlier-v1-uncertain true)))
             state)))
 
       ptk/WatchEvent
       (watch [_ state _]
         (let [commit (dm/get-in state [:persistence :index commit-id])
+              v2?    (= :draining (dm/get-in state [:persistence :handoff]))
               fail   (fn [code hint]
                        (rx/of (persistence-failed commit-id
                                                   (ex-info hint {:type :persistence
@@ -1033,16 +1177,44 @@
                    (not= token (dm/get-in state [:persistence :retry-token])))
             ;; Stale retry timer: its episode was superseded. Stay silent.
             (rx/empty)
-            (case (attempt-state state commit-id)
+            ;; For v2, our own stamp counts as in flight even before I/O.
+            (case (if (and v2? (= request-id (::request-id commit)))
+                    :ready
+                    (attempt-state state commit-id))
               :halted            (rx/empty)
               :missing-commit    (fail :missing-commit "A queued save has no change data")
               :acknowledged      (rx/of (commit-persisted commit))
               ;; The replacement runner listens for the original request's result.
               :in-flight         (rx/empty)
               ;; Made on a version a restore replaced: never sent
-              :stale             (rx/of (commit-persisted commit))
+              :stale             (if v2?
+                                   (fail :handoff-stale-commit "File version changed before the handoff could save")
+                                   (rx/of (commit-persisted commit)))
               :permission-denied (fail :save-permission-denied "Edit permission was lost before changes could be saved")
-              :ready             (send-queued-commit request-id (:session-id state) commit))))))))
+              :ready             (if (= request-id (::request-id commit))
+                                   (send-queued-commit request-id state commit v2?)
+                                   (rx/empty)))))))))
+
+(defn- finish-handoff
+  "Reloads once, after confirmed writes have drained both pending stores."
+  []
+  (let [reload? (volatile! false)]
+    (ptk/reify ::finish-handoff
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [{:keys [handoff status] :as pstate} (:persistence state)]
+          (if (and (= :draining handoff) (not= :error status) (nothing-to-save? pstate))
+            (do (vreset! reload? true)
+                (update state :persistence
+                        #(-> %
+                             (assoc :handoff :reloading :status :saved)
+                             (dissoc :run-id :last-progress-at :stall-reported))))
+            state)))
+
+      ptk/EffectEvent
+      (effect [_ state _]
+        (when (and @reload? (nothing-to-save? (:persistence state)))
+          (reload-handoff-page))))))
 
 
 (defn- run-persistence-task
@@ -1050,9 +1222,9 @@
   (ptk/reify ::run-persistence-task
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [queue (-> state :persistence :queue)]
+      (let [{:keys [queue buffer status handoff]} (:persistence state)]
         (cond
-          (= :error (dm/get-in state [:persistence :status]))
+          (or (= :error status) (contains? #{:blocked :reloading} handoff))
           (rx/empty)
 
           (seq queue)
@@ -1077,9 +1249,23 @@
                   (rx/of (persist-commit commit-id)))
                  (rx/take-until stoper-s)))
 
+          (= :draining handoff)
+          (if (seq buffer)
+            ;; This runner is done with its last queue entry. Release its
+            ;; ownership so the next append starts a runner for the buffer.
+            (rx/of #(update % :persistence dissoc :run-id)
+                   (flush-buffer))
+            (rx/of (ntf/hide :tag reconnecting-tag)
+                   (finish-handoff)))
+
           :else
           (rx/of (update-status :saved)
                  (ntf/hide :tag reconnecting-tag)))))))
+
+(defn- protected-halt?
+  [{:keys [handoff error]}]
+  (or (contains? #{:blocked :reloading} handoff)
+      (= :reload-required (:code error))))
 
 (defn- resume-persistence
   "Starts the queue again. A `recovering` resume is an attempt of the slow
@@ -1091,12 +1277,14 @@
      (update [_ state]
        (update state :persistence
                (fn [pstate]
-                 (-> pstate
-                     (dissoc :error :attempts :retry-token :retry-for)
-                     (assoc :run-id (uuid/next)
-                            :status :saving
-                            :recovering recovering)
-                     (update :last-progress-at d/nilv (inst-ms (ct/now)))))))
+                 (if (protected-halt? pstate)
+                   pstate
+                   (-> pstate
+                       (dissoc :error :attempts :retry-token :retry-for)
+                       (assoc :run-id (uuid/next)
+                              :status :saving
+                              :recovering recovering)
+                       (update :last-progress-at d/nilv (inst-ms (ct/now))))))))
      ptk/WatchEvent
      (watch [_ _ _]
        (rx/of (run-persistence-task))))))
@@ -1192,7 +1380,9 @@
   [state {:keys [id vern]}]
   (update state :persistence
           (fn [pstate]
-            (let [pstate (pcm/without-other-versions pstate id vern)]
+            (let [pstate (if (:handoff pstate)
+                           pstate
+                           (pcm/without-other-versions pstate id vern))]
               (cond-> pstate
                 (and (= :pending (:status pstate))
                      (nothing-to-save? pstate))
@@ -1287,12 +1477,18 @@
   (ptk/reify ::recover-persistence
     ptk/WatchEvent
     (watch [_ state _]
-      (let [{:keys [queue status run-id suspended]} (:persistence state)]
+      (let [{:keys [queue status run-id suspended handoff] :as pstate} (:persistence state)]
         (rx/concat
          (if (and opened-file? suspended)
            (rx/of (restore-retries))
            (rx/empty))
+         (if handoff
+           (rx/of (plk/sync-failure-lock))
+           (rx/empty))
          (cond
+           (protected-halt? pstate)
+           (rx/empty)
+
            ;; A live retry episode owns its recovery through the backoff
            ;; scheduler; resuming here would bypass the attempt budget.
            ;; A suspended one has no scheduler left.
@@ -1358,15 +1554,16 @@
 
 (defn- sync-unload-guard
   "Turns the browser's leave-page warning on while edits are unsaved:
-  buffered, queued, or retained after a failed save."
+  buffered, queued, or retained after a failed save. A handoff reload
+  already in progress must not re-arm it."
   []
   (ptk/reify ::sync-unload-guard
     ptk/EffectEvent
     (effect [_ state _]
-      (if (or (seq (dm/get-in state [:persistence :buffer]))
-              (seq (dm/get-in state [:persistence :queue])))
-        (swap! st/ongoing-tasks conj :persistence)
-        (swap! st/ongoing-tasks disj :persistence)))))
+      (let [{:keys [handoff] :as pstate} (:persistence state)]
+        (if (and (not= :reloading handoff) (not (nothing-to-save? pstate)))
+          (swap! st/ongoing-tasks conj :persistence)
+          (swap! st/ongoing-tasks disj :persistence))))))
 
 (defn- persist-buffered
   "Forces a save when local commits wait in the buffer."
@@ -1403,6 +1600,7 @@
                  (rx/map deref)
                  (rx/filter #(= :local (:source %)))
                  (rx/filter (complement empty?))
+                 (rx/filter persistable-commit?)
                  (rx/share))
 
             notifier-s

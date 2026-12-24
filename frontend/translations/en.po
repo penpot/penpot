@@ -1626,6 +1626,10 @@ msgstr "There was an error with the comment"
 msgid "errors.connection-error"
 msgstr "Cannot reach the server. Check your connection and try again."
 
+#: src/app/main/data/cutover.cljs
+msgid "errors.cutover-operation-paused"
+msgstr "This action is temporarily unavailable while Penpot is being updated. Try again later."
+
 #: src/app/main/errors.cljs:1028
 msgid "errors.deprecated"
 msgstr ""
@@ -1864,6 +1868,10 @@ msgstr ""
 "successful save cannot be saved. Download the report to help us fix it, "
 "then reload the page, or leave this file and open it again, to keep editing."
 
+#: src/app/main/data/persistence.cljs
+msgid "errors.save-handoff-stopped"
+msgstr "We could not confirm that all changes were saved. Keep this tab open and download the report to help us investigate."
+
 #: src/app/main/errors.cljs:706
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"
@@ -1889,6 +1897,10 @@ msgid "errors.save-rejected-damaged-data"
 msgstr ""
 "This page has damaged data that can't be repaired automatically, so changes "
 "to it can't be saved and were undone. Contact support."
+
+#: src/app/main/errors.cljs
+msgid "errors.save-reload-required"
+msgstr "Reload the page to keep editing. Any unsaved changes may be lost."
 
 #: src/app/main/data/persistence.cljs:609
 msgid "errors.save-retrying"
@@ -8759,6 +8771,10 @@ msgstr "**Editing is disabled** because changes can’t be saved."
 msgid "workspace.save-failure.stopped"
 msgstr "**Editing is disabled** because changes can’t be saved."
 
+#: src/app/main/ui/workspace/viewport/top_bar.cljs
+msgid "workspace.save-handoff.saving"
+msgstr "Saving your changes before updating the editor."
+
 #: src/app/main/ui/workspace/context_menu.cljs:667
 msgid "workspace.shape.menu.add-flex"
 msgstr "Add flex layout"
@@ -9987,7 +10003,7 @@ msgstr "Restore version"
 msgid "workspace.versions.button.save"
 msgstr "Save version"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:100
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "The version was not created because your changes could not be saved."
 
@@ -10031,7 +10047,7 @@ msgstr "Unnamed version"
 msgid "workspace.versions.repair.version"
 msgstr "Before automatic repair, %s"
 
-#: src/app/main/data/workspace/versions.cljs:253
+#: src/app/main/data/workspace/versions.cljs:270
 msgid "workspace.versions.restore-warning"
 msgstr "Do you want to restore this version?"
 
@@ -10042,6 +10058,10 @@ msgstr "Actions"
 #: src/app/main/ui/workspace/sidebar.cljs:256
 msgid "workspace.versions.tab.history"
 msgstr "History"
+
+#: src/app/main/data/workspace/versions.cljs:74
+msgid "workspace.versions.temporarily-unavailable"
+msgstr "You can’t make changes to file versions right now. Try again later."
 
 #: src/app/main/ui/ds/product/milestone.cljs:84, src/app/main/ui/ds/product/milestone_group.cljs:91
 msgid "workspace.versions.version-menu"

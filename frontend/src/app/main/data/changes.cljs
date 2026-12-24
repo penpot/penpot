@@ -320,6 +320,7 @@
         ;; uniformly subscribe and observe termination.
         (if (and (:can-edit permissions)
                  (not (dm/get-in state [:workspace-global :preview-id]))
+                 (nil? (dm/get-in state [:persistence :handoff]))
                  (or ignore-save-lock (not (plk/locked? state))))
           (do
             (log/trace :hint "commit-changes" :redo-changes redo-changes)
