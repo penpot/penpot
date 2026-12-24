@@ -17,6 +17,7 @@
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -680,6 +681,24 @@
       (doseq [id (keys objects)]
         (get objects id)))))
 
+(defn- read-token-sets
+  "Reads the sets of the file's tokens library that `changes` touch.
+  With `fdata/tokens-objects-map` a stored set is read on first use:
+  reading it before the changes apply makes a stored set that can't be
+  read fail the save, instead of rejecting the changes as if the client
+  had sent them wrong. Every file derived from `file` shares the sets
+  read here."
+  [file changes]
+  (when-let [lib (get-in file [:data :tokens-lib])]
+    (doseq [{:keys [type set-id id from-path set-group-path]} changes]
+      (case type
+        :set-token              (ctob/get-set lib set-id)
+        :set-token-set          (ctob/get-set lib id)
+        :move-token-set         (ctob/get-set-by-name lib (ctob/join-set-path from-path))
+        :move-token-set-group   (dorun (ctob/get-sets-at-path lib from-path))
+        :rename-token-set-group (dorun (ctob/get-sets-at-path lib set-group-path))
+        nil))))
+
 (defn- infrastructure-error?
   [cause]
   (some (fn [cause]
@@ -952,6 +971,7 @@
           ;; shared by every retry
           (when (and (next commits) schema-check?)
             (decode-objects file changes))
+          (read-token-sets file changes)
           (try
             (-> (apply-changes cfg file libs changes skip-validate)
                 (assoc ::changes changes))

@@ -754,8 +754,7 @@
   (assert (ctos/tokens-status? tokens-status) "expected valid tokens-status")
   (assert (ctob/tokens-lib? tokens-lib) "expected valid tokens-lib")
   (let [active-set-ids (ctos/get-active-set-ids tokens-status)
-        all-set-ids    (map ctob/get-id (ctob/get-sets tokens-lib))
-        ordered-active (filter active-set-ids all-set-ids)]
+        ordered-active (filter active-set-ids (ctob/get-set-ids tokens-lib))]
     (reduce (fn [tokens set-id]
               (merge tokens (ctob/get-tokens tokens-lib set-id)))
             (d/ordered-map)
@@ -768,8 +767,7 @@
   (assert (ctob/tokens-lib? tokens-lib) "expected valid tokens-lib")
   (assert (uuid? force-set-id) "expected valid set id")
   (let [active-set-ids (ctos/get-active-set-ids tokens-status)
-        all-set-ids    (map ctob/get-id (ctob/get-sets tokens-lib))
-        ordered-active   (cond-> (filter active-set-ids all-set-ids)
+        ordered-active   (cond-> (filter active-set-ids (ctob/get-set-ids tokens-lib))
                            (some? force-set-id)
                            (conj force-set-id))]
     (reduce (fn [tokens set-id]
@@ -793,8 +791,10 @@
   (assert (ctos/tokens-status? tokens-status) "expected valid tokens-status")
   (assert (ctob/tokens-lib? tokens-lib) "expected valid tokens-lib")
   (let [active-set-ids (ctos/get-active-set-ids tokens-status)]
-    (-> (filter #(contains? active-set-ids (ctob/get-id %)) (ctob/get-sets tokens-lib))
-        (token-set-entries))))
+    (->> (ctob/get-set-ids tokens-lib)
+         (filter active-set-ids)
+         (map #(ctob/get-set tokens-lib %))
+         (token-set-entries))))
 
 (defn get-token-sets
   "Every set of `tokens-lib` unmerged (see `token-set-entries`), active

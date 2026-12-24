@@ -45,6 +45,7 @@
   #{binfile-compact-feature
     "fdata/objects-map"
     "fdata/pointer-map"
+    "fdata/tokens-objects-map"
     "fdata/shape-data-type"
     "fdata/path-data"
     "components/v2"
@@ -88,10 +89,18 @@
     "render-wasm/v1"})
 
 ;; Features that are mainly backend only or there are a proper
-;; fallback when frontend reports no support for it
+;; fallback when frontend reports no support for it.
+;;
+;; `fdata/tokens-objects-map` has no fallback: `get-file` sends the
+;; tokens library under the `penpot/tokens-lib/v2` Transit tag and the
+;; file data stores it under the `penpot/tokens-lib/v1.5` Fressian tag.
+;; A frontend and a backend from before the feature read neither, so
+;; its flag is enabled one release after the one that ships the
+;; readers. To go back, see `app.srepl.procs.tokens-objects-map/disable`.
 (def backend-only-features
   #{"fdata/pointer-map"
-    "fdata/objects-map"})
+    "fdata/objects-map"
+    "fdata/tokens-objects-map"})
 
 ;; A set of features that should not be propagated to team on creating
 ;; or modifying a file or creating or modifying a team
@@ -130,6 +139,7 @@
     :feature-styles-v2 "styles/v2"
     :feature-fdata-objects-map "fdata/objects-map"
     :feature-fdata-pointer-map "fdata/pointer-map"
+    :feature-fdata-tokens-objects-map "fdata/tokens-objects-map"
     :feature-plugins "plugins/runtime"
     :feature-design-tokens "design-tokens/v1"
     :feature-text-editor-wasm "text-editor-wasm/v1"

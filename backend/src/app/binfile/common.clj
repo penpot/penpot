@@ -1054,7 +1054,17 @@
           file (if (and (contains? features "fdata/pointer-map")
                         (:data file))
                  (fdata/enable-pointer-map file)
-                 file)]
+                 file)
+
+          file (cond
+                 (nil? (:data file))
+                 file
+
+                 (contains? features "fdata/tokens-objects-map")
+                 (fdata/enable-tokens-objects-map file)
+
+                 :else
+                 (fdata/disable-tokens-objects-map file))]
 
       (when (and (contains? features "fdata/pointer-map")
                  (:data file))
