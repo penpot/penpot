@@ -16,7 +16,7 @@
 
 (def ^:private commit-keys
   "Keys a queue entry keeps of each of its commits."
-  [:id :origin :file-revn :undo-group :redo-changes :undo-changes :remote-seq :undo-index])
+  [:id :origin :undo-group :redo-changes :undo-changes :remote-seq :undo-index])
 
 (def ^:private saved-keys
   "Keys a saved commit takes from its queue entry."

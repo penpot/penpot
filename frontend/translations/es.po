@@ -1901,10 +1901,6 @@ msgstr ""
 "ayudarnos a arreglarlo y recarga la página, o sal de este fichero y vuelve "
 "a abrirlo, para seguir editando."
 
-#: src/app/main/data/persistence.cljs
-msgid "errors.save-handoff-stopped"
-msgstr "No hemos podido confirmar que se guardaran todos los cambios. Mantén esta pestaña abierta y descarga el informe para ayudarnos a investigar."
-
 #: src/app/main/errors.cljs:706
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"
@@ -8849,10 +8845,6 @@ msgstr "**Edición desactivada** porque no se pueden guardar los cambios."
 #, markdown
 msgid "workspace.save-failure.stopped"
 msgstr "**Edición desactivada** porque no se pueden guardar los cambios."
-
-#: src/app/main/ui/workspace/viewport/top_bar.cljs
-msgid "workspace.save-handoff.saving"
-msgstr "Estamos guardando tus cambios antes de actualizar el editor."
 
 #: src/app/main/ui/workspace/context_menu.cljs:667
 msgid "workspace.shape.menu.add-flex"

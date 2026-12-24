@@ -18,8 +18,7 @@
   cycle is in flight (status :saving until it lands or fails again)."
   [pstate]
   (or (= :error (:status pstate))
-      (true? (:recovering pstate))
-      (some? (:handoff pstate))))
+      (true? (:recovering pstate))))
 
 (defn locked?
   "True while the workspace is read-only because saves fail."

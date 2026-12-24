@@ -42,14 +42,8 @@
         {:tag-name "span"
          :content (cond
                     save-locked?
-                    (cond
-                      (contains? #{:draining :reloading} (:handoff persistence))
-                      (tr "workspace.save-handoff.saving")
-
-                      (dps/save-retrying? persistence)
+                    (if (dps/save-retrying? persistence)
                       (tr "workspace.save-failure.retrying")
-
-                      :else
                       (tr "workspace.save-failure.stopped"))
 
                     render-context-lost?

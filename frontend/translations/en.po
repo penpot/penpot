@@ -1868,10 +1868,6 @@ msgstr ""
 "successful save cannot be saved. Download the report to help us fix it, "
 "then reload the page, or leave this file and open it again, to keep editing."
 
-#: src/app/main/data/persistence.cljs
-msgid "errors.save-handoff-stopped"
-msgstr "We could not confirm that all changes were saved. Keep this tab open and download the report to help us investigate."
-
 #: src/app/main/errors.cljs:706
 msgid "errors.save-permission-lost"
 msgid_plural "errors.save-permission-lost"
@@ -8770,10 +8766,6 @@ msgstr "**Editing is disabled** because changes can’t be saved."
 #, markdown
 msgid "workspace.save-failure.stopped"
 msgstr "**Editing is disabled** because changes can’t be saved."
-
-#: src/app/main/ui/workspace/viewport/top_bar.cljs
-msgid "workspace.save-handoff.saving"
-msgstr "Saving your changes before updating the editor."
 
 #: src/app/main/ui/workspace/context_menu.cljs:667
 msgid "workspace.shape.menu.add-flex"

@@ -341,8 +341,7 @@
   [state]
   (let [wglobal (:workspace-global state)]
     (cond
-      (or (some? (:persistence-lock wglobal))
-          (some? (dm/get-in state [:persistence :handoff])))
+      (some? (:persistence-lock wglobal))
       "because changes cannot be saved right now"
 
       (not (dm/get-in state [:permissions :can-edit]))

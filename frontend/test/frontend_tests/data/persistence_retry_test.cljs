@@ -15,14 +15,12 @@
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
-   [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
    [app.main.errors :as errors]
    [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.main.store :as st]
-   [app.util.dom :as dom]
    [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -75,205 +73,49 @@
 (t/deftest ^:async invalid-revision-save-response-preserves-the-queue-as-failed
   (await (check-failed-save-response (rx/of {:revn -1}))))
 
+(defn- check-save-reload-required
+  [answer]
+  (with-persistence
+    (^:async fn [{:keys [file-id requests store tasks]}]
+      (ptk/emit! store (local-commit file-id) ::dps/force-persist)
+      (await (async/wait-for #(= :reload-required (get-in @store [:persistence :error :code]))
+                             "the save requires a reload"))
+      (await (async/wait-for #(= (i18n/tr "errors.save-reload-required") (get-in @store [:notification :content]))
+                             "the reload notice is visible"))
+      (let [notification (:notification @store)]
+        (t/is (nil? (:timeout notification)))
+        (t/is (= [(i18n/tr "labels.reload-page")] (mapv :label (:links notification))))
+        (t/is (fn? (get-in notification [:links 0 :callback]))))
+      (ptk/emit! store (ptk/data-event :app.main.data.workspace/workspace-initialized)
+                 ::dps/force-persist)
+      (await (async/settle))
+      (t/is (= [:update-file] (mapv first @requests)))
+      (t/is (= :error (get-in @store [:persistence :status])))
+      (t/is (= 1 (count (get-in @store [:persistence :queue]))))
+      (t/is (= 0 (get-in @store [:files file-id :revn])) "reload is not a save acknowledgement")
+      (t/is (contains? @tasks :persistence)))
+    (fn [cmd _]
+      (if (= :update-file cmd) answer (rx/subject)))))
+
 (t/deftest ^:async reload-response-halts-without-retrying-or-acknowledging
-  (await
-   (with-persistence
-     (^:async fn [{:keys [file-id requests response store]}]
-       (ptk/emit! store (local-commit file-id) ::dps/force-persist)
-       (await (async/wait-for #(= 1 (count @requests)) "save is in flight"))
-       (rx/push! response {:reload true :revn 4 :lagged []})
-       (await (async/wait-for #(= errors/persistence-failed-tag (get-in @store [:notification :tag]))
-                              "the reload notice is visible"))
-       (let [notification (:notification @store)]
-         (t/is (nil? (:timeout notification)))
-         (t/is (= [(i18n/tr "labels.reload-page")] (mapv :label (:links notification))))
-         (t/is (fn? (get-in notification [:links 0 :callback]))))
-       (t/is (= :error (get-in @store [:persistence :status])))
-       (t/is (= 1 (count (get-in @store [:persistence :queue]))))
-       (t/is (= 0 (get-in @store [:files file-id :revn])) "reload is not a save acknowledgement")
-       (ptk/emit! store (ptk/data-event :app.main.data.workspace/workspace-initialized)
-                  ::dps/force-persist)
-       (await (async/settle))
-       (t/is (= 1 (count @requests)) "reopening must not resume the queue")
-       (t/is (= 1 (count (get-in @store [:persistence :queue]))))
-       (t/is (nil? (get-in @store [:persistence :handoff])))
-       (t/is (= :reload-required (get-in @store [:persistence :error :code])))))))
+  (await (check-save-reload-required (rx/of {:reload true :revn 4 :lagged []}))))
 
-(defn- require-v2
-  []
-  (rp/handle-response {:status 400
-                       :body {:type :validation :code :update-file-v2-required}}))
+(t/deftest ^:async explicit-v1-refusal-requests-a-manual-reload
+  (await (check-save-reload-required
+          (rp/handle-response {:status 400
+                               :body {:type :validation :code :update-file-v2-required}}))))
 
-(defn- v2-receipt
-  [{:keys [revn vern]}]
-  {:revn revn :vern vern
-   :written [{:id (uuid/next) :kind :edit :revn (inc revn)}]
-   :recovery {:mode :none}})
-
-(t/deftest ^:async explicit-v1-refusal-drains-v2-before-reloading
-  (let [response (rx/subject)]
-    (await
-     (with-persistence
-       (^:async fn [{:keys [file-id requests store tasks]}]
-         (let [session (uuid/next)
-               a       (assoc @(local-commit file-id) :file-revn 2 :undo-group (uuid/next))
-               b       (assoc @(local-commit file-id) :file-revn 3 :tags #{:position-data})
-               c       @(local-commit file-id)
-               no-op   (assoc @(local-commit file-id) :redo-changes [] :undo-changes [])
-               reloads (atom [])]
-           (await
-            (mock/with-mocks*
-              {dom/reload-current-window (mock/stub (fn [_] (swap! reloads conj [(:persistence @store) @tasks])))}
-              (ptk/emit! store #(assoc % :session-id session)
-                         (ptk/data-event :app.main.data.changes/commit a)
-                         (ptk/data-event :app.main.data.changes/commit no-op)
-                         (ptk/data-event :app.main.data.changes/commit b)
-                         ::dps/force-persist)
-              (await (async/wait-for #(= 2 (count @requests)) "explicit refusal switches to v2"))
-              (let [[cmd params] (second @requests)]
-                (t/is (= :update-file-v2 cmd))
-                (t/is (= {:id file-id :session-id session :revn 3 :vern 0 :features #{}
-                          :commits [{:commit-id (:id a) :base-revn 2 :undo-group (:undo-group a)
-                                     :tags [] :changes (:redo-changes a)}
-                                    {:commit-id (:id b) :base-revn 3 :undo-group nil
-                                     :tags [] :changes (:redo-changes b)}]}
-                         params))
-                (ptk/emit! store (dch/commit-changes {:file-id file-id :ignore-save-lock true
-                                                      :redo-changes (:redo-changes c) :undo-changes []}))
-                (await (async/settle))
-                (t/is (empty? (get-in @store [:persistence :buffer]))
-                      "not even derived edits may create a new commit during handoff")
-                ;; A commit already emitted by the editor can still reach the
-                ;; persistence buffer during handoff.
-                (ptk/emit! store (ptk/data-event :app.main.data.changes/commit c))
-                (await (async/wait-for #(seq (get-in @store [:persistence :buffer])) "a later commit is buffered"))
-                (rx/push! response (v2-receipt params)))
-              (await (async/wait-for #(= 3 (count @requests)) "buffer drains via v2"))
-              (t/is (empty? @reloads))
-              (let [[cmd params] (peek @requests)]
-                (t/is (= :update-file-v2 cmd))
-                (t/is (= 4 (:revn params)))
-                (t/is (= [(:id c)] (mapv :commit-id (:commits params))))
-                (t/is (= [0] (mapv :base-revn (:commits params))))
-                (rx/push! response (v2-receipt params)))
-              (await (async/wait-for #(seq @reloads) "fully confirmed queue reloads"))
-              (t/is (= 1 (count @reloads)))
-              (let [[pstate ongoing] (first @reloads)]
-                (t/is (empty? (:queue pstate)))
-                (t/is (empty? (:buffer pstate)))
-                (t/is (not (contains? ongoing :persistence))))))))
-       (fn [cmd _]
-         (if (= :update-file cmd)
-           (require-v2)
-           (->> response (rx/take 1) (rx/observe-on :async))))))))
-
-(defn- check-v1-refusal-after-uncertain-attempt
-  [first-answer]
-  (let [attempts (atom 0)]
-    (with-persistence
-      (^:async fn [{:keys [file-id requests store]}]
-        (let [reloads (atom 0)]
-          (await
-           (mock/with-mocks*
-             {rx/timer (mock/stub instant-backoff)
-              dom/reload-current-window (mock/stub (fn [_] (swap! reloads inc)))}
-             (ptk/emit! store (local-commit file-id) ::dps/force-persist)
-             (await (async/wait-for #(= :handoff-v1-uncertain (get-in @store [:persistence :error :code]))
-                                    "earlier outcome is ambiguous"))
-             (ptk/emit! store (ptk/data-event :app.main.data.workspace/workspace-initialized)
-                        ::dps/force-persist)
-             (await (async/settle))
-             (t/is (= [:update-file :update-file] (mapv first @requests)))
-             (t/is (= 1 (count (get-in @store [:persistence :queue]))))
-             (t/is (zero? @reloads))))))
-      (fn [_ _]
-        (if (= 1 (swap! attempts inc))
-          (first-answer)
-          (require-v2))))))
-
-(t/deftest ^:async v1-refusal-after-an-invalid-receipt-never-replays-via-v2
-  (await (check-v1-refusal-after-uncertain-attempt #(rx/of {:not-a-receipt true}))))
-
-(t/deftest ^:async v1-refusal-after-a-statement-timeout-never-replays-via-v2
-  (await (check-v1-refusal-after-uncertain-attempt
-          #(rp/handle-response {:status 504
-                                :body {:type :server-error :code :statement-timeout}}))))
-
-(t/deftest ^:async v1-required-code-without-http-400-does-not-start-handoff
+(t/deftest ^:async v1-required-code-without-http-400-is-an-ordinary-save-failure
   (await
    (with-persistence
      (^:async fn [{:keys [file-id requests store]}]
        (ptk/emit! store (local-commit file-id) ::dps/force-persist)
        (await (async/wait-for #(= :error (get-in @store [:persistence :status])) "ordinary failure"))
        (t/is (= [:update-file] (mapv first @requests)))
-       (t/is (nil? (get-in @store [:persistence :handoff]))))
+       (t/is (= :update-file-v2-required (get-in @store [:persistence :error :code]))))
      (fn [_ _]
        (rp/handle-response {:status 409
                             :body {:type :validation :code :update-file-v2-required}})))))
-
-(defn- check-v2-halts
-  [answer remaining code reload?]
-  (with-persistence
-    (^:async fn [{:keys [file-id requests store tasks]}]
-      (let [reloads (atom 0)
-            a       (local-commit file-id)
-            b       (local-commit file-id)]
-        (await
-         (mock/with-mocks*
-           {dom/reload-current-window (mock/stub (fn [_] (swap! reloads inc)))}
-           (ptk/emit! store a b ::dps/force-persist)
-           (await (async/wait-for #(= :error (get-in @store [:persistence :status]))
-                                  "handoff stops without a complete receipt"))
-           (when reload?
-             (await (async/wait-for #(pos? @reloads) "the failed v2 save reloads the editor")))
-           (ptk/emit! store (ptk/data-event :app.main.data.workspace/workspace-initialized)
-                      (ptk/data-event :app.main.data.workspace/bundle-fetched)
-                      ::dps/force-persist)
-           (await (async/settle))
-           (t/is (= code (get-in @store [:persistence :error :code])))
-           (t/is (= [:update-file :update-file-v2] (mapv first @requests)))
-           (let [{:keys [index queue]} (:persistence @store)]
-             (t/is (= (mapv (comp :id deref) (take-last remaining [a b]))
-                      (mapv :id (get-in index [(peek queue) :commits])))))
-           (t/is (= (not reload?) (contains? @tasks :persistence)))
-           (t/is (= (if reload? 1 0) @reloads))))))
-    (fn [cmd params]
-      (if (= :update-file cmd) (require-v2) (answer params)))))
-
-(t/deftest ^:async partial-v2-receipt-reloads-without-resending-the-rejected-suffix
-  (await (check-v2-halts
-          (fn [params]
-            (rx/of (assoc (v2-receipt params)
-                          :rejected {:commit-ids [(-> params :commits peek :commit-id)]
-                                     :error {:type :validation}})))
-          1 :handoff-v2-rejected true)))
-
-(t/deftest ^:async v2-rejection-with-a-foreign-commit-id-reloads-without-acknowledging
-  (await (check-v2-halts
-          (fn [params]
-            (rx/of (assoc (v2-receipt params)
-                          :rejected {:commit-ids [(uuid/next)]
-                                     :error {:type :validation}})))
-          2 :handoff-v2-invalid-receipt true)))
-
-(t/deftest ^:async wholly-rejected-v2-save-reloads-without-acknowledging
-  (await (check-v2-halts
-          (fn [params]
-            (rx/of (assoc (v2-receipt params)
-                          :written []
-                          :rejected {:commit-ids (mapv :commit-id (:commits params))
-                                     :error {:type :validation}})))
-          2 :handoff-v2-rejected true)))
-
-(t/deftest ^:async v2-server-unavailable-reloads-without-retrying
-  (await (check-v2-halts (fn [_] (rp/handle-response {:status 503}))
-                         2 :save-failed true)))
-
-(t/deftest ^:async lost-v2-connection-keeps-the-edits-without-reloading
-  (await (check-v2-halts (fn [_] (rx/throw (ex-info "Connection lost" {:type :network})))
-                         2 :save-failed false))
-  (await (check-v2-halts (fn [_] (rp/handle-response {:status 0}))
-                         2 :save-failed false)))
 
 ;; Retry tests.
 ;;
