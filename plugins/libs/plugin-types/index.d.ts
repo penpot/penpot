@@ -1951,6 +1951,38 @@ export interface Export {
 }
 
 /**
+ * Options for the options-map overload of `File.export`.
+ */
+export interface FileExportOptions {
+  /**
+   * Type of file to generate. `'zip'` is an alias of `'penpot'`; both produce
+   * a `.penpot` v3 file. Defaults to `'penpot'`.
+   */
+  format?: 'penpot' | 'zip';
+  /**
+   * What to do with the linked libraries of the file when exporting it.
+   * Defaults to `'include-libraries'`.
+   * - `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
+   * - `'merge-libraries'` will add all the assets into the main file and only one file will be imported
+   * - `'detach-libraries'` will unlink all the external assets and no libraries will be imported
+   * - `'link-later'` will preserve component metadata so instances can be relinked on import
+   */
+  exportType?:
+    | 'include-libraries'
+    | 'merge-libraries'
+    | 'detach-libraries'
+    | 'link-later';
+  /**
+   * Layout of the exported package. Defaults to the instance configuration
+   * (`'compact'`).
+   * - `'compact'` writes chunked pages and packed collections (manifest version 2)
+   * - `'compact-zstd'` writes the chunks as zstd frames (manifest version 3)
+   * - `'verbose'` writes one JSON entry per shape and per collection object (manifest version 1)
+   */
+  variant?: 'compact' | 'compact-zstd' | 'verbose';
+}
+
+/**
  * File represents a file in the Penpot application.
  * It includes properties for the file's identifier, name, and revision number.
  */
@@ -1994,24 +2026,40 @@ export interface File extends PluginData {
 
   /**
    * Export the current file to an archive.
-   * @param `exportType` indicates the type of file to generate.
+   *
+   * Pass an options map to choose the format, the linked-library mode and the
+   * package layout. All fields are optional; `variant` defaults to the instance
+   * configuration (`'compact'`). `exportType` also accepts `libraryExportType`
+   * as a legacy alias.
+   *
+   * @example
+   * ```js
+   * const exportedData = await file.export({
+   *   format: 'penpot',
+   *   exportType: 'include-libraries',
+   *   variant: 'compact',
+   * });
+   * ```
+   */
+  export(options: FileExportOptions): Promise<Uint8Array>;
+
+  /**
+   * Legacy positional form, kept for compatibility. Prefer the options-map
+   * overload.
+   * @deprecated Use `file.export({ format, exportType, variant })` instead.
+   * @param `format` indicates the type of file to generate.
    * - `'penpot'` will create a *.penpot file with a binary representation of the file
-   * - `'zip'` will create a *.zip with the file exported in several SVG files with some JSON metadata
-   * @param `libraryExportType` indicates what to do with the linked libraries of the file when
+   * - `'zip'` is an alias of `'penpot'`: it also creates a *.penpot file
+   * @param `exportType` indicates what to do with the linked libraries of the file when
    * exporting it. Defaults to `'include-libraries'` if not sent.
    * - `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
    * - `'merge-libraries'` will add all the assets into the main file and only one file will be imported
    * - `'detach-libraries'` will unlink all the external assets and no libraries will be imported
    * - `'link-later'` will preserve component metadata so instances can be relinked on import
-   *
-   * @example
-   * ```js
-   * const exportedData = await file.export('penpot', 'include-libraries');
-   * ```
    */
   export(
-    exportType: 'penpot' | 'zip',
-    libraryExportType?:
+    format: 'penpot' | 'zip',
+    exportType?:
       | 'include-libraries'
       | 'merge-libraries'
       | 'detach-libraries'

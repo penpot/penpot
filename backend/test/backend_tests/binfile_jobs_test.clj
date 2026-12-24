@@ -208,9 +208,10 @@
                      :variant :compact)
         (t/is (= 2 (:version (v3/get-manifest th/*system* output))))))
 
-    (t/testing "and an export that does not say the variant stays normal"
+    (t/testing "and an explicit verbose export marks version 1"
       (let [output (tmp/tempfile* :suffix ".penpot")]
-        (run-export! (job-cfg) context #{file-id} :detach-libraries output)
+        (run-export! (job-cfg) context #{file-id} :detach-libraries output
+                     :variant :verbose)
         (t/is (= 1 (:version (v3/get-manifest th/*system* output))))))))
 
 (t/deftest import-through-the-adapter-imports-the-package
@@ -749,7 +750,8 @@
         error   (try
                   (export-binfile/execute-export th/*system* (job-context job-id)
                                                  {:file-ids (d/ordered-set (:id valid) (:id invalid))
-                                                  :export-type :detach-libraries})
+                                                  :export-type :detach-libraries
+                                                  :variant :verbose})
                   nil
                   (catch clojure.lang.ExceptionInfo cause cause))]
     (t/is (= {:current 1 :total 2}
@@ -773,7 +775,8 @@
         before  (get-storage-object-ids)
         out     (th/command! {::th/type :export-binfile
                               ::rpc/profile-id (:id profile)
-                              :file-id (:id file)})
+                              :file-id (:id file)
+                              :variant :verbose})
         events  (some-> (:result out) th/consume-sse)
         [event body] (last events)]
     (t/is (nil? (:error out)))

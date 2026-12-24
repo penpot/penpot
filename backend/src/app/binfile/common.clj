@@ -107,6 +107,17 @@
         :binfile-v3
         :binfile-v1))))
 
+(defn check-import-version
+  "Raise when `version` is 1 and the `:binfile-v1` flag is off. Expects a
+  resolved version (1 or 3); callers detect it from params or the package
+  header before calling."
+  [version]
+  (when (and (= 1 version)
+             (not (contains? cf/flags :binfile-v1)))
+    (ex/raise :type :validation
+              :code :binfile-v1-disabled
+              :hint "binfile v1 imports are disabled")))
+
 (def xf-map-id
   (map :id))
 
@@ -1401,10 +1412,10 @@
     :else                     :detach-libraries))
 
 (def schema:variant
-  "Layout of an exported package. `:verbose` writes one JSON entry per
-  shape and is the default; `:compact` packs every shape of a page in
-  chunked entries written as json; `:compact-<codec>` (today
-  `:compact-zstd`) writes the same chunks as frames of that codec. The
+  "Layout of an exported package. `:compact` packs every shape of a page
+  in chunked entries written as json and is the default;
+  `:compact-<codec>` (today `:compact-zstd`) writes the same chunks as
+  frames of that codec; `:verbose` writes one JSON entry per shape. The
   compact layouts also pack the components, colors, typographies, media
   descriptors, thumbnails and storage objects into one entry per family.
   The importer reads every layout and detects the codec of each entry by
@@ -1415,12 +1426,12 @@
 (defn export-cfg
   "The domain cfg of an export: the frozen set of files, how their
   libraries are handled, the layout of the package and where it is
-  written. `:variant` defaults to `:verbose`."
+  written. `:variant` defaults to `:compact`."
   [cfg {:keys [file-ids export-type output variant]}]
   (-> cfg
       (assoc ::file-ids file-ids)
       (assoc ::export-type export-type)
-      (assoc ::variant (or variant :verbose))
+      (assoc ::variant (or variant :compact))
       (assoc ::output output)))
 
 (defn import-cfg

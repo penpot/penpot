@@ -633,6 +633,7 @@
 
     (let [path   (-> params :file :path)
           format (bfc/parse-file-format path)
+          _      (bfc/check-import-version (if (= format :binfile-v3) 3 1))
           cfg    (assoc cfg
                         ::bfc/profile-id profile-id
                         ::bfc/project-id project-id

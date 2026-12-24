@@ -357,7 +357,11 @@
                                   (rx/finalize (partial uz/close zip-reader))))
 
                            (= "application/octet-stream" mtype)
-                           (rx/of (assoc file :type :binfile-v1 :container-size size))
+                           (rx/of (assoc file
+                                         :type (if (contains? cf/flags :binfile-v1)
+                                                 :binfile-v1
+                                                 :unknown)
+                                         :container-size size))
 
                            :else
                            (rx/of (assoc file :type :unknown))))))

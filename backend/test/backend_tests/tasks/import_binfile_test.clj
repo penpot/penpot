@@ -152,17 +152,51 @@
                      (inst-ms before)))))))
 
 (t/deftest the-import-handler-imports-a-version-1-package
+  (binding [cf/flags (conj cf/flags :binfile-v1)]
+    (let [profile  (th/create-profile* 1)
+          file-id  (first (:file-ids (import-fixture! profile)))
+          staged   (stage-package! profile (export-to-v1! file-id))
+          job-id   (th/create-job* :import-binfile {:profile-id (:id profile)
+                                                    :resource-id (:resource-id staged)})
+          result   (run-import job-id {:project-id (:default-project-id profile)
+                                       :name       "imported-v1"
+                                       :version    1})]
+
+      (t/is (= 1 (count (:file-ids result))))
+      (t/is (= 1 (:version result))))))
+
+(t/deftest the-import-handler-rejects-a-version-1-package-by-default
   (let [profile  (th/create-profile* 1)
         file-id  (first (:file-ids (import-fixture! profile)))
         staged   (stage-package! profile (export-to-v1! file-id))
         job-id   (th/create-job* :import-binfile {:profile-id (:id profile)
                                                   :resource-id (:resource-id staged)})
-        result   (run-import job-id {:project-id (:default-project-id profile)
-                                     :name       "imported-v1"
-                                     :version    1})]
+        before   (project-files (:default-project-id profile))
+        cause    (try
+                   (run-import job-id {:project-id (:default-project-id profile)
+                                       :name       "imported-v1"
+                                       :version    1})
+                   nil
+                   (catch Throwable error error))]
 
-    (t/is (= 1 (count (:file-ids result))))
-    (t/is (= 1 (:version result)))))
+    (t/is (th/ex-of-code? cause :binfile-v1-disabled))
+    (t/is (= before (project-files (:default-project-id profile))))))
+
+(t/deftest the-import-handler-rejects-a-version-1-header-by-default
+  (let [profile  (th/create-profile* 1)
+        file-id  (first (:file-ids (import-fixture! profile)))
+        staged   (stage-package! profile (export-to-v1! file-id))
+        job-id   (th/create-job* :import-binfile {:profile-id (:id profile)
+                                                  :resource-id (:resource-id staged)})
+        before   (project-files (:default-project-id profile))
+        cause    (try
+                   (run-import job-id {:project-id (:default-project-id profile)
+                                       :name       "imported-v1"})
+                   nil
+                   (catch Throwable error error))]
+
+    (t/is (th/ex-of-code? cause :binfile-v1-disabled))
+    (t/is (= before (project-files (:default-project-id profile))))))
 
 (t/deftest the-import-handler-revalidates-the-edit-permission
   (let [owner   (th/create-profile* 1)

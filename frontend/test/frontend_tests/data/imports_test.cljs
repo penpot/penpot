@@ -35,6 +35,9 @@
 (def ^:private zip-magic
   (js/Uint8Array. #js [0x50 0x4b 0x03 0x04]))
 
+(def ^:private v1-magic
+  (js/Uint8Array. #js [1 11 26 134]))
+
 (defn- entry
   "An entry of the wizard, as the analysis leaves it."
   [& {:keys [id name type]
@@ -128,6 +131,36 @@
        (await (hva/observe (imp/analyze [{:uri uri :name "package.penpot"}])
                            {:on-next #(swap! seen conj %)}))))
     @seen))
+
+(t/deftest ^:async analyze-rejects-v1-package-when-flag-is-off
+  (let [seen  (atom [])
+        calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {cf/flags      (disj cf/flags :binfile-v1)
+        http/send!    (slurp-stub v1-magic)
+        rp/cmd!       (mock/stub (fn [id _] (swap! calls conj id) (rx/empty)))
+        uploads/upload-blob-chunked (mock/stub (fn [& _] (rx/empty)))}
+       (await (hva/observe (imp/analyze [{:uri uri :name "legacy.penpot" :size 10}])
+                           {:on-next #(swap! seen conj %)}))))
+    (t/is (= 1 (count @seen)))
+    (t/is (= :error (:status (first @seen))))
+    (t/is (= :unknown (:type (first @seen))))
+    (t/is (= (tr "dashboard.import.analyze-error") (:error (first @seen))))
+    (t/is (empty? @calls))))
+
+(t/deftest ^:async analyze-accepts-v1-package-when-flag-is-on
+  (let [seen (atom [])]
+    (await
+     (mock/with-mocks*
+       {cf/flags   (conj cf/flags :binfile-v1)
+        http/send! (slurp-stub v1-magic)}
+       (await (hva/observe (imp/analyze [{:uri uri :name "legacy.penpot" :size 10}])
+                           {:on-next #(swap! seen conj %)}))))
+    (t/is (= 1 (count @seen)))
+    (t/is (= :success (:status (first @seen))))
+    (t/is (= :binfile-v1 (:type (first @seen))))
+    (t/is (= 10 (:container-size (first @seen))))))
 
 (t/deftest ^:async compact-chunks-count-distinct-referenced-objects
   (let [file-id (uuid/next)
