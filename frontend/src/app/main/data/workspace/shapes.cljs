@@ -11,6 +11,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
+   [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
    [app.common.types.component :as ctc]
@@ -18,6 +19,7 @@
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
+   [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dc]
    [app.main.data.event :as ev]
@@ -246,7 +248,7 @@
      :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index translation?
             skip-grid-reassignment? skip-component-sync? moved-bool-ids derived? resize-ids skip-validation?
-            extra-context ignore-save-lock]
+            extra-context ignore-save-lock settle-component-placement?]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -290,6 +292,12 @@
                                                 :skip-validation? skip-validation?
                                                 :extra-context extra-context
                                                 :derived? derived?})
+                   ;; a copy shape keeps the place its old constraint gave it
+                   (cond-> (not ignore-touched)
+                     (cll/generate-author-constraint-places
+                      (ctn/make-container (dsh/lookup-page state page-id) :page)
+                      (dsh/lookup-libraries state)
+                      objects ids))
                    (cond-> undo-group
                      (pcb/set-undo-group undo-group))
                    (pcb/set-translation? translation?)
@@ -298,8 +306,12 @@
                {:keys [layout-ids text-ids]}
                (wrfs/reflow-ids-of-changes state page-id objects changes ids props)
 
+               ;; the reflow joins the undo group of this commit
                changes
-               (add-undo-group changes state)]
+               (let [changes (add-undo-group changes state)]
+                 (cond-> changes
+                   (and layout-ids (nil? (:undo-group changes)))
+                   (pcb/set-undo-group (uuid/next))))]
 
            (rx/concat
             ;; Announces the texts still to be re-measured, so a reflow wait
@@ -312,13 +324,19 @@
             (if (seq (:redo-changes changes))
               (let [changes (cond-> changes
                               reg-objects?     (pcb/resize-parents (or resize-ids ids) moved-bool-ids)
-                              ignore-save-lock (assoc :ignore-save-lock true))]
+                              ignore-save-lock (assoc :ignore-save-lock true)
+                              (and settle-component-placement? (not skip-component-sync?))
+                              (cll/generate-sync-transformed-placement
+                               (dsh/lookup-file state (:current-file-id state))
+                               (dsh/lookup-libraries state)
+                               (dsh/lookup-page state page-id) objects ids))]
                 (rx/of (dch/commit-changes changes)))
               (rx/empty))
 
             ;; Update layouts for properties marked
             (if layout-ids
-              (rx/of (ptk/data-event :layout/update {:ids layout-ids}))
+              (rx/of (ptk/data-event :layout/update {:ids layout-ids
+                                                     :undo-group (:undo-group changes)}))
               (rx/empty)))))))))
 
 (defn add-shape
@@ -448,12 +466,15 @@
              objects       (:objects page)
              deleted-ids   (into #{} (mapcat #(cfh/get-children-ids-with-self objects %)) ids)
 
-             undo-id (or (:undo-id options) (js/Symbol))
+             undo-id    (or (:undo-id options) (js/Symbol))
+             undo-group (or (:undo-group options)
+                            (get-in state [:workspace-undo :transaction :undo-group])
+                            (uuid/next))
              [all-parents changes]
              (-> (pcb/empty-changes it (:id page))
+                 (pcb/set-undo-group undo-group)
                  (cls/generate-delete-shapes fdata page objects ids
                                              {:ignore-touched (:allow-altering-copies options)
-                                              :undo-group (:undo-group options)
                                               :undo-id undo-id}))]
 
          (wrf/cancel-shapes! deleted-ids)
@@ -461,7 +482,7 @@
                 (dc/detach-comment-thread ids)
                 (dch/commit-changes changes)
                 (fix-hug-parents-sizing all-parents page-id)
-                (ptk/data-event :layout/update {:ids all-parents :undo-group (:undo-group options)})
+                (ptk/data-event :layout/update {:ids all-parents :undo-group undo-group})
                 (dwu/commit-undo-transaction undo-id)))))))
 
 (defn create-and-add-shape
@@ -705,12 +726,7 @@
                          ids
                          :ignore-parents? ignore-parents?))
 
-            add-component-to-variant? (and
-                                       ;; Any of the shapes is a head
-                                       (some (comp ctc/instance-head? objects) ids)
-                                       ;; Any ancestor of the destination parent is a variant
-                                       (->> (cfh/get-parents-with-self objects parent-id)
-                                            (some ctc/is-variant?)))
+            add-component-to-variant? (ctn/head-into-variant? objects parent-id (map objects ids))
 
             add-new-variant? (and
                               ;; The parent is a variant container

@@ -11,7 +11,9 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.files.changes :as cfc]
+   [app.common.files.comp-processors :as cfcp]
    [app.common.files.helpers :as cfh]
+   [app.common.files.swap-slots :as cfss]
    [app.common.files.variant :as cfv]
    [app.common.path-names :as cpn]
    [app.common.schema :as sm]
@@ -21,6 +23,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.shape-tree :as ctst]
+   [app.common.types.text :as cttx]
    [app.common.types.token-values :as cttv]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
@@ -39,18 +42,14 @@
     :child-not-found
     :frame-not-found
     :invalid-frame
-    :component-duplicate-slot
-    :component-not-main
     :component-main-external
     :component-not-found
-    :duplicate-slot
     :invalid-main-instance-id
     :invalid-main-instance-page
     :invalid-main-instance-name
     :invalid-main-instance
     :invalid-parent
     :component-main
-    :should-be-component-root
     :should-not-be-component-root
     :ref-shape-not-found
     :ref-shape-is-head
@@ -63,15 +62,17 @@
     :nested-copy-not-allowed
     :not-head-main-not-allowed
     :not-head-copy-not-allowed
-    :not-component-not-allowed
     :component-nil-objects-not-allowed
     :non-deleted-component-cannot-have-objects
     :component-main-not-found
     :instance-head-not-frame
     :invalid-text-touched
     :missing-touched-groups
+    :legacy-text-touched
     :misplaced-slot
-    :missing-slot
+    :misplaced-swap-group
+    :ref-not-in-near-main
+    :duplicate-ref
     :shape-ref-cycle
     :main-instance-not-a-variant
     :variant-container-child-not-main
@@ -303,13 +304,9 @@
                               shape file page)))))))))
 
 (defn- check-component-main-head
-  "Validate shape is a main instance head, component exists
-  and its main-instance points to this shape."
+  "Validate that the component of the main head `shape` is in this file,
+  exists and has `shape` as its main instance."
   [shape file page libraries]
-  (when (nil? (:main-instance shape))
-    (report-error :component-not-main
-                  "Shape expected to be main instance"
-                  shape file page))
   (when-not (= (:component-file shape) (:id file))
     (report-error :component-main-external
                   "Main instance should refer to a component in the same file"
@@ -345,15 +342,9 @@
                             :component-name component-name))))))))
 
 (defn- check-component-not-main-head
-  "Validate shape is a not-main instance head, component
-  exists and its main-instance does not point to this
-  shape."
+  "Validate that the component of the copy head `shape` exists and has
+  another shape as its main instance."
   [shape file page libraries]
-  (when (true? (:main-instance shape))
-    (report-error :component-not-main
-                  "Shape not expected to be main instance"
-                  shape file page))
-
   (let [library-exists (library-exists? file libraries shape)
         component (when library-exists
                     (ctf/resolve-component shape file libraries {:include-deleted? true}))]
@@ -375,18 +366,9 @@
     (report-error :component-main
                   "Shape not expected to be main instance"
                   shape file page))
-  (when (or (some? (:component-id shape))
-            (some? (:component-file shape)))
+  (when (some? (:component-file shape))
     (report-error :component-main
                   "Shape not expected to be component head"
-                  shape file page)))
-
-(defn- check-component-root
-  "Validate that this shape is an instance root."
-  [shape file page]
-  (when (nil? (:component-root shape))
-    (report-error :should-be-component-root
-                  "Shape should be component root"
                   shape file page)))
 
 (defn- check-component-not-root
@@ -400,13 +382,10 @@
 (defn- check-component-ref
   "Validate that the referenced shape exists in the near component."
   [shape file page libraries]
-  (let [library-exists (library-exists? file libraries shape)
-        ref-shape (when library-exists
-                    (find-ref-shape* file page libraries shape))]
-    (when (and library-exists (nil? ref-shape))
-      (report-error :ref-shape-not-found
-                    (str/ffmt "Referenced shape % not found in near component" (:shape-ref shape))
-                    shape file page))))
+  (when (nil? (find-ref-shape* file page libraries shape))
+    (report-error :ref-shape-not-found
+                  (str/ffmt "Referenced shape % not found in near component" (:shape-ref shape))
+                  shape file page)))
 
 (defn- check-component-not-ref
   "Validate that this shape does not reference other one."
@@ -424,7 +403,9 @@
                (ctk/instance-head? ref-shape))
       (report-error :ref-shape-is-head
                     (str/ffmt "Referenced shape % is a component, so the copy must also be" (:shape-ref shape))
-                    shape file page))))
+                    shape file page
+                    :component-file (:component-file ref-shape)
+                    :component-id (:component-id ref-shape)))))
 
 (defn- check-ref-is-head
   "Validate that the referenced shape is a nested copy root."
@@ -442,7 +423,7 @@
   "Validate that if the copy has not been swapped, the component-id and component-file are
    the same as in the referenced shape in the near main."
   [shape file page libraries]
-  (when (nil? (ctk/get-swap-slot shape))
+  (when-not (ctk/swapped? shape)
     (when-let [ref-shape (find-ref-shape* file page libraries shape)]
       (when (or (not= (:component-id shape) (:component-id ref-shape))
                 (not= (:component-file shape) (:component-file ref-shape)))
@@ -452,66 +433,71 @@
                       :component-id (:component-id ref-shape)
                       :component-file (:component-file ref-shape))))))
 
-(defn- check-empty-swap-slot
-  "Validate that this shape does not have any swap slot."
+(defn- check-no-swap-slot
+  "Validate that this shape has no swap slot, the form older files stored
+  swaps in."
   [shape file page]
-  (when (some? (ctk/get-swap-slot shape))
+  (when (some? (cfss/get-swap-slot shape))
     (report-error :misplaced-slot
                   "This shape should not have swap slot"
                   shape file page)))
 
-(defn- has-duplicate-swap-slot?
-  "Returns true if any two children of `shape` share the same swap slot.
-  Uses a single pass with early exit on the first duplicate, avoiding
-  the intermediate `frequencies` map allocation."
-  [shape container]
-  (let [objects (:objects container)
-        result  (reduce (fn [seen child-id]
-                          (let [slot (ctk/get-swap-slot (get objects child-id))]
-                            (if (nil? slot)
-                              seen
-                              (if (contains? seen slot)
-                                (reduced true)
-                                (conj seen slot)))))
-                        #{}
-                        (:shapes shape))]
-    (true? result)))
-
-(defn- check-duplicate-swap-slot
-  "Validate that the children of this shape does not have duplicated slots."
+(defn- check-not-swapped
+  "Validate that this shape is not marked as swapped: only a nested copy
+  head inside a copy can be."
   [shape file page]
-  (when (has-duplicate-swap-slot? shape page)
-    (report-error :duplicate-slot
-                  "This shape has children with the same swap slot"
+  (when (ctk/swapped? shape)
+    (report-error :misplaced-swap-group
+                  "Only a nested copy head inside a copy can be swapped"
                   shape file page)))
 
-(defn- check-required-swap-slot
-  "Validate that the shape has a swap slot if it's a subinstance head that has been
-   swapped (see `ctf/swapped-subhead?`)."
+(defn- check-ref-in-near-main
+  "Validate that a nested copy head refers to a child of the near main of
+  its parent: the shape whose position it takes."
   [shape file page libraries]
-  ;; Guard first: if the shape already has a swap slot the invariant is satisfied
-  ;; and we can avoid the ref-shape lookups entirely.
-  (when (and (nil? (ctk/get-swap-slot shape))
-             (ctf/swapped-subhead? shape page #(find-ref-shape* file page libraries %)))
-    (let [near-match (ctf/find-near-match file page libraries shape :include-deleted? true :with-context? false)]
-      (when (some? near-match)
-        (report-error :missing-slot
-                      "Shape has been swapped, should have swap slot"
-                      shape file page
-                      :swap-slot (or (ctk/get-swap-slot near-match) (:id near-match)))))))
+  (when (ctf/ref-outside-near-main? shape page #(ctf/find-content-ref-shape file page libraries %
+                                                                            :include-deleted? true))
+    (report-error :ref-not-in-near-main
+                  (str/ffmt "Referenced shape % is not a child of the near main of the parent" (:shape-ref shape))
+                  shape file page)))
+
+(defn- duplicate-ref?
+  "Whether two children of the shape refer to the same main shape."
+  [shape page]
+  (let [objects (:objects page)]
+    (true? (reduce (fn [seen child-id]
+                     (let [ref (:shape-ref (get objects child-id))]
+                       (cond
+                         (nil? ref)            seen
+                         (contains? seen ref) (reduced true)
+                         :else                (conj seen ref))))
+                   #{}
+                   (:shapes shape)))))
+
+(defn- check-no-duplicate-ref
+  "Validate that no two children of a copy shape take the position of the
+  same main shape."
+  [shape file page]
+  (when (duplicate-ref? shape page)
+    (report-error :duplicate-ref
+                  "Two children of this copy refer to the same main shape"
+                  shape file page)))
 
 (defn- check-valid-touched
-  "Validate that the text touched flags are coherent."
+  "Validate that the text touched flags are coherent: a text override group
+  implies `:content-group`, and the groups of files older than the overrides
+  per style are gone."
   [shape file page]
-  (let [touched-groups (ctk/normal-touched-groups shape)
+  (let [touched-groups   (or (:touched shape) #{})
         content-touched? (touched-groups :content-group)
-        text-touched?    (or (touched-groups :text-content-text)
-                             (touched-groups :text-content-attribute)
-                             (touched-groups :text-content-structure))]
-    ;; For now we only check this combination, that has been reported in some bugs
+        text-touched?    (some cttx/text-groups touched-groups)]
     (when (and text-touched? (not content-touched?))
       (report-error :invalid-text-touched
                     "This thape has text type touched but not content touched"
+                    shape file page))
+    (when (cfcp/legacy-text-touched? shape)
+      (report-error :legacy-text-touched
+                    "This shape has the text touched groups of older files"
                     shape file page))))
 
 (defn- check-token-values
@@ -613,10 +599,9 @@
    - :component-root"
   [shape file page libraries]
   (check-component-main-head shape file page libraries)
-  (check-component-root shape file page)
   (check-component-not-ref shape file page)
-  (check-empty-swap-slot shape file page)
-  (check-duplicate-swap-slot shape file page)
+  (check-no-swap-slot shape file page)
+  (check-not-swapped shape file page)
   (run! #(check-shape % file page libraries :context :main-top) (:shapes shape)))
 
 (defn- check-shape-main-root-nested
@@ -628,7 +613,8 @@
   (check-component-main-head shape file page libraries)
   (check-component-not-root shape file page)
   (check-component-not-ref shape file page)
-  (check-empty-swap-slot shape file page)
+  (check-no-swap-slot shape file page)
+  (check-not-swapped shape file page)
   (run! #(check-shape % file page libraries :context :main-nested) (:shapes shape)))
 
 (defn- check-shape-copy-root-top
@@ -638,36 +624,44 @@
    - :component-root
    - :shape-ref"
   [shape file page libraries]
-  ;; We propagate have to propagate to nested shapes if library is valid or not
-  (let [library-exists (library-exists? file libraries shape)]
-    (check-component-not-main-head shape file page libraries)
-    (check-component-root shape file page)
-    (check-component-ref shape file page libraries)
-    (check-ref-is-head shape file page libraries)
-    (check-empty-swap-slot shape file page)
-    (check-duplicate-swap-slot shape file page)
-    (check-valid-touched shape file page)
-    (check-touched-overrides shape file page libraries)
-    (run! #(check-shape % file page libraries :context :copy-top :library-exists library-exists) (:shapes shape))))
+  (check-component-not-main-head shape file page libraries)
+  (when (library-exists? file libraries shape)
+    (check-component-ref shape file page libraries))
+  (check-ref-is-head shape file page libraries)
+  (check-no-swap-slot shape file page)
+  (check-not-swapped shape file page)
+  (check-valid-touched shape file page)
+  (check-touched-overrides shape file page libraries)
+  (check-no-duplicate-ref shape file page)
+  (run! #(check-shape % file page libraries :context :copy-top
+                      :local-refs (= (:component-file shape) (:id file)))
+        (:shapes shape)))
 
 (defn- check-shape-copy-root-nested
   "Root shape of a nested copy instance
    - :component-id
    - :component-file
    - :shape-ref"
-  [shape file page libraries library-exists]
+  [shape file page libraries local-refs]
   (check-component-not-main-head shape file page libraries)
   (check-component-not-root shape file page)
   (check-valid-touched shape file page)
   (check-touched-overrides shape file page libraries)
   (check-ref-component-id shape file page libraries)
-  (check-required-swap-slot shape file page libraries)
-  ;; We can have situations where the nested copy and the ancestor copy come from different libraries and some of them have been dettached
-  ;; so we only validate the shape-ref if the ancestor is from a valid library
-  (when library-exists
-    (check-component-ref shape file page libraries)
-    (check-ref-is-head shape file page libraries))
-  (run! #(check-shape % file page libraries :context :copy-nested) (:shapes shape)))
+  (check-no-swap-slot shape file page)
+  ;; a ref into a library may name a shape the library has deleted since
+  ;; the file last took its updates, which then remove the copy shape
+  (when local-refs
+    (check-ref-in-near-main shape file page libraries)
+    (check-component-ref shape file page libraries))
+  (check-ref-is-head shape file page libraries)
+  (check-no-duplicate-ref shape file page)
+  ;; the children of a swapped head refer into its own component
+  (run! #(check-shape % file page libraries :context :copy-nested
+                      :local-refs (if (ctk/swapped? shape)
+                                    (= (:component-file shape) (:id file))
+                                    local-refs))
+        (:shapes shape)))
 
 (defn- check-shape-main-not-root
   "Not-root shape of a main instance (not any attribute)"
@@ -675,20 +669,24 @@
   (check-component-not-main-not-head shape file page)
   (check-component-not-root shape file page)
   (check-component-not-ref shape file page)
-  (check-empty-swap-slot shape file page)
+  (check-no-swap-slot shape file page)
+  (check-not-swapped shape file page)
   (run! #(check-shape % file page libraries :context :main-any) (:shapes shape)))
 
 (defn- check-shape-copy-not-root
   "Not-root shape of a copy instance :shape-ref"
-  [shape file page libraries]
+  [shape file page libraries local-refs]
   (check-component-not-main-not-head shape file page)
   (check-component-not-root shape file page)
-  (check-component-ref shape file page libraries)
+  (when local-refs
+    (check-component-ref shape file page libraries))
   (check-ref-is-not-head shape file page libraries)
-  (check-empty-swap-slot shape file page)
+  (check-no-swap-slot shape file page)
+  (check-not-swapped shape file page)
   (check-valid-touched shape file page)
   (check-touched-overrides shape file page libraries)
-  (run! #(check-shape % file page libraries :context :copy-any) (:shapes shape)))
+  (check-no-duplicate-ref shape file page)
+  (run! #(check-shape % file page libraries :context :copy-any :local-refs local-refs) (:shapes shape)))
 
 (defn- check-shape-not-component
   "Shape is not in a component or is a fostered children (not any
@@ -697,7 +695,8 @@
   (check-component-not-main-not-head shape file page)
   (check-component-not-root shape file page)
   (check-component-not-ref shape file page)
-  (check-empty-swap-slot shape file page)
+  (check-no-swap-slot shape file page)
+  (check-not-swapped shape file page)
   (run! #(check-shape % file page libraries :context :not-component) (:shapes shape)))
 
 (defn- record-checked-variant-components
@@ -927,7 +926,7 @@
    - :main-any
    - :copy-any
   "
-  [shape-id file page libraries & {:keys [context library-exists] :or {context :not-component library-exists false}}]
+  [shape-id file page libraries & {:keys [context local-refs] :or {context :not-component local-refs false}}]
   (let [shape    (ctst/get-shape page shape-id)
         checked? (and (some? *checked-shape-ids*)
                       (contains? @*checked-shape-ids* shape-id))]
@@ -976,43 +975,27 @@
                 (report-error :nested-copy-not-allowed
                               "Nested copy component only allowed inside other component"
                               shape file page)
-                (check-shape-copy-root-nested shape file page libraries library-exists)))))
+                (check-shape-copy-root-nested shape file page libraries local-refs)))))
 
         (if (ctk/in-component-copy? shape)
           (if-not (#{:copy-top :copy-nested :copy-any} context)
             (report-error :not-head-copy-not-allowed
                           "Non-root copy only allowed inside a copy"
                           shape file page)
-            (check-shape-copy-not-root shape file page libraries))
+            (check-shape-copy-not-root shape file page libraries local-refs))
 
-          ;; Short-circuit `inside-component-main?` when the propagated
-          ;; `context` already classifies this sub-tree as belonging to a
-          ;; main component.  `inside-component-main?` performs an O(depth)
-          ;; upward ancestor walk; skipping it for every non-head shape that
-          ;; sits inside a known-main context avoids redundant tree traversals
-          ;; that would otherwise dominate validation time on deep hierarchies.
-          (let [in-main? (or (#{:main-top :main-nested :main-any} context)
-                             (ctn/inside-component-main? (:objects page) shape))]
-            (if in-main?
-              (if-not (#{:main-top :main-nested :main-any} context)
-                (report-error :not-head-main-not-allowed
-                              "Non-root main only allowed inside a main component"
-                              shape file page)
-                (check-shape-main-not-root shape file page libraries))
+          (cond
+            (#{:main-top :main-nested :main-any} context)
+            (check-shape-main-not-root shape file page libraries)
 
-              (if (#{:main-top :main-nested :main-any} context)
-                (report-error :not-component-not-allowed
-                              "Not components are not allowed inside a main"
-                              shape file page)
-                (check-shape-not-component shape file page libraries)))))))))
+            ;; an O(depth) walk up, so only when the context does not answer
+            (ctn/inside-component-main? (:objects page) shape)
+            (report-error :not-head-main-not-allowed
+                          "Non-root main only allowed inside a main component"
+                          shape file page)
 
-(defn check-component-duplicate-swap-slot
-  [component file]
-  (let [shape (get-in component [:objects (:main-instance-id component)])]
-    (when (has-duplicate-swap-slot? shape component)
-      (report-error :component-duplicate-slot
-                    "This deleted component has children with the same swap slot"
-                    component file nil))))
+            :else
+            (check-shape-not-component shape file page libraries)))))))
 
 (defn check-ref-cycles
   [component file]
@@ -1144,7 +1127,6 @@
     (check-not-objects component file)
     (check-component-main component file))
   (when (:deleted component)
-    (check-component-duplicate-swap-slot component file)
     (check-ref-cycles component file))
 
   (when (ctk/is-variant? component)
@@ -1223,34 +1205,33 @@
   Return a list of errors or `nil`"
   ([file libraries]
    (validate-file file libraries nil))
-  ([{:keys [data features] :as file} libraries options]
-   (when (contains? features "components/v2")
-     (binding [*errors* (volatile! [])
-               *checked-variant-component-ids* (volatile! #{})
-               *reported-pending-components* (volatile! #{})
-               *validate-touched* (boolean (:validate-touched options))]
+  ([{:keys [data] :as file} libraries options]
+   (binding [*errors* (volatile! [])
+             *checked-variant-component-ids* (volatile! #{})
+             *reported-pending-components* (volatile! #{})
+             *validate-touched* (boolean (:validate-touched options))]
 
-       ;; `reduce-kv` is used throughout this function (and `validate-file-affected`)
-       ;; instead of `(run! f (vals m))` or `(doseq [[k v] m])` because persistent
-       ;; maps implement `IKVReduce`, which drives iteration internally without
-       ;; first materialising an intermediate sequence of key-value pairs.
-       (reduce-kv
-        (fn [_ _ page]
-          (when (some? page)
-            (check-page file page libraries)))
-        nil
-        (:pages-index data))
+     ;; `reduce-kv` is used throughout this function (and `validate-file-affected`)
+     ;; instead of `(run! f (vals m))` or `(doseq [[k v] m])` because persistent
+     ;; maps implement `IKVReduce`, which drives iteration internally without
+     ;; first materialising an intermediate sequence of key-value pairs.
+     (reduce-kv
+      (fn [_ _ page]
+        (when (some? page)
+          (check-page file page libraries)))
+      nil
+      (:pages-index data))
 
-       (reduce-kv
-        (fn [_ _ component]
-          (check-component component file)
-          (check-objects-only-variant-boards component file))
-        nil
-        (:components data))
+     (reduce-kv
+      (fn [_ _ component]
+        (check-component component file)
+        (check-objects-only-variant-boards component file))
+      nil
+      (:components data))
 
-       (check-tokens file)
+     (check-tokens file)
 
-       (-> *errors* deref not-empty)))))
+     (-> *errors* deref not-empty))))
 
 (defn- get-shape-context
   "Context for `check-shape` when validation starts at the shape with
@@ -1352,32 +1333,30 @@
   "Validate only the pages and components touched by `changes`.
 
   Unlike `validate-file`, this does not check for a missing tokens-status.
-  Both validations run only for files with the components/v2 feature.
 
   Returns a list of errors or `nil`."
-  [{:keys [data features] :as file} libraries changes]
-  (when (contains? features "components/v2")
-    (let [{:keys [page-ids component-ids]} (extract-affected-ids changes)]
-      (binding [*errors* (volatile! [])
-                *checked-variant-component-ids* (volatile! #{})
-                *reported-pending-components* (volatile! #{})]
+  [{:keys [data] :as file} libraries changes]
+  (let [{:keys [page-ids component-ids]} (extract-affected-ids changes)]
+    (binding [*errors* (volatile! [])
+              *checked-variant-component-ids* (volatile! #{})
+              *reported-pending-components* (volatile! #{})]
 
-        (reduce-kv
-         (fn [_ page-id page]
-           (when (and (some? page) (contains? page-ids page-id))
-             (check-page file page libraries)))
-         nil
-         (:pages-index data))
+      (reduce-kv
+       (fn [_ page-id page]
+         (when (and (some? page) (contains? page-ids page-id))
+           (check-page file page libraries)))
+       nil
+       (:pages-index data))
 
-        (reduce-kv
-         (fn [_ id component]
-           (when (contains? component-ids id)
-             (check-component component file)
-             (check-objects-only-variant-boards component file)))
-         nil
-         (:components data))
+      (reduce-kv
+       (fn [_ id component]
+         (when (contains? component-ids id)
+           (check-component component file)
+           (check-objects-only-variant-boards component file)))
+       nil
+       (:components data))
 
-        (-> *errors* deref not-empty)))))
+      (-> *errors* deref not-empty))))
 
 (defn validate-file-affected!
   "Like `validate-file-affected` but raises on the first non-empty

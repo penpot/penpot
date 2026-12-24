@@ -76,7 +76,6 @@
 
 (def schema:options
   [:map {:title "FileOptions"}
-   [:components-v2 {:optional true} ::sm/boolean]
    [:base-font-size {:optional true} :string]])
 
 (def schema:data
@@ -158,8 +157,7 @@
        (ctpl/add-page page)
 
        :always
-       (update :options merge {:components-v2 true
-                               :base-font-size BASE-FONT-SIZE})))))
+       (update :options merge {:base-font-size BASE-FONT-SIZE})))))
 
 ;; FIXME: we can't handle the "default" migrations for avoid providing
 ;; them all the time the file is created because we can't import file
@@ -221,11 +219,27 @@
   (when file
     (update file :data f)))
 
+(defn- component-shape?
+  [shape]
+  (or (some? (:component-id shape))
+      (some? (:shape-ref shape))
+      (true? (:main-instance shape))))
+
+(defn has-component-data?
+  "Whether the file has components, shapes linked to them, or graphics
+  (`:media`), which components v1 files stored apart from the components."
+  [{:keys [components media pages-index]}]
+  (boolean
+   (or (seq components)
+       (seq media)
+       (some (fn [page] (some component-shape? (vals (:objects page))))
+             (vals pages-index)))))
+
 (defn containers-seq
-  "Generate a sequence of all pages and all components, wrapped as containers"
+  "Generate a sequence of all pages, wrapped as containers. Live
+  components hold no objects: their main instances are page shapes."
   [file-data]
-  (concat (map #(ctn/make-container % :page) (ctpl/pages-seq file-data))
-          (map #(ctn/make-container % :component) (ctkl/components-seq file-data))))
+  (map #(ctn/make-container % :page) (ctpl/pages-seq file-data)))
 
 (defn object-containers-seq
   "Generate a sequence of all pages and all deleted components (all those components that have :objects), wrapped as containers"
@@ -327,6 +341,17 @@
     file
     (get libraries component-file)))
 
+(defn head-component
+  "The file data and the component of the head `head`, found in the local
+  `file` or in `libraries`, as `[file-data component]`; nil when they are
+  not there."
+  [file libraries head & {:keys [include-deleted?]}]
+  (let [file-data (:data (find-component-file file libraries (:component-file head)))
+        component (when (some? file-data)
+                    (ctkl/get-component file-data (:component-id head) include-deleted?))]
+    (when (some? component)
+      [file-data component])))
+
 (defn get-component
   "Retrieve a component from a library."
   [libraries library-id component-id & {:keys [include-deleted?] :or {include-deleted? false}}]
@@ -358,13 +383,6 @@
       (cfh/make-container component-page :page))
     (cfh/make-container component :component)))
 
-(defn get-component-container-from-head
-  [instance-head libraries & {:keys [include-deleted?] :or {include-deleted? true}}]
-  (let [library-data   (-> (get-component-library libraries instance-head)
-                           :data)
-        component (ctkl/get-component library-data (:component-id instance-head) include-deleted?)]
-    (get-component-container library-data component)))
-
 (defn get-component-root
   "Retrieve the root shape of the component."
   [file-data component]
@@ -376,7 +394,7 @@
         (ctst/get-shape (:main-instance-id component)))
     (ctk/get-deleted-component-root component)))
 
-(defn get-component-shape
+(defn get-component-child
   "Retrieve one shape in the component by id. If with-context? is true, add the
    file and container where the shape resides in its metadata."
   [file-data component shape-id & {:keys [with-context?] :or {with-context? false}}]
@@ -403,7 +421,15 @@
   "Retrieve the shape in the component that is referenced by the instance shape."
   [file-data component shape & {:keys [with-context?] :or {with-context? false}}]
   (when (:shape-ref shape)
-    (get-component-shape file-data component (:shape-ref shape) :with-context? with-context?)))
+    (get-component-child file-data component (:shape-ref shape) :with-context? with-context?)))
+
+(defn get-content-ref-shape
+  "Retrieve the shape in the component whose content the instance shape
+  follows: the root for a swapped head, the referenced shape otherwise."
+  [file-data component shape]
+  (if (ctk/swapped? shape)
+    (get-component-root file-data component)
+    (get-ref-shape file-data component shape)))
 
 (defn get-shape-in-copy
   "Given a shape in the main component and the root of the copy component returns the equivalent
@@ -416,39 +442,95 @@
   "Locate the nearest component in the local file or libraries, and retrieve the shape
    referenced by the instance shape."
   [file container libraries shape & {:keys [include-deleted? with-context?] :or {include-deleted? false with-context? false}}]
-  (let [find-ref-shape-in-head
-        (fn [head-shape]
-          (let [component-file (find-component-file file libraries (:component-file head-shape))
-                component      (when (some? component-file)
-                                 (ctkl/get-component (:data component-file) (:component-id head-shape) include-deleted?))]
-            (when (some? component)
-              (get-ref-shape (:data component-file) component shape :with-context? with-context?))))]
-    (some find-ref-shape-in-head (ctn/get-parent-heads (:objects container) shape))))
+  (some (fn [head]
+          (when-let [[file-data component] (head-component file libraries head
+                                                           :include-deleted? include-deleted?)]
+            (get-ref-shape file-data component shape :with-context? with-context?)))
+        (ctn/get-parent-heads (:objects container) shape)))
 
-(defn find-near-match
-  "Locate the shape that occupies the same position in the near main component.
-  This will be the ref-shape except if the shape is a copy subhead that has been
-  swapped. In this case, the near match will be the ref-shape that was before
-  the swap."
+(defn find-content-ref-shape
+  "Retrieve the shape whose content the instance shape follows: the main root
+  of its own component for a swapped head, the referenced shape otherwise."
   [file container libraries shape & {:keys [include-deleted? with-context?] :or {include-deleted? false with-context? false}}]
-  (let  [parent-shape     (ctst/get-shape container (:parent-id shape))
-         parent-ref-shape (when parent-shape
-                            (find-ref-shape file container libraries parent-shape :include-deleted? include-deleted? :with-context? true))
-         ref-container    (when parent-ref-shape
-                            (:container (meta parent-ref-shape)))
-         shape-index      (when parent-shape
-                            (d/index-of (:shapes parent-shape) (:id shape)))
-         near-match-id    (when (and parent-ref-shape shape-index)
-                            (get (:shapes parent-ref-shape) shape-index))
-         near-match       (when near-match-id
-                            (cond-> (ctst/get-shape ref-container near-match-id)
-                              with-context?
-                              (with-meta (meta parent-ref-shape))))]
-    near-match))
+  (if (ctk/swapped? shape)
+    (when-let [[file-data component] (head-component file libraries shape
+                                                     :include-deleted? include-deleted?)]
+      (let [root (get-component-root file-data component)]
+        (cond-> root
+          (and (some? root) with-context?)
+          (with-meta {:file {:id (:id file-data)
+                             :data file-data}
+                      :container (get-component-container file-data component)}))))
+    (find-ref-shape file container libraries shape
+                    :include-deleted? include-deleted?
+                    :with-context? with-context?)))
 
-(defn swapped-subhead?
-  "Whether `shape` references outside its near main parent and needs a swap slot.
-  Same-parent positional differences are synchronized as reorders."
+(defn- descendant-refs
+  "Map each main shape in `main-ids` to the shape of the subtree of the main
+  shape `position` (found with context) that copies it, following the ref
+  chain of each shape of that subtree."
+  [file libraries position main-ids]
+  (let [container (:container (meta position))
+        ref-in-main
+        (fn [shape]
+          (loop [shape shape container container visited #{}]
+            (when (and (some? shape) (not (contains? visited (:id shape))))
+              (if (contains? main-ids (:id shape))
+                (:id shape)
+                (let [ref (find-ref-shape file container libraries shape
+                                          :include-deleted? true
+                                          :with-context? true)]
+                  (recur ref (:container (meta ref)) (conj visited (:id shape))))))))]
+    (into {}
+          (keep (fn [shape]
+                  (when-let [main-id (ref-in-main shape)]
+                    [main-id (:id shape)])))
+          (cfh/get-children-with-self (:objects container) (:id position)))))
+
+(defn take-position
+  "A function that updates each shape of the subtree of the copy head `head`
+  in `objects` so that the head takes the position of the main shape `ref-id`.
+  `position` is that shape, found with context, or nil when it cannot be
+  reached. The head refers to it, and is swapped while its component differs
+  from the one of `position`; otherwise it is a plain copy of `position`, and
+  its descendants refer to the descendants of `position`. A swapped
+  descendant that comes to refer to a shape of its own component is a plain
+  copy of it."
+  [file libraries objects head ref-id position]
+  (let [swapped? (or (nil? position)
+                     (not= (:component-id position) (:component-id head))
+                     (not= (:component-file position) (:component-file head)))
+        main-ids (when-not swapped?
+                   (into #{}
+                         (keep #(:shape-ref (get objects %)))
+                         (cfh/get-children-ids objects (:id head))))
+        ref-map  (when (seq main-ids)
+                   (descendant-refs file libraries position main-ids))
+        ;; the shapes of the subtree of `position`
+        position-objects (:objects (:container (meta position)))
+        same-component?  (fn [shape ref]
+                           (and (= (:component-id ref) (:component-id shape))
+                                (= (:component-file ref) (:component-file shape))))]
+    (fn [shape]
+      (if (= (:id shape) (:id head))
+        (if swapped?
+          (-> (assoc shape :shape-ref ref-id)
+              (update :touched (fnil conj #{}) :swap-group))
+          (-> (assoc shape :shape-ref ref-id)
+              (ctk/remove-swap-group)))
+        (let [shape-ref (get ref-map (:shape-ref shape))]
+          (cond-> shape
+            (some? shape-ref)
+            (assoc :shape-ref shape-ref)
+
+            (and (some? shape-ref) (ctk/swapped? shape)
+                 (same-component? shape (get position-objects shape-ref)))
+            (ctk/remove-swap-group)))))))
+
+(defn ref-outside-near-main?
+  "Whether `shape` refers to a main shape that is not a child of the main
+  shape its parent refers to (`find-parent-ref-shape`). Same-parent
+  positional differences are synchronized as reorders."
   [shape container find-parent-ref-shape]
   (let [parent-shape     (ctst/get-shape container (:parent-id shape))
         parent-ref-shape (when parent-shape
@@ -470,22 +552,27 @@
   "Locate the nearest component in the local file or libraries that is referenced by the
    instance shape."
   [file page libraries shape & {:keys [include-deleted?] :or {include-deleted? false}}]
-  (let [find-ref-component-in-head
-        (fn [head-shape]
-          (let [component-file (find-component-file file libraries (:component-file head-shape))
-                component      (when (some? component-file)
-                                 (ctkl/get-component (:data component-file)
-                                                     (:component-id head-shape)
-                                                     include-deleted?))]
-            (when (some? component)
-              (when (get-ref-shape (:data component-file) component shape)
-                component))))]
+  (some (fn [head]
+          (when-let [[file-data component] (head-component file libraries head
+                                                           :include-deleted? include-deleted?)]
+            (when (get-ref-shape file-data component shape)
+              component)))
+        (ctn/get-parent-copy-heads (:objects page) shape)))
 
-    (some find-ref-component-in-head (ctn/get-parent-copy-heads (:objects page) shape))))
+(declare find-remote-shape*)
 
 (defn find-remote-shape
-  "Recursively go back by the :shape-ref of the shape until find the correct shape of the original component"
+  "Recursively go back by the :shape-ref of the shape until find the correct shape of the original component.
+  The remote shape of a swapped head is the main root of its own component."
   [container libraries shape & {:keys [with-context?] :or {with-context? false}}]
+  (if (ctk/swapped? shape)
+    (find-content-ref-shape nil container libraries shape
+                            :include-deleted? true
+                            :with-context? with-context?)
+    (find-remote-shape* container libraries shape with-context?)))
+
+(defn- find-remote-shape*
+  [container libraries shape with-context?]
   (let [top-instance        (ctn/get-component-shape (:objects container) shape)
         component-file      (get-in libraries [(:component-file top-instance) :data])
         component           (ctkl/get-component component-file (:component-id top-instance) true)
@@ -494,13 +581,15 @@
         [remote-shape component-container component-file]
         (if (some? remote-shape)
           [remote-shape component-container component-file]
-          ;; If not found, try the case of this being a fostered or swapped children
-          (let [head-instance        (ctn/get-head-shape (:objects container) shape)
-                component-file       (get-in libraries [(:component-file head-instance) :data])
-                head-component       (ctkl/get-component component-file (:component-id head-instance) true)
-                remote-shape'        (get-ref-shape component-file head-component shape)
-                component-container' (get-component-container component-file head-component)]
-            [remote-shape' component-container' component-file]))]
+          ;; A fostered or swapped child refers to the main of a nested
+          ;; head, tried from the nearest one up
+          (some (fn [head]
+                  (let [component-file (get-in libraries [(:component-file head) :data])
+                        head-component (ctkl/get-component component-file (:component-id head) true)
+                        remote-shape'  (get-ref-shape component-file head-component shape)]
+                    (when (some? remote-shape')
+                      [remote-shape' (get-component-container component-file head-component) component-file])))
+                (reverse (ctn/get-parent-heads (:objects container) shape))))]
 
     (if (nil? remote-shape)
       nil
@@ -514,84 +603,12 @@
 
 (defn direct-copy?
   "Check if the shape is in a direct copy of the component (i.e. the shape-ref points to shapes inside
-   the component)."
+   the component). A swapped head is a direct copy of its own component."
   [shape component page file libraries]
-  (let [ref-component (find-ref-component file page libraries shape :include-deleted? true)]
-    (true? (= (:id component) (:id ref-component)))))
-
-(defn find-swap-slot
-  ([shape container file libraries]
-   (find-swap-slot shape container file libraries #{}))
-  ([shape container file libraries viewed-ids]
-   (if (contains? viewed-ids (:id shape)) ;; prevent cycles
-     nil
-     (if-let [swap-slot (ctk/get-swap-slot shape)]
-       swap-slot
-       (let [ref-shape (find-ref-shape file
-                                       container
-                                       libraries
-                                       shape
-                                       :include-deleted? true
-                                       :with-context? true)
-             shape-meta (meta ref-shape)
-             ref-file (:file shape-meta)
-             ref-container (:container shape-meta)]
-         (if ref-shape
-           (if-let [swap-slot (ctk/get-swap-slot ref-shape)]
-             swap-slot
-             (if (ctk/main-instance? ref-shape)
-               (:id shape)
-               (find-swap-slot ref-shape ref-container ref-file libraries (conj viewed-ids (:id shape)))))
-           (:id shape))))))) ;; If cannot locate ref-shape (e.g. in an unlinked external library), use what we have
-
-(defn match-swap-slot?
-  [shape-main shape-inst container-inst container-main file libraries]
-  (let [slot-main (find-swap-slot shape-main container-main file libraries)
-        slot-inst (find-swap-slot shape-inst container-inst file libraries)]
-    (when (some? slot-inst)
-      (or (= slot-main slot-inst)
-          (= (:id shape-main) slot-inst)))))
-
-(defn find-next-related-swap-shape-id
-  "Go up from the chain of references shapes that will eventually lead to the shape
-   with swap-slot-id as id. Returns the next shape on the chain"
-  [parent swap-slot-id libraries]
-  (let [container         (get-component-container-from-head parent libraries)
-        objects           (:objects container)
-
-        children          (cfh/get-children objects (:id parent))
-        original-shape-id (->> children
-                               (filter #(= swap-slot-id (:id %)))
-                               first
-                               :id)]
-    (if original-shape-id
-      ;; Return the children which id is the swap-slot-id
-      original-shape-id
-      ;; No children with swap-slot-id as id, go up
-      (let [referenced-shape (find-ref-shape nil container libraries parent)
-            ;; Recursive call that will get the id of the next shape on
-            ;; the chain that ends on a shape with swap-slot-id as id
-            next-shape-id    (when referenced-shape
-                               (find-next-related-swap-shape-id referenced-shape swap-slot-id libraries))]
-        ;; Return the children which shape-ref points to the next-shape-id
-        (->> children
-             (filter #(= next-shape-id (:shape-ref %)))
-             first
-             :id)))))
-
-(defn find-ref-id-for-swapped
-  "When a shape has been swapped, find the original ref-id that the shape had
-   before the swap"
-  [shape container libraries]
-  (let [swap-slot   (ctk/get-swap-slot shape)
-        objects     (:objects container)
-
-        parent      (get objects (:parent-id shape))
-        parent-head (ctn/get-head-shape objects parent)
-        parent-ref  (find-ref-shape nil container libraries parent-head)]
-
-    (when (and swap-slot parent-ref)
-      (find-next-related-swap-shape-id parent-ref swap-slot libraries))))
+  (if (ctk/swapped? shape)
+    (= (:id component) (:component-id shape))
+    (let [ref-component (find-ref-component file page libraries shape :include-deleted? true)]
+      (true? (= (:id component) (:id ref-component))))))
 
 (defn get-component-shapes
   "Retrieve all shapes of the component"
@@ -731,8 +748,7 @@
             assets)))
 
 (defn used-in?
-  "Checks if a specific asset is used in a given file (by any shape in its pages or in
-  the components of the local library)."
+  "Checks if a specific asset is used in a given file (by any shape in its pages)."
   [file-data library-id asset asset-type]
   (letfn [(used-in-shape? [shape]
             (uses-asset? asset-type shape library-id asset))
@@ -799,9 +815,12 @@
                                              {:main-instance? true
                                               :keep-ids? true})
 
+                ;; the heads of the library's components now point to the
+                ;; local ones; with the same ids, the nested copies keep
+                ;; their refs
                 main-instance-shapes
                 (map #(cond-> %
-                        (some? (:component-file %))
+                        (= (:component-file %) (:id library-data))
                         (assoc :component-file (:id file-data)))
                      main-instance-shapes)
 
@@ -826,6 +845,7 @@
                                       {:id (:id component)
                                        :name (:name component)
                                        :path (:path component)
+                                       :annotation (:annotation component)
                                        :main-instance-id (:id main-instance-shape)
                                        :main-instance-page page-id}))
 
@@ -992,7 +1012,7 @@
                                             shape
                                             :include-deleted? true)]
 
-      (str/format " %s--> %s%s%s%s%s"
+      (str/format " %s--> %s%s%s%s"
                   (cond (:component-root shape) "#"
                         (:component-id shape) "@"
                         :else "-")
@@ -1014,23 +1034,6 @@
 
                   (when (and show-ids component-shape)
                     (str/format " %s" (:id component-shape)))
-
-                  (if (or (:component-root shape)
-                          (nil? (:component-id shape))
-                          true)
-                    ""
-                    (let [component-id      (:component-id shape)
-                          component-file-id (:component-file shape)
-                          component-file    (when component-file-id (get libraries component-file-id nil))
-                          component         (if component-file
-                                              (ctkl/get-component (:data component-file) component-id true)
-                                              (ctkl/get-component (:data file) component-id true))]
-                      (str/format " (%s%s)"
-                                  (when component-file (str/format "<%s> "
-                                                                   (if (= (:id component-file) (:id file))
-                                                                     "local"
-                                                                     (:name component-file))))
-                                  (:name component))))
 
                   (when (and show-ids (:component-id shape))
                     (str/format " [Component %s]" (:component-id shape)))))))
@@ -1206,20 +1209,21 @@
 
 ;; Export
 
-(defn- get-component-ref-file
+(defn- get-shape-ref-file
+  "The file of the main shape the copy shape `shape` refers to: the file of
+  the component of the top head of its copy, or of the closest swapped head
+  above it, whose children refer into its own component."
   [objects shape]
-
-  (cond
-    (contains? shape :component-file)
-    (get shape :component-file)
-
-    (contains? shape :shape-ref)
-    (recur objects (get objects (:parent-id shape)))
-
-    :else
-    nil))
+  (let [parent (get objects (:parent-id shape))]
+    (cond
+      (not (ctk/in-component-copy? parent)) (:component-file shape)
+      (ctk/swapped? parent)                 (:component-file parent)
+      :else                                 (recur objects parent))))
 
 (defn detach-external-references
+  "Remove from `file` every reference to another file: colors,
+  typographies, components and the copy links to their mains, in the pages
+  and in the shapes of deleted components."
   [file file-id]
   (let [detach-text
         (fn [content]
@@ -1232,17 +1236,31 @@
                    (not= file-id (:typography-ref-file %))
                    (dissoc :typography-ref-id :typography-ref-file)))))
 
+        detach-color
+        (fn [shape position {:keys [ref-file]} _ _ detach-fn]
+          (if (and (some? ref-file) (not= file-id ref-file))
+            (detach-fn shape position)
+            shape))
+
+        ;; a head whose component is in another file stops being a head; it
+        ;; stays a copy while the main shape it refers to is in this file
         detach-shape
         (fn [objects shape]
-          (let [shape' (cond-> shape
+          (let [shape' (cond-> (cts/process-shape-colors shape detach-color)
                          (not= file-id (:fill-color-ref-file shape))
                          (dissoc :fill-color-ref-id :fill-color-ref-file)
 
                          (not= file-id (:stroke-color-ref-file shape))
                          (dissoc :stroke-color-ref-id :stroke-color-ref-file)
 
-                         (not= file-id (get-component-ref-file objects shape))
-                         (dissoc :component-id :component-file :shape-ref :component-root)
+                         (and (ctk/instance-head? shape)
+                              (not= file-id (:component-file shape)))
+                         (-> (ctk/unhead-shape)
+                             (ctk/remove-swap-group))
+
+                         (and (ctk/in-component-copy? shape)
+                              (not= file-id (get-shape-ref-file objects shape)))
+                         (ctk/detach-shape)
 
                          (= :text (:type shape))
                          (update :content detach-text))]
@@ -1260,9 +1278,15 @@
 
         detach-pages
         (fn [pages-index]
-          (d/update-vals pages-index #(update % :objects detach-objects)))]
+          (d/update-vals pages-index #(update % :objects detach-objects)))
 
-    (cond-> (update-in file [:data :pages-index] detach-pages)
+        detach-components
+        (fn [components]
+          (d/update-vals components #(cond-> % (:deleted %) (update :objects detach-objects))))]
+
+    (cond-> (-> file
+                (update-in [:data :pages-index] detach-pages)
+                (d/update-in-when [:data :components] detach-components))
       (not (cfo/effective-tokens-source? (:data file) file-id))
       (update :data cfo/detach-tokens-source))))
 
@@ -1280,110 +1304,27 @@
 
 ;; Ref Chains
 (defn get-ref-chain-until-target-ref
-  "Returns a vector with the shape ref chain until target-ref, including itself"
+  "The shape `shape` of `container` and its content ref chain, up to the
+  shape whose id is `target-ref`, included, or to the end of the chain.
+  A swapped head follows its own component, not the replaced position."
   [container libraries shape target-ref]
   (loop [chain     [shape]
          current   shape
          container container]
     (if (= (:id current) target-ref)
       chain
-      (if-let [ref (find-ref-shape nil container libraries current
-                                   :include-deleted? true
-                                   :with-context? true)]
+      (if-let [ref (find-content-ref-shape nil container libraries current
+                                           :include-deleted? true :with-context? true)]
         (recur (conj chain ref) ref (:container (meta ref)))
         chain))))
-
-(defn get-swap-level
-  "Returns the level (0 is the shape itself) of the first shape in the ref
-   chain of `shape` that has been swapped there, looking at most
-   `max-levels` levels up. Returns `max-levels` if none is found."
-  [container libraries shape max-levels]
-  (loop [level     0
-         current   shape
-         container container]
-    (cond
-      (>= level max-levels)
-      max-levels
-
-      (some? (ctk/get-swap-slot current))
-      level
-
-      :else
-      (if-let [ref (find-ref-shape nil container libraries current
-                                   :include-deleted? true
-                                   :with-context? true)]
-        (recur (inc level) ref (:container (meta ref)))
-        max-levels))))
-
-(defn find-outer-swap
-  "Returns [level slot] for the first shape in the ref chain of `shape`,
-   excluding itself, that has been swapped there (level 1 is the ref shape).
-   Returns nil if the chain ends, or reaches a shape under `base-id`
-   first, so swaps made inside `base-id` are not returned."
-  [container libraries shape base-id]
-  (loop [level     1
-         current   shape
-         container container]
-    (when-let [ref (find-ref-shape nil container libraries current
-                                   :include-deleted? true
-                                   :with-context? true)]
-      (let [ref-container (:container (meta ref))]
-        (when-not (->> (cfh/get-parents-with-self (:objects ref-container) (:id ref))
-                       (some #(= base-id (:id %))))
-          (if-let [slot (ctk/get-swap-slot ref)]
-            [level slot]
-            (recur (inc level) ref ref-container)))))))
 
 (defn get-touched-from-ref-chain-until-target-ref
   "Returns a set with the :touched of all the items on the shape
    ref chain until target-ref, including itself"
-  [container libraries shape target-ref & {:keys [remove-slots?] :or {remove-slots? true}}]
-  (let [chain        (get-ref-chain-until-target-ref container libraries shape target-ref)
-        more-touched (cond->> chain
-                       :always       (map :touched)
-                       :always       (reduce set/union #{})
-                       remove-slots? (remove ctk/swap-slot?))]
-    (set/union (or (:touched shape) #{}) (set more-touched))))
-
-(defn get-outer-swaps
-  "Map from id to [level slot] (see `find-outer-swap`) of the nested heads
-   inside the copy `head`, with no swap slot of their own, that were swapped
-   in an outer main, above the main of `head`. This happens when `head` is
-   nested in another copy."
-  [container libraries head]
-  (let [base-id (:id (find-remote-shape container libraries head))]
-    (into {}
-          (keep (fn [shape]
-                  (when (and (ctk/instance-head? shape)
-                             (nil? (ctk/get-swap-slot shape)))
-                    (when-let [outer-swap (find-outer-swap container libraries shape base-id)]
-                      [(:id shape) outer-swap]))))
-          (cfh/get-children (:objects container) (:id head)))))
-
-(defn get-advanced-refs
-  "Map from id to the new :shape-ref and :touched of `shape` and its children,
-   advanced by `level-delta` levels in the ref chain. A nested head swapped in
-   one of the levels dropped advances only up to there, as the swap already
-   points it to the swapped-in main. The swap slots of the chain are removed
-   only for the head `head-id`. A shape whose ref does not change, or whose
-   chain cannot be resolved (e.g. a missing library), is left out."
-  [file container libraries head-id level-delta shape]
-  (let [level-delta (if (ctk/instance-head? shape)
-                      (get-swap-level container libraries shape level-delta)
-                      level-delta)]
-    (if (pos? level-delta)
-      (let [new-shape-ref (advance-shape-ref file container libraries shape level-delta
-                                             :include-deleted? true)
-            refs          (if (and (some? new-shape-ref)
-                                   (not= new-shape-ref (:shape-ref shape)))
-                            {(:id shape)
-                             {:shape-ref new-shape-ref
-                              :touched   (get-touched-from-ref-chain-until-target-ref
-                                          container libraries shape new-shape-ref
-                                          :remove-slots? (= (:id shape) head-id))}}
-                            {})]
-        (reduce #(merge %1 (get-advanced-refs file container libraries head-id level-delta
-                                              (get (:objects container) %2)))
-                refs
-                (:shapes shape)))
-      {})))
+  [container libraries shape target-ref]
+  (let [chain (get-ref-chain-until-target-ref container libraries shape target-ref)
+        more-touched (->> chain
+                          (map :touched)
+                          (remove nil?)
+                          (apply set/union))]
+    (set/union (or (:touched shape) #{}) more-touched)))

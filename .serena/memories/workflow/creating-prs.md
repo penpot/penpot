@@ -94,6 +94,7 @@ The "Note:" line is required at the top. Adjust if this is a manual (non-AI) PR.
 
 - Follow `mem:workflow/creating-commits` for commits
 - Run the focused tests/lints appropriate to touched modules.
+- If the PR touches component behavior (sync, swaps, variants, overrides), run the generative tests of common and the frontend first: CI skips them. Commands and scope in `mem:common/testing`.
 - A PR or review request does not authorize a push. Handle a separate explicit push request under the rules in `AGENTS.md`, including the `--force-with-lease` requirement for a remote rewrite.
 - When the user says the code is already pushed, trust that — do not verify remote branch existence via `git ls-remote` or `git fetch`.
 

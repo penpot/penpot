@@ -107,8 +107,7 @@
     (t/testing "query single file without users"
       (let [data {::th/type :get-file
                   ::rpc/profile-id (:id prof)
-                  :id file-id
-                  :components-v2 true}
+                  :id file-id}
             out  (th/command! data)]
 
         ;; (th/print-result! out)
@@ -133,8 +132,7 @@
     (t/testing "query single file after delete"
       (let [data {::th/type :get-file
                   ::rpc/profile-id (:id prof)
-                  :id file-id
-                  :components-v2 true}
+                  :id file-id}
             out (th/command! data)]
         (let [error      (:error out)
               error-data (ex-data error)]
@@ -222,7 +220,6 @@
        :id shape-id
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id shape-id
               :name "image"
@@ -322,7 +319,6 @@
          :id shid
          :parent-id uuid/zero
          :frame-id uuid/zero
-         :components-v2 true
          :obj (cts/setup-shape
                {:id shid
                 :name "image"
@@ -486,7 +482,6 @@
          :id s1-shid
          :parent-id uuid/zero
          :frame-id uuid/zero
-         :components-v2 true
          :obj (cts/setup-shape
                {:id s1-shid
                 :name "image"
@@ -500,7 +495,6 @@
          :id s2-shid
          :parent-id uuid/zero
          :frame-id uuid/zero
-         :components-v2 true
          :obj (cts/setup-shape
                {:id s2-shid
                 :name "image"
@@ -513,7 +507,6 @@
          :id t-shid
          :parent-id uuid/zero
          :frame-id uuid/zero
-         :components-v2 true
          :obj (cts/setup-shape
                {:id t-shid
                 :name "text"
@@ -1302,7 +1295,6 @@
                       :profile-id (:id prof)
                       :revn 0
                       :vern 0
-                      :components-v2 true
                       :changes changes})
 
     (t/testing "RPC page query (rendering purposes)"
@@ -1794,7 +1786,6 @@
        :id s-id-1
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id s-id-1
               :name "Board"
@@ -1811,7 +1802,6 @@
        :id s-id-2
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id s-id-2
               :name "Board"
@@ -1955,7 +1945,6 @@
        :id s-id-1
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id s-id-1
               :name "Board"
@@ -1986,7 +1975,6 @@
        :id s-id-2
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id s-id-2
               :name "Board"
@@ -2155,7 +2143,6 @@
        :id s-id-1
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id s-id-1
               :name "Board"
@@ -2187,7 +2174,6 @@
        :id s-id-2
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id s-id-2
               :name "Board"
@@ -2256,6 +2242,103 @@
       (t/is (= (:id file-2) (:file-id (get rows 0))))
       (t/is (nil? (:deleted-at (get rows 0)))))))
 
+(defn- create-library-copy
+  "Create a shared library with a component and a file using it with a copy
+  of it. Returns the profile, both files and the ids involved."
+  []
+  (let [profile (th/create-profile* 1)
+        params  {:profile-id (:id profile)
+                 :project-id (:default-project-id profile)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        file    (th/create-file* 2 params)
+        c-id    (uuid/random)
+        main-id (uuid/random)
+        inst-id (uuid/random)
+        l-page  (first (get-in library [:data :pages]))
+        f-page  (first (get-in file [:data :pages]))]
+    (th/link-file-to-library* {:file-id (:id file)
+                               :library-id (:id library)})
+
+    (update-file!
+     :file-id (:id library)
+     :profile-id (:id profile)
+     :changes
+     [{:type :add-obj
+       :page-id l-page
+       :id main-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :obj (cts/setup-shape
+             {:id main-id
+              :name "Board"
+              :frame-id uuid/zero
+              :parent-id uuid/zero
+              :type :frame
+              :main-instance true
+              :component-root true
+              :component-file (:id library)
+              :component-id c-id})}
+      {:type :add-component
+       :path ""
+       :name "Board"
+       :main-instance-id main-id
+       :main-instance-page l-page
+       :id c-id
+       :anotation nil}])
+
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     [{:type :add-obj
+       :page-id f-page
+       :id inst-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :obj (cts/setup-shape
+             {:id inst-id
+              :name "Board"
+              :frame-id uuid/zero
+              :parent-id uuid/zero
+              :type :frame
+              :main-instance false
+              :component-root true
+              :component-file (:id library)
+              :component-id c-id})}])
+
+    {:profile profile :library library :file file
+     :c-id c-id :inst-id inst-id :f-page f-page}))
+
+(defn- check-absorbed
+  "Check that the file of `setup` holds the library component, with its copy
+  pointing at it."
+  [{:keys [profile file c-id inst-id f-page]}]
+  (let [out (th/command! {::th/type :get-file
+                          ::rpc/profile-id (:id profile)
+                          :id (:id file)})]
+    (t/is (th/success? out))
+    (t/is (some? (get-in out [:result :data :components c-id])))
+    (t/is (= (:id file)
+             (get-in out [:result :data :pages-index f-page :objects inst-id :component-file])))))
+
+(t/deftest unpublish-library-absorbs-it-into-the-files-using-it
+  (let [{:keys [profile library] :as setup} (create-library-copy)]
+    (t/is (th/success? (th/command! {::th/type :set-file-shared
+                                     ::rpc/profile-id (:id profile)
+                                     :id (:id library)
+                                     :is-shared false})))
+    (check-absorbed setup)))
+
+(t/deftest delete-shared-library-absorbs-it-into-the-files-using-it
+  ;; Deleting the file unlinks it from its users at once; the job that
+  ;; follows must still find them and give them the components they use.
+  (let [{:keys [profile library] :as setup} (create-library-copy)]
+    (t/is (th/success? (th/command! {::th/type :delete-file
+                                     ::rpc/profile-id (:id profile)
+                                     :id (:id library)})))
+    (th/run-pending-jobs)
+    (check-absorbed setup)))
+
 (t/deftest delete-shared-library-with-storage-file-data
   (binding [cf/config (assoc cf/config :file-data-backend "storage")]
     ;; Keep this test focused on the storage-backed file-data fix: create
@@ -2289,7 +2372,6 @@
            :id main-id
            :parent-id uuid/zero
            :frame-id uuid/zero
-           :components-v2 true
            :obj (cts/setup-shape
                  {:id main-id
                   :name "Board"
@@ -2319,7 +2401,6 @@
            :id inst-id
            :parent-id uuid/zero
            :frame-id uuid/zero
-           :components-v2 true
            :obj (cts/setup-shape
                  {:id inst-id
                   :name "Board"
@@ -2927,7 +3008,6 @@
        :id frame-id
        :parent-id uuid/zero
        :frame-id uuid/zero
-       :components-v2 true
        :obj (cts/setup-shape
              {:id frame-id
               :name "frame"
@@ -2939,7 +3019,6 @@
        :id rect-id
        :parent-id frame-id
        :frame-id frame-id
-       :components-v2 true
        :obj (cts/setup-shape
              {:id rect-id
               :name "rect"

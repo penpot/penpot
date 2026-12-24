@@ -15,10 +15,12 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
    [app.common.logic.tokens-propagation :as cltp]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
+   [app.common.types.file :as ctf]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
@@ -563,6 +565,37 @@
                                               :previous-base-font-size (dwta/base-font-size state)
                                               :undo-group              undo-group
                                               :action?                 true})))))))
+
+(defn propagate-library-tokens
+  "Set the shapes `root-ids` of the page `page-id` of the library
+  `library-id`, open as a library of the current file, and their children,
+  to the values of the active tokens of the library. The values follow the
+  tokens, so they are not an undo step."
+  [library-id page-id root-ids]
+  (ptk/reify ::propagate-library-tokens
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [library (dsh/lookup-file state library-id)
+            data    (:data library)
+            page    (dsh/get-page data page-id)
+            objects (:objects page)
+            sets    (cfo/get-active-token-sets (cfo/get-tokens-status data) (cfo/get-tokens-lib data))
+            ids     (into [] (comp (mapcat #(cfh/get-children-ids-with-self objects %)) (distinct)) root-ids)]
+        (when (and (some? page) (seq sets) (seq ids))
+          (->> (dwta/resolve-sets sets (d/parse-double (ctf/get-base-font-size data) 16))
+               (rx/mapcat
+                (fn [resolved-tokens]
+                  (let [targets (cltp/out-of-date-targets objects resolved-tokens :ids ids :unassigned? true)
+                        changes (-> (pcb/empty-changes it page-id)
+                                    (pv/page-propagation page resolved-tokens targets
+                                                         {:fonts @fonts/fontsdb
+                                                          :record-values? (contains? (:features library) "token-values/v1")
+                                                          :reset-position-data? true})
+                                    (pcb/set-save-undo? false)
+                                    (assoc :file-id library-id))]
+                    (if (empty? (:redo-changes changes))
+                      (rx/empty)
+                      (rx/of (dch/commit-changes changes))))))))))))
 
 (defn propagate-workspace-tokens
   "Set the shapes to the resolved values of the active tokens, where they

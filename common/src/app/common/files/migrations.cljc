@@ -13,6 +13,7 @@
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.defaults :as cfd]
    [app.common.files.helpers :as cfh]
+   [app.common.files.swap-slots :as cfss]
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.geom.matrix :as gmt]
@@ -977,12 +978,12 @@
                   libraries {component-file {:id component-file :data data}}
                   ref-shape  (ctf/find-ref-shape file page libraries shape {:include-deleted? true :with-context? true})
                   ref-parent (get (:objects (:container (meta ref-shape))) (:parent-id ref-shape))
-                  shape-swap-slot (ctk/get-swap-slot shape)
-                  ref-swap-slot   (ctk/get-swap-slot ref-shape)]
+                  shape-swap-slot (cfss/get-swap-slot shape)
+                  ref-swap-slot   (cfss/get-swap-slot ref-shape)]
               (if (and (some? shape-swap-slot)
                        (= shape-swap-slot ref-swap-slot)
                        (ctk/main-instance? ref-parent))
-                (ctk/remove-swap-slot shape)
+                (cfss/remove-swap-slot shape)
                 shape)))
 
           (update-page [page]
@@ -993,10 +994,10 @@
 (defmethod migrate-data "legacy-48"
   [data _]
   (letfn [(fix-shape [shape]
-            (let [swap-slot (ctk/get-swap-slot shape)]
+            (let [swap-slot (cfss/get-swap-slot shape)]
               (if (and (some? swap-slot)
                        (not (ctk/subcopy-head? shape)))
-                (ctk/remove-swap-slot shape)
+                (cfss/remove-swap-slot shape)
                 shape)))
 
           (update-page [page]
@@ -1522,11 +1523,11 @@
 (defmethod migrate-data "0010-fix-swap-slots-pointing-non-existent-shapes"
   [data _]
   (letfn [(fix-shape [page shape]
-            (if (ctk/get-swap-slot shape)
+            (if (cfss/get-swap-slot shape)
               (let [libs (some-> (:libs data) deref)
-                    ref-id (when libs (ctf/find-ref-id-for-swapped shape page libs))]
+                    ref-id (when libs (cfcp/find-ref-id-for-swapped shape page libs))]
                 (if (nil? ref-id)
-                  (ctk/remove-swap-slot shape)
+                  (cfss/remove-swap-slot shape)
                   shape))
               shape))
 
@@ -1538,7 +1539,7 @@
 (defmethod migrate-data "0011-fix-invalid-text-touched-flags"
   [data _]
   (letfn [(fix-shape [shape]
-            (let [touched-groups (ctk/normal-touched-groups shape)
+            (let [touched-groups (cfss/normal-touched-groups shape)
                   content-touched? (touched-groups :content-group)
                   text-touched?    (or (touched-groups :text-content-text)
                                        (touched-groups :text-content-attribute)
@@ -2686,6 +2687,55 @@
   [data _]
   (normalize-file-page-flows data ctp/recover-page-flows))
 
+(defmethod migrate-data "0045-convert-component-overrides"
+  ;; The swaps, text overrides and flips of copies in the form of older files.
+  ;; It leaves the converted ones as they are, so it can run on a file again.
+  ;; Keep this exact id: the previous version removes it from the files it
+  ;; saves, so that they are converted again.
+  [data _]
+  (let [libraries (if (:libs data)
+                    (deref (:libs data))
+                    {})]
+    (cfcp/convert-component-overrides data libraries)))
+
+(defmethod migrate-data "0048-repair-svg-attr-maps"
+  ;; Some imported files hold an svg attribute other than `:style` as a map
+  ;; an old reader split out of its text, as `{:url(#filter_2) nil}` for
+  ;; `filter: url(#filter_2)`, which the attribute schema, taking only
+  ;; scalars there, rejects. A reference to one of the shape's defs becomes
+  ;; that reference again, to the defs id as stored, which 0037 may have
+  ;; kebab-cased in the map; any other map value drops.
+  [data _]
+  (letfn [(id-key [id]
+            (-> (str id) (str/replace #"^[#-]+" "") (str/replace "_" "-") (str/lower)))
+
+          (def-reference [shape value]
+            (when-let [[_ id] (re-find #"url\(#?([^)\s\"]+)\)" (pr-str value))]
+              (when-let [def-id (some #(when (= (id-key %) (id-key id)) %) (keys (:svg-defs shape)))]
+                (str "url(#" def-id ")"))))
+
+          (repair-attrs [shape attrs]
+            (reduce-kv (fn [attrs k v]
+                         (if (and (map? v) (not= k :style))
+                           (if-let [reference (def-reference shape v)]
+                             (assoc attrs k reference)
+                             (dissoc attrs k))
+                           attrs))
+                       attrs
+                       attrs))
+
+          (migrate-shape [shape]
+            (if (map? (:svg-attrs shape))
+              (update shape :svg-attrs #(repair-attrs shape %))
+              shape))
+
+          (migrate-container [container]
+            (d/update-when container :objects d/update-vals migrate-shape))]
+
+    (-> data
+        (update :pages-index d/update-vals migrate-container)
+        (d/update-when :components d/update-vals migrate-container))))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2785,4 +2835,6 @@
          "0041-reset-out-of-range-geometry"
          "0042-deprecate-image-type"
          normalize-page-flows-id
-         "0044-repair-stored-page-flows"]))
+         "0044-repair-stored-page-flows"
+         "0045-convert-component-overrides"
+         "0048-repair-svg-attr-maps"]))

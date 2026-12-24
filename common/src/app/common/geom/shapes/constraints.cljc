@@ -148,6 +148,9 @@
   ((if (= :x axis) center-horizontal-vector center-vertical-vector) child-points parent-points))
 
 (defn displacement
+  "The move that gives a child the vector `before-v` to its parent's side
+   again, where it now has `after-v`. A child on the side has no direction
+   to it, so the parent's side gives the one `before-v` had."
   [before-v after-v before-parent-side-v after-parent-side-v]
 
   (let [before-angl (gpt/angle-with-other before-v before-parent-side-v)
@@ -155,8 +158,17 @@
         sign (if (mth/close? before-angl after-angl) 1 -1)
         length (* sign (gpt/length before-v))]
 
-    (if (mth/almost-zero? length)
+    (cond
+      (mth/almost-zero? length)
       after-v
+
+      (mth/almost-zero? (gpt/length after-v))
+      (let [;; the parent's side, pointing as `before-v` did along it
+            direction (cond-> (gpt/unit after-parent-side-v)
+                        (not (mth/close? before-angl 0)) (gpt/negate))]
+        (gpt/subtract after-v (gpt/scale direction (gpt/length before-v))))
+
+      :else
       (gpt/subtract after-v (gpt/scale (gpt/unit after-v) length)))))
 
 (defn side-vector
@@ -271,13 +283,15 @@
   (let [child-bb-before (gpo/parent-coords-bounds child-bounds parent-bounds)
         child-bb-after  (gpo/parent-coords-bounds transformed-child-bounds transformed-parent-bounds)
 
-        scale-x (if (= :scale constraints-h)
-                  1
-                  (/ (gpo/width-points child-bb-before) (max 0.01 (gpo/width-points child-bb-after))))
+        ;; the length of the edge from the first point to the point at `index`
+        edge    (fn [points index] (gpt/length (gpt/to-vec (nth points 0) (nth points index))))
+        ;; the length `before` over the length `after`, or no scale for a collapsed child
+        restore (fn [index]
+                  (let [after (edge child-bb-after index)]
+                    (if (pos? after) (/ (edge child-bb-before index) after) 1)))
 
-        scale-y (if (= :scale constraints-v)
-                  1
-                  (/ (gpo/height-points child-bb-before) (max 0.01 (gpo/height-points child-bb-after))))
+        scale-x (if (= :scale constraints-h) 1 (restore 1))
+        scale-y (if (= :scale constraints-v) 1 (restore 3))
 
         resize-vector (gpt/point scale-x scale-y)
         resize-origin (gpo/origin child-bb-after)

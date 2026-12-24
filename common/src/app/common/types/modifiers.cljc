@@ -542,6 +542,16 @@
   (or (d/not-empty? (dm/get-prop modifiers :geometry-parent))
       (d/not-empty? (dm/get-prop modifiers :geometry-child))))
 
+(defn structure-rotation
+  "The degrees the structure operations of `modifiers` add to a shape's
+   rotation."
+  [modifiers]
+  (transduce (comp (filter #(= :rotation (dm/get-prop % :type)))
+                   (map #(dm/get-prop % :value)))
+             + 0
+             (concat (dm/get-prop modifiers :structure-parent)
+                     (dm/get-prop modifiers :structure-child))))
+
 (defn has-structure?
   [{:keys [structure-parent structure-child]}]
   (or (d/not-empty? structure-parent)
@@ -687,8 +697,15 @@
 (defn- apply-scale-content
   [shape value]
   ;; Scale can only be positive
-  (let [value (mth/abs value)]
+  (let [value (mth/abs value)
+        scale (* (:content-scale shape 1) value)]
     (cond-> shape
+      (mth/close? scale 1)
+      (dissoc :content-scale)
+
+      (not (mth/close? scale 1))
+      (assoc :content-scale scale)
+
       (cfh/text-shape? shape)
       (update-text-content scale-text-content value)
 
@@ -773,6 +790,7 @@
 (def transform-attrs
   "Shape attributes that applying modifiers can change."
   #{:selrect
+    :content-scale
     :points
     :x
     :y
@@ -809,7 +827,9 @@
     :layout-grid-columns
     :layout-grid-rows
     :fills
-    :fill-image})
+    :fill-image
+    ;; a flip moves the radius tokens with their corners
+    :applied-tokens})
 
 (defn- move-vector
   "Vector that `modifiers` move a shape by, or nil when they do more than

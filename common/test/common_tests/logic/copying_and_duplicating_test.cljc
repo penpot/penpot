@@ -7,9 +7,16 @@
 (ns common-tests.logic.copying-and-duplicating-test
   (:require
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
+   [app.common.logic.duplicate :as cld]
    [app.common.logic.libraries :as cll]
+   [app.common.logic.shapes :as cls]
+   [app.common.pprint :as pp]
    [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.composable.comp.nodes :as n]
+   [app.common.test-helpers.composable.comp.runner :as r]
+   [app.common.test-helpers.composable.core :as tm]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
@@ -18,6 +25,38 @@
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest duplicating-existing-component-nesting-does-not-open-an-expanding-branch
+  (let [file     (-> (thf/sample-file :file)
+                     (tho/add-simple-component :a :main-a :rect-a)
+                     (tho/add-simple-component :other :main-other :rect-other)
+                     (tho/add-frame :main-b)
+                     (thc/instantiate-component :a :nested-a :parent-label :main-b)
+                     (thc/make-component :b :main-b)
+                     (thc/instantiate-component :b :copy-b :children-labels [:copy-a])
+                     (tho/add-rect :safe))
+        nested   (-> (tm/make-situation file)
+                     (r/step (n/swap-shape :copy-a :other)) r/settle
+                     (r/step (n/nest-copy :copy-b :main-a)) r/settle)
+        file     (tm/file nested)
+        page     (thf/current-page file)
+        objects  (:objects page)
+        id       (thi/id :nested-a)
+        generate (fn [ids & options]
+                   (apply cld/generate-duplicate-changes (pcb/empty-changes)
+                          objects page ids (gpt/point 0 0) {(:id file) file}
+                          (:data file) (:id file) options))
+        refused  (generate #{id})
+        mixed    (generate #{id (thi/id :safe)})
+        added    (filter #(= :add-obj (:type %)) (:redo-changes mixed))
+        outside  (generate #{id} :alt-duplication? true)
+        root     (first (filter #(and (= :add-obj (:type %)) (= id (:old-id %)))
+                                (:redo-changes outside)))]
+    (t/is (empty? (:redo-changes refused)))
+    (t/is (= (:data file) (:data (thf/apply-changes file refused))))
+    (t/is (not-any? #(= id (:old-id %)) added))
+    (t/is (some #(= (thi/id :safe) (:old-id %)) added))
+    (t/is (= uuid/zero (get-in root [:obj :parent-id])))))
 
 (defn- setup []
   (-> (thf/sample-file :file1)
@@ -153,7 +192,7 @@
                           {:id flow-id
                            :name "Flow 1"
                            :starting-frame (:id frame)})
-        changes (cll/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
+        changes (cld/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
     (t/is (empty? (:redo-changes changes)))
     (t/is (empty? (:undo-changes changes)))))
 
@@ -179,14 +218,14 @@
   (let [page    (thf/current-page file)
         shape   (ths/get-shape file shape-tag)
         changes (-> (pcb/empty-changes nil)
-                    (cll/generate-duplicate-changes (:objects page)
+                    (cld/generate-duplicate-changes (:objects page)
                                                     page
                                                     #{(:id shape)}
                                                     delta
                                                     {(:id file) file}
                                                     (:data file)
                                                     (:id file))
-                    (cll/generate-duplicate-changes-update-indices (:objects page)
+                    (cld/generate-duplicate-changes-update-indices (:objects page)
                                                                    #{(:id shape)}))]
     (thf/apply-changes file changes :validate? true)))
 
@@ -227,3 +266,26 @@
     (t/is (some? copy))
     (t/is (not= uuid/zero (:parent-id copy)))
     (t/is (true? (:component-root copy)))))
+
+(t/deftest a-pasted-nested-copy-takes-only-the-overrides-of-the-references-it-skips
+  ;; the nested copy of :c2 that a copy of :c3 holds, pasted out of it, refers
+  ;; to the main of :c2, whose nested rect overrides its fill; the pasted rect
+  ;; shows that fill without overriding it, and keeps no touched set
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-two-levels-nested-component-with-copy
+                     :c1 :main1-root :main1-child
+                     :c2 :main2-root :nested-head1
+                     :c3 :main3-root :nested-head2 :nested-subhead2
+                     :copy3
+                     :nested-head1-params {:children-labels [:nested-rect1]}
+                     :copy2-root-params {:children-labels [:copy-head2 :copy-subhead2 :copy-rect]})
+                    (tho/update-color :nested-rect1 "#111111"))
+        page    (thf/current-page file)
+        objects (:objects page)
+        ids     (cfh/get-children-ids-with-self objects (thi/id :copy-head2))
+        copied  (cld/advance-copied-objects file page {(:id file) file}
+                                            (select-keys objects ids) [(thi/id :copy-head2)])
+        rect    (get copied (thi/id :copy-rect))]
+    (t/is (= #{:fill-group} (:touched (get objects (thi/id :nested-rect1)))))
+    (t/is (= (thi/id :nested-rect1) (:shape-ref rect)))
+    (t/is (not (contains? rect :touched)) (pr-str (:touched rect)))))

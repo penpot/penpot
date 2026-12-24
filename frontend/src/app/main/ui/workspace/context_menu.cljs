@@ -225,8 +225,7 @@
         do-copy-link      #(st/emit! (dw/copy-link-to-clipboard))
         do-copy-id        #(st/emit! (dw/copy-id-to-clipboard (-> shapes first :id str)))
 
-        do-cut               #(st/emit! (dw/copy-selected)
-                                        (dw/delete-selected))
+        do-cut               #(st/emit! (dw/cut-selected))
         do-paste             #(st/emit! (dw/paste-from-clipboard))
         do-paste-unformatted #(st/emit! (dw/paste-from-clipboard {:without-formatting true}))
         do-duplicate         #(st/emit! (dwv/duplicate-or-add-variant))
@@ -666,7 +665,7 @@
     (when (and prototype? is-frame?)
       (if-let [flow (ctp/get-frame-flow flows (-> shapes first :id))]
         [:> menu-entry* {:title (tr "workspace.shape.menu.delete-flow-start")
-                         :on-click (do-remove-flow flow)}]
+                         :on-click #(do-remove-flow flow)}]
         [:> menu-entry* {:title (tr "workspace.shape.menu.flow-start")
                          :on-click do-add-flow}]))))
 
@@ -748,7 +747,7 @@
         single?                    (= (count shapes) 1)
         objects                    (deref refs/workspace-page-objects)
         can-make-component         (every? true? (map #(ctn/valid-shape-for-component? objects %) shapes))
-        components-menu-entries    (cmm/generate-components-menu-entries shapes)
+        components-menu-entries    (cmm/use-components-menu-entries shapes)
         variant-container?         (and single? (ctk/is-variant-container? (first shapes)))
         all-main?                  (every? ctk/main-instance? shapes)
         any-variant?               (some ctk/is-variant? shapes)
@@ -783,6 +782,7 @@
                              :title (:title entry)
                              :shortcut (when sc-key (get-tt sc-key))
                              :shortcut-key sc-key
+                             :disabled (:disabled entry)
                              :on-click (:action entry)}]))])
 
      (when variant-container?

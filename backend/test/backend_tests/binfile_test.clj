@@ -14,9 +14,11 @@
    [app.common.data :as d]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.comp-processors :as cfcp]
    [app.common.files.migrations :as fmg]
    [app.common.files.page-chunks :as pc]
    [app.common.files.shape-compact :as fsc]
+   [app.common.files.swap-slots :as cfss]
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
    [app.common.geom.matrix :as gmt]
@@ -25,10 +27,17 @@
    [app.common.json :as cjson]
    [app.common.logic.shapes :as cls]
    [app.common.math :as mth]
+   [app.common.pprint :as pp]
    [app.common.schema :as sm]
-   [app.common.test-helpers.files :as thf]
+   [app.common.test-helpers.components :as cthc]
+   [app.common.test-helpers.compositions :as ctho]
+   [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
+   [app.common.test-helpers.shapes :as cths]
+   [app.common.test-helpers.texts :as cthtx]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
+   [app.common.types.component :as ctk]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.types.token :as cto]
@@ -141,7 +150,6 @@
         :id shape-id
         :parent-id uuid/zero
         :frame-id uuid/zero
-        :components-v2 true
         :obj (cts/setup-shape
               {:id shape-id
                :name "image"
@@ -1641,7 +1649,6 @@
         :id root-id
         :parent-id uuid/zero
         :frame-id uuid/zero
-        :components-v2 true
         :obj (cts/setup-shape
               {:id root-id
                :name "svg-root"
@@ -1654,7 +1661,6 @@
         :id child-id
         :parent-id root-id
         :frame-id uuid/zero
-        :components-v2 true
         :obj (cts/setup-shape
               {:id child-id
                :name "svg-text"
@@ -1685,8 +1691,7 @@
           file-id  (first (:file-ids result))
           imported (:result (th/command! {::th/type :get-file
                                           ::rpc/profile-id (:id profile)
-                                          :id file-id
-                                          :components-v2 true}))
+                                          :id file-id}))
           root     (get-in imported [:data :pages-index svg-raw-page-id
                                      :objects svg-raw-root-id])]
 
@@ -3735,8 +3740,7 @@
         ;; Get the imported file's data
         (let [imported (:result (th/command! {::th/type :get-file
                                               ::rpc/profile-id (:id profile)
-                                              :id new-file-id
-                                              :components-v2 true}))
+                                              :id new-file-id}))
               shapes (get-file-shapes (:data imported))]
           ;; Check that component-file references point to the new library
           (doseq [shape shapes]
@@ -3771,8 +3775,7 @@
         ;; Get the imported file's data
         (let [imported (:result (th/command! {::th/type :get-file
                                               ::rpc/profile-id (:id profile)
-                                              :id new-file-id
-                                              :components-v2 true}))
+                                              :id new-file-id}))
               file-data (:data imported)
               pages (vals (:pages-index file-data))
               all-shapes (mapcat vals (map :objects pages))
@@ -3944,8 +3947,7 @@
             original-lib-id (:id (first (:external-libraries manifest)))
             imported (:result (th/command! {::th/type :get-file
                                             ::rpc/profile-id (:id profile)
-                                            :id new-file-id
-                                            :components-v2 true}))
+                                            :id new-file-id}))
             file-data (:data imported)
             pages (vals (:pages-index file-data))
             all-shapes (mapcat vals (map :objects pages))
@@ -4000,8 +4002,7 @@
               original-lib-id (:id (first (:external-libraries manifest)))
               imported (:result (th/command! {::th/type :get-file
                                               ::rpc/profile-id (:id viewer)
-                                              :id new-file-id
-                                              :components-v2 true}))
+                                              :id new-file-id}))
               file-data (:data imported)
               pages (vals (:pages-index file-data))
               all-shapes (mapcat vals (map :objects pages))
@@ -5256,7 +5257,7 @@
                  (assoc-in (conj path :flows) {(:id flow) flow})
                  (assoc-in (into path [:options :flows]) [flow]))
         page (get-in file path)
-        file (thf/apply-changes file (delete-changes file page flow))]
+        file (cthf/apply-changes file (delete-changes file page flow))]
     (db/tx-run! th/*system*
                 (fn [cfg]
                   (bfc/update-file! cfg file :migrations fmg/available-migrations)))
@@ -10563,3 +10564,403 @@
     (t/is (= :data-validation (:code error)))
     (t/is (= expected paths))
     (t/is (= before (get-project-file-ids profile)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; FILES FROM BEFORE COMPONENTS V2
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- prepare-file-with-component
+  "A simple file whose library holds a component, with the file's shape
+  as its main."
+  [profile idx]
+  (let [file (prepare-simple-file profile idx)]
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 0
+     :vern 0
+     :changes
+     [{:type :add-component
+       :id (uuid/custom 5 3)
+       :name "component"
+       :path ""
+       :main-instance-id (uuid/custom 2 1)
+       :main-instance-page (uuid/custom 1 1)}])
+    file))
+
+(defn- drop-components-v2
+  "Store the file without the `components/v2` feature, as a file from
+  before components v2."
+  [file-id]
+  (th/db-exec! ["UPDATE file SET features = array_remove(features, 'components/v2') WHERE id = ?"
+                file-id]))
+
+(defn- export-package
+  "A package of one file in the given binfile version."
+  [version file-id]
+  (let [output (tmp/tempfile :suffix ".penpot")]
+    (case version
+      1 (v1/export-files! (-> th/*system*
+                              (assoc ::bfc/file-ids #{file-id})
+                              (assoc ::bfc/embed-assets false)
+                              (assoc ::bfc/include-libraries false))
+                          output)
+      3 (v3/export-files! (-> th/*system*
+                              (assoc ::bfc/file-ids #{file-id})
+                              (assoc ::bfc/export-type :detach-libraries)
+                              (assoc ::bfc/output (io/output-stream output)))))
+    output))
+
+(defn- import-file
+  "Import a package of the given binfile version into the default
+  project of the profile; returns the ids of the imported files."
+  [version profile input]
+  (let [cfg (-> th/*system*
+                (assoc ::bfc/project-id (:default-project-id profile))
+                (assoc ::bfc/profile-id (:id profile))
+                (assoc ::bfc/team-id (:default-team-id profile))
+                (assoc ::bfc/input input))]
+    (case version
+      1 (:file-ids (v1/import-files! cfg))
+      3 (:file-ids (v3/import-files! cfg)))))
+
+(defn- import-error
+  "The data of the error an import raises, or nil when it succeeds."
+  [version profile input]
+  (try
+    (import-file version profile input)
+    nil
+    (catch clojure.lang.ExceptionInfo cause
+      (ex-data cause))))
+
+(defn- imported-features
+  [file-id]
+  (:features (bfc/get-file th/*system* file-id)))
+
+(defn- check-import-of-components-v1-files
+  [version]
+  (let [profile (th/create-profile* 1)]
+
+    (t/testing "a file without components/v2 that has a component is rejected"
+      (let [file    (prepare-file-with-component profile 1)
+            _       (drop-components-v2 (:id file))
+            package (export-package version (:id file))
+            before  (count (db/query th/*system* :file {:project-id (:default-project-id profile)}))
+            error   (import-error version profile package)]
+        (t/is (= :restriction (:type error)))
+        (t/is (= :file-in-components-v1 (:code error)))
+        (t/is (= before (count (db/query th/*system* :file {:project-id (:default-project-id profile)}))))))
+
+    (t/testing "a file without components/v2 and without components is imported with it"
+      (let [file    (prepare-simple-file profile 2)
+            _       (drop-components-v2 (:id file))
+            package (export-package version (:id file))
+            [id]    (import-file version profile package)]
+        (t/is (contains? (imported-features id) "components/v2"))))
+
+    (t/testing "a file with components/v2 and a component is imported"
+      (let [file    (prepare-file-with-component profile 3)
+            package (export-package version (:id file))
+            [id]    (import-file version profile package)]
+        (t/is (contains? (imported-features id) "components/v2"))
+        (t/is (some? (get-in (bfc/get-file th/*system* id :realize? true)
+                             [:data :components (uuid/custom 5 3)])))))))
+
+(t/deftest import-binfile-v1-rejects-components-v1-files
+  (check-import-of-components-v1-files 1))
+
+(t/deftest import-binfile-v3-rejects-components-v1-files
+  (check-import-of-components-v1-files 3))
+
+(t/deftest check-components-v2-looks-at-components-and-component-shapes
+  (let [page-id  (uuid/custom 1 1)
+        shape-id (uuid/custom 2 1)
+        file     (fn [features shape components]
+                   {:features features
+                    :data {:pages [page-id]
+                           :pages-index {page-id {:id page-id
+                                                  :objects {shape-id (merge {:id shape-id} shape)}}}
+                           :components components}})
+        rejected? (fn [file]
+                    (= :file-in-components-v1
+                       (try
+                         (bfc/check-components-v2 file)
+                         nil
+                         (catch clojure.lang.ExceptionInfo cause
+                           (:code (ex-data cause))))))]
+
+    (t/testing "a file without components/v2 is rejected when it has component data"
+      (t/is (rejected? (file #{} {} {(uuid/custom 5 3) {:id (uuid/custom 5 3)}})))
+      (t/is (rejected? (file #{} {:component-id (uuid/custom 5 3)} nil)))
+      (t/is (rejected? (file #{} {:shape-ref (uuid/custom 2 2)} nil)))
+      (t/is (rejected? (file #{} {:main-instance true} nil))))
+
+    (t/testing "a file without components/v2 is rejected when it has graphics"
+      (let [media-id (uuid/custom 6 1)]
+        (t/is (rejected? (assoc-in (file #{} {} nil) [:data :media]
+                                   {media-id {:id media-id :name "icon" :width 24 :height 24
+                                              :mtype "image/svg+xml" :media-id (uuid/custom 6 2)}})))))
+
+    (t/testing "a file without components/v2 and without component data takes the feature"
+      (t/is (= #{"components/v2"}
+               (:features (bfc/check-components-v2 (file #{} {} nil))))))
+
+    (t/testing "a file with components/v2 is left as it is"
+      (let [file (file #{"components/v2"} {:shape-ref (uuid/custom 2 2)} nil)]
+        (t/is (= file (bfc/check-components-v2 file)))))))
+
+(defn- swap-slot-library
+  "A library, in the form files older than the `:swap-group` override
+  have, whose :page main holds a copy of :card with its star swapped for
+  :heart."
+  []
+  (-> (cthf/sample-file :library)
+      (ctho/add-simple-component :star :star-main :star-rect)
+      (ctho/add-simple-component :heart :heart-main :heart-rect)
+      (ctho/add-simple-component :badge :badge-main :badge-rect)
+      (ctho/add-frame :card-main)
+      (cthc/instantiate-component :star :card-star :parent-label :card-main)
+      (cthc/make-component :card :card-main)
+      (ctho/add-frame :page-main)
+      (cthc/instantiate-component :card :inner-copy
+                                  :parent-label :page-main
+                                  :children-labels [:inner-star])
+      (cthc/make-component :page :page-main)
+      (ctho/swap-component-in-shape :inner-star :heart :as-slot? true)))
+
+(t/deftest import-converts-deferred-swap-slots-once-libraries-are-linked
+  (cthi/reset-idmap!)
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        old-migs   (disj fmg/available-migrations "0045-convert-component-overrides")
+        library    (swap-slot-library)
+        ;; a file with a copy of :page whose star is swapped for :badge
+        file       (-> (cthf/sample-file :file1)
+                       (cthc/instantiate-component :page :outer-copy
+                                                   :library library
+                                                   :children-labels [:outer-inner :outer-star])
+                       (ctho/swap-component-in-shape :outer-star :badge
+                                                     :library library
+                                                     :as-slot? true)
+                       (assoc :project-id project-id)
+                       (assoc :migrations old-migs))
+        page-id    (-> file :data :pages first)]
+
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (binding [bfc/*state* (volatile! {:index {}})]
+                    (bfc/insert-file! cfg (-> library
+                                              (assoc :project-id project-id)
+                                              (update :data cfcp/convert-swap-slots {})))
+
+                    ;; the library is not linked yet: the swap is left as it is
+                    (let [imported (bfc/process-imported-file cfg file)]
+                      (bfc/insert-file! cfg imported)
+                      (t/is (= #{(:id file)} (:deferred @bfc/*state*)))
+                      (t/is (some? (-> imported :data :pages-index (get page-id) :objects
+                                       (get (cthi/id :outer-star)) cfss/get-swap-slot))))
+
+                    (db/insert! cfg :file-library-rel {:file-id (:id file)
+                                                       :library-file-id (:id library)})
+                    (bfc/convert-deferred-files cfg)
+
+                    (let [head (-> (bfc/get-file cfg (:id file) :migrate? false :realize? true)
+                                   :data :pages-index (get page-id) :objects
+                                   (get (cthi/id :outer-star)))]
+                      (t/is (= (cthi/id :inner-star) (:shape-ref head)))
+                      (t/is (ctk/swapped? head))
+                      (t/is (nil? (cfss/get-swap-slot head)))))))))
+
+(t/deftest import-converts-deferred-old-swaps-and-flips-once-libraries-are-linked
+  (cthi/reset-idmap!)
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        old-migs   (disj fmg/available-migrations
+                         "0045-convert-component-overrides")
+        library    (-> (cthf/sample-file :library)
+                       (ctho/add-simple-component :star :star-main :star-rect)
+                       (ctho/add-simple-component :heart :heart-main :heart-rect)
+                       (ctho/add-frame :card-main)
+                       (cthc/instantiate-component :star :card-star :parent-label :card-main)
+                       (cthc/make-component :card :card-main))
+        ;; a file with a copy of :card, with its own geometry, whose star is
+        ;; swapped for :heart as files from before swap slots store it
+        file       (-> (cthf/sample-file :file1)
+                       (cthc/instantiate-component :card :copy
+                                                   :library library
+                                                   :children-labels [:copy-star])
+                       (ctho/swap-component-in-shape :copy-star :heart :library library)
+                       (cths/update-shape :copy-star :shape-ref (cthi/id :heart-main))
+                       (cths/update-shape :copy-star :touched nil)
+                       (cths/update-shape :copy :touched #{:geometry-group})
+                       (assoc :project-id project-id)
+                       (assoc :migrations old-migs))
+        page-id    (-> file :data :pages first)
+        state      (fn [file label]
+                     (-> file :data :pages-index (get page-id) :objects (get (cthi/id label))
+                         (select-keys [:shape-ref :touched])))]
+
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (binding [bfc/*state* (volatile! {:index {}})]
+                    ;; stored in fragments, as the feature leaves it
+                    (bfc/insert-file! cfg (-> library
+                                              (assoc :project-id project-id)
+                                              (update :features conj "fdata/pointer-map")))
+
+                    ;; the library is not linked yet: the copy is left as it is
+                    (let [imported (bfc/process-imported-file cfg file)]
+                      (bfc/insert-file! cfg imported)
+                      (t/is (= #{(:id file)} (:deferred @bfc/*state*)))
+                      (t/is (= (state file :copy) (state imported :copy)))
+                      (t/is (= (state file :copy-star) (state imported :copy-star))))
+
+                    (db/insert! cfg :file-library-rel {:file-id (:id file)
+                                                       :library-file-id (:id library)})
+                    (bfc/convert-deferred-files cfg)
+
+                    (let [file' (bfc/get-file cfg (:id file) :migrate? false :realize? true)]
+                      (t/is (= {:shape-ref (cthi/id :card-star) :touched #{:swap-group}}
+                               (state file' :copy-star)))
+                      (t/is (= #{:geometry-group} (:touched (state file' :copy))))))))))
+
+(t/deftest import-recomputes-deferred-text-overrides-once-libraries-are-linked
+  (cthi/reset-idmap!)
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        old-migs   (disj fmg/available-migrations "0045-convert-component-overrides")
+        main       [[["Price: "] ["$10" {:weight 700}]]]
+        library    (-> (cthf/sample-file :library)
+                       (cthtx/add-text-component-with-copy main))
+        ;; a file with a copy of the library's text, recolored, with the
+        ;; style flag of older files
+        file       (-> (cthf/sample-file :file1)
+                       (cthc/instantiate-component :component1 :lib-copy
+                                                   :library library
+                                                   :children-labels [:lib-copy-text])
+                       (cths/update-shape :lib-copy-text :content
+                                          (cthtx/content [[["Price: " {:color :red}] ["$10" {:weight 700 :color :red}]]]))
+                       (cths/update-shape :lib-copy-text :touched #{:content-group :text-content-attribute})
+                       (assoc :project-id project-id)
+                       (assoc :migrations old-migs))
+        page-id    (-> file :data :pages first)
+        touched    #(-> % :data :pages-index (get page-id) :objects (get (cthi/id :lib-copy-text)) :touched)]
+
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (binding [bfc/*state* (volatile! {:index {}})]
+                    (bfc/insert-file! cfg (assoc library :project-id project-id))
+
+                    ;; the library is not linked yet: the flag is left as it is
+                    (let [imported (bfc/process-imported-file cfg file)]
+                      (bfc/insert-file! cfg imported)
+                      (t/is (= #{(:id file)} (:deferred @bfc/*state*)))
+                      (t/is (= #{:content-group :text-content-attribute} (touched imported))))
+
+                    (db/insert! cfg :file-library-rel {:file-id (:id file)
+                                                       :library-file-id (:id library)})
+                    (bfc/convert-deferred-files cfg)
+
+                    (t/is (= #{:content-group :text-content-fills}
+                             (touched (bfc/get-file cfg (:id file) :migrate? false :realize? true)))))))))
+
+(defn- old-linked-files
+  "A library and a file that uses it, as files from before the features of
+  swaps, flips and text overrides store them. The file has a copy of :card
+  with its own geometry and its star swapped with no slot, a copy of :page
+  with its star swapped with a slot, and a recolored copy of :label."
+  []
+  (let [migrations (disj fmg/available-migrations
+                         "0045-convert-component-overrides")
+        named      (fn [file label]
+                     (assoc-in file
+                               [:data :pages-index (-> file :data :pages first)
+                                :objects (cthi/id label) :name]
+                               (name label)))
+        old        (fn [file]
+                     (-> file
+                         (assoc :migrations migrations)))
+        library    (-> (swap-slot-library)
+                       (cthtx/add-text-component-with-copy [[["Price: "] ["$10" {:weight 700}]]])
+                       (named :card-star)
+                       (named :inner-star))
+        file       (-> (cthf/sample-file :file1)
+                       (cthc/instantiate-component :card :card-copy
+                                                   :library library
+                                                   :children-labels [:no-slot-swap])
+                       (ctho/swap-component-in-shape :no-slot-swap :heart :library library)
+                       (cths/update-shape :no-slot-swap :shape-ref (cthi/id :heart-main))
+                       (cths/update-shape :no-slot-swap :touched nil)
+                       (cths/update-shape :card-copy :touched #{:geometry-group})
+                       (cthc/instantiate-component :page :page-copy
+                                                   :library library
+                                                   :children-labels [:page-inner :slot-swap])
+                       (ctho/swap-component-in-shape :slot-swap :badge
+                                                     :library library
+                                                     :as-slot? true)
+                       (cthc/instantiate-component :component1 :label-copy
+                                                   :library library
+                                                   :children-labels [:label-text])
+                       (cths/update-shape :label-text :content
+                                          (cthtx/content [[["Price: " {:color :red}] ["$10" {:weight 700 :color :red}]]]))
+                       (cths/update-shape :label-text :touched #{:content-group :text-content-attribute})
+                       (named :card-copy)
+                       (named :no-slot-swap)
+                       (named :slot-swap)
+                       (named :label-text))]
+    {:library (assoc (old library) :name "Library")
+     :file (assoc (old file) :name "File")
+     :migrations migrations}))
+
+(t/deftest import-package-of-old-linked-files-converts-their-overrides
+  (cthi/reset-idmap!)
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        {:keys [library file migrations]} (old-linked-files)
+        _          (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (bfc/insert-file! cfg (assoc library :project-id project-id :is-shared true))
+                                 (bfc/insert-file! cfg (assoc file :project-id project-id))
+                                 (db/insert! cfg :file-library-rel {:file-id (:id file)
+                                                                    :library-file-id (:id library)})))
+        ;; written by a version that does not know the newer migrations
+        package    (with-redefs [fmg/available-migrations migrations]
+                     (export-file file :include-libraries true))
+        file-ids   (import-bundle profile package)
+        imported   (into {}
+                         (map (fn [id]
+                                (let [file (bfc/get-file th/*system* id :migrate? false :realize? true)]
+                                  [(:name file) file])))
+                         file-ids)
+        file'      (get imported (:name file))
+        library'   (get imported (:name library))
+        shapes     (fn [file]
+                     (-> file :data :pages-index vals first :objects vals))
+        shape      (fn [name]
+                     (d/seek #(= name (:name %)) (shapes file')))
+        main-name  (fn [shape]
+                     (:name (d/seek #(= (:shape-ref shape) (:id %)) (shapes library'))))]
+
+    (t/is (= 2 (count imported)))
+    (t/is (not= (:id file) (:id file')))
+    (t/is (= [(:id library')]
+             (map :library-file-id (th/db-query :file-library-rel {:file-id (:id file')}))))
+
+    (t/testing "a swap with no slot is marked and points at the main it replaces"
+      (t/is (= #{:swap-group} (:touched (shape "no-slot-swap"))))
+      (t/is (= "card-star" (main-name (shape "no-slot-swap")))))
+
+    (t/testing "a swap with a slot is marked and points at the main it replaces"
+      (t/is (ctk/swapped? (shape "slot-swap")))
+      (t/is (nil? (cfss/get-swap-slot (shape "slot-swap"))))
+      (t/is (= "inner-star" (main-name (shape "slot-swap")))))
+
+    (t/testing "a copy with its own geometry gets no flip override"
+      (t/is (= #{:geometry-group} (:touched (shape "card-copy")))))
+
+    (t/testing "a recolored text overrides its fills only"
+      (t/is (= #{:content-group :text-content-fills} (:touched (shape "label-text")))))
+
+    (t/testing "the files are valid"
+      (t/is (empty? (cfv/validate-file file' {(:id library') library'})))
+      (t/is (empty? (cfv/validate-file library' {}))))))

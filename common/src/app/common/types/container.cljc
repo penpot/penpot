@@ -10,6 +10,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
+   [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.time :as-alias ct]
    [app.common.types.component :as ctk]
@@ -107,14 +108,14 @@
   "Get the shape and their children recursively, but stopping when
    a component nested instance is found."
   [objects id]
-  (letfn [(get-children-rec [children id]
+  (letfn [(get-children-rec [result id top?]
             (let [shape (get objects id)]
-              (if (and (ctk/instance-head? shape) (seq children))
-                children
-                (let [children' (conj children shape)]
-                  (into children'
-                        (mapcat #(get-children-rec children' %) (:shapes shape)))))))]
-    (get-children-rec [] id)))
+              (if (and (ctk/instance-head? shape) (not top?))
+                result
+                (reduce #(get-children-rec %1 %2 false)
+                        (conj result shape)
+                        (:shapes shape)))))]
+    (get-children-rec [] id true)))
 
 (defn get-component-shape
   "Get the parent top shape linked to a component main for this shape, if any"
@@ -197,7 +198,7 @@
         ;; Calculate how many parent heads share in common the original
         ;; shape and the new parent.
         pairs        (map vector orig-heads dest-heads)
-        common-count (count (take-while (fn [[a b]] (= a b)) pairs))]
+        common-count (count (take-while (fn [[a b]] (= (:id a) (:id b))) pairs))]
 
     (- (count orig-heads) common-count)))
 
@@ -290,7 +291,7 @@
        (contains? visited (:id shape))
        nil
 
-       (nil? (:parent-id shape))  ; This occurs in the root of components v1
+       (nil? (:parent-id shape))  ; A shape without parent ends the walk
        shape
 
        (ctk/main-instance? shape)
@@ -357,7 +358,7 @@
 (defn make-component-instance
   "Generate a new instance of the component inside the given container.
 
-  Clone the shapes of the component, generating new names and ids, and
+  Clone the shapes of the component, generating new ids, and
   linking each new shape to the corresponding one of the
   component. Place the new instance coordinates in the given
   position.
@@ -402,19 +403,16 @@
          frame           (get-shape page frame-id)
          component-frame (get-component-shape objects frame {:allow-main? true})
 
-         ids-map         (volatile! {})
-
          update-new-shape
          (fn [new-shape original-shape]
-           (let [new-name (:name new-shape)
-                 root?    (ctk/instance-root? original-shape)]
-
-             (vswap! ids-map assoc (:id original-shape) (:id new-shape))
-
+           (let [root? (ctk/instance-root? original-shape)]
              (cond-> new-shape
                :always
                (-> (gsh/move delta)
-                   (dissoc :touched :variant-id :variant-name))
+                   (dissoc :variant-id :variant-name))
+
+               (not main-instance?)
+               (dissoc :touched :remote-synced)
 
                (and main-instance? root?)
                (assoc :main-instance true)
@@ -422,17 +420,13 @@
                (not main-instance?)
                (dissoc :main-instance)
 
-               main-instance?
-               (dissoc :shape-ref)
-
                (not main-instance?)
                (assoc :shape-ref (:id original-shape)) ; shape-ref points to the near instance
 
                (nil? (:parent-id original-shape))
                (assoc :component-id (:id component)
                       :component-file (:id library-data)
-                      :component-root true
-                      :name new-name)
+                      :component-root true)
 
                (or (some? (:parent-id original-shape)) ; On v2 we have removed the parent-id for component roots
                    (some? component-frame))
@@ -448,17 +442,20 @@
                            :frame-id frame-id
                            :dest-objects (:objects page))
 
-         ;; Fix empty parent-id and remap all grid cells to the new ids.
-         remap-ids
+         ;; the root has no parent in the component; it goes to its frame
+         fix-parent-id
          (fn [shape]
-           (as-> shape $
-             (update $ :parent-id #(or % (:frame-id $)))
-             (cond-> $
-               (ctl/grid-layout? shape)
-               (ctl/remap-grid-cells @ids-map))))]
+           (update shape :parent-id #(or % (:frame-id shape))))]
 
-     [(remap-ids new-shape)
-      (map remap-ids new-shapes)])))
+     [(fix-parent-id new-shape)
+      (map fix-parent-id new-shapes)])))
+
+(defn head-into-variant?
+  "Whether placing `shapes` under `parent-id` puts a component head inside
+  a variant."
+  [objects parent-id shapes]
+  (and (some ctk/instance-head? shapes)
+       (some ctk/is-variant? (cfh/get-parents-with-self objects parent-id))))
 
 (defn get-first-valid-parent
   "Go through the parents until we find a shape that is not a copy of a component nor
@@ -473,11 +470,10 @@
   "Check if the shape has any parent that is a copy of a component."
   [objects shape]
   (let [parent (get objects (:parent-id shape))]
-    (if (nil? parent)
-      false
-      (if (ctk/in-component-copy? parent)
-        true
-        (has-any-copy-parent? objects (:parent-id shape))))))
+    (cond
+      (or (nil? parent) (cfh/root? shape)) false
+      (ctk/in-component-copy? parent)      true
+      :else                                (has-any-copy-parent? objects parent))))
 
 (defn get-variant-boundary-id
   "Id of the nearest variant main or variant container for this shape, or nil
@@ -525,6 +521,13 @@
            (map :id)
            (cfh/clean-loops objects)))))
 
+(defn detachable?
+  "Whether the shape can be detached from its component: a copy shape that
+  is not inside another copy."
+  [objects shape]
+  (and (ctk/in-component-copy? shape)
+       (not (has-any-copy-parent? objects shape))))
+
 (defn has-any-main?
   "Check if the shape is a main component or has any children or parent that is a main component."
   [objects shape]
@@ -554,8 +557,49 @@
   [shape libraries]
   (get-in libraries [(:component-file shape) :data :components (:component-id shape)]))
 
+(defn- main-shapes
+  "The shapes of the main of `component` in the file data `data`: its main
+  instance on a page, or the shapes a deleted component keeps."
+  [data component]
+  (if (:deleted component)
+    (vals (:objects component))
+    (cfh/get-children-with-self
+     (get-in data [:pages-index (:main-instance-page component) :objects])
+     (:main-instance-id component))))
+
+(defn held-component-ids
+  "Ids of the components of the copies and mains among `shapes`, and of the
+  components the mains of these hold, through every level. A sync or a
+  reset brings back what a main holds, even where a copy swapped it."
+  [shapes libraries]
+  (loop [pending (filterv :component-id shapes)
+         ids     #{}]
+    (if-let [shape (peek pending)]
+      (let [id (:component-id shape)]
+        (if (contains? ids id)
+          (recur (pop pending) ids)
+          (let [data      (get-in libraries [(:component-file shape) :data])
+                component (get-in data [:components id])]
+            (recur (cond-> (pop pending)
+                     (some? component)
+                     (into (filter :component-id) (main-shapes data component)))
+                   (conj ids id)))))
+      ids)))
+
+(defn- nesting-loop?
+  "Whether nesting `children` below `parent` would hold a component inside
+  its own main, directly or through the mains of the components it holds."
+  [objects parent children libraries]
+  (let [parent-ids (into #{} (keep :component-id) (cfh/get-parents-with-self objects (:id parent)))]
+    (and (seq parent-ids)
+         (boolean (some parent-ids
+                        (held-component-ids (mapcat #(cfh/get-children-with-self objects (:id %)) children)
+                                            libraries))))))
+
 (defn invalid-structure-for-component?
-  "Check if the structure generated nesting children in parent is invalid in terms of nested components"
+  "Check if the structure generated nesting children in parent is invalid in
+  terms of nested components: a change of a copy's structure, a main inside
+  a component, or a component nesting loop."
   [objects parent children pasting? libraries]
   (let [; If the original shapes had been cutted, and we are pasting them now, they aren't
         ; in objects. We can add them to locate later
@@ -575,17 +619,17 @@
 
         selected-main-instance? (seq selected-components)
         parent-in-component?    (in-any-component? objects parent)
-        comps-nesting-loop?     (not (->> children
-                                          (map #(cfh/components-nesting-loop? objects (:id %) (:id parent)))
-                                          (every? nil?)))]
+        comps-nesting-loop?     (nesting-loop? objects parent children libraries)]
     (or
      ;;We don't want to change the structure of component copies
      (ctk/in-component-copy? parent)
      (has-any-copy-parent? objects parent)
      ;; If we are moving something containing a main instance the container can't be part of a component (neither main nor copy)
      (and selected-main-instance? parent-in-component?)
-     ;; Avoid placing a shape as a direct or indirect child of itself,
-     ;; or inside its main component if it's in a copy.
+     ;; Avoid a component nesting loop: a main inside itself, or a copy
+     ;; inside its own main or the main of a component it holds. A plain
+     ;; shape moved into its own subtree passes;
+     ;; the move itself (`relocate-shapes`) refuses it.
      comps-nesting-loop?)))
 
 (defn parent-validation-cache
@@ -665,39 +709,55 @@
 
 ;; --- SHAPE UPDATE
 
+(def ^:private token-attr->text-groups
+  "Token attribute set in the content of a text -> the text override groups
+   of the styles it sets."
+  {:font-family     #{:text-content-family}
+   :font-weight     #{:text-content-weight}
+   :font-size       #{:text-content-size}
+   :line-height     #{:text-content-line-height}
+   :letter-spacing  #{:text-content-spacing}
+   :text-case       #{:text-content-case}
+   :text-decoration #{:text-content-decoration}
+   :fill            #{:text-content-fills}
+   :typography      #{:text-content-family :text-content-weight :text-content-size
+                      :text-content-line-height :text-content-spacing :text-content-case
+                      :text-content-decoration}})
+
 (defn- get-token-groups
   "Get the sync attrs groups that are affected by changes in applied tokens.
 
    If any token has been applied or unapplied in the shape, calculate the corresponding
-   attributes and get the groups. If some of the attributes are to be applied in the
-   content nodes of a text shape, also return the content groups (only for attributes,
-   so the text is not touched)."
+   attributes and get the groups. Tokens set in the content nodes of a text shape give
+   `:content-group` and the text override groups of the styles they set."
   [shape new-applied-tokens]
-  (let [old-applied-tokens     (d/nilv (:applied-tokens shape) #{})
-        changed-token-attrs    (filter #(not= (get old-applied-tokens %) (get new-applied-tokens %))
-                                       ctt/all-keys)
-        shape-type             (get shape :type)
-        text-shape?            (= shape-type :text)
-        attrs-in-text-content? (some #(ctt/attrs-in-text-content %)
-                                     changed-token-attrs)
+  (let [old-applied-tokens  (d/nilv (:applied-tokens shape) #{})
+        changed-token-attrs (filter #(not= (get old-applied-tokens %) (get new-applied-tokens %))
+                                    ctt/all-keys)
+        shape-type          (get shape :type)
+        text-shape?         (= shape-type :text)
+        in-content?         #(and text-shape? (contains? ctt/attrs-in-text-content %))
 
-        changed-groups         (into #{}
-                                     (comp (map ctt/token-attr->shape-attr)
-                                           (keep #(ctk/resolve-sync-group shape-type %)))
-                                     changed-token-attrs)
+        shape-groups        (into #{}
+                                  (comp (remove in-content?)
+                                        (map ctt/token-attr->shape-attr)
+                                        (keep #(ctk/resolve-sync-group shape-type %)))
+                                  changed-token-attrs)
 
-        changed-groups      (if (and text-shape?
-                                     (d/not-empty? changed-groups)
-                                     attrs-in-text-content?)
-                              (conj changed-groups :content-group :text-content-attribute)
-                              changed-groups)]
-    changed-groups))
+        text-groups         (into #{}
+                                  (comp (filter in-content?)
+                                        (mapcat token-attr->text-groups))
+                                  changed-token-attrs)]
+    (cond-> shape-groups
+      (seq text-groups)
+      (into (conj text-groups :content-group)))))
 
 (defn- geometry-attr?
   "True when `attr`, of the sync `group`, is geometry for a shape of `type`:
   it never touches the shape by itself."
   [type attr group]
   (and (or (= group :geometry-group)
+           (= group :flip-group)
            ;; :content in paths are also considered geometric
            (and (= group :content-group)
                 (= type :path)))
@@ -705,6 +765,40 @@
        ;; removed after the check added in
        ;; data/workspace/modifiers/check-delta function.
        (not (#{:width :height} attr))))
+
+(defn mirrored-in-place?
+  "Whether `shape` is `old` mirrored on its own axes: other flips over the
+   same corners, with the same size and turn. Such a flip changes nothing
+   but the flip, though it rewrites the transform."
+  [old shape]
+  (let [corners (:points shape)]
+    (and (or (not= (boolean (:flip-x old)) (boolean (:flip-x shape)))
+             (not= (boolean (:flip-y old)) (boolean (:flip-y shape))))
+         ;; a path stores no size: its bounds hold it
+         (some? (:selrect old)) (some? (:selrect shape))
+         (mth/close? (get-in old [:selrect :width]) (get-in shape [:selrect :width]) 0.01)
+         (mth/close? (get-in old [:selrect :height]) (get-in shape [:selrect :height]) 0.01)
+         (mth/close? (mod (d/nilv (:rotation old) 0) 360) (mod (d/nilv (:rotation shape) 0) 360) 0.01)
+         (= (count (:points old)) (count corners) 4)
+         (every? (fn [point] (some #(gpt/close? point %) corners)) (:points old)))))
+
+(defn flip-only-operations
+  "`operations` for `shape` with the geometry they rewrite marked as not
+   touching it, when they only mirror it in place (`mirrored-in-place?`):
+   such a flip authors the flip and nothing else."
+  [shape operations]
+  (let [sets (filter #(and (= :set (:type %)) (not (:ignore-touched %))) operations)]
+    (if (and (ctk/in-component-copy? shape)
+             (some #(#{:flip-x :flip-y} (:attr %)) sets)
+             (mirrored-in-place? shape (cts/set-attrs shape (mapv (juxt :attr :val) sets))))
+      (mapv (fn [{:keys [attr] :as op}]
+              (cond-> op
+                (and (= :set (:type op))
+                     (not (#{:flip-x :flip-y} attr))
+                     (geometry-attr? (:type shape) attr (ctk/resolve-sync-group (:type shape) attr)))
+                (assoc :ignore-geometry true)))
+            operations)
+      operations)))
 
 (defn- equal-attr?
   "True when `val` and `shape-val` are the same value of `attr`. For
@@ -719,8 +813,9 @@
 (defn set-shape-attr
   "Assign attribute to shape with touched logic.
 
-  The returned shape will contain a metadata associated with it
-  indicating if shape is touched or not."
+  The returned shape carries in its metadata (`::touched`) whether this or
+  an earlier attribute set on it changed something component sync reads;
+  `:position-data`, re-measured from the content, never does."
   [shape attr val & {:keys [ignore-touched ignore-geometry]}]
   (let [type      (get shape :type)
         group     (ctk/resolve-sync-group type attr)
@@ -743,31 +838,44 @@
         touched?
         (and group
              (not equal?)
+             (not= attr :position-data)
              (not (and ignore-geometry is-geometry?)))
 
-        ;; Touched groups only apply to copies, and comparing text
-        ;; contents is costly, so they are computed only when needed.
-        groups
-        (when (and in-copy?
-                   (not ignore?)
-                   (not (and ignore-geometry is-geometry?)))
-          (let [content-diff-type
-                (when (and (= type :text) (= attr :content))
-                  (cttx/get-diff-type (:content shape) val))
+        ;; Depending on the origin of the attribute change, we need or not to
+        ;; set the "touched" flag for the group the attribute belongs to.
+        ;; In some cases we need to ignore touched only if the attribute is
+        ;; geometric (position, width or transformation).
+        may-touch?
+        (and in-copy?
+             (not ignore?)
+             (not (and ignore-geometry is-geometry?)))
 
-                token-groups
-                (if (= attr :applied-tokens)
-                  (get-token-groups shape val)
-                  #{})]
-            (cond-> token-groups
-              (and group (not equal?))
-              (set/union #{group} content-diff-type))))]
+        ;; a text's content touches the groups of what the edit changes
+        ;; in it, and none when it changes nothing a copy can override; a
+        ;; copy child taken out of its layout's flow keeps the place the
+        ;; layout gave it, as its own geometry
+        content-groups
+        (when (and may-touch? group (not equal?))
+          (cond
+            (and (= type :text) (= attr :content))
+            (let [groups (cttx/changed-groups (:content shape) val)]
+              (cond-> groups (seq groups) (conj group)))
+
+            (and (= attr :layout-item-absolute) (true? val))
+            #{group :geometry-group}
+
+            :else
+            #{group}))
+
+        token-groups
+        (if (and may-touch? (= attr :applied-tokens))
+          (get-token-groups shape val)
+          #{})
+
+        groups
+        (set/union token-groups content-groups)]
 
     (cond-> shape
-      ;; Depending on the origin of the attribute change, we need or not to
-      ;; set the "touched" flag for the group the attribute belongs to.
-      ;; In some cases we need to ignore touched only if the attribute is
-      ;; geometric (position, width or transformation).
       (not-empty groups)
       (-> (update :touched (fn [touched]
                              (reduce #(ctk/set-touched-group %1 %2)
@@ -782,18 +890,18 @@
       (assoc attr val)
 
       :always
-      (vary-meta assoc ::touched touched?))))
+      (vary-meta update ::touched #(or % touched?)))))
 
 (defn set-shape-attrs-ignoring-touched
   "`shape` with `operations`, `:set` operations that ignore touched, applied
   in one step (`cts/set-attrs`): what `set-shape-attr` does for each of them,
-  with the touched mark of the last one."
+  touched mark included."
   [shape operations]
   (let [type (get shape :type)]
     (loop [operations (seq operations)
            attrs      []
            pending    {}
-           touched?   nil]
+           touched?   (::touched (meta shape))]
       (if-let [{:keys [attr val ignore-geometry]} (first operations)]
         (let [group     (ctk/resolve-sync-group type attr)
               geometry? (geometry-attr? type attr group)
@@ -801,7 +909,9 @@
           (recur (next operations)
                  (conj attrs [attr val])
                  (assoc pending attr val)
-                 (and group
-                      (not (equal-attr? attr val shape-val geometry?))
-                      (not (and ignore-geometry geometry?)))))
+                 (or touched?
+                     (and group
+                          (not (equal-attr? attr val shape-val geometry?))
+                          (not= attr :position-data)
+                          (not (and ignore-geometry geometry?))))))
         (vary-meta (cts/set-attrs shape attrs) assoc ::touched touched?)))))

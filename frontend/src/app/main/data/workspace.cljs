@@ -23,11 +23,9 @@
    [app.common.render-wasm.wasm :as wasm-state]
    [app.common.transit :as t]
    [app.common.types.component :as ctc]
-   [app.common.types.components-list :as ctkl]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.tokens-lib :as ctob]
-   [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
@@ -518,130 +516,38 @@
                  :file-id (dm/str file-id))
         (rx/of (fetch-bundle file-id features))))))
 
-(defn initialize-workspace
-  [team-id file-id]
-  (assert (uuid? team-id) "expected valud uuid for `team-id`")
-  (assert (uuid? file-id) "expected valud uuid for `file-id`")
+(defn finalize-edit-watchers
+  "Stops the watchers started by `initialize-edit-watchers`."
+  []
+  (ptk/reify ::finalize-edit-watchers
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (rx/of (dwsl/finalize-shape-layout)
+             (dwtxt/finalize-text-reflow)))))
 
-  (ptk/reify ::initialize-workspace
-    ptk/UpdateEvent
-    (update [_ state]
-      (-> state
-          (assoc :recent-colors (:recent-colors storage/user))
-          (assoc :recent-fonts (:recent-fonts storage/user))
-          (assoc :current-file-id file-id)
-          (assoc :workspace-presence {})
-          (update :workspace-global dissoc :default-font)
-          (update :comments-local dcmt/merge-persisted-filters)))
-
+(defn initialize-edit-watchers
+  "Starts the watchers that react to edits while a file is open: the undo
+  stack, layout updates, text reflow and the WASM text measurements. They run
+  until `finalize-edit-watchers`, or until this event comes again (a file
+  reload), which replaces them. Tests that drive edits without the whole
+  workspace start them too, so they see the same reactions as the app."
+  []
+  (ptk/reify ::initialize-edit-watchers
     ptk/WatchEvent
     (watch [_ state stream]
-      ;; Fresh deleted-font scan memo for this file open (also covers reload).
-      (fdf/clear-fixed-pages-state)
-      (let [;; A reload starts a new `initialize-workspace`, which replaces these streams
-            stoper-s     (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                         (ptk/type? ::initialize-workspace %))
-                                    stream)
-            rparams      (rt/get-params state)
-            features     (features/get-enabled-features state team-id)
+      (let [stopper-s            (rx/merge
+                                  (rx/filter (ptk/type? ::finalize-edit-watchers) stream)
+                                  (rx/filter (ptk/type? ::initialize-edit-watchers) stream))
             render-wasm-enabled? (features/active-feature? state "render-wasm/v1")
             render-wasm-ready?   #(and render-wasm-enabled?
                                        (wasm-state/ready?))]
-
-        (log/debug :hint "initialize-workspace"
-                   :team-id (dm/str team-id)
-                   :file-id (dm/str file-id))
-
-        (rx/concat
+        (rx/merge
+         ;; Stop the layout and text watchers a previous start left running.
+         (rx/of (dwsl/finalize-shape-layout)
+                (dwtxt/finalize-text-reflow)
+                (dwsl/initialize-shape-layout)
+                (dwtxt/initialize-text-reflow))
          (->> (rx/merge
-               (rx/concat
-                ;; Fetch all essential data that should be loaded before the file
-                (rx/merge
-                 (if ^boolean render-wasm-enabled?
-                   (->> (rx/from @wasm/module)
-                        (rx/filter true?)
-                        (rx/tap (fn [_]
-                                  (let [event (ug/event "penpot:wasm:loaded")]
-                                    (ug/dispatch! event))))
-                        (rx/ignore))
-                   (rx/empty))
-
-                 (->> stream
-                      (rx/filter (ptk/type? ::df/fonts-loaded))
-                      (rx/take 1)
-                      (rx/ignore))
-
-                 (rx/of (ntf/hide)
-                        (dcmt/retrieve-comment-threads file-id)
-                        (dcmt/fetch-profiles)
-                        (df/fetch-fonts team-id)))
-
-                ;; Once the essential data is fetched, lets proceed to
-                ;; fetch the file bundle
-                (rx/of (initialize-file team-id file-id)))
-
-               (->> stream
-                    (rx/filter (ptk/type? ::bundle-fetched))
-                    (rx/take 1)
-                    (rx/map deref)
-                    (rx/mapcat
-                     (fn [{:keys [file]}]
-                       (log/debug :hint "bundle fetched"
-                                  :team-id (dm/str team-id)
-                                  :file-id (dm/str file-id))
-
-                       (rx/of (dpj/initialize-project (:project-id file))
-                              (dwn/initialize team-id file-id)
-                              (dwsl/initialize-shape-layout)
-                              (dwtc/initialize file-id)
-                              (dwtpr/initialize)
-                              (dwtxt/initialize-text-reflow)
-                              (fetch-libraries file-id features)
-                              (-> (workspace-initialized file-id)
-                                  (with-meta {:team-id team-id
-                                              :file-id file-id}))))))
-
-               ;; Install dev perf observers once the workspace is ready
-               (when (contains? cf/flags :perf-logs)
-                 (->> stream
-                      (rx/filter (ptk/type? ::workspace-initialized))
-                      (rx/take 1)
-                      (rx/tap (fn [_] (perf/setup)))))
-
-               (->> stream
-                    (rx/filter (ptk/type? ::dps/persistence-notification))
-                    (rx/take 1)
-                    (rx/map dwc/set-workspace-visited))
-
-               ;; Emit audit event with file statistics once all libraries are resolved
-               (->> stream
-                    (rx/filter (ptk/type? ::all-libraries-resolved))
-                    (rx/take 1)
-                    (rx/map #(emit-workspace-file-stats file-id team-id)))
-
-               (when-let [component-id (some-> rparams :component-id uuid/parse)]
-                 (->> stream
-                      (rx/filter (ptk/type? ::workspace-initialized))
-                      (rx/observe-on :async)
-                      (rx/take 1)
-                      (rx/map #(dwl/go-to-local-component :id component-id :update-layout? (:update-layout rparams)))))
-
-               (when (:board-id rparams)
-                 (->> stream
-                      (rx/filter (ptk/type? ::dwv/initialize-viewport))
-                      (rx/take 1)
-                      (rx/map zoom-to-frame)))
-
-               (when-let [comment-id (some-> rparams :comment-id uuid/parse)]
-                 (->> stream
-                      (rx/filter (ptk/type? ::workspace-initialized))
-                      (rx/observe-on :async)
-                      (rx/take 1)
-                      (rx/map #(dwcm/navigate-to-comment-id comment-id))))
-
-               ;; Keep comment thread positions in sync on undo/redo
-               (rx/of (dwcm/watch-comment-thread-position-changes stoper-s))
-
                ;; Resize auto-grow text shapes whose selrect does not match
                ;; the WASM text layout (on page load or once their fonts
                ;; finish loading). These automatic heals record no undo
@@ -704,22 +610,148 @@
                                :skip-component-sync? true
                                ;; Derived from commits already made, rollbacks included
                                :ignore-save-lock true})))))
-                      (rx/take-until stoper-s)))
+                      (rx/take-until stopper-s)))
 
                (->> stream
-                    (rx/filter dch/commit?)
+                    (rx/filter dch/changes-applied?)
                     (rx/map deref)
                     (rx/mapcat
-                     (fn [{:keys [save-undo? undo-changes redo-changes undo-group tags stack-undo? selected-before translation?]}]
-                       (if (and save-undo? (seq undo-changes))
-                         (let [entry {:undo-changes undo-changes
-                                      :redo-changes redo-changes
-                                      :undo-group undo-group
-                                      :tags tags
-                                      :selected-before selected-before
-                                      :translation (boolean translation?)}]
-                           (rx/of (dwu/append-undo entry stack-undo?)))
-                         (rx/empty))))))
+                     (fn [{:keys [commit] :as transition}]
+                       (let [{:keys [file-id save-undo? undo-changes redo-changes undo-group
+                                     tags stack-undo? selected-before translation?]} commit]
+                         (rx/concat
+                          (if (and save-undo? (seq undo-changes))
+                            (let [entry {:undo-changes (mapv #(assoc % ::dwu/file-id file-id) undo-changes)
+                                         :redo-changes (mapv #(assoc % ::dwu/file-id file-id) redo-changes)
+                                         :undo-group undo-group
+                                         :tags tags
+                                         :selected-before selected-before
+                                         :translation (boolean translation?)}]
+                              (rx/of (dwu/append-undo entry stack-undo?)))
+                            (rx/empty))
+                          (rx/of (dch/changes-recorded transition))))))))
+              (rx/take-until stopper-s)))))))
+
+(defn initialize-workspace
+  [team-id file-id]
+  (assert (uuid? team-id) "expected valud uuid for `team-id`")
+  (assert (uuid? file-id) "expected valud uuid for `file-id`")
+
+  (ptk/reify ::initialize-workspace
+    ptk/UpdateEvent
+    (update [_ state]
+      (-> state
+          (assoc :recent-colors (:recent-colors storage/user))
+          (assoc :recent-fonts (:recent-fonts storage/user))
+          (assoc :current-file-id file-id)
+          (assoc :workspace-presence {})
+          (update :workspace-global dissoc :default-font)
+          (update :comments-local dcmt/merge-persisted-filters)))
+
+    ptk/WatchEvent
+    (watch [_ state stream]
+      ;; Fresh deleted-font scan memo for this file open (also covers reload).
+      (fdf/clear-fixed-pages-state)
+      (let [;; A reload starts a new `initialize-workspace`, which replaces these streams
+            stoper-s     (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                         (ptk/type? ::initialize-workspace %))
+                                    stream)
+            rparams      (rt/get-params state)
+            features     (features/get-enabled-features state team-id)
+            render-wasm-enabled? (features/active-feature? state "render-wasm/v1")]
+
+        (log/debug :hint "initialize-workspace"
+                   :team-id (dm/str team-id)
+                   :file-id (dm/str file-id))
+
+        (rx/concat
+         (->> (rx/merge
+               (rx/concat
+                ;; Fetch all essential data that should be loaded before the file
+                (rx/merge
+                 (if ^boolean render-wasm-enabled?
+                   (->> (rx/from @wasm/module)
+                        (rx/filter true?)
+                        (rx/tap (fn [_]
+                                  (let [event (ug/event "penpot:wasm:loaded")]
+                                    (ug/dispatch! event))))
+                        (rx/ignore))
+                   (rx/empty))
+
+                 (->> stream
+                      (rx/filter (ptk/type? ::df/fonts-loaded))
+                      (rx/take 1)
+                      (rx/ignore))
+
+                 (rx/of (ntf/hide)
+                        (dcmt/retrieve-comment-threads file-id)
+                        (dcmt/fetch-profiles)
+                        (df/fetch-fonts team-id)))
+
+                ;; Once the essential data is fetched, lets proceed to
+                ;; fetch the file bundle
+                (rx/of (initialize-file team-id file-id)))
+
+               (->> stream
+                    (rx/filter (ptk/type? ::bundle-fetched))
+                    (rx/take 1)
+                    (rx/map deref)
+                    (rx/mapcat
+                     (fn [{:keys [file]}]
+                       (log/debug :hint "bundle fetched"
+                                  :team-id (dm/str team-id)
+                                  :file-id (dm/str file-id))
+
+                       (rx/of (dpj/initialize-project (:project-id file))
+                              (dwn/initialize team-id file-id)
+                              (initialize-edit-watchers)
+                              (dwtc/initialize file-id)
+                              (dwtpr/initialize)
+                              (fetch-libraries file-id features)
+                              (-> (workspace-initialized file-id)
+                                  (with-meta {:team-id team-id
+                                              :file-id file-id}))))))
+
+               ;; Install dev perf observers once the workspace is ready
+               (when (contains? cf/flags :perf-logs)
+                 (->> stream
+                      (rx/filter (ptk/type? ::workspace-initialized))
+                      (rx/take 1)
+                      (rx/tap (fn [_] (perf/setup)))))
+
+               (->> stream
+                    (rx/filter (ptk/type? ::dps/persistence-notification))
+                    (rx/take 1)
+                    (rx/map dwc/set-workspace-visited))
+
+               ;; Emit audit event with file statistics once all libraries are resolved
+               (->> stream
+                    (rx/filter (ptk/type? ::all-libraries-resolved))
+                    (rx/take 1)
+                    (rx/map #(emit-workspace-file-stats file-id team-id)))
+
+               (when-let [component-id (some-> rparams :component-id uuid/parse)]
+                 (->> stream
+                      (rx/filter (ptk/type? ::workspace-initialized))
+                      (rx/observe-on :async)
+                      (rx/take 1)
+                      (rx/map #(dwl/go-to-local-component :id component-id :update-layout? (:update-layout rparams)))))
+
+               (when (:board-id rparams)
+                 (->> stream
+                      (rx/filter (ptk/type? ::dwv/initialize-viewport))
+                      (rx/take 1)
+                      (rx/map zoom-to-frame)))
+
+               (when-let [comment-id (some-> rparams :comment-id uuid/parse)]
+                 (->> stream
+                      (rx/filter (ptk/type? ::workspace-initialized))
+                      (rx/observe-on :async)
+                      (rx/take 1)
+                      (rx/map #(dwcm/navigate-to-comment-id comment-id))))
+
+               ;; Keep comment thread positions in sync on undo/redo
+               (rx/of (dwcm/watch-comment-thread-position-changes stoper-s)))
 
               (rx/take-until stoper-s)))))
 
@@ -759,10 +791,9 @@
       (let [project-id (:current-project-id state)]
         (rx/of (dwn/finalize file-id)
                (dpj/finalize-project project-id)
-               (dwsl/finalize-shape-layout)
+               (finalize-edit-watchers)
                (dwtc/finalize)
                (dwtpr/finalize)
-               (dwtxt/finalize-text-reflow)
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
@@ -872,37 +903,6 @@
     (update [_ state]
       (assoc-in state [:workspace-local :shape-for-rename] id))))
 
-(defn- rename-variant-main
-  "Apply a layers-panel formula to one variant main.
-
-   A valid formula updates the property names and values. Any other
-   text keeps the current malformed path: values are cleared and the
-   text is stored as the variant error."
-  [file-id shape name]
-  (ptk/reify ::rename-variant-main
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [file-data          (dsh/lookup-file-data state file-id)
-            component-id       (:component-id shape)
-            component          (ctkl/get-component file-data component-id)
-            variant-id         (:variant-id shape)
-            variant-properties (:variant-properties component)]
-        (if (ctv/valid-properties-formula? name)
-          (rx/of (dwva/update-properties-names-and-values
-                  component-id
-                  variant-id
-                  variant-properties
-                  (ctv/properties-formula->map name))
-                 (dwva/remove-empty-properties variant-id)
-                 (dwva/update-error component-id))
-          (rx/of (dwva/update-properties-names-and-values
-                  component-id
-                  variant-id
-                  variant-properties
-                  [])
-                 (dwva/remove-empty-properties variant-id)
-                 (dwva/update-error component-id name)))))))
-
 (defn end-rename-shape
   "End the ongoing shape rename process"
   ([] (end-rename-shape nil nil))
@@ -959,8 +959,7 @@
                          (get id))
              name    (str/trim name)]
          (if (ctc/variant-formula-rename? shape name)
-           ;; update-properties-names-and-values clears :shape-for-rename.
-           (rx/of (rename-variant-main file-id shape name))
+           (rx/of (dwva/rename-member (:component-id shape) (:variant-id shape) name))
            (rx/of (end-rename-shape id name))))))))
 
 ;; --- Update Selected Shapes attrs
@@ -991,6 +990,24 @@
           (d/not-empty? hover-guides)
           (rx/of (dwgu/remove-guides hover-guides)))))))
 
+
+(defn cut-selected
+  "Copy the selected shapes to the clipboard and delete them. The delete
+  takes an undo group that the paste of these shapes joins while the cut is
+  the last undo step, so one undo reverts the cut and the paste."
+  []
+  (ptk/reify ::cut-selected
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [selected (dsh/lookup-selected state)]
+        (if (d/not-empty? selected)
+          (let [undo-group (uuid/next)]
+            (rx/of (dwcp/copy-selected)
+                   (dwcp/remember-cut undo-group)
+                   (dwsh/delete-shapes nil selected {:undo-group undo-group})
+                   (dws/deselect-all)))
+          (rx/of (dwcp/copy-selected)
+                 (delete-selected)))))))
 
 ;; --- Start renaming selected shape
 

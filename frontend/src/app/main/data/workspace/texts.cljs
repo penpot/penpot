@@ -15,6 +15,7 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
+   [app.common.logic.shapes :as cls]
    [app.common.math :as mth]
    [app.common.render-wasm.api.select :as wselect]
    [app.common.transit :as t]
@@ -118,8 +119,8 @@
 
 (defn- await-font-faces
   "Waits for missing WASM faces, then resizes the affected texts."
-  [stream face-keys ids]
-  (let [resize-opts   {:stack-undo? true :undo-transation? false}
+  [stream face-keys ids & [opts]]
+  (let [resize-opts   (merge {:stack-undo? true :undo-transation? false} opts)
         resize-stream (->> (rx/from ids) (rx/map #(dwwt/resize-wasm-text % resize-opts)))]
     (if (empty? face-keys)
       resize-stream
@@ -149,13 +150,13 @@
 
 (defn- await-font-resize
   "Waits for missing font faces, then resizes `ids`."
-  [stream ids]
+  [stream ids opts]
   (if (empty? ids)
     (rx/empty)
     (->> (rx/of ::await-fonts)
          (rx/mapcat
           (fn [_]
-            (await-font-faces stream (pending-font-faces ids) ids))))))
+            (await-font-faces stream (pending-font-faces ids) ids opts))))))
 
 (defn- await-html-font
   "Keeps legacy DOM text pending while its new font is loading. The DOM
@@ -287,6 +288,11 @@
   (ensure-valid-text-content
    (d/merge exported (dissoc (:content shape) :children))))
 
+(def ^:private derived-attrs
+  "The attributes an edit of a text writes that follow its content: its name
+   and the size it grows to."
+  #{:name :selrect :points :x :y :width :height :transform :transform-inverse :position-data})
+
 (defn finalize-editor-state
   [id update-name?]
   (ptk/reify ::finalize-editor-state
@@ -321,7 +327,8 @@
                            (cond-> (some? new-size)
                              (gsh/transform-shape
                               (ctm/change-size shape (:width new-size) (:height new-size))))))
-                     {:undo-group (when new-shape? id)})))))
+                     {:undo-group (when new-shape? id)
+                      :ignore-touched derived-attrs})))))
 
               (let [content   (editor-shape-content (ted/export-content content) shape)
                     modifiers (get-in state [:workspace-text-modifier id])]
@@ -343,10 +350,12 @@
                                (assoc :name name))
                              (cond-> (or (some? width) (some? height))
                                (gsh/transform-shape (ctm/change-size shape width height))))))
-                     {:undo-group (when new-shape? id)}))))))
+                     {:undo-group (when new-shape? id)
+                      :ignore-touched derived-attrs}))))))
 
             (when (some? id)
-              (rx/of (dws/deselect-shape id)
+              (rx/of (update-editor-state {:id id} nil)
+                     (dws/deselect-shape id)
                      (dwsh/delete-shapes #{id})))))))))
 
 (defn get-new-text-attrs
@@ -374,7 +383,8 @@
       ;; explicitly navigates to other section or page; (2) when user
       ;; leaves the editor.
       (let [editor (dm/get-in state [:workspace-editor-state id])
-            update-name? (or (nil? content) (= name (gen-name editor)))]
+            update-name? (or (nil? content)
+                             (txt/named-after? name (ted/get-editor-current-plain-text editor)))]
         (->> (rx/merge
               (rx/filter (ptk/type? ::rt/navigate) stream)
               (rx/filter #(= ::finalize-editor-state %) stream))
@@ -505,24 +515,22 @@
 
 
 (defn decorate-range-info
-  "Adds information about ranges inside the metadata of the text nodes"
+  "Adds to the metadata of each node of `content` the range of letters it
+  spans in the text, `:start` and `:end`. A node's range follows from its
+  parent's, so the parent is decorated first."
   [content]
-  (->> (with-meta content {:start 0 :end (count-node-chars content)})
-       (txt/transform-nodes
-        (fn [node]
-          (d/update-when
-           node
-           :children
-           (fn [children]
-             (let [start (-> node meta (:start 0))]
+  (letfn [(decorate [node start end]
+            (d/update-when
+             (with-meta node {:start start :end end})
+             :children
+             (fn [children]
                (->> children
-                    (reduce (fn [[result start] node]
-                              (let [end (+ start (count-node-chars node))]
-                                [(-> result
-                                     (conj (with-meta node {:start start :end end})))
-                                 end]))
+                    (reduce (fn [[result start] child]
+                              (let [end (+ start (count-node-chars child))]
+                                [(conj result (decorate child start end)) end]))
                             [[] start])
-                    (first)))))))))
+                    (first)))))]
+    (decorate content 0 (count-node-chars content))))
 
 (defn split-content-at
   [content position]
@@ -598,7 +606,7 @@
            (rx/empty)))))))
 
 (defn update-root-attrs
-  [{:keys [id attrs]}]
+  [{:keys [id attrs undo-group]}]
   (ptk/reify ::update-root-attrs
     ptk/WatchEvent
     (watch [_ state _]
@@ -622,10 +630,10 @@
             (cond (cfh/text-shape? shape)  [id]
                   (cfh/group-shape? shape) (cfh/get-children-ids objects id))]
 
-        (rx/of (dwsh/update-shapes shape-ids update-fn))))))
+        (rx/of (dwsh/update-shapes shape-ids update-fn {:undo-group undo-group}))))))
 
 (defn update-paragraph-attrs
-  [{:keys [id attrs]}]
+  [{:keys [id attrs undo-group]}]
   (let [attrs (d/without-nils attrs)]
     (ptk/reify ::update-paragraph-attrs
       ptk/UpdateEvent
@@ -649,10 +657,10 @@
                             (cfh/text-shape? shape)  [id]
                             (cfh/group-shape? shape) (cfh/get-children-ids objects id))]
 
-            (rx/of (dwsh/update-shapes shape-ids update-fn))))))))
+            (rx/of (dwsh/update-shapes shape-ids update-fn {:undo-group undo-group}))))))))
 
 (defn update-text-attrs
-  [{:keys [id attrs]}]
+  [{:keys [id attrs typography? undo-group]}]
   (ptk/reify ::update-text-attrs
     ptk/UpdateEvent
     (update [_ state]
@@ -660,7 +668,9 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      (when-not (some? (get-in state [:workspace-editor-state id]))
+      (if (some? (get-in state [:workspace-editor-state id]))
+        (when typography?
+          (rx/of (dwsh/update-shapes [id] cls/touch-text-typography {:undo-group undo-group})))
         (let [objects   (dsh/lookup-page-objects state)
               shape     (get objects id)
               wasm?     (features/active-feature? state "render-wasm/v1")
@@ -675,11 +685,12 @@
               ;; `shape-text-contents` and overwrite per-run fills (e.g. line-height).
               merge-shape
               (fn [sh]
-                (let [updated-shape (txt/update-text-content sh update-node? d/txt-merge attrs)]
+                (let [updated-shape (cond-> (txt/update-text-content sh update-node? d/txt-merge attrs)
+                                      typography? cls/touch-text-typography)]
                   (when wasm?
                     (wasm.text-editor/cache-shape-text-content! (:id updated-shape) (:content updated-shape)))
                   updated-shape))]
-          (rx/of (dwsh/update-shapes shape-ids merge-shape)))))))
+          (rx/of (dwsh/update-shapes shape-ids merge-shape {:undo-group undo-group})))))))
 
 (def migrate-node txt/migrate-node)
 
@@ -719,23 +730,30 @@
                (fn [shape]
                  (-> shape
                      (dissoc :fills)
-                     (d/update-when :content update-content)))]
+                     (d/update-when :content update-content)))
 
-           (rx/concat (rx/of (dwsh/update-shapes shape-ids update-shape options))
-                      (when (features/active-feature? state "text-editor-wasm/v1")
-                        ;; Transform each span so add-fill preserves its existing fills.
-                        (let [result (wasm.api/apply-styles-to-selection
-                                      (comp update-node-fn migrate-node)
-                                      {:with-fills? true})]
-                          (when result
-                            (rx/of (update-text-shape-content
-                                    (:shape-id result)
-                                    (:content result)
-                                    :update-name? true)
-                                   ;; Refresh the panel now, not only after a reselect.
-                                   (dwt-v3/v3-update-text-editor-styles
-                                    (:shape-id result)
-                                    {:fills (:fills result)}))))))))))))
+               ;; the editor's selected letters restyled span by span, so add-fill keeps fills
+               result
+               (when (features/active-feature? state "text-editor-wasm/v1")
+                 (wasm.api/apply-styles-to-selection
+                  (comp update-node-fn migrate-node)
+                  {:with-fills? true}))]
+
+           (rx/concat
+            ;; a selection in the editor restyles only its letters: restyling
+            ;; the whole text first would commit, and sync, a state the user
+            ;; never asked for
+            (when-not (= id (:shape-id result))
+              (rx/of (dwsh/update-shapes shape-ids update-shape options)))
+            (when result
+              (rx/of (update-text-shape-content
+                      (:shape-id result)
+                      (:content result)
+                      :update-name? true)
+                     ;; Refresh the panel now, not only after a reselect.
+                     (dwt-v3/v3-update-text-editor-styles
+                      (:shape-id result)
+                      {:fills (:fills result)}))))))))))
 
 ;; --- RESIZE UTILS
 
@@ -1086,12 +1104,14 @@
            (rx/empty)))))))
 
 (defn update-attrs
-  [id attrs]
+  [id attrs & {:keys [undo-group]}]
   (ptk/reify ::update-attrs
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [objects  (dsh/lookup-page-objects state)
-            text-ids (resolve-text-ids objects id)
+      (let [undo-group  (or undo-group (get-in state [:workspace-undo :transaction :undo-group]) (uuid/next))
+            resize-opts {:undo-group undo-group}
+            objects     (dsh/lookup-page-objects state)
+            text-ids    (resolve-text-ids objects id)
 
             wasm-editing?
             (and (features/active-feature? state "text-editor-wasm/v1")
@@ -1102,7 +1122,7 @@
         (rx/concat
          (let [attrs (select-keys attrs txt/root-attrs)]
            (if-not (empty? attrs)
-             (rx/of (update-root-attrs {:id id :attrs attrs}))
+             (rx/of (update-root-attrs {:id id :attrs attrs :undo-group undo-group}))
              (rx/empty)))
 
          ;; `:line-height` is stored on both the paragraph and its spans, and
@@ -1123,7 +1143,7 @@
                      :update-name? true))
 
              :else
-             (rx/of (update-paragraph-attrs {:id id :attrs attrs}))))
+             (rx/of (update-paragraph-attrs {:id id :attrs attrs :undo-group undo-group}))))
 
          (let [attrs (select-keys attrs txt/text-node-attrs)]
            (cond
@@ -1138,7 +1158,7 @@
                (rx/of (dwt-v3/v3-update-text-editor-styles id attrs)))
 
              :else
-             (rx/of (update-text-attrs {:id id :attrs attrs}))))
+             (rx/of (update-text-attrs {:id id :attrs attrs :undo-group undo-group}))))
 
          (if (features/active-feature? state "render-wasm/v1")
            (rx/concat
@@ -1157,10 +1177,10 @@
             (let [auto-ids (into [] (remove #(= :fixed (:grow-type (get objects %)))) text-ids)]
               (if (contains? attrs :font-id)
                 ;; The geometry depends on the font, so wait until wasm has it.
-                (await-font-resize stream auto-ids)
+                (await-font-resize stream auto-ids resize-opts)
                 ;; No font change: measurable right away.
                 (->> (rx/from auto-ids)
-                     (rx/map dwwt/resize-wasm-text)))))
+                     (rx/map #(dwwt/resize-wasm-text % resize-opts))))))
 
            ;; The legacy renderer re-measures these in the DOM on its own,
            ;; but font loading starts before that render commits.
@@ -1176,12 +1196,13 @@
   [ids attrs]
   (ptk/reify ::update-all-attrs
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [undo-id (js/Symbol)]
+    (watch [_ state _]
+      (let [undo-id    (js/Symbol)
+            undo-group (or (get-in state [:workspace-undo :transaction :undo-group]) (uuid/next))]
         (rx/concat
          (rx/of (dwu/start-undo-transaction undo-id))
          (->> (rx/from ids)
-              (rx/map #(update-attrs % attrs)))
+              (rx/map #(update-attrs % attrs :undo-group undo-group)))
          (rx/of (dwu/commit-undo-transaction undo-id)))))))
 
 (defn apply-typography
@@ -1198,10 +1219,9 @@
        (let [editor-state (:workspace-editor-state state)
              objects      (dsh/lookup-page-objects state)
              ids          (d/nilv ids (dsh/lookup-selected state))
-             attrs        (-> typography
+             attrs        (-> (select-keys typography txt/typography-fields)
                               (assoc :typography-ref-file file-id)
-                              (assoc :typography-ref-id (:id typography))
-                              (dissoc :id :name))
+                              (assoc :typography-ref-id (:id typography)))
              auto-ids     (into []
                                 (comp (mapcat #(resolve-text-ids objects %))
                                       (remove #(= :fixed (:grow-type (get objects %)))))
@@ -1213,10 +1233,10 @@
           (->> (rx/from (seq ids))
                (rx/map (fn [id]
                          (let [editor (get editor-state id)]
-                           (update-text-attrs {:id id :editor editor :attrs attrs})))))
+                           (update-text-attrs {:id id :editor editor :attrs attrs :typography? true})))))
           ;; WASM does not re-measure on its own; the new font may still be loading.
           (when (features/active-feature? state "render-wasm/v1")
-            (await-font-resize stream auto-ids))
+            (await-font-resize stream auto-ids nil))
           (rx/of (dwu/commit-undo-transaction undo-id))))))))
 
 (defn generate-typography-name
@@ -1236,8 +1256,8 @@
         final-shape-fn   (fn [shape] (merge shape final-geom))]
     (-> base
         (pcb/with-objects objects-with-old)
-        (pcb/update-shapes [id] final-shape-fn {:attrs attrs
-                                                :ignore-touched true}))))
+        ;; the size a text grows to is derived: it touches nothing
+        (pcb/update-shapes [id] final-shape-fn {:attrs attrs :ignore-touched true}))))
 
 (defn- build-finalize-commit-changes
   "Builds the commit changes for text finalization (content + geometry undo).
@@ -1253,7 +1273,8 @@
                        (pcb/with-objects objects)
                        (pcb/set-text-content id content original-content)
                        (cond-> (and update-name? (some? name) (not= (:name shape*) name))
-                         (pcb/update-shapes [id] (fn [s] (assoc s :name name)) {:attrs [:name]}))
+                         ;; the name follows the content: a derived write
+                         (pcb/update-shapes [id] (fn [s] (assoc s :name name)) {:attrs [:name] :ignore-touched true}))
                        (cond-> new-shape?
                          (-> (pcb/set-undo-group id)
                              (pcb/set-stack-undo? true))))
@@ -1271,6 +1292,14 @@
                                    (select-keys final-geom geom-keys)
                                    geom-keys)
       base)))
+
+(defn- named-after-text?
+  "True when the text `shape` has no text yet or has the name generated from
+  its text, so its name follows its text."
+  [shape]
+  (let [text (some-> (:content shape) txt/content->text)]
+    (or (empty? text)
+        (txt/named-after? (:name shape) text))))
 
 (defn update-text-shape-content
   [id content & {:keys [update-name? name finalize? save-undo? original-content]
@@ -1300,6 +1329,8 @@
                 objects      (dsh/lookup-page-objects state)
                 shape        (get objects id)
                 new-shape?   (contains? (:workspace-new-text-shapes state) id)
+                ;; a name the user gave stays
+                update-name? (and update-name? (named-after-text? shape))
                 prev-content (:content shape)
                 has-prev-content? (not (nil? (:prev-content shape)))
                 ;; For existing shapes, capture geometry at session start once so
@@ -1369,14 +1400,19 @@
                        (assoc :name name))))
                {:save-undo? finalize-save-undo-first?
                 :stack-undo? effective-stack-undo?
-                :undo-group (when new-shape? id)})
+                :undo-group (when new-shape? id)
+                ;; the name follows the content: a derived write
+                :ignore-touched #{:name}})
 
               ;; Push the auto-grow geometry to WASM/app state; the commit persists it via `resize-geom`.
               ;; Skipped for a no-op finalize: applying it would record an undo transaction.
+              ;; An existing text's finalize commit holds the undo of that geometry, so this
+              ;; one records none. The size a text grows to is derived: it touches nothing.
               (when (and (some? resize-modifiers) (not finalize-no-op?))
                 (dwm/apply-wasm-modifiers resize-modifiers
-                                          {:undo-group (when new-shape? id)
-                                           :ignore-touched true})))
+                                          (if new-shape?
+                                            {:undo-group id :ignore-touched true}
+                                            {:save-undo? false :ignore-touched true}))))
 
              (when finalize?
                (rx/concat
@@ -1419,7 +1455,8 @@
                               (update :workspace-text-session-geom (fnil dissoc {}) id))))))))))))))
 
 (defn- editor-content-update
-  "Event saving `content` from the WASM editor, renaming the shape after its text."
+  "Event saving `content` from the WASM editor, renaming the shape after its
+  text when its name follows its text."
   [shape-id content & {:keys [finalize?]}]
   (let [text (txt/content->text content)
         name (when (not= text "")
@@ -1837,7 +1874,8 @@
                        new-name    (txt/generate-shape-name (txt/content->text new-content))]
                    (-> shape (assoc :content new-content) (assoc :name new-name)))
                  shape))
-             {:attrs #{:content :name} :undo-group undo-group})]
+             ;; the name follows the content: a derived write
+             {:attrs #{:content :name} :undo-group undo-group :ignore-touched #{:name}})]
         (rx/concat
          (rx/of update-event)
          (if (features/active-feature? state "render-wasm/v1")

@@ -122,9 +122,10 @@
   [track-list]
   (let [calc-tracks-total-frs
         (fn [acc {:keys [type value]}]
+          ;; only a flex track counts its value, at least one fraction
           (cond-> acc
             (= type :flex)
-            (+ (max 1 value))))]
+            (+ (max 1 (or value 0)))))]
     (->> track-list (reduce calc-tracks-total-frs 0))))
 
 (defn tracks-total-autos
@@ -443,12 +444,19 @@
                children)
 
          ;; Initialize tracks
+         ;; a grid that hugs its content along an axis sizes its percent tracks
+         ;; there by their content, as their percentages would depend on its size
+         hugged
+         (fn [tracks hug?]
+           (cond->> tracks
+             hug? (mapv #(cond-> % (= :percent (:type %)) (assoc :type :auto :value nil)))))
+
          column-tracks
-         (->> layout-grid-columns
+         (->> (hugged layout-grid-columns auto-width?)
               (mapv (partial calculate-initial-track-size bound-width)))
 
          row-tracks
-         (->> layout-grid-rows
+         (->> (hugged layout-grid-rows auto-height?)
               (mapv (partial calculate-initial-track-size bound-height)))
 
          ;; Go through cells to adjust auto sizes for span=1. Base is the max of its children
@@ -519,7 +527,7 @@
            (max column-gap (/ (- bound-width column-total-size) (inc num-columns)))
 
            (= :space-around (:layout-justify-content parent))
-           (max column-gap (/ (- bound-width column-total-size) num-columns))
+           (max column-gap (if (zero? num-columns) column-gap (/ (- bound-width column-total-size) num-columns)))
 
            (= :space-between (:layout-justify-content parent))
            (max column-gap (if (= num-columns 1) column-gap (/ (- bound-width column-total-size) (dec num-columns))))
@@ -537,7 +545,7 @@
            (max row-gap (/ (- bound-height row-total-size) (inc num-rows)))
 
            (= :space-around (:layout-align-content parent))
-           (max row-gap (/ (- bound-height row-total-size) num-rows))
+           (max row-gap (if (zero? num-rows) row-gap (/ (- bound-height row-total-size) num-rows)))
 
            (= :space-between (:layout-align-content parent))
            (max row-gap (if (= num-rows 1) row-gap (/ (- bound-height row-total-size) (dec num-rows))))

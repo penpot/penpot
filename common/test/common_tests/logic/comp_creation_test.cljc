@@ -11,6 +11,9 @@
    [app.common.files.shapes-helpers :as cfsh]
    [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
+   [app.common.logic.duplicate :as cld]
+   [app.common.logic.instances :as cli]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.components :as thc]
@@ -22,6 +25,7 @@
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.file :as ctf]
+   [app.common.types.pages-list :as ctpl]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
@@ -38,7 +42,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [frame1]
                                     (:objects page)
                                     (:id page)
@@ -70,7 +74,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [shape1]
                                     (:objects page)
                                     (:id page)
@@ -104,7 +108,7 @@
 
           ;; ==== Action
           [_ component-id changes]
-          (cll/generate-add-component (pcb/empty-changes)
+          (cli/generate-add-component (pcb/empty-changes)
                                       [frame1]
                                       (:objects page)
                                       (:id page)
@@ -136,7 +140,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [shape1 shape2]
                                     (:objects page)
                                     (:id page)
@@ -174,7 +178,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [frame1 frame2]
                                     (:objects page)
                                     (:id page)
@@ -212,7 +216,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [frame1]
                                     (:objects page)
                                     (:id page)
@@ -251,7 +255,7 @@
 
         ;; ==== Action
         [_ component2-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [copy1-root]
                                     (:objects page)
                                     (:id page)
@@ -315,7 +319,7 @@
 
         ;; ==== Action
         [_ changes]
-        (cll/generate-duplicate-component (pcb/empty-changes)
+        (cld/generate-duplicate-component (pcb/empty-changes)
                                           file
                                           (:id component)
                                           (uuid/next)
@@ -363,7 +367,7 @@
 
         ;; ==== Action
         [new-shape _]
-        (cll/generate-duplicate-component (pcb/empty-changes)
+        (cld/generate-duplicate-component (pcb/empty-changes)
                                           file
                                           (:id component)
                                           (uuid/next)
@@ -391,7 +395,7 @@
 
         ;; ==== Action
         [new-shape _]
-        (cll/generate-duplicate-component (pcb/empty-changes)
+        (cld/generate-duplicate-component (pcb/empty-changes)
                                           file
                                           (:id component)
                                           (uuid/next)
@@ -419,7 +423,7 @@
                                     page
                                     (:objects page)
                                     #{(:id root)}
-                                    {:components-v2 true})
+                                    {})
 
         file' (thf/apply-changes file changes)
 
@@ -460,12 +464,12 @@
                                     page
                                     (:objects page)
                                     #{(:id root)}
-                                    {:components-v2 true})
+                                    {})
 
         file-deleted (thf/apply-changes file changes)
         page-deleted (thf/current-page file-deleted)
 
-        changes (cll/generate-restore-component (-> (pcb/empty-changes)
+        changes (cli/generate-restore-component (-> (pcb/empty-changes)
                                                     (pcb/with-library-data (:data file-deleted))
                                                     (pcb/with-objects (:objects page-deleted)))
                                                 (:data file-deleted)
@@ -502,6 +506,138 @@
                 (:shapes (get-in (thf/current-page file') [:objects (:parent-id main1-root')]))))
     (t/is (nil? saved-objects'))))
 
+(defn- delete-and-restore-variant
+  "Delete the variant whose main is `deleted-label` from a row flex set where
+  :root1 is laid out at x 30 and :root2 at x 150, move the other variant to
+  `remaining-x` as the layout would, and restore the deleted one. Returns
+  the restored file."
+  [deleted-label remaining-label remaining-x component-label]
+  (let [file     (-> (thf/sample-file :file1)
+                     (thv/add-variant :variant :component1 :root1 :component2 :root2
+                                      :variant1-params {:x 30 :y 30 :width 100 :height 100}
+                                      :variant2-params {:x 150 :y 30 :width 100 :height 100})
+                     (ths/update-shape :variant :layout :flex)
+                     (ths/update-shape :variant :layout-flex-dir :row))
+        page     (thf/current-page file)
+        [_ changes]
+        (cls/generate-delete-shapes (pcb/empty-changes) file page (:objects page)
+                                    #{(thi/id deleted-label)} {})
+        file     (thf/apply-changes file changes)
+        page     (thf/current-page file)
+        remaining (ths/get-shape file remaining-label)
+        file     (thf/apply-changes
+                  file
+                  (-> (pcb/empty-changes)
+                      (pcb/with-page page)
+                      (pcb/with-objects (:objects page))
+                      (pcb/update-shapes [(:id remaining)]
+                                         #(gsh/move % (gpt/point (- remaining-x (:x remaining)) 0)))))
+        page     (thf/current-page file)
+        changes  (cli/generate-restore-component (pcb/empty-changes) (:data file)
+                                                 (thi/id component-label) (:id file)
+                                                 page (:objects page))]
+    (thf/apply-changes file changes)))
+
+;; Scenario: a component is created, its creation undone, and the deleted
+;; component restored, as from a copy another file made of it. Proves: the
+;; undo stores the main as it was, so the restored component is valid.
+(t/deftest restore-component-whose-creation-was-undone
+  (let [file         (-> (thf/sample-file :file1)
+                         (tho/add-frame-with-child :frame1 :child1))
+        page         (thf/current-page file)
+        frame        (ths/get-shape file :frame1)
+        [_ component-id changes]
+        (cli/generate-add-component (-> (pcb/empty-changes nil (:id page))
+                                        (pcb/with-library-data (:data file)))
+                                    [frame] (:objects page) (:id page) (:id file) nil)
+        file-undone  (-> file
+                         (thf/apply-changes changes)
+                         (thf/apply-undo-changes changes))
+        page-undone  (thf/current-page file-undone)
+        changes      (cli/generate-restore-component (-> (pcb/empty-changes)
+                                                         (pcb/with-library-data (:data file-undone))
+                                                         (pcb/with-objects (:objects page-undone)))
+                                                     (:data file-undone)
+                                                     component-id
+                                                     (:id file-undone)
+                                                     page-undone
+                                                     (:objects page-undone))
+        file'        (thf/apply-changes file-undone changes)
+        component'   (ctkl/get-component (:data file') component-id)
+        root'        (ctf/get-component-root (:data file') component')]
+    (t/is (= (dissoc frame :touched) (dissoc (ths/get-shape file-undone :frame1) :touched)))
+    (t/is (true? (:deleted (ctkl/get-component (:data file-undone) component-id true))))
+    (t/is (some? component'))
+    (t/is (ctk/main-instance? root'))
+    (t/is (= component-id (:component-id root')))
+    (t/is (= (:id file') (:component-file root')))))
+
+(t/deftest restored-variant-takes-its-old-place-in-a-flex-set
+  ;; :root1 is laid out first (x 30); after its delete :root2 moves there
+  (let [file' (delete-and-restore-variant :root1 :root2 30 :component1)]
+    (t/is (= [(thi/id :root2) (thi/id :root1)]
+             (:shapes (ths/get-shape file' :variant)))
+          "the flex set lays :root1 out first again")))
+
+(t/deftest restored-last-variant-stays-last-in-a-flex-set
+  (let [file' (delete-and-restore-variant :root2 :root1 30 :component2)]
+    (t/is (= [(thi/id :root2) (thi/id :root1)]
+             (:shapes (ths/get-shape file' :variant)))
+          "the flex set lays :root2 out last again")))
+
+(defn- restore-after-page-deletion
+  "Delete :component1, whose main lives on :page-2, then delete that page,
+   and restore the component from `current-page`. Returns the restored
+   file."
+  [file current-page]
+  (let [page2       (thf/get-page file :page-2)
+        root        (ths/get-shape file :main1-root :page-label :page-2)
+        [_ changes] (cls/generate-delete-shapes (pcb/empty-changes)
+                                                file
+                                                page2
+                                                (:objects page2)
+                                                #{(:id root)}
+                                                {})
+        file        (-> (thf/apply-changes file changes)
+                        (ctf/update-file-data #(ctpl/delete-page % (:id page2))))
+        changes     (cli/generate-restore-component (pcb/empty-changes)
+                                                    (:data file)
+                                                    (thi/id :component1)
+                                                    (:id file)
+                                                    current-page
+                                                    (:objects current-page))]
+    (thf/apply-changes file changes)))
+
+(defn- three-page-file
+  "A file with pages :page-1, :page-2 (holding the main of :component1) and
+   :page-3."
+  []
+  (-> (thf/sample-file :file1 :page-label :page-1)
+      (thf/add-sample-page :page-2)
+      (tho/add-simple-component :component1 :main1-root :main1-child)
+      (thf/add-sample-page :page-3)
+      (thf/switch-to-page :page-1)))
+
+(t/deftest test-restore-component-whose-page-was-deleted
+  (let [file  (three-page-file)
+        file' (restore-after-page-deletion file (thf/get-page file :page-1))
+        comp' (thc/get-component file' :component1 :include-deleted? false)]
+    ;; the current page belongs to the library, so the main goes there
+    (t/is (some? comp'))
+    (t/is (= (thi/id :page-1) (:main-instance-page comp')))
+    (t/is (some? (get-in (thf/get-page file' :page-1) [:objects (:main-instance-id comp')])))))
+
+(t/deftest test-restore-component-from-a-page-of-another-file
+  (let [file  (three-page-file)
+        other (thf/sample-page :other-page)
+        file' (restore-after-page-deletion file other)
+        comp' (thc/get-component file' :component1 :include-deleted? false)]
+    ;; the current page is not one of the library's, so the main goes to
+    ;; the library's last page
+    (t/is (some? comp'))
+    (t/is (= (thi/id :page-3) (:main-instance-page comp')))
+    (t/is (some? (get-in (thf/get-page file' :page-3) [:objects (:main-instance-id comp')])))))
+
 (t/deftest test-instantiate-component
   (let [;; ==== Setup
         file  (-> (thf/sample-file :file1)
@@ -514,7 +650,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))  ;; This may not be moved to generate
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))  ;; This may not be moved to generate
                                                 (pcb/with-objects (:objects page))) ;; because in some cases the objects
                                             (:objects page)                         ;; not the same as those on the page
                                             (:id file)
@@ -558,7 +694,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id file)
@@ -593,7 +729,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id library)
@@ -638,7 +774,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id file)
@@ -684,7 +820,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id library)
@@ -726,7 +862,7 @@
         copy1-root (ths/get-shape file :copy1-root)
 
         ;; ==== Action
-        changes (cll/generate-detach-component (pcb/empty-changes)
+        changes (cli/generate-detach-component (pcb/empty-changes)
                                                (:id copy1-root)
                                                (:data file)
                                                (:id page)
@@ -759,7 +895,7 @@
   without any library data or objects in the changes builder."
   [file component-label]
   (let [page (thf/current-page file)]
-    (cll/generate-restore-component (pcb/empty-changes)
+    (cli/generate-restore-component (pcb/empty-changes)
                                     (:data file)
                                     (thi/id component-label)
                                     (:id file)
@@ -851,7 +987,7 @@
                       (pcb/with-page-id (:id page))
                       (pcb/with-library-data (:data file))
                       (pcb/with-objects (:objects page))
-                      (cll/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
+                      (cld/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
                                                       {(:id file) file} (:data file) (:id file)))
         file'     (thf/apply-changes file changes)
         v02'      (ths/get-shape file' :v02)]
@@ -872,7 +1008,7 @@
         (pcb/with-page-id (:id page))
         (pcb/with-library-data (:data file))
         (pcb/with-objects (:objects page))
-        (cll/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
+        (cld/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
                                         {(:id file) file} (:data file) (:id file)))))
 
 (defn- pasted-id
@@ -916,7 +1052,7 @@
                     (pcb/with-page-id (:id page))
                     (pcb/with-library-data (:data file))
                     (pcb/with-objects (:objects page))
-                    (cll/generate-duplicate-changes (:objects page) page #{(thi/id :copy1-root)}
+                    (cld/generate-duplicate-changes (:objects page) page #{(thi/id :copy1-root)}
                                                     (gpt/point 0 0)
                                                     {(:id file) file} (:data file) (:id file)))
         new-id  (pasted-id changes :copy1-root)

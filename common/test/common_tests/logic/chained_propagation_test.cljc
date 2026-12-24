@@ -7,6 +7,7 @@
 (ns common-tests.logic.chained-propagation-test
   (:require
    [app.common.files.changes-builder :as pcb]
+   [app.common.logic.instances :as cli]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.components :as thc]
@@ -18,6 +19,30 @@
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest a-wide-component-cascade-settles
+  (let [labels (mapv #(keyword (str "outer-" %)) (range 102))
+        file   (reduce (fn [file label]
+                         (let [root (keyword (str (name label) "-main"))
+                               head (keyword (str (name label) "-nested"))
+                               copy (keyword (str (name label) "-copy"))]
+                           (-> file
+                               (tho/add-frame root)
+                               (thc/instantiate-component :inner head :parent-label root)
+                               (thc/make-component label root)
+                               (thc/instantiate-component label copy))))
+                       (-> (thf/sample-file :file1)
+                           (tho/add-simple-component :inner :inner-main :inner-child))
+                       labels)
+        file   (ths/update-shape file :inner-child :fills
+                                 (ths/sample-fills-color :fill-color "#FF0000"))
+        result (cll/generate-sync-components-cascade
+                (pcb/empty-changes) (:id file) #{(thi/id :inner)}
+                {(:id file) file} (:id file))
+        synced (thf/apply-changes file (:changes result))]
+    (t/is (= 103 (count (:component-ids result))))
+    (doseq [label labels]
+      (t/is (= "#FF0000" (tho/bottom-fill-color synced (keyword (str (name label) "-copy"))))))))
 
 (defn- first-fill-color [file tag]
   (-> (ths/get-shape file tag)
@@ -89,17 +114,37 @@
 
                 (tho/add-frame :frame-comp-6)
                 (thc/instantiate-component :comp-5 :copy-comp-5  :parent-label :frame-comp-6 :children-labels [:comp-4-comp-5])
-                (thc/make-component :comp-6 :frame-comp-6)))
+                (thc/make-component :comp-6 :frame-comp-6)
+
+                (thc/instantiate-component :comp-5 :loose-copy-comp-5)))
 
           (propagate-all-component-changes [file]
             (-> file
                 (tho/propagate-component-changes :comp-4)
                 (tho/propagate-component-changes :comp-5)))
 
+          (stored-fill-color [file]
+            (let [component (thc/get-component file :comp-5 :include-deleted? true)]
+              (when (:deleted component)
+                (->> (vals (:objects component))
+                     (some #(when (= :rect (:type %))
+                              (-> % :fills first :fill-color)))))))
+
           (fill-colors [file]
             [(tho/bottom-fill-color file :frame-comp-4)
              (tho/bottom-fill-color file :frame-comp-5)
-             (tho/bottom-fill-color file :frame-comp-6)])
+             (tho/bottom-fill-color file :frame-comp-6)
+             (tho/bottom-fill-color file :loose-copy-comp-5)])
+
+          (restore-comp-5 [file]
+            (let [page (thf/current-page file)]
+              (thf/apply-changes file
+                                 (cli/generate-restore-component (pcb/empty-changes)
+                                                                 (:data file)
+                                                                 (thi/id :comp-5)
+                                                                 (:id file)
+                                                                 page
+                                                                 (:objects page)))))
 
           (validate [file validator]
             (validator file)
@@ -108,9 +153,15 @@
     (-> (setup)
         ;; Delete Comp5.
         (tho/delete-shape :frame-comp-5)
-        (validate #(t/is (= (fill-colors %) ["#b1b2b5" nil "#b1b2b5"])))
+        (validate #(t/is (= (fill-colors %) ["#b1b2b5" nil "#b1b2b5" "#b1b2b5"])))
 
         ;; Change the color of Comp4
-        ;; Desired result: Comp6 change color
+        ;; Desired result: the deleted Comp5 keeps passing the change on, to
+        ;; its stored main, its copy and Comp6
         (tho/update-bottom-color :frame-comp-4 "#FF0000" :propagate-fn propagate-all-component-changes)
-        (validate #(t/is (= (fill-colors %) ["#FF0000" nil "#FF0000"]))))))
+        (validate #(t/is (= (fill-colors %) ["#FF0000" nil "#FF0000" "#FF0000"])))
+        (validate #(t/is (= (stored-fill-color %) "#FF0000")))
+
+        ;; Restore Comp5: its main comes back up to date
+        (restore-comp-5)
+        (validate #(t/is (= (fill-colors %) ["#FF0000" "#FF0000" "#FF0000" "#FF0000"]))))))

@@ -9,6 +9,8 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.variant :as cfv]
    [app.common.geom.point :as gpt]
+   [app.common.logic.duplicate :as cld]
+   [app.common.logic.instances :as cli]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.logic.variant-properties :as clvp]
@@ -21,7 +23,9 @@
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.variants :as thv]
    [app.common.types.component :as ctk]
+   [app.common.types.container :as ctn]
    [app.common.types.variant :as ctv]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]
    [cuerdas.core :as str]))
 
@@ -513,6 +517,27 @@
     (t/is (= "Value 2" (:variant-name (ths/get-shape file' :m02))))
     (t/is (= "Value 3" (:variant-name (ths/get-shape file' :m03))))))
 
+(t/deftest test-combine-as-variants-same-name-values-follow-combine-order
+  ;; The combine order differs from the layer order of the mains
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01
+                                              :root-params {:name "Tag" :x 0 :y 0 :width 100 :height 80})
+                    (tho/add-simple-component :c02 :m02 :r02
+                                              :root-params {:name "Tag" :x 150 :y 0 :width 100 :height 80})
+                    (tho/add-simple-component :c03 :m03 :r03
+                                              :root-params {:name "Tag" :x 300 :y 0 :width 100 :height 80}))
+        page    (thf/current-page file)
+        changes (-> (pcb/empty-changes nil (:id page))
+                    (pcb/with-objects (:objects page))
+                    (pcb/with-library-data (:data file))
+                    (clv/generate-combine-as-variants [(thi/id :m03) (thi/id :m01) (thi/id :m02)]
+                                                      (uuid/next)))
+        file'   (thf/apply-changes file changes)
+        values  (mapv #(-> (thc/get-component file' %) :variant-properties first :value)
+                      [:c03 :c01 :c02])]
+
+    (t/is (= ["Value 1" "Value 2" "Value 3"] values))))
+
 (t/deftest test-duplicate-variant-container
   (let [;; ==== Setup
         file    (-> (thf/sample-file :file1)
@@ -528,7 +553,7 @@
                     (pcb/with-page-id (:id page))
                     (pcb/with-library-data (:data file))
                     (pcb/with-objects (:objects page))
-                    (cll/generate-duplicate-changes objects                    ;; objects
+                    (cld/generate-duplicate-changes objects                    ;; objects
                                                     page                       ;; page
                                                     #{(:id variant-container)} ;; ids
                                                     (gpt/point 0 0)            ;; delta
@@ -548,6 +573,105 @@
     (t/is (= (count (:components data')) 4))
     (t/is (= (count objects) 4))
     (t/is (= (count objects') 7))))
+
+(t/deftest test-add-new-variant-takes-a-value-no-member-has
+  (let [;; ==== Setup
+        file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+                    (thc/update-component :c02 {:variant-properties [{:name "Property 1" :value "Value 3"}]})
+                    (ths/update-shape :m02 :variant-name "Value 3"))
+        page    (thf/current-page file)
+        new-id  (uuid/next)
+
+        ;; ==== Action
+        changes (-> (pcb/empty-changes nil (:id page))
+                    (pcb/with-library-data (:data file))
+                    (pcb/with-objects (:objects page))
+                    (clv/generate-add-new-variant (ths/get-shape file :m01) (thi/id :v01) new-id (uuid/next) 0))
+        file'   (thf/apply-changes file changes)
+
+        ;; ==== Get
+        values  (map #(-> % :variant-properties first :value)
+                     (vals (get-in file' [:data :components])))]
+
+    ;; ==== Check
+    ;; two values make the next one "Value 3", which a member already has
+    (t/is (= "Value 4" (get-in file' [:data :components new-id :variant-properties 0 :value])))
+    (t/is (apply distinct? values))))
+
+(t/deftest test-add-new-variant-counts-the-values-of-the-last-of-many-properties
+  (let [;; ==== Setup
+        props   (fn [size last-value]
+                  (into [{:name "Size" :value size} {:name "State" :value "Idle"} {:name "Theme" :value "Light"}]
+                        (concat (map #(hash-map :name (str "Property " %) :value "") (range 4 9))
+                                [{:name "Property 9" :value last-value}])))
+        file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+                    (thc/update-component :c01 {:variant-properties (props "Small" "Value 2")})
+                    (ths/update-shape :m01 :variant-name "Small, Idle, Light, Value 2")
+                    (thc/update-component :c02 {:variant-properties (props "Large" "Value 1")})
+                    (ths/update-shape :m02 :variant-name "Large, Idle, Light, Value 1"))
+        page    (thf/current-page file)
+        new-id  (uuid/next)
+
+        ;; ==== Action
+        changes (-> (pcb/empty-changes nil (:id page))
+                    (pcb/with-library-data (:data file))
+                    (pcb/with-objects (:objects page))
+                    (clv/generate-add-new-variant (ths/get-shape file :m01) (thi/id :v01) new-id (uuid/next) 8))
+        file'   (thf/apply-changes file changes)]
+
+    ;; ==== Check
+    ;; nine property names group into a map whose last entry is not the last property
+    (t/is (= "Value 3" (get-in file' [:data :components new-id :variant-properties 8 :value])))))
+
+(t/deftest test-duplicate-variant-main-takes-a-value-no-member-has
+  (let [;; ==== Setup
+        file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+                    (thc/update-component :c02 {:variant-properties [{:name "Property 1" :value "Value 3"}]})
+                    (ths/update-shape :m02 :variant-name "Value 3"))
+
+        ;; ==== Action
+        file'   (tho/duplicate-shape file :m01)
+
+        ;; ==== Get
+        values  (->> (vals (get-in file' [:data :components]))
+                     (remove :deleted)
+                     (map #(-> % :variant-properties first :value)))]
+
+    ;; ==== Check
+    ;; two values make the next one "Value 3", which a member already has
+    (t/is (= 3 (count values)))
+    (t/is (apply distinct? values))))
+
+(t/deftest test-undo-add-new-variant-keeps-it-deleted
+  (let [;; ==== Setup
+        file      (-> (thf/sample-file :file1)
+                      (thv/add-variant :v01 :c01 :m01 :c02 :m02))
+        page      (thf/current-page file)
+        new-id    (uuid/next)
+        main-id   (uuid/next)
+
+        ;; ==== Action
+        changes   (-> (pcb/empty-changes nil (:id page))
+                      (pcb/with-library-data (:data file))
+                      (pcb/with-objects (:objects page))
+                      (clv/generate-add-new-variant (ths/get-shape file :m01) (thi/id :v01) new-id main-id 0))
+        file'     (thf/apply-changes file changes)
+        undone    (thf/apply-undo-changes file' changes)
+        redone    (thf/apply-changes undone changes)
+
+        ;; ==== Get
+        deleted   (get-in undone [:data :components new-id])]
+
+    ;; ==== Check
+    ;; a copy another file made of it can still find it, and restore it
+    (t/is (true? (:deleted deleted)))
+    (t/is (= main-id (get-in deleted [:objects main-id :id])))
+    (t/is (nil? (get-in (thf/current-page undone) [:objects main-id])))
+    (t/is (not (:deleted (get-in redone [:data :components new-id]))))
+    (t/is (some? (get-in (thf/current-page redone) [:objects main-id])))))
 
 (t/deftest test-delete-variant
   ;; When a variant container becomes empty, it id automatically deleted
@@ -592,7 +716,7 @@
         ;; Instantiate at a position inside the variant container, without
         ;; an explicit parent, so the destiny frame is chosen by position
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id file)
@@ -782,6 +906,29 @@
     (t/is (some? (:variant-id comp1')))
     (t/is (some? (:variant-id comp2')))))
 
+(t/deftest test-update-main-from-a-renamed-copy-keeps-the-variant-name
+  ;; a variant's name is its set's, so an update main from a renamed copy
+  ;; leaves it and the copy keeps its name as an override
+  (let [file      (-> (thf/sample-file :file1)
+                      (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+                      (thc/instantiate-component :c01 :copy01))
+        page      (thf/current-page file)
+        file      (thf/apply-changes file (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                                      #{(thi/id :copy01)}
+                                                                      #(assoc % :name "Label 0")
+                                                                      (:objects page)
+                                                                      {}))
+        container (ctn/make-container (thf/current-page file) :page)
+        file'     (thf/apply-changes file (-> (pcb/empty-changes)
+                                              (pcb/with-container container)
+                                              (cll/generate-sync-shape-inverse {(:id file) file} container
+                                                                               (thi/id :copy01))))
+        copy01'   (ths/get-shape file' :copy01)]
+    (t/is (= (:name (ths/get-shape file :m01)) (:name (ths/get-shape file' :m01))))
+    (t/is (= (:name (thc/get-component file :c01)) (:name (thc/get-component file' :c01))))
+    (t/is (= "Label 0" (:name copy01')))
+    (t/is (ctk/touched-group? copy01' :name-group))
+    (t/is (some? (thf/validate-file! file')))))
 (t/deftest test-extract-properties-values-preserves-order-past-eight
   (let [names  (mapv #(str "Property " %) (range 1 10))
         props1 (mapv (fn [n] {:name n :value (str n "-a")}) names)

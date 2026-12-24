@@ -27,6 +27,7 @@
     :text-position  DOM text fragment geometry   (texts)
     :text-bridge    change awaiting its pipeline (texts)
     :font           font change measurement      (texts)
+    :token          token resolution             (tokens application)
     :sync-file      component/library propagation (libraries)"
   (:require
    [beicon.v2.core :as rx]
@@ -246,6 +247,11 @@
              (when (seq @remaining)
                (finish-tasks! (map tasks-by-id @remaining))
                (reset! remaining #{})))))))))
+
+(defn pending
+  "The work pending right now, as `{id -> {kind -> #{task-id}}}`."
+  []
+  (.getValue ^js pending-shapes))
 
 (defn settled
   "Observable that emits once every id in `ids` has drained from the pending

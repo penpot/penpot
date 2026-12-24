@@ -247,6 +247,7 @@
      [:shapes ::sm/any]
      [:index {:optional true} [:maybe :int]]
      [:after-shape {:optional true} ::sm/any]
+     [:restore-component-nesting {:optional true} :boolean]
      [:allow-altering-copies {:optional true} :boolean]]]
 
    [:reorder-children
@@ -781,7 +782,11 @@
   "`shape` with the operations of `change` applied. The `:set` operations
   that ignore touched are applied in one step."
   [shape {:keys [page-id operations] :as change}]
-  (let [shape    (cttv/update-after-operations shape
+  (let [shape      (vary-meta shape dissoc ::ctn/touched)
+        operations (cond->> operations
+                     (not (untouching-sets? operations))
+                     (ctn/flip-only-operations shape))
+        shape    (cttv/update-after-operations shape
                                                (if (untouching-sets? operations)
                                                  (ctn/set-shape-attrs-ignoring-touched shape operations)
                                                  (reduce process-operation shape operations))
@@ -989,15 +994,17 @@
   exist, the target is not the shape or one of its descendants, the move
   creates no component nesting loop and, unless `allow-altering-copies`
   (or the deprecated `syncing`) is set, neither the origin nor the target
-  is inside a component copy. The worker replays this on trimmed shapes:
-  see `app.worker.trim`."
-  [objects parent-id shape-id & {:keys [allow-altering-copies syncing]}]
+  is inside a component copy. With `restore-component-nesting`, an undo may
+  restore a component nesting that was already there before the move. The
+  worker replays this on trimmed shapes: see `app.worker.trim`."
+  [objects parent-id shape-id & {:keys [allow-altering-copies restore-component-nesting syncing]}]
   (let [shape  (get objects shape-id)
         parent (get objects parent-id)]
     (and (some? shape)
          (some? parent)
          (not ((calculate-invalid-targets objects shape-id) parent-id))
-         (not (cfh/components-nesting-loop? objects shape-id parent-id))
+         (or restore-component-nesting
+             (not (cfh/components-nesting-loop? objects shape-id parent-id)))
          (or
           ;; In some cases (like a component swap) it's allowed to
           ;; change the structure of a copy
@@ -1014,7 +1021,8 @@
 
 (defmethod process-change :mov-objects
   ;; FIXME: ignore-touched is no longer used, so we can consider it deprecated
-  [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape allow-altering-copies syncing]} _]
+  [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape
+                allow-altering-copies restore-component-nesting syncing]} _]
   (letfn [(insert-items [prev-shapes index shapes]
             (let [prev-shapes (or prev-shapes [])]
               (if index
@@ -1072,6 +1080,7 @@
             (into []
                   (remove #(valid-move? objects parent-id %
                                         :allow-altering-copies allow-altering-copies
+                                        :restore-component-nesting restore-component-nesting
                                         :syncing syncing))
                   shapes))
 
@@ -1459,8 +1468,10 @@
   (let [need-sync? (fn [operation]
                      ; We need to trigger a sync if the shape has changed any
                      ; attribute that participates in components synchronization.
-                     (and (= (:type operation) :set)
-                          (ctk/component-attr? (:attr operation))))
+                     (case (:type operation)
+                       :set    (ctk/component-attr? (:attr operation))
+                       :assign (some ctk/component-attr? (keys (:value operation)))
+                       false))
         any-sync? (some need-sync? operations)]
     (when any-sync?
       (if page-id
@@ -1473,9 +1484,12 @@
         (when component-id
           #{component-id})))))
 
-(defmethod components-changed :mov-objects
-  [file-data {:keys [page-id _component-id parent-id shapes] :as change}]
-  (when page-id
+(defn- mov-objects-components-changed
+  "Ids of the components a `:mov-objects` change needs to sync: those of the
+  mains it moves shapes into or out of and, with `moved-copies?`, those of
+  the copies it moves, whose new parent may need their settled geometry."
+  [file-data {:keys [page-id component-id parent-id shapes]} moved-copies?]
+  (if page-id
     (let [page  (ctpl/get-page file-data page-id)
           xform (comp (filter :main-instance)
                       (map :component-id))
@@ -1487,32 +1501,67 @@
               (into #{} xform all-parents)))]
 
       (reduce #(set/union %1 (check-shape %2 []))
-              (check-shape parent-id [parent-id])
-              shapes))))
+              (cond-> (check-shape parent-id [parent-id])
+                moved-copies?
+                (into (keep #(get-in page [:objects % :component-id])) shapes))
+              shapes))
+    (when component-id #{component-id})))
+
+(defmethod components-changed :mov-objects
+  [file-data change]
+  (mov-objects-components-changed file-data change true))
 
 (defmethod components-changed :add-obj
-  [file-data {:keys [parent-id page-id _component-id] :as change}]
-  (when page-id
+  [file-data {:keys [parent-id page-id component-id] :as change}]
+  (if page-id
     (let [page (ctpl/get-page file-data page-id)
           parents (map (partial ctn/get-shape page)
                        (cons parent-id (cfh/get-parent-ids (:objects page) parent-id)))
           xform (comp (filter :main-instance)
                       (map :component-id))]
-      (into #{} xform parents))))
+      (into #{} xform parents))
+    (when component-id #{component-id})))
 
 (defmethod components-changed :del-obj
-  [file-data {:keys [id page-id _component-id] :as change}]
-  (when page-id
+  [file-data {:keys [id page-id component-id] :as change}]
+  (if page-id
     (let [page (ctpl/get-page file-data page-id)
           shape-and-parents (map (partial ctn/get-shape page)
                                  (cons id (cfh/get-parent-ids (:objects page) id)))
           xform (comp (filter :main-instance)
                       (map :component-id))]
-      (into #{} xform shape-and-parents))))
+      (into #{} xform shape-and-parents))
+    (when component-id #{component-id})))
+
+(defmethod components-changed :reorder-children
+  [file-data {:keys [parent-id page-id component-id shapes]}]
+  (if page-id
+    (let [page    (ctpl/get-page file-data page-id)
+          parents (map (partial ctn/get-shape page)
+                       (cons parent-id (cfh/get-parent-ids (:objects page) parent-id)))
+          xform   (comp (filter :main-instance)
+                        (map :component-id))]
+      ;; a reorder that keeps the order changes nothing
+      (when (not= (vec shapes) (vec (:shapes (ctn/get-shape page parent-id))))
+        (into #{} xform parents)))
+    (when component-id #{component-id})))
+
+(defmethod components-changed :restore-component
+  [_ {:keys [id]}]
+  #{id})
 
 (defmethod components-changed :default
   [_ _]
   nil)
+
+(defn mains-changed
+  "Ids of the components whose main `change` modifies, checked against
+  `file-data` as it was before the change: as `components-changed`, but a
+  moved copy does not count as a change of its own component."
+  [file-data change]
+  (if (= :mov-objects (:type change))
+    (mov-objects-components-changed file-data change false)
+    (components-changed file-data change)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Copies changes detection

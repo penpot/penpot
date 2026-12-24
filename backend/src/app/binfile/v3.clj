@@ -2213,8 +2213,9 @@
                                       :referer (or (get manifest :referer) (get manifest :refer))}))
                    (dissoc :options)
                    (dissoc :tokens-source)
+                   (bfc/check-components-v2)
                    (bfl/clean-page-flows recover-legacy?))
-          file  (bfc/process-file cfg file)
+          file  (bfc/process-imported-file cfg file)
           file  (ctf/check-file file)]
 
       ;; The file schema checks component objects only as maps.
@@ -2522,6 +2523,7 @@
 
     (let [resolution (resolve-and-link-libraries cfg files-info)]
 
+      (bfc/convert-deferred-files cfg)
       (bfm/apply-pending-migrations! cfg)
       {:file-ids   file-ids
        :resolution resolution})))
@@ -2584,7 +2586,7 @@
                     :path path
                     :file-id file-id))
 
-        (cfeat/check-supported-features! features)))
+        (cfeat/check-supported-features! (cfeat/migrate-legacy-features features))))
 
     (tap-progress cfg {:section :manifest})
 

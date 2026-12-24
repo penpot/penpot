@@ -11,6 +11,7 @@
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.comp-processors :as cfcp]
    [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
@@ -604,6 +605,25 @@
                                  (set/difference cfeat/backend-only-features))
                              #{}))))
 
+(defn check-components-v2
+  "Check that an imported file can be stored as a components v2 file.
+  A file without the `components/v2` feature is in the deprecated
+  components v1 format: it is rejected when it has components, shapes
+  linked to them or graphics, and otherwise takes the feature as it is.
+  Returns the file."
+  [{:keys [features data] :as file}]
+  (cond
+    (contains? features "components/v2")
+    file
+
+    (ctf/has-component-data? data)
+    (ex/raise :type :restriction
+              :code :file-in-components-v1
+              :hint "components v1 is deprecated")
+
+    :else
+    (update file :features (fnil conj #{}) "components/v2")))
+
 (defn check-file-exists
   [cfg id & {:keys [include-deleted?]
              :or {include-deleted? false}
@@ -1037,6 +1057,26 @@
           ;; migrations registered on the database, so we need to persist
           ;; all of them, not only the applied
           (vary-meta dissoc ::fmg/migrated)))))
+
+(defn process-imported-file
+  "Process a file read from a binfile. The shapes in older forms that need a
+  library not linked yet are left for `convert-deferred-files`."
+  [cfg {:keys [id] :as file}]
+  (let [file (binding [cfcp/*defer-unreachable* true]
+               (process-file cfg file))]
+    (when (cfcp/deferred? (:data file))
+      (vswap! *state* update :deferred (fnil conj #{}) id))
+    file))
+
+(defn convert-deferred-files
+  "Convert the shapes the import left in older forms in its files, once the
+  libraries of the files are linked."
+  [cfg]
+  (fdata/with-pointers cfg
+    (doseq [file-id (:deferred @*state*)]
+      (let [file (get-file cfg file-id :realize? true :migrate? false)
+            libs (get-resolved-file-libraries cfg file)]
+        (update-file! cfg (update file :data cfcp/convert-component-overrides libs))))))
 
 (defn- encode-file
   [cfg {:keys [id features] :as file}]

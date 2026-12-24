@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.bounds-map :as cgb]
+   [app.common.geom.matrix :as gmt]
    [app.common.geom.modif-tree :as cgt]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes.common :as gco]
@@ -110,8 +111,10 @@
 
   (letfn [(apply-modifiers [bounds child]
             (when-let [child-bounds (get bounds (:id child))]
+              ;; the child's own corners stay with its bounds in the grid's axes
               [(-> @child-bounds
-                   (gpo/parent-coords-bounds @transformed-parent-bounds))
+                   (gpo/parent-coords-bounds @transformed-parent-bounds)
+                   (vary-meta assoc :app.common.geom.shapes.grid-layout.positions/own-points @child-bounds))
                child]))
 
           (set-child-modifiers [modif-tree grid-data cell-data [child-bounds child]]
@@ -172,20 +175,6 @@
   [objects modif-trees ids]
   (boolean (some (fn [id] (some #(content-changed? objects % id) modif-trees)) ids)))
 
-(defn- move-flex-children
-  "Move the layout `children` of `parent` as much as `parent` moves, from
-  its bounds in `bounds` to `transformed-parent-bounds`."
-  [modif-tree children objects bounds parent transformed-parent-bounds]
-  (let [delta     (gpt/to-vec (gpo/origin @(get bounds (:id parent)))
-                              (gpo/origin @transformed-parent-bounds))
-        modifiers (ctm/move-modifiers delta)]
-    (->> children
-         (keep (d/getf objects))
-         (remove gco/invalid-geometry?)
-         (reduce (fn [modif-tree child]
-                   (cgt/add-modifiers modif-tree (:id child) modifiers))
-                 modif-tree))))
-
 (defn- resized?
   "True when `id` has geometry modifiers in `modif-tree` that do more than
   move it."
@@ -229,41 +218,30 @@
 
         transformed-parent-bounds (delay (gtr/transform-bounds @(get bounds parent-id) modifiers))
 
-        children-modifiers
-        (if (or flex-layout? grid-layout?)
-          (->> (:shapes parent)
-               (filter #(ctl/position-absolute? objects %)))
-          (:shapes parent))
-
         children-layout
         (when (or flex-layout? grid-layout?)
           (->> (:shapes parent)
                (remove #(ctl/position-absolute? objects %))))
 
-        ;; :layout lays the flex children out, :move moves them and nil leaves them
-        flex-children
-        (when flex-layout?
-          (let [{:keys [dirty base]} settled]
-            (cond
-              (or (nil? settled)
-                  (contains? dirty parent-id)
-                  (resized? modif-tree parent-id)
-                  (resized? base parent-id)
-                  (children-changed? objects [modif-tree base] children-layout))
-              :layout
-
-              (geometry-changed? modif-tree parent-id)
-              :move)))]
+        ;; the flex children are laid out again only when the layout or they
+        ;; change; otherwise they follow the parent's modifiers
+        layout-flex?
+        (and flex-layout?
+             (let [{:keys [dirty base]} settled]
+               (or (nil? settled)
+                   (contains? dirty parent-id)
+                   (resized? modif-tree parent-id)
+                   (resized? base parent-id)
+                   (children-changed? objects [modif-tree base] children-layout))))]
 
     (cond-> modif-tree
+      ;; layout children keep their size along the parent's axes and follow
+      ;; its turn or skew; the layout then places them
       (and has-modifiers? parent? (not root?))
-      (set-children-modifiers children-modifiers objects bounds parent transformed-parent-bounds ignore-constraints)
+      (set-children-modifiers (:shapes parent) objects bounds parent transformed-parent-bounds ignore-constraints)
 
-      (= :layout flex-children)
+      layout-flex?
       (set-flex-layout-modifiers children-layout objects bounds parent transformed-parent-bounds)
-
-      (= :move flex-children)
-      (move-flex-children children-layout objects bounds parent transformed-parent-bounds)
 
       grid-layout?
       (set-grid-layout-modifiers objects bounds parent transformed-parent-bounds))))
@@ -298,14 +276,39 @@
                 (remove processed))
           (keys modif-tree))))
 
+(defn- current-transform
+  "The transform and its inverse of the shape `id` as the modifiers being
+   calculated leave it in `bounds`, or as it is stored in `objects`."
+  [objects bounds id]
+  (if-let [points (some-> (get bounds id) deref)]
+    (let [[_ transform transform-inverse] (gtr/calculate-geometry points)]
+      [(or transform (gmt/matrix)) (or transform-inverse (gmt/matrix))])
+    (let [shape (get objects id)]
+      [(or (:transform shape) (gmt/matrix)) (or (:transform-inverse shape) (gmt/matrix))])))
+
+(defn- turned-in-parent?
+  "Whether the axes of the shape `id` are turned against those of its parent,
+   as the modifiers being calculated leave them, so that a size along one of
+   them does not follow a size along the other."
+  [objects bounds id]
+  (let [[transform _]     (current-transform objects bounds id)
+        [_ parent-inverse] (current-transform objects bounds (get-in objects [id :parent-id]))
+        {:keys [b c]}     (gmt/multiply parent-inverse transform)]
+    (not (and (mth/close? b 0 0.0001) (mth/close? c 0 0.0001)))))
+
 (defn- calc-auto-modifiers
   "Calculates the modifiers to adjust the bounds for auto-width/auto-height
   shapes. Returns them in `:modifiers`, with in `:fixed-axes` the axes
   (`:width`, `:height`) sized by the content whose minimum or maximum size
-  changes that size"
+  changes that size. A fill child of a grid takes the size of its content,
+  unless it is turned in the grid: the grid's fill then sizes it along the
+  grid's axes, and its content's size counts as its minimum there. An
+  absolute child keeps its size: the grid does not fill it."
   [objects bounds parent]
   (let [parent-id     (:id parent)
         parent-bounds (get bounds parent-id)
+        ;; the frame the modifiers being calculated leave the shape in
+        [transform transform-inverse] (current-transform objects bounds parent-id)
 
         set-parent-auto-width
         (fn [modifiers auto-width]
@@ -313,7 +316,7 @@
                 current-width  (gpo/width-points @parent-bounds)
                 scale-width   (/ auto-width current-width)]
             (-> modifiers
-                (ctm/resize (gpt/point scale-width 1) origin (:transform parent) (:transform-inverse parent)))))
+                (ctm/resize (gpt/point scale-width 1) origin transform transform-inverse))))
 
         set-parent-auto-height
         (fn [modifiers auto-height]
@@ -321,21 +324,22 @@
                 current-height (gpo/height-points @parent-bounds)
                 scale-height (/ auto-height current-height)]
             (-> modifiers
-                (ctm/resize (gpt/point 1 scale-height) origin (:transform parent) (:transform-inverse parent)))))
+                (ctm/resize (gpt/point 1 scale-height) origin transform transform-inverse))))
 
         children (->> (cfh/get-immediate-children objects parent-id)
                       (remove ctl/position-absolute?)
                       (remove gco/invalid-geometry?))
 
+        ;; an absolute child is neither placed nor filled by the grid
+        grid-fill?   (and (ctl/grid-layout? objects (:parent-id parent))
+                          (not (ctl/position-absolute? parent))
+                          (not (turned-in-parent? objects bounds parent-id)))
         auto?        (or (ctl/auto? parent)
-                         (and (ctl/grid-layout? objects (:parent-id parent))
-                              (ctl/fill? parent)))
+                         (and grid-fill? (ctl/fill? parent)))
         auto-width?  (or (ctl/auto-width? parent)
-                         (and (ctl/grid-layout? objects (:parent-id parent))
-                              (ctl/fill-width? parent)))
+                         (and grid-fill? (ctl/fill-width? parent)))
         auto-height? (or (ctl/auto-height? parent)
-                         (and (ctl/grid-layout? objects (:parent-id parent))
-                              (ctl/fill-height? parent)))
+                         (and grid-fill? (ctl/fill-height? parent)))
 
         content-bounds
         (when (and (d/not-empty? children) auto?)

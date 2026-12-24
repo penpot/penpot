@@ -19,14 +19,13 @@
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.grid-layout :as gslg]
    [app.common.logging :as log]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.duplicate :as cld]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
    [app.common.svg :as csvg]
    [app.common.transit :as t]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
-   [app.common.types.file :as ctf]
    [app.common.types.fills :as types.fills]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
@@ -73,30 +72,11 @@
    [potok.v2.core :as ptk]
    [promesa.core :as p]))
 
-(defn- advance-copy
-  "Advance the refs of the copy and its children. The head becomes a root
-   copy, which cannot carry a swap slot, so only the head loses the inherited
-   slots. Nested sub-heads keep them so they still pair with the children of
-   the new near main."
-  [file libraries page objects shape]
-  (if (and (ctk/instance-head? shape) (not (ctk/main-instance? shape)))
-    (reduce-kv (fn [objects id refs]
-                 (update objects id merge refs))
-               objects
-               (ctf/get-advanced-refs file (ctn/make-container page :page) libraries (:id shape)
-                                      (ctn/get-nesting-level-delta (:objects page) shape uuid/zero)
-                                      shape))
-    objects))
-
 (defn advance-copies
   "When copying an instance that is nested inside another one, we need to
    advance the shape refs to one or more levels of remote mains."
   [file libraries page selected data]
-  (let [heads (mapcat #(ctn/get-child-heads (:objects data) %) selected)]
-    (update data :objects
-            #(reduce (partial advance-copy file libraries page)
-                     %
-                     heads))))
+  (update data :objects #(cld/advance-copied-objects file page libraries % selected)))
 
 (defn- write-text
   "Write `text` to the clipboard. The stream emits only the error toast,
@@ -265,6 +245,31 @@
                      (rx/mapcat clipboard/to-clipboard)
                      (rx/ignore)
                      (rx/catch on-copy-error))))))))))
+
+(defn remember-cut
+  "Record the selected shapes as cut, with the undo group of their delete,
+  so that their paste can join it (see `cut-undo-group`)."
+  [undo-group]
+  (ptk/reify ::remember-cut
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [objects (dsh/lookup-page-objects state)]
+        (assoc state ::cut {:undo-group undo-group
+                            :file-id (:current-file-id state)
+                            :ids (set (cfh/clean-loops objects (dsh/lookup-selected state)))})))))
+
+(defn- cut-undo-group
+  "The undo group of the cut that `pdata` pastes, while that cut is still the
+  last step of the undo history."
+  [state pdata]
+  (let [{:keys [undo-group file-id ids]} (get state ::cut)
+        {:keys [items index]} (:workspace-undo state)
+        last-step (get items (or index (dec (count items))))]
+    (when (and (some? undo-group)
+               (= file-id (:file-id pdata))
+               (= ids (set (:selected pdata)))
+               (= undo-group (:undo-group last-step)))
+      undo-group)))
 
 (declare ^:private paste-transit-shapes)
 (declare ^:private paste-transit-props)
@@ -1019,7 +1024,10 @@
 
                   variant-props (:variant-properties pdata)
 
-                  position     (deref ms/mouse-position)
+                  ;; Before the pointer has been over the viewport there is
+                  ;; no mouse position, so the paste goes to its center.
+                  position     (or (deref ms/mouse-position)
+                                   (dsh/get-viewport-center state))
 
                   ;; Replace mode is only valid with a single selected shape.
                   ;; In that case we drop the pasted content at its position and
@@ -1064,8 +1072,12 @@
                   drop-cell    (when (ctl/grid-layout? all-objects parent-id)
                                  (gslg/get-drop-cell frame-id all-objects position))
 
+                  ;; Pasting what was just cut joins its undo step
+                  cut-group    (cut-undo-group state pdata)
+
                   changes      (-> (pcb/empty-changes it)
-                                   (cll/generate-duplicate-changes all-objects page selected delta
+                                   (cond-> (some? cut-group) (pcb/set-undo-group cut-group))
+                                   (cld/generate-duplicate-changes all-objects page selected delta
                                                                    libraries ldata file-id {:variant-props variant-props})
                                    (pcb/amend-changes (partial process-rchange media-idx))
                                    (pcb/amend-changes (partial change-add-obj-index objects selected index)))
@@ -1109,12 +1121,7 @@
                   changes      (repair-pasted-copies changes (dsh/lookup-file state file-id)
                                                      page-id libraries objects)
 
-                  add-component-to-variant? (and
-                                             ;; Any of the shapes is a head
-                                             (some ctk/instance-head? orig-shapes)
-                                             ;; Any ancestor of the destination parent is a variant
-                                             (->> (cfh/get-parents-with-self page-objects parent-id)
-                                                  (some ctk/is-variant?)))
+                  add-component-to-variant? (ctn/head-into-variant? page-objects parent-id orig-shapes)
                   undo-id      (js/Symbol)]
 
               (rx/concat
@@ -1145,7 +1152,8 @@
                                                :type (get shape :type)
                                                :parent-type parent-type})))))))
 
-               (rx/of (dwu/start-undo-transaction undo-id)
+               (rx/of #(dissoc % ::cut)
+                      (dwu/start-undo-transaction undo-id)
                       (dch/commit-changes changes)
                       (dws/select-shapes selected)
                       (ptk/data-event :layout/update {:ids [frame-id]})
@@ -1182,7 +1190,8 @@
       (gsh/shape->center frame-object))
 
     :else
-    (deref ms/mouse-position)))
+    (or (deref ms/mouse-position)
+        (dsh/get-viewport-center state))))
 
 (defn- paste-html-text
   [html]

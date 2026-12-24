@@ -8,12 +8,17 @@
   (:require
    ;; Requiring modifiers triggers the side-effect that wires
    ;; -child-min-width / -child-min-height into grid layout-data.
-   [app.common.geom.modifiers]
+   [app.common.geom.modifiers :as gm]
    [app.common.geom.rect :as grc]
+   [app.common.geom.shapes :as gsh]
+   [app.common.geom.shapes.grid-layout.bounds :as glb]
    [app.common.geom.shapes.grid-layout.layout-data :as gld]
    [app.common.geom.shapes.grid-layout.params :as glparams]
+   [app.common.geom.shapes.points :as gpo]
    [app.common.math :as mth]
+   [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 ;; ---------------------------------------------------------------------------
@@ -161,6 +166,32 @@
           result (gld/calc-layout-data frame bounds [] {} {})
           col-gap (:column-gap result)]
       (t/is (mth/close? 50.0 col-gap 0.01)))))
+
+(t/deftest grid-gap-space-around-without-tracks-keeps-the-gap
+  (let [frame  (make-grid-frame :layout-justify-content :space-around
+                                :layout-align-content :space-around
+                                :layout-grid-columns []
+                                :layout-grid-rows []
+                                :layout-gap {:column-gap 5 :row-gap 7})
+        result (gld/calc-layout-data frame (bounds-for frame) [] {} {})]
+    (t/is (mth/close? 5 (:column-gap result)))
+    (t/is (mth/close? 7 (:row-gap result)))))
+
+(t/deftest grid-layout-data-takes-an-auto-track-without-a-value
+  ;; the track editor stores an auto track with no value
+  (let [frame  (make-grid-frame :layout-grid-rows [{:type :auto :value nil}])
+        result (gld/calc-layout-data frame (bounds-for frame) [] {} {})]
+    (t/is (= 1 (count (:row-tracks result))))))
+
+(t/deftest grid-content-bounds-take-simple-paddings
+  ;; a simple padding type repeats the top and right values on the bottom
+  ;; and left: two 50 px columns and 6 px on each side
+  (let [frame   (make-grid-frame :layout-padding-type :simple
+                                 :layout-padding {:p1 3 :p2 6 :p3 9 :p4 12})
+        bounds  {(:id frame) (delay (bounds-for frame))}
+        data    (gld/calc-layout-data frame (bounds-for frame) [] bounds {})
+        content (glb/layout-content-bounds bounds frame data)]
+    (t/is (mth/close? 112 (gpo/width-points content) 0.01))))
 
 (t/deftest grid-column-gap-space-between
   (t/testing "justify-content :space-between increases column-gap correctly"
@@ -493,3 +524,62 @@
           result (gld/set-flex-multi-span (auto-col-parent) tracks cmap cells frame-bounds {} :column)]
       (t/is (mth/close? 100.0 (:size (nth result 0)) 0.001))
       (t/is (mth/close? 100.0 (:size (nth result 1)) 0.001)))))
+
+(t/deftest grid-calculate-params-of-hidden-children-only-is-the-empty-grid
+  ;; hidden children take no part, as in a board with none
+  (let [empty  (glparams/calculate-params nil [] nil)
+        params (grid-params-for-children {:x 10 :y 20 :width 30 :height 30 :hidden true})
+        shape  (fn [params] (-> params
+                                (update :layout-grid-cells #(map (fn [cell] (dissoc cell :id)) (vals %)))
+                                (update :layout-grid-cells (partial sort-by (juxt :row :column)))))]
+    (t/is (= (shape empty) (shape params)))))
+
+(t/deftest grid-centers-a-child-with-half-its-margins
+  ;; a child centered in its cell centers its margin box, as CSS does
+  (let [child-id (uuid/next)
+        frame    (make-grid-frame :layout-align-items :center :layout-justify-items :center
+                                  :layout-grid-columns [{:type :fixed :value 100.0}]
+                                  :layout-grid-rows [{:type :fixed :value 30.0}]
+                                  :width 100 :height 30)
+        cell-id  (uuid/next)
+        frame    (assoc frame
+                        :shapes [child-id]
+                        :layout-grid-cells {cell-id {:id cell-id :row 1 :column 1 :row-span 1 :column-span 1
+                                                     :position :manual :align-self :auto :justify-self :auto
+                                                     :shapes [child-id]}})
+        child    (cts/setup-shape {:id child-id :type :rect :x 0 :y 0 :width 40 :height 56
+                                   :parent-id (:id frame) :frame-id (:id frame)
+                                   :layout-item-margin-type :multiple
+                                   :layout-item-margin {:m1 5 :m2 3 :m3 0 :m4 7}})
+        objects  {uuid/zero (cts/setup-shape {:id uuid/zero :type :frame :x 0 :y 0 :width 1000 :height 1000
+                                              :shapes [(:id frame)]})
+                  (:id frame) (assoc frame :parent-id uuid/zero :frame-id uuid/zero)
+                  child-id child}
+        tree     (gm/set-objects-modifiers {(:id frame) {:modifiers (ctm/reflow-modifiers)}} objects)
+        moved    (gsh/transform-shape child (get-in tree [child-id :modifiers]))
+        corner   (first (:points moved))]
+    ;; (100 - 40 + 7 - 3) / 2 and (30 - 56 + 5 - 0) / 2
+    (t/is (mth/close? 32.0 (:x corner) 0.01))
+    (t/is (mth/close? -10.5 (:y corner) 0.01))))
+
+(t/deftest grid-that-hugs-sizes-its-percent-tracks-by-content
+  ;; percentages of a size the grid takes from them would never settle
+  (let [child-id (uuid/next)
+        cell-id  (uuid/next)
+        frame    (-> (make-grid-frame :layout-grid-columns [{:type :percent :value 50.0}]
+                                      :layout-grid-rows [{:type :fixed :value 30.0}]
+                                      :layout-item-h-sizing :auto
+                                      :width 200 :height 30)
+                     (assoc :shapes [child-id]
+                            :layout-grid-cells {cell-id {:id cell-id :row 1 :column 1 :row-span 1 :column-span 1
+                                                         :position :manual :align-self :auto :justify-self :auto
+                                                         :shapes [child-id]}}))
+        child    (cts/setup-shape {:id child-id :type :rect :x 0 :y 0 :width 40 :height 20
+                                   :parent-id (:id frame) :frame-id (:id frame)})
+        objects  {uuid/zero (cts/setup-shape {:id uuid/zero :type :frame :x 0 :y 0 :width 1000 :height 1000
+                                              :shapes [(:id frame)]})
+                  (:id frame) (assoc frame :parent-id uuid/zero :frame-id uuid/zero)
+                  child-id child}
+        tree     (gm/set-objects-modifiers {(:id frame) {:modifiers (ctm/reflow-modifiers)}} objects)
+        resized  (gsh/transform-shape (get objects (:id frame)) (get-in tree [(:id frame) :modifiers]))]
+    (t/is (mth/close? 40.0 (:width (:selrect resized)) 0.01))))

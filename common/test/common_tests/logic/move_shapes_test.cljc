@@ -9,9 +9,13 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.composable.comp.nodes :as n]
+   [app.common.test-helpers.composable.comp.runner :as r]
+   [app.common.test-helpers.composable.core :as tm]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
+   [app.common.test-helpers.normalize :as thn]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.tokens :as tht]
    [app.common.test-helpers.variants :as thv]
@@ -21,6 +25,81 @@
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest moving-out-of-existing-component-nesting-undoes-exactly
+  (let [file (-> (thf/sample-file :file)
+                 (tho/add-simple-component :a :main-a :rect-a)
+                 (tho/add-simple-component :other :main-other :rect-other)
+                 (tho/add-frame :main-b)
+                 (thc/instantiate-component :a :nested-a :parent-label :main-b)
+                 (thc/make-component :b :main-b)
+                 (tho/add-frame :main-c)
+                 (thc/instantiate-component :b :nested-b :parent-label :main-c)
+                 (thc/make-component :c :main-c)
+                 (thc/instantiate-component :c :copy-c :children-labels [:copy-b :copy-a])
+                 (tho/add-simple-component :destination-component :destination :destination-child))
+        nested (-> (tm/make-situation file)
+                   (r/step (n/swap-shape :copy-a :other)) r/settle
+                   (r/step (n/nest-copy :copy-c :main-a)) r/settle)
+        moved (-> nested (r/step (n/nest-copy :nested-a :destination)) r/settle)
+        undone (r/step moved (n/undo))
+        page (thf/current-page (tm/file moved))
+        forward (cls/generate-relocate (-> (pcb/empty-changes nil (:id page))
+                                           (pcb/with-objects (:objects page))
+                                           (pcb/with-library-data (:data (tm/file moved))))
+                                       (thi/id :main-b) 0 #{(thi/id :nested-a)})
+        refused (thf/apply-changes (tm/file moved) forward)
+        old-page (thf/current-page (tm/file nested))
+        move-changes (-> (pcb/empty-changes nil (:id old-page))
+                         (pcb/with-objects (:objects old-page))
+                         (pcb/change-parent (thi/id :destination) [(tm/resolve-shape nested :nested-a)]))
+        inverse (first (filter #(= :mov-objects (:type %)) (:undo-changes move-changes)))
+        cyclic (assoc inverse :parent-id (first (:shapes (tm/resolve-shape moved :nested-a))))
+        cycle-refused (thf/apply-changes (tm/file moved) {:redo-changes [cyclic]})]
+    (t/is (= (thi/id :destination) (:parent-id (tm/resolve-shape moved :nested-a))))
+    (t/is (= (thi/id :destination) (:parent-id (ths/get-shape refused :nested-a))))
+    (t/is (= (thn/normalize-file (tm/file moved)) (thn/normalize-file cycle-refused)))
+    (t/is (= (thn/normalize-file (tm/file nested)) (thn/normalize-file (tm/file undone))))
+    (t/is (= (thn/normalize-file (tm/file moved))
+             (thn/normalize-file (tm/file (r/step undone (n/redo))))))))
+
+(t/deftest moving-a-child-out-of-a-grid-clears-its-old-cell
+  (let [file (-> (thf/sample-file :file1)
+                 (tho/add-grid-frame :grid :width 200 :height 100)
+                 (tho/add-rect :first :parent-label :grid)
+                 (tho/add-rect :second :parent-label :grid)
+                 (tho/place-in-grid-columns :grid 2 {1 :first 2 :second})
+                 (tho/add-frame :destination))
+        page (thf/current-page file)
+        changes (cls/generate-relocate (-> (pcb/empty-changes nil (:id page))
+                                           (pcb/with-objects (:objects page))
+                                           (pcb/with-library-data (:data file)))
+                                       (thi/id :destination) 0 #{(thi/id :first)})
+        moved (thf/apply-changes file changes)
+        grid (ths/get-shape moved :grid)
+        members (mapcat :shapes (vals (:layout-grid-cells grid)))
+        undone (thf/apply-changes moved {:redo-changes (:undo-changes changes)})]
+    (t/is (= #{(thi/id :second)} (set members)))
+    (t/is (= (thn/normalize-file file) (thn/normalize-file undone)))))
+
+(t/deftest deleting-a-grid-child-clears-its-cell-and-keeps-undo
+  (let [file (-> (thf/sample-file :file1)
+                 (tho/add-grid-frame :grid :width 200 :height 100)
+                 (tho/add-rect :first :parent-label :grid)
+                 (tho/add-rect :second :parent-label :grid)
+                 (tho/place-in-grid-columns :grid 2 {1 :first 2 :second}))
+        page (thf/current-page file)
+        [_ changes] (cls/generate-delete-shapes (pcb/empty-changes) (:data file) page
+                                                (:objects page) #{(thi/id :first)} {})
+        removed (thf/apply-changes file changes)
+        grid (ths/get-shape removed :grid)
+        members (mapcat :shapes (vals (:layout-grid-cells grid)))
+        undone (thf/apply-changes removed {:redo-changes (:undo-changes changes)})
+        redone (thf/apply-changes undone changes)]
+    (t/is (not-any? #{(thi/id :first)} members))
+    (t/is (= #{(thi/id :second)} (set members)))
+    (t/is (= (thn/normalize-file file) (thn/normalize-file undone)))
+    (t/is (= (thn/normalize-file removed) (thn/normalize-file redone)))))
 
 (t/deftest test-relocate-shape
   (let [;; ==== Setup
@@ -416,3 +495,19 @@
     (t/is (nil? (:variant-id (ths/get-shape file' :m01))))
     (t/is (thf/validates-shapes-last? changes (:id page) [(thi/id :v01)]))))
 
+(t/deftest moving-a-shape-into-a-grid-without-a-target-cell-assigns-it
+  (let [file (-> (thf/sample-file :file1)
+                 (tho/add-grid-frame :grid :width 200 :height 100)
+                 (tho/add-rect :existing {:parent-label :grid})
+                 (tho/place-in-grid-columns :grid 2 {1 :existing})
+                 (tho/add-rect :moving))
+        page (thf/current-page file)
+        changes (-> (pcb/empty-changes nil (:id page))
+                    (pcb/with-objects (:objects page))
+                    (cls/generate-relocate (thi/id :grid) 1 #{(thi/id :moving)}))
+        moved (thf/apply-changes file changes)
+        grid (ths/get-shape moved :grid)
+        cells (sort-by :column (vals (:layout-grid-cells grid)))
+        undone (thf/apply-changes moved {:redo-changes (:undo-changes changes)})]
+    (t/is (= [[(thi/id :existing)] [(thi/id :moving)]] (mapv :shapes cells)))
+    (t/is (= (thn/normalize-file file) (thn/normalize-file undone)))))
