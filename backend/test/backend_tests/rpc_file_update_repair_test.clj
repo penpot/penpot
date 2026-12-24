@@ -406,28 +406,6 @@
           (t/is (not= files-update/repair-session-id
                       (get-in msg [:message :session-id]))))))))
 
-(t/deftest paused-file-history-rolls-back-deltas-with-the-file
-  (with-redefs [cf/flags (conj cf/flags :file-validation :pause-file-history)]
-    (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
-          broken (break-frame ctx)
-          revn   (:revn broken)
-          before (th/db-query :file-change-cutover {:file-id file-id} {:order-by [:revn]})]
-      (db/tx-run! (assoc th/*system* ::db/rollback true)
-                  (fn [cfg]
-                    (let [result (files-update/sm$update-file
-                                  cfg {::rpc/profile-id (:id profile)
-                                       :id file-id
-                                       :session-id (uuid/next)
-                                       :revn revn
-                                       :vern 0
-                                       :features cfeat/supported-features
-                                       :changes [(set-attr page-id shape-b :name "renamed")]})]
-                      (t/is (= [(inc revn) (+ revn 2)] (mapv :revn (:lagged result))))
-                      (t/is (= (+ revn 2) (:revn (bfc/get-minimal-file cfg file-id)))))))
-      (t/is (= revn (:revn (stored-file file-id))))
-      (t/is (= (mapv :id before)
-               (mapv :id (th/db-query :file-change-cutover {:file-id file-id} {:order-by [:revn]})))))))
-
 (t/deftest repair-snapshot-without-auto-snapshot
   (with-redefs [cf/flags (-> cf/flags
                              (conj :file-validation)
@@ -450,95 +428,6 @@
       (t/is (zero? (count snaps)))
       (t/is (false? (pointer-map-in? (:data snap))))
       (t/is (some? (cfv/validate-file sfile {}))))))
-
-(t/deftest paused-file-history-keeps-repairing-without-recording-history
-  (with-redefs [cf/flags (conj cf/flags :file-validation :pause-file-history)]
-    (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
-          broken (break-frame ctx)
-          n      (:revn broken)
-          out    (update-file (:id profile) file-id n
-                              [(set-attr page-id shape-b :name "renamed")])
-          lagged (get-in out [:result :lagged])
-          stored (stored-file file-id)]
-      (t/is (th/success? out))
-      (t/is (= [(inc n) (+ n 2)] (mapv :revn lagged)))
-      (t/is (= files-update/repair-session-id (:session-id (first lagged))))
-      (t/is (= (+ n 2) (:revn stored)))
-      (t/is (nil? (cfv/validate-file stored {})))
-      (t/is (= "renamed" (get-in stored [:data :pages-index page-id :objects shape-b :name])))
-      (t/is (empty? (change-rows file-id)))
-      (t/is (empty? (label-rows file-id)))
-      (t/is (empty? (th/db-query :file-data {:file-id file-id :type "snapshot"}
-                                 {::db/remove-deleted false}))))))
-
-(defn- save-version
-  [profile-id file-id]
-  (th/command! {::th/type :create-file-snapshot
-                ::rpc/profile-id profile-id
-                :file-id file-id
-                :label "Pinned"}))
-
-(defn- get-snapshot-slot
-  [file-id revn]
-  (th/db-exec! ["SELECT c.id, c.label, to_jsonb(c)::text AS metadata, to_jsonb(d)::text AS payload
-                   FROM file_change c
-                   LEFT JOIN file_data d ON d.file_id = c.file_id AND d.id = c.id AND d.type = 'snapshot'
-                  WHERE c.file_id = ? AND c.revn = ? AND c.kind = 1"
-                file-id revn]))
-
-(t/deftest automatic-snapshot-keeps-the-existing-user-version
-  (with-redefs [cf/flags (conj cf/flags :auto-file-snapshot)
-                cf/get (th/config-get-mock {:auto-file-snapshot-every 1})]
-    (let [{:keys [profile file-id page-id shape-b revn]} (setup-file)
-          pinned (save-version (:id profile) file-id)
-          before (get-snapshot-slot file-id revn)
-          out    (update-file (:id profile) file-id revn
-                              [(set-attr page-id shape-b :name "Saved after pinning")])
-          stored (stored-file file-id)
-          after  (get-snapshot-slot file-id revn)]
-      (t/is (th/success? pinned))
-      (t/is (= [(get-in pinned [:result :id])] (mapv :id before)))
-      (t/is (some? (:payload (first before))))
-      (t/is (th/success? out))
-      (t/is (= (inc revn) (:revn stored)))
-      (t/is (= "Saved after pinning"
-               (get-in stored [:data :pages-index page-id :objects shape-b :name])))
-      (t/is (= #{"Pinned" (str "internal/snapshot/" revn)} (set (map :label after))))
-      (t/is (= before (filterv #(= "Pinned" (:label %)) after))))))
-
-(defn- check-repair-keeps-user-snapshot
-  []
-  (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
-        broken (break-frame ctx)
-        revn   (:revn broken)
-        pinned (save-version (:id profile) file-id)
-        before (get-snapshot-slot file-id revn)
-        out    (update-file (:id profile) file-id revn
-                            [(set-attr page-id shape-b :name "Saved during repair")])
-        stored (stored-file file-id)
-        rows   (filterv #(> (:revn %) revn) (change-rows file-id))
-        after  (get-snapshot-slot file-id revn)]
-    (t/is (seq (cfv/validate-file broken {})))
-    (t/is (th/success? pinned))
-    (t/is (= [(get-in pinned [:result :id])] (mapv :id before)))
-    (t/is (some? (:payload (first before))))
-    (t/is (th/success? out))
-    (t/is (nil? (cfv/validate-file stored {})))
-    (t/is (= (+ revn 2) (:revn stored)))
-    (t/is (= "Saved during repair"
-             (get-in stored [:data :pages-index page-id :objects shape-b :name])))
-    (t/is (= [[2 (inc revn)] [2 (+ revn 2)]] (mapv (juxt :kind :revn) rows)))
-    (t/is (= #{"Pinned" (str "internal/repair/" revn)} (set (map :label after))))
-    (t/is (= before (filterv #(= "Pinned" (:label %)) after)))))
-
-(t/deftest repair-saves-an-already-pinned-revision-with-auto-snapshot-enabled
-  (with-redefs [cf/flags (conj cf/flags :file-validation :auto-file-snapshot)
-                cf/get (th/config-get-mock {:auto-file-snapshot-every 1})]
-    (check-repair-keeps-user-snapshot)))
-
-(t/deftest repair-saves-an-already-pinned-revision-with-auto-snapshot-disabled
-  (with-redefs [cf/flags (-> cf/flags (conj :file-validation) (disj :auto-file-snapshot))]
-    (check-repair-keeps-user-snapshot)))
 
 (t/deftest srepl-repair-grows-revn-by-iterations
   (thi/reset-idmap!)

@@ -11,7 +11,6 @@
    [app.common.time :as ct]
    [app.config :as cf]
    [app.main.data.auth :as da]
-   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -742,15 +741,6 @@
   "Tag of the save failure notification, hidden once a save lands."
   :persistence-failed)
 
-(defn reload-required-notification
-  []
-  (ntf/show {:content (tr "errors.save-reload-required")
-             :level :warning
-             :type :toast
-             :position :fixed
-             :tag persistence-failed-tag
-             :links [(reload-page-link)]}))
-
 (defn flash-persistence
   "Notifies a save failure. With `:retrying` the failure is transient and
   the queue keeps trying in the background, so the toast says the changes
@@ -1102,9 +1092,6 @@
 (defmethod ptk/handle-error :restriction
   [{:keys [code] :as error}]
   (cond
-    (cutover/paused-error? error)
-    (ts/schedule #(st/emit! (cutover/paused-notification)))
-
     (= :migration-in-progress code)
     (let [message    (tr "errors.migration-in-progress" (:feature error))
           on-accept  (constantly nil)]

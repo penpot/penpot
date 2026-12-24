@@ -17,12 +17,8 @@
   (:require
    [app.common.data :as d]
    [app.common.fressian :as fres]
-   [app.common.transit :as transit]
-   [app.common.types.objects-map :as omap]
    [clojure.test :as t])
   (:import
-   java.io.ByteArrayOutputStream
-   java.nio.charset.CharacterCodingException
    java.time.Instant
    java.time.OffsetDateTime
    java.time.ZoneOffset
@@ -41,45 +37,6 @@
   "Returns true when encode→decode produces an equal value."
   [v]
   (= v (roundtrip v)))
-
-(defn- encode-objects-map-v3
-  [entries]
-  (with-open [output (ByteArrayOutputStream.)]
-    (let [writer (fres/writer output)]
-      (fres/write-tag! writer "penpot/objects-map/v3")
-      (fres/write-object! writer entries)
-      (.toByteArray output))))
-
-(t/deftest reads-v3-objects-map-but-still-writes-v2
-  (let [value  {:name "Café 雪 😀"}
-        text   (transit/encode-str value)
-        blob   (encode-objects-map-v3 (d/ordered-map :shape (fres/str->bytes text)
-                                                     "other" (fres/str->bytes (transit/encode-str 42))))
-        loaded (fres/decode blob)
-        lookup (fres/overwrite-read-handlers
-                {:name "penpot/objects-map/v2" :rfn fres/read-object!})]
-    (t/is (omap/objects-map? loaded))
-    (t/is (= [:shape "other"] (vec (keys loaded))))
-    (t/is (= value (get loaded :shape)))
-    (t/is (= 42 (get loaded "other")))
-    (t/is (= text (get (omap/get-data loaded) :shape)))
-    (let [encoded (fres/encode loaded)]
-      (binding [fres/*read-handler-lookup* lookup]
-        (t/is (= text (:shape (fres/decode encoded))))))
-    (let [edited  (assoc loaded :shape {:name "Edited"})
-          encoded (fres/encode edited)]
-      (binding [fres/*read-handler-lookup* lookup]
-        (let [entries (fres/decode encoded)]
-          (t/is (= [:shape "other"] (vec (keys entries))))
-          (t/is (= {:name "Edited"} (transit/decode-str (:shape entries)))))))))
-
-(t/deftest rejects-non-byte-v3-entry
-  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected nonempty ObjectsMap Transit bytes"
-                          (fres/decode (encode-objects-map-v3 {:shape "not bytes"})))))
-
-(t/deftest rejects-invalid-utf8-in-v3-entry
-  (t/is (thrown? CharacterCodingException
-                 (fres/decode (encode-objects-map-v3 {:shape (byte-array [-1])})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Encode returns a byte array

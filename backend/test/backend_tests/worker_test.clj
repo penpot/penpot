@@ -98,16 +98,6 @@
       (t/is (not (some #(= :file-gc-scheduler (:job %))
                        (main/worker-cron-entries)))))))
 
-(t/deftest objects-gc-cron-runs-before-the-history-pause
-  (binding [cf/flags (#'cf/parse-flags {})]
-    (t/is (some #(= :objects-gc (:job %)) (main/worker-cron-entries)))))
-
-(t/deftest history-pause-omits-objects-gc-from-cron
-  (binding [cf/flags (#'cf/parse-flags {:flags [:enable-pause-file-history]})]
-    (let [scheduled (into #{} (map :job) (main/worker-cron-entries))]
-      (t/is (not (contains? scheduled :objects-gc)))
-      (t/is (every? scheduled [:storage-gc-deleted :storage-gc-touched :storage-pending-gc])))))
-
 (t/deftest the-binfile-runner-is-wired
   (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]
 

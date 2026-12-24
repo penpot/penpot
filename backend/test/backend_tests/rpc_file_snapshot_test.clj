@@ -11,20 +11,21 @@
    [app.common.features :as cfeat]
    [app.common.files.defaults :as cfd]
    [app.common.files.migrations :as fmg]
+   [app.common.pprint :as pp]
+   [app.common.thumbnails :as thc]
    [app.common.time :as ct]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.db.sql :as sql]
    [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
-   [app.loggers.audit :as-alias audit]
+   [app.http :as http]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
-   [app.srepl.main :as srepl]
-   [app.system :as sys]
-   [app.worker :as-alias wrk]
+   [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.set :as set]
    [clojure.test :as t]
@@ -47,186 +48,6 @@
     ;; (th/print-result! out)
     (t/is (nil? (:error out)))
     (:result out)))
-
-(defn- setup-file
-  []
-  (let [profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)})]
-    [(:id profile) (:id file) (:default-team-id profile)]))
-
-(defn- save-version
-  [profile-id file-id label]
-  (th/command! {::th/type :create-file-snapshot
-                ::rpc/profile-id profile-id
-                :file-id file-id
-                :label label}))
-
-(t/deftest save-version-creates-a-new-version-of-the-same-revision
-  (let [[owner file-id team-id] (setup-file)
-        editor (:id (th/create-profile* 2))]
-    (th/create-team-role* {:team-id team-id :profile-id editor :role :editor})
-    (let [first-out  (save-version owner file-id "Original")
-          second-out (save-version editor file-id "Another version")
-          first-id   (get-in first-out [:result :id])
-          second-id  (get-in second-out [:result :id])
-          rows       (th/db-query :file-change {:file-id file-id :revn 0 :kind 1})
-          payloads   (th/db-query :file-data {:file-id file-id :type "snapshot"})]
-      (t/is (th/success? first-out))
-      (t/is (th/success? second-out))
-      (t/is (not= first-id second-id))
-      (t/is (= #{[first-id owner "Original"] [second-id editor "Another version"]}
-               (set (map (juxt :id :profile-id :label) rows))))
-      (t/is (= (set [first-id second-id]) (set (map :id payloads)))))))
-
-(defn- get-snapshot-state
-  "Include physically present rows and compare the complete stored metadata and payload by value."
-  [file-id]
-  {:metadata (th/db-exec! ["SELECT c.id, to_jsonb(c)::text AS state FROM file_change c
-                           WHERE file_id = ? AND (kind IS DISTINCT FROM 2) ORDER BY id" file-id])
-   :payload  (th/db-exec! ["SELECT d.id, to_jsonb(d)::text AS state FROM file_data d
-                           WHERE file_id = ? AND type = 'snapshot' ORDER BY id" file-id])})
-
-(t/deftest save-version-checks-quota-even-on-the-same-revision
-  (let [[profile-id file-id] (setup-file)]
-    (with-redefs [cf/get (th/config-get-mock {:quotes-snapshots-per-file 1})]
-      (let [first-out  (save-version profile-id file-id "Original")
-            before     (get-snapshot-state file-id)
-            second-out (save-version profile-id file-id "Another version")]
-        (t/is (th/success? first-out))
-        (t/is (th/ex-of-code? (:error second-out) :max-quote-reached))
-        (t/is (= before (get-snapshot-state file-id)))))))
-
-(defn- restore-version
-  [profile-id file-id snapshot-id]
-  (th/command! {::th/type :restore-file-snapshot
-                ::rpc/profile-id profile-id
-                :file-id file-id
-                :id snapshot-id}))
-
-(t/deftest paused-history-rejects-version-mutations-without-blocking-reads
-  (let [profile-id      (:id (th/create-profile* 1))
-        team-id         (:id (th/create-team* 1 {:profile-id profile-id}))
-        project-id      (:id (th/create-project* 1 {:profile-id profile-id :team-id team-id}))
-        file-params     {:profile-id profile-id :project-id project-id}
-        file-id         (:id (th/create-file* 1 file-params))
-        trash-id        (:id (th/create-file* 2 file-params))
-        get-row         (fn [table id] (th/db-get table {:id id} {::db/remove-deleted false}))
-        _               (th/db-update! :file {:deleted-at (ct/in-future {:days 3})} {:id trash-id})
-        trash-date      (:deleted-at (get-row :file trash-id))
-        version         (save-version profile-id file-id "Before pause")
-        id              (get-in version [:result :id])
-        command         (fn [type & [params]]
-                          (th/command! (assoc params ::th/type type ::rpc/profile-id profile-id)))
-        version-command (fn [type & [params]]
-                          (command type (assoc params :file-id file-id :id id)))
-        before          (get-snapshot-state file-id)
-        jobs            (th/db-query :job {:name "delete-object"})
-        page-id         (first (get-in (bfc/get-file th/*system* file-id) [:data :pages]))
-        paused?         (fn [out]
-                          (= {:type :restriction :code :file-history-paused}
-                             (select-keys (ex-data (:error out)) [:type :code])))
-        cutover?        (fn [out]
-                          (= {:type :restriction :code :cutover-operation-paused}
-                             (select-keys (ex-data (:error out)) [:type :code])))
-        deferred?       (fn [out]
-                          (= {:type ::wrk/retry :strategy ::wrk/noop :code :cutover-operation-paused}
-                             (select-keys (ex-data (:error out)) [:type :strategy :code])))]
-    (t/is (th/success? version))
-    (t/is (some? trash-date))
-    (with-redefs [cf/flags (conj cf/flags :pause-file-history)]
-      (t/is (paused? (version-command :update-file-snapshot {:label "During pause"})))
-      (t/is (paused? (version-command :lock-file-snapshot)))
-      (t/is (paused? (version-command :unlock-file-snapshot)))
-      (t/is (paused? (version-command :delete-file-snapshot)))
-
-      (t/is (th/success? (command :set-file-shared {:id file-id :is-shared true})))
-      (t/is (cutover? (command :set-file-shared {:id file-id :is-shared false})))
-      (t/is (cutover? (command :delete-file {:id file-id})))
-      (t/is (cutover? (command :delete-project {:id project-id})))
-      (t/is (cutover? (command :delete-team {:id team-id})))
-      (t/is (cutover? (command :delete-profile)))
-      (t/is (cutover? (command :permanently-delete-team-files {:team-id team-id :ids #{trash-id}})))
-      (t/is (cutover? (command :restore-deleted-team-files {:team-id team-id :ids #{trash-id}})))
-
-      (t/is (deferred? (th/try-on! (th/run-task! :delete-object
-                                                 {:object :snapshot :id id :file-id file-id
-                                                  :deleted-at (ct/now)}))))
-      (t/is (deferred? (th/try-on! (th/run-task! :demo-purge {:profile-id profile-id}))))
-
-      (let [file (get-row :file file-id)]
-        (t/is (true? (:is-shared file)))
-        (t/is (nil? (:deleted-at file))))
-      (t/is (= trash-date (:deleted-at (get-row :file trash-id))))
-      (t/is (= [project-id nil] ((juxt :id :deleted-at) (get-row :project project-id))))
-      (t/is (= [team-id nil] ((juxt :id :deleted-at) (get-row :team team-id))))
-      (t/is (= [profile-id nil] ((juxt :id :deleted-at) (get-row :profile profile-id))))
-      (t/is (= before (get-snapshot-state file-id)))
-      (t/is (= jobs (th/db-query :job {:name "delete-object"})))
-      (let [listed  (version-command :get-file-snapshots)
-            preview (version-command :get-file-snapshot)]
-        (t/is (th/success? listed))
-        (t/is (= [id] (mapv :id (:result listed))))
-        (t/is (th/success? preview))
-        (t/is (= page-id (get-in preview [:result :data :pages 0])))))))
-
-(t/deftest paused-file-history-keeps-v1-saves-without-creating-or-restoring-versions
-  (let [[profile-id file-id] (setup-file)
-        snapshot (save-version profile-id file-id "Before the cutover")
-        id       (get-in snapshot [:result :id])
-        initial-page-id (uuid/next)
-        page-id  (uuid/next)
-        stale-page-id (uuid/next)
-        change   (fn [id] {:type :add-page :id id :name "Cutover edit"})
-        save     (fn [id session-id]
-                   (th/command-raw! {::th/type :update-file
-                                     ::rpc/profile-id profile-id
-                                     :id file-id
-                                     :session-id session-id
-                                     :revn 0
-                                     :vern 0
-                                     :features cfeat/supported-features
-                                     :changes [(change id)]}))
-        initial-session (uuid/next)
-        first-session (uuid/next)
-        stale-session (uuid/next)
-        initial  (save initial-page-id initial-session)
-        history  (get-snapshot-state file-id)]
-    (t/is (th/success? snapshot))
-    (with-redefs [cf/flags (conj cf/flags :pause-file-history :auto-file-snapshot)
-                  cf/config (assoc cf/config :auto-file-snapshot-every 1)]
-      (let [out       (save page-id first-session)
-            stale-out (save stale-page-id stale-session)
-            file      (bfc/get-file th/*system* file-id)
-            lagged    (:lagged stale-out)]
-        (t/is (= 3 (:revn file)))
-        (t/is (= [page-id stale-page-id] (take-last 2 (get-in file [:data :pages]))))
-        (t/is (= 1 (:revn out)))
-        (t/is (= 2 (:revn stale-out)))
-        (t/is (= [1 2] (mapv :revn (:lagged out))))
-        (t/is (= [1 2 3] (mapv :revn lagged)))
-        (t/is (= [initial-session first-session stale-session] (mapv :session-id lagged)))
-        (t/is (= (mapv (comp vector change) [initial-page-id page-id stale-page-id])
-                 (mapv :changes lagged)))
-        (t/is (= (first (:lagged initial)) (first lagged)))
-        (t/is (every? #(= file-id (:file-id %)) lagged))
-        (t/is (every? (comp uuid? :id) lagged))
-        (t/is (= "saved" (-> out meta ::audit/replace-props :outcome)))
-        (t/is (not (contains? (-> out meta ::audit/replace-props) :file-change-id)))
-        (t/is (= [1] (mapv :revn (th/db-query :file-change {:file-id file-id :kind 2}
-                                              {::db/remove-deleted false})))))
-      (t/is (= {:type :restriction :code :file-history-paused}
-               (select-keys (ex-data (:error (save-version profile-id file-id "During cutover")))
-                            [:type :code])))
-      (with-redefs [sys/system th/*system*]
-        (let [error (try
-                      (srepl/take-file-snapshot! :file-id file-id :label "During cutover")
-                      (catch clojure.lang.ExceptionInfo cause cause))]
-          (t/is (= :file-history-paused (:code (ex-data error))))))
-      (t/is (th/ex-of-code? (:error (restore-version profile-id file-id id)) :file-history-paused))
-      (t/is (some #{page-id} (get-in (bfc/get-file th/*system* file-id) [:data :pages])))
-      (t/is (= history (get-snapshot-state file-id))))
-    (t/is (th/success? (save-version profile-id file-id "Old schema without the pause")))))
 
 (t/deftest snapshots-crud
   (let [profile (th/create-profile* 1 {:is-active true})

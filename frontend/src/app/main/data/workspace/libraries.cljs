@@ -34,7 +34,6 @@
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dc]
    [app.main.data.common :as dcm]
-   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -2006,26 +2005,22 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (if is-shared
-        (update-in state [:files id] assoc :is-shared true)
-        state))
+      (update-in state [:files id] assoc :is-shared is-shared))
 
     ptk/WatchEvent
     (watch [_ state _]
-      (if (and (not is-shared) (cutover/paused?))
-        (rx/of (cutover/paused-notification))
-        (let [request (rp/cmd! :set-file-shared {:id id :is-shared is-shared})]
-          (if is-shared
-            (rx/concat
-             (rx/ignore request)
-             (let [has-variants? (->> (dsh/lookup-file-data state)
-                                      :components
-                                      vals
-                                      (some ctk/is-variant?))]
-               (if has-variants?
-                 (rx/of (ev/event {::ev/name "set-file-variants-shared" ::ev/origin "workspace"}))
-                 (rx/empty))))
-            (rx/map (fn [_] #(d/update-in-when % [:files id] assoc :is-shared false)) request)))))))
+      (let [params        {:id id :is-shared is-shared}]
+        (rx/concat
+         (->> (rp/cmd! :set-file-shared params)
+              (rx/ignore))
+         (when is-shared
+           (let [has-variants? (->> (dsh/lookup-file-data state)
+                                    :components
+                                    vals
+                                    (some ctk/is-variant?))]
+             (if has-variants?
+               (rx/of (ev/event {::ev/name "set-file-variants-shared" ::ev/origin "workspace"}))
+               (rx/empty)))))))))
 
 ;; --- Link and unlink Files
 

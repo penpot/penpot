@@ -8,19 +8,16 @@
   "A generic task for object deletion cascade handling"
   (:require
    [app.common.data :as d]
-   [app.common.exceptions :as ex]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.db :as db]
    [app.db.sql :as-alias sql]
-   [app.features.file-changes :as fchg]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
-   [app.worker :as-alias wrk]
    [integrant.core :as ig]))
 
 (def ^:dynamic *team-deletion* false)
@@ -278,22 +275,12 @@
   (assert (db/pool? (::db/pool params)) "expected a valid database pool")
   (assert (sto/valid-storage? (::sto/storage params)) "expected valid storage to be provided"))
 
-(defn defer-during-cutover
-  []
-  (when (fchg/writes-paused?)
-    (ex/raise :type ::wrk/retry
-              :strategy ::wrk/noop
-              :delay (ct/duration {:minutes 5})
-              :code :cutover-operation-paused
-              :hint "deletion is temporarily paused")))
-
 (defmethod ig/init-key ::job-def
   [_ cfg]
   {::jobs/name      :delete-object
    ::jobs/schema    schema:delete-object-params
    ::jobs/handler
    (fn [_context params]
-     (defer-during-cutover)
      (db/tx-run! cfg execute-delete-object params))
    ::jobs/decoder   (sm/decoder schema:delete-object-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:delete-object-params)})

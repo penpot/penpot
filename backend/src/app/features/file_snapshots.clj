@@ -243,7 +243,6 @@
 (defn create!
   "Create a file snapshot; expects a non-encoded file"
   [cfg file & {:as params}]
-  (fchanges/check-history-writes)
   (let [{:keys [label created-by deleted-at profile-id session-id]}
         (check-create-params params)
 

@@ -226,21 +226,6 @@
       (db/tx-run! cfg f params))
     f))
 
-(defn- wrap-cutover-restrictions
-  [_ f mdata]
-  (let [method (::sv/name mdata)]
-    (if (contains? #{"delete-file" "delete-project" "delete-team" "delete-profile"
-                     "permanently-delete-team-files" "restore-deleted-team-files"
-                     "delete-all-organization-invitations" "notify-organization-deletion"
-                     "notify-user-organizations-deletion" "set-file-shared"}
-                   method)
-      (fn [cfg params]
-        (when (or (not= method "set-file-shared")
-                  (false? (:is-shared params)))
-          (rph/check-cutover-operation))
-        (f cfg params))
-      f)))
-
 (defn- wrap-audit
   [_ f mdata]
   (if (or cf/webhooks-enabled?
@@ -454,7 +439,6 @@
     (wrap-metrics cfg $ mdata)
     (rlimit/wrap cfg $ mdata)
     (wrap-audit cfg $ mdata)
-    (wrap-cutover-restrictions cfg $ mdata)
     (wrap-nitrate-sso cfg $ mdata)
     (wrap-params-validation cfg $ mdata)
     (wrap-authentication cfg $ mdata)))
@@ -489,7 +473,6 @@
     (climit/wrap cfg $ mdata)
     (wrap-metrics cfg $ mdata)
     (wrap-audit cfg $ mdata)
-    (wrap-cutover-restrictions cfg $ mdata)
     (wrap-nitrate-sso cfg $ mdata)
     (wrap-params-validation cfg $ mdata)
     (wrap-authentication cfg $ mdata)

@@ -81,7 +81,7 @@
   [:map {:title "update-file-result"}
    ;; The revision the file had before this update
    [:revn {:min 0} ::sm/int]
-   ;; Every change recorded in history after the incoming revision
+   ;; Every change stored after the incoming revision, this one included
    [:lagged
     [:vector
      [:map
@@ -307,13 +307,6 @@
                    :reprocess-changes-ms (get timings :reprocess-changes-ms)))
           (throw cause))))))
 
-(defn- record-v1-revision
-  [conn history-enabled? row]
-  (let [[table row] (if history-enabled?
-                      [:file-change (assoc row :kind fchanges/revision-kind)]
-                      [:file-change-cutover (select-keys row [:id :file-id :revn :session-id :changes])])]
-    (db/insert! conn table row {::db/return-keys false})))
-
 (defn- update-file*
   "Internal function, part of the update-file process, that encapsulates
   the changes application offload to a separated thread and emit all
@@ -352,16 +345,15 @@
           ;; A request whose first commit is rejected leaves the file as is
           saved?   (or (nil? rejected) (seq changes))
           snapshot (when saved? (::snapshot file))
-          history-enabled? (not (fchanges/writes-paused?))
 
           deleted-at
           (ct/plus timestamp (ct/duration {:hours 1}))
 
-          ;; The receipt uses the revision ID even while history is paused.
-          ;; Audit can only reference a row in file_change.
+          ;; The id of the change row (xlog) goes to the audit event
+          ;; too: a consumer that reads the event needs to know what the
+          ;; save changed, and that row is the only place with it.
           file-change-id
-          (when saved?
-            (uuid/next))
+          (uuid/next)
 
           repair
           (::repair file)
@@ -374,37 +366,38 @@
             repair
             (ct/plus (ct/duration {:millis 1})))]
 
-      (when history-enabled?
-        (if repair
-          (let [snapshot-file (or snapshot
-                                  (fdata/realize cfg (:original repair)))]
-            (fsnap/create! cfg snapshot-file
-                           {:label (str "internal/repair/" revn)
-                            :created-by "system"
-                            :deleted-at snapshot-deleted-at
-                            :profile-id profile-id
-                            :session-id repair-session-id}))
-          (when snapshot
-            (fsnap/create! cfg snapshot
-                           {:label (str "internal/snapshot/" revn)
-                            :created-by "system"
-                            :deleted-at snapshot-deleted-at
-                            :profile-id profile-id
-                            :session-id session-id}))))
+      (if repair
+        (let [snapshot-file (or snapshot
+                                (fdata/realize cfg (:original repair)))]
+          (fsnap/create! cfg snapshot-file
+                         {:label (str "internal/repair/" revn)
+                          :created-by "system"
+                          :deleted-at snapshot-deleted-at
+                          :profile-id profile-id
+                          :session-id repair-session-id}))
+        (when snapshot
+          (fsnap/create! cfg snapshot
+                         {:label (str "internal/snapshot/" revn)
+                          :created-by "system"
+                          :deleted-at snapshot-deleted-at
+                          :profile-id profile-id
+                          :session-id session-id})))
 
       (when saved?
         (when repair
-          (record-v1-revision conn history-enabled?
-                              {:id (uuid/next)
-                               :session-id repair-session-id
-                               :profile-id profile-id
-                               :created-at timestamp
-                               :updated-at timestamp
-                               :deleted-at deleted-at
-                               :file-id (:id file)
-                               :revn (:revn repair)
-                               :version (:version file)
-                               :changes (blob/encode (:changes repair))})
+          (db/insert! conn :file-change
+                      {:id (uuid/next)
+                       :kind fchanges/revision-kind
+                       :session-id repair-session-id
+                       :profile-id profile-id
+                       :created-at timestamp
+                       :updated-at timestamp
+                       :deleted-at deleted-at
+                       :file-id (:id file)
+                       :revn (:revn repair)
+                       :version (:version file)
+                       :changes (blob/encode (:changes repair))}
+                      {::db/return-keys false})
           (l/wrn :hint "file auto-repaired"
                  :file-id (str (:id file))
                  :error-codes (error-codes (:errors repair))
@@ -418,29 +411,31 @@
         ;; The revision carries only the delta of the save: the features of the
         ;; file are not repeated here (nobody reads them from a revision, and
         ;; they are duplicated on every save).
-        (record-v1-revision conn history-enabled?
-                            {:id file-change-id
-                             :session-id session-id
-                             :profile-id profile-id
-                             :created-at change-created-at
-                             :updated-at change-created-at
-                             :deleted-at deleted-at
-                             :file-id (:id file)
-                             :revn (:revn file)
-                             :version (:version file)
-                             :changes (blob/encode changes)})
+        (db/insert! conn :file-change
+                    {:id file-change-id
+                     :kind fchanges/revision-kind
+                     :session-id session-id
+                     :profile-id profile-id
+                     :created-at change-created-at
+                     :updated-at change-created-at
+                     :deleted-at deleted-at
+                     :file-id (:id file)
+                     :revn (:revn file)
+                     :version (:version file)
+                     :changes (blob/encode changes)}
+                    {::db/return-keys false})
 
         (persist-file! cfg (dissoc file ::repair))
 
         (when (contains? cf/flags :redis-cache)
           (invalidate-caches! cfg file))
 
-        ;; Keep the v1 publication order while the file is locked.
+        ;; Send asynchronous notifications
         (when repair
           (send-repair-notifications cfg params file repair))
         (send-notifications! cfg params file))
 
-      (with-meta (cond-> {:revn revn :lagged (get-lagged-changes conn params history-enabled?)}
+      (with-meta (cond-> {:revn revn :lagged (get-lagged-changes conn params)}
                    (some? rejected)
                    (assoc :rejected rejected))
         {::audit/replace-props
@@ -467,8 +462,11 @@
                                  (or timestamp (ct/now))
                                  (:modified-at file))}
 
-           ;; Omit the reference when no revision was recorded.
-           (and file-change-id history-enabled?)
+           ;; The id of the change row inserted above: what the save
+           ;; changed lives in that row, not in the event. A fully rejected
+           ;; save writes no row, and an id that resolves to nothing cannot
+           ;; be told apart from one the GC already purged.
+           saved?
            (assoc :file-change-id file-change-id))}))))
 
 (defn get-file
@@ -977,8 +975,7 @@
 (defn- take-snapshot?
   "Defines the rule when file `data` snapshot should be saved."
   [{:keys [revn modified-at] :as file}]
-  (when (and (contains? cf/flags :auto-file-snapshot)
-             (not (fchanges/writes-paused?)))
+  (when (contains? cf/flags :auto-file-snapshot)
     (let [freq    (or (cf/get :auto-file-snapshot-every) 20)
           timeout (or (cf/get :auto-file-snapshot-timeout)
                       (ct/duration {:hours 1}))]
@@ -996,21 +993,9 @@
       and s.revn > ?
     order by s.created_at asc")
 
-(def ^:private sql:cutover-lagged-changes
-  "SELECT id, revn, file_id, session_id, changes
-     FROM file_change
-    WHERE file_id = ? AND revn > ? AND changes IS NOT NULL
-   UNION ALL
-   SELECT id, revn, file_id, session_id, changes
-     FROM file_change_cutover
-    WHERE file_id = ? AND revn > ?
-   ORDER BY revn, id")
-
 (defn- get-lagged-changes
-  [conn {:keys [id revn]} history-enabled?]
-  (->> (db/exec! conn (if history-enabled?
-                        [sql:lagged-changes id revn]
-                        [sql:cutover-lagged-changes id revn id revn]))
+  [conn {:keys [id revn] :as params}]
+  (->> (db/exec! conn [sql:lagged-changes id revn])
        (filter :changes)
        (mapv (fn [row]
                (update row :changes blob/decode)))))

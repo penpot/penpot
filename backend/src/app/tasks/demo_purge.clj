@@ -13,7 +13,6 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.jobs :as jobs]
-   [app.tasks.delete-object :as dobj]
    [integrant.core :as ig]))
 
 (def schema:demo-purge-params
@@ -31,7 +30,6 @@
    ::jobs/schema    schema:demo-purge-params
    ::jobs/handler
    (fn [_context params]
-     (dobj/defer-during-cutover)
      (execute-demo-purge cfg params))
    ::jobs/decoder   (sm/decoder schema:demo-purge-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:demo-purge-params)})

@@ -556,10 +556,7 @@
     :fn (mg/resource "app/migrations/sql/0162-mod-storage-object-fillfactor.sql")}
 
    {:name "0160-add-team-invitation-org-role"
-    :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}
-
-   {:name "0163-add-file-change-cutover"
-    :fn (mg/resource "app/migrations/sql/0163-add-file-change-cutover.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

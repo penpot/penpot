@@ -347,7 +347,6 @@
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
-                delete-default-team?
                 detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)
 
         ;; A Viewer keeps a read-only Personal Projects; leaving gives it
@@ -362,9 +361,6 @@
       (assert-valid-teams cfg profile-id id default-team-id teams-to-delete teams-to-leave))
 
     (nitrate/assert-membership cfg profile-id id)
-
-    (when (or (seq deletable-team-ids) delete-default-team?)
-      (rph/check-cutover-operation))
 
     ;; delete only eligible teams (non-protected and without files)
     (doseq [id deletable-team-ids]

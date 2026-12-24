@@ -1302,35 +1302,31 @@
                                          :role "editor"
                                          :valid-until (ct/in-future "24h")})
 
-            params       {::th/type :delete-all-organization-invitations
-                          ::rpc/profile-id (:id profile)
-                          :organization-id organization-id}
+            ;; --- Exercise: delete all invitations in the organization ---
+            out          (th/management-command! {::th/type :delete-all-organization-invitations
+                                                  ::rpc/profile-id (:id profile)
+                                                  :organization-id organization-id})
             present?     (fn [email] (seq (th/db-query :team-invitation {:email-to email})))]
 
-        (t/testing "The cutover pause preserves organization and team invitations"
-          (let [out (binding [cf/flags (conj cf/flags :pause-file-history)]
-                      (th/management-command! params))]
-            (t/is (= {:type :restriction :code :cutover-operation-paused}
-                     (select-keys (ex-data (:error out)) [:type :code])))
-            (t/is (present? "alice@example.com"))
-            (t/is (present? "bob@example.com"))
-            (t/is (present? "carol@example.com"))))
-
-        (let [out                (binding [cf/flags (disj cf/flags :pause-file-history)]
-                                   (th/management-command! params))
-              [_ method params'] (:call-args @nitrate-mock)]
+        ;; --- Verify: the handler's nitrate call was :get-organization-summary with correct params ---
+        ;; (The mock also recorded setup-phase calls from add-profile-to-team!,
+        ;;  so :call-args reflects the LAST call — which is the handler's.)
+        (let [[_ method params'] (:call-args @nitrate-mock)]
           (t/is (= :get-organization-summary method))
-          (t/is (= {:organization-id organization-id} params'))
+          (t/is (= {:organization-id organization-id} params')))
 
-          (t/is (th/success? out))
-          (t/is (nil? (:result out)))
+        ;; --- Verify: RPC returns success with no result payload ---
+        (t/is (th/success? out))
+        (t/is (nil? (:result out)))
 
-          (t/is (not (present? "alice@example.com")))
-          (t/is (not (present? "bob@example.com")))
-          (t/is (not (present? "carol@example.com")))
+        ;; --- Verify: organization-level + team-in-organization invitations are deleted ---
+        (t/is (not (present? "alice@example.com")))
+        (t/is (not (present? "bob@example.com")))
+        (t/is (not (present? "carol@example.com")))
 
-          (t/is (present? "dan@example.com"))
-          (t/is (present? "erin@example.com")))))))
+        ;; --- Verify: invitations outside the organization survive ---
+        (t/is (present? "dan@example.com"))
+        (t/is (present? "erin@example.com"))))))
 
 (t/deftest delete-all-organization-invitations-handles-organization-with-no-teams
   (let [organization-id  (uuid/random)

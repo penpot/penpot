@@ -91,13 +91,6 @@
         (->> (rp/cmd! :get-file-snapshots {:file-id file-id})
              (rx/map #(update-versions-state {:status :loaded :data %})))))))
 
-(defn- warn-if-history-paused
-  [cause]
-  (let [{:keys [type code]} (ex-data cause)]
-    (if (and (= :restriction type) (= :file-history-paused code))
-      (rx/of (ntf/warn (tr "workspace.versions.temporarily-unavailable")))
-      (rx/throw cause))))
-
 (defn create-version
   []
   (ptk/reify ::create-version
@@ -122,7 +115,7 @@
               (rx/catch (fn [cause]
                           (if (= :persistence (:type (ex-data cause)))
                             (rx/of (ntf/warn (tr "workspace.versions.create-failed-unsaved")))
-                            (warn-if-history-paused cause))))))))))
+                            (rx/throw cause))))))))))
 
 (defn rename-version
   [id label]
@@ -138,8 +131,7 @@
                 (ev/event {::ev/name "rename-version"
                            :file-id file-id}))
          (->> (rp/cmd! :update-file-snapshot {:id id :file-id file-id :label label})
-              (rx/map fetch-versions)
-              (rx/catch warn-if-history-paused)))))))
+              (rx/map fetch-versions)))))))
 
 (defn- clear-preview-state
   []
@@ -189,8 +181,7 @@
     (watch [_ state _]
       (let [file-id (:current-file-id state)]
         (->> (rp/cmd! :delete-file-snapshot {:id id :file-id file-id})
-             (rx/map fetch-versions)
-             (rx/catch warn-if-history-paused))))))
+             (rx/map fetch-versions))))))
 
 (defn pin-version
   [id]
@@ -209,8 +200,7 @@
                (rx/mapcat (fn [_]
                             (rx/of (update-versions-state {:editing id})
                                    (fetch-versions)
-                                   (ev/event {::ev/name "pin-version"}))))
-               (rx/catch warn-if-history-paused)))))))
+                                   (ev/event {::ev/name "pin-version"}))))))))))
 
 (defn lock-version
   [id]
@@ -220,8 +210,7 @@
     (watch [_ state _]
       (let [file-id (:current-file-id state)]
         (->> (rp/cmd! :lock-file-snapshot {:id id :file-id file-id})
-             (rx/map fetch-versions)
-             (rx/catch warn-if-history-paused))))))
+             (rx/map fetch-versions))))))
 
 (defn unlock-version
   [id]
@@ -231,8 +220,7 @@
     (watch [_ state _]
       (let [file-id (:current-file-id state)]
         (->> (rp/cmd! :unlock-file-snapshot {:id id :file-id file-id})
-             (rx/map fetch-versions)
-             (rx/catch warn-if-history-paused))))))
+             (rx/map fetch-versions))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; RESTORE VERSION EVENTS
@@ -285,7 +273,7 @@
               (rx/map #(initialize-version))
               (rx/catch (fn [cause]
                           (rx/concat (rx/of (exit-preview))
-                                     (warn-if-history-paused cause))))))))))
+                                     (rx/throw cause))))))))))
 
 (defn enter-restore
   [id]
