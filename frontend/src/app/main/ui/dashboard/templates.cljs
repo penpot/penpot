@@ -14,6 +14,7 @@
    [app.main.data.dashboard :as dd]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
+   [app.main.data.project :as dpj]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
@@ -38,7 +39,10 @@
                         :template (:name template)
                         :section section})
 
-             (when-not (some? project-id)
+             ;; The project page compares the project file count with its
+             ;; files to know if they are loaded; only this fetch updates both.
+             (if (some? project-id)
+               (dpj/fetch-files project-id)
                (dcm/go-to-dashboard-recent
                 :team-id team-id
                 :project-id default-project-id))))]
