@@ -72,13 +72,14 @@
 
 (t/deftest internal-state
   (t/testing "modified & compact"
-    (let [obj (-> (omap/create)
-                  (assoc :a 1)
-                  (assoc :b 2))]
+    (let [encoded (transit/encode-str 1)
+          obj     (-> (omap/from-data {:a encoded})
+                      (assoc :b 2))]
       (t/is (= 2 (count obj)))
       (t/is (-> obj datafy :modified))
       (let [obj (omap/compact obj)]
-        (t/is (not (-> obj datafy :modified))))))
+        (t/is (not (-> obj datafy :modified)))
+        (t/is (= {:a encoded :b (transit/encode-str 2)} (omap/get-data obj))))))
 
   (t/testing "create from other"
     (let [obj1 (-> (omap/create)

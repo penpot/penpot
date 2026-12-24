@@ -466,20 +466,11 @@
 (defn- do-compact
   [data cache update-fn]
   (let [new-data
-        (if #?(:clj (instance? clojure.lang.IEditableCollection data) :cljs true)
-          (persistent!
-           (reduce-kv (fn [data id obj]
-                        (if (nil? obj)
-                          (assoc! data id (t/encode-str (get cache id)))
-                          data))
-                      (transient data)
-                      data))
-          ;; A v3 payload can contain an ordered map without transients.
-          (reduce-kv (fn [data id obj]
-                       (if (nil? obj)
-                         (assoc data id (t/encode-str (get cache id)))
-                         data))
-                     data data))]
+        (reduce-kv (fn [data id obj]
+                     (if (nil? obj)
+                       (assoc data id (t/encode-str (get cache id)))
+                       data))
+                   data data)]
     (update-fn new-data)
     nil))
 
