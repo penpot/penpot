@@ -1807,6 +1807,10 @@ msgstr "The profile you inviting has emails muted (spam reports or high bounces)
 msgid "errors.migration-in-progress"
 msgstr "Migration in progress"
 
+#: src/app/main/errors.cljs:939
+msgid "errors.not-share-link-owner"
+msgstr "You can only delete share links you created"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Only the version creator can lock it"
@@ -1846,6 +1850,10 @@ msgstr "The profile is blocked"
 #: src/app/main/ui/auth/recovery_request.cljs:53, src/app/main/ui/dashboard/team.cljs:209, src/app/main/ui/dashboard/team.cljs:726, src/app/main/ui/dashboard/team.cljs:1115, src/app/main/ui/onboarding/team_choice.cljs:109, src/app/main/ui/settings/change_email.cljs:34
 msgid "errors.profile-is-muted"
 msgstr "Your profile has emails muted (spam reports or high bounces)."
+
+#: src/app/main/errors.cljs:941
+msgid "errors.profile-not-active"
+msgstr "The profile is not active"
 
 #: src/app/main/errors.cljs:901
 msgid "errors.profile-props-too-large"

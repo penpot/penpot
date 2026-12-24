@@ -1835,6 +1835,10 @@ msgstr ""
 msgid "errors.migration-in-progress"
 msgstr "Migración en proceso"
 
+#: src/app/main/errors.cljs:939
+msgid "errors.not-share-link-owner"
+msgstr "Solo puedes eliminar los enlaces de compartir que has creado"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Solo el creador de la versión puede bloquearla"
@@ -1878,6 +1882,10 @@ msgid "errors.profile-is-muted"
 msgstr ""
 "Tu perfil tiene los emails silenciados (por reportes de spam o alto índice "
 "de rebote)."
+
+#: src/app/main/errors.cljs:941
+msgid "errors.profile-not-active"
+msgstr "El perfil no está activo"
 
 #: src/app/main/errors.cljs:901
 msgid "errors.profile-props-too-large"
