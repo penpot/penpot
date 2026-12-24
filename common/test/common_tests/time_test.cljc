@@ -16,6 +16,12 @@
     (t/is (false? (dt/is-after? dta dtb)))
     (t/is (true? (dt/is-before? dta dtb)))))
 
+#?(:clj
+   (t/deftest duration-negative-test
+     (t/is (true? (dt/duration-negative? (dt/duration {:nanos -1}))))
+     (t/is (false? (dt/duration-negative? (dt/duration 0))))
+     (t/is (false? (dt/duration-negative? (dt/duration 1))))))
+
 #?(:cljs
    (t/deftest chinese-date-locales-test
      (t/is (= "zh-CN" (some-> (unchecked-get dt/locales "zh_cn") .-code)))

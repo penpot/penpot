@@ -258,6 +258,11 @@
               (swap! events into rows)
               {:processed (count rows) :skipped 0})})
 
+(defn- start-test-consumer
+  [definition]
+  (with-redefs [cf/flags #{(:flag definition)}]
+    (consumer/init th/*system* (dissoc definition :prepare))))
+
 (t/deftest consumer-chunk-omits-the-row-id-by-default
   (let [events (atom [])]
     (insert-audit-row uuid/zero "without-id")
@@ -1033,7 +1038,7 @@
                                  (deliver entered true)
                                  (real-sleep ms))
                       consumer/run-pass (fn [_cfg _consumer] nil)]
-          (let [thread (consumer/start-loop {} definition)]
+          (let [thread (start-test-consumer definition)]
             (t/is (true? (deref entered 5000 false)))
             (consumer/halt thread)
             (t/is (not (.isAlive ^Thread thread)))
@@ -1156,17 +1161,16 @@
         events     (atom [])
         definition (recording-consumer events)
         retrying   (assoc definition
-                          :options {:pause-ms 30000}
+                          :options {:pause 30000}
                           :process (fn [_ _]
-                                     (throw (ex-info "rate limited" {:type ::consumer/retry
-                                                                     :pause-ms 60000}))))
+                                     (throw (consumer/retry-exception "rate limited" {:pause "60s"}))))
         real-sleep px/sleep]
     (insert-audit-row uuid/zero "retry-me")
     (with-redefs [cf/flags #{:admin-console}
                   px/sleep (fn [ms]
                              (deliver pause ms)
                              (real-sleep ms))]
-      (let [thread (consumer/start-loop th/*system* retrying)]
+      (let [thread (consumer/init th/*system* retrying)]
         (try
           (t/is (= 60000 (deref pause 5000 ::timeout)))
           (t/is (= 1 (unread-count consumer/admin-console)))
@@ -1187,13 +1191,13 @@
     (with-redefs [consumer/run-pass (fn [_ _]
                                       (let [[pending] (swap-vals! remaining next)]
                                         (when-let [data (first pending)]
-                                          (throw (ex-info "try again" (assoc data :type ::consumer/retry))))))
+                                          (throw (consumer/retry-exception "try again" data)))))
                   px/sleep          (fn [ms]
                                       (let [recorded (swap! pauses conj ms)]
                                         (when (= (count outcomes) (count recorded))
                                           (deliver result recorded)
                                           (throw (InterruptedException.)))))]
-      (let [thread (consumer/start-loop {} definition)]
+      (let [thread (start-test-consumer definition)]
         (try
           (deref result 5000 ::timeout)
           (finally
@@ -1201,22 +1205,53 @@
 
 (t/deftest consumer-loop-uses-a-retry-pause-for-one-iteration
   (t/is (= [60000 30000 30000]
-           (observe-loop-pauses {:pause-ms 30000} [{:pause-ms 60000} nil {}]))))
+           (observe-loop-pauses {:pause 30000} [{:pause 60000} nil {}]))))
+
+(t/deftest consumer-loop-accepts-a-duration-and-a-duration-string
+  (t/is (= [60000 10800000]
+           (observe-loop-pauses {:pause "3h"} [{:pause (ct/duration "60s")} nil]))))
 
 (t/deftest consumer-loop-uses-the-framework-pause-when-none-is-specified
   (t/is (= [5000] (observe-loop-pauses nil [{}]))))
 
-(t/deftest consumer-loop-falls-back-after-a-negative-retry-pause
-  (t/is (= [30000 30000]
-           (observe-loop-pauses {:pause-ms 30000} [{:pause-ms -1} nil]))))
+(t/deftest consumer-retry-exception-rejects-a-negative-pause
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause -1}))))
 
-(t/deftest consumer-loop-falls-back-after-an-out-of-range-retry-pause
-  (t/is (= [5000 5000]
-           (observe-loop-pauses nil [{:pause-ms (inc Integer/MAX_VALUE)} nil]))))
+(t/deftest consumer-retry-exception-does-not-round-a-negative-duration-to-zero
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause (ct/duration {:nanos -1})}))))
+
+(t/deftest consumer-invalid-retry-duration-leaves-the-cursor-unchanged
+  (let [definition (assoc (recording-consumer (atom []))
+                          :process (fn [_ _]
+                                     (throw (consumer/retry-exception "try again" {:pause "tomorrow"}))))
+        before     (cursor-of consumer/admin-console)]
+    (insert-audit-row uuid/zero "pending")
+    (with-redefs [cf/flags #{:admin-console}]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                              (consumer/run-pass th/*system* definition))))
+    (t/is (= before (cursor-of consumer/admin-console)))))
+
+(t/deftest consumer-retry-exception-rejects-an-instant
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause (ct/inst 60000)}))))
+
+(t/deftest consumer-retry-exception-rejects-an-out-of-range-pause
+  (t/is (thrown? ArithmeticException
+                 (consumer/retry-exception "try again" {:pause (inc Integer/MAX_VALUE)}))))
+
+(t/deftest consumer-retry-exception-rejects-a-duration-that-overflows-milliseconds
+  (t/is (thrown? ArithmeticException
+                 (consumer/retry-exception "try again" {:pause (ct/duration {:seconds Long/MAX_VALUE})}))))
+
+(t/deftest consumer-retry-exception-rejects-an-explicit-nil-pause
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause nil}))))
 
 (t/deftest consumer-loop-accepts-retry-pauses-at-the-supported-limits
   (t/is (= [0 Integer/MAX_VALUE]
-           (observe-loop-pauses nil [{:pause-ms 0} {:pause-ms Integer/MAX_VALUE}]))))
+           (observe-loop-pauses nil [{:pause 0} {:pause Integer/MAX_VALUE}]))))
 
 (t/deftest consumer-tick-busy-records-only-the-pass-counter
   (let [prof     (th/create-profile* 34 {:is-active true})
@@ -1382,10 +1417,9 @@
 
 (t/deftest consumer-loop-runs-passes-until-interrupted
   (let [passes (atom 0)]
-    (with-redefs [consumer/sleep-ms 10
-                  consumer/run-pass (fn [_cfg _consumer] (swap! passes inc))]
+    (with-redefs [consumer/run-pass (fn [_cfg _consumer] (swap! passes inc))]
       (do
-        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
+        (let [thread (start-test-consumer (assoc consumer.nexus/consumer :options {:pause 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1399,12 +1433,11 @@
 
 (t/deftest consumer-loop-survives-a-failing-pass
   (let [passes (atom 0)]
-    (with-redefs [consumer/sleep-ms 10
-                  consumer/run-pass (fn [_cfg _consumer]
+    (with-redefs [consumer/run-pass (fn [_cfg _consumer]
                                       (swap! passes inc)
                                       (throw (ex-info "boom" {})))]
       (do
-        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
+        (let [thread (start-test-consumer (assoc consumer.nexus/consumer :options {:pause 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1426,12 +1459,11 @@
   (let [passes (atom 0)
         cfg    {::db/pool (:app.db/pool th/*system*)}]
     (with-redefs [cf/flags            #{:nexus}
-                  consumer/sleep-ms   10
                   consumer/run-pass   (fn [_cfg _consumer] (swap! passes inc))]
       (let [thread (consumer/init cfg
                                   (assoc consumer.nexus/consumer
                                          :prepare identity
-                                         :options {:pause-ms 10}))]
+                                         :options {:pause 10}))]
         (try
           (t/is (th/wait-for #(<= 3 @passes)))
           (finally
@@ -2094,19 +2126,37 @@
         (t/is (= 0 (count (th/db-exec! ["SELECT * FROM audit_log"]))))))))
 
 (t/deftest init-registers-the-cursor-when-enabled
-  ;; The GC waits for the cursor table, so an enabled consumer must have
-  ;; its (0, 0) row before its first pass. A disabled consumer leaves no
-  ;; row behind. `start-loop` is replaced so the test leaves no live
-  ;; thread behind; the loop itself has its own test.
   (th/db-exec! ["DELETE FROM audit_log_consumer_cursor"])
-  (with-redefs [cf/flags            #{:nexus}
-                consumer/start-loop (fn [_cfg _consumer] nil)]
-    (consumer/init
-     {::db/pool     (:app.db/pool th/*system*)
-      ::mtx/metrics (:app.metrics/metrics th/*system*)}
-     (assoc consumer.nexus/consumer :prepare identity))
-    (t/is (= 0 (:seq (cursor-of consumer/nexus))))
-    (t/is (nil? (cursor-of consumer/admin-console)))))
+  (let [first-cursor (promise)]
+    ;; The fake pass only reads the cursor, so it cannot register itself.
+    (with-redefs [consumer/run-pass (bound-fn [_ _]
+                                      (deliver first-cursor (cursor-of consumer/nexus))
+                                      nil)]
+      (let [thread (start-test-consumer consumer.nexus/consumer)]
+        (try
+          (t/is (= {:xid "0" :seq 0} (deref first-cursor 5000 ::timeout)))
+          (t/is (nil? (cursor-of consumer/admin-console)))
+          (finally
+            (consumer/halt thread)))))))
+
+(t/deftest consumer-init-rejects-invalid-pause-before-registering-cursor
+  (let [definition (assoc consumer.nexus/consumer :options {:pause "tomorrow"})]
+    (th/db-exec! ["DELETE FROM audit_log_consumer_cursor WHERE consumer = ?::smallint"
+                  consumer/nexus])
+    (with-redefs [consumer/run-pass (constantly nil)]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                              (consumer/halt (start-test-consumer definition)))))
+    (t/is (nil? (cursor-of consumer/nexus)))))
+
+(t/deftest consumer-init-rejects-invalid-default-pause-before-registering-cursor
+  (let [definition (dissoc consumer.nexus/consumer :options)]
+    (th/db-exec! ["DELETE FROM audit_log_consumer_cursor WHERE consumer = ?::smallint"
+                  consumer/nexus])
+    (with-redefs [consumer/default-pause-ms "tomorrow"
+                  consumer/run-pass         (constantly nil)]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                              (consumer/halt (start-test-consumer definition)))))
+    (t/is (nil? (cursor-of consumer/nexus)))))
 
 (t/deftest init-prepares-the-transport-uri
   ;; `prepare` is the single resolution point. The loop and every batch use

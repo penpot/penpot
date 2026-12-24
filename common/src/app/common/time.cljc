@@ -161,6 +161,12 @@
      (instance? Duration o)))
 
 #?(:clj
+   (defn duration-negative?
+     "Return true if the duration is less than zero."
+     [^Duration duration]
+     (.isNegative duration)))
+
+#?(:clj
    (defn duration
      [ms-or-obj]
      (cond

@@ -127,7 +127,7 @@
   with up to 10 000 events per request. A pass every five seconds would
   multiply the requests to the endpoint by thousands."
   {:chunk-size 10000
-   :pause-ms   10800000})
+   :pause      "3h"})
 
 (def consumer
   "The anonymized copies travel to the telemetry endpoint."

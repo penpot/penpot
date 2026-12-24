@@ -340,7 +340,7 @@
    :flag          :admin-console
    :label         "admin-console"
    :extra-columns [:id]
-   :options       {:pause-ms 60000}
+   :options       {:pause "1m"}
    :prepare       prepare
    :process       process-chunk})
 

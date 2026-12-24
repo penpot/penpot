@@ -37,6 +37,7 @@
   open. The producer does not know about consumers: it only inserts the
   row, and the GC deletes it once every enabled consumer has passed it."
   (:require
+   [app.common.data :as d]
    [app.common.logging :as l]
    [app.common.time :as ct]
    [app.config :as cf]
@@ -464,11 +465,28 @@
 ;; LOOP
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(def ^:private sleep-ms
-  "Pause after every pass. Long enough to keep the database quiet while the
-  buffer is empty, short enough that an event waits seconds, not minutes.
-  A consumer may declare its own `:pause-ms` in its `:options`."
-  5000)
+(defn- parse-pause
+  "Normalize a pause to milliseconds, or throw when invalid."
+  [pause]
+  (let [value (if (string? pause) (ct/parse-duration pause) pause)]
+    (cond
+      (and (integer? value) (not (neg? value)))
+      (int value)
+
+      (and (ct/duration? value) (not (ct/duration-negative? value)))
+      (int (inst-ms value))
+
+      :else
+      (throw (ex-info "invalid audit consumer pause"
+                      {:type :internal :code :invalid-audit-consumer-pause :pause pause})))))
+
+(defn retry-exception
+  "Build a `::retry` exception. An optional `:pause` in data accepts integer
+  milliseconds, a Duration, or a duration string. Throws on an invalid
+  pause instead of returning a retry exception."
+  [message data]
+  (ex-info message (-> (assoc data :type ::retry)
+                       (d/update-when :pause parse-pause))))
 
 (defn run-pass
   "Run one pass of a consumer with its prepared cfg. Returns nil on success
@@ -478,26 +496,27 @@
   (check consumer)
   (drain cfg consumer))
 
-(defn start-loop
-  "Start the daemon thread of one consumer: a pass, a pause, forever.
+(def ^:private default-pause-ms 5000)
 
-  The pass may throw: the loop logs the failure and keeps going, because a
-  consumer that stops on the first refused chunk stops for good. A `::retry`
-  exception may specify `:pause-ms` for this pause as an integer from zero
-  through `Integer/MAX_VALUE`. A missing or invalid override leaves the
-  normal pause in place. The chunk transaction and tick lock end before
-  the pause begins. Answers the thread, to be interrupted on halt."
-  [cfg consumer]
-  (check consumer)
-  (let [label         (:label consumer)
-        default-pause (or (:pause-ms (:options consumer)) sleep-ms)]
+(defn- start-loop
+  "Validate the normal pause, register the cursor and start the daemon thread.
+
+  The loop logs unexpected pass failures and retries. The chunk transaction
+  and tick lock end before the pause begins. Returns the thread, to be
+  interrupted on halt."
+  [cfg {:keys [label options] :as consumer}]
+  (let [default-retry-pause (-> (get options :pause default-pause-ms)
+                                (parse-pause))]
+    ;; The GC waits for this cursor even if the first pass has no rows to drain.
+    (ensure-cursor cfg (:id consumer))
+
     (px/thread
       {:name (str "penpot/audit-consumer/" label)}
       (l/inf :hint "started" :consumer label)
       (try
         (loop []
           (when (px/interrupted?)
-            (throw (InterruptedException. "interrupted")))
+            (throw (InterruptedException. "interrupted consumer loop")))
 
           (let [retry-pause (try
                               (run-pass cfg consumer)
@@ -505,17 +524,15 @@
                               (catch InterruptedException cause
                                 (throw cause))
                               (catch Throwable cause
-                                (let [{:keys [type pause-ms]} (ex-data cause)]
+                                (let [{:keys [type pause]} (ex-data cause)]
                                   (if (= ::retry type)
-                                    (when (and (integer? pause-ms)
-                                               (<= 0 pause-ms Integer/MAX_VALUE))
-                                      pause-ms)
+                                    pause
                                     (do
                                       (l/err :hint "consumer pass failed, retrying after the pause"
                                              :consumer label
                                              :cause cause)
                                       nil)))))]
-            (px/sleep (or retry-pause default-pause)))
+            (px/sleep (or retry-pause default-retry-pause)))
           (recur))
 
         (catch InterruptedException _
@@ -535,8 +552,11 @@
   only on the start path and answers the cfg the pass will use (Nexus
   resolves its uri there).
 
-  The cursor is registered after `prepare` succeeds, so a consumer whose
-  configuration is rejected leaves no row behind."
+  The normal pause defaults to 5,000 ms. `:pause` in `:options` can set it
+  to integer milliseconds, a Duration, or a duration string such as \"3h\".
+  The cursor is registered only after validating the pause and preparing
+  the transport, so a consumer whose configuration is rejected leaves no
+  row behind."
   [cfg consumer]
   (check consumer)
   (cond
@@ -550,10 +570,6 @@
     (let [cfg (if-let [prepare (:prepare consumer)]
                 (prepare cfg)
                 cfg)]
-      ;; Register the consumer before the loop reads anything: the GC waits
-      ;; for its cursor, so the row must exist even if the first pass has
-      ;; nothing visible to drain yet.
-      (ensure-cursor cfg (:id consumer))
       (start-loop cfg consumer))))
 
 (defn halt
